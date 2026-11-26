@@ -42,6 +42,8 @@ export interface CatalogProductVariant {
   /** kg per sales unit (kg/ks or kg/m) from the AKROS source feed index (`src/ontos/variant-weights.ts`); absent = unknown. */
   sourceNetWeight?: number;
   minimumQuantity: number;
+  /** Owner `packageQuantity`: mandatory selling multiple, kept separate from the supplier box below. */
+  orderQuantityStep?: number;
   packageQuantity?: number;
   quantityStep?: number;
   priceMinor: number;
@@ -152,6 +154,8 @@ export interface CatalogProduct {
   currency: StoreCurrency;
   unit: string;
   minimumQuantity: number;
+  /** Owner `packageQuantity`: mandatory selling multiple, kept separate from the supplier box below. */
+  orderQuantityStep?: number;
   packageQuantity?: number;
   quantityStep?: number;
   /** kg per sales unit of a product without variants (source feed index); absent = unknown. */

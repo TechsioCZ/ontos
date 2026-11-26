@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { quoteCart } from "@/ontos/quote";
+import { clearSharedReads } from "@/ontos/shared-read";
 import { POST as quoteRoute } from "@/app/api/ontos/cart/route";
 import { testMarket } from "../support/market-fixture";
 import { browserAt, serveHttp } from "../support/http";
@@ -156,6 +157,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await network.idle();
+  clearSharedReads();
   network.requests.length = 0;
   catalog = { revision: 3, products: [product({})] };
   ownerAnswer = {
@@ -176,6 +178,76 @@ async function quoteInRequest(...args: Parameters<typeof quoteCart>) {
 }
 
 describe("server cart quote", () => {
+  it("words an owner rejection from its selling multiple rather than its supplier box", async () => {
+    catalog = {
+      revision: 3,
+      products: [
+        product({
+          minimumQuantity: 10,
+          packageQuantity: 10,
+          priceTiers: [],
+          parameters: [{ label: "Balení výrobce", value: "200", unit: "ks" }],
+        }),
+      ],
+    };
+    ownerAnswer = {
+      storefrontOrder: {
+        outcome: "REJECTED",
+        issues: [{ code: "PACKAGE_QUANTITY", productId: "p", variantId: "v" }],
+      },
+    };
+    const quote = await quoteInRequest(cart(20, 121));
+    expect(quote.canCheckout).toBe(false);
+    expect(quote.issues).toEqual(["Vruty (3,5 × 16): objednejte násobky 10 ks."]);
+    expect(actionRequests()).toHaveLength(1);
+  });
+  it.each([10, 20, 50, 200, 280])(
+    "quotes %s units independently of a supplier box of 200",
+    async (quantity) => {
+      catalog = {
+        revision: 3,
+        products: [
+          product({
+            minimumQuantity: 10,
+            packageQuantity: 10,
+            stockOnHand: 280,
+            priceTiers: [],
+            parameters: [{ label: "Balení výrobce", value: "200", unit: "ks" }],
+          }),
+        ],
+      };
+      const quote = await quoteInRequest(cart(quantity, 121));
+      expect(quote.canCheckout).toBe(true);
+      expect(quote.lineIssues).toEqual([]);
+      expect(quote.cart.lines[0]).toMatchObject({
+        quantity,
+        minimumQuantity: 10,
+        quantityStep: 10,
+      });
+      expect(actionRequests()).toHaveLength(1);
+    },
+  );
+  it.each([
+    [15, "PACKAGE_QUANTITY"],
+    [290, "INSUFFICIENT_STOCK"],
+  ])("rejects %s units for a configured selling multiple", async (quantity, code) => {
+    catalog = {
+      revision: 3,
+      products: [
+        product({
+          minimumQuantity: 10,
+          packageQuantity: 10,
+          stockOnHand: 280,
+          priceTiers: [],
+          parameters: [{ label: "Balení výrobce", value: "200", unit: "ks" }],
+        }),
+      ],
+    };
+    const quote = await quoteInRequest(cart(Number(quantity), 121));
+    expect(quote.canCheckout).toBe(false);
+    expect(quote.lineIssues).toContainEqual(expect.objectContaining({ code }));
+    expect(actionRequests()).toHaveLength(0);
+  });
   it("resolves one directory and selected offer for the entire quote", async () => {
     const quote = await quoteInRequest(cart(5, 121));
     expect(quote.canCheckout).toBe(true);
@@ -345,10 +417,10 @@ describe("cart quote messages follow the market language", () => {
   it("words a package-quantity issue in Slovak and English", async () => {
     catalog = { revision: 3, products: [product({ packageQuantity: 50 })] };
     const sk = await (await ask({ cart: cart(10, 121) }, "sk")).json();
-    expect(sk.issues).toContain("Vruty (3,5 × 16): objednajte celé balenia po 50 ks.");
+    expect(sk.issues).toContain("Vruty (3,5 × 16): objednajte násobky 50 ks.");
     const en = await (await ask({ cart: cart(10, 121) }, "en")).json();
-    expect(en.issues).toContain("Vruty (3,5 × 16): order whole packages of 50 ks.");
+    expect(en.issues).toContain("Vruty (3,5 × 16): order multiples of 50 ks.");
     const cs = await (await ask({ cart: cart(10, 121) }, "cs")).json();
-    expect(cs.issues).toContain("Vruty (3,5 × 16): objednejte celé balení po 50 ks.");
+    expect(cs.issues).toContain("Vruty (3,5 × 16): objednejte násobky 50 ks.");
   });
 });

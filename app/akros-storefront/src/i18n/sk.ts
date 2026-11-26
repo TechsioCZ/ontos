@@ -1066,7 +1066,7 @@ export const sk: Dictionary = {
       minimumQuantity: (label: string, minimum: number, unit: string) =>
         `${label}: minimálne množstvo je ${count(minimum)} ${unit}.`,
       packageQuantity: (label: string, step: number, unit: string) =>
-        `${label}: objednajte celé balenia po ${count(step)} ${unit}.`,
+        `${label}: objednajte násobky ${count(step)} ${unit}.`,
       variantRequired: (label: string) => `${label}: vyberte konkrétny variant.`,
       stockShort: (label: string) => `${label}: požadované množstvo nie je na sklade.`,
       quantityRejected: (label: string) =>

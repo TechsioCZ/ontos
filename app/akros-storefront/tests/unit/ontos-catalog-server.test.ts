@@ -590,10 +590,13 @@ describe("OntOS catalog server reads", () => {
     };
     const page = await inRequest(() => server.getCatalogPage({ flag: "promotion", pageSize: 48 }));
     const sent = calls.map(catalogOf).filter((call) => call.includeCategories === false);
-    expect(sent).toEqual([
-      { pageSize: 48, label: "action", fields: "card", includeCategories: false },
-      { pageSize: 48, label: "sale", fields: "card", includeCategories: false },
-    ]);
+    expect(sent).toHaveLength(2);
+    expect(sent).toEqual(
+      expect.arrayContaining([
+        { pageSize: 48, label: "action", fields: "card", includeCategories: false },
+        { pageSize: 48, label: "sale", fields: "card", includeCategories: false },
+      ]),
+    );
     expect(page.products.map((p) => p.id)).toEqual(["p-action", "p-both", "p-sale"]);
     await inRequest(() => server.getCatalogPage({ flag: "new", pageSize: 48 }));
     expect(

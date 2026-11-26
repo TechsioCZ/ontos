@@ -1063,7 +1063,7 @@ export const cs = {
       minimumQuantity: (label: string, minimum: number, unit: string) =>
         `${label}: minimální množství je ${minimum} ${unit}.`,
       packageQuantity: (label: string, step: number, unit: string) =>
-        `${label}: objednejte celé balení po ${step} ${unit}.`,
+        `${label}: objednejte násobky ${step} ${unit}.`,
       variantRequired: (label: string) => `${label}: vyberte konkrétní variantu.`,
       stockShort: (label: string) => `${label}: požadované množství není skladem.`,
       quantityRejected: (label: string) =>
