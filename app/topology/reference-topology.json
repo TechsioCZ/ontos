@@ -7718,6 +7718,12 @@
       "description": "Pricing-owned public Current supported-currencies contracts."
     },
     {
+      "id": "commerce-storefront-api-contracts",
+      "package": "@app/commerce-storefront-api-contracts",
+      "path": "packages/commerce-storefront-api-contracts",
+      "description": "Commerce Storefront API-owned public error catalogue, Problem Details, partial notices and request headers."
+    },
+    {
       "id": "storefront-registry-contracts",
       "package": "@app/storefront-registry-contracts",
       "path": "packages/storefront-registry-contracts",

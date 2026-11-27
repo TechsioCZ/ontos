@@ -202,6 +202,24 @@
       }
     },
     {
+      "id": "commerce-storefront-api-contracts",
+      "package": "@app/commerce-storefront-api-contracts",
+      "path": "packages/commerce-storefront-api-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-storefront-api.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-storefront-api",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-storefront-api"
+          ]
+        }
+      }
+    },
+    {
       "id": "storefront-registry-contracts",
       "package": "@app/storefront-registry-contracts",
       "path": "packages/storefront-registry-contracts",

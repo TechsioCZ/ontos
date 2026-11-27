@@ -1,0 +1,108 @@
+import type { StorefrontChannel } from '@app/commerce-storefront-api-contracts';
+import { Schema, Struct } from 'effect';
+
+/**
+ * What every route of the edge must declare before it may be mounted: the adapter form, the
+ * mandatory Channels and the owner capabilities one request may call. Declaring a route here mounts
+ * nothing.
+ */
+interface ChannelRouteDeclaration {
+  readonly channels: readonly [StorefrontChannel, ...StorefrontChannel[]];
+  readonly form: 'customerAction' | 'customerRead' | 'publicRead';
+  readonly ownerCalls: readonly [string, ...string[]];
+}
+
+const currentApplication = 'commerce.storefront-registry.api.current-storefront-application';
+const portalSubjects = 'commerce.customer-context.api.portal-access-subjects';
+const customerContext = 'commerce.customer-context';
+
+const both = ['B2C', 'B2B'] as const;
+const retailOnly = ['B2C'] as const;
+const counterpartyOnly = ['B2B'] as const;
+
+const customerRoute = <
+  const Channels extends ChannelRouteDeclaration['channels'],
+  const Form extends 'customerAction' | 'customerRead',
+>(
+  channels: Channels,
+  form: Form,
+  ...capabilities: readonly string[]
+) => ({ channels, form, ownerCalls: [currentApplication, portalSubjects, ...capabilities] as const });
+
+const retailRead = (...capabilities: readonly string[]) => customerRoute(retailOnly, 'customerRead', ...capabilities);
+const retailChange = (slug: string) => customerRoute(retailOnly, 'customerAction', `${customerContext}.${slug}`);
+const counterpartyRead = (...capabilities: readonly string[]) =>
+  customerRoute(counterpartyOnly, 'customerRead', ...capabilities);
+const counterpartyChange = (slug: string) =>
+  customerRoute(counterpartyOnly, 'customerAction', `${customerContext}.${slug}`);
+
+const profileRead = `${customerContext}.api.customer-profile-read`;
+const addressList = `${customerContext}.api.saved-address-list`;
+const addressDetail = `${customerContext}.api.saved-address-detail`;
+const addressDefaults = `${customerContext}.api.saved-address-defaults`;
+const paymentTerms = [
+  `${customerContext}.api.customer-payment-term-entitlement-read`,
+  'payment.term-catalog.api.current-payment-terms',
+] as const;
+
+/** The routes the design marks publishable; blocked and deferred operations have no entry. */
+export const channelRoutes = {
+  'context.read': {
+    channels: both,
+    form: 'publicRead',
+    ownerCalls: [currentApplication, `${customerContext}.api.market-bootstrap-resolution`],
+  },
+  'counterparty.access.grant': counterpartyChange('grant-counterparty-commerce-access'),
+  'counterparty.access.list': counterpartyRead(`${customerContext}.api.counterparty-commerce-access-list`),
+  'counterparty.access.revoke': counterpartyChange('revoke-counterparty-commerce-access'),
+  'counterparty.address-defaults.clear-billing': counterpartyChange('clear-default-billing-address'),
+  'counterparty.address-defaults.clear-delivery': counterpartyChange('clear-default-delivery-destination'),
+  'counterparty.address-defaults.read': counterpartyRead(addressDefaults),
+  'counterparty.address-defaults.set-billing': counterpartyChange('set-default-billing-address'),
+  'counterparty.address-defaults.set-delivery': counterpartyChange('set-default-delivery-destination'),
+  'counterparty.address.add': counterpartyChange('add-saved-address'),
+  'counterparty.address.list': counterpartyRead(addressList),
+  'counterparty.address.read': counterpartyRead(addressDetail),
+  'counterparty.address.remove': counterpartyChange('remove-saved-address'),
+  'counterparty.address.update': counterpartyChange('update-saved-address'),
+  'counterparty.payment-terms.read': counterpartyRead(...paymentTerms),
+  'counterparty.profile.read': counterpartyRead(profileRead),
+  'me.read': customerRoute(both, 'customerRead'),
+  'retail-profile.address-defaults.clear-billing': retailChange('clear-default-billing-address'),
+  'retail-profile.address-defaults.clear-delivery': retailChange('clear-default-delivery-destination'),
+  'retail-profile.address-defaults.read': retailRead(addressDefaults),
+  'retail-profile.address-defaults.set-billing': retailChange('set-default-billing-address'),
+  'retail-profile.address-defaults.set-delivery': retailChange('set-default-delivery-destination'),
+  'retail-profile.address.add': retailChange('add-saved-address'),
+  'retail-profile.address.list': retailRead(addressList),
+  'retail-profile.address.read': retailRead(addressDetail),
+  'retail-profile.address.remove': retailChange('remove-saved-address'),
+  'retail-profile.address.update': retailChange('update-saved-address'),
+  'retail-profile.payment-term-preference.change': retailChange('change-retail-payment-term-preference'),
+  'retail-profile.payment-terms.read': retailRead(...paymentTerms),
+  'retail-profile.read': retailRead(profileRead),
+} as const satisfies Record<string, ChannelRouteDeclaration>;
+
+export type ChannelRouteKey = keyof typeof channelRoutes;
+
+export const channelRouteKeys = Struct.keys(channelRoutes);
+
+const positive = Schema.Int.check(Schema.isGreaterThan(0));
+
+/**
+ * The deadline, body size and owner attempt budget of one route. They come from required deployment
+ * configuration set from measurement: there is no default and no unlimited value.
+ */
+const ChannelRouteLimitSchema = Schema.Struct({
+  deadlineMillis: positive,
+  maxBodyBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  maxOwnerAttempts: positive,
+});
+
+export const ChannelRouteLimitsSchema = Schema.Record(Schema.Literals(channelRouteKeys), ChannelRouteLimitSchema).check(
+  Schema.makeFilter((limits) =>
+    channelRouteKeys.every((routeKey) => limits[routeKey].maxOwnerAttempts >= channelRoutes[routeKey].ownerCalls.length)
+      ? undefined
+      : 'An owner attempt budget must cover the declared owner calls of its route',
+  ),
+);

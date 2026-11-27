@@ -11,6 +11,9 @@
       "path": "packages/better-auth-effect-drizzle"
     },
     {
+      "path": "packages/commerce-storefront-api-contracts"
+    },
+    {
       "path": "packages/customer-payment-term-contracts"
     },
     {

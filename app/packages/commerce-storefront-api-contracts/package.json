@@ -1,0 +1,27 @@
+{
+  "name": "@app/commerce-storefront-api-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Commerce Storefront API public error catalogue, Problem Details, partial notices and request headers.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./error-catalogue": "./src/error-catalogue.ts",
+    "./notices": "./src/notices.ts",
+    "./problems": "./src/problems.ts",
+    "./request-headers": "./src/request-headers.ts"
+  },
+  "scripts": {
+    "test:unit": "rstest --project unit",
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+  },
+  "dependencies": {
+    "@app/shared-contracts": "workspace:*",
+    "effect": "4.0.7"
+  },
+  "devDependencies": {
+    "@rstest/core": "0.12.6",
+    "@types/node": "20.19.43",
+    "effect-rstest": "1.0.0"
+  }
+}

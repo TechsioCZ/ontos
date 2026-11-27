@@ -1,0 +1,271 @@
+import { StorefrontCorrelationIdSchema } from '@app/commerce-storefront-api-contracts';
+import { Context, Crypto, Effect, Exit, Fiber, Layer, Logger, Schema, Tracer } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+import { Headers, HttpClient, HttpClientResponse, HttpMiddleware, HttpRouter, HttpServerResponse } from 'effect/http';
+
+import {
+  ChannelHeaderRedactionLive,
+  ChannelRequestIdentity,
+  channelPropagationHeaders,
+  resolveChannelRequestIdentity,
+} from '../../api/ingress/request-identity-seam.ts';
+import { recordChannelRequest } from '../../api/ingress/channel-telemetry.ts';
+import type { ChannelRequestRecord } from '../../api/ingress/channel-telemetry.ts';
+import { sanitizeChannelDefect } from '../../api/ingress/http-error-seam.ts';
+
+const cryptoLive = Layer.succeed(
+  Crypto.Crypto,
+  Crypto.make({
+    digest: () => Effect.die('The correlation seam hashes nothing'),
+    randomBytes: (size) => new Uint8Array(size).fill(7),
+  }),
+);
+const generated = '07070707-0707-4707-8707-070707070707';
+const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+
+const resolve = (headers: Readonly<Record<string, string>>) =>
+  resolveChannelRequestIdentity(Headers.fromInput(headers)).pipe(Effect.provide(cryptoLive));
+
+const propagated = (identity: typeof ChannelRequestIdentity.Service) =>
+  channelPropagationHeaders.pipe(Effect.provideService(ChannelRequestIdentity, identity));
+
+const credentials = {
+  authorization: 'Bearer token-secret',
+  cookie: 'a=cookie-secret',
+  'ontos-customer-session': 'a=session-secret',
+  'x-api-key': 'key-secret',
+  'x-correlation-id': 'support-42',
+};
+
+const captureSpans = () => {
+  const spans: Tracer.NativeSpan[] = [];
+  const layer = Layer.succeed(
+    Tracer.Tracer,
+    Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    }),
+  );
+  return { attributes: () => JSON.stringify(spans.map((span) => [...span.attributes])), layer };
+};
+
+// The platform records no headers by default; recording all of them is the worst configuration.
+const recordEveryHeader = () => true;
+
+describe('Commerce Storefront correlation', () => {
+  it.effect('keeps a safe supplied correlation and trace context', () =>
+    Effect.gen(function* supplied() {
+      expect(yield* resolve({ traceparent, 'x-correlation-id': 'support-42' })).toEqual({
+        correlationId: 'support-42',
+        traceparent,
+      });
+    }),
+  );
+
+  it.effect('generates a correlation for a missing or unsafe one and drops an invalid trace', () =>
+    Effect.gen(function* unsafe() {
+      for (const headers of [{}, { 'x-correlation-id': 'a b' }, { 'x-correlation-id': 'x'.repeat(129) }]) {
+        const context = yield* resolve({ ...headers, traceparent: 'not-a-trace' });
+        expect(context).toEqual({ correlationId: generated });
+        expect(Schema.is(StorefrontCorrelationIdSchema)(context.correlationId)).toBe(true);
+      }
+    }),
+  );
+
+  it.effect('never adopts a correlation that repeats a secret of the request', () =>
+    Effect.gen(function* secretEcho() {
+      const secrets = {
+        authorization: 'Bearer header.payload-part.signature-part',
+        cookie: 'commerce-portal.session_token=cookie-secret-value',
+        'ontos-customer-session': 'commerce-portal.session_token=session-secret-value',
+        'x-api-key': 'ontos-api-key-value',
+      };
+      for (const echoed of [
+        'signature-part',
+        'header.payload-part.signature-part',
+        'cookie-secret-value',
+        'session-secret-value',
+        'prefix:ontos-api-key-value',
+      ]) {
+        expect(yield* resolve({ ...secrets, 'x-correlation-id': echoed })).toEqual({ correlationId: generated });
+      }
+      expect(yield* resolve({ ...secrets, 'x-correlation-id': 'support-42' })).toEqual({
+        correlationId: 'support-42',
+      });
+    }),
+  );
+
+  it.effect('forwards nothing but the correlation and trace context', () =>
+    Effect.gen(function* forwarded() {
+      expect(yield* propagated({ correlationId: 'support-42' })).toEqual({ 'x-correlation-id': 'support-42' });
+      expect(yield* propagated({ correlationId: 'support-42', traceparent })).toEqual({
+        traceparent,
+        'x-correlation-id': 'support-42',
+      });
+    }),
+  );
+
+  it.effect('keeps credentials and query values out of the inbound request span', () =>
+    Effect.gen(function* redactedServerSpan() {
+      const spans = captureSpans();
+      const probe = HttpRouter.add('GET', '/probe', Effect.succeed(HttpServerResponse.empty()));
+      const app = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          HttpRouter.toWebHandler(
+            Layer.mergeAll(
+              probe,
+              ChannelHeaderRedactionLive,
+              Layer.succeed(HttpMiddleware.TracerHeaderFilter, recordEveryHeader),
+              spans.layer,
+            ),
+            { disableLogger: true },
+          ),
+        ),
+        (resource) => Effect.promise(() => resource.dispose()),
+      );
+      const response = yield* Effect.promise(() =>
+        app.handler(
+          new Request('https://edge.invalid/probe?email=person-secret', { headers: credentials }),
+          Context.empty(),
+        ),
+      );
+      expect(response.status).toBe(204);
+      expect(spans.attributes()).toContain('http.request.header.ontos-customer-session');
+      expect(spans.attributes()).toContain('support-42');
+      expect(spans.attributes()).not.toContain('-secret');
+    }),
+  );
+
+  it.effect('redacts the credential headers and query values of an outbound owner call', () =>
+    Effect.gen(function* redactedClientSpan() {
+      const spans = captureSpans();
+      const client = HttpClient.make((request) =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: 204 }))),
+      );
+      yield* client
+        .get('https://owner.invalid/reads/probe?email=person-secret', { headers: credentials })
+        .pipe(
+          Effect.provide(Layer.merge(ChannelHeaderRedactionLive, spans.layer)),
+          Effect.provideService(HttpClient.TracerHeaderFilter, recordEveryHeader),
+        );
+      expect(spans.attributes()).toContain('http.request.header.ontos-customer-session');
+      expect(spans.attributes()).toContain('support-42');
+      expect(spans.attributes()).not.toContain('-secret');
+    }),
+  );
+});
+
+const captureLogs = () => {
+  const entries: ReturnType<typeof Logger.formatStructured.log>[] = [];
+  const layer = Logger.layer([
+    Logger.make((options) => {
+      entries.push(Logger.formatStructured.log(options));
+    }),
+  ]);
+  return { entries, layer };
+};
+
+const record: ChannelRequestRecord = {
+  actorKind: 'retail',
+  channel: 'B2C',
+  clientPrincipalId: 'principal-1',
+  compositionRevision: 'revision-1',
+  correlationId: 'support-42',
+  latencyMillis: 12,
+  outcomeCode: 'ACTION_COMMIT_UNCONFIRMED',
+  ownerCapability: 'commerce.customer-context.add-saved-address',
+  routeKey: 'retail-profile.address.add',
+  status: 503,
+  storefrontAppId: 'storefront-1',
+  tenantId: 'tenant-1',
+};
+
+describe('Commerce Storefront safe telemetry', () => {
+  it.effect('records the declared metadata with its outcome class and nothing else', () =>
+    Effect.gen(function* declaredMetadata() {
+      const logs = captureLogs();
+      const leaking = { ...record, authorization: 'token-secret', body: { address: 'person-secret' } };
+      yield* recordChannelRequest(leaking).pipe(Effect.provide(logs.layer));
+      expect(logs.entries).toHaveLength(1);
+      expect(logs.entries[0]?.annotations).toEqual({ ...record, outcomeClass: 'commit_unconfirmed' });
+      expect(JSON.stringify(logs.entries)).not.toContain('-secret');
+    }),
+  );
+
+  it.effect('tells refusals, limits, owner outages and partial answers apart', () =>
+    Effect.gen(function* outcomeClasses() {
+      const logs = captureLogs();
+      for (const outcomeCode of [
+        'SUCCESS',
+        'PARTIAL',
+        'PROPOSAL_ACCEPTED',
+        'PROFILE_ACCESS_DENIED',
+        'REQUEST_TOO_LARGE',
+        'ASSORTMENT_VERIFICATION_UNAVAILABLE',
+        'INTERNAL_ERROR',
+      ] as const) {
+        yield* recordChannelRequest({ ...record, outcomeCode }).pipe(Effect.provide(logs.layer));
+      }
+      expect(logs.entries.map(({ annotations }) => annotations['outcomeClass'])).toEqual([
+        'success',
+        'partial',
+        'accepted',
+        'rejected',
+        'limit',
+        'owner_unavailable',
+        'defect',
+      ]);
+    }),
+  );
+
+  it.effect('drops an unusable record without logging its values or failing the request', () =>
+    Effect.gen(function* unusableRecord() {
+      const logs = captureLogs();
+      yield* recordChannelRequest({ ...record, tenantId: 'person-secret\nforged line' }).pipe(
+        Effect.provide(logs.layer),
+      );
+      expect(logs.entries).toHaveLength(1);
+      expect(JSON.stringify(logs.entries)).not.toContain('person-secret');
+    }),
+  );
+
+  it.effect('answers a defect with the sanitized internal problem and logs only reason classes', () =>
+    Effect.gen(function* sanitizedDefect() {
+      const logs = captureLogs();
+      const failure = yield* Effect.die('token-secret').pipe(
+        sanitizeChannelDefect('me.read'),
+        Effect.flip,
+        Effect.provide(logs.layer),
+        Effect.provideService(ChannelRequestIdentity, { correlationId: 'support-42' }),
+      );
+      expect(failure).toMatchObject({ code: 'INTERNAL_ERROR', correlationId: 'support-42', status: 500 });
+      expect(logs.entries.map(({ annotations }) => annotations)).toEqual([
+        { correlationId: 'support-42', reasons: ['Die'], routeKey: 'me.read' },
+      ]);
+      expect(JSON.stringify([failure, logs.entries])).not.toContain('token-secret');
+    }),
+  );
+
+  it.effect('leaves a typed failure and an interruption untouched', () =>
+    Effect.gen(function* untouched() {
+      const sanitize = sanitizeChannelDefect('me.read');
+      const identity = { correlationId: 'support-42' };
+      expect(
+        yield* Effect.fail('typed').pipe(
+          sanitize,
+          Effect.flip,
+          Effect.provideService(ChannelRequestIdentity, identity),
+        ),
+      ).toBe('typed');
+      const fiber = yield* Effect.forkChild(
+        sanitize(Effect.never).pipe(Effect.provideService(ChannelRequestIdentity, identity)),
+        { startImmediately: true },
+      );
+      yield* Fiber.interrupt(fiber);
+      expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
+    }),
+  );
+});

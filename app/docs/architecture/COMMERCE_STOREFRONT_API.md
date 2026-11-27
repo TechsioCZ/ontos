@@ -5,16 +5,18 @@ Mechanics of the `commerce-storefront-api` channel edge. Boundaries are owned by
 [ADR-0032](../../../docs/adr/0032-commerce-storefront-api-edge.md).
 
 **Status: everything here is target design unless marked _Implemented_** (design accepted, open
-domain decisions in ADR-0032). No public edge route, inbound OAuth 2.0 or channel-ingress generator
-exists yet. `path:line` references point at the
-existing mechanism being reused, relative to `app/`, as of revision `666edb33f7`.
+domain decisions in ADR-0032). No public edge route or channel-ingress generator exists yet.
+Shell's side of [Storefront Client identity](#storefront-client-identity) is _Implemented_.
+`path:line` references point at the existing mechanism being reused, relative to `app/`, as of
+revision `666edb33f7`.
 
 ## Deployment shape
 
-_Implemented_: only the unit itself, as a readiness-only api-only MicroVertical with its module
-contract and deployment topology. It declares no `api` entry, publishes no storefront route, has no
-public contracts package and does not call the module-state gate. The rest of this section is target
-design.
+_Implemented_: the unit itself, as a readiness-only api-only MicroVertical with its module contract
+and deployment topology, the `packages/commerce-storefront-api-contracts` error catalogue, Problem
+Details, notices and request headers, and unmounted ingress modules (`api/ingress/`). The unit
+declares no `api` entry, publishes no storefront route and does not call the module-state gate. The
+rest of this section is target design.
 
 | Fact           | Value                                                                   |
 | -------------- | ----------------------------------------------------------------------- |
@@ -34,11 +36,11 @@ with its real access class (`read` or `write`).
 
 [Module Entrypoints](./MODULE_ENTRYPOINTS.md) requires the server gate, so the edge evaluates each
 admitted route against Current state of the token's Tenant. There is no rule exception. Shell checks
-edge module state with the same real access class: `read` at token issuance, and on every exchange
-the access of the edge entrypoint the exchange names, resolved from the admitted edge manifest.
-Today delegation checks both modules for `read` only
-(`apps/shell-super-app/api/auth/gateway-delegation-issuer.ts:663`) and the external-identity route
-checks no module state.
+edge module state. _Implemented_: it requires state allowing `read` at token issuance and on every
+exchange that presents the access token, delegated or external. Not implemented: checking a write
+entrypoint's own access class on exchange. An exchange names no entrypoint, and no edge entrypoint
+is published yet, so the request field and the manifest lookup come with the first write route.
+Until then the edge's own server gate is what enforces the write class.
 
 ### Contract prerequisites
 
@@ -87,49 +89,58 @@ Action or Read runtime. Generator tests cover compile, overwrite, traversal and 
 `authenticated_principal` is truthful: the edge decides no Permission; Shell delegation and the
 receiving owner do.
 
-The fourth gateway issuer (the token endpoint) is not generator work. The inventory check requires
-exactly three today (same script, line 4887), so it changes together with the Shell handler.
+The fourth gateway issuer (the token endpoint) is not generator work. _Implemented_: the inventory
+check requires exactly the four issuers and that the token group is mounted with its boundary.
 
 ## Storefront Client identity
 
+_Implemented_ in Shell (`apps/shell-super-app/api/auth/storefront-client/`). Operator steps:
+[Storefront Client credentials](../../../docs/runbooks/commerce-storefront-client-credentials.md).
+
 ### Credential and binding
 
-A Storefront Client is a Tenant-scoped `service` Principal with a managed API key, using the
-_Implemented_ create, issue, rotate and status operations of Shell identity. `client_id` is the
-Principal ID; `client_secret` is the API key. Rotation changes the secret and keeps `client_id`.
+A Storefront Client is a Tenant-scoped `service` Principal with a managed API key, using the create,
+issue, rotate and status operations of Shell identity. `client_id` is the Principal ID;
+`client_secret` is the API key. Rotation changes the secret and keeps `client_id`.
 
 Shell owns the binding, as required deployment configuration `ONTOS_STOREFRONT_CLIENT_BINDINGS`
-(same pattern as `ONTOS_GATEWAY_MODULE_BINDINGS`,
-`apps/shell-super-app/api/auth/gateway-delegation-policy.ts:60`; `[]` when none):
+(`[]` when none):
 
 ```text
 { tenantId, principalId, storefrontAppId, sellingLegalEntityIds: [..] }
 ```
 
-Decoding rejects a repeated `principalId` or `(tenantId, storefrontAppId)`. Allowed Channels,
-lifecycle and effective interval are not copied: Storefront Registry answers them per request.
+Identifiers are canonical lower-case. Decoding rejects an unknown member and a repeated
+`principalId` or `(tenantId, storefrontAppId)`. Allowed Channels, lifecycle and effective interval
+are not copied: Storefront Registry answers them per request.
 
-Each bound Principal also needs an active Core workload binding for the _Implemented_ key
-`commerce.storefront-client` (`packages/core-runtime/src/install/stage-accounts-file.ts:53`),
-provisioned through the stage accounts file or local seed.
+Each bound Principal also needs an active Core workload binding for the key
+`commerce.storefront-client` (`packages/core-runtime/src/install/stage-accounts-file.ts:53`).
 
-A storefront client's API key is accepted **only** by the token endpoint. The direct API-key gateway,
-delegated gateway and external-identity routes refuse it as `x-api-key`, so the secret cannot reach
-an owner or mint a customer context around the edge. This token-only status does not come from the
-removable configuration entry: it applies to any Principal that holds, or ever held, a
-`commerce.storefront-client` workload binding. Binding rows survive revocation, but Core today reads
-only active keys (`packages/core-runtime/src/access/workloads/bindings.ts:57`), so this needs a new
-Core read. Such a Principal therefore also loses direct calls to enrollment Actions.
+A storefront client's API key is accepted **only** by the token endpoint. The direct API-key gateway
+(Symmy and Payment relays included), the delegated gateway caller and the external-identity routes
+refuse it with 403, so the secret cannot reach an owner or mint a customer context around the edge.
+This token-only status does not come from the removable configuration entry: it applies to any
+Principal that holds, or ever held, a `commerce.storefront-client` workload binding. Binding rows
+survive revocation, and Shell reads all of them for the Principal, as it already reads the registry
+for registered-workload evidence; Core is unchanged. Such a Principal therefore also loses direct
+calls to enrollment Actions. A failed read is 503, never an allow.
+
+**Open gap.** Only stage bootstrap and the local seed can register this workload binding, and no
+operator API revokes one. Outside stage, enrolment needs an approved path first. Until then, key
+revocation and disabling the Principal are the operator's revocations.
 
 Rotation can answer `cleanupPending: true`
-(`apps/shell-super-app/api/auth/identity-lifecycle.ts:366`). The old secret may then still obtain
-tokens. Rotation is complete only after a status read shows the old binding revoked with no pending
-cleanup.
+(`apps/shell-super-app/api/auth/identity-lifecycle.ts:366`). While the old Core auth binding is
+still active, the old secret may still obtain tokens; once it is revoked the old secret is refused
+even if the provider key is still enabled. Rotation is complete only after a status read shows the
+old binding revoked with no pending cleanup.
 
 ### Token endpoint
 
 `POST /shell-super-app-api/auth/oauth2/token`, `application/x-www-form-urlencoded` declared on the
-HttpApi payload (no manual parsing), `Cache-Control: no-store`.
+HttpApi payload (`packages/shared-contracts/src/storefront-client-token.ts`), `Cache-Control:
+no-store`. Server-to-server only: Shell emits no CORS permission for it.
 
 | Input                  | Rule                                                                    |
 | ---------------------- | ----------------------------------------------------------------------- |
@@ -137,35 +148,53 @@ HttpApi payload (no manual parsing), `Cache-Control: no-store`.
 | `grant_type`           | `client_credentials`                                                    |
 | `scope`                | not supported; present gives `invalid_scope`                            |
 | `legal_entity_id`      | extension; must be in the binding. Optional only when it lists one      |
+| `client_secret`        | refused (`invalid_request`); a `client_id` differing from Basic too     |
+| other parameters       | ignored (RFC 6749 3.2); a repeated declared parameter is invalid        |
 
-The endpoint is reachable without prior authentication and managed keys have no provider rate limit
-(`apps/shell-super-app/api/auth/api-key-service.ts:250`). Required configuration, with no unlimited
-default, bounds the body before form decoding and the request and failed-attempt rate before key
-verification.
+The endpoint is reachable without prior authentication and managed keys have no provider rate limit.
+Required configuration `ONTOS_STOREFRONT_TOKEN_LIMITS`, with no unlimited default, bounds the body
+before form decoding, the request rate per source and in total, and failed authentications per
+source before key verification (an attempt takes its slot first and gives it back unless
+authentication failed). The source is the hop the declared number of trusted proxies appended to
+`x-forwarded-for`. At least one hop is required, because the server runtime gives Shell no peer
+address; requests without that hop share a budget. Counters are per Shell instance.
+
+The BFF framework reads a whole JSON body before any route middleware runs. A server pre-middleware
+(`apps/shell-super-app/server/modern.server.ts`) therefore takes the body of anything but a form off
+this path unread; the endpoint's boundary then counts and refuses the request as `invalid_request`.
 
 Success: `{ "access_token", "token_type": "Bearer", "expires_in": 300 }`. No refresh token.
 
 Failures carry both the RFC 6749 `error` member and Problem Details members, served as
-`application/problem+json` per [Errors](./ERRORS.md): `invalid_request` and
-`unsupported_grant_type` and `invalid_scope` (400), `invalid_client` (401 with
-`WWW-Authenticate: Basic`), `unauthorized_client` (400: not a bound client),
-`temporarily_unavailable` (503). A client that insists on `application/json` for OAuth errors needs
-adapting.
+`application/problem+json` per [Errors](./ERRORS.md):
 
-Issuance: verify the key and resolve its Principal binding; require principal kind `service`,
-`client_id` equal to that Principal, not a module credential, one configuration entry, an active
-`commerce.storefront-client` binding, and edge module state allowing `read`. The company must be in
-the configuration entry and active in the Tenant. `validateAuthorizedLegalEntity` is not used: a
-workload on its own request selects no company
-(`packages/core-runtime/src/access/enforcement/service.ts:1155`).
+| Status | `error`                   | Cause                                                                |
+| ------ | ------------------------- | -------------------------------------------------------------------- |
+| 400    | `invalid_request`         | malformed, oversized or wrong media type; company missing or unbound |
+| 400    | `unsupported_grant_type`  | another grant                                                        |
+| 400    | `invalid_scope`           | any `scope`                                                          |
+| 400    | `unauthorized_client`     | authenticated, but not a Current bound client                        |
+| 401    | `invalid_client`          | authentication failed; `WWW-Authenticate: Basic`                     |
+| 429    | `temporarily_unavailable` | a limit; `Retry-After`                                               |
+| 503    | `temporarily_unavailable` | an authority or configuration is unreadable, or a defect             |
+
+A client that insists on `application/json` for OAuth errors needs adapting.
+
+Issuance: verify the key and resolve its Principal binding; require `client_id` equal to that
+Principal, not a module credential, principal kind `service`, one configuration entry, an active
+`commerce.storefront-client` binding, a company that is in the entry and active in the Tenant, edge
+module state allowing `read`, and an admitted Shell release containing the edge.
+`validateAuthorizedLegalEntity` is not used: a workload on its own request selects no company
+(`packages/core-runtime/src/access/enforcement/service.ts:1155`). Shell does not ask Storefront
+Registry, so a suspended application still obtains tokens; the edge refuses its requests.
 
 ### Token format and validation
 
 The token is the existing Ed25519 gateway assertion (version 2), audience
 `commerce-storefront-api`, lifetime 300 s
-(`packages/shared-contracts/src/gateway-context.ts:43`), pinned to the admitted Composition
-revision and target build. Its principal carries `authMethod: api_key`, the staff namespace,
-`tenantId`, `principalId`, `legalEntityId` and `trustedStorefrontId = storefrontAppId`.
+(`packages/shared-contracts/src/gateway-context.ts`), pinned to the admitted Composition revision
+and target build. Its principal carries `authMethod: api_key`, the staff namespace, `tenantId`,
+`principalId`, `legalEntityId` and `trustedStorefrontId = storefrontAppId`.
 
 Only Shell sets `trustedStorefrontId`: Core accepts it solely from a verified gateway assertion
 (`packages/core-runtime/src/auth/system-principal-context-provenance.ts:679`) and requires a Legal
@@ -173,40 +202,36 @@ Entity with it (`packages/core-runtime/src/actions/principal-context.ts:79`). Th
 token names one Selling Legal Entity. Core rules are unchanged.
 
 A staff-namespace assertion for this audience could otherwise come from another issuance path.
-Therefore:
+Therefore, all _Implemented_:
 
-- the version 2 claims gain a dedicated access-token claim, set only by a private issuance path of
-  the token endpoint (claim decoding is strict, so the schema changes);
-- Shell refuses audience `commerce-storefront-api` on every other issuance path, as it does for the
-  Symmy audience (`apps/shell-super-app/api/auth/gateway-issuer.ts:170`);
-- the edge verifies signature, issuer, audience, expiry, build and revision without redeeming, and
-  requires version 2, no `act`, the claim, `api_key`, `legalEntityId` and `trustedStorefrontId`.
-  _Implemented_: the shared verifier's non-consuming `verifyAssertionClaims`
-  (`packages/gateway-principal-verifier/src/server.ts`) returns the principal, version, actor and
-  workload. It does not return the access-token claim, which does not exist yet;
+- the version 2 claims carry `tokenUse: storefront_client_access`, set only by the token endpoint's
+  private issuance wrapper; the schema admits it only with this audience, `api_key`, a company and a
+  Storefront;
+- Shell refuses audience `commerce-storefront-api` on every other issuance path;
+- the shared verifier's non-consuming `verifyAssertionClaims`
+  (`packages/gateway-principal-verifier/src/server.ts`) returns `tokenUse`, and its `verify` and
+  `verifyAndRedeem` refuse an assertion that carries it;
 - Shell applies the same requirement when the token arrives as `channelClient` or `Assertion`.
 
-Every downstream assertion is single-use and redeemed by its owner. An API key presented to the edge
-is refused.
+Target for the edge: verify signature, issuer, audience, expiry, build and revision without
+redeeming, and require version 2, no `act`, the claim, `api_key`, `legalEntityId` and
+`trustedStorefrontId`. Every downstream assertion is single-use and redeemed by its owner. An API
+key presented to the edge is refused.
 
 ### Revocation on the next request
 
-Every authenticated request makes at least one Shell exchange carrying the token. Each exchange,
-delegated or external, rechecks the key's enabled state and expiry and the Principal binding
-(_Implemented_ for delegation,
-`apps/shell-super-app/api/auth/gateway-delegation-authentication.service.ts:16`), and additionally
-the configured client binding (Principal, Tenant, `storefrontAppId`, company), the active workload
-binding and the module states. The edge then reads Current registration. So key revocation or
-rotation, Principal suspension, workload revocation, module deactivation, application suspension and
-Channel withdrawal all stop the next request. Individual access tokens are not revocable; their
-credential is.
+Every authenticated request makes at least one Shell exchange carrying the token. _Implemented_:
+each exchange, delegated or external, rechecks the key's enabled state and expiry, the Principal
+binding, the configured client binding (Principal, Tenant, `storefrontAppId`, company), the active
+workload binding, the company and edge module state. A dead credential answers
+`authentication_required` (401), every other refusal `forbidden` (403), an unreadable fact 503. The
+edge then reads Current registration. So key revocation or rotation, Principal suspension, workload
+revocation, module deactivation, application suspension and Channel withdrawal all stop the next
+request. Individual access tokens are not revocable; their credential is.
 
-_Implemented_: a failed API-key store call during key verification is reported as an unavailable
-provider, no longer as an invalid key (401).
-
-Required Shell change: in the delegated exchange a dead credential is indistinguishable from a
-refused one. It must answer `authentication_required` and `forbidden` distinctly; a resolver outage
-already answers `unavailable`.
+The full recheck applies to the exchange that presents the access token. A later owner-to-owner hop
+relays the single-use delegated assertion and rechecks the credential only, as for any API-key
+subject.
 
 ## Request admission
 
@@ -274,13 +299,13 @@ answer, and redirects are not followed.
    credential, the access token as `channelClient`, the cookie as `sessionCredential`, the subject,
    the token's `legalEntityId` and the owner audience.
 
-Required changes to that _Implemented_ route
-(`apps/shell-super-app/api/auth/external-identity/index.ts:960`):
+_Implemented_ on that route
+(`apps/shell-super-app/api/auth/external-identity/index.ts`,
+`.../external-identity/channel-client.ts`):
 
-- _Implemented_: every Commerce-namespace gateway-context issuance requires a `sessionCredential`.
-  It is forwarded to Commerce verification, which must resolve it to exactly the claimed session and
-  subject. The requirement must keep holding with `channelClient`. No production caller of the route
-  was found in this repository;
+- every Commerce-namespace gateway-context issuance requires a `sessionCredential`. It is forwarded
+  to Commerce verification, which must resolve it to exactly the claimed session and subject, with
+  or without `channelClient`. No production caller of the route was found in this repository;
 - a Principal with the `commerce.storefront-client` workload reaches the route only as
   `channelClient`, and `legalEntityId` is then mandatory;
 - with `channelClient`, the `x-api-key` must be the module credential of the token's audience. The
@@ -293,7 +318,7 @@ Required changes to that _Implemented_ route
 - `legalEntityId` must equal the token's, and Shell copies the token's `trustedStorefrontId` onto
   the customer assertion;
 - `channelClient` and `sessionCredential` are redacted schema fields, as `sourceAssertion` already
-  is (_Implemented_ for `sessionCredential` only).
+  is.
 
 Core then maps the subject to a Current Principal Auth Binding in that Tenant, and Shell checks the
 customer's access to the Selling Legal Entity. The customer assertion has no actor claim: the owner

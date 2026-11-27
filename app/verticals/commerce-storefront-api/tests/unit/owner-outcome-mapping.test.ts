@@ -1,0 +1,298 @@
+import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
+import { ACTION_CORE_ERROR_TAGS } from '@app/core-runtime';
+import { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts/current-pricing-decision';
+import { Effect } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+
+import {
+  mapActionErrorTag,
+  mapAssortmentVisibility,
+  mapAvailabilityDecision,
+  mapCatalogProductPresence,
+  mapOwnerActionProblem,
+  mapOwnerDeadline,
+  mapPricingOutcome,
+} from '../../api/ingress/owner-outcome-mapping.ts';
+import type { ActionErrorFailure } from '../../api/ingress/owner-outcome-mapping.ts';
+
+describe('Pricing outcome mapping', () => {
+  const expected = {
+    NO_APPLICABLE_PRICE: 'PRICE_NOT_APPLICABLE',
+    PRICE_RESOLVED: null,
+    PRICING_CONFIGURATION_ERROR: 'PRICE_CONFIGURATION_ERROR',
+    PRICING_CONFLICT: 'PRICE_CONTEXT_CONFLICT',
+    PRICING_INDETERMINATE: 'PRICE_TEMPORARILY_UNAVAILABLE',
+    PRICING_STALE: 'PRICE_STALE',
+  };
+
+  it('covers exactly the six outcomes of the owner contract and keeps them distinct', () => {
+    const outcomes = CurrentPricingDecisionResponseSchema.members.map((member) => member.fields.outcome.literal);
+    expect(outcomes.toSorted()).toEqual(Object.keys(expected).toSorted());
+    for (const outcome of outcomes) {
+      const code = expected[outcome];
+      expect(mapPricingOutcome(outcome)).toEqual(
+        code === null ? { status: 'RESOLVED' } : { noticeCode: code, status: 'UNRESOLVED' },
+      );
+    }
+  });
+
+  it('never turns an unknown answer into a price', () => {
+    for (const outcome of ['', 'price_resolved', 'PRICE_RESOLVED ', 'constructor', '__proto__', 'toString']) {
+      expect(mapPricingOutcome(outcome)).toEqual({
+        noticeCode: 'PRICE_TEMPORARILY_UNAVAILABLE',
+        status: 'UNRESOLVED',
+      });
+    }
+  });
+});
+
+describe('Availability outcome mapping', () => {
+  const outcomes = ['AVAILABLE', 'UNAVAILABLE', 'INDETERMINATE', 'LATER_OUTCOME'];
+  const authorities = ['CURRENT_EXACT_USE', 'INFORMATIONAL_ONLY', 'HISTORICAL_ONLY', 'UNPROVEN', 'LATER_AUTHORITY'];
+  const currentness = ['OWNER_VERIFIED_CURRENT', 'INDETERMINATE', 'LATER_CURRENTNESS'];
+  const combinations = outcomes.flatMap((outcome) =>
+    authorities.flatMap((authority) => currentness.map((state) => ({ authority, currentness: state, outcome }))),
+  );
+
+  it('decides from outcome, authority and currentness together', () => {
+    const resolved: string[] = [];
+    const negative: string[] = [];
+    for (const decision of combinations) {
+      const component = mapAvailabilityDecision(decision);
+      const label = `${decision.outcome}/${decision.authority}/${decision.currentness}`;
+      if (component.status === 'RESOLVED') {
+        resolved.push(label);
+      } else if (component.noticeCode === 'PRODUCT_NOT_AVAILABLE') {
+        negative.push(label);
+      } else {
+        expect(component.noticeCode).toBe('AVAILABILITY_INDETERMINATE');
+      }
+    }
+    expect(resolved).toEqual([
+      'AVAILABLE/CURRENT_EXACT_USE/OWNER_VERIFIED_CURRENT',
+      'AVAILABLE/INFORMATIONAL_ONLY/OWNER_VERIFIED_CURRENT',
+    ]);
+    // Only an owner-proven negative for the exact use may say that the product is not available.
+    expect(negative).toEqual(['UNAVAILABLE/CURRENT_EXACT_USE/OWNER_VERIFIED_CURRENT']);
+  });
+
+  it('keeps an informational answer informational and an unanswered owner indeterminate', () => {
+    expect(
+      mapAvailabilityDecision({
+        authority: 'INFORMATIONAL_ONLY',
+        currentness: 'OWNER_VERIFIED_CURRENT',
+        outcome: 'AVAILABLE',
+      }),
+    ).toEqual({ authority: 'INFORMATIONAL_ONLY', status: 'RESOLVED' });
+    expect(mapAvailabilityDecision()).toEqual({
+      noticeCode: 'AVAILABILITY_INDETERMINATE',
+      status: 'UNRESOLVED',
+    });
+  });
+});
+
+describe('Product admission mapping', () => {
+  it('admits only an explicit ELIGIBLE visibility', () => {
+    expect(mapAssortmentVisibility('ELIGIBLE')).toEqual({ admitted: true });
+    expect(mapAssortmentVisibility('INELIGIBLE')).toEqual({
+      admitted: false,
+      cause: { code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' },
+    });
+    for (const outcome of ['INDETERMINATE', 'eligible', '', 'constructor']) {
+      expect(mapAssortmentVisibility(outcome)).toEqual({
+        admitted: false,
+        cause: { code: 'ASSORTMENT_VERIFICATION_UNAVAILABLE' },
+      });
+    }
+  });
+
+  it('admits only a Catalog product that was found', () => {
+    expect(mapCatalogProductPresence('FOUND')).toEqual({ admitted: true });
+    for (const presence of ['UNAVAILABLE', 'LATER_PRESENCE', '']) {
+      expect(mapCatalogProductPresence(presence)).toEqual({
+        admitted: false,
+        cause: { code: 'PRODUCT_DATA_UNAVAILABLE' },
+      });
+    }
+  });
+
+  it.effect('answers a hidden and an absent product identically', () =>
+    Effect.gen(function* hiddenAndAbsent() {
+      const hidden = mapAssortmentVisibility('INELIGIBLE');
+      const absent = mapCatalogProductPresence('ABSENT');
+      expect(absent).toEqual(hidden);
+      expect(hidden.admitted).toBe(false);
+      const answers = yield* Effect.forEach(
+        [hidden, absent].flatMap((admission) => (admission.admitted ? [] : [admission.cause])),
+        (cause) => makeStorefrontProblem(cause, 'correlation-1'),
+        { concurrency: 1 },
+      );
+      expect(answers).toHaveLength(2);
+      expect(answers[1]).toEqual(answers[0]);
+    }),
+  );
+});
+
+describe('Action failure mapping', () => {
+  const internal = { code: 'INTERNAL_ERROR' };
+  const unavailable = { code: 'ACTION_SERVICE_UNAVAILABLE', retryable: true, status: 503 };
+  const denied = { code: 'ACTION_PERMISSION_DENIED' };
+  /** An owner refusing the edge's assertion chain is the platform's failure, never the customer's login. */
+  const assertionRefused = { code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 };
+  const unconfirmed = { code: 'ACTION_COMMIT_UNCONFIRMED' };
+  const cases: readonly (readonly [ActionErrorFailure, object])[] = [
+    [{ _tag: 'ActionPayloadValidationError' }, { code: 'ACTION_INVALID_INPUT', status: 400 }],
+    [{ _tag: 'ActionResultValidationError' }, internal],
+    [{ _tag: 'ActionTrustedContextValidationError' }, assertionRefused],
+    [{ _tag: 'ActionIdempotencyKeyRequired' }, { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED' }],
+    [{ _tag: 'ActionPermissionDenied', code: 'action_permission_denied' }, denied],
+    [{ _tag: 'ActionPermissionDenied', code: 'action_approval_required' }, { code: 'ACTION_APPROVAL_REQUIRED' }],
+    [{ _tag: 'ActionPermissionCheckError' }, unavailable],
+    [
+      { _tag: 'ActionAlreadyCommitted', invocationId: 'invocation-1' },
+      { code: 'ACTION_ALREADY_COMMITTED', invocationId: 'invocation-1' },
+    ],
+    [{ _tag: 'ActionRequestHashConflict' }, { code: 'ACTION_IDEMPOTENCY_CONFLICT' }],
+    [{ _tag: 'ActionInvocationNotFound' }, unconfirmed],
+    [{ _tag: 'ActionInvocationPersistenceError' }, unavailable],
+    [{ _tag: 'ActionInvocationStateError' }, { code: 'ACTION_REVISION_CONFLICT' }],
+    [{ _tag: 'ActionCollectorError' }, internal],
+    [{ _tag: 'ActionHandlerExecutionError' }, internal],
+    [{ _tag: 'ActionPolicyDenied', semantics: 'forbidden' }, denied],
+    [{ _tag: 'ActionPolicyDenied', semantics: 'conflict' }, { code: 'ACTION_REVISION_CONFLICT' }],
+    [
+      { _tag: 'ActionPolicyDenied', semantics: 'ineligible' },
+      { code: 'ACTION_INVALID_INPUT', status: 422 },
+    ],
+    [{ _tag: 'ActionPolicyEvaluationError' }, unavailable],
+    [{ _tag: 'ActionTransactionError' }, unavailable],
+    [
+      { _tag: 'ActionCommitIndeterminate', invocationId: 'invocation-1' },
+      { code: 'ACTION_COMMIT_UNCONFIRMED', invocationId: 'invocation-1' },
+    ],
+    [{ _tag: 'ModuleStateDeniedError' }, denied],
+    [{ _tag: 'ModuleStateCheckUnavailableError' }, unavailable],
+    [{ _tag: 'OperationAuthenticationRequired' }, assertionRefused],
+    [{ _tag: 'OperationContextDenied' }, denied],
+    [{ _tag: 'OperationContextInvalid' }, denied],
+    [{ _tag: 'OperationContextUnavailable' }, unavailable],
+  ];
+
+  it.effect('maps every Core Action error tag to a declared public problem', () =>
+    Effect.gen(function* everyTag() {
+      const tags = new Set<string>(cases.map(([failure]) => failure._tag));
+      expect(ACTION_CORE_ERROR_TAGS.filter((tag) => !tags.has(tag))).toEqual([]);
+      for (const [failure, cause] of cases) {
+        expect(mapActionErrorTag(failure)).toEqual(cause);
+        yield* makeStorefrontProblem(mapActionErrorTag(failure), 'correlation-1');
+      }
+    }),
+  );
+
+  it('reports an unrecognized tag as an unconfirmed commit', () => {
+    const known: ActionErrorFailure = { _tag: 'ModuleStateDeniedError' };
+    const later = Object.assign(known, { _tag: 'ActionLaterError' });
+    expect(mapActionErrorTag(later)).toEqual({ code: 'ACTION_COMMIT_UNCONFIRMED' });
+  });
+
+  it('keeps the owner recovery of a committed and an indeterminate change', () => {
+    expect(mapOwnerActionProblem({ category: 'already_committed', invocationId: 'invocation-1' }, 'other')).toEqual({
+      code: 'ACTION_ALREADY_COMMITTED',
+      invocationId: 'invocation-1',
+    });
+    expect(mapOwnerActionProblem({ category: 'commit_indeterminate', invocationId: 'invocation-1' }, 'other')).toEqual({
+      code: 'ACTION_COMMIT_UNCONFIRMED',
+      invocationId: 'invocation-1',
+    });
+  });
+
+  it('maps the owner codes named by #1423', () => {
+    const owner = [
+      ['other', 'conflict', 'action_request_hash_conflict', 'ACTION_IDEMPOTENCY_CONFLICT'],
+      ['other', 'conflict', 'action_invocation_state_invalid', 'ACTION_REVISION_CONFLICT'],
+      ['other', 'conflict', 'saved_address_conflict', 'ACTION_REVISION_CONFLICT'],
+      ['other', 'forbidden', 'action_approval_required', 'ACTION_APPROVAL_REQUIRED'],
+      ['other', 'forbidden', 'action_permission_denied', 'ACTION_PERMISSION_DENIED'],
+      ['invitation', 'ineligible', 'grantor_not_authorized', 'INVITATION_NOT_AUTHORIZED'],
+      ['invitation', 'ineligible', 'permission_not_delegable', 'INVITATION_NOT_AUTHORIZED'],
+      ['invitation', 'ineligible', 'administrative_scope_exceeded', 'INVITATION_NOT_AUTHORIZED'],
+      ['invitation', 'ineligible', 'invitation_expired', 'INVITATION_EXPIRED'],
+      ['other', 'ineligible', 'privacy_action_rejected', 'CONSENT_UPDATE_REJECTED'],
+      ['other', 'ineligible', 'saved_address_reconciliation_required', 'SAVED_ADDRESS_RECONCILIATION_REQUIRED'],
+    ] as const;
+    for (const [operation, category, code, publicCode] of owner) {
+      expect(mapOwnerActionProblem({ category, code }, operation)).toEqual({ code: publicCode });
+    }
+    expect(mapOwnerActionProblem({ category: 'rate_limited', code: 'invitation_rate_limited' }, 'invitation')).toEqual({
+      code: 'ACTION_RATE_LIMITED',
+      retryable: false,
+    });
+  });
+
+  it('never answers an access grant or revocation as an invitation', () => {
+    const ineligible = { code: 'ACTION_INVALID_INPUT', status: 422 };
+    const access = [
+      ['grantor_not_authorized', denied],
+      ['administrative_scope_exceeded', denied],
+      ['permission_not_delegable', ineligible],
+      ['invitation_expired', ineligible],
+    ] as const;
+    for (const [code, cause] of access) {
+      expect(mapOwnerActionProblem({ category: 'ineligible', code }, 'other')).toEqual(cause);
+    }
+  });
+
+  it('answers an unknown invocation identically from Core and from an owner', () => {
+    const owner = mapOwnerActionProblem({ category: 'not_found', code: 'action_invocation_not_found' }, 'other');
+    expect(owner).toEqual(unconfirmed);
+    expect(mapActionErrorTag({ _tag: 'ActionInvocationNotFound' })).toEqual(owner);
+  });
+
+  it('answers each declared owner category without a more specific code', () => {
+    const categories = [
+      ['authentication', assertionRefused],
+      ['forbidden', denied],
+      ['conflict', { code: 'ACTION_REVISION_CONFLICT' }],
+      ['ineligible', { code: 'ACTION_INVALID_INPUT', status: 422 }],
+      ['invalid', { code: 'ACTION_INVALID_INPUT', status: 400 }],
+      ['not_found', { code: 'CUSTOMER_DATA_NOT_FOUND' }],
+      ['precondition', { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED' }],
+      ['internal', internal],
+    ] as const;
+    for (const [category, cause] of categories) {
+      expect(mapOwnerActionProblem({ category }, 'other')).toEqual(cause);
+    }
+  });
+
+  it('passes the owner retry hint of a proven unavailability and trusts no other unavailable code', () => {
+    expect(
+      mapOwnerActionProblem(
+        { category: 'unavailable', code: 'action_permission_check_failed', retryable: true },
+        'other',
+      ),
+    ).toEqual(unavailable);
+    expect(mapOwnerActionProblem({ category: 'timeout', code: 'address_book_unavailable' }, 'other')).toEqual({
+      code: 'ACTION_SERVICE_UNAVAILABLE',
+      retryable: false,
+      status: 504,
+    });
+    for (const code of ['OUTCOME_INDETERMINATE', 'DEPENDENCY_UNAVAILABLE', 'later_code', 'constructor', undefined]) {
+      expect(mapOwnerActionProblem({ category: 'unavailable', code, retryable: true }, 'other')).toEqual({
+        code: 'ACTION_COMMIT_UNCONFIRMED',
+      });
+    }
+    const known: Parameters<typeof mapOwnerActionProblem>[0] = { category: 'invalid' };
+    const later = Object.assign(known, { category: 'later_category' });
+    expect(mapOwnerActionProblem(later, 'other')).toEqual({ code: 'ACTION_COMMIT_UNCONFIRMED' });
+  });
+
+  it('never claims that a sent change did not happen when the deadline passes', () => {
+    expect(mapOwnerDeadline('read')).toEqual({ code: 'OWNER_SERVICE_TIMEOUT' });
+    expect(mapOwnerDeadline('action_not_sent')).toEqual({
+      code: 'ACTION_SERVICE_UNAVAILABLE',
+      retryable: false,
+      status: 504,
+    });
+    expect(mapOwnerDeadline('action_sent')).toEqual({ code: 'ACTION_COMMIT_UNCONFIRMED' });
+  });
+});

@@ -18,7 +18,9 @@
     "test:unit": "rstest --project unit"
   },
   "dependencies": {
+    "@app/commerce-storefront-api-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
+    "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@effect/opentelemetry": "4.0.7",
     "@modern-js/backend-federation-contracts": "catalog:ultramodern",
