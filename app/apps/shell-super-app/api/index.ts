@@ -355,6 +355,16 @@ import { SHELL_HOST_APP_ID } from '@app/core-runtime/sdk/core';
 import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/server';
 import { authenticateHostedOperation, hostedOperationProblems } from './core-hosted-operations.ts';
 import { ShellGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.service.ts';
+import { StorefrontClientAdmission } from './auth/storefront-client/admission.ts';
+import { StorefrontClientAdmissionLive } from './auth/storefront-client/admission.service.ts';
+import { StorefrontClientTokenThrottleLive } from './auth/storefront-client/limits.ts';
+import { failTokenRefusal, unavailableTokenProblem } from './auth/storefront-client/problems.ts';
+import { issueStorefrontClientToken } from './auth/storefront-client/token.ts';
+import {
+  requireStorefrontClientTokenLimits,
+  storefrontClientTokenBoundaryLayer,
+  storefrontClientTokenRequestSource,
+} from './auth/storefront-client/transport.ts';
 import {
   ShellGovernedReads,
   createShellGovernedReadsLayer,
@@ -2030,6 +2040,41 @@ const delegationNamespaceRegistryEffect = loadGatewayModuleCredentialBindings.pi
   Effect.mapError(delegationUnavailable),
 );
 
+/**
+ * A storefront client's API key is accepted only by the token endpoint, so its secret can neither reach an owner nor
+ * mint a customer context around the Commerce Storefront API.
+ */
+const refuseStorefrontClientKey = Effect.fn('ShellGateway.refuseStorefrontClientKey')(
+  function* refuseStorefrontClientKey(identity: { readonly principalId: string; readonly tenantId: string }) {
+    const storefrontClient = yield* (yield* StorefrontClientAdmission)
+      .isStorefrontClient(identity)
+      .pipe(
+        Effect.catchTag('StorefrontClientUnavailable', () =>
+          failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem()),
+        ),
+      );
+    return storefrontClient ? yield* failApiKeyGatewayProblem(gatewayForbiddenProblem()) : yield* Effect.void;
+  },
+);
+
+/** The same refusal for the delegated caller; what else is wrong with the key is the delegation's own decision. */
+const refuseStorefrontClientCaller = Effect.fn('ShellGateway.refuseStorefrontClientCaller')(
+  function* refuseStorefrontClientCaller(providerKeyId: string) {
+    const identity = yield* (yield* PrincipalResolver).resolveBetterAuthApiKey(providerKeyId).pipe(
+      Effect.map(Option.some),
+      Effect.catch((error) =>
+        Predicate.isTagged(error, 'PrincipalResolverUnavailableError')
+          ? failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())
+          : Effect.succeedNone,
+      ),
+    );
+    if (Option.isSome(identity)) {
+      yield* refuseStorefrontClientKey(identity.value);
+    }
+    return yield* Effect.void;
+  },
+);
+
 const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrincipal')(function* resolveApiKeyPrincipal(
   rawKey: string | undefined,
   requestedLegalEntityId: string | undefined,
@@ -2054,6 +2099,7 @@ const resolveApiKeyGatewayPrincipal = Effect.fn('ShellGateway.resolveApiKeyPrinc
   const identity = yield* resolver
     .resolveBetterAuthApiKey(verified.providerKeyId)
     .pipe(Effect.catch((error) => pipe(error, principalResolutionGatewayProblem, failApiKeyGatewayProblem)));
+  yield* refuseStorefrontClientKey(identity);
   let legalEntityId: string | undefined;
   const apiKeyContextRef = `better-auth-api-key:${verified.providerKeyId}`;
   if (requestedLegalEntityId !== undefined) {
@@ -2423,6 +2469,7 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
         const verified = yield* keys
           .verify(rawKey)
           .pipe(Effect.catch((error) => failApiKeyGatewayProblem(apiKeyProviderGatewayProblem(error))));
+        yield* refuseStorefrontClientCaller(verified.providerKeyId);
         const delegationNamespaceRegistry = yield* delegationNamespaceRegistryEffect.pipe(
           Effect.catchTag('GatewayDelegationError', () =>
             failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem()),
@@ -2465,6 +2512,40 @@ const gatewayContextGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'ga
         ),
       ),
     ),
+);
+
+const issueStorefrontClientTokenHandler = Effect.fn('ShellStorefrontClientToken.handle')(function* handle({
+  headers,
+  payload,
+  request,
+}: {
+  readonly headers: { readonly authorization?: Redacted.Redacted };
+  readonly payload: Parameters<typeof issueStorefrontClientToken>[0]['payload'];
+  readonly request: HttpServerRequest.HttpServerRequest;
+}) {
+  const limits = yield* requireStorefrontClientTokenLimits;
+  return yield* issueStorefrontClientToken({
+    authorization: headers.authorization,
+    limits,
+    payload,
+    source: storefrontClientTokenRequestSource(request, limits),
+  }).pipe(Effect.catchTag('StorefrontClientTokenRefusal', failTokenRefusal));
+});
+
+const storefrontClientTokenGroupLive = HttpApiBuilder.group(
+  ShellAuthenticationApi,
+  'storefrontClientToken',
+  (handlers) => handlers.handle('issueStorefrontClientToken', issueStorefrontClientTokenHandler),
+);
+
+/** The token endpoint's defect seam: only reason classes are logged, never values or annotations. */
+const storefrontClientTokenBoundaryLive = storefrontClientTokenBoundaryLayer(
+  recoverUnexpectedDefect(
+    { headers: {} },
+    'Unexpected storefront client token defect',
+    () => Effect.fail(unavailableTokenProblem),
+    (cause) => ({ reasons: cause.reasons.map((reason) => reason._tag) }),
+  ),
 );
 
 const corePersistenceLive = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
@@ -3663,7 +3744,21 @@ export const makeShellAuthenticationApiRuntime = (
       ),
     ),
   );
+  const storefrontClientAdmissionLive = StorefrontClientAdmissionLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        runtimeCorePersistenceLive,
+        runtimeAuthPersistenceLive,
+        runtimePrincipalResolverLive,
+        runtimeLegalEntityContextLive,
+        selectedModuleStateLayer,
+        moduleCatalogLayer,
+      ),
+    ),
+  );
   const handlerDependenciesLive = Layer.mergeAll(
+    storefrontClientAdmissionLive,
+    StorefrontClientTokenThrottleLive,
     runtimeCorePersistenceLive,
     delegationScopeResolverLayer,
     delegationLedgerLayer,
@@ -3735,6 +3830,7 @@ export const makeShellAuthenticationApiRuntime = (
     compositionGroupLive,
     resourcesGroupLive,
     gatewayContextGroupLive,
+    storefrontClientTokenGroupLive.pipe(Layer.provide(storefrontClientTokenBoundaryLive)),
     // @ontos-codesmith-core-read-server-layers:start
 
     // @ontos-core-read legal-entity-detail

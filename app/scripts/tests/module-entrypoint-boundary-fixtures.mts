@@ -496,6 +496,8 @@ export const STOCK_LIST_STEM = 'stock-list';
 
 export const GATEWAY_CONTRACT_FILE = 'packages/shared-contracts/src/gateway-context.ts';
 
+export const STOREFRONT_TOKEN_CONTRACT_FILE = 'packages/shared-contracts/src/storefront-client-token.ts';
+
 export const STOCK_LIST_READ_BINDING = 'registration: stockListRead';
 
 export const STOCK_LIST_READ_FILE = 'verticals/inventory-stock/src/api/stock-list.read.ts';
@@ -851,7 +853,8 @@ import { routeMeta as route1 } from './[lang]/$/route.meta';`,
     root,
     'apps/shell-super-app/shared/api.ts',
     `import { GatewayContextApiGroup } from '@app/shared-contracts';
-export const ShellAuthenticationApi = HttpApi.make('shell').add(GatewayContextApiGroup);
+import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token';
+export const ShellAuthenticationApi = HttpApi.make('shell').add(GatewayContextApiGroup).add(StorefrontClientTokenApiGroup.middleware(StorefrontClientTokenBoundary));
 export const paths = ['/shell-super-app-api/auth/gateway-context', '/shell-super-app-api/auth/api-key/gateway-context', '/shell-super-app-api/auth/delegated/gateway-context'];`,
   );
   yield* write(
@@ -860,7 +863,9 @@ export const paths = ['/shell-super-app-api/auth/gateway-context', '/shell-super
     `export const gatewayContextLive = HttpApiBuilder.group(ShellAuthenticationApi, 'gatewayContext', (handlers) => handlers
   .handle('issueGatewayContext', () => Effect.void)
   .handle('issueApiKeyGatewayContext', () => Effect.void)
-  .handle('issueDelegatedGatewayContext', () => Effect.void));`,
+  .handle('issueDelegatedGatewayContext', () => Effect.void));
+export const storefrontClientTokenLive = HttpApiBuilder.group(ShellAuthenticationApi, 'storefrontClientToken', (handlers) => handlers
+  .handle('issueStorefrontClientToken', () => Effect.void));`,
   );
   yield* write(
     root,
@@ -882,6 +887,13 @@ export const routeMeta = { moduleId: 'inventory.stock', ownerAppId: 'inventory-s
     root,
     GATEWAY_CONTRACT_FILE,
     yield* Effect.promise(async () => await readFile(path.join(WORKSPACE_ROOT, GATEWAY_CONTRACT_FILE), 'utf-8')),
+  );
+  yield* write(
+    root,
+    STOREFRONT_TOKEN_CONTRACT_FILE,
+    yield* Effect.promise(
+      async () => await readFile(path.join(WORKSPACE_ROOT, STOREFRONT_TOKEN_CONTRACT_FILE), 'utf-8'),
+    ),
   );
   return root;
 });

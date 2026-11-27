@@ -1,5 +1,6 @@
 import { PaymentReconciliationGroup } from '@app/payment/payment-gateway-relay';
 import { GatewayContextApiGroup } from '@app/shared-contracts';
+import { StorefrontClientTokenApiGroup } from '@app/shared-contracts/storefront-client-token';
 import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { OpenApi } from 'effect/http-api';
@@ -18,6 +19,7 @@ import {
 } from '../api/symmy/contract.ts';
 import { SymmyAuthentication } from '../api/symmy/authentication.ts';
 import { SymmyDefectBoundary } from '../api/symmy/defect-boundary.ts';
+import { StorefrontClientTokenBoundary } from '../api/auth/storefront-client/boundary.ts';
 import { PaymentNotificationBoundary } from '../api/payment-gateway/notification-boundary.ts';
 import { PaymentNotificationsGroup } from '../api/payment-gateway/notification-contract.ts';
 import { PaymentReconciliationBoundary } from '../api/payment-gateway/reconciliation-boundary.ts';
@@ -211,4 +213,6 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   // Payment gateway relay (#1157): typed PSP notification and reconciliation driver ingress.
   .add(PaymentNotificationsGroup.middleware(PaymentNotificationBoundary))
   // The reconciliation driver is not part of Shell's callable OpenAPI surface.
-  .add(PaymentReconciliationGroup.annotate(OpenApi.Exclude, true).middleware(PaymentReconciliationBoundary));
+  .add(PaymentReconciliationGroup.annotate(OpenApi.Exclude, true).middleware(PaymentReconciliationBoundary))
+  // OAuth 2.0 Client Credentials of the Commerce Storefront API (#1417): server-to-server only, never a browser call.
+  .add(StorefrontClientTokenApiGroup.middleware(StorefrontClientTokenBoundary));

@@ -29,6 +29,7 @@ import {
   WORKLOAD_GATEWAY_ASSERTION_VERSION,
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
   GATEWAY_ASSERTION_VERSION,
+  STOREFRONT_ACCESS_TOKEN_USE,
 } from '@app/shared-contracts';
 
 import {
@@ -45,7 +46,13 @@ import {
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 
 const GATEWAY_FIXTURE_BUILD_MARKER = 'gateway-test-release';
-const fixtureAppIds = ['billing', 'commerce-customer-context', 'external-operation', 'party-registry'];
+const fixtureAppIds = [
+  'billing',
+  'commerce-customer-context',
+  'commerce-storefront-api',
+  'external-operation',
+  'party-registry',
+];
 const buildGatewayComposition = makeApplicationCompositionSnapshotFixture(fixtureAppIds, GATEWAY_FIXTURE_BUILD_MARKER);
 
 // The verifier reloads and revalidates the composition authority on every verify call, so the
@@ -117,6 +124,7 @@ const makeFixture = (
     readonly compositionRevision?: string;
     readonly routeScope?: unknown;
     readonly targetBuildMarker?: string;
+    readonly tokenUse?: string;
     readonly workload?: RegisteredGatewayWorkload;
   } = {},
 ) =>
@@ -136,6 +144,7 @@ const makeFixture = (
         principal: fixturePrincipal,
         routeScope: releaseClaims.routeScope,
         targetBuildMarker: releaseClaims.targetBuildMarker ?? GATEWAY_FIXTURE_BUILD_MARKER,
+        tokenUse: releaseClaims.tokenUse,
         ver: version,
         workload: releaseClaims.workload,
       })
@@ -1249,6 +1258,54 @@ it.effect('reports the signed version of a v1 assertion and the workload of a v4
     expect(systemClaims.assertionVersion).toBe(WORKLOAD_GATEWAY_ASSERTION_VERSION);
     expect(systemClaims.workload).toStrictEqual(workload);
     expect(systemClaims.actor).toBeUndefined();
+  }).pipe(withGatewayComposition),
+);
+
+const storefrontEdgeVerifier = bindGatewayPrincipalVerifier('commerce-storefront-api', {
+  appId: 'commerce-storefront-api',
+  buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
+});
+
+const makeStorefrontAccessToken = makeFixture(
+  'commerce-storefront-api',
+  EXTERNAL_GATEWAY_ASSERTION_VERSION,
+  { ...storefrontApplicationPrincipal, authenticationNamespaceId: 'ontos.staff.better-auth.v1' },
+  { tokenUse: STOREFRONT_ACCESS_TOKEN_USE },
+);
+
+it.effect('reports the storefront access token claim only through the non-redeeming verification', () =>
+  Effect.gen(function* inspectAccessToken() {
+    const fixture = yield* makeStorefrontAccessToken;
+    const claims = yield* storefrontEdgeVerifier.verifyAssertionClaims(
+      Redacted.make(`Bearer ${fixture.token}`),
+      claimsOptions(fixture.environment),
+    );
+    expect(claims.tokenUse).toBe(STOREFRONT_ACCESS_TOKEN_USE);
+
+    const staff = yield* makeFixture('party-registry', EXTERNAL_GATEWAY_ASSERTION_VERSION, thirdPartyPrincipal);
+    const staffClaims = yield* claimsVerifier.verifyAssertionClaims(
+      Redacted.make(`Bearer ${staff.token}`),
+      claimsOptions(staff.environment),
+    );
+    expect(staffClaims.tokenUse).toBeUndefined();
+  }).pipe(withGatewayComposition),
+);
+
+it.effect('never accepts a storefront access token as an ordinary assertion', () =>
+  Effect.gen(function* refuseAccessTokenAsAssertion() {
+    const fixture = yield* makeStorefrontAccessToken;
+    const authorization = Redacted.make(`Bearer ${fixture.token}`);
+    const redemption = makeRedemptionCounter();
+    const refused = yield* storefrontEdgeVerifier
+      .verifyAndRedeem(authorization, { ...claimsOptions(fixture.environment), redemption })
+      .pipe(Effect.flip);
+    expect(isScopeError(refused)).toBe(true);
+    expect(redemption.count()).toBe(0);
+    expect(
+      isScopeError(
+        yield* storefrontEdgeVerifier.verify(authorization, claimsOptions(fixture.environment)).pipe(Effect.flip),
+      ),
+    ).toBe(true);
   }).pipe(withGatewayComposition),
 );
 

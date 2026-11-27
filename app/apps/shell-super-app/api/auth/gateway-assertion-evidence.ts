@@ -1,8 +1,14 @@
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { decodeGatewayContextProtectedHeader, decodeSupportedGatewayContextClaims } from '@app/shared-contracts';
-import { Effect, Redacted, Schema } from 'effect';
+import {
+  STOREFRONT_ACCESS_TOKEN_USE,
+  STOREFRONT_API_AUDIENCE,
+  decodeGatewayContextProtectedHeader,
+  decodeSupportedGatewayContextClaims,
+} from '@app/shared-contracts';
+import type { SupportedGatewayContextClaims } from '@app/shared-contracts';
+import { Effect, Option, Redacted, Schema } from 'effect';
 import { jwtVerify } from 'jose';
 
 import { validateDelegationAuthentication } from './gateway-delegation-authentication.service.ts';
@@ -10,6 +16,7 @@ import { GatewayDelegationError, delegationForbidden, delegationUnavailable } fr
 import { bindingAttestsSource } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { GatewayDelegationVerification } from './gateway-delegation-verification.ts';
+import { optionalStorefrontClientAdmission } from './storefront-client/admission.ts';
 
 /** Only scalar facts and the two finite nested restrictions cross this private evidence boundary. */
 export const snapshotRegisteredGatewayWorkload = (workload: RegisteredGatewayWorkload): RegisteredGatewayWorkload => {
@@ -61,16 +68,17 @@ export const readVerifiedGatewayAssertion = (
 ): VerifiedAssertionEvidence | undefined =>
   Schema.is(witnessSchema)(witness) ? VerifiedGatewayAssertionValue.read(witness) : undefined;
 
-/** Verifies a live request's subject assertion exactly as its source module issued it, then rechecks its authentication. */
-export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion')(
-  function* admitAssertionSubject(input: {
-    readonly assertion: Redacted.Redacted;
-    readonly binding: GatewayModuleBinding;
-    readonly currentDate: Date;
-    readonly now: number;
-    readonly registeredWorkload?: boolean;
-    readonly requestedCompositionRevision: string;
-  }) {
+interface ModuleSourceAssertionInput {
+  readonly assertion: Redacted.Redacted;
+  readonly binding: GatewayModuleBinding;
+  readonly currentDate: Date;
+  readonly now: number;
+  readonly requestedCompositionRevision: string;
+}
+
+/** The claims a calling module's assertion was signed with: signature, audience, lifetime and attested release. */
+export const verifyModuleSourceAssertion = Effect.fn('GatewayDelegation.verifySourceAssertion')(
+  function* verifySourceAssertion(input: ModuleSourceAssertionInput) {
     const verification = yield* GatewayDelegationVerification;
     const configuration = yield* verification.load;
     const verified = yield* Effect.tryPromise({
@@ -97,32 +105,71 @@ export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion
     if ('privacyDispatch' in source || 'organizationGovernanceRead' in source) {
       return yield* delegationForbidden();
     }
-    if (source.ver === 4) {
-      if (input.registeredWorkload !== true) {
-        return yield* delegationForbidden();
-      }
-    } else {
-      if (input.registeredWorkload === true) {
-        return yield* delegationForbidden();
-      }
-      yield* validateDelegationAuthentication(source.principal, input.now);
-    }
-    const principal = Object.freeze({ ...source.principal });
-    const evidence = {
-      compositionRevision: source.compositionRevision,
-      expiresAtEpochSeconds: source.exp,
-      principal,
-      providerKeyId: input.binding.providerKeyId,
-      scopePrincipal: trustVerifiedGatewayPrincipalContext(principal, source.compositionRevision, {
-        assertion: input.assertion,
-        audience: input.binding.sourceAppId,
-      }),
-      sourceAppId: source.aud,
-      sourceBuildMarker: source.targetBuildMarker,
-      sourceKey: source.jti,
-      sourceValidity: Object.freeze({ expiresAt: source.exp, issuedAt: source.iat }),
-      workload: source.ver === 4 ? snapshotRegisteredGatewayWorkload(source.workload) : undefined,
-    };
-    return { ...evidence, verifiedAssertion: new VerifiedGatewayAssertionValue(mintKey, evidence) };
+    return source;
   },
 );
+
+/**
+ * An assertion of the storefront edge audience is an application identity only as the token endpoint issued it, and
+ * only while its credential and client are still Current. Shell applies this wherever the edge presents the token.
+ */
+export const admitStorefrontAccessToken = Effect.fn('GatewayDelegation.admitStorefrontAccessToken')(
+  function* admitStorefrontAccessToken(source: SupportedGatewayContextClaims, now: number) {
+    if (source.aud !== STOREFRONT_API_AUDIENCE || source.ver !== 2 || source.tokenUse !== STOREFRONT_ACCESS_TOKEN_USE) {
+      return yield* delegationForbidden();
+    }
+    const admission = yield* optionalStorefrontClientAdmission;
+    if (Option.isNone(admission)) {
+      return yield* delegationUnavailable();
+    }
+    yield* admission.value.requireCurrentAccessToken(source.principal, now).pipe(
+      Effect.catchTags({
+        StorefrontClientRefused: (cause) =>
+          Effect.fail(
+            new GatewayDelegationError({
+              cause,
+              code: cause.reason === 'credential' ? 'authentication_required' : 'forbidden',
+            }),
+          ),
+        StorefrontClientUnavailable: (cause) => Effect.fail(delegationUnavailable(cause)),
+      }),
+    );
+    return source.principal;
+  },
+);
+
+/** Verifies a live request's subject assertion exactly as its source module issued it, then rechecks its authentication. */
+export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion')(function* admitAssertionSubject(
+  input: ModuleSourceAssertionInput & { readonly registeredWorkload?: boolean },
+) {
+  const source = yield* verifyModuleSourceAssertion(input);
+  if (source.ver === 4) {
+    if (input.registeredWorkload !== true) {
+      return yield* delegationForbidden();
+    }
+  } else {
+    if (input.registeredWorkload === true) {
+      return yield* delegationForbidden();
+    }
+    yield* source.aud === STOREFRONT_API_AUDIENCE
+      ? admitStorefrontAccessToken(source, input.now).pipe(Effect.asVoid)
+      : validateDelegationAuthentication(source.principal, input.now);
+  }
+  const principal = Object.freeze({ ...source.principal });
+  const evidence = {
+    compositionRevision: source.compositionRevision,
+    expiresAtEpochSeconds: source.exp,
+    principal,
+    providerKeyId: input.binding.providerKeyId,
+    scopePrincipal: trustVerifiedGatewayPrincipalContext(principal, source.compositionRevision, {
+      assertion: input.assertion,
+      audience: input.binding.sourceAppId,
+    }),
+    sourceAppId: source.aud,
+    sourceBuildMarker: source.targetBuildMarker,
+    sourceKey: source.jti,
+    sourceValidity: Object.freeze({ expiresAt: source.exp, issuedAt: source.iat }),
+    workload: source.ver === 4 ? snapshotRegisteredGatewayWorkload(source.workload) : undefined,
+  };
+  return { ...evidence, verifiedAssertion: new VerifiedGatewayAssertionValue(mintKey, evidence) };
+});

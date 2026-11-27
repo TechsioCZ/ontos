@@ -55,6 +55,23 @@ export const localPublicClientValues = (lines: readonly string[], topology: Loca
 export const localModuleValues = (lines: readonly string[]): Readonly<Record<string, string>> =>
   existingValues(lines)['ONTOS_GATEWAY_MODULE_BINDINGS'] === undefined ? { ONTOS_GATEWAY_MODULE_BINDINGS: '[]' } : {};
 
+/** Local limits of the unauthenticated token endpoint; a deployment sets its own measured values. */
+const LOCAL_STOREFRONT_TOKEN_LIMITS =
+  '{"failedAttemptsPerSource":10,"forwardedForHops":1,"maxBodyBytes":4096,"requestsPerSource":120,"requestsTotal":600,"windowSeconds":60}';
+
+/**
+ * The Shell's Storefront Client enrollment and token endpoint limits. Both are required by the Shell, which has no
+ * unlimited default, so a missing value gets the local one: no enrolled client. An existing value is kept.
+ */
+export const localStorefrontValues = (lines: readonly string[]) => {
+  const existing = existingValues(lines);
+  const defaults = {
+    ONTOS_STOREFRONT_CLIENT_BINDINGS: '[]',
+    ONTOS_STOREFRONT_TOKEN_LIMITS: LOCAL_STOREFRONT_TOKEN_LIMITS,
+  };
+  return Object.fromEntries(Object.entries(defaults).filter(([key]) => existing[key] === undefined));
+};
+
 export const localSpiceDbValues = (
   lines: readonly string[],
   overrides: LocalEnvironmentOverrides,

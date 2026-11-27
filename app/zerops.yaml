@@ -1320,6 +1320,9 @@ zerops:
         NODE_ENV: production
         ONTOS_GATEWAY_MODULE_BINDINGS: ${migrator_ONTOS_GATEWAY_MODULE_BINDINGS}
         ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS: ${migrator_ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS}
+        # Storefront Client enrollment and token endpoint limits (docs/runbooks/commerce-storefront-client-credentials.md).
+        ONTOS_STOREFRONT_CLIENT_BINDINGS: ${migrator_ONTOS_STOREFRONT_CLIENT_BINDINGS}
+        ONTOS_STOREFRONT_TOKEN_LIMITS: ${migrator_ONTOS_STOREFRONT_TOKEN_LIMITS}
         PORT: '3020'
         SHELL_GATEWAY_ISSUER_DATABASE_URL: postgresql://shell_gateway_issuer:${migrator_SHELL_GATEWAY_ISSUER_DB_PASSWORD}@${db18_hostname}:${db18_port}/${db18_dbName}
         SHELL_SUPER_APP_PORT: '3020'

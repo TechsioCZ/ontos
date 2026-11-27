@@ -109,6 +109,11 @@ export const ResolveExternalSubjectRequestSchema = Schema.Struct({
 export const ExternalGatewayContextRequestSchema = Schema.Struct({
   ...ResolveExternalSubjectRequestSchema.fields,
   audience: GatewayAudienceSchema,
+  /**
+   * The storefront access token of the channel client the customer context is requested through. With it, `x-api-key`
+   * is the Commerce Storefront API module credential and `legalEntityId` is the token's Selling Legal Entity.
+   */
+  channelClient: Schema.optionalKey(Schema.Redacted(Schema.String.check(Schema.isPattern(/^[!-~]{1,8192}$/u)))),
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
   sessionCredential: ExternalSessionCredentialSchema,
 });

@@ -7,6 +7,7 @@ import {
   localModuleValues,
   localPublicClientValues,
   localSpiceDbValues,
+  localStorefrontValues,
 } from './local-environment-values.mts';
 import { LocalSpicedbTlsLive, ensureLocalSpicedbTls } from './local-spicedb-tls.mts';
 
@@ -87,6 +88,7 @@ const main = Effect.gen(function* ensureLocalEnvironment() {
       // Only missing identity URLs are returned, so the replacement below never rewrites one.
       ...(yield* localDatabaseIdentityValues(lines)),
       ...localModuleValues(lines),
+      ...localStorefrontValues(lines),
       ...localPublicClientValues(lines, publicClientTopology),
       ...localSpiceDbValues(
         lines,

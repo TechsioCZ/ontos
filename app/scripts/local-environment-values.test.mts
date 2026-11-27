@@ -6,7 +6,10 @@ import {
   localModuleValues,
   localPublicClientValues,
   localSpiceDbValues,
+  localStorefrontValues,
 } from './local-environment-values.mts';
+import { loadStorefrontClientBindings } from '../apps/shell-super-app/api/auth/storefront-client/bindings.ts';
+import { loadStorefrontClientTokenLimits } from '../apps/shell-super-app/api/auth/storefront-client/limits.ts';
 
 const spiceDbGrpcPort = '50052';
 const spiceDbHttpPort = '8444';
@@ -170,3 +173,24 @@ it('defaults the Shell module bindings to an empty list and keeps a configured v
   expect(localModuleValues(['ONTOS_GATEWAY_MODULE_BINDINGS=[]'])).toEqual({});
   expect(localModuleValues(['ONTOS_GATEWAY_MODULE_BINDINGS=[{"sourceAppId":"commerce-order"}]'])).toEqual({});
 });
+
+it.effect('writes storefront defaults the Shell reads back from dotenv, and keeps configured values', () =>
+  Effect.gen(function* storefrontDefaults() {
+    const values = localStorefrontValues([]);
+    const provider = ConfigProvider.fromDotEnvContents(
+      Object.entries(values)
+        .map(([key, value]) => `${key}=${value}`)
+        .join('\n'),
+    );
+    expect(
+      yield* loadStorefrontClientBindings.pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider)),
+    ).toEqual([]);
+    const limits = yield* loadStorefrontClientTokenLimits.pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, provider),
+    );
+    expect(limits.forwardedForHops).toBe(1);
+    expect(localStorefrontValues(['ONTOS_STOREFRONT_CLIENT_BINDINGS=[]', 'ONTOS_STOREFRONT_TOKEN_LIMITS={}'])).toEqual(
+      {},
+    );
+  }),
+);

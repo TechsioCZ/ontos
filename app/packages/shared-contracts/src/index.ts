@@ -123,6 +123,9 @@ export {
   decodeGatewayContextProtectedHeader,
   issueGatewayContext,
   shellGatewayContextContract,
+  STOREFRONT_ACCESS_TOKEN_USE,
+  STOREFRONT_API_AUDIENCE,
+  STOREFRONT_CLIENT_WORKLOAD_KEY,
 } from './gateway-context.ts';
 export type {
   GatewayAudienceInvalidProblem,

@@ -58,6 +58,8 @@ import { ShellAuthenticationApi } from '../../../shared/api.ts';
 import { issueGatewayContextAssertion } from '../gateway-issuer.ts';
 import type { GatewayIssuerError } from '../gateway-issuer.ts';
 import { ShellInstalledModuleCatalog } from '../../modules/installed-module-catalog.ts';
+import type { GatewayDelegationError } from '../gateway-delegation-errors.ts';
+import { admitChannelClient } from './channel-client.ts';
 import { ultramodernDeliveryUnit } from '../../../shared/ultramodern-build.ts';
 import { validateAuthorizedLegalEntity } from '../legal-entity-selection.ts';
 import type {
@@ -658,6 +660,15 @@ const reloadRequiredProblem = (): Schema.Schema.Type<typeof GatewayReloadRequire
   reloadRequired: true,
 });
 
+const mapChannelClientError = (error: GatewayDelegationError): ExternalIdentityProblem =>
+  Match.value(error.code).pipe(
+    Match.when('authentication_required', () => unauthorizedProblem('The channel client is not authenticated')),
+    Match.when('forbidden', () => forbiddenProblem()),
+    Match.when('reload_required', () => reloadRequiredProblem()),
+    Match.when('unavailable', () => unavailableProblem()),
+    Match.exhaustive,
+  );
+
 const captureExternalIdentityRelease = Effect.fn('ExternalIdentityHttp.captureRelease')(
   function* captureExternalIdentityReleaseEffect(compositionRevision: string) {
     const authority = yield* ShellInstalledModuleCatalog;
@@ -954,6 +965,49 @@ const resolveExternalSubjectHandler = Effect.fn('ExternalIdentityHttp.resolveExt
     ),
 );
 
+interface GatewayContextWorkload {
+  readonly principal: TrustedPrincipalContext;
+  readonly trustedStorefrontId?: string;
+}
+
+/**
+ * Who asks for a customer context: a granted service workload by its own key, or the storefront client whose access
+ * token the Commerce Storefront API presents, which then also fixes the company and the trusted Storefront.
+ */
+const requireGatewayContextWorkload = Effect.fn('ExternalIdentityHttp.requireGatewayContextWorkload')(
+  function* requireGatewayContextWorkload(
+    payload: Schema.Schema.Type<typeof ExternalGatewayContextRequestSchema>,
+    apiKey: Redacted.Redacted<string | undefined>,
+    compositionRevision: string,
+  ): Effect.fn.Return<
+    GatewayContextWorkload,
+    ExternalIdentityProblem,
+    Effect.Services<ReturnType<typeof requireWorkload> | ReturnType<typeof admitChannelClient>>
+  > {
+    const grant = {
+      operation: 'gateway-context',
+      targetAudience: payload.audience,
+      targetAuthenticationNamespaceId: payload.authenticationNamespaceId,
+    } as const;
+    if (payload.channelClient === undefined) {
+      return { principal: yield* requireWorkload({ ...grant, apiKey }) };
+    }
+    if (payload.legalEntityId === undefined) {
+      return yield* Effect.fail(invalidProblem('A channel client request must name its Selling Legal Entity'));
+    }
+    const channel = yield* admitChannelClient({
+      apiKey,
+      channelClient: payload.channelClient,
+      compositionRevision,
+      legalEntityId: payload.legalEntityId,
+    }).pipe(Effect.mapError(mapChannelClientError));
+    return {
+      principal: yield* requireWorkloadGrant(channel.principal, grant),
+      trustedStorefrontId: channel.trustedStorefrontId,
+    };
+  },
+);
+
 const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issueExternalGatewayContext')(
   ({ payload, request }: IssueExternalGatewayContextHandlerInput) =>
     safe(
@@ -964,12 +1018,11 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
           requestCorrelation,
           Effect.gen(function* issueExternalGatewayContextHandlerBody() {
             const subject = subjectFromPayload(payload);
-            const principal = yield* requireWorkload({
-              apiKey: Redacted.make(request.headers['x-api-key']),
-              operation: 'gateway-context',
-              targetAudience: payload.audience,
-              targetAuthenticationNamespaceId: payload.authenticationNamespaceId,
-            });
+            const { principal, trustedStorefrontId } = yield* requireGatewayContextWorkload(
+              payload,
+              Redacted.make(request.headers['x-api-key']),
+              compositionRevision,
+            );
             const binding = yield* requireSubjectBinding(principal, subject, ultramodernDeliveryUnit.appId);
             const admission = yield* provideExternalIdentityHttpWorkload(
               {
@@ -1021,8 +1074,11 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
               principalId: resolved.principalId,
               tenantId: resolved.tenantId,
             };
-            const gatewayPrincipal: TrustedPrincipalContext =
+            const scopedPrincipal: TrustedPrincipalContext =
               legalEntityId === undefined ? gatewayPrincipalBase : { ...gatewayPrincipalBase, legalEntityId };
+            // Only the admitted access token sets the trusted Storefront; the request cannot name one.
+            const gatewayPrincipal: TrustedPrincipalContext =
+              trustedStorefrontId === undefined ? scopedPrincipal : { ...scopedPrincipal, trustedStorefrontId };
             const validatedGatewayPrincipal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(
               gatewayPrincipal,
             ).pipe(Effect.orDie);

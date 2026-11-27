@@ -71,6 +71,13 @@ export const GatewayAudienceSchema = nonEmptyString.check(
   ),
 );
 
+/** The Commerce Storefront API edge. Only Shell's OAuth 2.0 token endpoint issues an assertion for this audience. */
+export const STOREFRONT_API_AUDIENCE = 'commerce-storefront-api' as const;
+/** The Core workload binding that makes a service Principal a Storefront Client, and its API key token-only. */
+export const STOREFRONT_CLIENT_WORKLOAD_KEY = 'commerce.storefront-client' as const;
+/** Marks the version 2 assertion Shell's token endpoint issued to a Storefront Client; nothing else sets it. */
+export const STOREFRONT_ACCESS_TOKEN_USE = 'storefront_client_access' as const;
+
 export const GatewayTrustedPrincipalContextSchema = TrustedPrincipalContextSchema;
 
 export type GatewayTrustedPrincipalContext = TrustedPrincipalContext;
@@ -131,6 +138,7 @@ export const GatewayContextV2ClaimsSchema = Schema.Struct({
   routeScope: Schema.optionalKey(RegisteredGatewayRouteScopeSchema),
   sub: uuid,
   targetBuildMarker,
+  tokenUse: Schema.optionalKey(Schema.Literal(STOREFRONT_ACCESS_TOKEN_USE)),
   ver: Schema.Literal(EXTERNAL_GATEWAY_ASSERTION_VERSION),
 }).check(
   Schema.makeFilter((claims) => [
@@ -145,6 +153,19 @@ export const GatewayContextV2ClaimsSchema = Schema.Struct({
       claims.principal.legalEntityId === claims.routeScope.legalEntityId)
       ? []
       : [{ issue: 'A route scope requires its exact API-key principal, tenant, and company', path: ['routeScope'] }]),
+    ...(claims.tokenUse === undefined ||
+    (claims.aud === STOREFRONT_API_AUDIENCE &&
+      claims.routeScope === undefined &&
+      claims.principal.authMethod === 'api_key' &&
+      claims.principal.legalEntityId !== undefined &&
+      claims.principal.trustedStorefrontId !== undefined)
+      ? []
+      : [
+          {
+            issue: 'A storefront access token requires its audience, API-key principal, company, and Storefront',
+            path: ['tokenUse'],
+          },
+        ]),
     ...(claims.principal.authenticationNamespaceId === undefined
       ? [{ issue: 'version 2 requires an explicit authentication namespace', path: ['principal'] }]
       : []),
@@ -809,6 +830,7 @@ export const shellGatewayContextContract = {
   issueApiKeyGatewayContextPath: '/shell-super-app-api/auth/api-key/gateway-context',
   issueDelegatedGatewayContextPath: '/shell-super-app-api/auth/delegated/gateway-context',
   issueGatewayContextPath: '/shell-super-app-api/auth/gateway-context',
+  issueStorefrontClientTokenPath: '/shell-super-app-api/auth/oauth2/token',
   ownerId: 'shell-super-app',
 } as const;
 
@@ -835,6 +857,14 @@ export const gatewayContextAuthorizationEntrypoints = [
     entrypointKey: 'shell.gateway-context.issue.api-key',
     owner: shellGatewayContextContract.ownerId,
     path: shellGatewayContextContract.issueApiKeyGatewayContextPath,
+    surface: 'capability_issuance',
+  },
+  {
+    authorization: { credential: 'api_key', kind: 'capability_issuance' },
+    deployment: shellGatewayContextContract.ownerId,
+    entrypointKey: 'shell.gateway-context.issue.storefront-client-token',
+    owner: shellGatewayContextContract.ownerId,
+    path: shellGatewayContextContract.issueStorefrontClientTokenPath,
     surface: 'capability_issuance',
   },
 ] as const;

@@ -1,0 +1,121 @@
+import {
+  LegalEntityContext,
+  PrincipalResolver,
+  TenantModuleStateService,
+  recoverSqlTransactionError,
+  tenantStatesAllowingAccess,
+} from '@app/core-runtime';
+import type { PrincipalResolutionError } from '@app/core-runtime';
+import { CoreDatabase } from '@app/core-runtime/db/client';
+import { STOREFRONT_API_AUDIENCE, STOREFRONT_CLIENT_WORKLOAD_KEY } from '@app/shared-contracts';
+import { eq, sql } from 'drizzle-orm';
+import { DateTime, Effect, Layer, Match, Schema } from 'effect';
+
+import { ShellInstalledModuleCatalog } from '../../modules/installed-module-catalog.ts';
+import { AuthDatabase } from '../db/client.ts';
+import { apikey } from '../db/schema.ts';
+import {
+  StorefrontClientAdmission,
+  storefrontClientAdmissionOf,
+  storefrontClientRefused,
+  storefrontClientUnavailable,
+} from './admission.ts';
+
+const credentialResolutionFailure = (error: PrincipalResolutionError) =>
+  Match.value(error).pipe(
+    Match.tags({
+      PrincipalBindingAmbiguousError: () => storefrontClientRefused('credential'),
+      PrincipalBindingInactiveError: () => storefrontClientRefused('credential'),
+      PrincipalBindingMissingError: () => storefrontClientRefused('credential'),
+      PrincipalInactiveError: () => storefrontClientRefused('principal'),
+      PrincipalResolverUnavailableError: storefrontClientUnavailable,
+      TenantInactiveError: () => storefrontClientRefused('principal'),
+    }),
+    Match.exhaustive,
+  );
+
+const workloadRowsSchema = Schema.Array(Schema.Struct({ status: Schema.String }));
+const notActive = () => Effect.succeed(false);
+
+/** The Current facts, read from Core, Shell authentication and the installed release. */
+export const StorefrontClientAdmissionLive = Layer.effect(
+  StorefrontClientAdmission,
+  Effect.gen(function* storefrontClientAdmission() {
+    const core = yield* CoreDatabase;
+    const authentication = yield* AuthDatabase;
+    const resolver = yield* PrincipalResolver;
+    const companies = yield* LegalEntityContext;
+    const moduleStates = yield* TenantModuleStateService;
+    const catalog = yield* ShellInstalledModuleCatalog;
+
+    return storefrontClientAdmissionOf({
+      companyActive: (tenantId, legalEntityId) =>
+        companies.validateSelection(tenantId, legalEntityId).pipe(
+          Effect.as(true),
+          Effect.catchTags({
+            LegalEntityContextAmbiguousError: notActive,
+            LegalEntityContextInactiveError: notActive,
+            LegalEntityContextInvalidError: notActive,
+            LegalEntityContextMissingError: notActive,
+            LegalEntityContextUnavailableError: (error) => Effect.fail(storefrontClientUnavailable(error)),
+          }),
+        ),
+      credential: Effect.fn('StorefrontClientAdmission.credential')(function* credential(providerKeyId, now) {
+        const [key] = yield* authentication.executor
+          .select({ enabled: apikey.enabled, expiresAt: apikey.expiresAt })
+          .from(apikey)
+          .where(eq(apikey.id, providerKeyId))
+          .limit(1)
+          .pipe(recoverSqlTransactionError, Effect.mapError(storefrontClientUnavailable));
+        if (
+          key === undefined ||
+          key.enabled !== true ||
+          (key.expiresAt !== null && DateTime.toEpochMillis(DateTime.makeUnsafe(key.expiresAt)) <= now * 1000)
+        ) {
+          return yield* storefrontClientRefused('credential');
+        }
+        return yield* resolver
+          .resolveBetterAuthApiKey(providerKeyId)
+          .pipe(Effect.mapError(credentialResolutionFailure));
+      }),
+      edgeModuleReadable: Effect.fn('StorefrontClientAdmission.edgeModule')(function* edgeModuleReadable(tenantId) {
+        const installed = yield* catalog.load.pipe(Effect.mapError(storefrontClientUnavailable));
+        const edge = installed.contracts.find((contract) => contract.deployment.appId === STOREFRONT_API_AUDIENCE);
+        if (edge === undefined) {
+          return yield* storefrontClientUnavailable();
+        }
+        const moduleKey = edge.manifest.module.id;
+        const states = yield* moduleStates
+          .getTenantModuleStates(tenantId, [moduleKey])
+          .pipe(Effect.mapError(storefrontClientUnavailable));
+        const readable = new Set(tenantStatesAllowingAccess('read'));
+        return states.some((state) => state.moduleKey === moduleKey && readable.has(state.state));
+      }),
+      workload: Effect.fn('StorefrontClientAdmission.workload')(function* workload({ principalId, tenantId }) {
+        const rows = yield* core.executor
+          .transaction(
+            Effect.fn('StorefrontClientAdmission.readWorkload')(function* readWorkload(transaction) {
+              yield* transaction.execute(
+                sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', '', true)`,
+                'objects',
+              );
+              return yield* transaction.execute(
+                sql`
+                  select status from core.access_workload_bindings
+                  where tenant_id = ${tenantId}::uuid and principal_id = ${principalId}::uuid
+                    and workload_key = ${STOREFRONT_CLIENT_WORKLOAD_KEY}
+                `,
+                'objects',
+              );
+            }),
+          )
+          .pipe(
+            recoverSqlTransactionError,
+            Effect.flatMap((result) => Schema.decodeUnknownEffect(workloadRowsSchema)(result)),
+            Effect.mapError(storefrontClientUnavailable),
+          );
+        return { active: rows.some(({ status }) => status === 'active'), held: rows.length > 0 };
+      }),
+    });
+  }),
+);

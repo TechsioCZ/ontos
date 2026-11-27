@@ -3,6 +3,7 @@ import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { Context, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
 
 import { ApiKeyService } from '../api-key-service.ts';
+import { StorefrontClientAdmission } from '../storefront-client/admission.ts';
 import { ExternalIdentityHttpConfigurationSchema, ExternalIdentityHttpConfigurationService } from './configuration.ts';
 import type {
   ExternalIdentityHttpConfiguration,
@@ -50,14 +51,14 @@ export interface ExternalIdentityWorkloadAuthorizationService {
   ) => Effect.Effect<
     TrustedPrincipalContext,
     ExternalIdentityWorkloadAuthorizationError,
-    ApiKeyService | PrincipalResolver
+    ApiKeyService | PrincipalResolver | StorefrontClientAdmission
   >;
   readonly authorize: (
     input: ExternalIdentityWorkloadAuthorizationInput,
   ) => Effect.Effect<
     TrustedPrincipalContext,
     ExternalIdentityWorkloadAuthorizationError,
-    ExternalIdentityHttpConfigurationService | ApiKeyService | PrincipalResolver
+    ExternalIdentityHttpConfigurationService | ApiKeyService | PrincipalResolver | StorefrontClientAdmission
   >;
   readonly authorizePrincipal: (
     principal: TrustedPrincipalContext,
@@ -130,7 +131,7 @@ const authenticateWorkload = Effect.fn('ExternalIdentityWorkloadAuthorization.au
   ): Effect.fn.Return<
     TrustedPrincipalContext,
     ExternalIdentityWorkloadAuthorizationError,
-    ApiKeyService | PrincipalResolver
+    ApiKeyService | PrincipalResolver | StorefrontClientAdmission
   > {
     const rawKey = Redacted.value(apiKey);
     if (rawKey === undefined || rawKey.trim().length === 0) {
@@ -167,6 +168,15 @@ const authenticateWorkload = Effect.fn('ExternalIdentityWorkloadAuthorization.au
         return workloadUnavailableError('Principal resolution is unavailable', error);
       }),
     );
+    // A storefront client's key is accepted only by the token endpoint; here it is presented as `channelClient`.
+    const storefrontClient = yield* (yield* StorefrontClientAdmission)
+      .isStorefrontClient(identity)
+      .pipe(Effect.mapError((error) => workloadUnavailableError('Storefront client facts are unavailable', error)));
+    if (storefrontClient) {
+      return yield* Effect.fail(
+        workloadForbiddenError('A storefront client credential is accepted only by the token endpoint'),
+      );
+    }
     return yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
       authBindingId: identity.authBindingId,
       authContextRef: `better-auth-api-key:${verified.providerKeyId}`,
@@ -224,7 +234,7 @@ const authorizeWorkload = Effect.fn('ExternalIdentityWorkloadAuthorization.autho
 ): Effect.fn.Return<
   TrustedPrincipalContext,
   ExternalIdentityWorkloadAuthorizationError,
-  ExternalIdentityHttpConfigurationService | ApiKeyService | PrincipalResolver
+  ExternalIdentityHttpConfigurationService | ApiKeyService | PrincipalResolver | StorefrontClientAdmission
 > {
   const principal = yield* authenticateWorkload(input.apiKey);
   return yield* authorizeWorkloadPrincipal(principal, input);
