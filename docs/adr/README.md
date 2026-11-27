@@ -37,6 +37,7 @@ relevant to the task. An accepted ADR remains current unless a later ADR explici
 | [0030](0030-granular-authorization.md) | Granular authorization behind simple product layers | Accepted |
 | [0031](0031-core-media-launch-single-version-current.md) | Core Media Launch: one Current V1 per Media Asset | Accepted |
 | [0032](0032-one-coresdk-for-platform-and-tenant-modules.md) | One CoreSDK for Platform and Tenant Modules | Proposed |
+| [0032](0032-commerce-storefront-api-edge.md) | Commerce Storefront API is a stateless channel ingress | Accepted |
 
 ## Status meanings
 

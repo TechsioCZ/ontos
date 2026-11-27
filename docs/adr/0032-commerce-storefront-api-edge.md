@@ -1,0 +1,89 @@
+---
+status: accepted
+---
+
+# ADR-0032: Commerce Storefront API is a stateless channel ingress
+
+Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
+[roadmap #253, step 24](https://github.com/TechsioCZ/ontos/issues/253#issuecomment-5661414584):
+the user directed implementation of this design. Acceptance does not settle the
+[open domain decisions](#open-domain-decisions).
+Refines [ADR-0017](0017-commerce-application-boundaries.md) and does not replace it. Mechanics:
+[Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md).
+
+## Context
+
+Storefront backends need a native, server-to-server HTTP surface over several owner modules. Two
+identities are involved in one request: the storefront application and, for protected operations,
+the customer. OntOS already issues short-lived signed assertions, delegates them between
+deployments, and admits Commerce Portal subjects. It had no inbound OAuth 2.0 and no approved kind
+of deployment or generator for an external channel.
+
+## Decision
+
+- **One headless deployment, no data of its own.** `commerce-storefront-api` is an api-only
+  MicroVertical with a module contract and no tables, Actions, Reads, outbox or workflow. It has a
+  Core database connection only for the module-state server gate that Module Entrypoints requires;
+  no rule is excepted. A dedicated channel-ingress generator is the only way to add a public route;
+  there is no generic operation or Action proxy.
+- **Native contracts only.** The public surface is versioned OntOS REST/JSON. The Medusa Store
+  Compatibility Facade permitted by ADR-0017 is not part of this edge. Owner and edge contracts are
+  consumed from `packages/*-contracts`; the edge adds no module-to-module dependency.
+- **Shell issues the storefront token.** OAuth 2.0 Client Credentials is a protocol face on the
+  existing managed API key and service Principal lifecycle. The access token is an audience-bound
+  gateway assertion marked as token-endpoint issued, so no second signing key, credential store or
+  revocation list exists. Currentness is re-established on every exchange, never from the token
+  alone.
+- **Shell owns the client binding.** Which Principal is which Storefront Application, and for which
+  Selling Legal Entities, is issuer-owned deployment enrollment. Only Shell asserts the trusted
+  Storefront. Storefront Registry stays the owner of application lifecycle and allowed Channels.
+  A storefront client credential never regains direct use when that enrollment is removed.
+- **Two access paths, never merged.** Public operations reach owners as the storefront workload
+  acting through the edge. Protected operations reach owners as the customer Principal, under that
+  customer's own grants. An application identity never stands in for a customer.
+- **A session reference is not proof.** A Commerce-namespace assertion is issued, to any caller,
+  only after the Commerce authentication owner verifies possession of the session credential. A
+  presented session that fails is refused; the request never continues as a Guest.
+- **Missing owners stay missing.** A route is published when its owner capability is real. The edge
+  does not compute, cache or substitute owner facts, and it holds no authorization cache.
+
+## Open domain decisions
+
+The routes that depend on these stay unmounted, or keep the stated limitation, until the owner
+decides.
+
+1. **Anonymous visibility without Guest evidence.** Assortment requires Guest evidence and nothing
+   issues it. This includes showing the public set to a signed-in customer.
+2. **Customer consent grant across modules.** A portal role holds only its own module's
+   capabilities, while the grant is Customer Context's and the Action is Privacy's.
+3. **Count and page semantics.** Filtering Catalog pages gives no total over the authorized set,
+   allows short pages and weakly reveals that something was filtered.
+
+## Consequences
+
+- The edge scales and rolls back without data migration, and cannot become a second system of record.
+  It does need a Core database credential and fails closed when module state cannot be read.
+- Each owner must admit the edge explicitly on every public-path operation it serves, so that
+  surface is reviewable in owner descriptors.
+- Residual risk: a customer assertion names no channel actor. Owners cannot tell that a protected
+  call came through the edge or limit it to the edge's routes.
+- A Principal bound as storefront client can no longer call owner Actions directly with its key,
+  including enrollment Actions the edge does not yet publish.
+- Public traffic depends on Shell for token issuance and per-call delegation. Shell availability
+  and latency bound the edge.
+- Tokens and module credential bindings are release-bound. A release that does not update them stops
+  public traffic, which is fail-closed but operationally visible.
+- Changing a client binding is a deployment change. Revoking a credential or suspending an
+  application is immediate.
+
+## Considered options
+
+1. **Host the routes in Shell.** Rejected: Shell stays business-neutral.
+2. **A full business module with its own governed Reads and tables.** Rejected: it duplicates owner
+   authorization and evidence and invites copied facts.
+3. **A separate authorization server or token format.** Rejected: it adds a second credential and
+   revocation authority for the same identities.
+4. **Opaque tokens with introspection.** Rejected: downstream delegation already rechecks the
+   credential, so introspection would add a call without adding authority.
+5. **Store the client binding in Storefront Registry.** Rejected for Launch: Shell would need a
+   business-module dependency to issue a token. Revisit if bindings need tenant self-service.
