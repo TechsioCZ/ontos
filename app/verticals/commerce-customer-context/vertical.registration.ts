@@ -75,6 +75,7 @@ import { ensureRetailCustomerProfileAction } from './src/actions/ensure-retail-c
 import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measure.action.ts';
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
+import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-portal-permission.action.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
@@ -117,8 +118,10 @@ import { reserveMarketRetirementAction } from './src/actions/reserve-market-reti
 import { reservePaymentTermRetirementAction } from './src/actions/reserve-payment-term-retirement.action.ts';
 import { resolveProfileReconciliationAction } from './src/actions/resolve-profile-reconciliation.action.ts';
 import { retailAccessDecisionRead } from './src/api/retail-access-decision.read.ts';
+import { retailConsentBindingRead } from './src/api/retail-consent-binding.read.ts';
 import { retailOrderHistoryDetailRead } from './src/api/retail-order-history-detail.read.ts';
 import { retailOrderHistoryRead } from './src/api/retail-order-history.read.ts';
+import { retailPortalPermissionStatesRead } from './src/api/retail-portal-permission-states.read.ts';
 import { retailPortalProfileBindingReadRead } from './src/api/retail-portal-profile-binding-read.read.ts';
 import { retailPrincipalResolutionRead } from './src/api/retail-principal-resolution.read.ts';
 import { retailPurchasingSubjectCurrentV1Read } from './src/api/retail-purchasing-subject-current-v1.read.ts';
@@ -126,6 +129,7 @@ import { revalidateOrderPurchaseApprovalAction } from './src/actions/revalidate-
 import { revalidatePurchaseApprovalAction } from './src/actions/revalidate-purchase-approval.action.ts';
 import { revokeCounterpartyAccessInvitationAction } from './src/actions/revoke-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyCommerceAccessAction } from './src/actions/revoke-counterparty-commerce-access.action.ts';
+import { revokeRetailPortalPermissionAction } from './src/actions/revoke-retail-portal-permission.action.ts';
 import { revokeRetailPortalProfileBindingAction } from './src/actions/revoke-retail-portal-profile-binding.action.ts';
 import { savedAddressDefaultsRead } from './src/api/saved-address-defaults.read.ts';
 import { savedAddressDetailRead } from './src/api/saved-address-detail.read.ts';
@@ -190,6 +194,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     ensureRetailCustomerProfileAction,
     executePrivacyMeasureAction,
     grantCounterpartyCommerceAccessAction,
+    grantRetailPortalPermissionAction,
     migrateCounterpartyPriceGroupAction,
     migrateCustomerPriceGroupAction,
     migrateCustomerProfileIcoAction,
@@ -217,6 +222,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     revalidatePurchaseApprovalAction,
     revokeCounterpartyAccessInvitationAction,
     revokeCounterpartyCommerceAccessAction,
+    revokeRetailPortalPermissionAction,
     revokeRetailPortalProfileBindingAction,
     setDefaultBillingAddressAction,
     setDefaultDeliveryDestinationAction,
@@ -305,8 +311,10 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'purchase-proposal-basis': () => import('./src/api/purchase-proposal-basis-client.ts'),
       'repeat-order-preparation': () => import('./src/api/repeat-order-preparation-client.ts'),
       'retail-access-decision': () => import('./src/api/retail-access-decision-client.ts'),
+      'retail-consent-binding': () => import('./src/api/retail-consent-binding-client.ts'),
       'retail-order-history': () => import('./src/api/retail-order-history-client.ts'),
       'retail-order-history-detail': () => import('./src/api/retail-order-history-detail-client.ts'),
+      'retail-portal-permission-states': () => import('./src/api/retail-portal-permission-states-client.ts'),
       'retail-portal-profile-binding-read': () => import('./src/api/retail-portal-profile-binding-read-client.ts'),
       'retail-principal-resolution': () => import('./src/api/retail-principal-resolution-client.ts'),
       'retail-purchasing-subject-current-v1': () => import('./src/api/retail-purchasing-subject-current-v1-client.ts'),
@@ -405,6 +413,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     portalAuthIssuanceSourceRead,
     pricingPurchaseContextVerificationRead,
     purchaseCurrencyResolutionRead,
+    retailConsentBindingRead,
+    retailPortalPermissionStatesRead,
     savedAddressSourceReceiptRead,
     sourceProfileSubjectRead,
     verifyEffectiveCustomerGroupMembershipSetV1Read,

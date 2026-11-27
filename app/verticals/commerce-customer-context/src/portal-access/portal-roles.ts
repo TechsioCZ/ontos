@@ -35,6 +35,7 @@ export const RETAIL_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
     'commerce.customer-context.purchase-currency.resolve',
     'commerce.customer-context.repeat-order-preparation.read',
     'commerce.customer-context.retail-access.check',
+    'commerce.customer-context.retail-consent-binding.read',
     'commerce.customer-context.retail-order-history.read',
     'commerce.customer-context.retail-order-history.read-detail',
     'commerce.customer-context.retail-order.repeat',

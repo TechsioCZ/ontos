@@ -274,6 +274,13 @@ export const RETAIL_PORTAL_SELF_SERVICE_BASELINE = RETAIL_PORTAL_PERMISSION_CATA
   ({ code, launchBaseline }) => (launchBaseline ? [code] : []),
 );
 
+/**
+ * The reviewed catalog revision every grant records. Changing a code, its meaning or the Self-Service membership
+ * needs a new revision and a migration: the owner database expands the enrollment bootstrap from the same set, and
+ * no catalog edit changes a grant that already exists.
+ */
+export const RETAIL_PORTAL_PERMISSION_CATALOG_REVISION = 'retail-portal-permission-catalog.v1';
+
 // oxlint-disable-next-line eslint/no-unused-vars -- Reserved private schema retained as part of the generated profile contract structure.
 const RetailPortalAuthorityGroupSchema = Schema.Struct({
   groupKey: Schema.Literal('RETAIL_PORTAL_SELF_SERVICE'),

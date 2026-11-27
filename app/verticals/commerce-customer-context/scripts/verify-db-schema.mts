@@ -83,10 +83,12 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'lock_access_grant_authority',
   'lock_customer_source_route',
   'lock_profile_ico_correlation',
+  'lock_retail_portal_binding',
   'migrate_customer_profile_ico',
   'migrate_price_group_assignments',
   'mutate_access_invitation',
   'mutate_retail_portal_binding',
+  'mutate_retail_portal_permission',
   'observe_party_merge_reconciliation',
   'open_profile_reconciliation',
   'organization_profile_ico_state',
@@ -136,6 +138,8 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'read_profile_trading_gate',
   'read_purchase_limit_policies',
   'read_retail_portal_binding',
+  'read_retail_portal_binding_grants',
+  'read_retail_portal_permission_states',
   'read_retail_profile_by_party',
   'read_saved_address',
   'read_saved_address_source_receipt',
@@ -198,10 +202,12 @@ const EXPECTED_TRIGGER_NAMES = [
   'ccc_party_merge_observations_append_only_trg',
   'ccc_payment_term_policy_revision_guard',
   'ccc_portal_binding_history_append_only',
+  'ccc_portal_bindings_enrollment_grants',
   'ccc_portal_enrollment_attempts_composition_fence',
   'ccc_portal_enrollment_attempts_identity_guard',
   'ccc_portal_enrollment_owner_operations_composition_fence',
   'ccc_portal_enrollment_owner_operations_identity_guard',
+  'ccc_portal_permission_grants_append_only',
   'ccc_privacy_measure_executions_immutable',
   'ccc_profile_aliases_append_only',
   'ccc_profile_history_append_only',
@@ -356,6 +362,7 @@ const verify = Effect.gen(function* verifyCommerceCustomerContextSchema() {
                        'ccc_group_revisions_append_only',
                        'ccc_guest_attributions_append_only',
                        'ccc_portal_binding_history_append_only',
+                       'ccc_portal_permission_grants_append_only',
                        'ccc_profile_aliases_append_only',
                        'ccc_profile_history_append_only',
                        'ccc_reconciliation_members_append_only',
@@ -432,7 +439,7 @@ const verify = Effect.gen(function* verifyCommerceCustomerContextSchema() {
       row.exclusion_count !== 11,
       row.group_description_column_count !== 1,
       row.group_description_constraint_count !== 1,
-      row.append_only_trigger_count !== 17,
+      row.append_only_trigger_count !== 18,
       row.trigger_count !== EXPECTED_TRIGGER_NAMES.length,
       !sameStrings(row.trigger_names, EXPECTED_TRIGGER_NAMES),
       row.journal_count !== 1,
@@ -460,7 +467,7 @@ const verify = Effect.gen(function* verifyCommerceCustomerContextSchema() {
           `replayInfrastructureSafe=${row.replay_infrastructure_safe}, rawRuntimePrivileges=${row.raw_runtime_privilege_count}, exclusions=${row.exclusion_count}/11, ` +
           `groupDescriptionColumn=${row.group_description_column_count}/1, ` +
           `groupDescriptionConstraint=${row.group_description_constraint_count}/1, ` +
-          `appendOnlyTriggers=${row.append_only_trigger_count}/17, ` +
+          `appendOnlyTriggers=${row.append_only_trigger_count}/18, ` +
           `triggers=${row.trigger_count}/${EXPECTED_TRIGGER_NAMES.length}, ` +
           `missingTriggers=[${missingTriggers.join(',')}], unexpectedTriggers=[${unexpectedTriggers.join(',')}], ` +
           `journal=${row.journal_count}/1, ` +

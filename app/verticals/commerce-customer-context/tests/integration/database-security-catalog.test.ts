@@ -56,6 +56,7 @@ const privateInvokerSearchPaths = {
   project_organization_membership_result: 'search_path=pg_catalog, pg_temp',
   project_organization_profile_ico: securityDefinerSearchPath,
   project_organization_profile_ico_receipt: securityDefinerSearchPath,
+  retail_portal_self_service_codes: 'search_path=pg_catalog, pg_temp',
 } as const;
 
 /** Routines the runtime role must be able to execute; every owner surface reaches the database through one. */
@@ -107,10 +108,12 @@ const grantedRoutines = [
   'lock_access_grant_authority',
   'lock_customer_source_route',
   'lock_profile_ico_correlation',
+  'lock_retail_portal_binding',
   'migrate_customer_profile_ico',
   'migrate_price_group_assignments',
   'mutate_access_invitation',
   'mutate_retail_portal_binding',
+  'mutate_retail_portal_permission',
   'observe_party_merge_reconciliation',
   'open_profile_reconciliation',
   'organization_profile_ico_state',
@@ -160,6 +163,8 @@ const grantedRoutines = [
   'read_profile_trading_gate',
   'read_purchase_limit_policies',
   'read_retail_portal_binding',
+  'read_retail_portal_binding_grants',
+  'read_retail_portal_permission_states',
   'read_retail_profile_by_party',
   'read_saved_address',
   'read_saved_address_source_receipt',
@@ -222,7 +227,9 @@ const appendOnlyTriggers = [
   ['purchase_proposal_revisions', 'purchase_proposal_market_retirement_guard'],
   ['commerce_quantity_rule_assignments', 'ccc_quantity_rule_assignment_guard'],
   ['commerce_quantity_rule_revisions', 'ccc_quantity_rule_revision_guard'],
+  ['retail_portal_permission_grant_transitions', 'ccc_portal_permission_grants_append_only'],
   ['retail_portal_profile_binding_history', 'ccc_portal_binding_history_append_only'],
+  ['retail_portal_profile_bindings', 'ccc_portal_bindings_enrollment_grants'],
 ] as const;
 
 const temporalExclusionConstraints = [

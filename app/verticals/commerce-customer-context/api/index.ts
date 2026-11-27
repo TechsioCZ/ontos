@@ -259,6 +259,7 @@ import { effectiveCustomerGroupMembershipsReadApiLive } from './effective-custom
 import { ensureRetailCustomerProfileActionApiLive } from './ensure-retail-customer-profile-action-server.ts';
 import { executePrivacyMeasureActionApiLive } from './execute-privacy-measure-action-server.ts';
 import { grantCounterpartyCommerceAccessActionApiLive } from './grant-counterparty-commerce-access-action-server.ts';
+import { grantRetailPortalPermissionActionApiLive } from './grant-retail-portal-permission-action-server.ts';
 import { guestAttributionStatusReadApiLive } from './guest-attribution-status-read-server.ts';
 import { guestPaymentTermsResolutionReadApiLive } from './guest-payment-terms-resolution-read-server.ts';
 import { invoiceRecipientResolutionReadApiLive } from './invoice-recipient-resolution-read-server.ts';
@@ -308,8 +309,10 @@ import { reserveMarketRetirementActionApiLive } from './reserve-market-retiremen
 import { reservePaymentTermRetirementActionApiLive } from './reserve-payment-term-retirement-action-server.ts';
 import { resolveProfileReconciliationActionApiLive } from './resolve-profile-reconciliation-action-server.ts';
 import { retailAccessDecisionReadApiLive } from './retail-access-decision-read-server.ts';
+import { retailConsentBindingReadApiLive } from './retail-consent-binding-read-server.ts';
 import { retailOrderHistoryDetailReadApiLive } from './retail-order-history-detail-read-server.ts';
 import { retailOrderHistoryReadApiLive } from './retail-order-history-read-server.ts';
+import { retailPortalPermissionStatesReadApiLive } from './retail-portal-permission-states-read-server.ts';
 import { retailPortalProfileBindingReadReadApiLive } from './retail-portal-profile-binding-read-read-server.ts';
 import { retailPrincipalResolutionReadApiLive } from './retail-principal-resolution-read-server.ts';
 import { retailPurchasingSubjectCurrentV1ReadApiLive } from './retail-purchasing-subject-current-v1-read-server.ts';
@@ -317,6 +320,7 @@ import { revalidateOrderPurchaseApprovalActionApiLive } from './revalidate-order
 import { revalidatePurchaseApprovalActionApiLive } from './revalidate-purchase-approval-action-server.ts';
 import { revokeCounterpartyAccessInvitationActionApiLive } from './revoke-counterparty-access-invitation-action-server.ts';
 import { revokeCounterpartyCommerceAccessActionApiLive } from './revoke-counterparty-commerce-access-action-server.ts';
+import { revokeRetailPortalPermissionActionApiLive } from './revoke-retail-portal-permission-action-server.ts';
 import { revokeRetailPortalProfileBindingActionApiLive } from './revoke-retail-portal-profile-binding-action-server.ts';
 import { savedAddressDefaultsReadApiLive } from './saved-address-defaults-read-server.ts';
 import { savedAddressDetailReadApiLive } from './saved-address-detail-read-server.ts';
@@ -1289,6 +1293,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     ensureRetailCustomerProfileActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     executePrivacyMeasureActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     grantCounterpartyCommerceAccessActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    grantRetailPortalPermissionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     guestAttributionStatusReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     guestPaymentTermsResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     invoiceRecipientResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -1338,8 +1343,10 @@ export const makeCommerceCustomerContextApiRuntime = (
     reservePaymentTermRetirementActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     resolveProfileReconciliationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     retailAccessDecisionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    retailConsentBindingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     retailOrderHistoryDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     retailOrderHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    retailPortalPermissionStatesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     retailPortalProfileBindingReadReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     retailPrincipalResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     retailPurchasingSubjectCurrentV1ReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -1347,6 +1354,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     revalidatePurchaseApprovalActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     revokeCounterpartyAccessInvitationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     revokeCounterpartyCommerceAccessActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    revokeRetailPortalPermissionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     revokeRetailPortalProfileBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     savedAddressDefaultsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     savedAddressDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

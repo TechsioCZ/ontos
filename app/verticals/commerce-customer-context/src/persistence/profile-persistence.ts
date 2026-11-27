@@ -87,6 +87,10 @@ import type {
   RetailAccessDecisionRequest,
   RetailAccessDecisionResponse,
 } from '../../shared/apis/retail-access-decision.ts';
+import type {
+  RetailConsentBindingRequest,
+  RetailConsentBindingResponse,
+} from '../../shared/apis/retail-consent-binding.ts';
 import type { RetailAccessDecisionServices } from '../api/retail-access-decision.read.ts';
 import type {
   RetailPortalProfileBindingReadRequest,
@@ -104,6 +108,7 @@ import {
   RETAIL_PORTAL_SELF_SERVICE_BASELINE,
   RetailPortalBindingAuthorizationOperationSchema,
   RetailPortalBindingStateSchema,
+  RetailPortalPermissionCodeSchema,
 } from '../../shared/domain/profile-contracts.ts';
 import type {
   GuestPartyResolutionOutcome,
@@ -285,6 +290,11 @@ interface RetailPortalProfileBindingReadServices {
     tenantId: string,
   ) => Effect.Effect<RetailPortalProfileBindingReadResponse, ReadHandlerNotFound | ReadHandlerUnavailable>;
 }
+export interface RetailConsentBindingServices {
+  readonly readConsentBinding: (
+    input: RetailConsentBindingRequest,
+  ) => Effect.Effect<RetailConsentBindingResponse, ReadHandlerNotFound | ReadHandlerUnavailable>;
+}
 interface RetailPrincipalResolutionServices {
   readonly resolvePrincipal: (
     input: RetailPrincipalResolutionRequest,
@@ -345,6 +355,7 @@ const BindingPayloadSchema = Schema.Struct({
   bindingId: Schema.String,
   createdAt: Schema.String,
   enrollmentEvidenceRef: Schema.String,
+  grantedPermissions: Schema.optionalKey(Schema.Array(RetailPortalPermissionCodeSchema)),
   principalId: Schema.String,
   profileId: Schema.String,
   reason: Schema.String,
@@ -520,7 +531,13 @@ const readTradingGateRoutine = routine('read_profile_trading_gate', 'profile.rea
   { source: 'input', type: 'uuid' },
   { source: 'input', type: 'text' },
 ] as const);
-const readBindingRoutine = routine('read_retail_portal_binding', 'profile.read-binding', [
+/** The binding with the codes it currently holds; `read_retail_portal_binding` serves only older deployments. */
+const readBindingRoutine = routine('read_retail_portal_binding_grants', 'profile.read-binding', [
+  ...scopeParameters,
+  { source: 'input', type: 'uuid' },
+  { source: 'input', type: 'uuid' },
+] as const);
+const lockBindingRoutine = routine('lock_retail_portal_binding', 'profile.lock-binding', [
   ...scopeParameters,
   { source: 'input', type: 'uuid' },
   { source: 'input', type: 'uuid' },
@@ -831,11 +848,16 @@ const availableBindingPayloadFromRow = (row: RoutineRow | undefined): BindingPay
     ? row.payload
     : undefined;
 const bindingAuthorizationFromPayload = (payload: BindingPayload) => {
-  if (payload.authorizationOperation === undefined || payload.authorizationState === undefined) {
+  if (
+    payload.authorizationOperation === undefined ||
+    payload.authorizationState === undefined ||
+    payload.grantedPermissions === undefined
+  ) {
     // oxlint-disable-next-line unicorn/no-useless-undefined -- Explicit undefined preserves this optional payload contract.
     return undefined;
   }
   return {
+    grantedPermissions: payload.grantedPermissions,
     operation: payload.authorizationOperation,
     state: payload.authorizationState,
   };
@@ -1038,6 +1060,19 @@ export const readRetailProfileByParty = (
   );
 
 /**
+ * Holds this Principal's binding to the profile against every grant, revoke and binding transition until the
+ * surrounding transaction ends. For Actions only: a Read decides from its own snapshot and takes no lock.
+ */
+export const lockRetailPortalBindingForAction = (
+  transaction: ProfileScopedRoutineInvoker,
+  scope: ProfilePersistenceScope,
+  profileResourceId: string,
+): Effect.Effect<void, ReadHandlerUnavailable> =>
+  transaction
+    .invoke(lockBindingRoutine, [profileResourceId, scope.principalId])
+    .pipe(Effect.mapError(readUnavailableFromRoutineFailure), Effect.asVoid);
+
+/**
  * The Retail Portal Profile Binding this exact profile and Principal already hold, or none.
  *
  * The durable authorization operation and state travel with it; the binding transition wrote them.
@@ -1129,8 +1164,9 @@ export const retailEnrollmentBindingIsCurrentForPrincipal = Effect.fn('ProfilePe
     ) {
       return false;
     }
-    // The owner binding row is the whole authority (O67-Q1): its ACTIVE grant is the baseline.
-    return true;
+    // A partly granted bootstrap is never reported as complete portal access (#325).
+    const granted = new Set(binding.grantedPermissions);
+    return RETAIL_PORTAL_SELF_SERVICE_BASELINE.every((permission) => granted.has(permission));
   },
 );
 
@@ -2390,11 +2426,12 @@ function recordGuestResult(
 }
 
 /**
- * The Retail Portal baseline is owner-local (O67-Q1): a binding holds the whole
- * `RETAIL_PORTAL_SELF_SERVICE_BASELINE` exactly while its grant is ACTIVE. There is no second
- * permission store left to read (O62).
+ * Retail Portal Permission Grants are owner-local (O67-Q1, #325): an ACTIVE binding holds exactly the codes
+ * currently granted to this activation, and nothing from the binding alone. There is no second permission store
+ * (O62).
  */
 const readRetailPermissionProjection = (input: {
+  readonly grantedPermissions: readonly RetailPortalPermissionCode[];
   readonly observedAt: string;
   readonly operation: RetailPortalBindingAuthorizationOperation;
   readonly state: RetailPortalBindingState;
@@ -2404,8 +2441,11 @@ const readRetailPermissionProjection = (input: {
     sourceModuleId: 'commerce.customer-context' as const,
     status: 'CURRENT' as const,
   },
-  permissions: input.operation === 'grant' && input.state === 'ACTIVE' ? [...RETAIL_PORTAL_SELF_SERVICE_BASELINE] : [],
+  permissions: input.operation === 'grant' && input.state === 'ACTIVE' ? input.grantedPermissions : [],
 });
+
+const consentBindingNotFound = () =>
+  readNotFound('No Retail binding of this Principal permits Consent management there');
 
 const readServices = (
   transaction: ProfileScopedRoutineInvoker,
@@ -2418,6 +2458,7 @@ const readServices = (
   readonly marketSubjectRestrictionsCurrent: MarketSubjectRestrictionsCurrentServices;
   readonly profileReconciliationRead: ProfileReconciliationReadServices;
   readonly retailAccessDecision: RetailAccessDecisionServices;
+  readonly retailConsentBinding: RetailConsentBindingServices;
   readonly retailPortalProfileBindingRead: RetailPortalProfileBindingReadServices;
   readonly retailPrincipalResolution: RetailPrincipalResolutionServices;
 } => {
@@ -3029,8 +3070,12 @@ const readServices = (
                         ),
                       );
                     }
-                    const { operation: authorizationOperation, state: authorizationState } = bindingAuthorization;
-                    // The binding row carries its final authorization, so the owner decides from it alone.
+                    const {
+                      grantedPermissions,
+                      operation: authorizationOperation,
+                      state: authorizationState,
+                    } = bindingAuthorization;
+                    // The owner's one read carries the final authorization and its current grants.
                     const authorizationFreshness = {
                       observedAt: raw.updatedAt,
                       revision: String(raw.revision),
@@ -3038,6 +3083,7 @@ const readServices = (
                       status: 'CURRENT' as const,
                     };
                     const { freshness, permissions } = readRetailPermissionProjection({
+                      grantedPermissions,
                       observedAt: raw.updatedAt,
                       operation: authorizationOperation,
                       state: authorizationState,
@@ -3073,6 +3119,68 @@ const readServices = (
           ),
         );
       },
+    },
+    retailConsentBinding: {
+      readConsentBinding: Effect.fn('ProfilePersistence.readConsentBinding')(function* readConsentBinding(
+        input: RetailConsentBindingRequest,
+      ): Effect.fn.Return<RetailConsentBindingResponse, ReadHandlerNotFound | ReadHandlerUnavailable> {
+        if (input.profileRef.tenantId !== scope.tenantId) {
+          return yield* consentBindingNotFound();
+        }
+        // The Party is the caller's claim about the profile; nothing of the profile itself is returned.
+        const [profileRow] = yield* transaction
+          .invoke(readProfileRoutine, [input.profileRef.resourceId, 'RETAIL'])
+          .pipe(Effect.mapError(readUnavailableFromRoutineFailure));
+        if (profileRow === undefined || profileRow.outcome === 'PROFILE_NOT_FOUND') {
+          return yield* consentBindingNotFound();
+        }
+        if (profileRow.payload === null || !Schema.is(ProfilePayloadSchema)(profileRow.payload)) {
+          return yield* readUnavailable('The Retail Customer Profile cannot be verified');
+        }
+        const { subject } = profileRow.payload;
+        if (subject.kind !== 'RETAIL' || subject.partyResourceId !== input.partyRef.resourceId) {
+          return yield* consentBindingNotFound();
+        }
+        const [principalRow] = yield* transaction
+          .invoke(resolvePrincipalRoutine, [input.profileRef.resourceId, scope.principalId])
+          .pipe(Effect.mapError(readUnavailableFromRoutineFailure));
+        const bindingId =
+          principalRow?.outcome === 'RETAIL_PRINCIPAL_BOUND'
+            ? principalPayloadFromRow(principalRow)?.bindingId
+            : undefined;
+        if (bindingId === undefined) {
+          return yield* consentBindingNotFound();
+        }
+        const [bindingRow] = yield* transaction
+          .invoke(readBindingRoutine, [bindingId, scope.principalId])
+          .pipe(Effect.mapError(readUnavailableFromRoutineFailure));
+        const binding = availableBindingPayloadFromRow(bindingRow);
+        if (binding === undefined) {
+          return yield* readUnavailable('The Retail Portal binding projection is unavailable');
+        }
+        if (binding.state !== 'ACTIVE' || binding.grantedPermissions?.includes('retail.consent.manage') !== true) {
+          return yield* consentBindingNotFound();
+        }
+        return {
+          bindingRef: bindingRef(scope.tenantId, binding.bindingId),
+          bindingRevision: binding.revision,
+          enrollmentEvidenceRef: binding.enrollmentEvidenceRef,
+          freshness: {
+            observedAt: binding.updatedAt,
+            revision: String(binding.revision),
+            sourceModuleId: 'commerce.customer-context',
+            status: 'CURRENT',
+          },
+          principalRef: {
+            moduleId: 'core.identity',
+            resourceId: binding.principalId,
+            resourceType: 'core.identity.principal',
+            tenantId: scope.tenantId,
+          },
+          profileRef: input.profileRef,
+          sellingLegalEntityRef: sellingLegalEntityRef(scope),
+        };
+      }),
     },
     retailPortalProfileBindingRead: {
       readBinding: (
@@ -3121,7 +3229,11 @@ const readServices = (
                   readUnavailable('The Retail Portal binding authorization projection is unavailable'),
                 );
               }
-              const { operation: authorizationOperation, state: authorizationState } = bindingAuthorization;
+              const {
+                grantedPermissions,
+                operation: authorizationOperation,
+                state: authorizationState,
+              } = bindingAuthorization;
               const authorizationFreshness = {
                 observedAt,
                 revision: String(raw.revision),
@@ -3130,6 +3242,7 @@ const readServices = (
               };
               return Effect.succeed(
                 readRetailPermissionProjection({
+                  grantedPermissions,
                   observedAt,
                   operation: authorizationOperation,
                   state: authorizationState,
@@ -3249,6 +3362,7 @@ export interface ProfilePersistenceServices {
   readonly recoverRetailPortalProfileBinding: RecoverRetailPortalProfileBindingServices;
   readonly resolveProfileReconciliation: ResolveProfileReconciliationServices;
   readonly retailAccessDecision: RetailAccessDecisionServices;
+  readonly retailConsentBinding: RetailConsentBindingServices;
   readonly retailPortalProfileBindingRead: RetailPortalProfileBindingReadServices;
   readonly retailPrincipalResolution: RetailPrincipalResolutionServices;
   readonly revokeRetailPortalProfileBinding: RevokeRetailPortalProfileBindingServices;
@@ -3278,6 +3392,7 @@ export const profilePersistenceServicesForTransaction = (
     recoverRetailPortalProfileBinding: bindingServices(transaction, scope, 'RECOVER', dependencies.portalAccess),
     resolveProfileReconciliation: reconciliation.resolve,
     retailAccessDecision: reads.retailAccessDecision,
+    retailConsentBinding: reads.retailConsentBinding,
     retailPortalProfileBindingRead: reads.retailPortalProfileBindingRead,
     retailPrincipalResolution: reads.retailPrincipalResolution,
     revokeRetailPortalProfileBinding: bindingServices(transaction, scope, 'REVOKE', dependencies.portalAccess),

@@ -120,6 +120,7 @@ import { effectiveCustomerGroupMembershipSetV1Read } from './src/api/effective-c
 import { ensureRetailCustomerProfileAction } from './src/actions/ensure-retail-customer-profile.action.ts';
 import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measure.action.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
+import { grantRetailPortalPermissionAction } from './src/actions/grant-retail-portal-permission.action.ts';
 import { GuestAttributionStatusApi } from './shared/apis/guest-attribution-status.ts';
 import { GuestPaymentTermsResolutionApi } from './shared/apis/guest-payment-terms-resolution.ts';
 import { guestPaymentTermsResolutionRead } from './src/api/guest-payment-terms-resolution.read.ts';
@@ -192,9 +193,13 @@ import { reservePaymentTermRetirementAction } from './src/actions/reserve-paymen
 import { ReservePaymentTermRetirementActionApi } from './shared/apis/reserve-payment-term-retirement-action.ts';
 import { resolveProfileReconciliationAction } from './src/actions/resolve-profile-reconciliation.action.ts';
 import { RetailAccessDecisionApi } from './shared/apis/retail-access-decision.ts';
+import { RetailConsentBindingApi } from './shared/apis/retail-consent-binding.ts';
+import { retailConsentBindingRead } from './src/api/retail-consent-binding.read.ts';
 import { retailCustomerProfileResourceDescriptor } from './shared/resources/retail-customer-profile.ts';
 import { RetailOrderHistoryApi } from './shared/apis/retail-order-history.ts';
 import { RetailOrderHistoryDetailApi } from './shared/apis/retail-order-history-detail.ts';
+import { RetailPortalPermissionStatesApi } from './shared/apis/retail-portal-permission-states.ts';
+import { retailPortalPermissionStatesRead } from './src/api/retail-portal-permission-states.read.ts';
 import { RetailPortalProfileBindingReadApi } from './shared/apis/retail-portal-profile-binding-read.ts';
 import { retailPortalProfileBindingResourceDescriptor } from './shared/resources/retail-portal-profile-binding.ts';
 import { RetailPrincipalResolutionApi } from './shared/apis/retail-principal-resolution.ts';
@@ -203,6 +208,7 @@ import { revalidateOrderPurchaseApprovalAction } from './src/actions/revalidate-
 import { revalidatePurchaseApprovalAction } from './src/actions/revalidate-purchase-approval.action.ts';
 import { revokeCounterpartyAccessInvitationAction } from './src/actions/revoke-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyCommerceAccessAction } from './src/actions/revoke-counterparty-commerce-access.action.ts';
+import { revokeRetailPortalPermissionAction } from './src/actions/revoke-retail-portal-permission.action.ts';
 import { revokeRetailPortalProfileBindingAction } from './src/actions/revoke-retail-portal-profile-binding.action.ts';
 import { SavedAddressDefaultsApi } from './shared/apis/saved-address-defaults.ts';
 import { SavedAddressDetailApi } from './shared/apis/saved-address-detail.ts';
@@ -338,6 +344,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       ensureRetailCustomerProfileAction,
       executePrivacyMeasureAction,
       grantCounterpartyCommerceAccessAction,
+      grantRetailPortalPermissionAction,
       migrateCounterpartyPriceGroupAction,
       migrateCustomerPriceGroupAction,
       migrateCustomerProfileIcoAction,
@@ -365,6 +372,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       revalidatePurchaseApprovalAction,
       revokeCounterpartyAccessInvitationAction,
       revokeCounterpartyCommerceAccessAction,
+      revokeRetailPortalPermissionAction,
       revokeRetailPortalProfileBindingAction,
       setDefaultBillingAddressAction,
       setDefaultDeliveryDestinationAction,
@@ -454,8 +462,10 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'reserve-market-retirement-action': ReserveMarketRetirementActionApi,
       'reserve-payment-term-retirement-action': ReservePaymentTermRetirementActionApi,
       'retail-access-decision': RetailAccessDecisionApi,
+      'retail-consent-binding': RetailConsentBindingApi,
       'retail-order-history': RetailOrderHistoryApi,
       'retail-order-history-detail': RetailOrderHistoryDetailApi,
+      'retail-portal-permission-states': RetailPortalPermissionStatesApi,
       'retail-portal-profile-binding-read': RetailPortalProfileBindingReadApi,
       'retail-principal-resolution': RetailPrincipalResolutionApi,
       'retail-purchasing-subject-current-v1': RetailPurchasingSubjectCurrentV1Api,
@@ -666,6 +676,16 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'reserve-payment-term-retirement-action',
         operationKey: 'reservePaymentTermRetirementAction.execute',
         registration: reservePaymentTermRetirementAction,
+      },
+      {
+        apiKey: 'retail-consent-binding',
+        operationKey: 'retailConsentBinding.execute',
+        registration: retailConsentBindingRead,
+      },
+      {
+        apiKey: 'retail-portal-permission-states',
+        operationKey: 'retailPortalPermissionStates.execute',
+        registration: retailPortalPermissionStatesRead,
       },
       {
         apiKey: 'saved-address-source-receipt',

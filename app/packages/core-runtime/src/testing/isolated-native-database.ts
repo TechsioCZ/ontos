@@ -199,6 +199,7 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1248-price-group-effective-period'
         | 'stabilization-1281-party-legacy'
         | 'party-verification-removal'
+        | 'github-325-portal-permission-backfill'
         | typeof exactDeadlinePurpose;
     }
 ) & {
@@ -301,6 +302,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1248-price-group-effective-period',
         'stabilization-1281-party-legacy',
         'party-verification-removal',
+        'github-325-portal-permission-backfill',
         exactDeadlinePurpose,
       ].includes(input.purpose);
 

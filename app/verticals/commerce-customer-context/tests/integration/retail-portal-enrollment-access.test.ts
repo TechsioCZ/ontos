@@ -157,6 +157,7 @@ const seedRetailProfile = (
           Effect.gen(function* deleteRetailRows() {
             yield* transaction.execute(sql`set local session_replication_role = 'replica'`, 'objects');
             for (const table of [
+              'retail_portal_permission_grant_transitions',
               'retail_portal_profile_binding_history',
               'retail_portal_profile_bindings',
               'retail_customer_profiles',

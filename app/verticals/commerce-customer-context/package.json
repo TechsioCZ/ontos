@@ -77,6 +77,7 @@
     "./api/remove-saved-address-action": "./shared/apis/remove-saved-address-action.ts",
     "./api/remove-saved-address-action/client": "./src/api/remove-saved-address-action-client.ts",
     "./api/retail-access-decision/client": "./src/api/retail-access-decision-client.ts",
+    "./api/retail-consent-binding/client": "./src/api/retail-consent-binding-client.ts",
     "./api/retail-portal-profile-binding-read/client": "./src/api/retail-portal-profile-binding-read-client.ts",
     "./api/retail-principal-resolution/client": "./src/api/retail-principal-resolution-client.ts",
     "./api/retail-purchasing-subject-current-v1": "./shared/apis/retail-purchasing-subject-current-v1.ts",

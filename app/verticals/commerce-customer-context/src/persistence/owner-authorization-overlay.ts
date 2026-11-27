@@ -18,7 +18,7 @@ import { RetailAccessDecisionRequestSchema } from '../../shared/apis/retail-acce
 import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
 import { RetailPortalPermissionCodeSchema } from '../../shared/domain/profile-contracts.ts';
 import { lockingCurrentOwnerAccessForTransaction } from './access-persistence.ts';
-import { profilePersistenceServicesForTransaction } from './profile-persistence.ts';
+import { lockRetailPortalBindingForAction, profilePersistenceServicesForTransaction } from './profile-persistence.ts';
 
 const ownerDecision = (decision: 'ALLOWED' | 'DENIED' | 'UNAVAILABLE'): OwnerAuthorizationDecision => {
   if (decision === 'ALLOWED') {
@@ -141,29 +141,33 @@ const checkRetailFacts = (
   if (Result.isFailure(profileRef) || Result.isFailure(permission)) {
     return Effect.succeed('denied' as const);
   }
-  const services = profilePersistenceServicesForTransaction(transaction, {
-    legalEntityId,
-    principalId: input.scope.principalId,
-    tenantId: input.scope.tenantId,
-  });
-  return services.retailAccessDecision
-    .decideAccess(
-      { profileRef: profileRef.success, requiredPermission: permission.success },
-      input.scope.principalId,
-      input.scope.tenantId,
-    )
-    .pipe(
-      Effect.map(({ decision }) => {
-        if (decision.allowed) {
-          return 'allowed' as const;
-        }
-        if (decision.outcome === 'AUTHORIZATION_UNAVAILABLE') {
-          return 'unavailable' as const;
-        }
-        return 'denied' as const;
-      }),
-      Effect.orElseSucceed(() => 'unavailable' as const),
-    );
+  const persistenceScope = { legalEntityId, principalId: input.scope.principalId, tenantId: input.scope.tenantId };
+  const services = profilePersistenceServicesForTransaction(transaction, persistenceScope);
+  // An Action writes on this decision, so its binding is held before the grants are read: a concurrent revoke
+  // waits for the Action to commit, or the Action waits and then sees it (#325).
+  const lock =
+    input.operation === 'action'
+      ? lockRetailPortalBindingForAction(transaction, persistenceScope, profileRef.success.resourceId)
+      : Effect.void;
+  return lock.pipe(
+    Effect.andThen(
+      services.retailAccessDecision.decideAccess(
+        { profileRef: profileRef.success, requiredPermission: permission.success },
+        input.scope.principalId,
+        input.scope.tenantId,
+      ),
+    ),
+    Effect.map(({ decision }) => {
+      if (decision.allowed) {
+        return 'allowed' as const;
+      }
+      if (decision.outcome === 'AUTHORIZATION_UNAVAILABLE') {
+        return 'unavailable' as const;
+      }
+      return 'denied' as const;
+    }),
+    Effect.orElseSucceed(() => 'unavailable' as const),
+  );
 };
 
 /**

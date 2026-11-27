@@ -320,6 +320,32 @@ it.effect('denies a Retail capability whose profile fact or retail permission is
   }),
 );
 
+it.effect('locks the Retail binding for an Action before it reads grants, and never for a Read (#325)', () =>
+  Effect.gen(function* retailActionsSerializeAgainstRevoke() {
+    const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
+    const routinesFor = Effect.fnUntraced(function* routinesFor(operation: 'action' | 'read') {
+      const calls: string[] = [];
+      yield* overlay.authorize(
+        transactionWith((routineKey) => {
+          calls.push(routineKey);
+          return [];
+        }),
+        {
+          ...factInput('commerce.customer-context.api.retail-access-decision', {
+            retailPermission: 'retail.profile.read',
+            retailProfileId: 'profile-one',
+          }),
+          operation,
+        },
+      );
+      return calls;
+    });
+
+    expect(yield* routinesFor('action')).toEqual(['profile.lock-binding', 'profile.resolve-principal']);
+    expect(yield* routinesFor('read')).toEqual(['profile.resolve-principal']);
+  }),
+);
+
 it.effect('does not accept unsealed credentials as source Assignment or receipt authority', () =>
   Effect.gen(function* sourceAssignmentNeedsCurrentGate() {
     const calls: string[] = [];
