@@ -30,6 +30,7 @@ import {
   privacyDispatchAuthorityPolicy,
   privacyDispatchOperationContract,
 } from '@app/shared-contracts';
+import type { SupportedGatewayContextClaims } from '@app/shared-contracts';
 import {
   Clock,
   Config,
@@ -314,6 +315,7 @@ interface VerifiedGatewayPrincipal {
   readonly actor?: VerifiedGatewayActor | undefined;
   /** The verified token itself; it becomes the scope assertion only after redemption succeeds. */
   readonly assertion: Redacted.Redacted;
+  readonly assertionVersion: SupportedGatewayContextClaims['ver'];
   readonly compositionRevision: string;
   readonly expiresAtEpochSeconds: number;
   readonly issuer: string;
@@ -323,6 +325,17 @@ interface VerifiedGatewayPrincipal {
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
   readonly routeScope?: RegisteredGatewayRouteScope | undefined;
   readonly workload?: RegisteredGatewayWorkload | undefined;
+}
+
+/**
+ * What a signed, unredeemed assertion states. Nothing here is trusted provenance: Core accepts the
+ * principal only from `verifyAndRedeem`.
+ */
+export interface GatewayAssertionClaimsVerification {
+  readonly actor: VerifiedGatewayActor | undefined;
+  readonly assertionVersion: SupportedGatewayContextClaims['ver'];
+  readonly principal: TrustedPrincipalContext;
+  readonly workload: RegisteredGatewayWorkload | undefined;
 }
 
 const ReceivingGatewayDeploymentSchema = Schema.Struct({
@@ -664,6 +677,7 @@ const verifyAuthenticatedToken = Effect.fn('GatewayPrincipalVerifier.verifyAuthe
     return {
       actor,
       assertion: Redacted.make(token),
+      assertionVersion: claims.ver,
       compositionRevision: claims.compositionRevision,
       expiresAtEpochSeconds: claims.exp,
       issuer: claims.iss,
@@ -740,6 +754,40 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
     return verifyPrincipal(authorization, options).pipe(Effect.map(({ principal }) => principal));
   }
 
+  /**
+   * The checks of `verify`, also stating the assertion version and its actor and workload claims, so a
+   * consumer can require one exact assertion shape. It never redeems the assertion.
+   */
+  function verifyAssertionClaims(
+    authorization: Redacted.Redacted<string | undefined>,
+    options: GatewayPrincipalVerificationEnvironmentOptions,
+  ): Effect.Effect<GatewayAssertionClaimsVerification, ActionPrincipalError, ActiveApplicationCompositionService>;
+  function verifyAssertionClaims(
+    authorization: Redacted.Redacted<string | undefined>,
+    options?: GatewayPrincipalVerificationOptions,
+  ): Effect.Effect<
+    GatewayAssertionClaimsVerification,
+    ActionPrincipalError,
+    GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
+  >;
+  function verifyAssertionClaims(
+    authorization: Redacted.Redacted<string | undefined>,
+    options: GatewayPrincipalVerificationOptions = {},
+  ): Effect.Effect<
+    GatewayAssertionClaimsVerification,
+    ActionPrincipalError,
+    GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
+  > {
+    return verifyPrincipal(authorization, options).pipe(
+      Effect.map(({ actor, assertionVersion, principal, workload }) => ({
+        actor,
+        assertionVersion,
+        principal,
+        workload,
+      })),
+    );
+  }
+
   function verifyAndRedeem(
     authorization: Redacted.Redacted<string | undefined>,
     options: GatewayPrincipalVerificationEnvironmentWithRedemptionOptions,
@@ -805,5 +853,6 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
     expectedAudience,
     verify,
     verifyAndRedeem,
+    verifyAssertionClaims,
   } as const;
 };
