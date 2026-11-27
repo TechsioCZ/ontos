@@ -22,6 +22,7 @@ import {
   TrustedAdmissionObservation,
   TrustedAuthenticationAdmissionService,
   TrustedExternalSubjectAdmissionService,
+  externalIdentityFailure,
   makeAuthenticationNamespaceRegistry,
   makeTrustedAuthenticationAdmissionService,
   makeTrustedExternalSubjectAdmissionService,
@@ -35,9 +36,11 @@ import {
   staffAuthenticationNamespaceRegistration,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { Clock, Context, DateTime, Effect, Layer, Predicate, Result, Schema } from 'effect';
+import { Clock, Context, DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
+import { inspect } from 'node:util';
+import { ExternalIdentityHttpWorkloadContext } from '../../api/auth/external-identity/request-context.ts';
 
 import { GatewayIssuer } from '../../api/auth/gateway-issuer.ts';
 import { makeInstalledModuleCatalogLayer } from '../../api/modules/installed-module-catalog.ts';
@@ -174,12 +177,30 @@ const makeAdmissionClock = (initial: DateTime.Utc): Clock.Clock => {
   };
 };
 
-const makeAuthenticationAdmissionService = (): TrustedAuthenticationAdmissionServiceContract => {
+interface ObservedAdmission {
+  readonly admissionInput: string;
+  readonly sessionCredential: Redacted.Redacted | undefined;
+}
+
+interface AdmissionProbe {
+  readonly failure?: 'identity_forbidden' | 'identity_unavailable';
+  readonly observed: ObservedAdmission[];
+}
+
+const makeAuthenticationAdmissionService = (probe: AdmissionProbe): TrustedAuthenticationAdmissionServiceContract => {
   const timeline = makeAdmissionClock(admissionNow);
   const observer: TrustedAdmissionObservationService = {
     observeAuthentication: (input) =>
-      Effect.succeed(
-        decode(AuthenticationAdmissionObservationSchema, {
+      Effect.gen(function* observeFixtureAuthentication() {
+        const context = yield* Effect.serviceOption(ExternalIdentityHttpWorkloadContext);
+        probe.observed.push({
+          admissionInput: inspect(input, { depth: 8 }),
+          sessionCredential: Option.getOrUndefined(context)?.sessionCredential,
+        });
+        if (probe.failure !== undefined) {
+          return yield* Effect.fail(externalIdentityFailure(probe.failure, 'The fixture provider refused'));
+        }
+        return decode(AuthenticationAdmissionObservationSchema, {
           audience: input.audience,
           authBindingId: input.authBindingId,
           authContextRef: input.authContextRef,
@@ -191,8 +212,8 @@ const makeAuthenticationAdmissionService = (): TrustedAuthenticationAdmissionSer
           operationRef: input.operationRef,
           principalId: input.principalId,
           tenantId: input.tenantId,
-        }),
-      ),
+        });
+      }),
     observeExternalSubject: () => Effect.die('The HTTP fixture must not call external subject admission'),
   };
   const service = makeTrustedAuthenticationAdmissionService({
@@ -271,6 +292,7 @@ const makeServer = (
   readPayloads: Schema.Schema.Type<typeof ReadPrincipalBindingPayloadSchema>[],
   resolvedSubjects: Schema.Schema.Type<typeof ExternalAuthenticationSubjectSchema>[] = [],
   deploymentConfiguration = configuration,
+  probe?: AdmissionProbe,
 ) =>
   Effect.gen(function* makeHttpServer() {
     const snapshot = yield* makeCompositionSnapshot([]);
@@ -366,10 +388,12 @@ const makeServer = (
     };
     const providerAudiences: string[] = [];
     const admissionService = makeSubjectAdmissionService(providerAudiences);
-    const authenticationAdmissionService = makeAuthenticationAdmissionService();
+    const authenticationAdmissionService = makeAuthenticationAdmissionService(probe ?? { observed: [] });
+    const issuedPrincipals: string[] = [];
     const gatewayIssuer: GatewayIssuer['Service'] = {
       issue: (input) => {
         expect(input.compositionRevision).toBe(compositionRevision);
+        issuedPrincipals.push(inspect(input, { depth: 8 }));
         return Effect.succeed({
           apiBaseUrl:
             '/shell-super-app-api/module-api/commerce-customer-context/test-build/commerce-customer-context-api',
@@ -401,6 +425,7 @@ const makeServer = (
       admitWorkload,
       authorityCalls: () => authorityCalls,
       compositionRevision,
+      issuedPrincipals,
       providerAudiences,
       server: HttpRouter.toWebHandler(
         HttpApiBuilder.layer(ExternalIdentityApi).pipe(
@@ -468,7 +493,10 @@ const acquireServer = (fixture: Effect.Success<ReturnType<typeof makeServer>>) =
     Effect.promise(() => runtimeServer.dispose()),
   );
 
-const gatewayRequest = (compositionRevision: string) =>
+const rawSessionCredential = 'commerce-portal.session_token=fixture-client-held-credential';
+
+// `JSON.stringify` drops an undefined member, so a null credential leaves a reference-only request.
+const gatewayRequest = (compositionRevision: string, sessionCredential: string | null = rawSessionCredential) =>
   new Request('https://fixture.ontos.test/auth/identity/external/gateway-context', {
     body: JSON.stringify({
       audience: gatewayAudience,
@@ -476,6 +504,7 @@ const gatewayRequest = (compositionRevision: string) =>
       authenticationRef: 'fixture-customer-authentication',
       compositionRevision,
       providerSubjectId: customerProviderSubjectId,
+      sessionCredential: sessionCredential ?? undefined,
       subjectType: 'user',
     }),
     headers: {
@@ -575,6 +604,70 @@ it.live('projects resolve and gateway subjects before the Core read decoder', ()
       },
     ]);
     expect(fixture.authorityCalls()).toBe(2);
+  }),
+);
+
+it.live('refuses a reference-only gateway context before any workload, binding or provider read', () =>
+  Effect.gen(function* referenceOnlyGatewayContext() {
+    const readPayloads: Schema.Schema.Type<typeof ReadPrincipalBindingPayloadSchema>[] = [];
+    const probe: AdmissionProbe = { observed: [] };
+    const fixture = yield* makeServer([], readPayloads, [], configuration, probe);
+    const server = yield* acquireServer(fixture);
+
+    const response = yield* Effect.promise(() =>
+      server.handler(gatewayRequest(fixture.compositionRevision, null), emptyRequestContext),
+    );
+
+    expect(response.status).toBe(400);
+    expect(fixture.verificationCalls()).toBe(0);
+    expect(readPayloads).toEqual([]);
+    expect(probe.observed).toEqual([]);
+    expect(fixture.issuedPrincipals).toEqual([]);
+  }),
+);
+
+it.live('hands the session credential to provider admission only, redacted', () =>
+  Effect.gen(function* credentialReachesProviderOnly() {
+    const probe: AdmissionProbe = { observed: [] };
+    const fixture = yield* makeServer([], [], [], configuration, probe);
+    const server = yield* acquireServer(fixture);
+
+    const response = yield* Effect.promise(() =>
+      server.handler(gatewayRequest(fixture.compositionRevision), emptyRequestContext),
+    );
+    const body = yield* Effect.promise(() => response.text());
+
+    expect(response.status).toBe(200);
+    expect(probe.observed).toHaveLength(1);
+    const [observed] = probe.observed;
+    expect(observed?.sessionCredential === undefined ? '' : Redacted.value(observed.sessionCredential)).toBe(
+      rawSessionCredential,
+    );
+    expect(inspect(observed?.sessionCredential)).not.toContain(rawSessionCredential);
+    expect(fixture.issuedPrincipals).toHaveLength(1);
+    for (const surface of [body, observed?.admissionInput, ...fixture.issuedPrincipals]) {
+      expect(surface).not.toContain('fixture-client-held-credential');
+    }
+  }),
+);
+
+it.live('keeps a refused session and an unavailable verifier distinct, and issues nothing for either', () =>
+  Effect.gen(function* distinctGatewayRefusals() {
+    for (const [failure, status] of [
+      ['identity_forbidden', 403],
+      ['identity_unavailable', 503],
+    ] as const) {
+      const fixture = yield* makeServer([], [], [], configuration, { failure, observed: [] });
+      const server = yield* acquireServer(fixture);
+      const response = yield* Effect.promise(() =>
+        server.handler(gatewayRequest(fixture.compositionRevision), emptyRequestContext),
+      );
+      const body = yield* Effect.promise(() => response.text());
+
+      expect(response.status).toBe(status);
+      expect(body).not.toContain('fixture-client-held-credential');
+      expect(fixture.issuedPrincipals).toEqual([]);
+    }
   }),
 );
 

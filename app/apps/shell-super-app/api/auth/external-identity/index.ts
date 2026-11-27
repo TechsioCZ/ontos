@@ -983,6 +983,7 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
                 operation: 'gateway-context',
                 principal,
                 providerSubjectId: subject.providerSubjectId,
+                sessionCredential: payload.sessionCredential,
                 targetAudience: payload.audience,
                 targetAuthenticationNamespaceId: payload.authenticationNamespaceId,
               },

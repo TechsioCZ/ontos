@@ -151,6 +151,12 @@ const validateAuthenticationContext = (
       if (!Number.isSafeInteger(binding.bindingRevision) || binding.bindingRevision < 1) {
         return Effect.fail(invalid('The external identity binding revision is malformed'));
       }
+      // A gateway context acts as the customer, so a session reference alone never admits one.
+      if (context.operation === 'gateway-context' && context.sessionCredential === undefined) {
+        return Effect.fail(
+          externalIdentityFailure('identity_forbidden', 'A customer gateway context requires the session credential'),
+        );
+      }
       return Effect.void;
     }),
   );
@@ -159,8 +165,9 @@ const makeProviderRequest = (input: {
   readonly admission: AuthenticationAdmissionRequest | ExternalSubjectAdmissionMatch;
   readonly configuration: CommerceExternalIdentityConfiguration;
   readonly context: ExternalIdentityHttpWorkloadContextValue;
-}): Effect.Effect<CommercePortalAuthVerificationRequest, ExternalIdentityFailure> =>
-  Schema.decodeEffect(CommercePortalAuthVerificationRequestSchema)({
+}): Effect.Effect<CommercePortalAuthVerificationRequest, ExternalIdentityFailure> => {
+  const { sessionCredential } = input.context;
+  const request = {
     // The request is received by Commerce; the Core audience remains bound in the admission below.
     audience: input.configuration.providerEndpointAudience,
     authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
@@ -171,7 +178,11 @@ const makeProviderRequest = (input: {
     sessionRef: input.context.authenticationRef,
     subjectType: 'user',
     tenantId: input.admission.tenantId,
-  }).pipe(Effect.mapError((cause) => invalid('The Commerce provider request is malformed', cause)));
+  } as const;
+  return Schema.decodeEffect(CommercePortalAuthVerificationRequestSchema)(
+    sessionCredential === undefined ? request : { ...request, sessionCredential },
+  ).pipe(Effect.mapError((cause) => invalid('The Commerce provider request is malformed', cause)));
+};
 
 const matchesProviderResult = (
   result: Extract<VerifyExternalAuthenticationResult, { readonly outcome: 'ALLOWED' }>,
@@ -242,6 +253,10 @@ const observeAuthenticationResult = (
   }
   if (!matchesProviderResult(result, request)) {
     return Effect.fail(invalid('Commerce provider verification did not match the operation'));
+  }
+  // An owner that ignored the relayed credential allowed only the reference: that proves nothing.
+  if (request.sessionCredential !== undefined && result.sessionPossessionVerified !== true) {
+    return Effect.fail(unavailable('Commerce provider did not verify session possession'));
   }
   const { binding } = context;
   if (binding === undefined) {

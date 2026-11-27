@@ -1,3 +1,4 @@
+import { ExternalSessionCredentialSchema } from '@app/shared-contracts/external-identity';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
 import {
@@ -21,6 +22,8 @@ export const CommercePortalAuthVerificationRequestSchema = Schema.Struct({
   audience: boundedReference,
   operation: Schema.Literal(COMMERCE_PORTAL_AUTH_VERIFY_OPERATION),
   operationRef: boundedReference,
+  /** The customer's own session credential, relayed to be proven against `sessionRef`. */
+  sessionCredential: Schema.optionalKey(ExternalSessionCredentialSchema),
 });
 
 export type CommercePortalAuthVerificationRequest = typeof CommercePortalAuthVerificationRequestSchema.Type;

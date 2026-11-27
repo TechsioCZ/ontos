@@ -58,6 +58,8 @@ export const VerifyExternalAuthenticationResultSchema = Schema.Union([
     ),
     observedAt: Schema.DateTimeUtc,
     outcome: Schema.Literal('ALLOWED'),
+    /** Present only when a presented session credential proved this exact session. */
+    sessionPossessionVerified: Schema.optionalKey(Schema.Literal(true)),
     stepUpAt: Schema.optionalKey(Schema.DateTimeUtc),
   }),
   Schema.Struct({ nonce: uuid, observedAt: Schema.DateTimeUtc, outcome: Schema.Literal('REJECTED') }),

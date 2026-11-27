@@ -232,6 +232,7 @@ const shellReadySchema = Schema.Struct({
 const enrolledReplySchema = Schema.TaggedStruct('enrolled', {
   attemptId: uuid.pipe(Schema.brand('EnrollmentAttemptId')),
   providerSubjectId: ProviderSubjectIdSchema,
+  sessionCredential: Schema.RedactedFromValue(Schema.String),
   sessionRef: nonempty,
 });
 const coreTransportResultSchema = Schema.Literals([
@@ -2016,6 +2017,7 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
     partyOrigin: `http://127.0.0.1:${partyReady.port}`,
     principalId: binding.principalId,
     providerSubjectId: enrolled.providerSubjectId,
+    sessionCredential: enrolled.sessionCredential,
     sessionRef: enrolled.sessionRef,
     tenantId: fixture.tenantId,
   });
@@ -2027,6 +2029,7 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
     compositionRevision: admitted.composition.revision,
     legalEntityId: fixture.legalEntityId,
     providerSubjectId: enrolled.providerSubjectId,
+    sessionCredential: enrolled.sessionCredential,
     subjectType: 'user',
   });
   const retail = yield* issueExternalGatewayContext(request, identityOptions);
@@ -2094,6 +2097,7 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
       compositionRevision: admitted.composition.revision,
       legalEntityId: fixture.legalEntityId,
       providerSubjectId: enrolled.providerSubjectId,
+      sessionCredential: enrolled.sessionCredential,
       subjectType: 'user',
     });
     const next = yield* issueExternalGatewayContext(nextRequest, {
@@ -2316,6 +2320,7 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
       compositionRevision: admitted.composition.revision,
       legalEntityId: fixture.legalEntityId,
       providerSubjectId: enrolled.providerSubjectId,
+      sessionCredential: enrolled.sessionCredential,
       subjectType: 'user',
     }),
     { ...identityOptions, requestCorrelation: `retained-account-party:${suffix}` },
@@ -2389,6 +2394,7 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
                 compositionRevision: admitted.composition.revision,
                 legalEntityId: fixture.legalEntityId,
                 providerSubjectId: enrolled.providerSubjectId,
+                sessionCredential: enrolled.sessionCredential,
                 subjectType: 'user',
               }),
               { ...identityOptions, requestCorrelation: key },
@@ -2615,6 +2621,7 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
         Redacted.value(presentation.presentationReceipt),
         enrolled.sessionRef,
         enrolled.providerSubjectId,
+        Redacted.value(enrolled.sessionCredential),
         Redacted.value(issued.secret),
       ]) {
         expect(capturedMetadata).not.toContain(confidential);

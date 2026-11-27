@@ -22,6 +22,14 @@ import { problemDetailsContentType, problemDetailsFields } from './problem-detai
 
 const LegalEntityIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('LegalEntityId'));
 const authenticationRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
+/**
+ * Proof that the caller holds the customer session it names: the provider's own session cookie, as
+ * `name=value` pairs. A session reference is an identifier that audit evidence and session reads
+ * return, so it never stands in for this value. Redacted from decode onwards; printable ASCII only.
+ */
+export const ExternalSessionCredentialSchema = Schema.Redacted(
+  Schema.String.check(Schema.isPattern(/^[ -~]{1,4096}$/u)),
+);
 const mutationHeaders = Schema.Struct({
   'idempotency-key': Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   'x-correlation-id': Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
@@ -102,6 +110,7 @@ export const ExternalGatewayContextRequestSchema = Schema.Struct({
   ...ResolveExternalSubjectRequestSchema.fields,
   audience: GatewayAudienceSchema,
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
+  sessionCredential: ExternalSessionCredentialSchema,
 });
 
 /** Service callers are authenticated before these capabilities resolve a customer Principal. */
