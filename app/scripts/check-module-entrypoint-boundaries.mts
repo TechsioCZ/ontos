@@ -146,7 +146,7 @@ const isGeneratedInfrastructureReadinessApi = (file: string, source: string): bo
   return (
     endpoints.length === 1 &&
     endpoints[0] === `get:readiness:/${stem}/readiness` &&
-    source.includes(`export const ${stem}ApiContract = {`)
+    source.includes(`export const ${toCamelCase(stem)}ApiContract = {`)
   );
 };
 

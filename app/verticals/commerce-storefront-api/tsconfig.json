@@ -1,0 +1,31 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "declarationMap": false,
+    "emitDeclarationOnly": true,
+    "incremental": true,
+    "noEmit": false,
+    "outDir": "../../node_modules/.cache/tsgo/declarations/verticals__commerce-storefront-api",
+    "tsBuildInfoFile": "../../node_modules/.cache/tsgo/verticals__commerce-storefront-api.tsbuildinfo"
+  },
+  "include": [
+    "src",
+    "package.json",
+    "shared",
+    "shared/ultramodern-build.json",
+    "api",
+    "vertical.manifest.ts",
+    "vertical.registration.ts",
+    "tests"
+  ],
+  "references": [
+    {
+      "path": "../../packages/core-runtime"
+    },
+    {
+      "path": "../../packages/shared-contracts"
+    }
+  ]
+}

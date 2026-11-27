@@ -722,6 +722,24 @@
           ]
         }
       }
+    },
+    {
+      "id": "commerce-storefront-api",
+      "package": "@app/commerce-storefront-api",
+      "path": "verticals/commerce-storefront-api",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-storefront-api.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-storefront-api",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-storefront-api"
+          ]
+        }
+      }
     }
   ]
 }

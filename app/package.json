@@ -21,6 +21,7 @@
     "dev:catalog": "pnpm --filter @app/catalog dev",
     "dev:pricing": "pnpm --filter @app/pricing dev",
     "dev:storefront-registry": "pnpm --filter @app/storefront-registry dev",
+    "dev:commerce-storefront-api": "pnpm --filter @app/commerce-storefront-api dev",
     "dev:assortment": "pnpm --filter @app/assortment dev",
     "dev:tax": "pnpm --filter @app/tax dev",
     "build": "ultramodern-create ultramodern typecheck --build packages/shared-contracts/tsconfig.json && pnpm -r --no-sort --filter \"./verticals/*\" run build && pnpm --filter \"./apps/shell-super-app\" run build && pnpm mf:types && pnpm performance:readiness",

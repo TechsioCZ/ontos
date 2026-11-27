@@ -19,7 +19,8 @@
     "payment": "http://localhost:4117/.well-known/ontos-module-manifest.json",
     "promotion": "http://localhost:4118/.well-known/ontos-module-manifest.json",
     "symmy-integration": "http://localhost:4119/.well-known/ontos-module-manifest.json",
-    "communications": "http://localhost:4120/.well-known/ontos-module-manifest.json"
+    "communications": "http://localhost:4120/.well-known/ontos-module-manifest.json",
+    "commerce-storefront-api": "http://localhost:4121/.well-known/ontos-module-manifest.json"
   },
   "schemaVersion": 1,
   "environment": "development",
@@ -45,7 +46,8 @@
     "payment": 4117,
     "promotion": 4118,
     "symmy-integration": 4119,
-    "communications": 4120
+    "communications": 4120,
+    "commerce-storefront-api": 4121
   },
   "manifests": {
     "assortment": "http://localhost:4104/mf-manifest.json",
@@ -1053,6 +1055,54 @@
           "buildMarker": "f8da4cabfbb5119c"
         }
       }
+    },
+    "commerce-storefront-api": {
+      "apiBaseUrl": "http://localhost:4121/commerce-storefront-api-api",
+      "versionBoundary": "web-and-api-same-build",
+      "deliveryUnit": {
+        "unitId": "app/commerce-storefront-api",
+        "buildMarker": "2f4c94eff1dc339d"
+      },
+      "cloudflare": {
+        "kind": "cloudflare-worker-snapshot",
+        "workerName": "app-commerce-storefront-api",
+        "publicUrlEnv": "ULTRAMODERN_PUBLIC_URL_COMMERCE_STOREFRONT_API",
+        "api": {
+          "workerEntry": ".output/server/index.mjs",
+          "workerManifest": ".output/server/modern-worker-manifest.json",
+          "effectBffBundle": ".output/worker/__modern_bff_effect.js"
+        },
+        "zephyr": {
+          "runtime": "api-worker",
+          "integration": "managed-cloudflare",
+          "snapshotIdEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_SNAPSHOT_ID",
+          "versionIdEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_VERSION_ID",
+          "applicationUidEnv": "ZEPHYR_COMMERCE_STOREFRONT_API_APPLICATION_UID"
+        },
+        "workerDispatch": {
+          "preferred": "service-binding",
+          "serviceBinding": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER",
+          "serviceBindingEnv": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER_BINDING",
+          "dispatchNamespaceEnv": "VERTICAL_COMMERCE_STOREFRONT_API_DISPATCH_NAMESPACE",
+          "dispatchWorkerNameEnv": "VERTICAL_COMMERCE_STOREFRONT_API_WORKER_NAME",
+          "requestInterface": "fetch"
+        }
+      },
+      "node": {
+        "kind": "node-mf-runtime",
+        "adapterVersion": "backend-mf-effect-v2",
+        "remoteName": "verticalCommerceStorefrontApiBackend",
+        "manifestEnv": "VERTICAL_COMMERCE_STOREFRONT_API_BACKEND_MF_MANIFEST",
+        "manifestUrl": "http://localhost:4121/backend-mf-manifest.json",
+        "containerEntry": "http://localhost:4121/backendRemoteEntry.cjs",
+        "remoteType": "commonjs-module",
+        "expose": "./effect-api",
+        "runtimePackage": "@modern-js/plugin-bff-extensions/backend-federation-manifest/node",
+        "expected": {
+          "unitId": "app/commerce-storefront-api",
+          "buildMarker": "2f4c94eff1dc339d"
+        }
+      }
     }
   },
   "apis": {
@@ -1075,6 +1125,7 @@
     "payment": "http://localhost:4117/payment-api",
     "promotion": "http://localhost:4118/promotion-api",
     "symmy-integration": "http://localhost:4119/symmy-integration-api",
-    "communications": "http://localhost:4120/communications-api"
+    "communications": "http://localhost:4120/communications-api",
+    "commerce-storefront-api": "http://localhost:4121/commerce-storefront-api-api"
   }
 }

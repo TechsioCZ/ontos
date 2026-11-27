@@ -1,0 +1,50 @@
+// <generated-governed-http-api-imports>
+// </generated-governed-http-api-imports>
+
+import { identity } from 'effect';
+
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-effect/effect-client';
+import {
+  MicroVerticalBuildMarkerSchema,
+  MicroVerticalReadinessSchema,
+  createMicroVerticalOperationContext,
+} from '@modern-js/bff-effect/microvertical-api';
+import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
+
+export const commerceStorefrontApiMarkerSchema = MicroVerticalBuildMarkerSchema;
+
+export const commerceStorefrontApiReadinessSchema = Schema.Struct({
+  ...MicroVerticalReadinessSchema.fields,
+  marker: commerceStorefrontApiMarkerSchema,
+});
+
+export type OperationContext = MicroVerticalOperationContext;
+
+export const commerceStorefrontApiFoundationApi = HttpApi.make('CommerceStorefrontApiApiFoundation').add(
+  HttpApiGroup.make('foundation').add(
+    HttpApiEndpoint.get('readiness', '/commerce-storefront-api/readiness', {
+      success: commerceStorefrontApiReadinessSchema,
+    }),
+  ),
+);
+export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
+  .addHttpApi(commerceStorefrontApiFoundationApi)
+  // <generated-governed-http-api-additions>
+  // </generated-governed-http-api-additions>
+  .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
+  .pipe(identity);
+
+export const commerceStorefrontApiOperationContexts = {
+  readiness: createMicroVerticalOperationContext({
+    method: 'GET',
+    operationId: 'CommerceStorefrontApiApi:commerceStorefrontApi:readiness',
+    routePath: '/commerce-storefront-api/readiness',
+  }),
+} satisfies Record<string, OperationContext>;
+
+export const commerceStorefrontApiApiContract = {
+  apiPrefix: '/commerce-storefront-api-api',
+  basePath: '/commerce-storefront-api-api/commerce-storefront-api',
+  ownerId: 'commerce-storefront-api',
+  readinessPath: '/commerce-storefront-api-api/commerce-storefront-api/readiness',
+} as const;
