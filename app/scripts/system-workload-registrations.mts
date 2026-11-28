@@ -77,6 +77,55 @@ const resolvesToImport = (source: ModuleBindings, node: Node, imports: (imported
 const isFactory = (source: ModuleBindings, node: Node): boolean =>
   resolvesToImport(source, node, (imported) => imported === registrationName);
 
+/** Read through erased type wrappers and immutable lexical bindings; recording declarations bounds alias cycles. */
+const constInitializerOf = (source: ModuleBindings, node: Node, seen: Set<Node>): Node | undefined => {
+  if (
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSSatisfiesExpression' ||
+    node.type === 'TSTypeAssertion' ||
+    node.type === 'TSNonNullExpression'
+  ) {
+    return node.expression;
+  }
+  const [bound, ...more] = boundTo(source, node);
+  const identifier = source.local.get(node) ?? (more.length === 0 ? bound?.identifier : undefined);
+  if (identifier === undefined || seen.has(identifier) || source.assigned.has(identifier)) {
+    return undefined;
+  }
+  const declarator = source.parents.get(identifier);
+  const declaration = declarator === undefined ? undefined : source.parents.get(declarator);
+  if (
+    declarator?.type !== 'VariableDeclarator' ||
+    declarator.id !== identifier ||
+    declarator.init === null ||
+    declaration?.type !== 'VariableDeclaration' ||
+    declaration.kind !== 'const'
+  ) {
+    return undefined;
+  }
+  seen.add(identifier);
+  return declarator.init;
+};
+
+/** Follow immutable namespace aliases without confusing shadowing parameters or local data with the import. */
+const isNamespace = (source: ModuleBindings, node: Node, seen = new Set<Node>()): boolean => {
+  if (resolvesToImport(source, node, (imported) => imported === '*')) {
+    return true;
+  }
+  const initializer = constInitializerOf(source, node, seen);
+  return initializer !== undefined && isNamespace(source, initializer, seen);
+};
+
+/** Computed member access can hide the factory behind a chain of immutable string bindings. */
+const memberNameOf = (source: ModuleBindings, node: Node, seen = new Set<Node>()): string | undefined => {
+  const literal = stringOf(node);
+  if (literal !== undefined) {
+    return literal;
+  }
+  const initializer = constInitializerOf(source, node, seen);
+  return initializer === undefined ? undefined : memberNameOf(source, initializer, seen);
+};
+
 /** The node that names the factory in a call that registers: an imported name, or a namespace import's member. */
 const registeringCallee = (source: ModuleBindings, { callee }: CallExpression): Node | undefined => {
   if (callee.type === 'Identifier') {
@@ -122,24 +171,41 @@ const namesMember = (parent: Node, node: Node): boolean =>
   (parent.type === 'Property' && parent.key === node && !parent.computed) ||
   parent.type === 'ExportSpecifier';
 
+/** A pattern only extracts a factory when its authored source is the namespace, not an ordinary data object. */
+const destructuresNamespace = (source: ModuleBindings, property: Node): boolean => {
+  const pattern = source.parents.get(property);
+  if (pattern?.type !== 'ObjectPattern') {
+    return false;
+  }
+  const declaration = source.parents.get(pattern);
+  if (declaration?.type === 'VariableDeclarator' && declaration.id === pattern) {
+    return declaration.init !== null && isNamespace(source, declaration.init);
+  }
+  if (
+    (declaration?.type === 'AssignmentExpression' || declaration?.type === 'AssignmentPattern') &&
+    declaration.left === pattern
+  ) {
+    return isNamespace(source, declaration.right);
+  }
+  return false;
+};
+
 /**
  * Whether a node uses the factory in a way the reading cannot follow. A name that an inner scope or a declaration of
  * the file's own binds is another thing, whatever it is called; an undeclared one is taken for the factory.
  */
 const handsOnFactory = (source: ModuleBindings, node: Node, parent: Node): boolean => {
+  if (node.type === 'MemberExpression' && node.computed) {
+    return isNamespace(source, node.object) && memberNameOf(source, node.property) === registrationName;
+  }
   if (node.type === 'Literal') {
     if (node.value !== registrationName) {
       return false;
     }
-    // A string value is data, not a reference to the factory. Quoted namespace members, destructured names and
-    // re-exports do hand it on, but cannot be followed as a supported direct registration call.
-    return (
-      (parent.type === 'MemberExpression' &&
-        parent.property === node &&
-        resolvesToImport(source, parent.object, (imported) => imported === '*')) ||
-      (parent.type === 'Property' && parent.key === node && source.parents.get(parent)?.type === 'ObjectPattern') ||
-      parent.type === 'ExportSpecifier'
-    );
+    if (parent.type === 'Property' && parent.key === node) {
+      return destructuresNamespace(source, parent);
+    }
+    return parent.type === 'ExportSpecifier';
   }
   if (node.type !== 'Identifier') {
     return false;
