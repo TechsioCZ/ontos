@@ -394,8 +394,7 @@ compared before the council chose.
     and rejects runtime hot-swap because it can silently change the code serving an active document.
     Decision 15 replaces that rule. The person is shown that a new version exists, and the running
     version is replaced inside the open document: when the person accepts it, at their next
-    navigation for a compatible version if no form has unsaved input, and always for a version that
-    needs a further migration.
+    navigation for a compatible version, and always for a version that needs a further migration.
     Decision 15 keeps one part of ADR-0020's intent: a document never runs a mix of two selections.
   - Decision 8 changes ADR-0017 and ADR-0014, under which Commerce owns its portal realm. Linking a
     member to a Party leaves the Party Registry as the owner of shared identity
