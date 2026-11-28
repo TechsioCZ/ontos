@@ -933,7 +933,7 @@ it.live(
         const refusalFor = (effectId: string) =>
           admin`select committed_reply_json->>'kind' as kind from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and idempotency_key=${effectId}`;
         const pinOnlyGrant = yield* enrollCustomerGrant();
-        for (const mode of ['customer_grant', 'group_route', 'membership_route'] as const) {
+        for (const mode of ['customer_grant', 'group_route', 'membership_route', 'first_group_route'] as const) {
           const pinOnlyResponse = yield* submit(selectedCode, `INTERNAL_ERP_PIN_BEFORE_SEND_${mode}`);
           expect(pinOnlyResponse.status).toBe(202);
           const pinOnlyJob = yield* pinOnlyResponse.json.pipe(
@@ -941,47 +941,49 @@ it.live(
           );
           const [unsent] = yield* pinnedMemberships(pinOnlyJob.jobId);
           assert.isDefined(unsent);
-          // Stop at the native claim/dispatch boundary: use the actual delivery and public request
-          // identity, then make no Commerce call. No invocation, receipt or outcome is seeded.
-          yield* matchTestCoreOutbox(fixture.snapshot.composition.revision).pipe(
-            Effect.provideService(PgClient.PgClient, runtimeClient),
-          );
-          const [delivery] = yield* admin<{
-            id: string;
-          }>`select d.outbox_delivery_id as id from core.outbox_deliveries d join core.outbox_messages m using(outbox_message_id) where m.tenant_id=${tenantId} and m.payload_json->>'jobId'=${pinOnlyJob.jobId} and d.worker_key=${customerWorkerKey}`;
-          assert.isDefined(delivery);
-          const identity = yield* applyCustomerGroupMembershipSourceRequestIdentity(
-            yield* Schema.encodeEffect(membershipAssignmentSchema)(unsent.payload),
-          );
-          const requestHash = computeActionRequestHash({
-            ...identity,
-            principal: { legalEntityId, principalId: systemId, tenantId },
-          });
-          yield* admin.withTransaction(
-            Effect.gen(function* pinWithoutSending() {
-              yield* admin`select set_config('ontos.tenant_id',${tenantId},true),set_config('ontos.legal_entity_id',${legalEntityId},true)`;
-              const token = yield* uuid;
-              const [claim] = yield* admin<{
-                mode: string;
-                version: number;
-              }>`select mode,version from symmy_integration.claim_symmy_job_effect(${tenantId},${pinOnlyJob.jobId},${unsent.effectId},${token},1)`;
-              assert.isDefined(claim);
-              expect(claim.mode).toBe('execute');
-              expect(
-                yield* admin`select applied from symmy_integration.record_symmy_owner_executor(${tenantId},${pinOnlyJob.jobId},${unsent.effectId},${token},${claim.version},${systemId})`,
-              ).toEqual([{ applied: true }]);
-              expect(
-                yield* admin`select applied from symmy_integration.record_symmy_owner_request(${tenantId},${pinOnlyJob.jobId},${unsent.effectId},${token},${claim.version},${yield* json({ authContextRef: prefix + delivery.id, requestHash })}::jsonb)`,
-              ).toEqual([{ applied: true }]);
-              yield* admin`update symmy_integration.job_effects set lease_until=clock_timestamp()-interval '1 second' where tenant_id=${tenantId} and effect_id=${unsent.effectId}`;
-            }),
-          );
-          expect(
-            yield* admin`select 1 from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and idempotency_key=${unsent.effectId}`,
-          ).toEqual([]);
-          expect(yield* purge(pinOnlyJob.jobId)).toEqual([{ status: 'BLOCKED' }]);
+          if (mode !== 'first_group_route') {
+            // Stop at the native claim/dispatch boundary: use the actual delivery and public request
+            // identity, then make no Commerce call. No invocation, receipt or outcome is seeded.
+            yield* matchTestCoreOutbox(fixture.snapshot.composition.revision).pipe(
+              Effect.provideService(PgClient.PgClient, runtimeClient),
+            );
+            const [delivery] = yield* admin<{
+              id: string;
+            }>`select d.outbox_delivery_id as id from core.outbox_deliveries d join core.outbox_messages m using(outbox_message_id) where m.tenant_id=${tenantId} and m.payload_json->>'jobId'=${pinOnlyJob.jobId} and d.worker_key=${customerWorkerKey}`;
+            assert.isDefined(delivery);
+            const identity = yield* applyCustomerGroupMembershipSourceRequestIdentity(
+              yield* Schema.encodeEffect(membershipAssignmentSchema)(unsent.payload),
+            );
+            const requestHash = computeActionRequestHash({
+              ...identity,
+              principal: { legalEntityId, principalId: systemId, tenantId },
+            });
+            yield* admin.withTransaction(
+              Effect.gen(function* pinWithoutSending() {
+                yield* admin`select set_config('ontos.tenant_id',${tenantId},true),set_config('ontos.legal_entity_id',${legalEntityId},true)`;
+                const token = yield* uuid;
+                const [claim] = yield* admin<{
+                  mode: string;
+                  version: number;
+                }>`select mode,version from symmy_integration.claim_symmy_job_effect(${tenantId},${pinOnlyJob.jobId},${unsent.effectId},${token},1)`;
+                assert.isDefined(claim);
+                expect(claim.mode).toBe('execute');
+                expect(
+                  yield* admin`select applied from symmy_integration.record_symmy_owner_executor(${tenantId},${pinOnlyJob.jobId},${unsent.effectId},${token},${claim.version},${systemId})`,
+                ).toEqual([{ applied: true }]);
+                expect(
+                  yield* admin`select applied from symmy_integration.record_symmy_owner_request(${tenantId},${pinOnlyJob.jobId},${unsent.effectId},${token},${claim.version},${yield* json({ authContextRef: prefix + delivery.id, requestHash })}::jsonb)`,
+                ).toEqual([{ applied: true }]);
+                yield* admin`update symmy_integration.job_effects set lease_until=clock_timestamp()-interval '1 second' where tenant_id=${tenantId} and effect_id=${unsent.effectId}`;
+              }),
+            );
+            expect(
+              yield* admin`select 1 from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and idempotency_key=${unsent.effectId}`,
+            ).toEqual([]);
+            expect(yield* purge(pinOnlyJob.jobId)).toEqual([{ status: 'BLOCKED' }]);
+          }
           const setRouteActive = (active: boolean) =>
-            mode === 'group_route'
+            mode === 'group_route' || mode === 'first_group_route'
               ? admin`update commerce_customer_context.customer_group_definition_source_routes set active=${active} where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and route_id=${sourceRouteId} and active<>${active} returning route_id`
               : admin`update commerce_customer_context.customer_group_membership_source_routes set active=${active} where tenant_id=${tenantId} and legal_entity_id=${legalEntityId} and route_id=${sourceRouteId} and active<>${active} returning route_id`;
           if (mode === 'customer_grant') {
@@ -1135,6 +1137,17 @@ it.live(
         expect(yield* refusalFor(nextCommand.effectId)).toEqual([{ kind: 'rejection' }]);
         expect(yield* receiptsFor(nextCommand.effectId)).toEqual([]);
         expect(yield* purge(next.jobId)).toEqual([{ status: 'BLOCKED' }]);
+        // A refused but unacknowledged predecessor still owns its turn: observe the real successor claim waiting,
+        // not just a final denial that could also have been obtained by dispatching the successor too early.
+        const [following] = yield* pinnedMemberships(successor.jobId);
+        assert.isDefined(following);
+        yield* observeCustomerFixtureUntil(
+          admin<{
+            waiting: boolean;
+          }>`select waiting_since is not null as waiting from symmy_integration.membership_source_orders where tenant_id=${tenantId} and effect_id=${following.effectId}`,
+          ([row]) => row?.waiting === true,
+        );
+        expect(yield* refusalFor(following.effectId)).toEqual([]);
         yield* admin`drop trigger erp_fixture_lose_settlement on symmy_integration.job_effects`;
         yield* admin`update symmy_integration.job_effects set lease_until=clock_timestamp()-interval '1 second' where tenant_id=${tenantId} and effect_id=${nextCommand.effectId} and state='attempting'`;
         expect(

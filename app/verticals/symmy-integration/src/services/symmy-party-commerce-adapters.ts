@@ -1749,15 +1749,13 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
         status: 'unsupported',
       }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
     }
-    // A pinned ERP assignment carries its exact group selector in Core's admission commitment.
-    // Commerce checks the current definition under lock; only its exact Action key can settle this delivery.
-    const pinnedErp =
-      input.originalRequestHash !== undefined &&
-      Match.value(normalizedIntent).pipe(
-        Match.tag('CustomerGroupMembership', ({ payload }) => symmyMembershipCustomerSource(payload) !== undefined),
-        Match.orElse(() => false),
-      );
-    if (!pinnedErp) {
+    // Every ERP assignment carries its group selector in Core's admission commitment. A separate
+    // read can strand even the first delivery: Commerce owns that decision under the exact Action key.
+    const erpAssignment = Match.value(normalizedIntent).pipe(
+      Match.tag('CustomerGroupMembership', ({ payload }) => symmyMembershipCustomerSource(payload) !== undefined),
+      Match.orElse(() => false),
+    );
+    if (!erpAssignment) {
       yield* currentMembershipDefinition(crypto, input, normalizedIntent);
     }
     // After pinning, only the guarded Commerce call can settle this exact request.
