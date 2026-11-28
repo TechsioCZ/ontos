@@ -412,11 +412,6 @@ export const TRUST_ROUTINES: readonly TrustRoutine[] = [
     securityDefiner: true,
     signature: 'trust.cancel_source_execution_fence(uuid,uuid)',
   },
-  {
-    executableBy: [SHARED_RUNTIME_IDENTITY.role],
-    securityDefiner: true,
-    signature: 'trust.source_execution_permanently_fenced(uuid,uuid)',
-  },
   { executableBy: actionRunnerRoles, securityDefiner: true, signature: 'trust.lock_source_execution_fence(uuid,uuid)' },
   { executableBy: actionRunnerRoles, securityDefiner: true, signature: 'trust.read_source_execution_fence(uuid,uuid)' },
   {
@@ -436,6 +431,11 @@ export const TRUST_ROUTINES: readonly TrustRoutine[] = [
     executableBy: actionRunnerRoles,
     securityDefiner: true,
     signature: LOCK_ACCESS_SCOPE_FENCE_SIGNATURE,
+  },
+  {
+    executableBy: [SHARED_RUNTIME_IDENTITY.role],
+    securityDefiner: false,
+    signature: 'trust.source_effect_outcome(text,text,jsonb)',
   },
   { executableBy: [], securityDefiner: false, signature: 'trust.source_effect_commitment(text,jsonb)' },
   {

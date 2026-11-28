@@ -39,7 +39,7 @@ it.effect(
         2,
       ]);
       const delivery = yield* makeTestDatabase((statement) => {
-        const sourceEffectOutcome = statement.includes('sourceEffectSettlement') ? 'unchanged' : null;
+        const sourceEffectOutcome = statement.includes('trust.source_effect_outcome') ? 'unchanged' : null;
         return Effect.succeed([{ ...rows[0], sourceEffectOutcome }]);
       });
       expect(

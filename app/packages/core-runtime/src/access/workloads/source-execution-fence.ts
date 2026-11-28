@@ -49,17 +49,6 @@ const openGatedRoutine = defineScopedRoutine({
   schema: 'trust',
 });
 const cancelRoutine = routine('cancel_source_execution_fence');
-const permanentFenceRoutine = defineScopedRoutine({
-  name: 'source_execution_permanently_fenced',
-  ownerModuleKey,
-  parameters: [
-    { source: 'tenantId', type: 'uuid' },
-    { source: 'input', type: 'uuid' },
-  ] as const,
-  resultSchema: Schema.Struct({ fenced: Schema.Boolean }),
-  routineKey: 'core.source-execution.permanently-fenced',
-  schema: 'trust',
-});
 const lockRoutine = defineScopedRoutine({
   name: 'lock_source_execution_fence',
   ownerModuleKey,
@@ -72,17 +61,6 @@ const lockRoutine = defineScopedRoutine({
   schema: 'trust',
 });
 type ScopedSourceExecutionFenceWitness = Pick<ScopedTransactionExecutor, 'invoke'>;
-/** Positive only after all writes under the original admission have drained and no later one can commit. */
-export const readPermanentSourceExecutionFence = Effect.fn('SourceExecutionFence.readPermanent')(
-  function* readPermanent(transaction: ScopedSourceExecutionFenceWitness, admissionId: string) {
-    const rows = yield* transaction.invoke(permanentFenceRoutine, [admissionId]).pipe(Effect.mapError(unavailable));
-    const [row] = rows;
-    if (rows.length !== 1 || row === undefined) {
-      return yield* unavailable();
-    }
-    return row.fenced;
-  },
-);
 const uuid = Schema.String.check(Schema.isUUID());
 const snapshotRoutine = defineScopedRoutine({
   name: 'read_source_execution_fence',

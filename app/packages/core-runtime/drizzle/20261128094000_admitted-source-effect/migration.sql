@@ -15,22 +15,18 @@ BEGIN
    AND i.committed_reply_json->'encoded'->'sourceEffectCommitments' @> to_jsonb(array[trust.source_effect_commitment(p_receiver,p_payload)]));
 END; $$;
 --> statement-breakpoint
--- A paused gate can reopen. Only a cancelled admission or a different epoch is irreversible.
--- Both transitions acquire an exclusive row lock against the owner's through-commit shared lock.
--- Reuse the receiver's tenant check and lock order; never turn a missing fence or gate into proof.
-CREATE FUNCTION trust.source_execution_permanently_fenced(p_tenant uuid, p_admission uuid)
-RETURNS TABLE(fenced boolean) LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
- IF trust.lock_source_execution_fence(p_tenant,p_admission) THEN RETURN QUERY SELECT false; RETURN; END IF;
- RETURN QUERY SELECT EXISTS (SELECT FROM core.source_execution_fences f
-   LEFT JOIN core.source_execution_gates g ON g.tenant_id=f.tenant_id AND g.gate_id=f.gate_id
-   WHERE f.tenant_id=p_tenant AND f.admission_invocation_id=p_admission
-     AND (f.state='cancelled' OR g.epoch <> f.gate_epoch));
-END; $$;
+-- Decode only material the caller already possesses. Reads no rows and grants no access to an invocation.
+CREATE FUNCTION trust.source_effect_outcome(p_status text,p_key text,p_reply jsonb) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+ SELECT CASE WHEN p_status='succeeded' AND p_reply->>'kind'='rejection' THEN 'rejected'
+   WHEN p_status='succeeded' AND p_reply->>'kind'='result' AND p_reply#>>'{encoded,sourceEffectSettlement,key}'=p_key
+     AND jsonb_typeof(p_reply#>'{encoded,sourceEffectSettlement,changed}')='boolean'
+   THEN CASE WHEN (p_reply#>>'{encoded,sourceEffectSettlement,changed}')::boolean THEN 'changed' ELSE 'unchanged' END END
+$$;
 --> statement-breakpoint
-REVOKE ALL ON FUNCTION trust.source_execution_permanently_fenced(uuid,uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION trust.source_effect_outcome(text,text,jsonb) FROM PUBLIC;
 --> statement-breakpoint
-GRANT EXECUTE ON FUNCTION trust.source_execution_permanently_fenced(uuid,uuid) TO ontos_runtime;
+GRANT EXECUTE ON FUNCTION trust.source_effect_outcome(text,text,jsonb) TO ontos_runtime;
 --> statement-breakpoint
 -- Only callable from the migration-owner routines that allocate or apply an effect. No request role is a caller.
 REVOKE ALL ON FUNCTION trust.hold_admitted_source_effect(uuid,uuid,uuid,text,text,jsonb), trust.source_effect_commitment(text,jsonb) FROM PUBLIC, ontos_runtime;
