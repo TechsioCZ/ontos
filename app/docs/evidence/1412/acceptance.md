@@ -6,12 +6,11 @@ Related: [roll-ups and per-issue verdicts](rollups.md), [downstream handoff](han
 
 ## Pinned revision and limits of this evidence
 
-- Branch `feat/d24-commerce-storefront-api` at `75ce13b4e5`, merge base `a393efe5a3`, 17 commits
-  behind `origin/main` (`8c1f242d64`) on 28 November 2026. No upstream, pull request, CI run or
-  deployment. There is **no deployment snapshot**.
-- Uncommitted Customer Context changes that appeared in the worktree while this was written
-  (including Permission catalogue and owner authorization code) are **not covered**. Re-run GRANT, E2E
-  and the unit suite after they are committed.
+- Branch `feat/d24-commerce-storefront-api` at `833d5ccd4f`, rebased onto `origin/main` at `c49606f601`
+  on 28 November 2026. No upstream, pull request, CI run or deployment. There is **no deployment
+  snapshot**.
+- The matrix was written before the rebase and the last fixes. The runs listed under "Later runs"
+  repeat part of it on the final tree; rows resting on other tests keep their earlier run.
 - Integration results are local developer runs whose logs are not committed. They were read, not
   repeated, while writing this document.
 - The composed test is not a deployed environment. Shell runs in-process with a staff-authentication
@@ -36,14 +35,16 @@ of it is asserted; the gap is named. `NOT RUN` — no composed test; unit or stu
 | RECON   | [reconciliation](../../../verticals/commerce-customer-context/tests/integration/profile-reconciliation-postgres.test.ts)             | pass, 28 Nov 02:07                 |
 | CAT     | [Catalog customer reads](../../../verticals/catalog/tests/integration/customer-product-reads-postgres.test.ts)                       | pass, 27 Nov 23:03                 |
 
-¹ The external-identity route and this test changed after that run; no later run is recorded.
+¹ Repeated on the final tree, see below.
 
-Unit tests re-run for this document: edge 78, edge contracts 18, Catalog customer contracts 4, all
-passed. **The unit suite is not shown to be green.** The last recorded workspace run had 12 failures
-(11 Customer Context, 1 Tax), and re-running those four files fails again. The 11 Customer Context
-failures also occur on unmodified `main` at `666edb33f7`, recorded before any change of this branch.
-The Tax failure reads an absent build output in a package this branch does not change; it was not
-compared with `main`.
+## Later runs
+
+On the final tree these passed: composed edge 1/1, token endpoint 1/1, external identity 13/13 and
+Catalog customer reads 1/1; typecheck, lint, format, contract, boundary, authorization, database and
+generation checks. **The unit and script suites are not green**: 11 Customer Context and 1 Tax unit
+tests read absent build outputs, and one script test runs this machine's global git hook inside its
+temporary repository. The 11 Customer Context failures also occur on unmodified `main` at
+`666edb33f7`; the other two were not compared with `main`.
 
 ## Matrix
 
