@@ -224,11 +224,28 @@ describe('Commerce Storefront safe telemetry', () => {
   it.effect('drops an unusable record without logging its values or failing the request', () =>
     Effect.gen(function* unusableRecord() {
       const logs = captureLogs();
-      yield* recordChannelRequest({ ...record, tenantId: 'person-secret\nforged line' }).pipe(
+      yield* recordChannelRequest({ ...record, correlationId: 'person-secret\nforged line' }).pipe(
         Effect.provide(logs.layer),
       );
-      expect(logs.entries).toHaveLength(1);
+      expect(logs.entries.map(({ message }) => message)).toEqual(['Commerce storefront request record rejected']);
       expect(JSON.stringify(logs.entries)).not.toContain('person-secret');
+    }),
+  );
+
+  it.effect('omits only an unusable identifier and keeps the rest of the record', () =>
+    Effect.gen(function* unusableIdentifier() {
+      const logs = captureLogs();
+      // Shell's client binding accepts any trimmed name of up to 300 characters; Storefront Registry refuses this one.
+      yield* recordChannelRequest({
+        ...record,
+        outcomeCode: 'STOREFRONT_NOT_CURRENT',
+        storefrontAppId: 'person-secret shop/cz\nforged line',
+      }).pipe(Effect.provide(logs.layer));
+      const { storefrontAppId: _omitted, ...kept } = record;
+      expect(logs.entries.map(({ annotations }) => annotations)).toEqual([
+        { ...kept, outcomeClass: 'rejected', outcomeCode: 'STOREFRONT_NOT_CURRENT' },
+      ]);
+      expect(JSON.stringify(logs.entries)).not.toContain('-secret');
     }),
   );
 

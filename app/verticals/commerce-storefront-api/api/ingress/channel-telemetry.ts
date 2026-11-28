@@ -72,6 +72,13 @@ const storefrontAppId = identifier.pipe(Schema.brand('StorefrontAppId'), Schema.
 const tenantId = identifier.pipe(Schema.brand('TenantId'), Schema.decodeTo(Schema.String));
 
 /**
+ * Other owners admit identifiers this log line does not, such as a client binding's Storefront name. Such a value is
+ * left out by itself, so the request is still recorded.
+ */
+const omittedWhenUnusable = <S extends Schema.Top>(schema: S) =>
+  Schema.optionalKey(schema.pipe(Schema.catchDecoding(() => Effect.succeedNone)));
+
+/**
  * The complete allowlist of one request's operational record. It has no field for a credential,
  * body, address or query value, and any other property is dropped. It is a diagnostic, never proof
  * of a commit and never an authorization.
@@ -79,20 +86,20 @@ const tenantId = identifier.pipe(Schema.brand('TenantId'), Schema.decodeTo(Schem
 const ChannelRequestRecordSchema = Schema.Struct({
   actorKind: Schema.Literals(['application', 'b2b', 'guest', 'retail']),
   channel: Schema.optionalKey(StorefrontChannelSchema),
-  clientPrincipalId: Schema.optionalKey(clientPrincipalId),
-  compositionRevision: Schema.optionalKey(identifier),
+  clientPrincipalId: omittedWhenUnusable(clientPrincipalId),
+  compositionRevision: omittedWhenUnusable(identifier),
   correlationId: StorefrontCorrelationIdSchema,
-  invocationId: Schema.optionalKey(invocationId),
+  invocationId: omittedWhenUnusable(invocationId),
   latencyMillis: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   noticeCodes: Schema.optionalKey(
     Schema.Array(Schema.Literals(Struct.keys(storefrontNoticeCatalogue))).check(Schema.isMaxLength(10)),
   ),
   outcomeCode: Schema.Literals([...Struct.keys(storefrontProblemCatalogue), 'PARTIAL', 'PROPOSAL_ACCEPTED', 'SUCCESS']),
-  ownerCapability: Schema.optionalKey(identifier),
+  ownerCapability: omittedWhenUnusable(identifier),
   routeKey: Schema.Literals([...channelRouteKeys, 'unmatched']),
   status: Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 })),
-  storefrontAppId: Schema.optionalKey(storefrontAppId),
-  tenantId: Schema.optionalKey(tenantId),
+  storefrontAppId: omittedWhenUnusable(storefrontAppId),
+  tenantId: omittedWhenUnusable(tenantId),
 });
 export type ChannelRequestRecord = typeof ChannelRequestRecordSchema.Type;
 

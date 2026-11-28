@@ -19,7 +19,7 @@ import type {
   CatalogSelectionEvidenceRequest,
   CatalogSelectionEvidenceServiceResult,
 } from './catalog-selection-evidence-service.ts';
-import { CatalogPersistenceUnavailable } from './errors.ts';
+import { CatalogPersistenceUnavailable, CustomerProductAssessmentBudgetSpent } from './errors.ts';
 import { localizedFactsReadsForScope } from './localized-facts-reads.ts';
 import { variantAxisPersistenceForScope } from './variant-axis-persistence.ts';
 
@@ -31,7 +31,7 @@ type Readiness = typeof ReadinessSchema.Type;
 /** The most Catalog Selection assessments one request may make across all its Products. */
 export const CUSTOMER_PRODUCT_ASSESSMENT_BUDGET = 200;
 
-/** The Catalog facts behind the customer-safe Product reads. Every method fails when Current cannot be verified. */
+/** The Catalog facts behind the customer-safe Product reads. Every method fails when it cannot decide its answer. */
 export interface CustomerProductReads {
   /** ACTIVE Product ids after the keyset position, ascending, at most `take`. */
   readonly activeProductIds: (
@@ -41,7 +41,7 @@ export interface CustomerProductReads {
   /** False for an absent, not ACTIVE or not Catalog-ready Product. */
   readonly isCatalogReady: (
     productId: CustomerProductId,
-  ) => Effect.Effect<boolean, CatalogPersistenceUnavailable, Crypto.Crypto>;
+  ) => Effect.Effect<boolean, CatalogPersistenceUnavailable | CustomerProductAssessmentBudgetSpent, Crypto.Crypto>;
   /** ACTIVE Variants whose Current values still reproduce their recorded combination. */
   readonly recordedVariantIds: (
     productId: CustomerProductId,
@@ -62,6 +62,8 @@ const unavailable = <Cause>(cause: Cause): CatalogPersistenceUnavailable => {
   return error;
 };
 
+const evidenceUnavailable = () => unavailable('Catalog selection evidence is unavailable');
+
 const catalogModuleId = 'commerce.catalog';
 
 const isUnavailableAssessment = Schema.is(Schema.Struct({ kind: Schema.Literal('UNAVAILABLE') }));
@@ -80,8 +82,9 @@ const readinessAfter = (
 
 /**
  * One request's readiness decisions: the canonical `catalogReadiness` rule over owner-issued Current evidence, with
- * every assessment spending one shared budget. A stably incomplete Product is not ready, so it is only hidden; an
- * unreadable or changing source, or a spent budget, fails, so an outage never reads as an absent Product.
+ * every assessment spending one shared budget. A stably incomplete Product is not ready, so it is only hidden. An
+ * unreadable or changing source fails, so an outage never reads as an absent Product. A spent budget fails apart from
+ * an outage: it leaves the Product undecided, and the caller chooses how to go on.
  */
 export const customerProductReadiness = (
   assess: (
@@ -102,7 +105,9 @@ export const customerProductReadiness = (
           return Effect.succeed(state);
         }
         if (remaining === 0) {
-          return Effect.fail(unavailable('The Catalog assessment budget of this request is spent'));
+          return Effect.fail(
+            state === 'UNVERIFIED' ? evidenceUnavailable() : new CustomerProductAssessmentBudgetSpent(),
+          );
         }
         remaining -= 1;
         return assess({ purpose: 'PURCHASE_ACCEPTANCE', selection: { productRef, variantRef } }).pipe(
@@ -110,9 +115,7 @@ export const customerProductReadiness = (
         );
       },
     );
-    return outcome === 'UNVERIFIED'
-      ? yield* unavailable('Catalog selection evidence is unavailable')
-      : outcome === 'READY';
+    return outcome === 'UNVERIFIED' ? yield* evidenceUnavailable() : outcome === 'READY';
   });
 };
 

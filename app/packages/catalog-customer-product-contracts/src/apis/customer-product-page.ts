@@ -37,9 +37,11 @@ const customerProductItemsSchema = Schema.Array(CustomerProductSummarySchema).ch
 
 /**
  * Items are the examined candidates that Catalog verified ACTIVE and Catalog-ready at the read, so a page may hold
- * fewer than `limit` items, or none, and there is no total. `MORE_CANDIDATES` says unexamined ACTIVE Products remain
- * after `nextCursor`; `CANDIDATES_EXHAUSTED` says none remained at this read. Pages are separate Current reads, not one
- * snapshot, and neither value states that a whole traversal is complete. Catalog states no Assortment visibility.
+ * fewer than `limit` items, or none, and there is no total. Catalog bounds the work of one request: a page may end
+ * early, and a candidate that a whole request cannot decide is left out, which does not state that it is not ready.
+ * `MORE_CANDIDATES` says unexamined ACTIVE Products remain after `nextCursor`; `CANDIDATES_EXHAUSTED` says none
+ * remained at this read. Pages are separate Current reads, not one snapshot, and neither value states that a whole
+ * traversal is complete or that the listed Products are all the ready ones. Catalog states no Assortment visibility.
  */
 export const CustomerProductPageResponseSchema = Schema.Union([
   Schema.Struct({

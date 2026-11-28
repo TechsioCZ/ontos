@@ -26,7 +26,7 @@ import type { CustomerProductReads } from '../../src/persistence/customer-produc
 import { catalogSelectionEvidenceFromCurrentReader } from '../../src/persistence/catalog-selection-evidence-service.ts';
 import { ProductVariantSchema } from '../../shared/domain/product.ts';
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
-import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
+import { CatalogPersistenceUnavailable, CustomerProductAssessmentBudgetSpent } from '../../src/persistence/errors.ts';
 
 const uuid = (index: number) => `00000000-0000-4000-8000-00000000000${index}`;
 const first = CustomerProductIdSchema.make(uuid(1));
@@ -268,6 +268,18 @@ const readiness = () => {
 };
 
 const isUnavailable = Schema.is(CatalogPersistenceUnavailable);
+const isBudgetSpent = Schema.is(CustomerProductAssessmentBudgetSpent);
+
+const incompleteVariants = (count: number) => Array.from({ length: count }, () => 'INCOMPLETE' as const);
+
+/** One request over scripted Products: its own assessment budget, shared by every Product the request examines. */
+const requestOver = (outcomes: ReadonlyMap<CustomerProductId, readonly Outcome[]>): CustomerProductReads => {
+  const { isReady } = readiness();
+  return {
+    ...catalog({ products: [...outcomes.keys()] }).services,
+    isCatalogReady: (productId) => isReady(candidate(productId, outcomes.get(productId) ?? [])),
+  };
+};
 
 describe('customer Product readiness', () => {
   it.effect('is unverifiable, not hidden, when a Current source is unreadable or changes during assessment', () =>
@@ -298,20 +310,58 @@ describe('customer Product readiness', () => {
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it.effect('is unavailable once one request has spent its assessment budget across Products', () =>
+  it.effect('decides no Product once one request has spent its assessment budget across Products', () =>
     Effect.gen(function* boundedWork() {
       const { assessed, isReady } = readiness();
-      const incomplete = (count: number) =>
-        candidate(
-          first,
-          Array.from({ length: count }, () => 'INCOMPLETE' as const),
-        );
-      expect(yield* isReady(incomplete(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET - 1))).toBe(false);
+      expect(yield* isReady(candidate(first, incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET - 1)))).toBe(false);
       // The last assessment of the budget may still decide a Product.
       expect(yield* isReady(candidate(second, ['VALID']))).toBe(true);
       const failure = yield* isReady(candidate(third, ['VALID'])).pipe(Effect.flip);
-      expect(isUnavailable(failure)).toBe(true);
+      expect(isBudgetSpent(failure)).toBe(true);
       expect(assessed).toHaveLength(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('stays unavailable when the budget runs out after a source could not be read', () =>
+    Effect.gen(function* unreadableAndSpent() {
+      const outcomes = new Map([
+        [first, ['UNREADABLE' as const, ...incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET)]],
+      ]);
+      expect(isUnavailable(yield* requestOver(outcomes).isCatalogReady(first).pipe(Effect.flip))).toBe(true);
+      const failure = yield* readCustomerProductPage({ limit: 10, locale: 'cs' }, requestOver(outcomes)).pipe(
+        Effect.flip,
+      );
+      expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('moves the list past a Product that alone exceeds the budget without calling it ready or absent', () =>
+    Effect.gen(function* oversizedProduct() {
+      // The second Product is ready, but only by a Variant past the budget.
+      const outcomes = new Map<CustomerProductId, readonly Outcome[]>([
+        [first, incompleteVariants(2)],
+        [second, [...incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET), 'VALID']],
+        [third, ['VALID']],
+      ]);
+      const page = (cursor?: CustomerProductId) =>
+        readCustomerProductPage(
+          cursor === undefined ? { limit: 10, locale: 'de' } : { cursor, limit: 10, locale: 'de' },
+          requestOver(outcomes),
+        );
+
+      // It shares this request's budget with the first Product, so the page ends before it.
+      expect(yield* page()).toEqual({ completeness: 'MORE_CANDIDATES', items: [], nextCursor: first });
+      // With a whole budget it is still undecided: it is left out and the position moves past it.
+      expect(yield* page(first)).toEqual({ completeness: 'MORE_CANDIDATES', items: [], nextCursor: second });
+      expect(yield* page(second)).toEqual({
+        completeness: 'CANDIDATES_EXHAUSTED',
+        items: [{ locale: 'de', productId: third, translationStatus: 'MISSING_TRANSLATION' }],
+      });
+
+      const detail = yield* readCustomerProductDetail({ locale: 'de', productId: second }, requestOver(outcomes)).pipe(
+        Effect.flip,
+      );
+      expect(Schema.is(ReadHandlerUnavailable)(detail)).toBe(true);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

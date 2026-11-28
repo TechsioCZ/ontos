@@ -1,20 +1,30 @@
-import { ConfigProvider, Effect, Option, Redacted, Result, Schema } from 'effect';
+import { PrincipalBindingMissingError, PrincipalResolver } from '@app/core-runtime';
+import { ConfigProvider, Deferred, Effect, Fiber, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { parseBasicClientCredentials } from '../../api/auth/storefront-client/basic-credentials.ts';
 import { loadStorefrontClientBindings } from '../../api/auth/storefront-client/bindings.ts';
 import {
+  StorefrontClientAdmission,
   StorefrontClientRefused,
   StorefrontClientUnavailable,
   storefrontClientAdmissionOf,
 } from '../../api/auth/storefront-client/admission.ts';
 import type { StorefrontClientPorts } from '../../api/auth/storefront-client/admission.ts';
 import {
+  StorefrontClientTokenThrottle,
   loadStorefrontClientTokenLimits,
   makeStorefrontClientTokenThrottle,
   storefrontClientTokenSource,
 } from '../../api/auth/storefront-client/limits.ts';
+import { issueStorefrontClientToken } from '../../api/auth/storefront-client/token.ts';
+import { ApiKeyService } from '../../api/auth/api-key-service.ts';
+import type { ApiKeyServiceContract } from '../../api/auth/api-key-service.ts';
+import { GatewayIssuer } from '../../api/auth/gateway-issuer.ts';
+import { ShellInstalledModuleCatalog } from '../../api/modules/installed-module-catalog.ts';
+import { makeApiKeyServiceDouble, makePrincipalResolverDouble } from '../support/identity-service-doubles.ts';
+import { makeStorefrontClientAdmissionDouble } from '../support/storefront-client-admission-double.ts';
 
 const tenantId = '50000000-0000-4000-8000-000000000001';
 const otherTenantId = '50000000-0000-4000-8000-000000000002';
@@ -308,5 +318,60 @@ it.effect('bounds failed attempts per source, counting an attempt before its out
     yield* throttle.reserveAttempt('source-b', limits);
     yield* TestClock.adjust('61 seconds');
     yield* throttle.reserveAttempt('source-a', limits);
+  }),
+);
+
+const oneFailedAttempt = { ...limits, failedAttemptsPerSource: 1 };
+
+const basicCredentials = Buffer.from(`${principalId}:secret`).toString('base64');
+
+/** One token request, of which only the throttle, the key check and the Principal lookup are reached. */
+const tokenRequest = (verify: ApiKeyServiceContract['verify']) =>
+  issueStorefrontClientToken({
+    authorization: Redacted.make(`Basic ${basicCredentials}`),
+    limits: oneFailedAttempt,
+    payload: { grant_type: 'client_credentials' },
+    source: 'source-a',
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.succeed(ApiKeyService, makeApiKeyServiceDouble({ verify })),
+        Layer.succeed(
+          PrincipalResolver,
+          makePrincipalResolverDouble({
+            resolveBetterAuthApiKey: () => Effect.fail(new PrincipalBindingMissingError({})),
+          }),
+        ),
+        Layer.succeed(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
+        Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.die('No attempt reaches issuance') }),
+        Layer.succeed(GatewayIssuer, { issue: () => Effect.die('No attempt reaches issuance') }),
+      ),
+    ),
+  );
+
+it.effect('gives the failed-attempt slot back when a token request is interrupted before its outcome', () =>
+  Effect.gen(function* releasesInterrupted() {
+    const throttle = yield* makeStorefrontClientTokenThrottle;
+    const checking = yield* Deferred.make<boolean>();
+    const attempt = yield* tokenRequest(() => Deferred.succeed(checking, true).pipe(Effect.andThen(Effect.never))).pipe(
+      Effect.provideService(StorefrontClientTokenThrottle, throttle),
+      Effect.forkChild,
+    );
+    yield* Deferred.await(checking);
+    yield* Fiber.interrupt(attempt);
+    expect(Result.isSuccess(yield* Effect.result(throttle.reserveAttempt('source-a', oneFailedAttempt)))).toBe(true);
+  }),
+);
+
+it.effect('keeps the failed-attempt slot of an invalid_client refusal', () =>
+  Effect.gen(function* keepsRefused() {
+    const throttle = yield* makeStorefrontClientTokenThrottle;
+    const refusal = yield* tokenRequest(() => Effect.succeed({ providerKeyId: 'unbound-key' })).pipe(
+      Effect.provideService(StorefrontClientTokenThrottle, throttle),
+      Effect.flip,
+    );
+    expect(refusal).toMatchObject({ error: 'invalid_client' });
+    const next = throttle.reserveAttempt('source-a', oneFailedAttempt);
+    expect(Result.isFailure(yield* Effect.result(next))).toBe(true);
   }),
 );

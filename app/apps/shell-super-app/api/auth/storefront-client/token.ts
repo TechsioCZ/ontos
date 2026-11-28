@@ -3,7 +3,7 @@ import type { PrincipalResolutionError } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import type { StorefrontClientTokenRequestSchema } from '@app/shared-contracts/storefront-client-token';
-import { Effect, Match, Option, Redacted, Schema } from 'effect';
+import { Effect, Exit, Match, Option, Redacted, Schema } from 'effect';
 
 import { ultramodernDeliveryUnit } from '../../../shared/ultramodern-build.ts';
 import { ShellInstalledModuleCatalog } from '../../modules/installed-module-catalog.ts';
@@ -101,6 +101,9 @@ const authenticateClient = Effect.fn('StorefrontClientToken.authenticate')(funct
   return { identity, providerKeyId: verified.providerKeyId };
 });
 
+const failedAuthentication = <A>(exit: Exit.Exit<A, StorefrontClientTokenRefusal>) =>
+  Option.exists(Exit.findErrorOption(exit), (refusal) => refusal.error === 'invalid_client');
+
 const clientRefusal = ({ reason }: StorefrontClientRefused) =>
   Effect.fail(
     // The company is the one thing the request itself chooses.
@@ -136,7 +139,7 @@ export const issueStorefrontClientToken = Effect.fn('StorefrontClientToken.issue
   if (payload.client_id !== undefined && payload.client_id !== credentials.clientId) {
     return yield* refuse('invalid_request');
   }
-  const releaseAttempt = yield* (yield* StorefrontClientTokenThrottle)
+  const reserveAttempt = (yield* StorefrontClientTokenThrottle)
     .reserveAttempt(input.source, input.limits)
     .pipe(
       Effect.mapError(
@@ -144,10 +147,11 @@ export const issueStorefrontClientToken = Effect.fn('StorefrontClientToken.issue
           new StorefrontClientTokenRefusal({ error: 'temporarily_unavailable', retryAfterSeconds }),
       ),
     );
-  // Only a failed authentication keeps the slot; an outage must not lock the client out.
-  const { identity, providerKeyId } = yield* authenticateClient(credentials).pipe(
-    Effect.tapError((refusal) => (refusal.error === 'invalid_client' ? Effect.void : releaseAttempt)),
-    Effect.tap(() => releaseAttempt),
+  // Only a failed authentication keeps the slot; an outage or an interruption must not lock the client out.
+  const { identity, providerKeyId } = yield* Effect.acquireUseRelease(
+    reserveAttempt,
+    () => authenticateClient(credentials),
+    (releaseAttempt, exit) => (failedAuthentication(exit) ? Effect.void : releaseAttempt),
   );
   const client = yield* (yield* StorefrontClientAdmission)
     .requireCurrent({
