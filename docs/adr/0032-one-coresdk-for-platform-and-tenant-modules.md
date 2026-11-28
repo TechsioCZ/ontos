@@ -137,13 +137,15 @@ under Open points.
 
 13. **Module code is runtime-neutral.** The CoreSDK does not assume Node.js. Node.js, Bun, and
     Cloudflare Workers are intended targets and other serverless hosts are not excluded. Module
-    Federation is required for browser and server code. Whether a separately deployed Worker can
-    meet that requirement remains open. This is not a claim that the current server loader runs on
-    every target. Its filesystem and VM dependencies do not establish support on Workers. The
-    Workers delivery adapter remains open, including whether a selected immutable server build runs
-    in a separate Worker rather than as a remote loaded at
-    runtime. No adapter may bypass the host's code-loading restrictions. A target is supported only
-    after its adapter proves version selection, admission, and retirement on that host.
+    Federation is required for browser and server code. A local workerd probe loaded a
+    hand-written Federation container inside a dynamically loaded Worker and shared one Effect
+    instance between that container and its host. This establishes a technical path, not production
+    support for emitted OntOS Modules. The existing filesystem and VM loader and the current edge
+    adapter do not establish that support. A separately deployed Worker qualifies only if it hosts
+    the required Federation container and shared dependencies. No adapter may bypass the host's
+    code-loading restrictions. A target is supported only after the real-build and hosted-adapter
+    proof under decision 21 passes. Any account entitlement needed for hosted dynamic loading must
+    be checked before claiming support.
 14. **One version of the shared foundations.** One CoreSDK version pins exactly one version of
     Effect, React, and the design system. Each is a Module Federation shared singleton, and
     admission to the Application Composition rejects a Module built against another version. Inside
@@ -297,6 +299,23 @@ under Open points.
     tag Resources and associations. A ResourceRef does not modify the referenced Module's Resource
     or create a third extension point.
 
+    The following engineering proofs qualify the design without changing that migration order:
+    - Before deleting the current representations, a standalone declaration project uses Catalog's
+      real public schemas and stable identities. It checks an annotation-free handler on its own,
+      the complete Module Definition, generated handler bindings, and a published-reference consumer.
+      It must reject wrong payloads and results, undeclared calls, dependencies and events,
+      cross-owner writes and deletes, and missing, duplicate, or orphaned handlers. It also emits
+      declarations and checks a consumer of that output, without `isolatedDeclarations`. A complex
+      Commerce Customer Context contract exercises the existing declaration-serialization risk.
+      The earlier synthetic scale fixtures are not evidence that this real-schema proof passes.
+    - Before claiming production Workers support, the adapter loads two independently emitted
+      builds of a real backend expose with their matching browser artifacts from one admitted
+      composition. The proof checks shared dependency identity within each runtime and rejects
+      wrong dependency cohorts and artifact digests before execution. It keeps a durable retry
+      pinned to its original build while the other serves new work, then proves that retirement
+      prevents further execution. The same proof must pass on the hosted adapter. A hand-written
+      container or HTTPS routing alone is insufficient. Zerops delivery can proceed first.
+
 ### Package and migration
 
 22. **The CoreSDK is its own package, `@ontos/sdk`.** It has a small public surface for authoring,
@@ -341,8 +360,19 @@ the Product Owner.
       both. It does not prefix or rename existing keys, such as `projects.project` owned by
       `projects.core`.
 
-    A handler must not write a Resource owned by another Module. How that ownership boundary is
-    enforced at authoring time remains an open point below; no particular mechanism is decided here.
+    A handler must not write a Resource owned by another Module. Engineering investigation resolves
+    the enforcement mechanism as static ownership plus a trusted runtime boundary. A Resource
+    declaration retains its literal owning Module in its type. The handler's persistence capability
+    captures that owner, rejects foreign Resources and wrong values, and cannot be widened to grant
+    authority over another owner's Resources. The owner must be available when the separately
+    authored handler is checked. A constraint on a generic type alone is insufficient if the store
+    can then be widened. The isolated proof rejects owner erasure and widening as well as foreign
+    writes and deletes. This does not rename wire keys or change ResourceRef.
+
+    At admission, Core binds execution to the registered owner and validates the Resource's
+    membership before granting its persistence capability. An author-supplied owner string is not
+    authority. Static checking does not validate unknown runtime values, forged objects, or code
+    that bypasses the type system. Those remain the trusted runtime boundary's responsibility.
 25. **A provider publishes references, never its declaration classes.** For every public operation,
     Published Event, and public component, the trusted build produces a reference: its schemas as
     runnable code, its types, and a machine-readable description. Another Module imports only
@@ -362,17 +392,11 @@ the Product Owner.
 
 These are not decided yet. They are listed so that no reader takes the decisions above as complete.
 
-- Whether a Resource's owning Module is encoded in its type so a cross-owner write does not
-  compile, or checked by lint and the kernel at runtime. The Product Owner was not asked to choose
-  this mechanism and the delegates did not all agree; decision 3 does not settle it.
 - How form entries are restored when a surviving field changes type or meaning, or fails validation
   under the new version (decision 15). The saved draft is not proof that it can be restored into a
   changed form. The design must not promise lossless restoration before this policy is settled.
 - Which interface host and proving Module serve Module Audience members in the first CoreSDK
   version, or whether the capability arrives with the first non-staff host instead (decision 8).
-- How the Workers adapter delivers selected immutable server builds within the host's restrictions,
-  and whether that requires separate Worker deployments rather than runtime-loaded federation
-  (decision 13). Node.js loader support is not proof of Workers support.
 - How outstanding operations pinned to the previous CoreSDK version are settled during a CoreSDK
   upgrade, including one without database migrations. The procedure must preserve effect ownership
   without silently moving retries or callbacks to rebuilt code. Keeping an artifact is not
@@ -383,8 +407,6 @@ These are not decided yet. They are listed so that no reader takes the decisions
   defined by this proposal.
 - How A/B tests and gradual rollout are modelled (decision 15).
 - When the Commerce Portal realm moves onto a Module Audience.
-- Whether inference from one Module Definition stays fast and readable at the size of the largest
-  module. It is measured on a real Module before the current representations are deleted.
 - For Tenant Modules, later: where their source lives (the Product Owner leans towards files that
   OntOS itself stores and versions), and which module state a Tenant Module enters when it stops
   under decision 16.
