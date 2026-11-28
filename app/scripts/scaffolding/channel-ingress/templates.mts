@@ -14,20 +14,56 @@ export const channelIngressServerHeader = (appId: string): string =>
   `${CHANNEL_INGRESS_HEADER}\n// @ontos-channel-ingress-server ${appId}\n`;
 
 /** The server guard of a channel edge, kept exactly as generated: the boundary compares the whole file. */
-export const renderChannelIngressServer = (appId: string): string => `${channelIngressServerHeader(
+export const renderChannelIngressServer = (appId: string, apiRoot: string): string => `${channelIngressServerHeader(
   appId,
 )}import type effectServerPlugin from '@modern-js/plugin-bff-extensions/effect-server';
+import { Schema } from 'effect';
+
+import { ${apiRoot} } from '../shared/api.ts';
 
 /**
- * No published channel route takes a request body, but the framework buffers and parses a JSON body of any size
- * before routing or authentication. Every body is therefore dropped unread before the BFF handler sees the request.
+ * The framework buffers and parses a JSON body of any size before routing or authentication. Only a change of a
+ * published channel path with a declared length under this bound keeps its body; every other body is dropped unread
+ * before the BFF handler sees the request. A route's own configured limit applies after authentication.
  */
+const MAX_CHANGE_BODY_BYTES = 65_536;
+
+const CONTENT_LENGTH = 'content-length';
+const isDeclaredLength = Schema.is(Schema.String.check(Schema.isPattern(/^\\d{1,15}$/u)));
+
+/** Every change the mounted composition publishes, at its full path; a \`:name\` selector takes one segment. */
+const publishedChanges = Object.values(${apiRoot}.groups).flatMap((group) =>
+  Object.values<{ readonly method: string; readonly path: string }>(group.endpoints).flatMap(({ method, path }) => {
+    const selected = path.replaceAll(/:[A-Za-z][A-Za-z0-9]*/gu, '[^/]+');
+    return method === 'POST' || method === 'PUT'
+      ? [{ method, pathname: new RegExp(\`^/${appId}-api\${selected}$\`, 'u') }]
+      : [];
+  }),
+);
+
+const isBoundedChange = (request: Request): boolean => {
+  const declared = request.headers.get(CONTENT_LENGTH);
+  const mediaType = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+  const { pathname } = new URL(request.url);
+  return (
+    publishedChanges.some((change) => change.method === request.method && change.pathname.test(pathname)) &&
+    mediaType === 'application/json' &&
+    request.headers.get('transfer-encoding') === null &&
+    isDeclaredLength(declared) &&
+    Number(declared) <= MAX_CHANGE_BODY_BYTES
+  );
+};
+
 export const withoutRequestBody = (request: Request): Request => {
-  if (request.method === 'GET' || request.method === 'HEAD') {
+  if (request.method === 'GET' || request.method === 'HEAD' || isBoundedChange(request)) {
     return request;
   }
   const headers = new Headers(request.headers);
-  headers.delete('content-length');
+  const declared = headers.get(CONTENT_LENGTH);
+  // An oversize length stays declared, so route admission answers it as too large.
+  if (!isDeclaredLength(declared) || Number(declared) <= MAX_CHANGE_BODY_BYTES) {
+    headers.delete(CONTENT_LENGTH);
+  }
   headers.delete('content-type');
   headers.delete('transfer-encoding');
   // \`request.body\` is never touched: on Node, reading the property already starts the upload.
@@ -61,11 +97,21 @@ const dropRequestBodies: ReturnType<typeof effectServerPlugin> = {
 export default { plugins: [dropRequestBodies] };
 `;
 
+export interface ChannelIngressEndpoint {
+  readonly method: 'GET' | 'POST' | 'PUT';
+  /** The endpoint identifier; with the group it names the declared route key. */
+  readonly name: string;
+  /** The path after `/storefront/v1/`, with `:name` selectors. */
+  readonly path: string;
+}
+
 export interface ChannelIngressGroupNames {
   readonly apiRoot: string;
   readonly camel: string;
   readonly channels: readonly string[];
   readonly contractsPackage: string;
+  /** Customer endpoints; none generates the one public read of the group. */
+  readonly endpoints: readonly ChannelIngressEndpoint[];
   readonly group: string;
   readonly moduleId: string;
   readonly pascal: string;
@@ -87,12 +133,28 @@ export interface StorefrontOwnerDelegation {
   readonly compositionRevision: string;
 }
 
+/** The proven customer of one request: a fresh single-use credential of that customer per owner call. */
+export interface StorefrontCustomerAccess {
+  readonly delegate: (audience: string) => Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>;
+}
+
+/** A change of the customer, forwarded once with the storefront's own idempotency key. */
+export interface StorefrontCustomerChange {
+  /** Marks the moment after which an elapsed deadline no longer proves that nothing was committed. */
+  readonly forwarding: Effect.Effect<void>;
+  readonly idempotencyKey: string;
+}
+
 /** The verified facts of one admitted channel request. Nothing here comes from the request body or query. */
 export class StorefrontChannelRequest extends Context.Service<
   StorefrontChannelRequest,
   {
+    /** Present only for an admitted customer change. */
+    readonly change?: StorefrontCustomerChange;
     readonly channel: StorefrontChannel;
     readonly correlationId: string;
+    /** Present only for an admitted customer route, after the presented session was proven. */
+    readonly customer?: StorefrontCustomerAccess;
     /** A fresh credential for the storefront workload at one owner; refused as a public problem. */
     readonly delegate: (audience: string) => Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>;
     /** The declared public answer of a refusal. */
@@ -104,6 +166,12 @@ export class StorefrontChannelRequest extends Context.Service<
 >()('@app/${appId}-contracts/channel-request/StorefrontChannelRequest') {}
 
 export type StorefrontChannelRequestContext = typeof StorefrontChannelRequest.Service;
+export type StorefrontCustomerChannelContext = StorefrontChannelRequestContext & {
+  readonly customer: StorefrontCustomerAccess;
+};
+export type StorefrontChangeChannelContext = StorefrontCustomerChannelContext & {
+  readonly change: StorefrontCustomerChange;
+};
 `;
 
 export const renderChannelBoundaryContract = (
@@ -208,3 +276,120 @@ export const ${names.camel}ChannelIngressLive = HttpApiBuilder.group(${names.api
   ),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(${names.camel}ChannelEntrypoint)));
 `;
+
+const pascalOf = (name: string): string =>
+  name
+    .split(/[.-]/u)
+    .map((word) => `${word.slice(0, 1).toUpperCase()}${word.slice(1)}`)
+    .join('');
+
+const selectorsOf = (path: string): readonly string[] =>
+  [...path.matchAll(/:(?<name>[A-Za-z0-9]+)/gu)].map(({ groups }) => groups?.['name'] ?? '');
+
+const isChange = ({ method }: ChannelIngressEndpoint): boolean => method !== 'GET';
+
+const renderCustomerSchemas = (names: ChannelIngressGroupNames, endpoint: ChannelIngressEndpoint): string => {
+  const prefix = `Storefront${names.pascal}${pascalOf(endpoint.name)}`;
+  const selectors = selectorsOf(endpoint.path);
+  const params =
+    selectors.length === 0
+      ? ''
+      : `const ${prefix}ParamsSchema = Schema.Struct({
+${selectors.map((selector) => `  ${selector}: selector,`).join('\n')}
+});
+`;
+  const request = isChange(endpoint)
+    ? `/** The change the client may state; owner references are built from the token and the path. */
+export const ${prefix}RequestSchema = Schema.Struct({});
+export type ${prefix}Request = typeof ${prefix}RequestSchema.Type;
+`
+    : '';
+  return `${params}${request}/** The public answer: declare allowlisted fields here, never an owner schema. */
+export const ${prefix}ResponseSchema = Schema.Struct({});
+export type ${prefix}Response = typeof ${prefix}ResponseSchema.Type;
+`;
+};
+
+const renderCustomerEndpoint = (names: ChannelIngressGroupNames, endpoint: ChannelIngressEndpoint): string => {
+  const prefix = `Storefront${names.pascal}${pascalOf(endpoint.name)}`;
+  const members = [
+    'error: storefrontProblemSchemas,',
+    ...(selectorsOf(endpoint.path).length === 0 ? [] : [`params: ${prefix}ParamsSchema,`]),
+    ...(isChange(endpoint) ? [`payload: ${prefix}RequestSchema,`] : []),
+    `success: ${prefix}ResponseSchema,`,
+  ];
+  return `    .add(
+      HttpApiEndpoint.${endpoint.method.toLowerCase()}('${endpoint.name}', '/storefront/v1/${endpoint.path}', {
+${members.map((member) => `        ${member}`).join('\n')}
+      }),
+    )`;
+};
+
+export const renderCustomerIngressContract = (names: ChannelIngressGroupNames): string => {
+  const selectors = names.endpoints.some((endpoint) => selectorsOf(endpoint.path).length > 0)
+    ? `/** A public identifier is a selector the owner checks; it grants nothing. */
+const selector = Schema.String.check(Schema.isUUID());
+
+`
+    : '';
+  return `${channelIngressGroupHeader(names.group)}import { Schema } from 'effect';
+import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+
+import { StorefrontChannelBoundary } from './channel-boundary.ts';
+import { storefrontProblemSchemas } from './problems.ts';
+
+${selectors}${names.endpoints.map((endpoint) => renderCustomerSchemas(names, endpoint)).join('\n')}
+export const ${names.pascal}ChannelApi = HttpApi.make('${names.pascal}ChannelApi').add(
+  HttpApiGroup.make('${names.group}')
+${names.endpoints.map((endpoint) => renderCustomerEndpoint(names, endpoint)).join('\n')}
+    .middleware(StorefrontChannelBoundary),
+);
+`;
+};
+
+export const renderCustomerIngressHandlers = (names: ChannelIngressGroupNames): string => {
+  const change = names.endpoints.some((endpoint) => isChange(endpoint));
+  const form = change ? 'customerAction' : 'customerRead';
+  const channel = change ? 'StorefrontChangeChannelContext' : 'StorefrontCustomerChannelContext';
+  const refusal = change
+    ? "{ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 }"
+    : "{ code: 'CUSTOMER_DATA_UNAVAILABLE' }";
+  const channels = names.channels.map((value) => `'${value}'`).join(', ');
+  const loaders = names.endpoints
+    .map(
+      (endpoint) => `const answer${pascalOf(endpoint.name)} = (_request: object, channel: ${channel}) =>
+  channel.refuse(${refusal});
+`,
+    )
+    .join('\n');
+  const handled = names.endpoints
+    .map(
+      (endpoint) => `    .handle(
+      '${endpoint.name}',
+      ${form}({ channels: [${channels}], routeKey: '${names.group}.${endpoint.name}' }, answer${pascalOf(endpoint.name)}),
+    )`,
+    )
+    .join('\n');
+  return `${channelIngressGroupHeader(names.group)}import type { ${channel} } from '${names.contractsPackage}/channel-request';
+import { defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
+
+import { ${names.apiRoot} } from '../../shared/api.ts';
+import { ${form}, storefrontChannelBoundaryLive } from './channel-gateway.ts';
+
+export const ${names.camel}ChannelEntrypoint = defineTenantModuleEntrypoint({
+  access: '${change ? 'write' : 'read'}',
+  authorization: { kind: 'authenticated_principal' },
+  entrypointKey: '${names.moduleId}.api.${names.group}',
+  moduleKey: '${names.moduleId}',
+  role: 'api',
+});
+
+/** Call the owning module through its contract package with one \`customer.delegate\` credential per attempt. */
+${loaders}
+export const ${names.camel}ChannelIngressLive = HttpApiBuilder.group(${names.apiRoot}, '${names.group}', (handlers) =>
+  handlers
+${handled},
+).pipe(Layer.provide(storefrontChannelBoundaryLive(${names.camel}ChannelEntrypoint)));
+`;
+};

@@ -5,7 +5,10 @@ Mechanics of the `commerce-storefront-api` channel edge. Boundaries are owned by
 [ADR-0032](../../../docs/adr/0032-commerce-storefront-api-edge.md).
 
 **Status: everything here is target design unless marked _Implemented_** (design accepted, open
-domain decisions in ADR-0032). One public route exists: `GET /storefront/v1/context`.
+domain decisions in ADR-0032). Published routes: `GET /storefront/v1/context`, and for a signed-in
+Retail customer the profile, saved address reads and the seven saved address changes under
+`/storefront/v1/retail-profiles/{profileId}`. The versioned record of them is
+`packages/commerce-storefront-api-contracts/src/route-inventory.ts`.
 Shell's side of [Storefront Client identity](#storefront-client-identity) is _Implemented_.
 `path:line` references point at the existing mechanism being reused, relative to `app/`, as of
 revision `666edb33f7`.
@@ -15,7 +18,7 @@ revision `666edb33f7`.
 _Implemented_: the unit as an api-only MicroVertical with its module contract and deployment
 topology, the `packages/commerce-storefront-api-contracts` error catalogue, Problem Details, notices,
 request headers and route inventory (`route-inventory.ts`), the ingress modules (`api/ingress/`), the
-module-state gate and the `context.read` route. The rest of this section is target design.
+module-state gate and the published routes. The rest of this section is target design.
 
 | Fact           | Value                                                                   |
 | -------------- | ----------------------------------------------------------------------- |
@@ -36,10 +39,10 @@ with its real access class (`read` or `write`).
 [Module Entrypoints](./MODULE_ENTRYPOINTS.md) requires the server gate, so the edge evaluates each
 admitted route against Current state of the token's Tenant. There is no rule exception. Shell checks
 edge module state. _Implemented_: it requires state allowing `read` at token issuance and on every
-exchange that presents the access token, delegated or external. Not implemented: checking a write
-entrypoint's own access class on exchange. An exchange names no entrypoint, and no edge entrypoint
-is published yet, so the request field and the manifest lookup come with the first write route.
-Until then the edge's own server gate is what enforces the write class.
+exchange that presents the access token, delegated or external. Not implemented, although write
+routes are now published: checking a write entrypoint's own access class on exchange. An exchange
+names no entrypoint, so it needs a request field and a manifest lookup. Until then the edge's own
+server gate is what enforces the write class.
 
 ### Contract prerequisites
 
@@ -47,16 +50,16 @@ The edge imports only `packages/*`, the gateway verifier, the Core gate and Effe
 `check-lean-core-dependencies` freezes module-to-module and package-to-module dependencies, so each
 consumed contract must live in a package that the owner also imports, not re-export from a vertical.
 
-| Contract                                        | Package                                           |
-| ----------------------------------------------- | ------------------------------------------------- |
-| Edge public requests, responses, problems       | new `packages/commerce-storefront-api-contracts`  |
-| Current Storefront application                  | existing `storefront-registry-contracts`          |
-| Current Payment Terms                           | existing `payment-term-catalog-contracts`         |
-| Customer Context Market bootstrap consumer view | `commerce-customer-context-contracts`             |
-| Customer Context reads, Actions, session read   | to be moved into a package; none holds them today |
-| Customer Product list and detail                | `catalog-customer-product-contracts`              |
-| Public Assortment visibility                    | to be added to a package with the read            |
-| Gateway, external identity, access-token claims | existing `shared-contracts`                       |
+| Contract                                        | Package                                          |
+| ----------------------------------------------- | ------------------------------------------------ |
+| Edge public requests, responses, problems       | new `packages/commerce-storefront-api-contracts` |
+| Current Storefront application                  | existing `storefront-registry-contracts`         |
+| Current Payment Terms                           | existing `payment-term-catalog-contracts`        |
+| Customer Context Market bootstrap consumer view | `commerce-customer-context-contracts`            |
+| Customer Context reads, Actions, session read   | `commerce-customer-context-contracts` views      |
+| Customer Product list and detail                | `catalog-customer-product-contracts`             |
+| Public Assortment visibility                    | to be added to a package with the read           |
+| Gateway, external identity, access-token claims | existing `shared-contracts`                      |
 
 Owner base paths come from the gateway answer, never from request data.
 
@@ -71,8 +74,9 @@ needs the generated module-API seam (`scripts/check-module-entrypoint-boundaries
 produces owner Reads. A generated readiness-only API is exempt (_Implemented_, including for a
 hyphenated slug).
 `scaffold:channel-ingress --vertical <vertical> --route-group <slug> --channels <B2C[,B2B]>`
-(_Implemented_ for public reads: `publicRead`, `GET /storefront/v1/<slug>`; no customer forms or
-session handoff yet) produces:
+(_Implemented_: without `--endpoints` one public read, `GET /storefront/v1/<slug>`; with
+`--endpoints <name=METHOD:path[,..]>` customer reads (all `GET`) or customer changes (all `POST` and
+`PUT`) behind the session handoff, one access class per group) produces:
 
 - once per vertical, the gateway adapter `api/ingress/channel-gateway.ts`: limits, token
   verification, module gate, application admission, session handoff, owner credentials, problem
@@ -227,10 +231,12 @@ Every authenticated request makes at least one Shell exchange carrying the token
 each exchange, delegated or external, rechecks the key's enabled state and expiry, the Principal
 binding, the configured client binding (Principal, Tenant, `storefrontAppId`, company), the active
 workload binding, the company and edge module state. A dead credential answers
-`authentication_required` (401), every other refusal `forbidden` (403), an unreadable fact 503. The
-edge then reads Current registration. So key revocation or rotation, Principal suspension, workload
-revocation, module deactivation, application suspension and Channel withdrawal all stop the next
-request. Individual access tokens are not revocable; their credential is.
+`authentication_required` (401), every other refusal `forbidden` (403), an unreadable fact 503. On
+the customer route a 403 that refuses the calling workload or its deployment carries
+`refusal: "workload"`, and the edge answers it as `AUTHORIZATION_UNAVAILABLE`, never as a refusal of
+the customer. The edge then reads Current registration. So key revocation or rotation, Principal
+suspension, workload revocation, module deactivation, application suspension and Channel withdrawal
+all stop the next request. Individual access tokens are not revocable; their credential is.
 
 The full recheck applies to the exchange that presents the access token. A later owner-to-owner hop
 relays the single-use delegated assertion and rechecks the credential only, as for any API-key
@@ -238,11 +244,12 @@ subject.
 
 ## Request admission
 
-_Implemented_ for public reads: steps 1 to 4, with a presented customer session refused as
-`CUSTOMER_SESSION_INVALID`.
+_Implemented_: all steps. A public route refuses a presented customer session as
+`CUSTOMER_SESSION_INVALID`; a customer route refuses a missing one.
 
 1. Match a published route; anything else is 404 with no downstream call.
-2. Enforce header and body size, verify the token before decoding the body, then apply the module
+2. Enforce header and body size (the server drops, unread, every body but a bounded JSON one of a
+   published change path and method), verify the token before decoding the body, then apply the module
    gate.
 3. Read `Ontos-Channel` (`B2C` or `B2B`). It selects; it grants nothing. It must be in the route's
    `channels`: Retail profile routes are B2C only and Counterparty routes B2B only. Customer
@@ -290,6 +297,9 @@ already register the staff namespace used by this Principal.
 ## Protected access path
 
 ### Session handoff
+
+_Implemented_. Operator configuration:
+[Storefront Client credentials](../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-signed-in-customer-routes).
 
 The storefront backend holds the Commerce Portal session cookie it obtained from Commerce Portal
 Auth and sends it as `Ontos-Customer-Session: <cookie name>=<value>[; ..]`. The edge keeps only
@@ -370,6 +380,7 @@ and never pass it through.
 | Customer-path owners           | `ontos.commerce.portal.better-auth.v1` registered for its own audience; portal capability and owner rule per operation |
 | Commerce Customer Context      | _Implemented_ registration (`api/portal-auth/authentication-namespace-registry.ts:22`)                                 |
 | Shell external-identity config | namespace deployment; per Tenant a `gateway-context` grant for the storefront Principal and each owner audience        |
+| Storefront Principal workloads | `commerce.storefront-client`, and `core.identity-provider` so Shell can read the customer's Principal Auth Binding     |
 | Commerce verification grants   | the storefront Principal per Tenant                                                                                    |
 | Shell module bindings          | the edge's module credential, updated with every release                                                               |
 
@@ -399,6 +410,9 @@ edge. The owner payload is a pure function of the public request and the verifie
 clock or random value, so the owner's request hash stays stable. Owner `invocationId`,
 `resolution` and `retryCommand` pass through unchanged. No public commit-resolution operation
 exists, so `RESOLVE_COMMIT` tells the storefront to read Current state before doing anything else.
+
+_Implemented_ for the saved address changes. A repeated key whose commit the owner stored answers
+that original reply again; `ACTION_ALREADY_COMMITTED` is the owner's answer when it cannot.
 
 ## Caching
 

@@ -127,8 +127,9 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
   },
   {
     // The Storefront API edge delegates every owner read through the Shell as the storefront workload. Its route
-    // limits are required configuration without an unlimited default.
-    apiDependencies: [shellGateway],
+    // limits are required configuration without an unlimited default. It asks the Commerce Portal realm, at this
+    // pinned base, which customer session a presented cookie proves.
+    apiDependencies: [customerContextApi, shellGateway],
     credentialVariables: [],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(STOREFRONT_API_UNIT),
@@ -187,7 +188,9 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     credentialVariables: ['COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY'],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(CUSTOMER_CONTEXT_UNIT),
-    operatorValues: [],
+    // Which workload may ask the Portal Auth realm about a customer session, per Tenant. Without it the
+    // verification route grants nobody.
+    operatorValues: [reference('COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS')],
     unitId: CUSTOMER_CONTEXT_UNIT,
   },
   {

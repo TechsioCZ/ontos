@@ -1,7 +1,7 @@
 import type { StorefrontNoticeCode, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { ActionCoreError } from '@app/core-runtime';
 import type { CurrentPricingDecisionResponse } from '@app/pricing-contracts/current-pricing-decision';
-import { Match, Schema, Struct } from 'effect';
+import { Match, Option, Schema, Struct } from 'effect';
 
 /**
  * Pure mappings from owner outcomes to public codes. Inputs are matched by name against closed
@@ -274,4 +274,63 @@ export const mapOwnerDeadline = (phase: 'action_not_sent' | 'action_sent' | 'rea
   return phase === 'action_not_sent'
     ? { code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 504 }
     : unconfirmed;
+};
+
+const accessRefusedRead: StorefrontProblemCause = { code: 'PROFILE_ACCESS_DENIED' };
+const readStatusCauses = new Map<number, StorefrontProblemCause>([
+  [400, { code: 'REQUEST_INVALID' }],
+  [403, accessRefusedRead],
+  [404, { code: 'CUSTOMER_DATA_NOT_FOUND' }],
+  [429, { code: 'REQUEST_LIMIT_EXCEEDED' }],
+]);
+
+const isStatusProblem = Schema.is(Schema.Struct({ status: Schema.Number }));
+
+/** A customer read refused or unanswered by its owner. Hidden and refused stay what the owner declared. */
+export const mapOwnerReadFailure = <Failure>(failure: Failure): StorefrontProblemCause =>
+  (isStatusProblem(failure) ? readStatusCauses.get(failure.status) : undefined) ?? {
+    code: 'CUSTOMER_DATA_UNAVAILABLE',
+  };
+
+/** The declared problem suffixes of a generated owner Action endpoint, by the category they state. */
+const changeProblemCategories = {
+  AlreadyCommittedProblem: 'already_committed',
+  AuthenticationProblem: 'authentication',
+  CommitIndeterminateProblem: 'commit_indeterminate',
+  ConflictProblem: 'conflict',
+  ForbiddenProblem: 'forbidden',
+  IneligibleProblem: 'ineligible',
+  InternalProblem: 'internal',
+  InvalidProblem: 'invalid',
+  NotFoundProblem: 'not_found',
+  PreconditionProblem: 'precondition',
+  UnavailableProblem: 'unavailable',
+} as const;
+
+const OwnerChangeProblemSchema = Schema.Struct({
+  /** `<Action><category suffix>`: the owner's declared tag, read into the prefix and the category it states. */
+  _tag: Schema.TemplateLiteralParser([Schema.String, Schema.Literals(Struct.keys(changeProblemCategories))]),
+  code: Schema.optionalKey(Schema.String),
+  invocationId: Schema.optionalKey(commitReference),
+  retryable: Schema.optionalKey(Schema.Boolean),
+});
+
+/**
+ * The public meaning of a change the edge already sent. Only the owner's own typed problem proves what happened; a
+ * transport failure, an undecodable answer or an unknown tag leaves the commit unconfirmed.
+ */
+export const mapOwnerChangeFailure = <Failure>(failure: Failure): StorefrontProblemCause => {
+  const problem = Option.getOrUndefined(Schema.decodeUnknownOption(OwnerChangeProblemSchema)(failure));
+  if (problem === undefined) {
+    return unconfirmed;
+  }
+  const { _tag: tag, code, invocationId, retryable = false } = problem;
+  const category = changeProblemCategories[tag[1]];
+  if (category === 'already_committed') {
+    return invocationId === undefined ? unconfirmed : mapOwnerActionProblem({ category, invocationId }, 'other');
+  }
+  if (category === 'commit_indeterminate') {
+    return commitUnconfirmed(invocationId);
+  }
+  return mapOwnerActionProblem({ category, code, retryable }, 'other');
 };

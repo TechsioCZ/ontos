@@ -39,7 +39,7 @@ describe('Commerce Storefront route table', () => {
   it('keeps Retail profile routes B2C only and Counterparty routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
-      if (routeKey.startsWith('retail-profile.')) {
+      if (routeKey.startsWith('retail-')) {
         expect(channels).toEqual(['B2C']);
       } else if (routeKey.startsWith('counterparty.')) {
         expect(channels).toEqual(['B2B']);
@@ -130,7 +130,7 @@ describe('Commerce Storefront header admission', () => {
 
   it.effect('requires a usable idempotency key for a change only', () =>
     Effect.gen(function* idempotencyKey() {
-      const action = 'retail-profile.address.add';
+      const action = 'retail-address-book.add';
       expect(yield* admit(action, { 'idempotency-key': 'intent-1', 'ontos-channel': 'B2C' })).toEqual({
         channel: 'B2C',
         idempotencyKey: 'intent-1',

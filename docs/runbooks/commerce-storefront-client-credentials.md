@@ -67,10 +67,78 @@ references; `pnpm env:local:ensure` writes local defaults.
   { "context.read": { "deadlineMillis": 10000, "maxBodyBytes": 0, "maxOwnerAttempts": 2 } }
   ```
 
+  `maxBodyBytes` of a saved address change must cover its JSON body; a change body over 65536 bytes is
+  dropped before authentication whatever the value says.
+
   A missing or incomplete value answers every route 503. `maxOwnerAttempts` is at least the route's
   declared owner calls. Set numbers from measurement; `pnpm env:local:ensure` writes local ones.
 
 - `DATABASE_URL`: used only for the module-state gate.
+- `ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL`: the Commerce Customer Context API base
+  (`…/commerce-customer-context-api`) where the edge asks which customer session a presented cookie
+  proves. Never taken from a request. Zerops generates it; without it every customer route answers 503.
+
+## Deployment configuration (signed-in customer routes)
+
+Public routes need none of this. The customer routes need all of it; each missing part fails closed.
+
+1. **Commerce Portal realm** on Customer Context: see
+   [portal-auth fresh deployment](./commerce-portal-auth-fresh-deploy.md). `zerops.yaml` sets no
+   `COMMERCE_PORTAL_AUTH_*` value, so a Zerops deployment has no realm until an operator adds them.
+2. **`COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS`** on Customer Context: which workload may ask the
+   realm to verify a session, one grant per Tenant and storefront. Absent or unreadable grants nobody,
+   and so does a `providerEndpointAudience` other than `commerce-customer-context`.
+
+   ```json
+   {
+     "providerEndpointAudience": "commerce-customer-context",
+     "grants": [
+       {
+         "commerceAuthenticationNamespaceId": "ontos.commerce.portal.better-auth.v1",
+         "operation": "commerce-portal-authentication.verify-external-authentication.v1",
+         "receivingAudience": "commerce-customer-context",
+         "tenantId": "<tenant uuid>",
+         "workloadAuthenticationNamespaceId": "ontos.staff.better-auth.v1",
+         "workloadPrincipalId": "<storefront service principal uuid>"
+       }
+     ]
+   }
+   ```
+
+3. **`ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`** on Shell. `zerops.yaml` does not set it; without
+   it Shell has no external identity and every customer request is refused.
+   `providerOrigin` is the Customer Context origin without a path; `attesterPrincipalId` is the stable
+   Principal ID the deployment names as the namespace's trusted attester. A malformed value stops Shell
+   from starting.
+
+   ```json
+   {
+     "attesterPrincipalId": "<principal uuid>",
+     "authenticationNamespaceId": "ontos.commerce.portal.better-auth.v1",
+     "providerEndpointAudience": "commerce-customer-context",
+     "providerOrigin": "http://commercecustomercontext:4101",
+     "grants": [
+       {
+         "operation": "gateway-context",
+         "receivingAudience": "commerce-customer-context",
+         "targetAudience": "commerce-customer-context",
+         "targetAuthenticationNamespaceId": "ontos.commerce.portal.better-auth.v1",
+         "tenantId": "<tenant uuid>",
+         "workloadAuthenticationNamespaceId": "ontos.staff.better-auth.v1",
+         "workloadPrincipalId": "<storefront service principal uuid>"
+       }
+     ]
+   }
+   ```
+
+4. **Workload binding `core.identity-provider`** for the storefront Principal in its Tenant, next to
+   `commerce.storefront-client`. Shell reads the customer's Principal Auth Binding as that Principal;
+   without it every customer request answers `PROFILE_ACCESS_DENIED`. Registration has the same
+   operator gap as the storefront workload (below).
+
+The customer's own data is not configuration: an Active Principal Auth Binding of its portal subject
+in the Tenant (`provider` `better-auth`) and a Retail Portal Profile Binding, which also gives it its
+portal role in the selling company.
 
 ## Before the first deployment of this release
 
@@ -120,9 +188,8 @@ Roll back only then. After rolling forward again, issue new keys.
 4. Add the entry to `ONTOS_STOREFRONT_CLIENT_BINDINGS` and deploy Shell.
 5. Activate the module `commerce.storefront-api` for the Tenant and register the application and
    its Channels in Storefront Registry.
-6. For customer (protected) operations, also add the storefront Principal's per-Tenant
-   `gateway-context` grant to the Shell external identity configuration and to Commerce
-   verification.
+6. For customer (protected) operations, also complete
+   [the signed-in customer configuration](#deployment-configuration-signed-in-customer-routes).
 
 ## Verify
 

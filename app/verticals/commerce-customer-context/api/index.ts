@@ -12,8 +12,16 @@ import { CommercePortalAuthVerificationCallerRejected } from './portal-auth/prov
 import { CommercePortalAuthVerificationCallerUnavailable } from './portal-auth/provider/verification-caller-unavailable.ts';
 import { VerifyExternalAuthenticationRequestSchema } from '../shared/portal-auth-contracts.ts';
 import type { CommercePortalAuthVerificationRequest } from '../shared/portal-auth-verification.ts';
-import { CommercePortalAuthVerificationHttpExecutor } from './portal-auth/verification-http/server.ts';
-import { CommercePortalAuthVerificationWorkloadAuthorization } from './portal-auth/verification-http/workload-authorization.ts';
+import {
+  CommercePortalAuthVerificationHttpExecutor,
+  portalAuthVerificationApiLive,
+} from './portal-auth/verification-http/server.ts';
+import { commercePortalAuthVerificationWorkloadGrantsLive } from './portal-auth/verification-http/workload-grants-configuration.ts';
+import { CommercePortalAuthSessionPossessionLive } from './portal-auth/provider/session-possession.ts';
+import {
+  CommercePortalAuthVerificationWorkloadAuthorization,
+  commercePortalAuthVerificationWorkloadAuthorizationLive,
+} from './portal-auth/verification-http/workload-authorization.ts';
 import {
   commercePortalAuthVerificationForbiddenProblem,
   commercePortalAuthVerificationInvalidProblem,
@@ -396,7 +404,7 @@ const verificationCallerLive = Layer.succeed(CommercePortalAuthVerificationCalle
   }),
 });
 
-/** Optional lazy provider graph; it is not installed in the default aggregate. */
+/** The provider verification graph; the configured realm installs it over its own session store. */
 export const commercePortalAuthVerificationProviderLive = CommercePortalAuthVerificationLive.pipe(
   Layer.provide(verificationCallerLive),
 );
@@ -604,6 +612,21 @@ const commercePortalAuthAccountCreationLive = CommercePortalAuthAccountCreationS
 );
 
 /**
+ * Session verification for the Shell: the realm's own session store and Better Auth instance decide whether the
+ * presented credential proves the claimed session (#1418).
+ */
+const commercePortalAuthVerificationRealmLive = commercePortalAuthVerificationProviderLive.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      CommercePortalAuthSessionPossessionLive,
+      CommerceEnrollmentProofServiceLive.pipe(
+        Layer.provide(commerceEnrollmentOwnerTransactionRunnerProductionLive),
+        Layer.provide(DatabaseConfigLive),
+      ),
+    ),
+  ),
+);
+/**
  * The installed realm, with the two operator configurations it is built from left as visible
  * requirements: the Better Auth realm values and the transactional email transport credentials. A
  * host that opted in supplies both; the fail-closed realm in `portal-auth/realm-unavailable.ts` is
@@ -612,8 +635,10 @@ const commercePortalAuthAccountCreationLive = CommercePortalAuthAccountCreationS
  * Account creation is composed on top of the session-facing services rather than merged beside
  * them because it is built from the very Better Auth instance those services publish.
  */
-export const commercePortalAuthRealmLive = commercePortalAuthAccountCreationLive.pipe(
-  Layer.provideMerge(commercePortalAuthRealmServicesLive),
+export const commercePortalAuthRealmLive = commercePortalAuthVerificationRealmLive.pipe(
+  Layer.provideMerge(
+    commercePortalAuthAccountCreationLive.pipe(Layer.provideMerge(commercePortalAuthRealmServicesLive)),
+  ),
 );
 
 const commerceCustomerContextReadinessLayer = HttpApiBuilder.group(
@@ -1192,6 +1217,16 @@ export const makeCommerceCustomerContextApiRuntime = (
     portalAuthMfaApiLive.pipe(GovernedReadLayer.provide(portalAuthRuntimeLive)),
     portalAuthRecoveryApiLive.pipe(GovernedReadLayer.provide(portalAuthRuntimeLive)),
     portalAuthStepUpApiLive.pipe(GovernedReadLayer.provide(portalAuthRuntimeLive)),
+    portalAuthVerificationApiLive.pipe(
+      GovernedReadLayer.provide(commercePortalAuthVerificationHttpExecutorLive),
+      GovernedReadLayer.provide(
+        Layer.mergeAll(
+          commercePortalAuthVerificationWorkloadAuthorizationLive,
+          commercePortalAuthVerificationWorkloadGrantsLive,
+        ),
+      ),
+      GovernedReadLayer.provide(portalAuthRuntimeLive),
+    ),
     /**
      * Enrollment is the one portal group that is also a governed Action caller: it reads the realm
      * (trusted origins, the budget and the provider account-creation capability) and runs the

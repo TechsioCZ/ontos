@@ -13,7 +13,10 @@
     "./channel-boundary": "./src/channel-boundary.ts",
     "./channel-request": "./src/channel-request.ts",
     "./context": "./src/context.ts",
-    "./route-inventory": "./src/route-inventory.ts"
+    "./route-inventory": "./src/route-inventory.ts",
+    "./retail-address": "./src/retail-address.ts",
+    "./retail-profile": "./src/retail-profile.ts",
+    "./retail-address-book": "./src/retail-address-book.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

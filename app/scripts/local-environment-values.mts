@@ -31,6 +31,7 @@ export interface LocalEnvironmentOverrides {
 }
 
 export interface LocalPublicClientTopology {
+  readonly commerceCustomerContextApiBaseUrl: string;
   readonly partyRegistryApiBaseUrl: string;
   readonly priceGroupCatalogApiBaseUrl: string;
   readonly shellId: string;
@@ -40,6 +41,8 @@ export interface LocalPublicClientTopology {
 export const localPublicClientValues = (lines: readonly string[], topology: LocalPublicClientTopology) => {
   const existing = existingValues(lines);
   return {
+    ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL:
+      existing['ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL'] ?? topology.commerceCustomerContextApiBaseUrl,
     ONTOS_PARTY_REGISTRY_API_BASE_URL:
       existing['ONTOS_PARTY_REGISTRY_API_BASE_URL'] ?? topology.partyRegistryApiBaseUrl,
     ONTOS_PRICE_GROUP_CATALOG_BASE_URL:

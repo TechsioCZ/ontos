@@ -166,6 +166,8 @@ const checkRetailFacts = (
       }
       return 'denied' as const;
     }),
+    // A profile this scope cannot see is refused like another customer's, so the answer never tells that it exists.
+    Effect.catchTag('ReadHandlerNotFound', () => Effect.succeed('denied' as const)),
     Effect.orElseSucceed(() => 'unavailable' as const),
   );
 };

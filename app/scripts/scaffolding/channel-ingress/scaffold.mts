@@ -50,11 +50,15 @@ import {
   renderChannelIngressHandlers,
   renderChannelIngressServer,
   renderChannelRequestContract,
+  renderCustomerIngressContract,
+  renderCustomerIngressHandlers,
 } from './templates.mts';
-import type { ChannelIngressGroupNames } from './templates.mts';
+import type { ChannelIngressEndpoint, ChannelIngressGroupNames } from './templates.mts';
 
 export interface ChannelIngressScaffoldConfig {
   readonly channels: readonly string[];
+  /** Customer endpoints as `name=METHOD:path`; none generates the group's one public read. */
+  readonly endpoints?: readonly string[];
   readonly routeGroup: string;
   readonly vertical: string;
 }
@@ -68,11 +72,16 @@ export interface ChannelIngressScaffoldResult {
 const CHANNELS = ['B2C', 'B2B'] as const;
 const WORKSPACE_DEPENDENCY = 'workspace:*';
 const GATEWAY_DEPENDENCIES = {
+  '@app/commerce-customer-context-contracts': WORKSPACE_DEPENDENCY,
   '@app/gateway-principal-verifier': WORKSPACE_DEPENDENCY,
   '@app/storefront-registry-contracts': WORKSPACE_DEPENDENCY,
   [PLATFORM_NODE_DEPENDENCY[0]]: PLATFORM_NODE_DEPENDENCY[1],
 } as const;
-const GATEWAY_REFERENCES = ['gateway-principal-verifier', 'storefront-registry-contracts'] as const;
+const GATEWAY_REFERENCES = [
+  'commerce-customer-context-contracts',
+  'gateway-principal-verifier',
+  'storefront-registry-contracts',
+] as const;
 
 const PackageSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -241,6 +250,32 @@ const requireChannels = (channels: readonly string[]) =>
     ? Effect.succeed(channels)
     : Effect.fail(scaffoldFailure('channels must be a distinct, non-empty list of B2C and B2B'));
 
+/** `name=METHOD:path`; path segments are literal words or `:name` selectors, never `.` or `..`. */
+const endpointSpecification =
+  /^(?<name>[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*)=(?<method>GET|POST|PUT):(?<path>(?:[a-z0-9-]+|:[a-z][A-Za-z0-9]*)(?:\/(?:[a-z0-9-]+|:[a-z][A-Za-z0-9]*))*)$/u;
+
+const requireEndpoints = Effect.fn('ChannelIngressScaffold.endpoints')(function* requireEndpoints(
+  specifications: readonly string[],
+) {
+  const endpoints = yield* Effect.forEach(
+    specifications,
+    (specification) => {
+      const { method, name, path } = endpointSpecification.exec(specification)?.groups ?? {};
+      return (method === 'GET' || method === 'POST' || method === 'PUT') && name !== undefined && path !== undefined
+        ? Effect.succeed<ChannelIngressEndpoint>({ method, name, path })
+        : Effect.fail(scaffoldFailure(`endpoint '${specification}' must be name=<GET|POST|PUT>:<path>`));
+    },
+    { concurrency: 1 },
+  );
+  if (new Set(endpoints.map(({ name }) => name)).size !== endpoints.length) {
+    return yield* scaffoldFailure('endpoint names must be distinct');
+  }
+  if (new Set(endpoints.map(({ method }) => method === 'GET')).size > 1) {
+    return yield* scaffoldFailure('one group has one access class: either GET reads or POST and PUT changes');
+  }
+  return endpoints;
+});
+
 /** The group contract and the once-only boundary and request contracts live in the vertical's own public contract package. */
 const planContractPackage = Effect.fn('ChannelIngressScaffold.contracts')(function* planContractPackage(
   workspaceRoot: string,
@@ -278,7 +313,10 @@ const planContractPackage = Effect.fn('ChannelIngressScaffold.contracts')(functi
   return {
     contractPath,
     mutations: [
-      yield* createMutationEffect(contractPath, renderChannelIngressContract(names)),
+      yield* createMutationEffect(
+        contractPath,
+        names.endpoints.length === 0 ? renderChannelIngressContract(names) : renderCustomerIngressContract(names),
+      ),
       ...EffectArray.getSomes([boundary, request]),
       ...mutationOf(packagePath, packageSource, exports),
     ],
@@ -351,8 +389,13 @@ export const planChannelIngressScaffold = Effect.fn('ChannelIngressScaffold.plan
   const vertical = yield* discoverOntosModuleEffect(workspaceRoot, config.vertical);
   const apiDirectory = ['verticals', vertical.slug, 'api'] as const;
   const routes = yield* readRequired(yield* pathIn(workspaceRoot, ...apiDirectory, 'ingress', 'channel-routes.ts'));
-  if (!routes.includes(`'${group}.read':`)) {
-    return yield* scaffoldFailure(`api/ingress/channel-routes.ts must declare '${group}.read' before it is generated`);
+  const endpoints = yield* requireEndpoints(config.endpoints ?? []);
+  const declared = endpoints.length === 0 ? ['read'] : endpoints.map(({ name }) => name);
+  const undeclared = declared.find((name) => !routes.includes(`'${group}.${name}':`));
+  if (undeclared !== undefined) {
+    return yield* scaffoldFailure(
+      `api/ingress/channel-routes.ts must declare '${group}.${undeclared}' before it is generated`,
+    );
   }
   const sharedApi = yield* readRequired(yield* pathIn(workspaceRoot, 'verticals', vertical.slug, 'shared', 'api.ts'));
   const apiRoot = governedApiBinding(sharedApi);
@@ -364,6 +407,7 @@ export const planChannelIngressScaffold = Effect.fn('ChannelIngressScaffold.plan
     camel: toCamelCase(group),
     channels,
     contractsPackage: `@app/${vertical.slug}-contracts`,
+    endpoints,
     group,
     moduleId: vertical.moduleId,
     pascal: toPascalCase(group),
@@ -378,10 +422,13 @@ export const planChannelIngressScaffold = Effect.fn('ChannelIngressScaffold.plan
   const serverPath = yield* pathIn(workspaceRoot, 'verticals', vertical.slug, 'server', 'modern.server.ts');
   const server = yield* createOrAcceptGeneratedMutationEffect(
     serverPath,
-    renderChannelIngressServer(vertical.appId),
+    renderChannelIngressServer(vertical.appId, apiRoot),
     (current) => current.startsWith(channelIngressServerHeader(vertical.appId)),
   );
-  const handlers = yield* createMutationEffect(handlersPath, renderChannelIngressHandlers(names));
+  const handlers = yield* createMutationEffect(
+    handlersPath,
+    names.endpoints.length === 0 ? renderChannelIngressHandlers(names) : renderCustomerIngressHandlers(names),
+  );
   const contracts = yield* planContractPackage(workspaceRoot, vertical, names);
   return {
     mutations: [

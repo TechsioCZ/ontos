@@ -71,7 +71,7 @@ import {
 import type { ProfileLifecyclePayload, ProfileLifecycleResult } from '../../shared/actions/suspend-customer-profile.ts';
 import type {
   CustomerProfileReadRequest,
-  CustomerProfileReadResponse,
+  DurableCustomerProfileRead,
 } from '../../shared/apis/customer-profile-read.ts';
 import type {
   CustomerProfileTradingGateRequest,
@@ -265,7 +265,7 @@ interface CustomerProfileReadServices {
   readonly readProfile: (
     input: CustomerProfileReadRequest,
     tenantId: string,
-  ) => Effect.Effect<CustomerProfileReadResponse, ReadHandlerNotFound | ReadHandlerUnavailable>;
+  ) => Effect.Effect<DurableCustomerProfileRead, ReadHandlerNotFound | ReadHandlerUnavailable>;
 }
 interface CustomerProfileTradingGateServices {
   readonly evaluateGate: (
@@ -817,7 +817,7 @@ const readUnavailableFromRoutineFailure = (failure: ScopedRoutineInvocationError
   const reason = routineFailureReason(failure);
   return readUnavailable(reason);
 };
-const succeedCustomerProfileRead = (result: CustomerProfileReadResponse) => Effect.succeed(result);
+const succeedCustomerProfileRead = (result: DurableCustomerProfileRead) => Effect.succeed(result);
 const succeedCustomerProfileTradingGate = (result: CustomerProfileTradingGateResponse) => Effect.succeed(result);
 const succeedGuestAttributionStatus = (result: GuestAttributionStatusResponse) => Effect.succeed(result);
 const succeedProfileReconciliationRead = (result: ProfileReconciliationReadResponse) => Effect.succeed(result);
@@ -2610,11 +2610,11 @@ const readServices = (
 } => {
   const readProfile = (
     input: Parameters<CustomerProfileReadServices['readProfile']>[0],
-  ): Effect.Effect<CustomerProfileReadResponse, ReadHandlerNotFound | ReadHandlerUnavailable> =>
+  ): Effect.Effect<DurableCustomerProfileRead, ReadHandlerNotFound | ReadHandlerUnavailable> =>
     transaction.invoke(readProfileRoutine, [input.profileRef.resourceId, profileKind(input.profileRef)]).pipe(
       Effect.mapError(readUnavailableFromRoutineFailure),
       Effect.flatMap(
-        ([row]): Effect.Effect<CustomerProfileReadResponse, ReadHandlerNotFound | ReadHandlerUnavailable> => {
+        ([row]): Effect.Effect<DurableCustomerProfileRead, ReadHandlerNotFound | ReadHandlerUnavailable> => {
           if (row === undefined || row.outcome === 'PROFILE_NOT_FOUND') {
             return Effect.fail(readNotFound('The Customer Profile does not exist in the verified scope'));
           }

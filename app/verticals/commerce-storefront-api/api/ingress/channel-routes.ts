@@ -31,6 +31,11 @@ const customerRoute = <
 
 const retailRead = (...capabilities: readonly string[]) => customerRoute(retailOnly, 'customerRead', ...capabilities);
 const retailChange = (slug: string) => customerRoute(retailOnly, 'customerAction', `${customerContext}.${slug}`);
+/** A retail route whose owner checks the profile itself needs no subject read first. */
+const retailProfileRoute = <const Form extends 'customerAction' | 'customerRead'>(form: Form, capability: string) =>
+  ({ channels: retailOnly, form, ownerCalls: [currentApplication, capability] as const }) as const;
+const retailProfileRead = (capability: string) => retailProfileRoute('customerRead', capability);
+const retailAddressChange = (slug: string) => retailProfileRoute('customerAction', `${customerContext}.${slug}`);
 const counterpartyRead = (...capabilities: readonly string[]) =>
   customerRoute(counterpartyOnly, 'customerRead', ...capabilities);
 const counterpartyChange = (slug: string) =>
@@ -68,19 +73,19 @@ export const channelRoutes = {
   'counterparty.payment-terms.read': counterpartyRead(...paymentTerms),
   'counterparty.profile.read': counterpartyRead(profileRead),
   'me.read': customerRoute(both, 'customerRead'),
-  'retail-profile.address-defaults.clear-billing': retailChange('clear-default-billing-address'),
-  'retail-profile.address-defaults.clear-delivery': retailChange('clear-default-delivery-destination'),
-  'retail-profile.address-defaults.read': retailRead(addressDefaults),
-  'retail-profile.address-defaults.set-billing': retailChange('set-default-billing-address'),
-  'retail-profile.address-defaults.set-delivery': retailChange('set-default-delivery-destination'),
-  'retail-profile.address.add': retailChange('add-saved-address'),
-  'retail-profile.address.list': retailRead(addressList),
-  'retail-profile.address.read': retailRead(addressDetail),
-  'retail-profile.address.remove': retailChange('remove-saved-address'),
-  'retail-profile.address.update': retailChange('update-saved-address'),
+  'retail-address-book.add': retailAddressChange('add-saved-address'),
+  'retail-address-book.clear-default-billing': retailAddressChange('clear-default-billing-address'),
+  'retail-address-book.clear-default-delivery': retailAddressChange('clear-default-delivery-destination'),
+  'retail-address-book.remove': retailAddressChange('remove-saved-address'),
+  'retail-address-book.set-default-billing': retailAddressChange('set-default-billing-address'),
+  'retail-address-book.set-default-delivery': retailAddressChange('set-default-delivery-destination'),
+  'retail-address-book.update': retailAddressChange('update-saved-address'),
+  'retail-profile.address-defaults.read': retailProfileRead(addressDefaults),
+  'retail-profile.address.list': retailProfileRead(addressList),
+  'retail-profile.address.read': retailProfileRead(addressDetail),
   'retail-profile.payment-term-preference.change': retailChange('change-retail-payment-term-preference'),
   'retail-profile.payment-terms.read': retailRead(...paymentTerms),
-  'retail-profile.read': retailRead(profileRead),
+  'retail-profile.read': retailProfileRead(profileRead),
 } as const satisfies Record<string, ChannelRouteDeclaration>;
 
 export type ChannelRouteKey = keyof typeof channelRoutes;

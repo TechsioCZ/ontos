@@ -4,6 +4,8 @@
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/context';
+import { RetailAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/retail-address-book';
+import { RetailProfileChannelApi } from '@app/commerce-storefront-api-contracts/retail-profile';
 // </generated-module-manifest-imports>
 
 export const commerceStorefrontApiManifest = defineOntosModuleManifest({
@@ -28,6 +30,8 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
     api: {
       // <generated-module-manifest-apis>
       context: ContextChannelApi,
+      'retail-address-book': RetailAddressBookChannelApi,
+      'retail-profile': RetailProfileChannelApi,
       // </generated-module-manifest-apis>
     },
     components: {

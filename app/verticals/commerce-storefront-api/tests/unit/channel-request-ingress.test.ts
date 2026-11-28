@@ -1,18 +1,19 @@
 // @rstest-environment node
+import { storefrontRouteInventory } from '@app/commerce-storefront-api-contracts/route-inventory';
 import { expect, it } from 'effect-rstest';
 
 import serverConfig, { requestBodyGuard, withoutRequestBody } from '../../server/modern.server.ts';
 
 /*
- * The framework buffers and parses a JSON body of any size before routing or authentication. No published route takes
- * a body, so the server drops every body unread before the BFF handler sees the request.
+ * The framework buffers and parses a JSON body of any size before routing or authentication. Only a change of a channel
+ * path with a bounded declared length keeps its body; every other body is dropped unread before the BFF handler.
  */
 
 const prefix = '/commerce-storefront-api-api';
 const host = 'https://edge.example.test';
 
 /** A body that never ends: reading it whole would hang, and `pulls` shows whether anything read it. */
-const endlessRequest = (path: string, method: string) => {
+const endlessRequest = (path: string, method: string, headers: Readonly<Record<string, string>> = {}) => {
   const observed = { pulls: 0 };
   const init: RequestInit & { readonly duplex: 'half' } = {
     body: new ReadableStream<Uint8Array>(
@@ -25,29 +26,73 @@ const endlessRequest = (path: string, method: string) => {
       { highWaterMark: 0 },
     ),
     duplex: 'half',
-    headers: { authorization: 'Bearer kept', 'content-length': '4096', 'content-type': 'application/json' },
+    headers: {
+      authorization: 'Bearer kept',
+      'content-length': '4096',
+      'content-type': 'application/json',
+      ...headers,
+    },
     method,
   };
   return { observed, request: new Request(`${host}${path}`, init) };
 };
 
-it('drops every request body unread and keeps the rest of the request', () => {
-  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
-    const { observed, request } = endlessRequest(`${prefix}/storefront/v1/context`, method);
-    const bounded = withoutRequestBody(request);
-    expect(bounded.body).toBeNull();
-    expect([bounded.method, bounded.url, bounded.headers.get('authorization')]).toEqual([
-      method,
-      request.url,
-      'Bearer kept',
-    ]);
-    expect([bounded.headers.get('content-type'), bounded.headers.get('content-length')]).toEqual([null, null]);
+const expectDropped = (
+  { observed, request }: ReturnType<typeof endlessRequest>,
+  declaredLength: string | null = null,
+) => {
+  const bounded = withoutRequestBody(request);
+  expect(bounded.body).toBeNull();
+  expect([bounded.method, bounded.url, bounded.headers.get('authorization')]).toEqual([
+    request.method,
+    request.url,
+    'Bearer kept',
+  ]);
+  expect([bounded.headers.get('content-type'), bounded.headers.get('content-length')]).toEqual([null, declaredLength]);
+  expect(observed.pulls).toBe(0);
+};
+
+const change = `${prefix}/storefront/v1/retail-profiles/p/addresses`;
+
+it('keeps only a bounded JSON change of a published change path, unread', () => {
+  const changes = storefrontRouteInventory.routes.filter(({ method }) => method !== 'GET');
+  expect(changes.map(({ method }) => method)).toContain('PUT');
+  for (const { method, path } of changes) {
+    const { observed, request } = endlessRequest(`${prefix}${path.replaceAll(/:[A-Za-z]+/gu, 'one-id')}`, method, {
+      'content-type': 'application/json; charset=utf-8',
+    });
+    expect(withoutRequestBody(request)).toBe(request);
     expect(observed.pulls).toBe(0);
   }
   for (const method of ['GET', 'HEAD']) {
     const request = new Request(`${host}${prefix}/storefront/v1/context`, { method });
     expect(withoutRequestBody(request)).toBe(request);
   }
+});
+
+it('drops every other request body unread and keeps the rest of the request', () => {
+  for (const method of ['PATCH', 'DELETE', 'OPTIONS']) {
+    expectDropped(endlessRequest(change, method));
+  }
+  expectDropped(endlessRequest(`${prefix}/_data/batch`, 'POST'));
+  // Only a published change path with its published method: not a read, an unknown or longer path, or another mount.
+  expectDropped(endlessRequest(change, 'PUT'));
+  for (const path of [
+    `${prefix}/storefront/v1/context`,
+    `${prefix}/storefront/v1/unpublished`,
+    `${prefix}/storefront/v2/retail-profiles/p/addresses`,
+    `${prefix}/storefront/v1/retail-profiles/p/q/addresses`,
+    `${change}/more`,
+    `/_data${change}`,
+    '/storefront/v1/retail-profiles/p/addresses',
+  ]) {
+    expectDropped(endlessRequest(path, 'POST'));
+  }
+  expectDropped(endlessRequest(change, 'POST', { 'content-type': 'text/plain' }));
+  expectDropped(endlessRequest(change, 'POST', { 'content-length': 'many' }));
+  expectDropped(endlessRequest(change, 'POST', { 'transfer-encoding': 'chunked' }));
+  // An oversize declaration stays, so the route answers it as too large instead of an invalid request.
+  expectDropped(endlessRequest(change, 'POST', { 'content-length': '65537' }), '65537');
 });
 
 it('runs the body guard before every route of the server', () => {

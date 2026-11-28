@@ -5,9 +5,13 @@ import type { StorefrontProblem, StorefrontProblemCause } from '@app/commerce-st
 import { StorefrontChannelBoundary } from '@app/commerce-storefront-api-contracts/channel-boundary';
 import { StorefrontChannelRequest } from '@app/commerce-storefront-api-contracts/channel-request';
 import type {
+  StorefrontChangeChannelContext,
   StorefrontChannelRequestContext,
+  StorefrontCustomerChange,
+  StorefrontCustomerChannelContext,
   StorefrontOwnerDelegation,
 } from '@app/commerce-storefront-api-contracts/channel-request';
+import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context-contracts/portal-session';
 import { ModuleStateGate } from '@app/core-runtime';
 import type { TenantModuleEntrypoint } from '@app/core-runtime';
 import { ActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
@@ -17,6 +21,8 @@ import {
 } from '@app/gateway-principal-verifier/server';
 import type { GatewayAssertionClaimsVerification } from '@app/gateway-principal-verifier/server';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
+import { ExternalGatewayContextRequestSchema } from '@app/shared-contracts/external-identity';
+import { issueExternalGatewayContext } from '@app/shared-contracts/server/external-identity-client';
 import { issueDelegatedGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
 import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import type { CurrentStorefrontApplicationResponse } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -43,11 +49,14 @@ import { HttpApiError } from 'effect/http-api';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } from './channel-admission.ts';
-import { ChannelRouteLimitsSchema, channelRouteKeys } from './channel-routes.ts';
-import type { ChannelRouteKey, channelRoutes } from './channel-routes.ts';
+import { ChannelRouteLimitsSchema, channelRouteKeys, channelRoutes } from './channel-routes.ts';
+import type { ChannelRouteKey } from './channel-routes.ts';
 import { recordChannelRequest } from './channel-telemetry.ts';
 import type { ChannelRequestRecord } from './channel-telemetry.ts';
+import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
+import type { VerifiedCustomerSession } from './customer-session.ts';
 import { sanitizeChannelDefect } from './http-error-seam.ts';
+import { mapOwnerChangeFailure, mapOwnerDeadline, mapOwnerReadFailure } from './owner-outcome-mapping.ts';
 import {
   ChannelRequestIdentity,
   channelHeaderRedaction,
@@ -57,17 +66,23 @@ import {
 const AUDIENCE = 'commerce-storefront-api' as const;
 const principalVerifier = bindGatewayPrincipalVerifier(AUDIENCE, ultramodernApiMarker);
 
-type PublicReadRouteKey = {
-  [Key in ChannelRouteKey]: (typeof channelRoutes)[Key]['form'] extends 'publicRead' ? Key : never;
+type RouteForm = (typeof channelRoutes)[ChannelRouteKey]['form'];
+type RouteKeyOf<Form extends RouteForm> = {
+  [Key in ChannelRouteKey]: (typeof channelRoutes)[Key]['form'] extends Form ? Key : never;
 }[ChannelRouteKey];
+
+interface RouteDeclaration<Key extends ChannelRouteKey> {
+  readonly channels: (typeof channelRoutes)[Key]['channels'];
+  readonly routeKey: Key;
+}
 
 /**
  * A public read: no customer session and no Action. The declaration names the route and exactly the Channels the
  * route table admits, so a handler cannot be published without them.
  */
 export const publicRead =
-  <const Key extends PublicReadRouteKey, Request, Success, Requirements>(
-    declaration: { readonly channels: (typeof channelRoutes)[Key]['channels']; readonly routeKey: Key },
+  <const Key extends RouteKeyOf<'publicRead'>, Request, Success, Requirements>(
+    declaration: RouteDeclaration<Key>,
     load: (
       request: Request,
       channel: StorefrontChannelRequestContext,
@@ -77,6 +92,44 @@ export const publicRead =
     StorefrontChannelRequest.pipe(
       Effect.flatMap((channel) => load(request, channel)),
       Effect.withSpan('ChannelIngress.publicRead', { attributes: { routeKey: declaration.routeKey } }),
+    );
+
+/** A read of the proven customer: its owner calls carry the customer's own single-use credential, never the client's. */
+export const customerRead =
+  <const Key extends RouteKeyOf<'customerRead'>, Request, Success, Requirements>(
+    declaration: RouteDeclaration<Key>,
+    load: (
+      request: Request,
+      channel: StorefrontCustomerChannelContext,
+    ) => Effect.Effect<Success, StorefrontProblem, Requirements>,
+  ) =>
+  (request: Request) =>
+    StorefrontChannelRequest.pipe(
+      Effect.flatMap((channel) =>
+        channel.customer === undefined
+          ? channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' })
+          : load(request, { ...channel, customer: channel.customer }),
+      ),
+      Effect.withSpan('ChannelIngress.customerRead', { attributes: { routeKey: declaration.routeKey } }),
+    );
+
+/** One change of the proven customer, forwarded once through the owner's Action endpoint. */
+export const customerAction =
+  <const Key extends RouteKeyOf<'customerAction'>, Request, Success, Requirements>(
+    declaration: RouteDeclaration<Key>,
+    change: (
+      request: Request,
+      channel: StorefrontChangeChannelContext,
+    ) => Effect.Effect<Success, StorefrontProblem, Requirements>,
+  ) =>
+  (request: Request) =>
+    StorefrontChannelRequest.pipe(
+      Effect.flatMap((channel) =>
+        channel.customer === undefined || channel.change === undefined
+          ? channel.refuse({ code: 'ACTION_AUTHENTICATION_REQUIRED' })
+          : change(request, { ...channel, change: channel.change, customer: channel.customer }),
+      ),
+      Effect.withSpan('ChannelIngress.customerAction', { attributes: { routeKey: declaration.routeKey } }),
     );
 
 /** Shell and owner calls follow no redirect and use no cache: a credential reaches only the named service. */
@@ -143,9 +196,11 @@ const verifyStorefrontToken = Effect.fn('ChannelGateway.verifyToken')(function* 
 
 type VerifiedToken = Effect.Success<ReturnType<typeof verifyStorefrontToken>>;
 
+type ChannelEntrypoint = TenantModuleEntrypoint<'api', 'read' | 'write'>;
+
 /** The tenant state of this module, evaluated for the route before its implementation runs. */
 const requireModuleState = Effect.fn('ChannelGateway.moduleState')(function* moduleState(
-  entrypoint: TenantModuleEntrypoint<'api', 'read'>,
+  entrypoint: ChannelEntrypoint,
   tenantId: string,
   refuse: Refuse,
 ) {
@@ -167,23 +222,43 @@ const exchangeCause = Match.type<{ readonly _tag: string }>().pipe(
   Match.orElse(() => authorizationUnavailable),
 );
 
+/** The owner attempt budget of one route, shared by every credential the request takes. */
+const makeAttemptBudget = (maxOwnerAttempts: number, refuse: Refuse) =>
+  Ref.make(0).pipe(
+    Effect.map((attempts) =>
+      Ref.updateAndGet(attempts, (count) => count + 1).pipe(
+        Effect.flatMap((count) =>
+          count > maxOwnerAttempts ? refuse({ code: 'REQUEST_LIMIT_EXCEEDED' }) : Effect.void,
+        ),
+      ),
+    ),
+  );
+
+interface DelegationInput {
+  readonly claimAttempt: Effect.Effect<void, StorefrontProblem>;
+  readonly refuse: Refuse;
+  readonly token: VerifiedToken;
+}
+
+const ownerDelegation = (
+  issued: { readonly apiBaseUrl: string; readonly compositionRevision: string; readonly token: string },
+  shellBaseUrl: URL,
+): StorefrontOwnerDelegation => ({
+  apiBaseUrl: new URL(issued.apiBaseUrl, shellBaseUrl),
+  authorization: Redacted.make(`Bearer ${issued.token}`),
+  compositionRevision: issued.compositionRevision,
+});
+
 /**
  * The delegated credential of the storefront workload: this deployment's module credential and the access token as
  * the subject. Every owner attempt takes its own single-use assertion, within the route's attempt budget.
  */
-const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: {
-  readonly maxOwnerAttempts: number;
-  readonly refuse: Refuse;
-  readonly token: VerifiedToken;
-}) {
-  const { correlationId } = yield* ChannelRequestIdentity;
+const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationInput) {
   const crypto = yield* Crypto.Crypto;
-  const attempts = yield* Ref.make(0);
+  const { correlationId } = yield* ChannelRequestIdentity;
   return Effect.fn('ChannelGateway.delegate')(function* delegate(audience: string) {
-    const { maxOwnerAttempts, refuse, token } = input;
-    if ((yield* Ref.updateAndGet(attempts, (count) => count + 1)) > maxOwnerAttempts) {
-      return yield* refuse({ code: 'REQUEST_LIMIT_EXCEEDED' });
-    }
+    const { claimAttempt, refuse, token } = input;
+    yield* claimAttempt;
     const configuration = yield* ownerCallConfiguration.pipe(
       Effect.catchTag('ConfigError', () => refuse(authorizationUnavailable)),
     );
@@ -201,11 +276,45 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: {
       Effect.provideContext(channelOutboundTransport),
       Effect.catch((error) => refuse(exchangeCause(error))),
     );
-    return {
-      apiBaseUrl: new URL(issued.apiBaseUrl, configuration.shellBaseUrl),
-      authorization: Redacted.make(`Bearer ${issued.token}`),
-      compositionRevision: issued.compositionRevision,
-    } satisfies StorefrontOwnerDelegation;
+    return ownerDelegation(issued, configuration.shellBaseUrl);
+  });
+});
+
+/**
+ * The credential of the proven customer: Shell verifies possession of the portal session again, maps it to the
+ * Current Principal of the token's Tenant and issues a customer assertion for the token's company, with this edge
+ * and the access token as the channel client. There is no workload or Guest fallback.
+ */
+const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
+  input: DelegationInput & { readonly change: boolean; readonly session: VerifiedCustomerSession },
+) {
+  const { correlationId } = yield* ChannelRequestIdentity;
+  return Effect.fn('ChannelGateway.delegateCustomer')(function* delegateCustomer(audience: string) {
+    const { change, claimAttempt, refuse, session, token } = input;
+    yield* claimAttempt;
+    const configuration = yield* ownerCallConfiguration.pipe(
+      Effect.catchTag('ConfigError', () => refuse(authorizationUnavailable)),
+    );
+    const payload = yield* Schema.decodeUnknownEffect(ExternalGatewayContextRequestSchema)({
+      audience,
+      authenticationNamespaceId: COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID,
+      authenticationRef: session.sessionRef,
+      channelClient: Redacted.make(token.token),
+      compositionRevision: token.compositionRevision,
+      legalEntityId: token.sellingLegalEntityId,
+      providerSubjectId: session.providerSubjectId,
+      sessionCredential: session.credential,
+      subjectType: 'user',
+    }).pipe(Effect.catchTag('SchemaError', () => refuse(authorizationUnavailable)));
+    const issued = yield* issueExternalGatewayContext(payload, {
+      apiKey: configuration.apiKey,
+      baseUrl: configuration.shellBaseUrl,
+      requestCorrelation: correlationId,
+    }).pipe(
+      Effect.provideContext(channelOutboundTransport),
+      Effect.catch((error) => refuse(customerGatewayRefusal(error, change))),
+    );
+    return ownerDelegation(issued, configuration.shellBaseUrl);
   });
 });
 
@@ -221,6 +330,32 @@ export const callStorefrontOwner = Effect.fnUntraced(function* callOwner<Value, 
   return yield* call.pipe(
     Effect.provideContext(channelOutboundTransport),
     Effect.catch((error) => channel.refuse(ownerCause(error))),
+  );
+});
+
+/** One read of the customer at its owner; a refusal or hidden record keeps its declared meaning. */
+export const callCustomerOwner = Effect.fnUntraced(function* callCustomer<Value, Failure, Requirements>(
+  channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
+  call: Effect.Effect<Value, Failure, Requirements>,
+) {
+  return yield* call.pipe(
+    Effect.provideContext(channelOutboundTransport),
+    Effect.catch((error) => channel.refuse(mapOwnerReadFailure(error))),
+  );
+});
+
+/**
+ * The one forward of a customer change: sent once, never retried. Only the owner's typed answer proves what happened;
+ * anything else after this point leaves the commit unconfirmed.
+ */
+export const forwardCustomerChange = Effect.fnUntraced(function* forwardChange<Value, Failure, Requirements>(
+  channel: Pick<StorefrontChangeChannelContext, 'change' | 'refuse'>,
+  call: Effect.Effect<Value, Failure, Requirements>,
+) {
+  yield* channel.change.forwarding;
+  return yield* call.pipe(
+    Effect.provideContext(channelOutboundTransport),
+    Effect.catch((error) => channel.refuse(mapOwnerChangeFailure(error))),
   );
 });
 
@@ -263,7 +398,9 @@ const requireCurrentApplication = Effect.fn('ChannelGateway.currentApplication')
 });
 
 const challengeOf = (problem: StorefrontProblem): string =>
-  problem.code.startsWith('CUSTOMER_SESSION') ? 'OntosCustomerSession' : 'Bearer';
+  problem.code.startsWith('CUSTOMER_SESSION') || problem.code === 'ACTION_AUTHENTICATION_REQUIRED'
+    ? 'OntosCustomerSession'
+    : 'Bearer';
 
 const addResponseHeader = (name: string, value: string) =>
   HttpEffect.appendPreResponseHandler((_request, response) =>
@@ -272,7 +409,14 @@ const addResponseHeader = (name: string, value: string) =>
 
 const isStorefrontProblem = Schema.is(StorefrontProblemSchema);
 
-type Outcome = Pick<ChannelRequestRecord, 'outcomeCode' | 'status'>;
+type Outcome = Pick<ChannelRequestRecord, 'invocationId' | 'outcomeCode' | 'status'>;
+
+const outcomeOf = (problem: StorefrontProblem): Outcome => {
+  const outcome = { outcomeCode: problem.code, status: problem.status };
+  return 'invocationId' in problem && problem.invocationId !== undefined
+    ? { ...outcome, invocationId: problem.invocationId }
+    : outcome;
+};
 
 /** Records a declared refusal and names the challenge of an authentication one. */
 const answeredProblem = <Failure, Requirements>(
@@ -283,12 +427,18 @@ const answeredProblem = <Failure, Requirements>(
     return Effect.void;
   }
   const challenge = failure.status === 401 ? addResponseHeader('www-authenticate', challengeOf(failure)) : Effect.void;
-  return record({ outcomeCode: failure.code, status: failure.status }).pipe(Effect.andThen(challenge));
+  return record(outcomeOf(failure)).pipe(Effect.andThen(challenge));
 };
 
 type RequestFacts = Pick<
   ChannelRequestRecord,
-  'actorKind' | 'channel' | 'clientPrincipalId' | 'compositionRevision' | 'storefrontAppId' | 'tenantId'
+  | 'actorKind'
+  | 'channel'
+  | 'clientPrincipalId'
+  | 'compositionRevision'
+  | 'ownerCapability'
+  | 'storefrontAppId'
+  | 'tenantId'
 >;
 
 /** The endpoint the boundary wraps: its handler needs the admitted request; its own errors stay opaque. */
@@ -296,12 +446,61 @@ type Operation = Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unha
 
 const decodeRouteKey = Schema.decodeUnknownOption(Schema.Literals(channelRouteKeys));
 
+type CustomerContext = Pick<StorefrontChannelRequestContext, 'change' | 'customer'>;
+
+/**
+ * The customer half of a customer route: a presented portal session, proven at the pinned realm before any owner is
+ * asked for the customer. A missing or unusable session is refused; the request never continues as a Guest.
+ */
+const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitCustomerSession(
+  input: DelegationInput & {
+    readonly idempotencyKey: string | undefined;
+    readonly presented: string | undefined;
+    readonly routeKey: ChannelRouteKey;
+    readonly sent: Ref.Ref<boolean>;
+  },
+) {
+  const { idempotencyKey, presented, refuse, routeKey, sent } = input;
+  const { correlationId } = yield* ChannelRequestIdentity;
+  const change = channelRoutes[routeKey].form === 'customerAction';
+  if (presented === undefined) {
+    return yield* refuse({ code: change ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED' });
+  }
+  const session = yield* verifyCustomerSession(Redacted.make(presented), correlationId).pipe(
+    Effect.provideContext(channelOutboundTransport),
+    Effect.catchTag('CustomerSessionRefused', ({ code }) => refuse({ code })),
+  );
+  const customer = { delegate: yield* makeCustomerDelegate({ ...input, change, session }) };
+  if (idempotencyKey === undefined) {
+    return { customer } satisfies CustomerContext;
+  }
+  const customerChange: StorefrontCustomerChange = { forwarding: Ref.set(sent, true), idempotencyKey };
+  return { change: customerChange, customer } satisfies CustomerContext;
+});
+
+/** A public read never continues with a presented session. */
+const admitGuest = (
+  presented: string | undefined,
+  refuse: Refuse,
+): Effect.Effect<CustomerContext, StorefrontProblem> =>
+  presented === undefined ? Effect.succeed({}) : refuse({ code: 'CUSTOMER_SESSION_INVALID' });
+
+/** After a change was forwarded, an elapsed deadline proves neither a commit nor a rollback. */
+const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: ChannelRouteKey, sent: Ref.Ref<boolean>) {
+  if (channelRoutes[routeKey].form !== 'customerAction') {
+    return mapOwnerDeadline('read');
+  }
+  return mapOwnerDeadline((yield* Ref.get(sent)) ? 'action_sent' : 'action_not_sent');
+});
+
+const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
+
 /**
  * Admission of one route in the design's order: size and token before anything is decoded, module state, Channel,
- * Current application, and a refused customer session. A public read never continues with a presented session.
+ * Current application, and the customer session of a customer route.
  */
 const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* applyBoundary(
-  entrypoint: TenantModuleEntrypoint<'api', 'read'>,
+  entrypoint: ChannelEntrypoint,
   operation: Operation,
   operationName: string,
 ) {
@@ -324,6 +523,8 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     const limits = (yield* routeLimits.pipe(Effect.catchTag('ConfigError', () => fail(authorizationUnavailable))))[
       routeKey
     ];
+    const route = channelRoutes[routeKey];
+    const sent = yield* Ref.make(false);
 
     const run = Effect.gen(function* runRoute() {
       yield* admitChannelBodyLength(limits.maxBodyBytes, request.headers);
@@ -336,10 +537,12 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         tenantId: token.tenantId,
       }));
       yield* requireModuleState(entrypoint, token.tenantId, fail);
-      const { channel } = yield* admitChannelRequestHeaders(routeKey, request.headers);
+      const { channel, idempotencyKey } = yield* admitChannelRequestHeaders(routeKey, request.headers);
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
-      const delegate = yield* makeDelegate({ maxOwnerAttempts: limits.maxOwnerAttempts, refuse: fail, token });
-      const context = StorefrontChannelRequest.of({
+      const claimAttempt = yield* makeAttemptBudget(limits.maxOwnerAttempts, fail);
+      const delegation = { claimAttempt, refuse: fail, token };
+      const delegate = yield* makeDelegate(delegation);
+      const application = {
         channel,
         correlationId,
         delegate,
@@ -347,14 +550,22 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         sellingLegalEntityId: token.sellingLegalEntityId,
         storefrontAppId: token.storefrontAppId,
         tenantId: token.tenantId,
-      });
-      yield* requireCurrentApplication(context);
-      if (request.headers['ontos-customer-session'] !== undefined) {
-        return yield* fail({ code: 'CUSTOMER_SESSION_INVALID' });
-      }
-      yield* Ref.update(facts, (current) => ({ ...current, actorKind: 'guest' as const }));
+      };
+      yield* requireCurrentApplication(application);
+      const presented = request.headers['ontos-customer-session'];
+      const customer =
+        route.form === 'publicRead'
+          ? yield* admitGuest(presented, fail)
+          : yield* admitCustomer({ ...delegation, idempotencyKey, presented, routeKey, sent });
+      yield* Ref.update(facts, (current) =>
+        route.form === 'publicRead'
+          ? { ...current, actorKind: 'guest' as const }
+          : { ...current, actorKind: customerActorKind[channel], ownerCapability: route.ownerCalls.at(-1) ?? routeKey },
+      );
       return yield* operation.pipe(
-        Effect.provideContext(Context.make(StorefrontChannelRequest, context)),
+        Effect.provideContext(
+          Context.make(StorefrontChannelRequest, StorefrontChannelRequest.of({ ...application, ...customer })),
+        ),
         Effect.catch((error): Effect.Effect<never, StorefrontProblem | Types.unhandled> =>
           HttpApiError.HttpApiSchemaError.is(error) ? fail({ code: 'REQUEST_INVALID' }) : Effect.fail(error),
         ),
@@ -366,7 +577,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       Effect.catchTag('ChannelAdmissionRejected', ({ code }) => fail({ code })),
       Effect.timeoutOrElse({
         duration: Duration.millis(limits.deadlineMillis),
-        orElse: () => fail({ code: 'OWNER_SERVICE_TIMEOUT' }),
+        orElse: () => deadlineCause(routeKey, sent).pipe(Effect.flatMap(fail)),
       }),
     );
   });
@@ -391,7 +602,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
 });
 
 /** The boundary holds what its host composed, so a route's handler needs nothing but the admitted request. */
-export const storefrontChannelBoundaryLive = (entrypoint: TenantModuleEntrypoint<'api', 'read'>) =>
+export const storefrontChannelBoundaryLive = (entrypoint: ChannelEntrypoint) =>
   Layer.effect(
     StorefrontChannelBoundary,
     Effect.gen(function* storefrontChannelBoundary() {

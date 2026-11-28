@@ -25,11 +25,14 @@ const seamModules = [
   'channel-admission.ts',
   'channel-routes.ts',
   'channel-telemetry.ts',
+  'customer-session.ts',
   'http-error-seam.ts',
+  'owner-outcome-mapping.ts',
   'request-identity-seam.ts',
 ];
 const handWrittenContracts = ['error-catalogue.ts', 'index.ts', 'notices.ts', 'problems.ts', 'request-headers.ts'];
 const generatedDependencies = [
+  '@app/commerce-customer-context-contracts',
   '@app/gateway-principal-verifier',
   '@app/storefront-registry-contracts',
   '@effect/platform-node',
@@ -91,8 +94,12 @@ const writePristineVertical = Effect.fn(function* writePristineVertical(root: st
   }
   const contractsManifest = (yield* read(`${contractsPath}/package.json`))
     .split('\n')
-    .filter((line) => !/"\.\/(?:channel-boundary|channel-request|context)"/u.test(line))
-    .join('\n');
+    .filter(
+      (line) => !/"\.\/(?:channel-boundary|channel-request|context|retail-profile|retail-address-book)"/u.test(line),
+    )
+    .join('\n')
+    // Removing the last export leaves the one before it with a trailing comma.
+    .replace(/,(?=\s*\})/u, '');
   yield* write(root, `${contractsPath}/package.json`, contractsManifest);
 });
 
@@ -126,9 +133,11 @@ const linkDependencies = Effect.fn(function* linkDependencies(root: string) {
   yield* link(path.join(appRoot, 'node_modules', '@types', 'node'), '@types/node');
   yield* link(path.join(appRoot, 'node_modules', '@effect', 'platform-node'), '@effect/platform-node');
   for (const name of [
+    'commerce-customer-context-contracts',
     'core-runtime',
-    'shared-contracts',
     'gateway-principal-verifier',
+    'pricing-contracts',
+    'shared-contracts',
     'storefront-registry-contracts',
   ]) {
     yield* link(path.join(appRoot, 'packages', name), `@app/${name}`);
@@ -150,6 +159,28 @@ const swap = (from: string, to: string) => (source: string) => {
   expect(source).toContain(from);
   return source.replace(from, to);
 };
+
+const typecheckGenerated = Effect.fn(function* typecheckGenerated(root: string) {
+  yield* linkDependencies(root);
+  yield* write(
+    root,
+    'tsconfig.generated.json',
+    `${JSON.stringify({
+      compilerOptions: { noEmit: true, skipLibCheck: true },
+      extends: './tsconfig.base.json',
+      include: [
+        `${verticalPath}/api/**/*.ts`,
+        `${verticalPath}/server/**/*.ts`,
+        `${verticalPath}/shared/**/*.ts`,
+        `${verticalPath}/vertical.manifest.ts`,
+        `${verticalPath}/vertical.registration.ts`,
+        `${contractsPath}/src/**/*.ts`,
+      ],
+    })}\n`,
+  );
+  const compilation = spawnSync(tscPath, ['-p', 'tsconfig.generated.json'], { cwd: root, encoding: 'utf-8' });
+  expect(compilation.status, `${compilation.stdout}${compilation.stderr}`).toBe(0);
+});
 
 it.live(
   'channel ingress generates a compiling, mounted route that its own boundary admits',
@@ -185,25 +216,7 @@ it.live(
           channelIngressViolations(new Map(Object.entries(yield* snapshotTree(root, ignored))), verticalPath, slug),
         ).toEqual([]);
 
-        yield* linkDependencies(root);
-        yield* write(
-          root,
-          'tsconfig.generated.json',
-          `${JSON.stringify({
-            compilerOptions: { noEmit: true, skipLibCheck: true },
-            extends: './tsconfig.base.json',
-            include: [
-              `${verticalPath}/api/**/*.ts`,
-              `${verticalPath}/server/**/*.ts`,
-              `${verticalPath}/shared/**/*.ts`,
-              `${verticalPath}/vertical.manifest.ts`,
-              `${verticalPath}/vertical.registration.ts`,
-              `${contractsPath}/src/**/*.ts`,
-            ],
-          })}\n`,
-        );
-        const compilation = spawnSync(tscPath, ['-p', 'tsconfig.generated.json'], { cwd: root, encoding: 'utf-8' });
-        expect(compilation.status, `${compilation.stdout}${compilation.stderr}`).toBe(0);
+        yield* typecheckGenerated(root);
       }),
     ),
   { timeout: 240_000 },
@@ -404,6 +417,86 @@ it.live('channel ingress refuses a hand-written server file without writing', ()
       const before = yield* snapshotTree(root, ignored);
       expect(yield* refusal(scaffold(root, contextArguments))).toMatch(/refusing to overwrite/u);
       expect(yield* snapshotTree(root, ignored)).toEqual(before);
+    }),
+  ),
+);
+
+const readAccess = "access: 'read'";
+const writeAccess = "access: 'write'";
+const accessClass = /access class/u;
+const profileGroup = 'retail-profile';
+const addressBookGroup = 'retail-address-book';
+const endpointsFlag = '--endpoints';
+const retailReadArguments = [
+  ...request(slug, profileGroup, 'B2C'),
+  endpointsFlag,
+  'read=GET:retail-profiles/:profileId,address.read=GET:retail-profiles/:profileId/addresses/:addressId',
+];
+const retailChangeArguments = [
+  ...request(slug, addressBookGroup, 'B2C'),
+  endpointsFlag,
+  'add=POST:retail-profiles/:profileId/addresses,set-default-billing=PUT:retail-profiles/:profileId/address-defaults/billing',
+];
+
+it.live(
+  'channel ingress generates typed customer reads and changes behind the session handoff',
+  () =>
+    withFixture(
+      Effect.fn(function* customerRoutes(root) {
+        yield* scaffold(root, contextArguments);
+        yield* scaffold(root, retailReadArguments);
+        yield* scaffold(root, retailChangeArguments);
+        const file = (relative: string) =>
+          Effect.promise(async () => await readFile(path.join(root, relative), 'utf-8'));
+
+        const readHandlers = `${ingressPath}/${profileGroup}-ingress.ts`;
+        const changeHandlers = `${ingressPath}/${addressBookGroup}-ingress.ts`;
+        const reads = yield* file(readHandlers);
+        expect(reads).toContain(readAccess);
+        expect(reads).toContain("customerRead({ channels: ['B2C'], routeKey: 'retail-profile.address.read' }");
+        const changes = yield* file(changeHandlers);
+        expect(changes).toContain(writeAccess);
+        expect(changes).toContain("customerAction({ channels: ['B2C'], routeKey: 'retail-address-book.add' }");
+        const contract = yield* file(`${contractsPath}/src/${addressBookGroup}.ts`);
+        expect(contract).toContain(
+          "HttpApiEndpoint.put('set-default-billing', '/storefront/v1/retail-profiles/:profileId/address-defaults/billing'",
+        );
+        expect(yield* file(`${contractsPath}/src/${profileGroup}.ts`)).toContain('addressId: ');
+        const sources = new Map(Object.entries(yield* snapshotTree(root, ignored)));
+        expect(channelIngressViolations(sources, verticalPath, slug)).toEqual([]);
+
+        const violations = violationsAfterChange(sources);
+        expect(violations(changeHandlers, swap(writeAccess, readAccess))).toMatch(accessClass);
+        expect(violations(readHandlers, swap(readAccess, writeAccess))).toMatch(accessClass);
+        expect(violations(changeHandlers, (source) => source.replace('customerAction(', 'customerRead('))).toMatch(
+          accessClass,
+        );
+        yield* typecheckGenerated(root);
+      }),
+    ),
+  { timeout: 240_000 },
+);
+
+it.live('channel ingress refuses undeclared, mixed or unsafe customer endpoints without writing', () =>
+  withFixture(
+    Effect.fn(function* refusesEndpoints(root) {
+      yield* scaffold(root, contextArguments);
+      const before = yield* snapshotTree(root, ignored);
+      const cases = [
+        [profileGroup, 'unknown=GET:retail-profiles/:profileId', /must declare 'retail-profile\.unknown'/u],
+        [profileGroup, 'read=GET:retail-profiles/../me', /endpoint/u],
+        [profileGroup, 'read=DELETE:retail-profiles/:profileId', /endpoint/u],
+        [profileGroup, 'read=GET:/retail-profiles/:profileId', /endpoint/u],
+        [addressBookGroup, 'add=POST:a,update=GET:b', /one access class/u],
+        [addressBookGroup, 'add=POST:a,add=PUT:b', /distinct/u],
+      ] as const;
+      for (const [group, endpoints, expected] of cases) {
+        expect(
+          yield* refusal(scaffold(root, [...request(slug, group, 'B2C'), endpointsFlag, endpoints])),
+          endpoints,
+        ).toMatch(expected);
+        expect(yield* snapshotTree(root, ignored)).toEqual(before);
+      }
     }),
   ),
 );

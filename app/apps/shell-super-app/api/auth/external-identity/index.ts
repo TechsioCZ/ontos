@@ -143,6 +143,7 @@ const forbiddenProblem = (detail = 'The workload is not authorized for this exte
     'External identity operation is forbidden',
     'https://ontos.dev/problems/external-identity-forbidden',
   );
+const workloadForbiddenProblem = (detail?: string) => ({ ...forbiddenProblem(detail), refusal: 'workload' as const });
 const notFoundProblem = (detail = 'The external identity binding was not found') =>
   problem(
     'ExternalIdentityNotFoundProblem',
@@ -298,7 +299,7 @@ const mapWorkloadError = (
     return unauthorizedProblem(error.reason);
   }
   if (Predicate.isTagged(error, 'ExternalIdentityWorkloadForbiddenError')) {
-    return forbiddenProblem(error.reason);
+    return workloadForbiddenProblem(error.reason);
   }
   if (Predicate.isTagged(error, 'ExternalIdentityWorkloadRateLimitedError')) {
     return throttledProblem();
@@ -416,14 +417,25 @@ const requireBinding = (
     ),
   );
 
+const hideForbiddenBinding = (error: ExternalIdentityProblem): ExternalIdentityProblem =>
+  Predicate.isTagged(error, 'ExternalIdentityForbiddenProblem') ? notFoundProblem() : error;
+
+/**
+ * A subject read is decided before the subject is queried, so its refusal on the customer-context route is the
+ * workload's and tells nothing about the customer.
+ */
+const asWorkloadRefusal = (error: ExternalIdentityProblem): ExternalIdentityProblem =>
+  Predicate.isTagged(error, 'ExternalIdentityForbiddenProblem') ? workloadForbiddenProblem(error.detail) : error;
+
 const requireSubjectBinding = (
   principal: TrustedPrincipalContext,
   subject: Schema.Schema.Type<typeof ExternalAuthenticationSubjectSchema>,
   audience: string,
+  readRefusal = hideForbiddenBinding,
 ) =>
   // Callers have already checked the workload grant for this subject's exact namespace.
   runBindingRead(principal, { ...subject, lookup: 'subject' }, audience, [subject.authenticationNamespaceId]).pipe(
-    Effect.catchIf(Predicate.isTagged('ExternalIdentityForbiddenProblem'), () => Effect.fail(notFoundProblem())),
+    Effect.mapError(readRefusal),
     Effect.filterOrFail(
       (result) => result.outcome === 'FOUND',
       () => notFoundProblem(),
@@ -663,7 +675,7 @@ const reloadRequiredProblem = (): Schema.Schema.Type<typeof GatewayReloadRequire
 const mapChannelClientError = (error: GatewayDelegationError): ExternalIdentityProblem =>
   Match.value(error.code).pipe(
     Match.when('authentication_required', () => unauthorizedProblem('The channel client is not authenticated')),
-    Match.when('forbidden', () => forbiddenProblem()),
+    Match.when('forbidden', () => workloadForbiddenProblem()),
     Match.when('reload_required', () => reloadRequiredProblem()),
     Match.when('unavailable', () => unavailableProblem()),
     Match.exhaustive,
@@ -1023,7 +1035,12 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
               Redacted.make(request.headers['x-api-key']),
               compositionRevision,
             );
-            const binding = yield* requireSubjectBinding(principal, subject, ultramodernDeliveryUnit.appId);
+            const binding = yield* requireSubjectBinding(
+              principal,
+              subject,
+              ultramodernDeliveryUnit.appId,
+              asWorkloadRefusal,
+            );
             const admission = yield* provideExternalIdentityHttpWorkload(
               {
                 authenticationRef: payload.authenticationRef,
@@ -1048,7 +1065,9 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
                 tenantId: principal.tenantId,
               }).pipe(Effect.mapError(mapAdmissionError)),
             );
-            const resolved = yield* runResolveRead(principal, subject, admission, ultramodernDeliveryUnit.appId);
+            const resolved = yield* runResolveRead(principal, subject, admission, ultramodernDeliveryUnit.appId).pipe(
+              Effect.mapError(asWorkloadRefusal),
+            );
             let legalEntityId: typeof principal.legalEntityId;
             if (payload.legalEntityId !== undefined) {
               const selected = yield* validateAuthorizedLegalEntity({

@@ -2,7 +2,10 @@ import type { OwnerAccessFacts } from '@app/core-runtime';
 import { counterpartyOwnerFacts, retailOwnerFacts } from '../actions/owner-access-facts.ts';
 import type { AddressBookProfile } from '../../shared/domain/address-book.ts';
 import type { CounterpartyPermissionScope } from '../../shared/domain/access-contract.ts';
-import type { CommerceCustomerProfileSubject } from '../../shared/domain/profile-contracts.ts';
+import type {
+  BoundRetailProfileSubject,
+  CommerceCustomerProfileSubject,
+} from '../../shared/domain/profile-contracts.ts';
 import type { CustomerHistorySubject } from '../../shared/domain/record-visibility-contracts.ts';
 import type { PaymentTermsAuthorizationSubject } from '../../shared/domain/payment-term-contracts.ts';
 /**
@@ -54,7 +57,7 @@ export const counterpartyStorefrontOwnerFacts = (input: {
 
 /** The Retail profile or Counterparty a customer-profile read is about (O67-Q1, O70). */
 export const customerProfileSubjectOwnerFacts = (input: {
-  readonly authorizationSubject: CommerceCustomerProfileSubject;
+  readonly authorizationSubject: BoundRetailProfileSubject | CommerceCustomerProfileSubject;
   readonly profileRef: ProfileRefLike;
 }): OwnerAccessFacts =>
   input.authorizationSubject.kind === 'RETAIL'

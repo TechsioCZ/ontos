@@ -8,11 +8,6 @@ import {
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
-import {
-  TrustedAuthenticationAdmissionService,
-  TrustedExternalSubjectAdmissionService,
-  externalIdentityFailure,
-} from '@app/core-runtime/auth/external-identity-admission';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import {
@@ -31,6 +26,7 @@ import type { JWTPayload } from 'jose';
 
 import { StorefrontContextResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/context.ts';
 import { StorefrontProblemSchema } from '../../../../packages/commerce-storefront-api-contracts/src/problems.ts';
+import { StorefrontRetailAddressBookAddResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/retail-address-book.ts';
 import {
   lockApplicationCompositionPublication,
   publishApplicationCompositionAuthority,
@@ -43,11 +39,8 @@ import {
   startProductOwner,
 } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
 import { localStorefrontValues } from '../../../../scripts/local-environment-values.mts';
+import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
-import {
-  ExternalIdentityHttpConfigurationSchema,
-  ExternalIdentityHttpConfigurationService,
-} from '../../api/auth/external-identity/index.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
 import { AuthenticationService } from '../../api/auth/service.ts';
@@ -57,6 +50,17 @@ import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
 import { ModuleApiTransportLive } from '../../src/module-api/transport.ts';
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import {
+  PORTAL_PASSWORD,
+  PORTAL_TRUSTED_ORIGIN,
+  externalIdentityDeployment,
+  grantCustomerRuntimePrivileges,
+  portalRealmEnvironment,
+  revokeRetailPermission,
+  seedPortalCustomer,
+  seedRetailProfile,
+  sqlOf,
+} from '../support/commerce-storefront-customer.ts';
 import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
@@ -64,9 +68,11 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
 import { startNativeHttpServer } from '../support/native-http-server.ts';
 
 /*
- * The first Commerce Storefront API route end to end (#1414, #1417, #1419): a token of the production Shell token
+ * The Commerce Storefront API end to end (#1414, #1417-#1420, #1422, #1423): a token of the production Shell token
  * endpoint, the real edge process, the real Storefront Registry, Customer Context and Market Catalog processes over
  * one isolated case database, with every module-to-module call delegated and relayed through the Shell on loopback.
+ * A signed-in customer is a real Commerce Portal session of the Customer Context process, proven again by the Shell
+ * before each customer assertion.
  */
 
 const edge = 'commerce-storefront-api';
@@ -91,16 +97,15 @@ const gatewayIssuer = 'https://shell.example.test';
 const authSecret = 'commerce-storefront-api-context-integration-secret';
 const { apiPrefix } = shellAuthenticationApiContract;
 const storefrontAppId = 'shop-cz';
-const contextPath = '/commerce-storefront-api-api/storefront/v1/context';
+const foreignAppId = 'shop-sk';
+const storefrontBase = '/commerce-storefront-api-api/storefront/v1';
+const contextPath = `${storefrontBase}/context`;
 
 const TokenSchema = Schema.fromJsonString(Schema.Struct({ access_token: Schema.String }));
 const ContextSchema = Schema.fromJsonString(StorefrontContextResponseSchema);
 const ProblemSchema = Schema.fromJsonString(StorefrontProblemSchema);
 
 const uuid = Effect.sync(() => globalThis.crypto.randomUUID());
-
-const refusedAdmission = () =>
-  Effect.fail(externalIdentityFailure('identity_unavailable', 'No Commerce verification in this fixture'));
 
 const send = (url: string, init: RequestInit) =>
   Effect.promise(async () => {
@@ -122,9 +127,6 @@ const clientBinding = (
 class ComposedFixtureFailure extends Schema.TaggedError<ComposedFixtureFailure>()('ComposedFixtureFailure', {
   reason: Schema.String,
 }) {}
-
-const sqlOf = (accessCase: AccessAdminCase) => (statement: string) =>
-  accessCase.admin.unsafe(statement).pipe(Effect.asVoid, Effect.orDie);
 
 /** Owner migrations hold several statements per step, which only the simple query protocol of `psql` accepts. */
 const applyMigration = (connectionString: string, file: string) =>
@@ -166,6 +168,14 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
     yield* sql(`grant usage, select on all sequences in schema ${schema} to ontos_runtime`);
     yield* sql(`grant execute on all functions in schema ${schema} to ontos_runtime`);
   }
+  const portal = `${c14AppRoot}/verticals/${customerContext}/drizzle-portal-auth`;
+  for (const name of (yield* fileSystem.readDirectory(portal)).toSorted()) {
+    const migration = `${portal}/${name}/migration.sql`;
+    if (yield* fileSystem.exists(migration)) {
+      yield* applyMigration(accessCase.databases.admin.connectionString, migration);
+    }
+  }
+  yield* grantCustomerRuntimePrivileges(accessCase);
 });
 
 const makeCompositionFor = Effect.fn(function* makeComposition(ports: ReadonlyMap<string, number>) {
@@ -246,10 +256,13 @@ const makePrincipals = Effect.fn(function* makePrincipals(accessCase: AccessAdmi
        values ('${principalId}', '${tenantId}', 'service', 'D24 fixture', 'active')`,
     );
     if (workload === 'storefront') {
-      yield* sql(
-        `insert into core.access_workload_bindings (binding_id, incarnation, tenant_id, principal_id, workload_key, status)
-         values ('${yield* uuid}', '${yield* uuid}', '${tenantId}', '${principalId}', 'commerce.storefront-client', 'active')`,
-      );
+      // The second key lets Shell read the customer's Principal Auth Binding while it admits that customer.
+      for (const key of ['commerce.storefront-client', 'core.identity-provider']) {
+        yield* sql(
+          `insert into core.access_workload_bindings (binding_id, incarnation, tenant_id, principal_id, workload_key, status)
+           values ('${yield* uuid}', '${yield* uuid}', '${tenantId}', '${principalId}', '${key}', 'active')`,
+        );
+      }
     }
     const created = yield* Effect.promise(async () => await auth.api.createApiKey({ body: { name: 'd24', userId } }));
     yield* sql(
@@ -382,8 +395,24 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
     tenantId: tenantA,
   });
   const marketId = yield* seedMarket(accessCase, { sellingLegalEntityId: companyA, tenantId: tenantA });
+  // A second Tenant with its own Current storefront: the customer of Tenant A has no Principal there.
+  const foreignShop = yield* principal(tenantB, 'storefront');
+  yield* seedStorefront(accessCase, { allowedChannels: '["B2C"]', appId: foreignAppId, tenantId: tenantB });
+  const customer = yield* seedPortalCustomer(accessCase, { legalEntityId: companyA, tenantId: tenantA });
+  const otherProfile = yield* seedRetailProfile(
+    accessCase,
+    { legalEntityId: companyA, tenantId: tenantA },
+    customer.principalId,
+  );
+  const otherCompanyProfile = yield* seedRetailProfile(
+    accessCase,
+    { legalEntityId: accessCase.companies[1] ?? '', tenantId: tenantA },
+    customer.principalId,
+  );
+  const customerWorkloads = [storefront, foreignShop].map(({ principalId, tenantId }) => ({ principalId, tenantId }));
 
   const ports = yield* nativePorts(owners);
+  const customerContextOrigin = `http://127.0.0.1:${ports.get(customerContext) ?? 0}`;
   const { contracts, snapshot } = yield* makeCompositionFor(ports);
   yield* publish(accessCase, snapshot);
   const { revision } = snapshot.composition;
@@ -418,6 +447,7 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
       clientBinding(storefront, storefrontAppId, companyA),
       clientBinding(unregistered, 'shop-unknown', companyA),
       clientBinding(foreignStorefront, storefrontAppId, companyB),
+      clientBinding(foreignShop, foreignAppId, companyB),
     ]),
     ONTOS_STOREFRONT_TOKEN_LIMITS: JSON.stringify({
       failedAttemptsPerSource: 100,
@@ -447,26 +477,20 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
   }).pipe(Layer.provide(scopeGrantRegistrarLayer()));
   const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
   const composition = makeActiveApplicationCompositionService(Effect.succeed(snapshot));
+  // The production Commerce external-identity deployment, asking the real Customer Context process about sessions.
+  const commerceIdentity = makeCommerceExternalIdentityDeployment(
+    externalIdentityDeployment({ providerOrigin: customerContextOrigin, workloads: customerWorkloads }),
+  );
   const runtime = makeShellAuthenticationApiRuntime(
     Layer.succeed(AuthenticationService, makeAuthenticationServiceDouble()),
     issuerLayer,
     undefined,
     Effect.succeed(installed),
     false,
+    commerceIdentity.contextAccessLayer,
     undefined,
     undefined,
-    undefined,
-    Layer.mergeAll(
-      Layer.succeed(
-        ExternalIdentityHttpConfigurationService,
-        yield* Schema.decodeUnknownEffect(ExternalIdentityHttpConfigurationSchema)({
-          grants: [],
-          providerEndpointAudience: 'shell-super-app',
-        }),
-      ),
-      Layer.succeed(TrustedAuthenticationAdmissionService, { verify: refusedAdmission }),
-      Layer.succeed(TrustedExternalSubjectAdmissionService, { admit: refusedAdmission }),
-    ),
+    commerceIdentity.externalIdentityDeploymentLayer,
     undefined,
     composition,
     accessCase.databases,
@@ -542,12 +566,21 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
     if (unit === edge) {
       return {
         ...ownerEnvironment,
+        ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: `${customerContextOrigin}${prefixes[customerContext]}`,
         ONTOS_GATEWAY_MODULE_API_KEY: edgeModule.secret,
         ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits,
       };
     }
     return unit === customerContext
-      ? { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: customerModule.secret }
+      ? {
+          ...ownerEnvironment,
+          ...portalRealmEnvironment({
+            databaseUrl: accessCase.databases.runtime.connectionString,
+            origin: customerContextOrigin,
+            workloads: customerWorkloads,
+          }),
+          ONTOS_GATEWAY_MODULE_API_KEY: customerModule.secret,
+        }
       : ownerEnvironment;
   };
   const processes = new Map<Unit, Effect.Success<ReturnType<typeof startProductOwner>>>();
@@ -564,6 +597,7 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
         contract,
         environment: environmentOf(unit),
         port,
+        portalAuthRealm: unit === customerContext,
         prefix: prefixes[unit],
       }),
     );
@@ -608,19 +642,75 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
           .sign(await importJWK({ ...jwk, d: privateJwk.d ?? '' }, 'EdDSA')),
     );
 
+  const portal = (path: string, init: { readonly body: Schema.JsonObject; readonly cookie?: string }) => {
+    const headers = new Headers({ 'content-type': 'application/json', origin: PORTAL_TRUSTED_ORIGIN });
+    if (init.cookie !== undefined) {
+      headers.set('cookie', init.cookie);
+    }
+    return send(`${customerContextOrigin}${prefixes[customerContext]}/api/portal-auth/${path}`, {
+      body: JSON.stringify(init.body),
+      headers,
+      method: 'POST',
+    });
+  };
+  /** One storefront-backend call about the signed-in customer, exactly as a storefront sends it. */
+  const storefrontCall = (call: {
+    readonly bearer: string;
+    readonly body?: Schema.JsonObject;
+    readonly cookie?: string;
+    readonly idempotencyKey?: string;
+    readonly method?: string;
+    readonly path: string;
+  }) => {
+    const headers = new Headers({
+      authorization: `Bearer ${call.bearer}`,
+      'ontos-channel': 'B2C',
+      'x-correlation-id': 'd24-composed',
+    });
+    if (call.cookie !== undefined) {
+      headers.set('ontos-customer-session', call.cookie);
+    }
+    if (call.idempotencyKey !== undefined) {
+      headers.set('idempotency-key', call.idempotencyKey);
+    }
+    const init: RequestInit = { headers, method: call.method ?? (call.body === undefined ? 'GET' : 'POST') };
+    if (call.body !== undefined) {
+      headers.set('content-type', 'application/json');
+      init.body = JSON.stringify(call.body);
+    }
+    return send(`${edgeOrigin}${storefrontBase}/${call.path}`, init);
+  };
+  /** How many Actions Core has recorded for the customer: an unpublished or refused request adds none. */
+  const customerInvocations = accessCase.admin
+    .unsafe<{ readonly total: number }>(
+      `select count(*)::int as total from core.action_invocations where principal_id = '${customer.principalId}'`,
+    )
+    .pipe(
+      Effect.map(([row]) => row?.total ?? 0),
+      Effect.orDie,
+    );
+
   return {
+    accessCase,
     accessToken,
     applicationId,
     companyA,
     context,
+    customer,
+    customerInvocations,
     customerModule,
+    foreignShop,
     foreignStorefront,
     markerOf,
     marketId,
+    otherCompanyProfile,
+    otherProfile,
+    portal,
     processes,
     signed,
     sql,
     storefront,
+    storefrontCall,
     tenantA,
     unregistered,
   };
@@ -764,6 +854,267 @@ const refusesOtherContexts = Effect.fn(function* refusesOtherContexts(world: Wor
   yield* moduleState('active');
 });
 
+const AddedSchema = Schema.fromJsonString(StorefrontRetailAddressBookAddResponseSchema);
+const JsonSchema = Schema.fromJsonString(Schema.Unknown);
+const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
+
+/** Sign-in at the realm's own route; the storefront backend keeps the session cookie it answers. */
+const signIn = Effect.fn(function* signIn(world: World) {
+  const answer = yield* world.portal('sign-in/email', {
+    body: { email: world.customer.email, password: PORTAL_PASSWORD },
+  });
+  expect(answer.status, answer.text).toBe(200);
+  return answer.headers
+    .getSetCookie()
+    .map((header) => header.split(';')[0] ?? '')
+    .filter((pair) => pair.includes('session_token'))
+    .join('; ');
+});
+
+const expectJson = Effect.fn(function* expectJson(world: World, answer: Answer, status: number, body: Schema.Json) {
+  const log = answer.status === status ? '' : yield* diagnostics(world);
+  expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status });
+  expect(answer.headers.get('cache-control')).toBe('no-store');
+  expect(Schema.decodeUnknownSync(JsonSchema)(answer.text)).toStrictEqual(body);
+});
+
+interface CustomerRequests {
+  readonly bearer: string;
+  readonly cookie: string;
+  readonly profile: string;
+  readonly world: World;
+}
+
+const customerRequests = ({ bearer, cookie, profile, world }: CustomerRequests) => ({
+  change: (path: string, body: Schema.JsonObject, idempotencyKey: string, method = 'POST') =>
+    world.storefrontCall({ bearer, body, cookie, idempotencyKey, method, path: `${profile}/${path}` }),
+  read: (path: string) => world.storefrontCall({ bearer, cookie, path: `${profile}${path}` }),
+});
+
+/** token -> sign in -> profile -> address list -> add, with the replay and changed-payload answers. */
+const servesSignedInCustomer = Effect.fn(function* servesSignedInCustomer(world: World) {
+  const bearer = yield* world.accessToken(world.storefront);
+  const cookie = yield* signIn(world);
+  const profile = `retail-profiles/${world.customer.profileId}`;
+  const { change, read } = customerRequests({ bearer, cookie, profile, world });
+
+  const profileAnswer = yield* read('');
+  yield* expectJson(world, profileAnswer, 200, {
+    completeness: 'PARTIAL',
+    profileId: world.customer.profileId,
+    revision: 1,
+    state: 'ACTIVE',
+    unavailableSections: ['PARTY_IDENTITY', 'AUTHORIZATION', 'COMMERCE_SETTINGS'],
+  });
+  expect(profileAnswer.text).not.toContain(world.customer.partyId);
+  yield* expectJson(world, yield* read('/addresses'), 200, { addresses: [] });
+
+  const add = { label: 'Doma', postalAddress, purposes: ['BILLING', 'DELIVERY'] };
+  const added = yield* change('addresses', add, 'composed-add');
+  const log = added.status === 200 ? '' : yield* diagnostics(world);
+  expect({ status: added.status, text: added.text }, log).toMatchObject({ status: 200 });
+  const { address, outcome } = Schema.decodeUnknownSync(AddedSchema)(added.text);
+  expect(outcome).toBe('ADDED');
+  expect(address).toMatchObject({ label: 'Doma', postalAddress, revision: 1, source: 'COMMERCE' });
+  const { addressId } = address;
+  yield* expectJson(world, yield* read('/addresses'), 200, { addresses: [address] });
+  yield* expectJson(world, yield* read(`/addresses/${addressId}`), 200, { address });
+
+  // The same intent again answers what the owner committed for its key; the same key for another change is a
+  // conflict. Neither adds.
+  const replayed = yield* change('addresses', add, 'composed-add');
+  expect({ status: replayed.status, text: replayed.text }).toStrictEqual({ status: 200, text: added.text });
+  yield* expectProblem(
+    world,
+    yield* change('addresses', { ...add, label: 'Jinam' }, 'composed-add'),
+    409,
+    'ACTION_IDEMPOTENCY_CONFLICT',
+  );
+  yield* expectJson(world, yield* read('/addresses'), 200, { addresses: [address] });
+  return { addressId, bearer, cookie, profile };
+});
+
+/** The other six changes reach their own owner Actions and answer the owner's current facts. */
+const changesTheAddressBook = Effect.fn(function* changesTheAddressBook(
+  world: World,
+  session: Effect.Success<ReturnType<typeof servesSignedInCustomer>>,
+) {
+  const { addressId } = session;
+  const { change, read } = customerRequests({ ...session, world });
+  const answered = Effect.fn(function* answered(answer: Answer, expected: Schema.JsonObject) {
+    const log = answer.status === 200 ? '' : yield* diagnostics(world);
+    expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
+    expect(Schema.decodeUnknownSync(JsonSchema)(answer.text)).toMatchObject(expected);
+  });
+
+  const select = (revision: number) => ({ addressId, expectedDefaultsRevision: revision });
+  yield* answered(yield* change('address-defaults/billing', select(0), 'composed-billing', 'PUT'), {
+    defaults: { billingAddressId: addressId, revision: 1 },
+    outcome: 'SET',
+  });
+  yield* answered(yield* change('address-defaults/delivery', select(1), 'composed-delivery', 'PUT'), {
+    defaults: { billingAddressId: addressId, deliveryAddressId: addressId, revision: 2 },
+    outcome: 'SET',
+  });
+  yield* answered(yield* read('/address-defaults'), {
+    defaults: { billingAddressId: addressId, deliveryAddressId: addressId, revision: 2 },
+  });
+  yield* answered(
+    yield* change('address-defaults/billing/removal', { expectedDefaultsRevision: 2 }, 'composed-clear-billing'),
+    { defaults: { deliveryAddressId: addressId, revision: 3 }, outcome: 'CLEARED' },
+  );
+  yield* answered(
+    yield* change('address-defaults/delivery/removal', { expectedDefaultsRevision: 3 }, 'composed-clear-delivery'),
+    { defaults: { revision: 4 }, outcome: 'CLEARED' },
+  );
+  yield* answered(
+    yield* change(`addresses/${addressId}`, { expectedRevision: 1, label: 'Práce' }, 'composed-update', 'PUT'),
+    { address: { addressId, label: 'Práce', revision: 2 }, outcome: 'UPDATED' },
+  );
+  yield* expectProblem(
+    world,
+    yield* change(`addresses/${addressId}`, { expectedRevision: 1, label: 'Staré' }, 'composed-stale', 'PUT'),
+    409,
+    'ACTION_REVISION_CONFLICT',
+  );
+  yield* answered(yield* change(`addresses/${addressId}/removal`, { expectedRevision: 2 }, 'composed-remove'), {
+    address: { addressId },
+    outcome: 'REMOVED',
+  });
+  yield* expectJson(world, yield* read('/addresses'), 200, { addresses: [] });
+});
+
+/** A wrong profile, Tenant, application, session or route answers nothing of the customer and changes nothing. */
+const refusesTheCustomerElsewhere = Effect.fn(function* refusesTheCustomerElsewhere(
+  world: World,
+  session: Effect.Success<ReturnType<typeof servesSignedInCustomer>>,
+) {
+  const { bearer, cookie, profile } = session;
+  const secrets = [world.customer.partyId, world.customer.profileId, world.otherProfile.partyId, 'Dlouhá'];
+  const nothingLeaks = (answer: Answer, ...allowed: readonly string[]) => {
+    for (const secret of secrets.filter((value) => !allowed.includes(value))) {
+      expect(answer.text).not.toContain(secret);
+    }
+  };
+
+  // Another customer's profile, an id nobody holds and another company's profile answer alike: no existence is told.
+  const unreachable = [world.otherProfile.profileId, yield* uuid, world.otherCompanyProfile.profileId];
+  const refusedAlike = Effect.fn(function* refusedAlike(
+    code: string,
+    call: (profileId: string) => ReturnType<World['storefrontCall']>,
+  ) {
+    const bodies = new Set<string>();
+    for (const profileId of unreachable) {
+      const answer = yield* call(profileId);
+      yield* expectProblem(world, answer, 403, code);
+      nothingLeaks(answer);
+      bodies.add(answer.text);
+    }
+    expect([...bodies]).toHaveLength(1);
+  });
+  for (const suffix of ['', '/addresses']) {
+    yield* refusedAlike('PROFILE_ACCESS_DENIED', (profileId) =>
+      world.storefrontCall({ bearer, cookie, path: `retail-profiles/${profileId}${suffix}` }),
+    );
+  }
+  yield* refusedAlike('ACTION_PERMISSION_DENIED', (profileId) =>
+    world.storefrontCall({
+      bearer,
+      body: { label: 'Cizí', postalAddress, purposes: ['DELIVERY'] },
+      cookie,
+      idempotencyKey: `composed-other-profile-${profileId}`,
+      path: `retail-profiles/${profileId}/addresses`,
+    }),
+  );
+
+  // The other Tenant's Current storefront holds the same session: no Principal there, no data, no Guest.
+  const foreign = yield* world.storefrontCall({
+    bearer: yield* world.accessToken(world.foreignShop),
+    cookie,
+    path: profile,
+  });
+  yield* expectProblem(world, foreign, 403, 'PROFILE_ACCESS_DENIED');
+  nothingLeaks(foreign);
+  const otherApplication = yield* world.storefrontCall({
+    bearer: yield* world.accessToken(world.unregistered),
+    cookie,
+    path: profile,
+  });
+  yield* expectProblem(world, otherApplication, 403, 'STOREFRONT_NOT_CURRENT');
+  nothingLeaks(otherApplication);
+
+  yield* expectProblem(world, yield* world.storefrontCall({ bearer, path: profile }), 401, 'CUSTOMER_SESSION_REQUIRED');
+  const forged = yield* world.storefrontCall({
+    bearer,
+    cookie: 'commerce-portal.session_token=forged',
+    path: profile,
+  });
+  yield* expectProblem(world, forged, 401, 'CUSTOMER_SESSION_INVALID');
+  expect(forged.headers.get('www-authenticate')).toBe('OntosCustomerSession');
+  const add = { postalAddress, purposes: ['DELIVERY'] };
+  yield* expectProblem(
+    world,
+    yield* world.storefrontCall({ bearer, body: add, cookie, path: `${profile}/addresses` }),
+    428,
+    'ACTION_IDEMPOTENCY_KEY_REQUIRED',
+  );
+
+  // Nothing generic is published: an unknown path or method reaches no owner and records no Action.
+  const before = yield* world.customerInvocations;
+  for (const [method, path] of [
+    ['POST', `${profile}/actions/add-saved-address`],
+    ['POST', 'actions/add-saved-address'],
+    ['DELETE', `${profile}/addresses/${session.addressId}`],
+  ] as const) {
+    const answer = yield* world.storefrontCall({
+      bearer,
+      body: add,
+      cookie,
+      idempotencyKey: 'composed-unknown',
+      method,
+      path,
+    });
+    expect(answer.status, answer.text).toBe(404);
+  }
+  expect(yield* world.customerInvocations).toBe(before);
+});
+
+/** One revoked atomic Permission stops the next request of the unchanged session; the others stay. */
+const deniesRevokedPermissions = Effect.fn(function* deniesRevokedPermissions(
+  world: World,
+  session: Effect.Success<ReturnType<typeof servesSignedInCustomer>>,
+) {
+  const { change, read } = customerRequests({ ...session, world });
+  const revoke = (permissionCode: 'retail.address_book.manage' | 'retail.profile.read') =>
+    revokeRetailPermission(world.accessCase, {
+      actorPrincipalId: world.customer.principalId,
+      bindingId: world.customer.bindingId,
+      legalEntityId: world.companyA,
+      permissionCode,
+      tenantId: world.tenantA,
+    });
+  const add = { postalAddress, purposes: ['DELIVERY'] };
+
+  yield* revoke('retail.address_book.manage');
+  yield* expectProblem(
+    world,
+    yield* change('addresses', add, 'composed-after-revoke'),
+    403,
+    'ACTION_PERMISSION_DENIED',
+  );
+  yield* expectJson(world, yield* read('/addresses'), 200, { addresses: [] });
+
+  expect((yield* read('')).status).toBe(200);
+  yield* revoke('retail.profile.read');
+  yield* expectProblem(world, yield* read(''), 403, 'PROFILE_ACCESS_DENIED');
+  expect((yield* read('/addresses')).status).toBe(200);
+
+  // Sign-out ends the session at its realm: the next request is refused, never answered as a Guest.
+  const signedOut = yield* world.portal('sign-out', { body: {}, cookie: session.cookie });
+  expect(signedOut.status, signedOut.text).toBe(200);
+  yield* expectProblem(world, yield* read('/addresses'), 401, 'CUSTOMER_SESSION_INVALID');
+});
+
 /** A revoked credential stops the next request of an unexpired token; an owner outage is never an empty answer. */
 const failsClosed = Effect.fn(function* failsClosed(world: World) {
   const token = yield* world.accessToken(world.storefront);
@@ -781,16 +1132,20 @@ const failsClosed = Effect.fn(function* failsClosed(world: World) {
 });
 
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'the Commerce Storefront API context route',
+  'the Commerce Storefront API',
   (suite) => {
     suite.effect(
-      'token -> edge -> owners: the Current Market context of a storefront, and every refusal fails closed',
+      'token -> edge -> owners: the Market context and a signed-in customer, and every refusal fails closed',
       () =>
         withAccessAdminCase((accessCase) =>
           Effect.scoped(
             Effect.gen(function* composedStorefrontContext() {
               const world = yield* makeWorld(accessCase);
               yield* answersContext(world);
+              const session = yield* servesSignedInCustomer(world);
+              yield* changesTheAddressBook(world, session);
+              yield* refusesTheCustomerElsewhere(world, session);
+              yield* deniesRevokedPermissions(world, session);
               yield* refusesOtherCredentials(world);
               yield* refusesOtherContexts(world);
               // The last one stops owner processes for good.

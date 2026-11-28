@@ -1,6 +1,7 @@
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Context, Effect } from 'effect';
 import type { HttpServerRequest } from 'effect/http';
+import { commerceCustomerContextApi } from '../../../shared/api.ts';
 import type { CommercePortalAuthVerificationService } from '../provider/verification.ts';
 import { providePresentedSessionCredential } from '../provider/presented-session-credential.ts';
 import { CommercePortalAuthVerificationApi } from '../../../shared/portal-auth-verification.ts';
@@ -61,6 +62,16 @@ const executeVerificationHttp = Effect.fn('CommercePortalAuthVerificationHttp.de
 /** Standalone mounting is explicit; this group supplies neither authority nor a provider graph. */
 export const commercePortalAuthVerificationApiLive = HttpApiBuilder.group(
   CommercePortalAuthVerificationApi,
+  'externalAuthenticationVerification',
+  (handlers) =>
+    handlers.handle('verifyExternalAuthentication', ({ payload, request }) =>
+      executeVerificationHttp(payload, request),
+    ),
+);
+
+/** The same handler mounted on the deployed Commerce API, beside the portal session routes. */
+export const portalAuthVerificationApiLive = HttpApiBuilder.group(
+  commerceCustomerContextApi,
   'externalAuthenticationVerification',
   (handlers) =>
     handlers.handle('verifyExternalAuthentication', ({ payload, request }) =>

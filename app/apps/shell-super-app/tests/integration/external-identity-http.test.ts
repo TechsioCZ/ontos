@@ -3,6 +3,7 @@ import {
   ActionRuntime,
   LegalEntityContext,
   PrincipalResolver,
+  ReadPermissionDenied,
   ReadRuntime,
   TrustedPrincipalContextSchema,
   makeOperationalScopeResolver,
@@ -303,9 +304,12 @@ const makeReadRuntime = (
 /** The storefront edge of a case: its released contract, module credential and the access token verifier. */
 interface ChannelEdge {
   readonly admission: Partial<StorefrontClientAdmissionService>;
+  /** A read the workload itself is not permitted to make. */
+  readonly deniedRead?: string | undefined;
   readonly keys: ReturnType<typeof createLocalJWKSet>;
 }
 const edgeAppId = 'commerce-storefront-api';
+const workloadRefusal = '"refusal":"workload"';
 const edgeModuleKey = 'edge-module-api-key';
 const edgeProviderKeyId = 'better-auth-edge-key';
 const gatewayIssuerUrl = 'https://shell.fixture.test';
@@ -402,6 +406,12 @@ const makeServer = (
             correlationId: transport.correlationId,
             legalEntityScope: input.registration.descriptor.legalEntityScope,
           });
+          if (input.registration.descriptor.readKey === channel?.deniedRead) {
+            return yield* new ReadPermissionDenied({
+              code: 'read_permission_denied',
+              reason: 'Denied to the workload',
+            });
+          }
           return yield* readRuntime.runRead(input);
         }),
     };
@@ -725,6 +735,8 @@ it.live('keeps a refused session and an unavailable verifier distinct, and issue
       const body = yield* Effect.promise(() => response.text());
 
       expect(response.status).toBe(status);
+      // A session the provider rejected is the customer's refusal, never the workload's.
+      expect(body).not.toContain(workloadRefusal);
       expect(body).not.toContain('fixture-client-held-credential');
       expect(fixture.issuedPrincipals).toEqual([]);
     }
@@ -1036,6 +1048,7 @@ const dropNulls = (body: Readonly<Record<string, string | null>>) =>
 
 const channelClientCase = Effect.fn('ExternalIdentityHttpTest.channelClient')(function* channelClientCase(
   admission: ChannelEdge['admission'],
+  deniedRead?: string,
 ) {
   const { privateKey, publicKey } = yield* Effect.promise(
     async () => await generateKeyPair('EdDSA', { crv: 'Ed25519' }),
@@ -1061,7 +1074,7 @@ const channelClientCase = Effect.fn('ExternalIdentityHttpTest.channelClient')(fu
       providerEndpointAudience: audience,
     }),
     undefined,
-    { admission, keys },
+    { admission, deniedRead, keys },
   );
   const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
   const accessToken = yield* Effect.promise(
@@ -1147,7 +1160,15 @@ it.live(
         const refused = yield* request(body);
         expect(refused.status, refused.text).toBe(status);
       }
-      expect((yield* request({}, 'workload-api-key')).status).toBe(403);
+      // A wrong module credential or an ungranted audience says nothing about the customer, and is marked so.
+      for (const refused of [
+        yield* request({}, 'workload-api-key'),
+        yield* request({ audience: 'ungranted-audience' }),
+        yield* request({ legalEntityId: '35000000-0000-4000-8000-000000000002' }),
+      ]) {
+        expect(refused.status, refused.text).toBe(403);
+        expect(refused.text).toContain(workloadRefusal);
+      }
       expect(fixture.issuedPrincipals).toHaveLength(1);
 
       // A storefront client's own key is never the edge module credential, however it was enrolled.
@@ -1158,6 +1179,21 @@ it.live(
       expect((yield* miswired.request({})).status).toBe(403);
       expect(miswired.fixture.issuedPrincipals).toHaveLength(0);
     }),
+);
+
+it.live('marks a workload that may not read the customer as its own refusal, never as an unknown customer', () =>
+  Effect.gen(function* channelWorkloadReadDenied() {
+    for (const deniedRead of ['core.identity.read-principal-binding', 'core.identity.resolve-external-subject']) {
+      const { fixture, request } = yield* channelClientCase(
+        { requireCurrentAccessToken: () => Effect.void },
+        deniedRead,
+      );
+      const answer = yield* request({});
+      expect(answer.status, answer.text).toBe(403);
+      expect(answer.text).toContain(workloadRefusal);
+      expect(fixture.issuedPrincipals).toHaveLength(0);
+    }
+  }),
 );
 
 it.live('issues nothing when the channel client is no longer Current or cannot be verified', () =>
@@ -1172,6 +1208,7 @@ it.live('issues nothing when the channel client is no longer Current or cannot b
       });
       const answer = yield* request({});
       expect(answer.status, answer.text).toBe(status);
+      expect(answer.text.includes(workloadRefusal)).toBe(status === 403);
       expect(fixture.issuedPrincipals).toHaveLength(0);
       expect(answer.text).not.toContain(rawSessionCredential);
     }

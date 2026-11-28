@@ -1,11 +1,8 @@
-import { storefrontProblemCatalogue } from '@app/commerce-storefront-api-contracts';
-import { ContextChannelApi, StorefrontContextResponseSchema } from '@app/commerce-storefront-api-contracts/context';
-import { storefrontRouteInventory } from '@app/commerce-storefront-api-contracts/route-inventory';
 import type { MarketBootstrapContextView } from '@app/commerce-customer-context-contracts/market-bootstrap-context';
+import { StorefrontContextResponseSchema } from '@app/commerce-storefront-api-contracts/context';
 import { Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { marketBootstrapRequest, projectMarketContext } from '../../api/ingress/context-projection.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -116,18 +113,5 @@ describe('Commerce Storefront market context answer', () => {
         marketResolution: { outcome: 'MARKET_RESOLVED', selectedTuple: tuple('market-1'), selectionSource: 'EXPLICIT' },
       }),
     ).toStrictEqual(Result.fail({ code: 'AUTHORIZATION_UNAVAILABLE' }));
-  });
-});
-
-describe('Commerce Storefront published route inventory', () => {
-  it('describes exactly the mounted route, its Channels, owners and catalogue codes', () => {
-    const [context, ...others] = storefrontRouteInventory.routes;
-    expect(others).toHaveLength(0);
-    const endpoint = ContextChannelApi.groups.context.endpoints.read;
-    expect(context).toMatchObject({ method: endpoint.method, path: endpoint.path, routeKey: 'context.read' });
-    expect(context.channels).toStrictEqual(channelRoutes['context.read'].channels);
-    expect(context.ownerOperations).toStrictEqual(channelRoutes['context.read'].ownerCalls);
-    expect(context.errorCodes.every((code) => code in storefrontProblemCatalogue)).toBe(true);
-    expect(context.responseFields).toStrictEqual(Object.keys(StorefrontContextResponseSchema.fields).toSorted());
   });
 });

@@ -186,6 +186,7 @@ interface ParsedScaffoldFlags {
   readonly core: boolean;
   readonly domainErrorKind: string | undefined;
   readonly domainProblem: string | undefined;
+  readonly endpoints: string | undefined;
   readonly hostLayer: string | undefined;
   readonly kind: string | undefined;
   readonly legalEntityScope: string | undefined;
@@ -716,26 +717,31 @@ Options:
       }),
   }),
   'channel-ingress': defineCommand({
-    flags: ['channels', ROUTE_GROUP_FLAG, 'vertical'],
+    flags: ['channels', 'endpoints', ROUTE_GROUP_FLAG, 'vertical'],
     generator: channelIngressGenerator,
     help: `Usage: pnpm scaffold:channel-ingress -- --vertical <vertical> --route-group <slug> --channels <B2C[,B2B]>
+  [--endpoints <name=METHOD:path[,..]>]
 
-Generate one public read route group of a channel edge: its contract in <vertical>-contracts, its handlers, once the
-gateway adapter, and the mounted API, manifest and registration entries. The route must already be declared in
-api/ingress/channel-routes.ts; customer routes are not generated until a session handoff exists.
+Generate one route group of a channel edge: its contract in <vertical>-contracts, its handlers, once the gateway
+adapter, and the mounted API, manifest and registration entries. Every route must already be declared in
+api/ingress/channel-routes.ts. Without --endpoints the group is one public read; with it, customer routes behind the
+session handoff: all GET (customerRead) or all POST/PUT (customerAction).
 
 Required flags:
   --vertical <vertical>   Existing generated api-only vertical folder (lower-kebab-case)
-  --route-group <slug>    Route group; publishes GET /storefront/v1/<slug> as <slug>.read
+  --route-group <slug>    Route group; without --endpoints publishes GET /storefront/v1/<slug> as <slug>.read
   --channels <channels>   Comma-separated Channels, exactly as the route table declares them
 
 Options:
+  --endpoints <list>      Comma-separated name=METHOD:path, path after /storefront/v1/ with :selectors,
+                          published as <slug>.<name>
   --help                  Show this help without writing
 `,
     requiredFlags: ['channels', ROUTE_GROUP_FLAG, 'vertical'],
     toConfig: (flags) =>
       Effect.succeed({
         channels: (flags.channels ?? '').split(','),
+        endpoints: flags.endpoints === undefined ? [] : flags.endpoints.split(','),
         routeGroup: flags.routeGroup ?? '',
         vertical: flags.vertical ?? '',
       }),
@@ -1245,6 +1251,7 @@ const parseFlags = (
       core,
       domainErrorKind: parsed.get(DOMAIN_ERROR_KIND_FLAG),
       domainProblem: parsed.get(DOMAIN_PROBLEM_FLAG),
+      endpoints: parsed.get('endpoints'),
       hostLayer: parsed.get(HOST_LAYER_FLAG),
       kind: parsed.get('kind'),
       legalEntityScope: parsed.get(LEGAL_ENTITY_SCOPE_FLAG),
@@ -1310,6 +1317,7 @@ const cliFlags = {
     Flag.atLeast(0),
     Flag.map((values) => (values.length === 0 ? Option.none<string>() : Option.some(values.join(',')))),
   ),
+  endpoints: optionalTextFlag('endpoints'),
   hostLayer: optionalTextFlag(HOST_LAYER_FLAG),
   kind: optionalTextFlag('kind'),
   legalEntityScope: optionalTextFlag(LEGAL_ENTITY_SCOPE_FLAG),

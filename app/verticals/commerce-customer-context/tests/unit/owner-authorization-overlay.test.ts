@@ -314,9 +314,32 @@ it.effect('denies a Retail capability whose profile fact or retail permission is
 
     expect(profileOnly).toBe('denied');
     expect(permissionOnly).toBe('denied');
-    // The owner profile has no binding for this principal: the durable owner state is unavailable,
-    // which is a 503 and never an allow (fail closed, O48).
-    expect(unboundProfile).toBe('unavailable');
+    // No profile is visible to this scope: the same refusal as another customer's profile, never a retryable outage.
+    expect(unboundProfile).toBe('denied');
+  }),
+);
+
+it.effect('denies an unknown Retail profile like a foreign one, and keeps an unreadable owner state unavailable', () =>
+  Effect.gen(function* unknownRetailProfile() {
+    const overlay = makeCommerceCustomerContextOwnerAuthorizationOverlay();
+    const input = factInput('commerce.customer-context.api.retail-access-decision', {
+      retailPermission: 'retail.profile.read',
+      retailProfileId: 'profile-one',
+    });
+    for (const operation of ['action', 'read'] as const) {
+      const decide = (resolution: { readonly outcome: string; readonly payload: null }) =>
+        overlay.authorize(
+          transactionWith((routineKey) =>
+            routineKey === 'profile.resolve-principal'
+              ? [resolution]
+              : [{ outcome: 'BINDING_NOT_FOUND', payload: null }],
+          ),
+          { ...input, operation },
+        );
+      expect(yield* decide({ outcome: 'PROFILE_NOT_FOUND', payload: null })).toBe('denied');
+      // A projection that cannot be read proves nothing about the profile (fail closed, O48).
+      expect(yield* decide({ outcome: 'RETAIL_PRINCIPAL_BOUND', payload: null })).toBe('unavailable');
+    }
   }),
 );
 

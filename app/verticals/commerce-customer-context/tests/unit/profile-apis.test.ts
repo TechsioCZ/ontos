@@ -1,10 +1,16 @@
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
-import { Effect, Match, Option, Predicate, Schema } from 'effect';
-import { CustomerProfileIcoResponseSchema } from '../../shared/apis/customer-profile-ico.ts';
+import { Array as EffectArray, Effect, Match, Option, Order, Predicate, Schema } from 'effect';
+import {
+  CustomerProfileIcoRequestSchema,
+  CustomerProfileIcoResponseSchema,
+} from '../../shared/apis/customer-profile-ico.ts';
+import { ChangeCustomerProfileIcoPayloadSchema } from '../../shared/domain/customer-profile-ico.ts';
+import { customerProfileSubjectOwnerFacts } from '../../src/api/read-owner-facts.ts';
 import {
   CustomerProfileReadRequestSchema,
   CustomerProfileReadResponseSchema,
+  DurableCustomerProfileReadSchema,
 } from '../../shared/apis/customer-profile-read.ts';
 import {
   CustomerProfileTradingGateRequestSchema,
@@ -163,7 +169,7 @@ it.effect('profile reads expose fail-closed reconciliation, trading, and Guest d
     expect(
       Match.value(profileRead).pipe(
         Match.tag('PROFILE_RECONCILIATION_REQUIRED', () => true),
-        Match.tag('PROFILE_AVAILABLE', () => false),
+        Match.tag('PROFILE_AVAILABLE', 'BOUND_PROFILE_AVAILABLE', 'BOUND_PROFILE_RECONCILIATION_REQUIRED', () => false),
         Match.exhaustive,
       ),
     ).toBe(true);
@@ -211,11 +217,11 @@ it.effect('reports migration required for exact Retail and Counterparty profiles
       },
       { profileRef: taggedCounterpartyProfileRef, scopeLegalEntityId: legalEntityId, subject: counterpartySubject },
     ]) {
-      const input = yield* Schema.decodeUnknownEffect(CustomerProfileReadRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(CustomerProfileIcoRequestSchema)({
         authorizationSubject: subject,
         profileRef,
       });
-      const profile = yield* Schema.decodeUnknownEffect(CustomerProfileReadResponseSchema)({
+      const profile = yield* Schema.decodeUnknownEffect(DurableCustomerProfileReadSchema)({
         _tag: 'PROFILE_AVAILABLE',
         completeness: 'FULL',
         profile: {
@@ -326,6 +332,120 @@ it.effect('fails closed when the authorized subject does not match the durable p
       ),
     );
     expect(Predicate.isTagged(error, 'ReadHandlerNotFound')).toBe(true);
+  }),
+);
+
+it.effect('reads a bound Retail profile without a stated Party, still only in the trusted company', () =>
+  Effect.gen(function* boundRetailSubject() {
+    const seller = retailSubject.sellingLegalEntityRef.resourceId;
+    const input = yield* Schema.decodeUnknownEffect(CustomerProfileReadRequestSchema)(
+      { authorizationSubject: { kind: 'RETAIL', sellingLegalEntityRef }, profileRef: taggedRetailProfileRef },
+      { onExcessProperty: 'error' },
+    );
+    const durable = yield* Schema.decodeUnknownEffect(DurableCustomerProfileReadSchema)({
+      _tag: 'PROFILE_AVAILABLE',
+      completeness: 'FULL',
+      profile: {
+        createdAt: '2026-09-09T10:00:00.000Z',
+        kind: 'RETAIL',
+        profileRef: taggedRetailProfileRef,
+        revision: 1,
+        state: 'ACTIVE',
+        stateChangedAt: '2026-09-09T10:00:00.000Z',
+        subject: retailSubject,
+        updatedAt: '2026-09-09T10:00:00.000Z',
+      },
+      provenance,
+      unavailableSections: [],
+    });
+    const services = { readProfile: () => Effect.succeed(durable) };
+    // The caller stated no Party, so none is answered: no Party reference, no Party evidence.
+    const answer = yield* readCustomerProfileFromServices(input, tenantId, seller, services);
+    // Decoding keeps every member, so this is the whole answer and nothing beside it.
+    expect(answer).toStrictEqual(
+      yield* Schema.decodeUnknownEffect(CustomerProfileReadResponseSchema)({
+        _tag: 'BOUND_PROFILE_AVAILABLE',
+        completeness: 'FULL',
+        profile: { revision: 1, state: 'ACTIVE' },
+        unavailableSections: [],
+      }),
+    );
+    expect(EffectArray.sort(Object.keys(answer), Order.String)).toStrictEqual([
+      '_tag',
+      'completeness',
+      'profile',
+      'unavailableSections',
+    ]);
+    expect(JSON.stringify(answer)).not.toContain(partyRef.resourceId);
+    // The bound form is decided by the caller's own Current binding to this exact profile (#1422).
+    expect(customerProfileSubjectOwnerFacts(input)).toStrictEqual({
+      retailPermission: 'retail.profile.read',
+      retailProfileId: taggedRetailProfileRef.resourceId,
+    });
+
+    const reconciliation = yield* Schema.decodeUnknownEffect(DurableCustomerProfileReadSchema)({
+      _tag: 'PROFILE_RECONCILIATION_REQUIRED',
+      profileRef: taggedRetailProfileRef,
+      provenance,
+      reconciliationCaseRef,
+      targetSubject: retailSubject,
+    });
+    expect(
+      yield* readCustomerProfileFromServices(input, tenantId, seller, {
+        readProfile: () => Effect.succeed(reconciliation),
+      }),
+    ).toStrictEqual(
+      yield* Schema.decodeUnknownEffect(CustomerProfileReadResponseSchema)({
+        _tag: 'BOUND_PROFILE_RECONCILIATION_REQUIRED',
+      }),
+    );
+
+    const otherCompany = yield* Effect.flip(readCustomerProfileFromServices(input, tenantId, legalEntityId, services));
+    expect(Predicate.isTagged(otherCompany, 'ReadHandlerNotFound')).toBe(true);
+    // A stated Party is still checked exactly, never ignored into the Party-free form.
+    const wrongParty = yield* Schema.decodeUnknownEffect(CustomerProfileReadRequestSchema)({
+      authorizationSubject: { ...retailSubject, partyRef: { ...partyRef, resourceId: 'wrong-party' } },
+      profileRef: taggedRetailProfileRef,
+    });
+    const mismatched = yield* Effect.flip(readCustomerProfileFromServices(wrongParty, tenantId, seller, services));
+    expect(Predicate.isTagged(mismatched, 'ReadHandlerNotFound')).toBe(true);
+    const malformed = yield* Effect.flip(
+      Schema.decodeUnknownEffect(CustomerProfileReadRequestSchema)({
+        authorizationSubject: { kind: 'RETAIL', partyRef: 'party-1', sellingLegalEntityRef },
+        profileRef: taggedRetailProfileRef,
+      }),
+    );
+    expect(Schema.isSchemaError(malformed)).toBe(true);
+  }),
+);
+
+it.effect('keeps the Party-free subject out of the IČO read and change contracts', () =>
+  Effect.gen(function* boundSubjectStaysNarrow() {
+    const partyFree = {
+      authorizationSubject: { kind: 'RETAIL', sellingLegalEntityRef },
+      profileRef: taggedRetailProfileRef,
+    };
+    const read = yield* Effect.flip(Schema.decodeUnknownEffect(CustomerProfileIcoRequestSchema)(partyFree));
+    expect(Schema.isSchemaError(read)).toBe(true);
+    const change = yield* Effect.flip(
+      Schema.decodeUnknownEffect(ChangeCustomerProfileIcoPayloadSchema)({
+        ...partyFree,
+        effectId: 'effect-1',
+        effectiveAt: '2026-09-09T10:00:00.000Z',
+        expectedRevision: 1,
+        operation: 'END',
+        provenance: {
+          assertionId: 'assertion-1',
+          countryCode: 'CZ',
+          evidenceRef: 'evidence-1',
+          source: 'source-1',
+          sourceContext: { channel: 'B2C' },
+          sourceRevision: '1',
+        },
+        reason: 'end',
+      }),
+    );
+    expect(String(change)).toContain('partyRef');
   }),
 );
 

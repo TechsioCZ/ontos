@@ -1,0 +1,233 @@
+import { randomUUID } from 'node:crypto';
+
+import { SHARED_RUNTIME_IDENTITY, TRUST_ROUTINES } from '@app/core-runtime';
+import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
+import { hashPassword } from 'better-auth/crypto';
+import { Effect, Redacted, Schema } from 'effect';
+
+import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID as PORTAL_NAMESPACE } from '../../../../packages/commerce-customer-context-contracts/src/portal-session.ts';
+
+import type { AccessAdminCase } from './access-admin-real-gate-fixture.ts';
+
+/*
+ * A signed-in Retail customer of the composed Storefront API proof (#1418, #1420): a Commerce Portal account of its
+ * own realm, its Principal Auth Binding in the Tenant, the capabilities of its portal role and a Retail profile bound
+ * to it by the owner's own routines.
+ */
+
+export const PORTAL_TRUSTED_ORIGIN = 'https://shop.example.test';
+/** Fresh per run, so no credential is written down. */
+export const PORTAL_PASSWORD = `${randomUUID()}-${randomUUID()}`;
+const VERIFY_OPERATION = 'commerce-portal-authentication.verify-external-authentication.v1';
+const CATALOG_REVISION = 'retail-portal-permission-catalog.v1';
+const OWNER_AUDIENCE = 'commerce-customer-context';
+
+/** The Retail portal role's capabilities behind the published Storefront routes. */
+const RETAIL_ROUTE_CAPABILITIES = [
+  'billing-address.clear-default',
+  'billing-address.set-default',
+  'customer-profile.read',
+  'delivery-destination.clear-default',
+  'delivery-destination.set-default',
+  'saved-address-detail.personal.read',
+  'saved-address-list.personal.read',
+  'saved-address.add',
+  'saved-address.defaults-read',
+  'saved-address.list',
+  'saved-address.read',
+  'saved-address.remove',
+  'saved-address.update',
+].map((capability) => `commerce.customer-context.${capability}`);
+
+/** One statement of fixture setup on the case database, as its admin. */
+export const sqlOf = (accessCase: AccessAdminCase) => (statement: string) =>
+  accessCase.admin.unsafe(statement).pipe(Effect.asVoid, Effect.orDie);
+
+/**
+ * What the case template does not grant the runtime role and the customer path needs, as the deployment grant scripts
+ * do: the realm's own schema, and the trust routines an Action locks its access fence with.
+ */
+export const grantCustomerRuntimePrivileges = Effect.fn(function* grantRuntimePrivileges(accessCase: AccessAdminCase) {
+  const sql = sqlOf(accessCase);
+  yield* sql('grant usage on schema commerce_auth to ontos_runtime');
+  yield* sql('grant select, insert, update, delete on all tables in schema commerce_auth to ontos_runtime');
+  yield* sql('grant usage on schema trust to ontos_runtime');
+  for (const { executableBy, signature } of TRUST_ROUTINES) {
+    if (executableBy.includes(SHARED_RUNTIME_IDENTITY.role)) {
+      yield* sql(`grant execute on function ${signature} to ontos_runtime`);
+    }
+  }
+});
+
+/** The realm configuration of the Customer Context process, and who may ask it about a session, per Tenant. */
+export const portalRealmEnvironment = (input: {
+  readonly databaseUrl: string;
+  readonly origin: string;
+  readonly workloads: readonly { readonly principalId: string; readonly tenantId: string }[];
+}) => ({
+  COMMERCE_PORTAL_AUTH_DATABASE_URL: input.databaseUrl,
+  COMMERCE_PORTAL_AUTH_SECRET: 'commerce-storefront-composed-portal-secret-'.padEnd(64, 'p'),
+  COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS: PORTAL_TRUSTED_ORIGIN,
+  COMMERCE_PORTAL_AUTH_URL: input.origin,
+  COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: JSON.stringify({
+    grants: input.workloads.map(({ principalId, tenantId }) => ({
+      commerceAuthenticationNamespaceId: PORTAL_NAMESPACE,
+      operation: VERIFY_OPERATION,
+      receivingAudience: OWNER_AUDIENCE,
+      tenantId,
+      workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      workloadPrincipalId: principalId,
+    })),
+    providerEndpointAudience: OWNER_AUDIENCE,
+  }),
+  // Sign-in delivers no mail; the transport is a required operator value of the realm.
+  RESEND_API_KEY: 're_commerce_storefront_composed',
+  RESEND_API_URL: 'https://127.0.0.1:9/emails',
+  RESEND_FROM_EMAIL: 'no-reply@commerce.example.test',
+});
+
+/** The Shell's Commerce external-identity deployment, as an operator would configure it for this flow. */
+export const externalIdentityDeployment = (input: {
+  readonly providerOrigin: string;
+  readonly workloads: readonly { readonly principalId: string; readonly tenantId: string }[];
+}) => ({
+  attesterPrincipalId: randomUUID(),
+  authenticationNamespaceId: PORTAL_NAMESPACE,
+  grants: input.workloads.map(({ principalId, tenantId }) => ({
+    operation: 'gateway-context',
+    receivingAudience: OWNER_AUDIENCE,
+    targetAudience: OWNER_AUDIENCE,
+    targetAuthenticationNamespaceId: PORTAL_NAMESPACE,
+    tenantId,
+    workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+    workloadPrincipalId: principalId,
+  })),
+  providerEndpointAudience: OWNER_AUDIENCE,
+  providerOrigin: input.providerOrigin,
+});
+
+const ResourceIdSchema = Schema.String.pipe(Schema.brand('ResourceId'));
+const BoundSchema = Schema.Struct({ bindingRef: Schema.Struct({ resourceId: ResourceIdSchema }) });
+const EnsuredSchema = Schema.Struct({ profileRef: Schema.Struct({ resourceId: ResourceIdSchema }) });
+
+/** One owner routine under the scope the owner installs for it. */
+const ownerRoutine = Effect.fn(function* ownerRoutine(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+  call: string,
+) {
+  return yield* accessCase.admin
+    .withTransaction(
+      accessCase.admin
+        .unsafe(
+          `select set_config('ontos.tenant_id', '${scope.tenantId}', true),
+                  set_config('ontos.legal_entity_id', '${scope.legalEntityId}', true)`,
+        )
+        .pipe(
+          Effect.andThen(
+            accessCase.admin.unsafe<{ readonly outcome: string; readonly payload: unknown }>(
+              `select outcome, payload from commerce_customer_context.${call}`,
+            ),
+          ),
+        ),
+    )
+    .pipe(Effect.orDie);
+});
+
+/** A Retail profile of a Party in the company, optionally bound to a customer by the owner's own routine. */
+export const seedRetailProfile = Effect.fn(function* seedRetailProfile(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+  actorPrincipalId: string,
+  customer?: { readonly authBindingId: string; readonly principalId: string },
+) {
+  const { legalEntityId, tenantId } = scope;
+  const partyId = randomUUID();
+  const [ensured] = yield* ownerRoutine(
+    accessCase,
+    scope,
+    `ensure_retail_profile('${tenantId}', '${legalEntityId}', '${partyId}', null, 'AUTHENTICATED', now(),
+       'AUTHORIZED_ONBOARDING', '${randomUUID()}', '${actorPrincipalId}')`,
+  );
+  const profileId = Schema.decodeUnknownSync(EnsuredSchema)(ensured?.payload).profileRef.resourceId;
+  if (customer === undefined) {
+    return { bindingId: '', partyId, profileId };
+  }
+  const [bound] = yield* ownerRoutine(
+    accessCase,
+    scope,
+    `mutate_retail_portal_binding('${tenantId}', '${legalEntityId}', '${profileId}', '${customer.principalId}',
+       '${customer.authBindingId}', 'storefront-composed', null, null, 'BIND', now(), 'Composed proof',
+       '${randomUUID()}', '${customer.principalId}')`,
+  );
+  return { bindingId: Schema.decodeUnknownSync(BoundSchema)(bound?.payload).bindingRef.resourceId, partyId, profileId };
+});
+
+/** Revokes exactly one atomic Retail Portal Permission of the binding through the owner's own routine. */
+export const revokeRetailPermission = Effect.fn(function* revokeRetailPermission(
+  accessCase: AccessAdminCase,
+  input: {
+    readonly actorPrincipalId: string;
+    readonly bindingId: string;
+    readonly legalEntityId: string;
+    readonly permissionCode: 'retail.address_book.manage' | 'retail.profile.read';
+    readonly tenantId: string;
+  },
+) {
+  const [row] = yield* ownerRoutine(
+    accessCase,
+    input,
+    `mutate_retail_portal_permission('${input.tenantId}', '${input.legalEntityId}', '${input.bindingId}',
+       '${input.permissionCode}', 1, 1, 'REVOKE', '${CATALOG_REVISION}', 'Composed proof', '${randomUUID()}',
+       '${input.actorPrincipalId}')`,
+  );
+  return row?.outcome;
+});
+
+/**
+ * One Commerce Portal account with its Principal and Auth Binding in the Tenant, its portal capabilities in the
+ * company and a bound Retail profile. Sign-in happens later, through the realm's own route.
+ */
+export const seedPortalCustomer = Effect.fn(function* seedPortalCustomer(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+) {
+  const sql = sqlOf(accessCase);
+  const userId = `customer-${randomUUID()}`;
+  const email = `${userId}@example.test`;
+  const principalId = randomUUID();
+  const authBindingId = randomUUID();
+  const passwordHash = yield* Effect.promise(async () => await hashPassword(PORTAL_PASSWORD));
+  yield* sql(
+    `insert into commerce_auth."user" (id, name, email, email_verified)
+     values ('${userId}', 'Composed customer', '${email}', true)`,
+  );
+  yield* sql(
+    `insert into commerce_auth.account (id, account_id, provider_id, user_id, password, updated_at)
+     values ('${randomUUID()}', '${userId}', 'credential', '${userId}', '${passwordHash}', now())`,
+  );
+  yield* sql(
+    `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+     values ('${principalId}', '${scope.tenantId}', 'human', 'D24 customer', 'active')`,
+  );
+  yield* sql(
+    `insert into core.principal_auth_bindings
+       (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, subject_type,
+        provider_subject_id, status)
+     values ('${authBindingId}', '${scope.tenantId}', '${principalId}', '${PORTAL_NAMESPACE}', 'better-auth', 'user',
+             '${userId}', 'active')`,
+  );
+  const [first = scope.legalEntityId, ...others] = accessCase.companies;
+  yield* grantTestTenantRoleAccess({
+    adminConnectionString: Redacted.make(accessCase.databases.admin.connectionString),
+    assignmentScope: 'companies',
+    holders: [{ capabilityKeys: RETAIL_ROUTE_CAPABILITIES, principalId }],
+    legalEntityIds: [first, ...others],
+    spiceDb: yield* loadSpiceDbConfig().pipe(Effect.orDie),
+    tenantId: scope.tenantId,
+  });
+  const profile = yield* seedRetailProfile(accessCase, scope, principalId, { authBindingId, principalId });
+  return { ...profile, email, principalId };
+});

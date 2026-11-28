@@ -177,7 +177,7 @@ const record: ChannelRequestRecord = {
   latencyMillis: 12,
   outcomeCode: 'ACTION_COMMIT_UNCONFIRMED',
   ownerCapability: 'commerce.customer-context.add-saved-address',
-  routeKey: 'retail-profile.address.add',
+  routeKey: 'retail-address-book.add',
   status: 503,
   storefrontAppId: 'storefront-1',
   tenantId: 'tenant-1',

@@ -355,6 +355,8 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   readonly contract: OntosModuleDeploymentContract;
   readonly environment: Readonly<Record<string, string>>;
   readonly port: number;
+  /** The fixture migrated its own Portal Auth realm and names it in `environment`. */
+  readonly portalAuthRealm?: boolean;
   readonly prefix:
     | '/catalog-api'
     | '/symmy-integration-api'
@@ -371,13 +373,16 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     | '/commerce-storefront-api-api';
 }) {
   const started = yield* Clock.monotonicTimeNanos;
-  // These owner fixtures use native business routes against a clone without a Portal Auth realm.
-  const portalEnvironmentKeys = [
-    'COMMERCE_PORTAL_AUTH_DATABASE_ADMIN_URL',
-    'COMMERCE_PORTAL_AUTH_DATABASE_URL',
-    'COMMERCE_PORTAL_AUTH_SECRET',
-    'COMMERCE_PORTAL_AUTH_URL',
-  ];
+  // Unless a fixture brings its own realm, owners run native business routes against a clone without Portal Auth.
+  const portalEnvironmentKeys =
+    input.portalAuthRealm === true
+      ? []
+      : [
+          'COMMERCE_PORTAL_AUTH_DATABASE_ADMIN_URL',
+          'COMMERCE_PORTAL_AUTH_DATABASE_URL',
+          'COMMERCE_PORTAL_AUTH_SECRET',
+          'COMMERCE_PORTAL_AUTH_URL',
+        ];
   const args = [
     ...portalEnvironmentKeys.flatMap((key) => ['-u', key]),
     process.execPath,

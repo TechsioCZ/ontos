@@ -54,12 +54,15 @@ it('applies explicit local port overrides as one consistent endpoint', () => {
 it('derives local public-client URLs from configured Shell identity/port and owner API URLs', () => {
   expect(
     localPublicClientValues([], {
+      commerceCustomerContextApiBaseUrl: 'http://localhost:4198/commerce-customer-context-api',
       partyRegistryApiBaseUrl: 'http://localhost:4199/party-api',
       priceGroupCatalogApiBaseUrl: 'http://localhost:4200/price-group-catalog-api',
       shellId: 'staff-shell',
       shellPort: 3099,
     }),
   ).toEqual({
+    // The Storefront API edge reads customer sessions at this base.
+    ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://localhost:4198/commerce-customer-context-api',
     ONTOS_PARTY_REGISTRY_API_BASE_URL: 'http://localhost:4199/party-api',
     ONTOS_PRICE_GROUP_CATALOG_BASE_URL: 'http://localhost:4200/price-group-catalog-api',
     ONTOS_SHELL_GATEWAY_BASE_URL: 'http://localhost:3099/staff-shell-api',
@@ -75,6 +78,7 @@ it('preserves explicitly configured public-client URLs', () => {
         'ONTOS_PRICE_GROUP_CATALOG_BASE_URL=https://pricing.example.test/price-group-catalog-api',
       ],
       {
+        commerceCustomerContextApiBaseUrl: 'http://localhost:4101/commerce-customer-context-api',
         partyRegistryApiBaseUrl: 'http://localhost:4102/party-registry-api',
         priceGroupCatalogApiBaseUrl: 'http://localhost:4108/price-group-catalog-api',
         shellId: 'shell-super-app',
@@ -82,6 +86,7 @@ it('preserves explicitly configured public-client URLs', () => {
       },
     ),
   ).toEqual({
+    ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://localhost:4101/commerce-customer-context-api',
     ONTOS_PARTY_REGISTRY_API_BASE_URL: 'https://party.example.test/party-registry-api',
     ONTOS_PRICE_GROUP_CATALOG_BASE_URL: 'https://pricing.example.test/price-group-catalog-api',
     ONTOS_SHELL_GATEWAY_BASE_URL: 'https://gateway.example.test/shell-super-app-api',

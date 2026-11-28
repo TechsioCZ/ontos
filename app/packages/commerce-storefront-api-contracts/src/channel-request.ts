@@ -13,12 +13,28 @@ export interface StorefrontOwnerDelegation {
   readonly compositionRevision: string;
 }
 
+/** The proven customer of one request: a fresh single-use credential of that customer per owner call. */
+export interface StorefrontCustomerAccess {
+  readonly delegate: (audience: string) => Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>;
+}
+
+/** A change of the customer, forwarded once with the storefront's own idempotency key. */
+export interface StorefrontCustomerChange {
+  /** Marks the moment after which an elapsed deadline no longer proves that nothing was committed. */
+  readonly forwarding: Effect.Effect<void>;
+  readonly idempotencyKey: string;
+}
+
 /** The verified facts of one admitted channel request. Nothing here comes from the request body or query. */
 export class StorefrontChannelRequest extends Context.Service<
   StorefrontChannelRequest,
   {
+    /** Present only for an admitted customer change. */
+    readonly change?: StorefrontCustomerChange;
     readonly channel: StorefrontChannel;
     readonly correlationId: string;
+    /** Present only for an admitted customer route, after the presented session was proven. */
+    readonly customer?: StorefrontCustomerAccess;
     /** A fresh credential for the storefront workload at one owner; refused as a public problem. */
     readonly delegate: (audience: string) => Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>;
     /** The declared public answer of a refusal. */
@@ -30,3 +46,9 @@ export class StorefrontChannelRequest extends Context.Service<
 >()('@app/commerce-storefront-api-contracts/channel-request/StorefrontChannelRequest') {}
 
 export type StorefrontChannelRequestContext = typeof StorefrontChannelRequest.Service;
+export type StorefrontCustomerChannelContext = StorefrontChannelRequestContext & {
+  readonly customer: StorefrontCustomerAccess;
+};
+export type StorefrontChangeChannelContext = StorefrontCustomerChannelContext & {
+  readonly change: StorefrontCustomerChange;
+};

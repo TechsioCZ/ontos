@@ -173,7 +173,7 @@ const makeApp = (
   });
 
 const workloadIssuer = 'https://shell.ontos.test';
-const workloadProviderEndpointAudience = 'commerce-portal-auth-verification';
+const workloadProviderEndpointAudience = 'commerce-customer-context';
 const workloadAuthenticationNamespaceId = 'ontos.staff.gateway-api-key.v1';
 const workloadPrincipalId = '10000000-0000-4000-8000-000000000010';
 const workloadAuthBindingId = '10000000-0000-4000-8000-000000000011';
@@ -642,9 +642,10 @@ it.effect('redeems once before provider access and refuses replay or invalid cre
   }).pipe(Effect.provideService(Clock.Clock, signedWorkloadClock)),
 );
 
-it.effect('keeps optional construction lazy and authenticates direct executor calls', () =>
+it.effect('mounts verification on the deployed API and authenticates direct executor calls', () =>
   Effect.gen(function* optionalRootBoundary() {
-    expect(Object.hasOwn(commerceCustomerContextApi.groups, 'externalAuthenticationVerification')).toBe(false);
+    // The Shell asks this route before it admits a customer, so the deployment serves it (#1418).
+    expect(Object.hasOwn(commerceCustomerContextApi.groups, 'externalAuthenticationVerification')).toBe(true);
     expect(apiRuntime).toBeDefined();
     // No workload, provider, database or request proof is required to describe/build this executor.
     const executor = Context.get(

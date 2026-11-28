@@ -15,6 +15,8 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
     api: {
       // <generated-module-registration-apis>
       context: () => import('./api/ingress/context-ingress.ts'),
+      'retail-address-book': () => import('./api/ingress/retail-address-book-ingress.ts'),
+      'retail-profile': () => import('./api/ingress/retail-profile-ingress.ts'),
       // </generated-module-registration-apis>
     },
     components: {

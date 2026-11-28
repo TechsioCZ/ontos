@@ -24,6 +24,8 @@ import { channelOutboundTransport } from './ingress/channel-gateway.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
 import { contextChannelIngressLive } from './ingress/context-ingress.ts';
+import { retailAddressBookChannelIngressLive } from './ingress/retail-address-book-ingress.ts';
+import { retailProfileChannelIngressLive } from './ingress/retail-profile-ingress.ts';
 // </generated-governed-http-handler-imports>
 
 // Readiness only: a public route is published when its owner capability is real (ADR-0032).
@@ -81,6 +83,8 @@ const apiHandlersLive = Layer.mergeAll(
   commerceStorefrontApiReadinessLayer,
   // <generated-governed-http-handler-layers>
   contextChannelIngressLive,
+  retailAddressBookChannelIngressLive,
+  retailProfileChannelIngressLive,
   // </generated-governed-http-handler-layers>
 );
 const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(

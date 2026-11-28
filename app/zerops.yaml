@@ -249,6 +249,7 @@ zerops:
           httpSupport: true
       envVariables:
         COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY: ${migrator_COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY}
+        COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: ${migrator_COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS}
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
         ONTOS_COMMERCE_CART_API_BASE_URL: 'http://commercecart:4115/commerce-cart-api'
@@ -1264,6 +1265,7 @@ zerops:
       envVariables:
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
+        ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://commercecustomercontext:4101/commerce-customer-context-api'
         ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_STOREFRONT_API}
         ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shellsuperapp:3020/shell-super-app-api'
         ONTOS_STOREFRONT_ROUTE_LIMITS: ${migrator_ONTOS_STOREFRONT_ROUTE_LIMITS}
@@ -1427,6 +1429,7 @@ zerops:
           httpSupport: true
       envVariables:
         COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY: ${migrator_COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY}
+        COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: ${migrator_COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS}
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
         ONTOS_COMMERCE_CART_API_BASE_URL: 'http://commercecart:4115/commerce-cart-api'
@@ -1792,6 +1795,7 @@ zerops:
           httpSupport: true
       envVariables:
         COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY: ${migrator_COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY}
+        COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS: ${migrator_COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS}
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
         NODE_ENV: production
         ONTOS_COMMERCE_CART_API_BASE_URL: 'http://commercecart:4115/commerce-cart-api'

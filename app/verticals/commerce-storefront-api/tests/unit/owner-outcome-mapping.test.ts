@@ -10,7 +10,9 @@ import {
   mapAvailabilityDecision,
   mapCatalogProductPresence,
   mapOwnerActionProblem,
+  mapOwnerChangeFailure,
   mapOwnerDeadline,
+  mapOwnerReadFailure,
   mapPricingOutcome,
 } from '../../api/ingress/owner-outcome-mapping.ts';
 import type { ActionErrorFailure } from '../../api/ingress/owner-outcome-mapping.ts';
@@ -294,5 +296,69 @@ describe('Action failure mapping', () => {
       status: 504,
     });
     expect(mapOwnerDeadline('action_sent')).toEqual({ code: 'ACTION_COMMIT_UNCONFIRMED' });
+  });
+});
+
+interface DeclaredProblemFacts {
+  readonly code?: string;
+  readonly invocationId?: string;
+  readonly retryable?: true;
+  readonly status?: number;
+}
+const failure = (suffix: string, facts: DeclaredProblemFacts = {}) => ({
+  _tag: `AddSavedAddressAction${suffix}`,
+  ...facts,
+});
+
+describe('Customer owner transport failures', () => {
+  it('answers a refused, hidden or unreadable customer read with its own meaning', () => {
+    expect(mapOwnerReadFailure({ _tag: 'SavedAddressListForbiddenProblem', status: 403 })).toEqual({
+      code: 'PROFILE_ACCESS_DENIED',
+    });
+    expect(mapOwnerReadFailure({ _tag: 'SavedAddressDetailNotFoundProblem', status: 404 })).toEqual({
+      code: 'CUSTOMER_DATA_NOT_FOUND',
+    });
+    expect(mapOwnerReadFailure({ status: 400 })).toEqual({ code: 'REQUEST_INVALID' });
+    expect(mapOwnerReadFailure({ status: 429 })).toEqual({ code: 'REQUEST_LIMIT_EXCEEDED' });
+    for (const unknown of [{ status: 401 }, { status: 503 }, { status: 500 }, { _tag: 'HttpClientError' }, 'boom']) {
+      expect(mapOwnerReadFailure(unknown)).toEqual({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
+    }
+  });
+
+  it('maps every declared change problem and never invents a rollback for an unknown answer', () => {
+    const cases = [
+      [
+        failure('AlreadyCommittedProblem', { invocationId: 'invocation-1', status: 409 }),
+        { code: 'ACTION_ALREADY_COMMITTED', invocationId: 'invocation-1' },
+      ],
+      [
+        failure('CommitIndeterminateProblem', { invocationId: 'invocation-1', status: 503 }),
+        { code: 'ACTION_COMMIT_UNCONFIRMED', invocationId: 'invocation-1' },
+      ],
+      [failure('ConflictProblem', { code: 'action_request_hash_conflict' }), { code: 'ACTION_IDEMPOTENCY_CONFLICT' }],
+      [failure('ConflictProblem', { code: 'saved_address_conflict' }), { code: 'ACTION_REVISION_CONFLICT' }],
+      [failure('ForbiddenProblem', { code: 'action_permission_denied' }), { code: 'ACTION_PERMISSION_DENIED' }],
+      [failure('NotFoundProblem', { code: 'saved_address_not_found' }), { code: 'CUSTOMER_DATA_NOT_FOUND' }],
+      [
+        failure('IneligibleProblem', { code: 'saved_address_reconciliation_required' }),
+        { code: 'SAVED_ADDRESS_RECONCILIATION_REQUIRED' },
+      ],
+      [failure('IneligibleProblem', { code: 'saved_address_invalid' }), { code: 'ACTION_INVALID_INPUT', status: 422 }],
+      [failure('InvalidProblem'), { code: 'ACTION_INVALID_INPUT', status: 400 }],
+      [failure('PreconditionProblem'), { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED' }],
+      [failure('AuthenticationProblem'), { code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 }],
+      [
+        failure('UnavailableProblem', { code: 'address_book_unavailable', retryable: true }),
+        { code: 'ACTION_SERVICE_UNAVAILABLE', retryable: true, status: 503 },
+      ],
+      [failure('InternalProblem'), { code: 'INTERNAL_ERROR' }],
+      [failure('AlreadyCommittedProblem'), { code: 'ACTION_COMMIT_UNCONFIRMED' }],
+      [{ _tag: 'HttpClientError' }, { code: 'ACTION_COMMIT_UNCONFIRMED' }],
+      [{ _tag: 'SchemaError' }, { code: 'ACTION_COMMIT_UNCONFIRMED' }],
+      ['boom', { code: 'ACTION_COMMIT_UNCONFIRMED' }],
+    ] as const;
+    for (const [problem, cause] of cases) {
+      expect(mapOwnerChangeFailure(problem), JSON.stringify(problem)).toEqual(cause);
+    }
   });
 });

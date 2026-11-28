@@ -45,6 +45,8 @@ export const ExternalIdentityUnauthorizedProblemSchema = Schema.TaggedStruct('Ex
 }).pipe(HttpApiSchema.asJson({ contentType: problemDetailsContentType }), HttpApiSchema.status(401));
 export const ExternalIdentityForbiddenProblemSchema = Schema.TaggedStruct('ExternalIdentityForbiddenProblem', {
   ...problemDetailsFields,
+  /** Present when the calling workload or its deployment is refused, so nothing is said about the customer. */
+  refusal: Schema.optionalKey(Schema.Literal('workload')),
   status: Schema.Literal(403),
 }).pipe(HttpApiSchema.asJson({ contentType: problemDetailsContentType }), HttpApiSchema.status(403));
 export const ExternalIdentityNotFoundProblemSchema = Schema.TaggedStruct('ExternalIdentityNotFoundProblem', {

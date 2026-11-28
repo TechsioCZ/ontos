@@ -62,18 +62,20 @@ export const commercePortalAuthVerificationProblems = [
 ] as const;
 
 /**
- * Standalone API contract.  The root composition adds this API to its deployment
- * only when Commerce provider verification is installed.
+ * The private provider verification contract, mounted on the deployed Commerce API. It declares the headers it reads,
+ * so a strict composing API must not refuse the transport's own headers.
  */
 export const CommercePortalAuthVerificationApi = HttpApi.make('CommercePortalAuthVerificationApi').add(
-  HttpApiGroup.make('externalAuthenticationVerification').add(
-    HttpApiEndpoint.post('verifyExternalAuthentication', '/portal-auth/internal/verify', {
-      error: commercePortalAuthVerificationProblems,
-      headers: CommercePortalAuthVerificationHeadersSchema,
-      payload: CommercePortalAuthVerificationRequestSchema,
-      success: VerifyExternalAuthenticationResultSchema,
-    }),
-  ),
+  HttpApiGroup.make('externalAuthenticationVerification')
+    .add(
+      HttpApiEndpoint.post('verifyExternalAuthentication', '/portal-auth/internal/verify', {
+        error: commercePortalAuthVerificationProblems,
+        headers: CommercePortalAuthVerificationHeadersSchema,
+        payload: CommercePortalAuthVerificationRequestSchema,
+        success: VerifyExternalAuthenticationResultSchema,
+      }),
+    )
+    .annotate(HttpApi.HeadersParseOptions, { onExcessProperty: 'ignore' }),
 );
 
 export type { VerifyExternalAuthenticationResult } from './portal-auth-contracts.ts';

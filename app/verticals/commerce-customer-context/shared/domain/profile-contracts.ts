@@ -57,6 +57,18 @@ export const RetailCustomerProfileSubjectSchema = Schema.Struct({
   ),
 );
 
+/**
+ * The subject of a read about the Retail profile its own caller is bound to: the caller states no Party, because the
+ * owner rule decides it by the caller's Current binding to that exact profile (#1422). A stated Party is never
+ * accepted here, so it can only be checked exactly as `RetailCustomerProfileSubjectSchema`.
+ */
+export const BoundRetailProfileSubjectSchema = Schema.Struct({
+  kind: Schema.Literal('RETAIL'),
+  partyRef: Schema.optionalKey(Schema.Never),
+  sellingLegalEntityRef: SellingLegalEntityRefSchema,
+});
+export type BoundRetailProfileSubject = typeof BoundRetailProfileSubjectSchema.Type;
+
 export const CounterpartyPurchasingProfileSubjectSchema = Schema.Struct({
   counterpartyRef: CounterpartyRefSchema,
   kind: Schema.Literal('COUNTERPARTY'),
