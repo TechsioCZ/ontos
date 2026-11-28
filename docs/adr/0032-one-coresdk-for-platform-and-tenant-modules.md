@@ -201,8 +201,12 @@ under Open points.
       Rebuilding source does not establish that handover. If Core cannot establish a safe transition,
       it postpones the upgrade, keeps the current CoreSDK active, and shows the operator the specific
       blockers. There is no force option that abandons ownership or repeats a possible external
-      effect. This does not require every long-running workflow to finish when a supported safe
-      handover exists. The scope of handover support in the first version remains open.
+      effect. An open business record or ordinary waiting for a provider is not, by itself, a reason
+      to delay the upgrade. In round 8, the Product Owner required the first SDK to prove safe
+      continuation across an upgrade for one named Payment case. A payment or refund keeps its
+      identity, recovery owner, provider binding, and uncertainty. The upgrade must not issue the
+      monetary operation again. This is a bounded Module-owned handover, not a general workflow
+      migration engine. If the proof does not hold for an outstanding operation, the upgrade waits.
       Tenant Module failures follow decision 16.
     - The trusted build records the ordered migration identities and content hashes, the CoreSDK
       and shared-foundation versions, and the provided and required contracts. The record covers
@@ -230,8 +234,11 @@ under Open points.
       and retries. A request from an open document uses the selection that document carries while
       it remains admitted. A new document resolves the current selection at ingress. Once admission
       closes, the old document must switch or reload before it can submit new work. A callback
-      correlated to an existing operation uses that operation's recorded selection. Other work
-      without a person uses the Tenant's selection, or the Environment's
+      correlated to an existing operation uses that operation's recorded selection unless an
+      explicitly validated handover records the successor selection. That handover preserves the
+      operation's origin, owner, provider binding, and recovery obligation. It does not rewrite the
+      original execution history or resolve an uncertain effect. Other work without a person uses
+      the Tenant's selection, or the Environment's
       selection when no Tenant selection applies. Domain, group, and personal preview selections
       do not independently route personless work. Each schedule occurrence and logical Outbox
       delivery has one selected consumer, not one execution per live build.
@@ -259,7 +266,20 @@ under Open points.
         in a recoverable Form Draft for that person and Tenant, with an explanation of what needs
         attention. The person can review, copy, or deliberately discard them. OntOS never silently
         discards, reinterprets, or submits those entries. Passwords and other excluded sensitive
-        fields are not persisted. Storage location and retention remain open.
+        fields are not persisted.
+      - In round 8, the Product Owner accepted recovery in the same browser profile for the first
+        version. Recovery on another device is not promised. This does not choose a storage API or
+        provide a backup guarantee. Clearing or losing the browser's saved data can lose the draft.
+      - OntOS does not delete an available unresolved Form Draft merely because it is old. It keeps
+        the entries until the person resolves or deliberately discards them, subject to mandatory
+        privacy and deletion rules. Browser eviction or a missing copy is not application expiry.
+      - Draft access remains bound to the person and Tenant. Sign-out hides drafts, another account
+        cannot open them, and a returning person must pass current access checks before review or
+        restoration. A key containing a Tenant and an email address does not establish this boundary.
+      - Before a controlled reload, CoreSDK checks that eligible entries were preserved. If saving
+        fails, it does not report success or reload away the only copy. It blocks old submissions
+        and lets the still-authorized person review or copy eligible entries. It never persists
+        excluded sensitive values to make recovery appear complete.
       - A new CoreSDK version cannot be taken in place, because the shared foundations of decision
         14 cannot be exchanged inside a live document. The document reloads itself and restores
         eligible entries under the same Form Draft policy. Passwords and similar fields are excluded
@@ -320,6 +340,14 @@ under Open points.
     Module or a migration of the Commerce Portal.
 
     The following engineering proofs qualify the design without changing that migration order:
+    - Payment proves an SDK upgrade while a GoPay refund is still awaiting qualified evidence.
+      The refund is sent once. After the upgrade, the same operation keeps its provider binding,
+      recorded baseline, recovery ownership, and origin. Only the new SDK cohort executes. Qualified
+      later evidence can complete the original operation without another refund dispatch. In the
+      lost-response variant, a matching provider-history row does not prove that this request made
+      the refund. The outcome stays unknown under Payment's existing rules, with its recovery
+      obligation intact and no second dispatch. Both variants use a controlled provider fixture,
+      not a real transfer of money. An upgrade that cannot preserve these guarantees is refused.
     - Before deleting the current representations, a standalone declaration project uses Catalog's
       real public schemas and stable identities. It checks an annotation-free handler on its own,
       the complete Module Definition, generated handler bindings, and a published-reference consumer.
@@ -410,15 +438,9 @@ the Product Owner.
 
 ## Open points
 
-These are not decided yet. They are listed so that no reader takes the decisions above as complete.
-
-- Whether recoverable Form Drafts stay on one browser or are available across devices, and how long
-  OntOS retains them (decision 15). Safe restoration and preservation of the remaining non-sensitive
-  entries are settled in round 7.
-- Whether the first CoreSDK version supports a versioned handover of outstanding work or initially
-  requires that work to be settled before an upgrade. The round 7 rule is settled: without a proven
-  safe transition, the current CoreSDK stays active and the operator sees the blockers. No force
-  option abandons ownership or risks repeating an external effect.
+Rounds 7 and 8 settle the remaining first-version product choices. They do not establish that the
+engineering proofs under decision 21 have passed. This ADR stays Proposed until the Product Owner
+confirms the complete design and implementation handoff.
 
 The following remain deferred beyond the initial CoreSDK delivery:
 
