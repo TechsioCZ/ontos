@@ -187,9 +187,9 @@ a Module publishes and what it needs from outside itself. Every other descriptio
 would follow from it; current Modules migrate to this form gradually.
 _Avoid in that target_: a second, separately maintained description of the same Module.
 
-**Form Draft** — Under the proposed target in ADR-0032, unsubmitted entries in a Module form,
-preserved for that person and Tenant to recover after a version change. A Form Draft is not a
-committed business record or evidence that an operation succeeded.
+**Form Draft** — Under the proposed target in ADR-0032, unsubmitted entries in a Module form that
+the same person and Tenant can recover in the same browser after a version change. A Form Draft is
+not a committed business record or evidence that an operation succeeded.
 _Avoid_: draft Resource, saved business record, automatic resubmission.
 
 **Module Blueprint** — A named, repeatable pattern from which the business structure of an ordinary
