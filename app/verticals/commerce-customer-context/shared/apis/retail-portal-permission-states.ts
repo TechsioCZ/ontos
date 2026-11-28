@@ -15,8 +15,9 @@ export const RetailPortalPermissionStatesRequestSchema = Schema.Struct({
 });
 export type RetailPortalPermissionStatesRequest = typeof RetailPortalPermissionStatesRequestSchema.Type;
 /**
- * The binding revision and, for every catalog code, its latest state within that activation: what the next grant
- * or revoke must name as `expectedBindingRevision` and `expectedGrantRevision`.
+ * The binding revision and, for every catalog code, what it means, whether a Grant of it is accepted now, and its
+ * latest state within that activation: what the next grant or revoke must name as `expectedBindingRevision` and
+ * `expectedGrantRevision`.
  */
 export const RetailPortalPermissionStatesResponseSchema = Schema.Struct({
   bindingRef: RetailPortalProfileBindingRefSchema,
@@ -24,8 +25,11 @@ export const RetailPortalPermissionStatesResponseSchema = Schema.Struct({
   bindingState: RetailPortalBindingStateSchema,
   permissions: Schema.Array(
     Schema.Struct({
+      /** False while the owning capability is not enabled; a held code stays revocable. */
+      enabled: Schema.Boolean,
       /** Absent when this activation never held the code. */
       grantRevision: Schema.OptionFromNullOr(RetailPortalRevisionSchema),
+      meaning: Schema.String,
       permissionCode: RetailPortalPermissionCodeSchema,
       state: Schema.Literals(['GRANTED', 'REVOKED', 'NEVER_GRANTED']),
     }),

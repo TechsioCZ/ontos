@@ -4,8 +4,10 @@ import { describe, expect, it } from 'effect-rstest';
 import { GrantRetailPortalPermissionPayloadSchema } from '../../shared/actions/grant-retail-portal-permission.ts';
 import type { RetailPortalPermissionMutationPayload } from '../../shared/actions/retail-portal-permission-mutation.ts';
 import { RetailAccessDecisionRequestSchema } from '../../shared/apis/retail-access-decision.ts';
+import { RetailPortalPermissionStatesRequestSchema } from '../../shared/apis/retail-portal-permission-states.ts';
 import { RetailPortalProfileBindingReadRequestSchema } from '../../shared/apis/retail-portal-profile-binding-read.ts';
 import {
+  RETAIL_PORTAL_PERMISSION_CATALOG,
   RETAIL_PORTAL_PERMISSION_CATALOG_REVISION,
   RETAIL_PORTAL_SELF_SERVICE_BASELINE,
 } from '../../shared/domain/profile-contracts.ts';
@@ -18,7 +20,10 @@ import {
 } from '../../src/persistence/profile-persistence.ts';
 import type { ProfileScopedRoutineInvoker } from '../../src/persistence/profile-persistence.ts';
 import { RETAIL_CUSTOMER_PORTAL_ROLE } from '../../src/portal-access/portal-roles.ts';
-import { retailPortalPermissionService } from '../../src/services/retail-portal-permission.service.ts';
+import {
+  retailPortalPermissionService,
+  retailPortalPermissionStatesService,
+} from '../../src/services/retail-portal-permission.service.ts';
 
 /*
  * One Retail Portal Permission Grant authorizes one exact catalog code through one Binding (#325). The binding
@@ -192,6 +197,41 @@ describe('Retail Portal Permission projection', () => {
     Effect.gen(function* confirmsEnrollment() {
       expect(yield* confirmEnrollment(RETAIL_PORTAL_SELF_SERVICE_BASELINE)).toBe(true);
       expect(yield* confirmEnrollment(RETAIL_PORTAL_SELF_SERVICE_BASELINE.slice(1))).toBe(false);
+    }),
+  );
+});
+
+describe('Retail Portal Permission states read', () => {
+  it.effect('tells the administrator what each code means and whether it can be granted now (#332)', () =>
+    Effect.gen(function* describesEachCode() {
+      const { transaction } = transactionWith({
+        read_retail_portal_permission_states: [
+          {
+            outcome: 'PERMISSION_STATES_AVAILABLE',
+            payload: {
+              bindingRevision: 1,
+              bindingState: 'ACTIVE',
+              latest: [{ grantRevision: 2, permissionCode: 'retail.history.read', state: 'REVOKED' }],
+            },
+          },
+        ],
+      });
+      const { permissions } = yield* retailPortalPermissionStatesService(transaction, scope).readStates({
+        bindingRef: Schema.decodeUnknownSync(RetailPortalPermissionStatesRequestSchema)({ bindingRef }).bindingRef,
+      });
+
+      expect(permissions.map(({ meaning, permissionCode }) => [permissionCode, meaning])).toStrictEqual(
+        RETAIL_PORTAL_PERMISSION_CATALOG.map(({ code, meaning }) => [code, meaning]),
+      );
+      // Optional capabilities nothing has enabled stay listed, so the administrator sees why a Grant is refused.
+      expect(permissions.flatMap(({ enabled, permissionCode }) => (enabled ? [] : [permissionCode]))).toStrictEqual([
+        'retail.settings.payment_term_preference.manage',
+        'retail.notifications.manage',
+      ]);
+      expect(permissions.find(({ permissionCode }) => permissionCode === 'retail.history.read')).toMatchObject({
+        enabled: true,
+        state: 'REVOKED',
+      });
     }),
   );
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'effect-rstest';
-import { Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { bootstrapCounterpartyAccessAdministratorAction } from '../../src/actions/bootstrap-counterparty-access-administrator.action.ts';
 import { claimCounterpartyAccessInvitationAction } from '../../src/actions/claim-counterparty-access-invitation.action.ts';
 import {
@@ -10,7 +10,14 @@ import { grantCounterpartyCommerceAccessAction } from '../../src/actions/grant-c
 import { resendCounterpartyAccessInvitationAction } from '../../src/actions/resend-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyAccessInvitationAction } from '../../src/actions/revoke-counterparty-access-invitation.action.ts';
 import { revokeCounterpartyCommerceAccessAction } from '../../src/actions/revoke-counterparty-commerce-access.action.ts';
-import { accessManagementOwnerFacts } from '../../src/actions/access-action-support.ts';
+import { accessManagementOwnerFacts, requireAccessScope } from '../../src/actions/access-action-support.ts';
+import { validateInvitationIntent } from '../../src/actions/invitation-action-support.ts';
+import type { CounterpartyPermissionScope } from '../../shared/domain/access-contract.ts';
+import {
+  COUNTERPARTY_AUTHORITY_GROUPS,
+  COUNTERPARTY_PERMISSION_CATALOG,
+} from '../../shared/domain/permission-catalog.ts';
+import type { CounterpartyPermissionCode } from '../../shared/domain/permission-catalog.ts';
 import { InvitationClaimRejectionSchema } from '../../shared/domain/access-port.ts';
 
 const actions = [
@@ -102,5 +109,102 @@ describe('Counterparty Commerce Access Actions', () => {
       counterpartyId: counterpartyRef.resourceId,
       storefrontId: storefrontScope.storefrontKey,
     });
+  });
+});
+
+const ruleTenantId = '10000000-0000-4000-8000-000000000001';
+const storefrontScope = { kind: 'storefront', storefrontKey: 'b2b-eu' } as const;
+
+const refusal = (input: {
+  readonly permission: CounterpartyPermissionCode;
+  readonly requireCustomerDelegable: boolean;
+  readonly scope: CounterpartyPermissionScope;
+}) =>
+  requireAccessScope({
+    ...input,
+    counterpartyRef: {
+      moduleId: 'party.registry',
+      resourceId: 'counterparty-1',
+      resourceType: 'party.registry.counterparty',
+      tenantId: ruleTenantId,
+    },
+    principalRefs: [],
+    reason: 'Delegation rule',
+    tenantId: ruleTenantId,
+  }).pipe(
+    Effect.as('accepted' as const),
+    Effect.catchTag('CounterpartyAccessContractViolation', ({ code }) => Effect.succeed(code)),
+  );
+
+const internalRefusal = (permission: CounterpartyPermissionCode, scope: CounterpartyPermissionScope) =>
+  refusal({ permission, requireCustomerDelegable: false, scope });
+
+describe('Counterparty delegation rules (#328)', () => {
+  it.effect('refuses a customer delegation of every non-delegable permission in every scope', () =>
+    Effect.gen(function* nonDelegable() {
+      for (const permission of [
+        'counterparty.approval.request.manage',
+        'counterparty.settings.price_group.manage',
+        'counterparty.settings.payment_terms.manage',
+        'counterparty.address_book.manage',
+        'counterparty.purchase_limit.manage',
+        'counterparty.approval_hierarchy.manage',
+      ] as const) {
+        for (const scope of [{ kind: 'counterparty' }, storefrontScope] as const) {
+          expect(yield* refusal({ permission, requireCustomerDelegable: true, scope })).toBe(
+            'permission_not_delegable',
+          );
+        }
+      }
+    }),
+  );
+
+  it.effect('refuses a scope kind the permission does not allow, even for internal issuance', () =>
+    Effect.gen(function* scopeNotAllowed() {
+      for (const permission of [
+        'counterparty.settings.price_group.manage',
+        'counterparty.settings.payment_terms.manage',
+        'counterparty.address_book.manage',
+      ] as const) {
+        expect(yield* internalRefusal(permission, storefrontScope)).toBe('permission_scope_not_allowed');
+        expect(yield* internalRefusal(permission, { kind: 'counterparty' })).toBe('accepted');
+      }
+      expect(yield* internalRefusal('counterparty.approval.request.manage', { kind: 'counterparty' })).toBe(
+        'permission_scope_not_allowed',
+      );
+      expect(yield* internalRefusal('counterparty.approval.request.manage', storefrontScope)).toBe('accepted');
+    }),
+  );
+
+  it.effect('refuses an invitation that intends a permission the inviter cannot delegate', () =>
+    Effect.gen(function* invitationRefused() {
+      const failure = yield* Effect.flip(
+        validateInvitationIntent({
+          intendedPermissions: ['counterparty.purchase.prepare', 'counterparty.approval.request.manage'],
+          scope: storefrontScope,
+        }),
+      );
+      expect(failure.code).toBe('permission_not_delegable');
+    }),
+  );
+
+  it('keeps Approval Request management a Storefront permission no group, administrator or support grants', () => {
+    expect(COUNTERPARTY_PERMISSION_CATALOG['counterparty.approval.request.manage']).toStrictEqual({
+      allowedScopes: ['storefront'],
+      authorityGroups: [],
+      customerDelegable: false,
+      evidenceSensitivity: 'sensitive',
+      internalGrantable: false,
+      meaning: 'Manage the lifecycle and owner handoff of a submitted Approval Request.',
+      owningCapability: 'commerce.customer-context.purchasing-approval',
+      permission: 'counterparty.approval.request.manage',
+      protectedEntrypoints: [
+        'commerce.customer-context.consume-purchase-approval',
+        'commerce.customer-context.reroute-purchase-approval-request',
+        'commerce.customer-context.revalidate-purchase-approval',
+      ],
+      reasonRequired: true,
+    });
+    expect(Object.values(COUNTERPARTY_AUTHORITY_GROUPS).flat()).not.toContain('counterparty.approval.request.manage');
   });
 });

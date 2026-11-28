@@ -40,34 +40,18 @@ const OWNER_FACT_RETAIL_PERMISSION = 'retailPermission';
 const OWNER_FACT_RETAIL_PROFILE = 'retailProfileId';
 const OWNER_FACT_STOREFRONT = 'storefrontId';
 
-/** The owner-local Counterparty Permission a profile-reading capability needs (O67-Q1). */
-const COUNTERPARTY_PROFILE_READ: CounterpartyPermissionCode = 'counterparty.profile.read';
-
 /**
- * The owner-local Counterparty Permission each protected entrypoint needs (O67-Q1). It is read from
- * the owner's own Permission catalogue, so a capability that needs a Counterparty grant can never
- * be satisfied by the v2 capability alone.
- *
- * R5b-1: a handful of counterparty-governed entrypoints are not yet published in the catalogue, so
- * their owner permission is stated here explicitly. Every counterparty-governed operation must be
- * mapped; `decideOwnerFacts` default-denies a Counterparty fact with no mapping, so an unpublished
+ * The owner-local Counterparty Permission each protected entrypoint needs (O67-Q1), read from the
+ * owner's own Permission catalogue alone, so a capability that needs a Counterparty grant can never
+ * be satisfied by the v2 capability alone. Every counterparty-governed operation must be mapped;
+ * `decideOwnerFacts` default-denies a Counterparty fact with no mapping, so an uncatalogued
  * operation can never fall through to the scope-wide capability (O67-Q1, O70).
  */
-const unpublishedCounterpartyOperationPermissions: readonly (readonly [string, CounterpartyPermissionCode])[] = [
-  ['commerce.customer-context.api.customer-payment-term-entitlement-read', COUNTERPARTY_PROFILE_READ],
-  ['commerce.customer-context.api.payment-terms-resolution', COUNTERPARTY_PROFILE_READ],
-  ['commerce.customer-context.api.customer-price-group-assignment-read', COUNTERPARTY_PROFILE_READ],
-  ['commerce.customer-context.api.customer-price-group-assignment-receipt', COUNTERPARTY_PROFILE_READ],
-  ['commerce.customer-context.api.customer-price-group-resolution', COUNTERPARTY_PROFILE_READ],
-  ['commerce.customer-context.api.order-commitment-approval-evidence', 'counterparty.purchase.submit'],
-];
-
-export const counterpartyPermissionByOperation: ReadonlyMap<string, CounterpartyPermissionCode> = new Map([
-  ...COUNTERPARTY_PERMISSION_CODES.flatMap((permission) =>
+export const counterpartyPermissionByOperation: ReadonlyMap<string, CounterpartyPermissionCode> = new Map(
+  COUNTERPARTY_PERMISSION_CODES.flatMap((permission) =>
     permissionDescriptor(permission).protectedEntrypoints.map((entrypoint) => [entrypoint, permission] as const),
   ),
-  ...unpublishedCounterpartyOperationPermissions,
-]);
+);
 
 /** One owner-local Counterparty grant check for the fact the descriptor published (O70). */
 const checkCounterpartyFacts = (

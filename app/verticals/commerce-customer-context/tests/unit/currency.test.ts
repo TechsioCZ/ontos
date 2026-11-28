@@ -642,7 +642,7 @@ it('declares one scope-wide capability and names the subject record for the owne
       },
       scope,
     ),
-  ).toEqual({ counterpartyId: counterpartyRef.resourceId });
+  ).toEqual({ counterpartyId: counterpartyRef.resourceId, storefrontId: scope.trustedStorefrontId });
 });
 
 it.effect('loads Current policy and pricing without a preference persistence dependency', () =>

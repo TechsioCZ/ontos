@@ -479,6 +479,9 @@ it.live(
           [PROFILE, 'GRANTED', 1],
           ['retail.notifications.manage', 'NEVER_GRANTED', null],
         ]);
+        expect(
+          administered.permissions.find(({ permissionCode }) => permissionCode === 'retail.notifications.manage'),
+        ).toMatchObject({ enabled: false, meaning: 'Manage notification preferences when enabled.' });
 
         // Retry, conflicting reuse of the idempotency identity, and a stale expectation.
         expect(yield* Effect.flip(mutate('revoke', first, HISTORY, { grantRevision: 1 }, revokeKey))).toMatchObject({

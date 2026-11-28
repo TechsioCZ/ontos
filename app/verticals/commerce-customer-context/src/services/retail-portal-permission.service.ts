@@ -9,8 +9,8 @@ import {
 } from '../../shared/actions/retail-portal-permission-mutation.ts';
 import type { RetailPortalPermissionMutationPayload } from '../../shared/actions/retail-portal-permission-mutation.ts';
 import {
+  RETAIL_PORTAL_PERMISSION_CATALOG,
   RETAIL_PORTAL_PERMISSION_CATALOG_REVISION,
-  RETAIL_PORTAL_PERMISSION_CODES,
   RETAIL_PORTAL_SELF_SERVICE_BASELINE,
   RetailPortalBindingStateSchema,
   RetailPortalPermissionCodeSchema,
@@ -129,10 +129,12 @@ export const retailPortalPermissionStatesService = (
       bindingRef,
       bindingRevision: stored.bindingRevision,
       bindingState: stored.bindingState,
-      permissions: RETAIL_PORTAL_PERMISSION_CODES.map((permissionCode) => {
+      permissions: RETAIL_PORTAL_PERMISSION_CATALOG.map(({ code: permissionCode, meaning }) => {
         const entry = latest.get(permissionCode);
         return {
+          enabled: enabledPermissions.has(permissionCode),
           grantRevision: Option.fromUndefinedOr(entry?.grantRevision),
+          meaning,
           permissionCode,
           state: entry?.state ?? ('NEVER_GRANTED' as const),
         };

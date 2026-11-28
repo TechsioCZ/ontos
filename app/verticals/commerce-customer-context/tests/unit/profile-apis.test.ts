@@ -378,7 +378,7 @@ it.effect('reads a bound Retail profile without a stated Party, still only in th
     ]);
     expect(JSON.stringify(answer)).not.toContain(partyRef.resourceId);
     // The bound form is decided by the caller's own Current binding to this exact profile (#1422).
-    expect(customerProfileSubjectOwnerFacts(input)).toStrictEqual({
+    expect(customerProfileSubjectOwnerFacts(input, {})).toStrictEqual({
       retailPermission: 'retail.profile.read',
       retailProfileId: taggedRetailProfileRef.resourceId,
     });
