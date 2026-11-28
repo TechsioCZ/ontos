@@ -18,7 +18,7 @@ import {
   makeOwnedSystemWriterWorkloadControlNative,
 } from '../../src/testing/workload-binding-native.ts';
 import type {
-  OwnedIntegrationPriceGroupReaderWorkloadControlInput,
+  OwnedIntegrationWorkloadControlInput,
   OwnedSystemWriterWorkloadControlInput,
 } from '../../src/testing/workload-binding-native.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
@@ -146,7 +146,7 @@ it.layer(nativeServices, { excludeTestServices: true })('Owned native writer enr
               tenantId,
               workloadKey: groupWriter,
             };
-            const readerInput: OwnedIntegrationPriceGroupReaderWorkloadControlInput = {
+            const readerInput: OwnedIntegrationWorkloadControlInput = {
               integrationPrincipalId: integrationId,
               operatorPrincipalId,
               operatorProviderUserId,

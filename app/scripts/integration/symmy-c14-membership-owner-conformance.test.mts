@@ -11,6 +11,7 @@ import { observeCustomerGroupSourceNativeFixture } from '@app/commerce-customer-
 import { applyCustomerGroupMembershipSourceRequestIdentity } from '@app/commerce-customer-context/domain/native-action-request-identity';
 import { computeActionRequestHash } from '@app/core-runtime/access/enforcement';
 import { matchTestCoreOutbox, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { makeOwnedSymmySubmitWorkloadControlNative } from '@app/core-runtime/testing/workload-binding-native';
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { ProcessingPurposeRefSchema } from '@app/privacy/resources/processing-purpose';
 import {
@@ -112,6 +113,7 @@ const holdLock = Effect.fn('SymmyC14Membership.holdLock')(function* holdLock<E>(
     Fiber.join(held).pipe(Effect.andThen(Effect.fail(unavailable('Barrier ended before taking lock')))),
   );
   return {
+    pid,
     release: Deferred.succeed(release, true).pipe(Effect.andThen(Fiber.join(held))),
     waitForPeer: observeCustomerFixtureUntil(
       admin<{
@@ -962,17 +964,18 @@ it.live(
           assert.isDefined(row);
           return row.token;
         });
-        const originalRevision = internalSyncSource.routeRevision;
-        const replaceRequest = yield* Schema.decodeUnknownEffect(SymmyRouteEnrollmentRequestSchema)({
-          ...routeReference,
-          configuration: {
-            ...(yield* Schema.encodeEffect(SymmyRouteExecutionConfigurationSchema)(memberConfiguration)),
-            sourceRouteRevision: originalRevision,
-          },
-          lifecyclePolicy: memberPolicy,
-          mappingVersion: internalSyncSource.mappingVersion,
-          routeRevision: 'ERP_OPERATOR_REENROLLED',
-        }).pipe(Effect.flatMap(Schema.encodeEffect(Schema.fromJsonString(SymmyRouteEnrollmentRequestSchema))));
+        const replacementConfiguration = {
+          ...(yield* Schema.encodeEffect(SymmyRouteExecutionConfigurationSchema)(memberConfiguration)),
+          sourceRouteRevision: internalSyncSource.routeRevision,
+        };
+        const replaceRequest = (revision: string) =>
+          Schema.decodeUnknownEffect(SymmyRouteEnrollmentRequestSchema)({
+            ...routeReference,
+            configuration: replacementConfiguration,
+            lifecyclePolicy: memberPolicy,
+            mappingVersion: internalSyncSource.mappingVersion,
+            routeRevision: revision,
+          }).pipe(Effect.flatMap(Schema.encodeEffect(Schema.fromJsonString(SymmyRouteEnrollmentRequestSchema))));
         const deactivate = Effect.gen(function* deactivateRoute() {
           const answer = yield* changeMembershipRoute(environment, referenceJson, 'deactivate', yield* routeToken);
           expect(answer.code, answer.errors).toBe(0);
@@ -985,6 +988,7 @@ it.live(
           'membership_route',
           'first_group_route',
           'operator_release',
+          'unpinned_release',
         ] as const;
         const provePinnedRecovery = Effect.fn('SymmyC14Membership.provePinnedRecovery')(function* provePinnedRecovery(
           mode: (typeof pinModes)[number],
@@ -996,12 +1000,15 @@ it.live(
           );
           const [unsent] = yield* pinnedMemberships(pinOnlyJob.jobId);
           assert.isDefined(unsent);
+          const releaseCase = mode === 'operator_release' || mode === 'unpinned_release';
           if (mode !== 'first_group_route') {
-            // Stop at the native claim/dispatch boundary: use the actual delivery and public request
-            // identity, then make no Commerce call. No invocation, receipt or outcome is seeded.
             yield* matchTestCoreOutbox(fixture.snapshot.composition.revision).pipe(
               Effect.provideService(PgClient.PgClient, runtimeClient),
             );
+          }
+          if (mode !== 'first_group_route' && mode !== 'unpinned_release') {
+            // Stop at the native claim/dispatch boundary: use the actual delivery and public request
+            // identity, then make no Commerce call. No invocation, receipt or outcome is seeded.
             const [delivery] = yield* admin<{
               id: string;
             }>`select d.outbox_delivery_id as id from core.outbox_deliveries d join core.outbox_messages m using(outbox_message_id) where m.tenant_id=${tenantId} and m.payload_json->>'jobId'=${pinOnlyJob.jobId} and d.worker_key=${customerWorkerKey}`;
@@ -1082,7 +1089,7 @@ it.live(
                 ).toEqual([{ outcome: 'SOURCE_AUTHORITY_DENIED' }]);
               }),
             );
-          } else if (mode === 'operator_release') {
+          } else if (releaseCase) {
             const [delivery] = yield* admin<{
               id: string;
               message: string;
@@ -1099,9 +1106,19 @@ it.live(
             );
             yield* exhausted.child.kill();
             yield* exhausted.child.exitCode;
+            if (mode === 'unpinned_release') {
+              expect(
+                yield* admin`select state,owner_executor_principal_id,owner_request_hash from symmy_integration.job_effects where effect_id=${unsent.effectId}`,
+              ).toEqual([{ owner_executor_principal_id: null, owner_request_hash: null, state: 'planned' }]);
+            }
             const release = releaseMembershipDelivery(environment, tenantId, delivery.message, customerWorkerKey);
             expect((yield* release).code).not.toBe(0);
-            const replacement = yield* changeMembershipRoute(environment, replaceRequest, 'replace', yield* routeToken);
+            const replacement = yield* changeMembershipRoute(
+              environment,
+              yield* replaceRequest(`ERP_REENROLLED_${  mode}`),
+              'replace',
+              yield* routeToken,
+            );
             expect(replacement.errors).toContain('outstanding_work');
             yield* deactivate;
             // No original delivery is running: the audited operator transition settled the pin itself.
@@ -1114,15 +1131,18 @@ it.live(
           }
           const recoveringPin = yield* recoveryWorker(`ERP_PIN_ONLY_${mode}`);
           expect(yield* settledStatus(unsent.effectId)).toEqual([{ status: 'denied' }]);
-          expect(yield* refusalFor(unsent.effectId)).toEqual(
-            mode === 'operator_release' ? [] : [{ kind: 'rejection' }],
-          );
+          expect(yield* refusalFor(unsent.effectId)).toEqual(releaseCase ? [] : [{ kind: 'rejection' }]);
           expect(yield* receiptsFor(unsent.effectId)).toEqual([]);
           expect(yield* purge(pinOnlyJob.jobId)).toEqual([{ status: 'PURGED' }]);
-          if (mode === 'operator_release') {
-            const restored = yield* changeMembershipRoute(environment, replaceRequest, 'replace', yield* routeToken);
+          if (releaseCase) {
+            const restored = yield* changeMembershipRoute(
+              environment,
+              yield* replaceRequest(`ERP_REENROLLED_${  mode}`),
+              'replace',
+              yield* routeToken,
+            );
             expect(restored.code, restored.errors).toBe(0);
-            const followingResponse = yield* submit(selectedCode, 'ERP_SUCCESSOR_AFTER_REPLACEMENT');
+            const followingResponse = yield* submit(selectedCode, `ERP_SUCCESSOR_AFTER_${mode}`);
             expect(followingResponse.status).toBe(202);
             const job = yield* followingResponse.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)));
             const [following] = yield* pinnedMemberships(job.jobId);
@@ -1135,13 +1155,84 @@ it.live(
           yield* recoveringPin.child.exitCode;
           if (mode === 'customer_grant') {
             yield* enrollCustomerGrant();
-          } else if (mode !== 'operator_release') {
+          } else if (!releaseCase) {
             expect(yield* setRouteActive(true)).toHaveLength(1);
           }
         });
         for (const mode of pinModes) {
           yield* provePinnedRecovery(mode);
         }
+        // Let the genuine owner path run with positive eligibility and a different persisted Core key.
+        // Only the key changes in this disposable database, not the admission, attestation, receipt or outcome.
+        const wrongResponse = yield* submit(selectedCode, 'ERP_WRONG_NATIVE_KEY');
+        expect(wrongResponse.status).toBe(202);
+        const wrongJob = yield* wrongResponse.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)));
+        const [wrong] = yield* pinnedMemberships(wrongJob.jobId);
+        assert.isDefined(wrong);
+        yield* admin`create function public.erp_fixture_wrong_key() returns trigger language plpgsql as $$ begin new.idempotency_key := 'fixture-wrong-' || new.idempotency_key; return new; end $$`;
+        yield* admin`create trigger erp_fixture_wrong_key before insert on core.action_invocations for each row when (new.action_key='commerce.customer-context.apply-customer-group-membership-source') execute function public.erp_fixture_wrong_key()`;
+        const wrongWorker = yield* recoveryWorker('ERP_WRONG_KEY');
+        yield* observeCustomerFixtureUntil(
+          admin<{
+            kind: string;
+          }>`select committed_reply_json->>'kind' as kind from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and principal_id=${systemId} and idempotency_key=${`fixture-wrong-${  wrong.effectId}`}`,
+          ([row]) => row?.kind === 'rejection',
+        );
+        yield* wrongWorker.child.kill();
+        yield* wrongWorker.child.exitCode;
+        expect(yield* receiptsFor(wrong.effectId)).toEqual([]);
+        yield* admin`drop trigger erp_fixture_wrong_key on core.action_invocations`;
+        yield* deactivate;
+        expect(yield* settledStatus(wrong.effectId)).toEqual([{ status: 'denied' }]);
+        const reopened = yield* changeMembershipRoute(
+          environment,
+          yield* replaceRequest('ERP_INFLIGHT'),
+          'replace',
+          yield* routeToken,
+        );
+        expect(reopened.code, reopened.errors).toBe(0);
+
+        const inFlightResponse = yield* submit(selectedCode, 'ERP_SUCCESS_AT_FENCE');
+        expect(inFlightResponse.status).toBe(202);
+        const inFlightJob = yield* inFlightResponse.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)),
+        );
+        const [inFlight] = yield* pinnedMemberships(inFlightJob.jobId);
+        assert.isDefined(inFlight);
+        const beforeReceipt = yield* holdLock(
+          admin,
+          admin`lock table commerce_customer_context.customer_group_membership_source_receipts in share mode`,
+        );
+        const inFlightWorker = yield* recoveryWorker('ERP_FENCE_SUCCESS');
+        yield* beforeReceipt.waitForPeer;
+        // The original claim can no longer acknowledge; only the audited operator can consume this commit.
+        expect(
+          yield* admin`update symmy_integration.job_effects set lease_until=clock_timestamp()-interval '1 second' where effect_id=${inFlight.effectId} and state='attempting' and owner_request_hash is not null returning effect_id`,
+        ).toHaveLength(1);
+        // An unrelated principal owns a separate Core key. Its invocation is not evidence of an owner write.
+        yield* admin`insert into core.action_invocations(tenant_id,legal_entity_id,principal_id,action_key,idempotency_key,status,request_hash) values(${tenantId},${legalEntityId},${integration.principalId},${membershipActionKey},${inFlight.effectId},'received',repeat('0',64))`;
+        const closing = yield* Effect.forkScoped(deactivate);
+        // Observe the actual lock chain: operator -> Commerce writer -> receipt barrier.
+        yield* observeCustomerFixtureUntil(
+          admin<{
+            waiting: boolean;
+          }>`select exists(select from pg_stat_activity commerce join pg_stat_activity closer on commerce.pid=any(pg_blocking_pids(closer.pid)) where ${beforeReceipt.pid}=any(pg_blocking_pids(commerce.pid)) and closer.query ilike '%job_routes%') as waiting`,
+          ([row]) => row?.waiting === true,
+        );
+        yield* beforeReceipt.release;
+        yield* Fiber.join(closing);
+        expect(yield* settledStatus(inFlight.effectId)).toEqual([{ status: 'accepted_no_change' }]);
+        expect((yield* originalInvocation(inFlight.effectId)).principalId).toBe(systemId);
+        expect(yield* receiptsFor(inFlight.effectId)).toHaveLength(1);
+        yield* inFlightWorker.child.kill();
+        yield* inFlightWorker.child.exitCode;
+        const afterCommit = yield* changeMembershipRoute(
+          environment,
+          yield* replaceRequest('ERP_AFTER_FENCED_SUCCESS'),
+          'replace',
+          yield* routeToken,
+        );
+        expect(afterCommit.code, afterCommit.errors).toBe(0);
         const probe = yield* submit(selectedCode, 'INTERNAL_VERIFIED_CUSTOMER_BEFORE_RETIREMENT');
         expect(probe.status).toBe(202);
         const prepared = yield* probe.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)));
@@ -1279,9 +1370,27 @@ it.live(
         expect(
           yield* admin`select status from core.access_workload_bindings where tenant_id=${tenantId} and principal_id=${systemId} and workload_key=${customerWorkerKey}`,
         ).toEqual([{ status: 'active' }]);
+        const submitterControl = makeOwnedSymmySubmitWorkloadControlNative({
+          integrationPrincipalId: integration.principalId,
+          operatorPrincipalId: integration.issuerPrincipalId,
+          operatorProviderUserId: shell.providerUserId,
+          ownedDatabase: isolated,
+          purpose: governancePurpose,
+          tenantId,
+        });
+        const beforeFence = yield* submitterControl;
+        yield* beforeFence.revoke().pipe(Effect.flip);
+        expect(
+          yield* admin`select status from core.access_workload_bindings where binding_id=${beforeFence.originalBinding.bindingId}`,
+        ).toEqual([{ status: 'active' }]);
         yield* admin`drop trigger erp_fixture_lose_settlement on symmy_integration.job_effects`;
         yield* deactivate;
         expect(yield* settlement(next.jobId)).toEqual([{ state: 'settled', status: 'denied' }]);
+        const afterFence = yield* submitterControl;
+        yield* afterFence.revoke();
+        expect(
+          yield* admin`select status from core.access_workload_bindings where binding_id=${afterFence.originalBinding.bindingId}`,
+        ).toEqual([{ status: 'revoked' }]);
         const ended = yield* shell.changeFixtureSystemWorkloadEnrollment({
           idempotencyKey: 'ERP_END_RECONCILED',
           payload: workloadChange('END'),
@@ -1302,8 +1411,8 @@ it.live(
         );
         expect(successorExecutor).not.toBe(systemId);
         expect(yield* purge(next.jobId)).toEqual([{ status: 'PURGED' }]);
-        // The queued successor belongs to a closed epoch. The new worker can progress to its own
-        // terminal refusal without impersonating the archived executor or replaying its predecessor.
+        // The operator already settled the unpinned successor in the closed epoch. A new worker
+        // observes that terminal refusal without impersonating either retired principal.
         const replacementWorker = yield* recoveryWorker('ERP_NEW_EXECUTOR');
         expect(
           yield* observeCustomerFixtureUntil(settlement(successor.jobId), ([row]) => row?.state === 'settled'),
@@ -1318,7 +1427,7 @@ it.live(
         const [writes] = yield* admin<{
           count: number;
         }>`select count(*)::integer as count from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and status='succeeded' and committed_reply_json->>'kind'='result'`;
-        expect(writes?.count).toBe(3);
+        expect(writes?.count).toBe(5);
         yield* Effect.logInfo(
           'INTERNAL_C14 selected Membership route settled one actual native ASSIGN with exact original receipt',
         );
