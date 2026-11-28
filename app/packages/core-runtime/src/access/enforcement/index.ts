@@ -82,6 +82,7 @@ export { readScopedAdmittedWorkload } from './workload-admission.ts';
 export {
   openScopedSourceExecutionFence,
   cancelScopedSourceExecutionFence,
+  readPermanentSourceExecutionFence,
 } from '../workloads/source-execution-fence.ts';
 
 export { requireScopedSourceExecutionFenceOpen } from '../workloads/source-execution-fence.ts';

@@ -20,6 +20,7 @@ const sourceExecutionGateAdminSignatures = [
   'trust.publish_source_execution_gate(uuid,uuid,text,uuid,uuid,text,text,boolean,boolean)',
 ];
 const cancelSourceExecutionFenceSignature = 'trust.cancel_source_execution_fence(uuid,uuid)';
+const permanentFenceSignature = 'trust.source_execution_permanently_fenced(uuid,uuid)';
 const lockSourceExecutionFenceSignature = 'trust.lock_source_execution_fence(uuid,uuid)';
 const readSourceExecutionFenceSignature = 'trust.read_source_execution_fence(uuid,uuid)';
 const registeredWorkloadDeliverySignature = 'trust.registered_workload_delivery_is_active(uuid,text,text,text,uuid)';
@@ -28,6 +29,7 @@ const sharedRuntimeTrustRoutines = [
   openSourceExecutionFenceSignature,
   openGatedSourceExecutionFenceSignature,
   cancelSourceExecutionFenceSignature,
+  permanentFenceSignature,
   lockSourceExecutionFenceSignature,
   readSourceExecutionFenceSignature,
   registeredWorkloadDeliverySignature,
@@ -196,7 +198,8 @@ it('derives trust routine executors from the identity flags', () => {
     } else if (
       routine.signature === openSourceExecutionFenceSignature ||
       routine.signature === openGatedSourceExecutionFenceSignature ||
-      routine.signature === cancelSourceExecutionFenceSignature
+      routine.signature === cancelSourceExecutionFenceSignature ||
+      routine.signature === permanentFenceSignature
     ) {
       expect(executors, routine.signature).toEqual(['ontos_runtime']);
       expect(routine.securityDefiner).toBe(true);
@@ -218,6 +221,7 @@ it('derives trust routine executors from the identity flags', () => {
     openGatedSourceExecutionFenceSignature,
     ...sourceExecutionGateAdminSignatures,
     cancelSourceExecutionFenceSignature,
+    permanentFenceSignature,
     lockSourceExecutionFenceSignature,
     readSourceExecutionFenceSignature,
     registeredWorkloadDeliverySignature,

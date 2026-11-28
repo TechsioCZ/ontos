@@ -507,6 +507,7 @@ const input = (): SymmyEffectAdapterInput => ({
       peer.factReads += 1;
       return Option.fromNullishOr(peer.fact);
     }),
+  readPermanentOwnerFence: Effect.succeed(false),
   recordInvocationId: () => Effect.void,
   recordOwnerReceipt: () => Effect.void,
   recordOwnerRequest: ({ authContextRef, requestHash }) =>
@@ -2961,12 +2962,30 @@ it.effect('settles reclaimed ERP work only from its exact fenced terminal fact',
       selector: membershipSelector,
     };
     const pinned = yield* withOriginalRequest(claimed);
+    assert(pinned.context !== undefined);
     reset();
     expect(yield* adapter.recover({ ...claimed, canExecuteNewEffects: false })).toMatchObject({
       outcome: { status: 'denied' },
       status: 'settled',
     });
     expect(yield* adapter.recover({ ...pinned, canExecuteNewEffects: false })).toEqual({ status: 'unavailable' });
+    for (const fact of [null, { actionInvocationId: invocationId, status: 'running' }]) {
+      peer.fact = fact;
+      expect(yield* adapter.recover({ ...pinned, readPermanentOwnerFence: Effect.succeed(true) })).toMatchObject({
+        outcome: { status: 'denied' },
+        status: 'settled',
+      });
+    }
+    expect(
+      yield* adapter.recover({
+        ...pinned,
+        canExecuteNewEffects: false,
+        readPermanentOwnerFence: Effect.sync(() => {
+          peer.fact = { actionInvocationId: invocationId, sourceEffectOutcome: 'changed', status: 'succeeded' };
+          return true;
+        }),
+      }),
+    ).toMatchObject({ outcome: { status: 'accepted_change' }, status: 'settled' });
     peer.fact = { actionInvocationId: invocationId, status: 'rejected' };
     expect(yield* adapter.recover({ ...pinned, canExecuteNewEffects: false })).toMatchObject({
       outcome: { status: 'denied' },
