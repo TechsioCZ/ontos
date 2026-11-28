@@ -923,7 +923,7 @@ it.live(
         const runtimeClient = yield* PgClient.make({
           url: Redacted.make(isolated.connections.runtime.connectionString),
         });
-        const settledDenial = (effectId: string) =>
+        const settledStatus = (effectId: string) =>
           observeCustomerFixtureUntil(
             admin<{
               status: string;
@@ -933,7 +933,16 @@ it.live(
         const refusalFor = (effectId: string) =>
           admin`select committed_reply_json->>'kind' as kind from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and idempotency_key=${effectId}`;
         const pinOnlyGrant = yield* enrollCustomerGrant();
-        for (const mode of ['customer_grant', 'group_route', 'membership_route', 'first_group_route'] as const) {
+        const pinModes = [
+          'customer_grant',
+          'group_route',
+          'membership_route',
+          'first_group_route',
+          'replaced_enrollment',
+        ] as const;
+        const provePinnedRecovery = Effect.fn('SymmyC14Membership.provePinnedRecovery')(function* provePinnedRecovery(
+          mode: (typeof pinModes)[number],
+        ) {
           const pinOnlyResponse = yield* submit(selectedCode, `INTERNAL_ERP_PIN_BEFORE_SEND_${mode}`);
           expect(pinOnlyResponse.status).toBe(202);
           const pinOnlyJob = yield* pinOnlyResponse.json.pipe(
@@ -1027,22 +1036,46 @@ it.live(
                 ).toEqual([{ outcome: 'SOURCE_AUTHORITY_DENIED' }]);
               }),
             );
+          } else if (mode === 'replaced_enrollment') {
+            // The Symmy publication trigger rotates Core's epoch, not just the route's active bit.
+            expect(
+              yield* admin`update symmy_integration.job_routes set route_revision='ERP_REPLACED' where tenant_id=${tenantId} and route_id=${memberRouteId} returning route_id`,
+            ).toHaveLength(1);
           } else {
             // Pause exactly one native Commerce route; both Privacy grants are positive.
             expect(yield* setRouteActive(false)).toHaveLength(1);
           }
           const recoveringPin = yield* recoveryWorker(`ERP_PIN_ONLY_${mode}`);
-          expect(yield* settledDenial(unsent.effectId)).toEqual([{ status: 'denied' }]);
-          expect(yield* refusalFor(unsent.effectId)).toEqual([{ kind: 'rejection' }]);
+          expect(yield* settledStatus(unsent.effectId)).toEqual([{ status: 'denied' }]);
+          expect(yield* refusalFor(unsent.effectId)).toEqual(
+            mode === 'replaced_enrollment' ? [] : [{ kind: 'rejection' }],
+          );
           expect(yield* receiptsFor(unsent.effectId)).toEqual([]);
           expect(yield* purge(pinOnlyJob.jobId)).toEqual([{ status: 'PURGED' }]);
+          if (mode === 'replaced_enrollment') {
+            // Re-enroll the same route shape; the old epoch stays dead while the next order can commit.
+            expect(
+              yield* admin`update symmy_integration.job_routes set route_revision=${internalSyncSource.routeRevision} where tenant_id=${tenantId} and route_id=${memberRouteId} returning route_id`,
+            ).toHaveLength(1);
+            const followingResponse = yield* submit(selectedCode, 'ERP_SUCCESSOR_AFTER_REPLACEMENT');
+            expect(followingResponse.status).toBe(202);
+            const job = yield* followingResponse.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema)));
+            const [following] = yield* pinnedMemberships(job.jobId);
+            assert.isDefined(following);
+            expect(following.payload.source.order).toBe(unsent.payload.source.order + 1);
+            expect(yield* settledStatus(following.effectId)).toEqual([{ status: 'accepted_no_change' }]);
+            expect(yield* receiptsFor(following.effectId)).toHaveLength(1);
+          }
           yield* recoveringPin.child.kill();
           yield* recoveringPin.child.exitCode;
           if (mode === 'customer_grant') {
             yield* enrollCustomerGrant();
-          } else {
+          } else if (mode !== 'replaced_enrollment') {
             expect(yield* setRouteActive(true)).toHaveLength(1);
           }
+        });
+        for (const mode of pinModes) {
+          yield* provePinnedRecovery(mode);
         }
         const probe = yield* submit(selectedCode, 'INTERNAL_VERIFIED_CUSTOMER_BEFORE_RETIREMENT');
         expect(probe.status).toBe(202);
