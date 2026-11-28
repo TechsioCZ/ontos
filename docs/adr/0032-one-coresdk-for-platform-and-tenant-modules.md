@@ -110,12 +110,16 @@ under Open points.
      Every Module Audience publishes the same standard Published Events, such as a member
      registering, signing in, or being removed, which any analytics Module can consume.
 
-   The first CoreSDK version targets this capability for any Module. Whether it ships then or with
-   the first non-staff host remains open. Commerce owns a separate realm for Commerce Portal
-   Accounts today ([ADR-0017](0017-commerce-application-boundaries.md),
+   The first CoreSDK version includes this capability for any Module. In round 7, the Product Owner
+   confirmed that acceptance includes a working non-staff journey: a person registers, signs in,
+   uses an authorized Module operation, and signs out without gaining staff access. A small proving
+   fixture provides that journey outside the staff Shell. It does not add a production game, build
+   the Vibe Module, or require Channel Applications to migrate first. The host is engineering work,
+   not a reason to omit the journey.
+
+   Commerce owns a separate realm for Commerce Portal Accounts today
+   ([ADR-0017](0017-commerce-application-boundaries.md),
    [ADR-0014](0014-authenticated-principal-session.md)); it moves onto a Module Audience later.
-   The first non-staff interface host and the Module that proves this capability remain open.
-   The staff Shell alone does not provide an interface host for Audience members.
 
 ### Platform and Tenant Modules
 
@@ -164,8 +168,8 @@ under Open points.
       its own or waits until an operator applies it. In the presets, the production channel waits
       and the beta and latest channels follow on their own. Whichever setting a channel has, Core
       first runs the compatibility check of this decision; a version that fails it is not moved into
-      the channel, and the operator is warned. A version that needs a further migration always fails
-      that check and goes live the other way, by replacing every older version. Enabling a channel
+      the channel, and the operator is warned. A version that needs a further migration or has an
+      incompatible contract instead requires a Coordinated Cutover. Enabling a channel
       to follow is an explicit operator authorization. Each automatic move is a separately validated,
       audited promotion that records that authorization and the old and new selection revisions.
     - An operator with permission can select a Release Channel or a single Module version for
@@ -192,8 +196,13 @@ under Open points.
       foundations. Channels keep their source-version selections but receive new build identities
       through one validated composition move. An Environment never admits builds from two CoreSDK
       versions together. Artifact retention does not authorize execution against the outgoing
-      CoreSDK after the move. Settlement of work pinned to that CoreSDK, including callbacks, must
-      be defined before such a move can be implemented. That procedure remains an open point.
+      CoreSDK after the move. Work pinned to it, including callbacks and uncertain external effects,
+      must be safely settled or transferred through an explicitly supported handover before the move.
+      Rebuilding source does not establish that handover. If Core cannot establish a safe transition,
+      it postpones the upgrade, keeps the current CoreSDK active, and shows the operator the specific
+      blockers. There is no force option that abandons ownership or repeats a possible external
+      effect. This does not require every long-running workflow to finish when a supported safe
+      handover exists. The scope of handover support in the first version remains open.
       Tenant Module failures follow decision 16.
     - The trusted build records the ordered migration identities and content hashes, the CoreSDK
       and shared-foundation versions, and the provided and required contracts. The record covers
@@ -206,9 +215,15 @@ under Open points.
       histories match and each build accepts the other's declared outputs and shared stored formats.
       The check is limited to a mechanically comparable contract vocabulary. Opaque or changed
       checks that Core cannot compare fail closed, with no operator override. This proves declared
-      compatibility, not equivalent business behavior. A version that needs a further migration
-      instead replaces every older version. Core closes old admission and drains, cancels, or
-      explicitly reconciles outstanding work before that migration. It never silently reassigns
+      compatibility, not equivalent business behavior.
+    - A Coordinated Cutover is the separate release path for a version that needs further migrations
+      or has incompatible contracts, even when its database migrations are unchanged. The Product
+      Owner accepted this path in round 7. An operator explicitly approves a validated replacement
+      of the complete affected selection. Old admission closes before the new selection serves
+      work. Core drains, safely cancels, or explicitly reconciles outstanding work, and applies any
+      required migrations before admitting the replacement. This is a controlled interruption,
+      never side-by-side execution of incompatible versions. It does not override the compatibility
+      check or arrive through an automatically following channel. Core never silently reassigns
       work that may already have produced an external effect.
     - A switch can move a Module's server code as well as its browser code. Core resolves one
       admitted, immutable selection at ingress and carries it through nested calls, durable work,
@@ -229,23 +244,26 @@ under Open points.
       - A compatible version is offered. The document keeps working, and the new version applies
         when the person accepts it. If they have not accepted it, it applies on its own the next
         time they navigate to another page, as long as no form holds unsaved input.
-      - When the new version needs a database migration that the loaded version does not, the
-        replacement is mandatory rather than offered, because the old code cannot talk to the
-        migrated server. The person is warned first, what they have entered is saved, and the
-        running version is replaced. The saved draft is retained for restoration under the policy
-        below.
+      - When a Coordinated Cutover retires the loaded selection, the replacement is mandatory
+        rather than offered. This includes a breaking contract with unchanged database migrations:
+        the old code cannot keep submitting to the replacement server. The person is warned first,
+        what they have entered is saved, and the running version is replaced. The saved draft is
+        retained for restoration under the policy below.
       - What a person has entered in a form is kept because it lives in the form model of the
         CoreSDK, outside the Module's components. Every Module form uses that form model, and a lint
         rule enforces it. State that a component keeps only for itself, such as a scroll position or
         an open menu, is not kept.
-      - When a form differs between versions, preserving its draft is separate from restoring it
-        into the new form. The target is to restore surviving fields and tell the person which
-        fields were dropped. A surviving field's name alone does not prove that its value is valid
-        or has the same meaning. The policy for changed or invalid fields remains an open point.
+      - A Form Draft preserves entered values separately from restoring them into a new form. In
+        round 7, the Product Owner chose to restore only entries that can be safely interpreted and
+        validated. A matching field name alone is insufficient. Other non-sensitive entries remain
+        in a recoverable Form Draft for that person and Tenant, with an explanation of what needs
+        attention. The person can review, copy, or deliberately discard them. OntOS never silently
+        discards, reinterprets, or submits those entries. Passwords and other excluded sensitive
+        fields are not persisted. Storage location and retention remain open.
       - A new CoreSDK version cannot be taken in place, because the shared foundations of decision
-        14 cannot be exchanged inside a live document. The document reloads itself and restores what
-        was entered in the same way. Passwords and similar fields are excluded from what is stored
-        for that reload.
+        14 cannot be exchanged inside a live document. The document reloads itself and restores
+        eligible entries under the same Form Draft policy. Passwords and similar fields are excluded
+        from what is stored for that reload.
       - The Shell prepares the complete target selection before exposing any of it. CoreSDK pauses
         submissions, preserves drafts, finishes or cancels old work, disposes old scopes, fences late
         results, unmounts the old interface, and mounts the new selection before work resumes. A
@@ -297,7 +315,9 @@ under Open points.
     tagging module, for labels that staff put on other Modules' records. It proves the two extension
     points of decision 10 and attaching to any Module's Resources by ResourceRef. Tagging owns its
     tag Resources and associations. A ResourceRef does not modify the referenced Module's Resource
-    or create a third extension point.
+    or create a third extension point. A separate, small Module Audience fixture proves the non-staff
+    journey of decision 8. It is acceptance evidence for a CoreSDK capability, not a fourth production
+    Module or a migration of the Commerce Portal.
 
     The following engineering proofs qualify the design without changing that migration order:
     - Before deleting the current representations, a standalone declaration project uses Catalog's
@@ -392,19 +412,16 @@ the Product Owner.
 
 These are not decided yet. They are listed so that no reader takes the decisions above as complete.
 
-- How form entries are restored when a surviving field changes type or meaning, or fails validation
-  under the new version (decision 15). The saved draft is not proof that it can be restored into a
-  changed form. The design must not promise lossless restoration before this policy is settled.
-- Which interface host and proving Module serve Module Audience members in the first CoreSDK
-  version, or whether the capability arrives with the first non-staff host instead (decision 8).
-- How outstanding operations pinned to the previous CoreSDK version are settled during a CoreSDK
-  upgrade, including one without database migrations. The procedure must preserve effect ownership
-  without silently moving retries or callbacks to rebuilt code. Keeping an artifact is not
-  permission to execute it under an incompatible CoreSDK.
-- Whether a version with the same migrations but an incompatible public contract can ever use a
-  coordinated replacement, and what happens to open documents then (decision 15). Selection and
-  side-by-side operation are refused under the compatibility rule; no alternative cutover is
-  defined by this proposal.
+- Whether recoverable Form Drafts stay on one browser or are available across devices, and how long
+  OntOS retains them (decision 15). Safe restoration and preservation of the remaining non-sensitive
+  entries are settled in round 7.
+- Whether the first CoreSDK version supports a versioned handover of outstanding work or initially
+  requires that work to be settled before an upgrade. The round 7 rule is settled: without a proven
+  safe transition, the current CoreSDK stays active and the operator sees the blockers. No force
+  option abandons ownership or risks repeating an external effect.
+
+The following remain deferred beyond the initial CoreSDK delivery:
+
 - How A/B tests and gradual rollout are modelled (decision 15).
 - When the Commerce Portal realm moves onto a Module Audience.
 - For Tenant Modules, later: where their source lives (the Product Owner leans towards files that
@@ -492,8 +509,8 @@ compared before the council chose.
     and rejects runtime hot-swap because it can silently change the code serving an active document.
     Decision 15 replaces that rule. The person is shown that a new version exists, and the running
     version is replaced inside the open document: when the person accepts it, at their next
-    navigation for a compatible version if no form has unsaved input, and always for a version that
-    needs a further migration.
+    navigation for a compatible version if no form has unsaved input, and always when a Coordinated
+    Cutover retires the loaded selection, including a breaking contract without further migrations.
     Decision 15 keeps one part of ADR-0020's intent: a document never runs a mix of two selections.
     On acceptance, the matching rules in `app/docs/architecture/DEPLOYMENT.md`,
     `app/docs/architecture/MODULE_ENTRYPOINTS.md`, and `app/docs/architecture/MICROVERTICALS.md`
