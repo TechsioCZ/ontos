@@ -429,11 +429,15 @@ it.effect(
         strandedWork: { admissions: [], jobs: [], listedAll: true },
       });
       const stoppedAgainAt = tokenOf(stoppedAgain);
-      expect(yield* gate).toEqual({ ...beforeStop, active: false });
+      const stoppedAgainGate = yield* gate;
+      expect(stoppedAgainGate).toMatchObject({ active: false, revision: beforeStop.revision });
+      // Every route stop retires its admission epoch, including products: restoring it cannot revive old fences.
+      expect(stoppedAgainGate.epoch).not.toBe(beforeStop.epoch);
       expect(yield* run({ change: deactivateAt(restoredAt), request: v1, run: operator })).toMatchObject({
         changeToken: stoppedAgainAt,
         outcome: 'unchanged',
       });
+      expect(yield* gate).toEqual(stoppedAgainGate);
       // Every state of the route carried a token of its own.
       expect(new Set([enrolledAt, stoppedAt, replacedAt, restoredAt, stoppedAgainAt]).size).toBe(5);
 

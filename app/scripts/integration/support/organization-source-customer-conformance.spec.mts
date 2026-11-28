@@ -42,6 +42,7 @@ import {
   CustomerProfileOrganizationIcoFactsHistoricalIdentitySchema,
 } from '@app/commerce-customer-context/api/customer-profile-organization-ico-facts';
 import { randomUUID } from 'node:crypto';
+import { registerSystemWorkload } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
 import { GatewayForbiddenProblemSchema } from '@app/shared-contracts';
 import { observeAcceptedEffectIdNativeFixture } from '@app/symmy-integration/testing/accepted-effect-native';
@@ -83,6 +84,7 @@ import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect } from 'effect-rstest';
 import { makeOrganizationSourceCustomerOwnerFixture } from './organization-source-customer-owner-fixture.mts';
+import { customerWorkerKey } from './symmy-c14-customer-rules.mts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -445,6 +447,7 @@ const runKnownOrganizationFollowup = Effect.fn('OrganizationSourceCustomer.known
       sourceNamespace: manager.sourceNamespace,
       tenantId: fixture.tenantId,
     }),
+    worker: registerSystemWorkload({ jobKey: customerWorkerKey }),
   });
   const membership = yield* Schema.decodeUnknownEffect(OrganizationMembershipSourcePayloadSchema)({
     effectiveAt: DateTime.formatIso(yield* DateTime.now),
