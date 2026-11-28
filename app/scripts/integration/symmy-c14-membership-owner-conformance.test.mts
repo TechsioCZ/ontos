@@ -9,6 +9,7 @@ import { seedCustomerGroupMembershipSourceAuthority } from '@app/commerce-custom
 import { seedCustomerGroupSourceAuthority } from '@app/commerce-customer-context/testing/customer-group-source-authority';
 import { observeCustomerGroupSourceNativeFixture } from '@app/commerce-customer-context/testing/customer-group-source-observation';
 import { applyCustomerGroupMembershipSourceRequestIdentity } from '@app/commerce-customer-context/domain/native-action-request-identity';
+import { registerSystemWorkload } from '@app/core-runtime';
 import { computeActionRequestHash } from '@app/core-runtime/access/enforcement';
 import { matchTestCoreOutbox, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeOwnedSymmySubmitWorkloadControlNative } from '@app/core-runtime/testing/workload-binding-native';
@@ -229,6 +230,7 @@ it.live(
             sourceNamespace: membershipSource.namespace,
             tenantId,
           },
+          worker: registerSystemWorkload({ jobKey: customerWorkerKey }),
         });
         // The group route enrolls the create and the definition read that fences each public group on the owner.
         const groupConfiguration = yield* Schema.decodeUnknownEffect(SymmyRouteExecutionConfigurationSchema)({
@@ -1115,7 +1117,7 @@ it.live(
             expect((yield* release).code).not.toBe(0);
             const replacement = yield* changeMembershipRoute(
               environment,
-              yield* replaceRequest(`ERP_REENROLLED_${  mode}`),
+              yield* replaceRequest(`ERP_REENROLLED_${mode}`),
               'replace',
               yield* routeToken,
             );
@@ -1137,7 +1139,7 @@ it.live(
           if (releaseCase) {
             const restored = yield* changeMembershipRoute(
               environment,
-              yield* replaceRequest(`ERP_REENROLLED_${  mode}`),
+              yield* replaceRequest(`ERP_REENROLLED_${mode}`),
               'replace',
               yield* routeToken,
             );
@@ -1172,10 +1174,11 @@ it.live(
         yield* admin`create function public.erp_fixture_wrong_key() returns trigger language plpgsql as $$ begin new.idempotency_key := 'fixture-wrong-' || new.idempotency_key; return new; end $$`;
         yield* admin`create trigger erp_fixture_wrong_key before insert on core.action_invocations for each row when (new.action_key='commerce.customer-context.apply-customer-group-membership-source') execute function public.erp_fixture_wrong_key()`;
         const wrongWorker = yield* recoveryWorker('ERP_WRONG_KEY');
+        const wrongIdempotencyKey = `fixture-wrong-${wrong.effectId}`;
         yield* observeCustomerFixtureUntil(
           admin<{
             kind: string;
-          }>`select committed_reply_json->>'kind' as kind from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and principal_id=${systemId} and idempotency_key=${`fixture-wrong-${  wrong.effectId}`}`,
+          }>`select committed_reply_json->>'kind' as kind from core.action_invocations where tenant_id=${tenantId} and action_key=${membershipActionKey} and principal_id=${systemId} and idempotency_key=${wrongIdempotencyKey}`,
           ([row]) => row?.kind === 'rejection',
         );
         yield* wrongWorker.child.kill();

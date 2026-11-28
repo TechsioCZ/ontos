@@ -50,6 +50,7 @@ const openDatabase = (connectionString: string) =>
       makeWithDefaults({ relations: symmyIntegrationRelations }).pipe(Effect.provideService(PgClient.PgClient, client)),
     ),
   );
+type FixtureTransaction = Parameters<Parameters<Effect.Success<ReturnType<typeof openDatabase>>['transaction']>[0]>[0];
 const makeScope = (tenantId: string, principalId: string, legalEntityId: string): OperationalScope => ({
   ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
     authBindingId: crypto.randomUUID(),
@@ -66,11 +67,13 @@ const makeScope = (tenantId: string, principalId: string, legalEntityId: string)
 const inScope = <A, E>(
   connectionString: string,
   scope: OperationalScope,
-  run: (transaction: ScopedTransactionExecutor) => Effect.Effect<A, E>,
+  run: (transaction: ScopedTransactionExecutor, native: FixtureTransaction) => Effect.Effect<A, E>,
 ) =>
   openDatabase(connectionString).pipe(
     Effect.flatMap((database) =>
-      database.transaction((transaction) => installOperationalScope(transaction, scope).pipe(Effect.flatMap(run))),
+      database.transaction((transaction) =>
+        installOperationalScope(transaction, scope).pipe(Effect.flatMap((scoped) => run(scoped, transaction))),
+      ),
     ),
     Effect.scoped,
   );
@@ -259,6 +262,13 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
       const legalEntityId = crypto.randomUUID();
       const principalId = crypto.randomUUID();
       const scope = makeScope(tenantId, principalId, legalEntityId);
+      // Core admission and route-gate facts belong to the same active tenant, ingress principal and company.
+      yield* admin.execute(sql`insert into core.tenants(tenant_id,name,slug,status,default_locale)
+        values(${tenantId}::uuid,'Membership order fixture',${tenantId},'active','en')`);
+      yield* admin.execute(sql`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
+        values(${principalId}::uuid,${tenantId}::uuid,'integration','active','Membership order ingress')`);
+      yield* admin.execute(sql`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
+        values(${legalEntityId}::uuid,${tenantId}::uuid,'Membership order company','CZ',${legalEntityId},'active')`);
       const profileId = crypto.randomUUID();
       // Three ERP membership routes, each selecting another group, share the membership source of one issuer. A
       // fourth route of the same kind keeps the contract it always had, for memberships its callers order themselves.
@@ -296,8 +306,9 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
       yield* admin
         .insert(symmyJobRoutes)
         .values(routeRow('internal', routeIds.internal, [internalContract], internalNamespace));
-      const scoped = <A, E>(run: (transaction: ScopedTransactionExecutor) => Effect.Effect<A, E>) =>
-        inScope(connections.runtime.connectionString, scope, run);
+      const scoped = <A, E>(
+        run: (transaction: ScopedTransactionExecutor, native: FixtureTransaction) => Effect.Effect<A, E>,
+      ) => inScope(connections.runtime.connectionString, scope, run);
       /** One membership effect of a job, pinned exactly as the admission pins it. */
       const membershipEffect = (
         routeCode: keyof typeof routeIds,
@@ -362,7 +373,7 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
       };
       /** Inserts one admitted job with its one effect, as the admission does after it pinned the plan. */
       const insertJob = (
-        writer: Pick<ScopedTransactionExecutor, 'insert'>,
+        writer: Pick<FixtureTransaction, 'insert' | 'execute'>,
         routeCode: keyof typeof routeIds,
         idempotencyDigest: string,
         pinned: ReturnType<typeof membershipEffect>,
@@ -370,7 +381,23 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
       ) =>
         Effect.gen(function* insertAdmittedJob() {
           const jobId = crypto.randomUUID();
+          const admissionInvocationId = crypto.randomUUID();
+          // Seed the running admission, then use Core's scoped routine to bind its permanent fence to the
+          // actual route epoch. Runtime roles cannot write fences or read gate epochs directly.
+          yield* writer.execute(sql`insert into core.action_invocations
+            (action_invocation_id,tenant_id,legal_entity_id,principal_id,action_key,idempotency_key,status,request_hash,auth_context_ref)
+            values(${admissionInvocationId}::uuid,${tenantId}::uuid,${legalEntityId}::uuid,${principalId}::uuid,
+              'integration.symmy.admit-symmy-job',${admissionInvocationId},'running',${idempotencyDigest},${scope.authContextRef})`);
+          const fences = yield* writer.execute<{ readonly allowed: boolean }>(
+            sql`select allowed from trust.open_source_execution_fence(
+              ${tenantId}::uuid,${admissionInvocationId}::uuid,${routeIds[routeCode]}::uuid,'route-1','mapping-1')`,
+            'objects',
+          );
+          expect(fences).toEqual([{ allowed: true }]);
+          yield* writer.execute(sql`update core.action_invocations set status='succeeded'
+            where tenant_id=${tenantId}::uuid and action_invocation_id=${admissionInvocationId}::uuid`);
           yield* writer.insert(symmyImportJobs).values({
+            admissionInvocationId,
             executionPlan: Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
               items: [{ effects: [pinned.effect], itemId: pinned.itemId, itemKey: 'membership-0' }],
             }),
@@ -411,7 +438,7 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
         seed: string,
         options: { readonly jobDigest?: string; readonly statedAt?: DateTime.Utc } = {},
       ) =>
-        scoped((transaction) =>
+        scoped((transaction, native) =>
           Effect.gen(function* admitMembership() {
             const [reserved] = yield* transaction.invoke(reserve, [
               routeIds[routeCode],
@@ -430,7 +457,7 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
               options.statedAt === undefined ? reserved.effective_at : DateTime.formatIso(options.statedAt),
               reserved.source_order,
             );
-            const jobId = yield* insertJob(transaction, routeCode, options.jobDigest ?? digest(seed), pinned);
+            const jobId = yield* insertJob(native, routeCode, options.jobDigest ?? digest(seed), pinned);
             const [recorded] = yield* transaction.invoke(record, [jobId]);
             return {
               effectId: pinned.effectId,
@@ -495,7 +522,9 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
         ['d0', 'settled', 'accepted_change', '2026-11-20T00:00:00.000Z'],
       ] as const) {
         const pinned = membershipEffect('internal', profileId, seed, effectiveAt, 900, internalNamespace);
-        const jobId = yield* insertJob(admin, 'internal', digest(seed), pinned, internalContract);
+        const jobId = yield* scoped((_transaction, native) =>
+          insertJob(native, 'internal', digest(seed), pinned, internalContract),
+        );
         yield* admin
           .update(symmyJobEffects)
           .set({
@@ -554,7 +583,9 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
         901,
         internalNamespace,
       );
-      const legacyJobId = yield* insertJob(admin, 'internal', legacyKeyDigest, legacyEffect, internalContract);
+      const legacyJobId = yield* scoped((_transaction, native) =>
+        insertJob(native, 'internal', legacyKeyDigest, legacyEffect, internalContract),
+      );
       yield* admin
         .update(symmyImportJobs)
         .set({ intentDigest: legacyIntentDigest })
@@ -769,22 +800,22 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
       expect(other.order).toBe(1);
       expect(yield* claimMode(other)).toBe('execute');
 
-      // An earlier order whose route is no longer active is not skipped and not left to return: it was never handed to
-      // the owner, so the claim refuses it for good, and only then is the later order released.
+      // Publishing a changed route permanently fences and settles its unsent predecessor immediately,
+      // releasing the later order without requiring a worker to claim the refused predecessor first.
       const wholesaleRevision = (routeRevision: string) =>
         admin
           .update(symmyJobRoutes)
           .set({ routeRevision })
           .where(and(eq(symmyJobRoutes.tenantId, tenantId), eq(symmyJobRoutes.routeId, routeIds.wholesale)));
       yield* wholesaleRevision('route-2');
-      expect(yield* claimMode(fourth)).toBe('waiting');
-      expect(yield* claimMode(third)).toBe('settled');
       expect(yield* saved(third.effectId)).toEqual({ state: 'settled', status: 'denied' });
+      expect(yield* claimMode(fourth)).toBe('execute');
+      expect(yield* claimMode(third)).toBe('settled');
       // The route returns: the refused order stays refused, so it can never reach the owner after the later one.
       yield* wholesaleRevision('route-1');
       expect(yield* claimMode(third)).toBe('settled');
       expect(yield* saved(third.effectId)).toEqual({ state: 'settled', status: 'denied' });
-      expect(yield* claimMode(fourth)).toBe('execute');
+      expect(yield* saved(fourth.effectId)).toMatchObject({ state: 'attempting' });
 
       // An earlier order that stays uncertain holds its lineage: a later one waits a bounded time from the first claim
       // that found it waiting and is then refused unresolved. The uncertain owner call is neither repeated nor dropped.
@@ -857,8 +888,8 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
         ['18', internalContract],
       ] as const) {
         const unordered = membershipEffect('retail', crypto.randomUUID(), seed, '2026-11-20T00:00:00.000Z', 1);
-        const rejected = yield* scoped((transaction) =>
-          insertJob(transaction, 'retail', digest(seed), unordered, fixtureId),
+        const rejected = yield* scoped((_transaction, native) =>
+          insertJob(native, 'retail', digest(seed), unordered, fixtureId),
         ).pipe(Effect.flip);
         expect(postgresCodeOf(rejected), fixtureId).toBe('55000');
         expect(
@@ -879,8 +910,8 @@ export default defineWorkspaceDrizzleConfig({ out: ${JSON.stringify(migrationsFo
         7,
         internalNamespace,
       );
-      const callerJob = yield* scoped((transaction) =>
-        insertJob(transaction, 'internal', digest('19'), callerOrdered, internalContract),
+      const callerJob = yield* scoped((_transaction, native) =>
+        insertJob(native, 'internal', digest('19'), callerOrdered, internalContract),
       );
       expect(
         yield* admin
