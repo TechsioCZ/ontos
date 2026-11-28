@@ -128,7 +128,18 @@ const namesMember = (parent: Node, node: Node): boolean =>
  */
 const handsOnFactory = (source: ModuleBindings, node: Node, parent: Node): boolean => {
   if (node.type === 'Literal') {
-    return node.value === registrationName;
+    if (node.value !== registrationName) {
+      return false;
+    }
+    // A string value is data, not a reference to the factory. Quoted namespace members, destructured names and
+    // re-exports do hand it on, but cannot be followed as a supported direct registration call.
+    return (
+      (parent.type === 'MemberExpression' &&
+        parent.property === node &&
+        resolvesToImport(source, parent.object, (imported) => imported === '*')) ||
+      (parent.type === 'Property' && parent.key === node && source.parents.get(parent)?.type === 'ObjectPattern') ||
+      parent.type === 'ExportSpecifier'
+    );
   }
   if (node.type !== 'Identifier') {
     return false;

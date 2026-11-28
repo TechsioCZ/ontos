@@ -73,6 +73,29 @@ export const registration = register({ jobKey: key });`;
   expect(issuesOf([], namespaced)).toHaveLength(1);
 });
 
+it('treats ordinary strings equal to the factory name as data, not registration references', () => {
+  const data = `
+export const label = 'registerSystemWorkload';
+export const labels = ['registerSystemWorkload'];
+export const metadata = { label: 'registerSystemWorkload', 'registerSystemWorkload': 'description' };
+consume('registerSystemWorkload');
+`;
+  expect(registeredSystemWorkloadKeys({ content: data, path: 'src/labels.ts' })).toEqual({ issues: [], keys: [] });
+  expect(
+    issuesOf(
+      [jobKey],
+      `${importsRegistration}${data}export const registration = registerSystemWorkload({ jobKey: '${jobKey}' });`,
+    ),
+  ).toEqual([]);
+  // Even computed access is ordinary local code when the namespace import is shadowed.
+  expect(
+    issuesOf(
+      [],
+      `${importsNamespace}export const label = (core: Record<string, string>) => core['registerSystemWorkload'];`,
+    ),
+  ).toEqual([]);
+});
+
 it('fails closed on every use whose key it cannot read', () => {
   for (const [source, issue] of [
     [`let key = "${otherJob}";\nregisterSystemWorkload({ jobKey: key });`, unreadKey],
@@ -93,6 +116,15 @@ it('fails closed on every use whose key it cannot read', () => {
   );
   expect(
     reports(issuesOf([], `${importsNamespace}core['registerSystemWorkload']({ jobKey: "${otherJob}" });`), notACall),
+  ).toBe(true);
+  expect(reports(issuesOf([], `${importsNamespace}const factory = core['registerSystemWorkload'];`), notACall)).toBe(
+    true,
+  );
+  expect(
+    reports(issuesOf([], `${importsNamespace}const { 'registerSystemWorkload': register } = core;`), notACall),
+  ).toBe(true);
+  expect(
+    reports(issuesOf([], "export { 'registerSystemWorkload' as register } from '@app/core-runtime';"), notACall),
   ).toBe(true);
 });
 
