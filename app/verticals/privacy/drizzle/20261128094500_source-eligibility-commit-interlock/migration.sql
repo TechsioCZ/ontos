@@ -5,14 +5,14 @@ SET LOCAL lock_timeout = '5s';
 --> statement-breakpoint
 SET LOCAL statement_timeout = '30s';
 --> statement-breakpoint
-CREATE FUNCTION privacy.hold_source_eligibility_stable(p_tenant uuid, p_company uuid) RETURNS TABLE(held boolean)
+CREATE FUNCTION privacy.hold_source_eligibility_stable(p_tenant uuid, p_company uuid) RETURNS TABLE(held boolean, xid text)
 LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
  IF p_tenant IS NULL OR p_company IS NULL OR p_tenant IS DISTINCT FROM nullif(current_setting('ontos.tenant_id',true),'')::uuid
     OR p_company IS DISTINCT FROM nullif(current_setting('ontos.legal_entity_id',true),'')::uuid THEN
     RAISE EXCEPTION 'Source eligibility interlock requires exact company scope' USING ERRCODE='42501'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended('privacy.source-eligibility:'||p_tenant::text||':'||p_company::text,0));
- RETURN QUERY SELECT true;
+ RETURN QUERY SELECT true, pg_current_xact_id()::text;
 END; $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION privacy.hold_source_eligibility_stable(uuid,uuid) FROM PUBLIC;

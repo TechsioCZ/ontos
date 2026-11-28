@@ -33,21 +33,25 @@ const DefinitionSourceKeySchema = Schema.toEncoded(
     Schema.brand('CustomerGroupDefinitionSourceKey'),
   ),
 );
+/** Exact source whose active reader and binding authorize an ERP group selection. */
+export const CustomerGroupDefinitionSelectorSchema = Schema.Struct({
+  issuer: DefinitionSourceKeySchema,
+  mappingRevision: DefinitionSourceKeySchema,
+  namespace: DefinitionSourceKeySchema,
+  recordId: DefinitionSourceKeySchema,
+  route: Schema.Struct({ id: DefinitionSourceKeySchema, revision: DefinitionSourceKeySchema }),
+});
 /** Declared source evidence, never authority by itself; the owner checks the current route binding. */
 export const CustomerGroupDefinitionSourceSchema = Schema.Struct({
+  ...CustomerGroupDefinitionSelectorSchema.fields,
   definitionEvidence: Schema.Struct({
     kind: Schema.Literals(['SOURCE_RECORD', 'NAMED_CONFIGURATION']),
     reference: DefinitionSourceKeySchema,
     revision: DefinitionSourceKeySchema,
   }),
   effectId: DefinitionSourceKeySchema,
-  issuer: DefinitionSourceKeySchema,
-  mappingRevision: DefinitionSourceKeySchema,
-  namespace: DefinitionSourceKeySchema,
   order: Schema.Int.check(Schema.isBetween({ maximum: 2_147_483_647, minimum: 0 })),
-  recordId: DefinitionSourceKeySchema,
   revision: DefinitionSourceKeySchema,
-  route: Schema.Struct({ id: DefinitionSourceKeySchema, revision: DefinitionSourceKeySchema }),
   sourceCode: DefinitionSourceKeySchema,
 });
 export type CustomerGroupDefinitionSource = typeof CustomerGroupDefinitionSourceSchema.Type;

@@ -8,6 +8,7 @@ import {
   MembershipSourceRouteSchema,
 } from '../domain/customer-group-membership-source.ts';
 import {
+  CustomerGroupDefinitionSelectorSchema,
   CommerceCustomerGroupMembershipSchema,
   CommerceCustomerProfileSubjectSchema,
   CustomerGroupIsoTimestampSchema,
@@ -58,6 +59,7 @@ export const ApplyCustomerGroupMembershipSourcePayloadSchema = Schema.Union([
     // An ERP assignment names the exact customer record its profile was resolved from; only an assignment does.
     customerSource: Schema.optionalKey(CustomerProfileSourceAssertionSchema),
     groupRef: CustomerGroupRefSchema,
+    groupSource: Schema.optionalKey(CustomerGroupDefinitionSelectorSchema),
     operation: Schema.Literal('ASSIGN'),
   }),
   Schema.Struct({

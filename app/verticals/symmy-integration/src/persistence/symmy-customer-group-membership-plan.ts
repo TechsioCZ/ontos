@@ -202,6 +202,13 @@ export const buildSymmyGroupMembershipPlan = Effect.fn('SymmyGroupMembershipPlan
               customerSource: fact.customerSource,
               effectiveAt: DateTime.formatIso(order.effectiveAt),
               groupRef,
+              groupSource: {
+                issuer: selector.source.issuerId,
+                mappingRevision: authority.mappingRevision,
+                namespace: selector.source.sourceNamespace,
+                recordId: selector.source.sourceRecordId,
+                route: { id: selector.source.route.integrationRouteId, revision: authority.routeRevision },
+              },
               manager: {
                 factFamily: 'CUSTOMER_GROUP_MEMBERSHIP',
                 issuer: source.issuerId,

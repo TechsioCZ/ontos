@@ -111,6 +111,7 @@ export interface SymmyC14CustomerFixtureOptions<Failure = never, Requirements = 
     readonly moduleId: string;
     readonly schemaVersion: string;
   }[];
+  readonly includeErpMembership?: boolean;
   readonly includePriceGroup?: boolean;
   readonly initializeScopes: (input: SymmyC14CustomerFixtureScopeInput) => Effect.Effect<void, Failure, Requirements>;
   readonly recordId?: string;
@@ -249,6 +250,25 @@ const customerFixtureConfiguration = (options: Omit<SymmyC14CustomerFixtureOptio
     ...(options.includePriceGroup === true ? ['pricing.price-group-catalog.source-write', priceGroupReadWorkload] : []),
     ...(options.workloads ?? []),
   ],
+});
+
+// Mirror the operator's one-way provisioning from the disposable database to the Commerce receiver only.
+const ownerEnvironment = Effect.fn('SymmyC14CustomerFixture.ownerEnvironment')(function* ownerEnvironment(
+  admin: PgClient.PgClient,
+  appId: string,
+  environment: Readonly<Record<string, string>>,
+  erp = false,
+) {
+  if (appId !== commerceApp || erp !== true) {
+    return environment;
+  }
+  const [row] = yield* admin<{
+    key: string;
+  }>`select trust.scope_mac('commerce.customer-context.erp-membership-decision.v1') as key`;
+  if (row === undefined) {
+    return yield* unavailable('The isolated Commerce decision key is missing');
+  }
+  return { ...environment, ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: row.key };
 });
 
 export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
@@ -549,7 +569,15 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
       const receiver = yield* startProductOwner({
         artifacts,
         contract,
-        environment: { ...environment, ONTOS_GATEWAY_MODULE_API_KEY: moduleKey },
+        environment: yield* ownerEnvironment(
+          admin,
+          appId,
+          {
+            ...environment,
+            ONTOS_GATEWAY_MODULE_API_KEY: moduleKey,
+          },
+          options.includeErpMembership,
+        ),
         port,
         prefix: prefixes[appId],
       });

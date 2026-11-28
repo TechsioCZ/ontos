@@ -2,7 +2,11 @@
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { CommerceCustomerGroupSchema, CustomerGroupDefinitionSourceSchema } from '../domain/group-contract.ts';
+import {
+  CommerceCustomerGroupSchema,
+  CustomerGroupDefinitionSourceSchema,
+  CustomerGroupDefinitionSelectorSchema,
+} from '../domain/group-contract.ts';
 import { CreateCustomerGroupPayloadSchema } from '../actions/create-customer-group.ts';
 import { UpdateCustomerGroupPayloadSchema } from '../actions/update-customer-group.ts';
 
@@ -14,9 +18,8 @@ const sourceIdentityFields = {
 };
 export const CustomerGroupDefinitionSourceRequestSchema = Schema.Union([
   Schema.Struct({
-    ...sourceIdentityFields,
+    ...CustomerGroupDefinitionSelectorSchema.fields,
     mode: Schema.Literal('CURRENT'),
-    recordId: CustomerGroupDefinitionSourceSchema.fields.recordId,
   }),
   Schema.Struct({
     ...sourceIdentityFields,

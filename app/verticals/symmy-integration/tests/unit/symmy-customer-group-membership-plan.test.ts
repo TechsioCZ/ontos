@@ -228,6 +228,13 @@ describe('Symmy group membership plan from the public customers', () => {
           recordId: 'customer-1',
           route: { id: '88888888-8888-4888-8888-888888888888', revision: 'customers-route-1' },
         },
+        groupSource: {
+          issuer: 'route-issuer',
+          mappingRevision: 'mapping-1',
+          namespace: 'route-groups',
+          recordId: 'symmy-wholesale',
+          route: { id: routeId, revision: 'route-1' },
+        },
       });
       const assignment = assignmentOf(plan, 0);
       expect(assignment).toMatchObject({
