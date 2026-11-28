@@ -137,7 +137,9 @@ export const buildSymmyGroupMembershipPlan = Effect.fn('SymmyGroupMembershipPlan
       selector?.kind !== 'CUSTOMER_GROUP' ||
       selector.target === undefined ||
       selector.target.tenantId !== tenantId ||
-      selector.source.route.tenantId !== tenantId
+      selector.source.route.tenantId !== tenantId ||
+      selector.source.entityKind !== 'CUSTOMER_GROUP' ||
+      selector.source.route.integrationRouteId !== authority.routeId
     ) {
       return Option.none<SymmyFixtureExecutionPlan>();
     }
