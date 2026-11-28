@@ -302,10 +302,6 @@ These are not decided yet. They are listed so that no reader takes the decisions
   this mechanism and the delegates did not all agree; decision 3 does not settle it.
 - How form entries are restored when a surviving field changes type or meaning, or fails validation
   under the new version (decision 15).
-- Whether a version with the same migrations but an incompatible public contract can ever use a
-  coordinated replacement, and what happens to open documents then (decision 15). Selection and
-  side-by-side operation are refused under the compatibility rule; no alternative cutover is
-  defined by this proposal.
 - How A/B tests and gradual rollout are modelled (decision 15).
 - When the Commerce Portal realm moves onto a Module Audience.
 - Whether inference from one Module Definition stays fast and readable at the size of the largest
@@ -379,8 +375,7 @@ compared before the council chose.
   the Tenant Module direction, and ADR-0004, ADR-0014, ADR-0017, and ADR-0020 are each marked
   partially superseded by it, naming the exact point that changed. Until then those decisions stand:
   - [ADR-0020](0020-governed-application-composition.md) admits one build per Module in one
-    composition revision; decision 15 changes that. Its explicit, audited promotion rule also needs
-    reconciliation with channels that advance automatically under decision 15. It treats every module as first-party code
+    composition revision; decision 15 changes that. It also treats every module as first-party code
     in one browser realm with no further trust tier; that stays in force until Tenant Modules are
     designed. Its strict shared-singleton rule already covers decision 14.
   - Decision 15 must be reconciled with ADR-0020, which rejects Tenant-pinned application versions,

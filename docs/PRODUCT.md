@@ -31,9 +31,8 @@ separate product or silently redefine shared architecture.
 - Cross-module references preserve ownership instead of creating shared tables or private imports.
 - Authentication, authorization, and business policy remain separate decisions.
 - Historical data, audit, and evidence remain recoverable when a module is inactive or replaced.
-- Customer-specific behavior is declarative or an explicitly catalogued implementation, never an
-  invisible fork under an existing identity. The proposed post-V0 direction adds Tenant Modules
-  under their own identities.
+- Customer-specific behavior is declarative, a Tenant Module under its own identity, or an explicitly
+  catalogued implementation, never an invisible fork under an existing identity.
 - Architecture exists to deliver understandable business outcomes, not to create a generic workflow,
   ontology, or control-plane platform. OntOS is extended through Modules, not through a separate
   plugin mechanism.
@@ -44,7 +43,7 @@ OntOS does not commit to an exhaustive generic ERP module catalog. Unvalidated m
 are discovery input, not scope. Statutory accounting stays in specialist accounting systems;
 OntOS may own operational evidence, billing facts, approvals, and explicit integration handoffs.
 
-User-facing autonomous agents, generalized low-code generation, a generic workflow engine, and
+User-facing autonomous agents, a low-code interpreter, a generic workflow engine, and
 machine-prediction technology are not product foundations. They may integrate through public
 Actions, resources, evidence, and external contracts when a validated use case requires them.
 
