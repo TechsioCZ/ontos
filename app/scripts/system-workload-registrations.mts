@@ -123,7 +123,8 @@ const isNamespace = (source: ModuleBindings, node: Node, seen = new Set<Node>())
     return isNamespace(source, node.argument, seen);
   }
   if (node.type === 'ImportExpression') {
-    return memberNameOf(source, node.source) === '@app/core-runtime';
+    const imported = memberNameOf(source, node.source);
+    return imported === '@app/core-runtime' || imported === '@app/core-runtime/outbox/worker';
   }
   if (resolvesToImport(source, node, (imported) => imported === '*')) {
     return true;

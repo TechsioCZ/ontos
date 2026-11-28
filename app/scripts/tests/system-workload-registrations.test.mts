@@ -114,8 +114,10 @@ it('rejects a computed factory reference named by a top-level constant without r
     `const runtime = core; runtime['registerSystemWorkload']({ jobKey: '${otherJob}' });`,
     `${method} const { [method]: register } = core; register({ jobKey: '${otherJob}' });`,
     `const runtime = core; ${method} const { [method]: register } = runtime; register({ jobKey: '${otherJob}' });`,
-    `export const run = async () => { const { 'registerSystemWorkload': register } = await import('@app/core-runtime'); register({ jobKey: '${otherJob}' }); };`,
-    `export const run = async () => { const runtime = await import('@app/core-runtime'); ${method} const { [method]: register } = runtime; register({ jobKey: '${otherJob}' }); };`,
+    ...['@app/core-runtime', '@app/core-runtime/outbox/worker'].flatMap((entrypoint) => [
+      `export const run = async () => { const { 'registerSystemWorkload': register } = await import('${entrypoint}'); register({ jobKey: '${otherJob}' }); };`,
+      `export const run = async () => { const runtime = await import('${entrypoint}'); ${method} const { [method]: register } = runtime; register({ jobKey: '${otherJob}' }); };`,
+    ]),
     `const runtime = core; const alias = runtime; ${method} alias[method]({ jobKey: '${otherJob}' });`,
     `const runtime = core as typeof core; const method = 'registerSystemWorkload' as const; runtime[method]({ jobKey: '${otherJob}' });`,
     `export const run = () => { const runtime = core; ${method} const alias = method; runtime[alias]({ jobKey: '${otherJob}' }); };`,
