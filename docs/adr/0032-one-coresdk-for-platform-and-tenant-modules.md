@@ -5,8 +5,9 @@ status: proposed
 # ADR-0032: One CoreSDK for Platform and Tenant Modules
 
 Proposed. It records what the Product Owner has decided so far in the CoreSDK design interview and
-the outcome of three four-model design councils. The interview is still open: this ADR gains
-decisions round by round and is accepted only when the Product Owner confirms the complete design.
+the outcome of three four-model authoring councils and the subsequent readiness reviews. This ADR
+remains Proposed for the Product Owner's next refinement. A review does not accept the design or
+authorize SDK implementation.
 Everything below is target architecture; none of it is implemented yet.
 
 ## Context
@@ -113,6 +114,8 @@ under Open points.
    separate realm for Commerce Portal Accounts today
    ([ADR-0017](0017-commerce-application-boundaries.md),
    [ADR-0014](0014-authenticated-principal-session.md)); it moves onto a Module Audience later.
+   The first non-staff interface host and the Module that proves this capability remain open.
+   The staff Shell alone does not provide an interface host for Audience members.
 
 ### Platform and Tenant Modules
 
@@ -133,8 +136,13 @@ under Open points.
 ### Runtime and delivery
 
 13. **Module code is runtime-neutral.** The CoreSDK does not assume Node.js. Node.js, Bun, and
-    Cloudflare Workers are intended targets and other serverless hosts are not excluded, with Module
-    Federation for browser and server code.
+    Cloudflare Workers are intended targets and other serverless hosts are not excluded. Module
+    Federation remains the intended delivery mechanism for browser and server code. This is not a
+    claim that the current server loader runs on every target. Its filesystem and VM dependencies
+    do not establish support on Workers. The Workers delivery adapter remains open, including whether
+    a selected immutable server build runs in a separate Worker rather than as a remote loaded at
+    runtime. No adapter may bypass the host's code-loading restrictions. A target is supported only
+    after its adapter proves version selection, admission, and retirement on that host.
 14. **One version of the shared foundations.** One CoreSDK version pins exactly one version of
     Effect, React, and the design system. Each is a Module Federation shared singleton, and
     admission to the Application Composition rejects a Module built against another version. Inside
@@ -154,7 +162,9 @@ under Open points.
       and the beta and latest channels follow on their own. Whichever setting a channel has, Core
       first runs the compatibility check of this decision; a version that fails it is not moved into
       the channel, and the operator is warned. A version that needs a further migration always fails
-      that check and goes live the other way, by replacing every older version.
+      that check and goes live the other way, by replacing every older version. Enabling a channel
+      to follow is an explicit operator authorization. Each automatic move is a separately validated,
+      audited promotion that records that authorization and the old and new selection revisions.
     - An operator with permission can select a Release Channel or a single Module version for
       themselves, for testing. Core issues a signed preview that expires and is bound to that
       person, and it applies to browser and server code alike.
@@ -171,16 +181,39 @@ under Open points.
       needs Zephyr Cloud to run. The Zephyr build plugin stays optional. Delivery is still Module
       Federation.
     - The selection is data that an operator can change and override at runtime, but only between
-      versions that Core admits under the check in the next point. It is never a value pinned in
+      versions that Core admits under the compatibility rule below. It is never a value pinned in
       code.
-    - The build records, for every Module version, the database migrations it needs and its public
-      contract. Core lets two versions be live side by side, and lets the selection change between
-      them in either direction, only when they need the same migrations and their public operations,
-      Published Events, and embedded interface contracts are compatible in both directions. When
-      Core cannot prove that, it refuses, and no operator can override the refusal. A version that
-      needs a further migration is not selected this way; it goes live by replacing every older
-      version.
-    - A switch can move a Module's server code as well as its browser code.
+    - A Module version identifies retained source. A build identifies that source built against one
+      CoreSDK version, with immutable executable artifacts. Before an Environment changes CoreSDK
+      version, every selected Platform Module version is rebuilt and checked against the new shared
+      foundations. Channels keep their source-version selections but receive new build identities
+      through one validated composition move. An Environment never admits builds from two CoreSDK
+      versions together. Tenant Module failures follow decision 16.
+    - The trusted build records the ordered migration identities and content hashes, the CoreSDK
+      and shared-foundation versions, and the provided and required contracts. The record covers
+      requests, successes, typed errors, operation effect kinds, recovery reads, Published Events,
+      Resources, settings, subscriptions, schedules, component props, Interface Slots, and host ABI.
+      It includes the stored formats that both builds read, including application-defined JSON.
+      Codec, refinement, and transformation implementations need comparable identities. An exported
+      JSON Schema alone is not such evidence.
+    - Core admits side-by-side builds and switches in either direction only when the migration
+      histories match and each build accepts the other's declared outputs and shared stored formats.
+      The check is limited to a mechanically comparable contract vocabulary. Opaque or changed
+      checks that Core cannot compare fail closed, with no operator override. This proves declared
+      compatibility, not equivalent business behavior. A version that needs a further migration
+      instead replaces every older version. Core closes old admission and drains, cancels, or
+      explicitly reconciles outstanding work before that migration. It never silently reassigns
+      work that may already have produced an external effect.
+    - A switch can move a Module's server code as well as its browser code. Core resolves one
+      admitted, immutable selection at ingress and carries it through nested calls, durable work,
+      and retries. A callback correlated to an existing operation uses that operation's recorded
+      selection. Other work without a person uses the Tenant's selection, or the Environment's
+      selection when no Tenant selection applies. Domain, group, and personal preview selections
+      do not independently route personless work. Each schedule occurrence and logical Outbox
+      delivery has one selected consumer, not one execution per live build.
+    - Server calls use version-qualified build identities. A selection change never force-replaces
+      a process-global container still serving another selection. A retired selection cannot admit
+      new work. Its artifacts remain available until its outstanding work is settled.
     - An open browser document is not simply left on the version it loaded until its next reload,
       because that could lead to serious problems after a breaking change. The person is shown that
       a new version exists, and OntOS replaces the running version inside the open document:
@@ -189,20 +222,33 @@ under Open points.
         time they navigate to another page, as long as no form holds unsaved input.
       - When the new version needs a database migration that the loaded version does not, the
         replacement is mandatory rather than offered, because the old code cannot talk to the
-        migrated server. The person is warned first, what they have entered is saved, the running
-        version is replaced, and what they entered is restored.
+        migrated server. The person is warned first, what they have entered is saved, and the
+        running version is replaced. The saved draft is retained for restoration under the policy
+        below.
       - What a person has entered in a form is kept because it lives in the form model of the
         CoreSDK, outside the Module's components. Every Module form uses that form model, and a lint
         rule enforces it. State that a component keeps only for itself, such as a scroll position or
         an open menu, is not kept.
-      - When a form differs between the two versions, the fields that still exist are restored and
-        the person is told which ones were dropped.
+      - When a form differs between versions, preserving its draft is separate from restoring it
+        into the new form. The target is to restore surviving fields and tell the person which
+        fields were dropped. A surviving field's name alone does not prove that its value is valid
+        or has the same meaning. The policy for changed or invalid fields remains an open point.
       - A new CoreSDK version cannot be taken in place, because the shared foundations of decision
         14 cannot be exchanged inside a live document. The document reloads itself and restores what
         was entered in the same way. Passwords and similar fields are excluded from what is stored
         for that reload.
+      - The Shell prepares the complete target selection before exposing any of it. CoreSDK pauses
+        submissions, preserves drafts, finishes or cancels old work, disposes old scopes, fences late
+        results, unmounts the old interface, and mounts the new selection before work resumes. A
+        failed preparation exposes no partial selection. A suspended tab must pass admission again
+        before submitting to a migrated server.
+      - Every browser build has a unique container and chunk namespace. Module code starts no
+        timers, listeners, fibers, or mutable execution state outside CoreSDK-owned scopes. Build
+        checks enforce this rule. Module Federation replaces loader registrations, not retained
+        references. Old code may remain in memory but cannot submit work or update the active
+        interface after retirement.
       - A document moves from one complete selection of versions to another and never runs a mix of
-        the two.
+        the two. This is a CoreSDK lifecycle guarantee, not a feature supplied by Module Federation.
 16. **A Tenant Module never blocks a CoreSDK upgrade.** Every Platform Module builds and passes on a
     new CoreSDK version before an Environment moves to it. A Tenant Module that still fails after
     the automatic codemod does not hold the Environment back. Its Tenant receives a highly visible
@@ -271,10 +317,13 @@ delegates and are recorded on that basis, without a separate decision by the Pro
     - A page or a component is bound to its declaration in the same checked way as a handler, not
       named by a path in a string.
     - A call that writes declares the read through which its outcome is recovered.
-    - An Inbound Endpoint verifies a request with one of the named signature schemes that the kernel
-      owns.
-    - The CoreSDK checks that a Module declares nothing outside the vocabulary of decision 2 and
-      that every key carries the identifier of its Module.
+    - An Inbound Endpoint declares a kernel-enforced verification policy. The policy uses a
+      signature, a shared secret, or an untrusted notification that requires an authenticated
+      provider lookup. The last policy admits a trigger, never evidence of a business outcome.
+    - The CoreSDK checks that a Module declares nothing outside the vocabulary of decision 2.
+      Every declaration has a checked owning Module ID and a stable wire key. Migration preserves
+      both. It does not prefix or rename existing keys, such as `projects.project` owned by
+      `projects.core`.
 
     A handler must not write a Resource owned by another Module. How that ownership boundary is
     enforced at authoring time remains an open point below; no particular mechanism is decided here.
@@ -289,9 +338,9 @@ delegates and are recorded on that basis, without a separate decision by the Pro
     which handler runs. A missing, duplicated, or orphaned handler fails the build. The list is a
     build output like the registration in decision 4, so a Module keeps one authored list, its
     Module Definition. The alternative, a second authored list to which Codesmith appends a line,
-    was rejected. The accepted cost is that type checking needs the generated list, so a fresh
-    checkout shows type errors until it has been generated once; the development and check commands
-    generate it.
+    was rejected. Individual handlers can type-check before the list exists. The completeness
+    check runs only after generation, so development, check, and trusted build commands generate
+    the list before claiming that the Module has a complete implementation.
 
 ## Open points
 
@@ -301,7 +350,13 @@ These are not decided yet. They are listed so that no reader takes the decisions
   compile, or checked by lint and the kernel at runtime. The Product Owner was not asked to choose
   this mechanism and the delegates did not all agree; decision 3 does not settle it.
 - How form entries are restored when a surviving field changes type or meaning, or fails validation
-  under the new version (decision 15).
+  under the new version (decision 15). The saved draft is not proof that it can be restored into a
+  changed form. The design must not promise lossless restoration before this policy is settled.
+- Which interface host and proving Module serve Module Audience members in the first CoreSDK
+  version, or whether the capability arrives with the first non-staff host instead (decision 8).
+- How the Workers adapter delivers selected immutable server builds within the host's restrictions,
+  and whether that requires separate Worker deployments rather than runtime-loaded federation
+  (decision 13). Node.js loader support is not proof of Workers support.
 - Whether a version with the same migrations but an incompatible public contract can ever use a
   coordinated replacement, and what happens to open documents then (decision 15). Selection and
   side-by-side operation are refused under the compatibility rule; no alternative cutover is
@@ -379,10 +434,11 @@ compared before the council chose.
   the Tenant Module direction, and ADR-0004, ADR-0014, ADR-0017, and ADR-0020 are each marked
   partially superseded by it, naming the exact point that changed. Until then those decisions stand:
   - [ADR-0020](0020-governed-application-composition.md) admits one build per Module in one
-    composition revision; decision 15 changes that. Its explicit, audited promotion rule also needs
-    reconciliation with channels that advance automatically under decision 15. It treats every module as first-party code
+    composition revision; decision 15 changes that. It treats every module as first-party code
     in one browser realm with no further trust tier; that stays in force until Tenant Modules are
-    designed. Its strict shared-singleton rule already covers decision 14.
+    designed. Its strict shared-singleton rule already covers decision 14. ADR-0020 also requires
+    explicit, audited promotion. Decision 15 permits an operator to authorize a channel to follow
+    qualifying builds. Each automatic move remains a validated, audited promotion under that policy.
   - Decision 15 must be reconciled with ADR-0020, which rejects Tenant-pinned application versions,
     with [ADR-0017](0017-commerce-application-boundaries.md), which rejects customer-pinned product
     versions, and with the Build Revision term, which is not a customer-selectable product version.
@@ -397,6 +453,9 @@ compared before the council chose.
     navigation for a compatible version if no form has unsaved input, and always for a version that
     needs a further migration.
     Decision 15 keeps one part of ADR-0020's intent: a document never runs a mix of two selections.
+    On acceptance, the matching rules in `app/docs/architecture/DEPLOYMENT.md`,
+    `app/docs/architecture/MODULE_ENTRYPOINTS.md`, and `app/docs/architecture/MICROVERTICALS.md`
+    must be reconciled in the same change. They are not silently superseded while this ADR is Proposed.
   - Decision 8 changes ADR-0017 and ADR-0014, under which Commerce owns its portal realm. Linking a
     member to a Party leaves the Party Registry as the owner of shared identity
     ([ADR-0015](0015-party-registry-owns-shared-identity.md)).
