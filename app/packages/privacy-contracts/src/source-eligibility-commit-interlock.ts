@@ -9,7 +9,7 @@ export const holdSourceEligibilityStable = defineScopedRoutine({
     { source: 'tenantId', type: 'uuid' },
     { source: 'legalEntityId', type: 'uuid' },
   ],
-  resultSchema: Schema.Struct({ held: Schema.Boolean }),
+  resultSchema: Schema.Struct({ held: Schema.Boolean, xid: Schema.String.check(Schema.isPattern(/^\d+$/u)) }),
   routineKey: 'privacy.core.hold-source-eligibility-stable',
   schema: 'privacy',
 });

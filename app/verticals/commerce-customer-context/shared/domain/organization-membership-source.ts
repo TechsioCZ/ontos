@@ -11,7 +11,11 @@ import {
   MembershipSourceManagerSchema,
   MembershipSourceRouteSchema,
 } from './customer-group-membership-source.ts';
-import { CustomerGroupIsoTimestampSchema, CustomerGroupRevisionSchema } from './group-contract.ts';
+import {
+  CustomerGroupDefinitionSelectorSchema,
+  CustomerGroupIsoTimestampSchema,
+  CustomerGroupRevisionSchema,
+} from './group-contract.ts';
 
 export const ORGANIZATION_MEMBERSHIP_PROJECTION_VERSION = 'commerce.customer-context.organization-membership-fields.v1';
 
@@ -156,6 +160,7 @@ export const OrganizationMembershipSourcePayloadSchema = Schema.Union([
     // An ERP assignment names the exact customer record its profile was resolved from; only an assignment does.
     customerSource: Schema.optionalKey(CustomerProfileSourceAssertionSchema),
     groupRef: CustomerGroupRefSchema,
+    groupSource: Schema.optionalKey(CustomerGroupDefinitionSelectorSchema),
     operation: Schema.Literal('ASSIGN'),
     reasonCode: Schema.Literal('SOURCE_MEMBERSHIP_ASSERTED'),
   }),

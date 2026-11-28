@@ -2977,7 +2977,7 @@ it.effect('settles reclaimed ERP work only from its exact fenced terminal fact',
       // The request was pinned, but the first worker did not reach Commerce.
       peer.fact = null;
       expect(yield* adapter.recover(pinned)).toEqual({ status: 'retry_original_key' });
-      peer.groupDefinition.succeed(membershipCurrentGroup);
+      // No independent definition response is available; the exact native write owns that check now.
       peer.membership.answerBy(() => {
         if (terminal !== undefined) {
           peer.fact = { actionInvocationId: invocationId, sourceEffectOutcome: terminal, status: 'succeeded' };
@@ -3005,6 +3005,7 @@ it.effect('settles reclaimed ERP work only from its exact fenced terminal fact',
         });
       }
       expect(peer.factReads).toBe(2);
+      expect(peer.groupDefinition.sent).toHaveLength(0);
       expect(peer.profileReceipt.sent).toHaveLength(0);
       expect(peer.membership.sent).toHaveLength(1);
       expect(peer.membership.sent[0]?.headers.get('idempotency-key')).toBe(erpEffect.ref.effectId);

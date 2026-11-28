@@ -6,7 +6,11 @@ import { CustomerProfileSourceAssertionSchema } from '../../shared/domain/custom
 import type { ReadServiceFactory } from '@app/core-runtime';
 import { defineScopedRoutine, ReadPermissionDenied, requireModuleOperation } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
-import { Effect, Match, Option, Schema } from 'effect';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { utf8ToBytes } from '@noble/hashes/utils.js';
+import { Hex } from 'effect/encoding';
+import { Config, Effect, Match, Option, Redacted, Schema } from 'effect';
 import type { ApplyCustomerGroupMembershipSourcePayload } from '../../shared/actions/apply-customer-group-membership-source.ts';
 import {
   ApplyCustomerGroupMembershipSourceResultSchema,
@@ -271,7 +275,7 @@ export const customerGroupMembershipSourceServiceFactory: ReadServiceFactory<
     if (interlock?.held !== true) {
       return yield* unavailable();
     }
-    return yield* Effect.void;
+    return interlock.xid;
   });
   const sameCustomerSource = Schema.toEquivalence(CustomerProfileSourceAssertionSchema);
   /**
@@ -364,26 +368,34 @@ export const customerGroupMembershipSourceServiceFactory: ReadServiceFactory<
           workload.sourceAppId === 'symmy-integration' &&
           workload.entrypointKey === 'commerce.customer-context.apply-customer-group-membership-source'
             ? workload.admissionInvocationId
-            : null;
+            : undefined;
         // Only an ERP assignment names the customer record it was resolved from.
         const customerSource = Match.value(payload).pipe(
           Match.when({ operation: 'ASSIGN' }, (assignment) => Option.fromUndefinedOr(assignment.customerSource)),
           Match.orElse(() => Option.none()),
         );
         const reserved = payload.manager.sourceNamespace.startsWith('erp-membership-v1:');
-        if (reserved !== Option.isSome(customerSource) || (reserved && admittedBy === null)) {
+        if (reserved !== Option.isSome(customerSource)) {
           return yield* new CustomerGroupMembershipSourceRejected({
             code: 'SOURCE_AUTHORITY_DENIED',
             reason: rejectionReasons.SOURCE_AUTHORITY_DENIED,
           });
         }
         const checkMembership = checkPrivacy(payload, payload.source, WRITE_PRIVACY_OPERATION, requirement, payload);
-        if (Option.isSome(customerSource) || payload.processingKind === 'ORG_BUSINESS_REFERENCE') {
-          // The prior positive was in Symmy's transaction. Re-evaluate both independent decisions while
-          // Privacy cannot commit a change to their governing inputs. No policy is replicated in Commerce.
-          yield* holdEligibility();
-        }
+        let nativePayload:
+          | ApplyCustomerGroupMembershipSourcePayload
+          | (ApplyCustomerGroupMembershipSourcePayload & {
+              readonly _eligibilityProof: string;
+              readonly _sourceAdmission: string;
+            }) = payload;
         if (Option.isSome(customerSource)) {
+          if (admittedBy === undefined || scope.legalEntityId === undefined) {
+            return yield* new CustomerGroupMembershipSourceRejected({
+              code: 'SOURCE_AUTHORITY_DENIED',
+              reason: rejectionReasons.SOURCE_AUTHORITY_DENIED,
+            });
+          }
+          const xid = yield* holdEligibility();
           // A definitive refusal before any mutation can be committed against this exact Action key.
           // Unavailable infrastructure still rolls back and is never a terminal refusal.
           const refusal = yield* requireCurrentCustomerSource(payload, customerSource.value).pipe(
@@ -397,25 +409,45 @@ export const customerGroupMembershipSourceServiceFactory: ReadServiceFactory<
           if (Option.isSome(refusal)) {
             return { refusal: refusal.value };
           }
+          const key = yield* Config.schema(
+            Schema.Redacted(Schema.String),
+            'ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY',
+          ).pipe(Effect.mapError(unavailable));
+          const decision = [
+            xid,
+            scope.tenantId,
+            scope.legalEntityId,
+            scope.principalId,
+            invocationId,
+            admittedBy,
+            payload.source.effectId,
+          ].join('|');
+          nativePayload = {
+            ...payload,
+            _eligibilityProof: Hex.encode(hmac(sha256, utf8ToBytes(Redacted.value(key)), utf8ToBytes(decision))),
+            _sourceAdmission: admittedBy,
+          };
         } else {
+          if (payload.processingKind === 'ORG_BUSINESS_REFERENCE') {
+            yield* holdEligibility();
+          }
           yield* checkMembership;
         }
         const [row] = yield* transaction
-          .invoke(applyMembershipSourceRoutine, [
-            scope.principalId,
-            invocationId,
-            recordedAt,
-            admittedBy === null ? payload : { ...payload, _sourceAdmission: admittedBy },
-          ])
+          .invoke(applyMembershipSourceRoutine, [scope.principalId, invocationId, recordedAt, nativePayload])
           .pipe(Effect.mapError(unavailable));
         if (row === undefined) {
           return yield* unavailable();
         }
         if (row.outcome !== 'APPLIED' && row.outcome !== 'REPLAY') {
-          return yield* new CustomerGroupMembershipSourceRejected({
+          const refusal = new CustomerGroupMembershipSourceRejected({
             code: row.outcome,
             reason: rejectionReasons[row.outcome],
           });
+          if (reserved) {
+            return { refusal };
+          }
+          return yield* refusal;
         }
         const result = yield* decodeResult(row.result).pipe(Effect.mapError(unavailable));
         if (row.outcome === 'REPLAY') {
