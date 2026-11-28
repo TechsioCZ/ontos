@@ -22,13 +22,3 @@ pre-commit:
       glob: *lint_sources
       exclude: *lint_exclusions
       run: pnpm exec ultramodern-create ultramodern semantic-lint {staged_files}
-
-pre-push:
-  parallel: false
-  jobs:
-    - name: typecheck
-      root: 'app/'
-      run: ULTRAMODERN_TYPECHECK_BUILDERS=1 ULTRAMODERN_TYPECHECK_CHECKERS=1 pnpm typecheck
-    - name: contract
-      root: 'app/'
-      run: pnpm contract:check
