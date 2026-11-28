@@ -128,6 +128,11 @@ never chooses a Release Channel or the version of a Platform Module.
 _Avoid_: tag, track, bare channel (a Release Channel is not a Commerce Channel, a Channel
 Application, or a Communication Channel).
 
+**Coordinated Cutover** — Under the proposed target in ADR-0032, an operator-approved replacement of
+one complete affected selection of Module versions that cannot serve together. It is a release
+transition, not a Module Replacement for one Tenant.
+_Avoid_: forced channel switch, compatibility override, Module Replacement for a version upgrade.
+
 **Customer Configuration** — Declarative selection of permitted modules, implementations,
 policies, settings, locales, clients, connectors, and Integration Routes for one customer. It cannot
 fork Core or hide customer code behind an existing implementation identity.
@@ -181,6 +186,11 @@ and tests. The exact current and target fields are owned by app-local manifest g
 a Module publishes and what it needs from outside itself. Every other description of that Module
 would follow from it; current Modules migrate to this form gradually.
 _Avoid in that target_: a second, separately maintained description of the same Module.
+
+**Form Draft** — Under the proposed target in ADR-0032, unsubmitted entries in a Module form,
+preserved for that person and Tenant to recover after a version change. A Form Draft is not a
+committed business record or evidence that an operation succeeded.
+_Avoid_: draft Resource, saved business record, automatic resubmission.
 
 **Module Blueprint** — A named, repeatable pattern from which the business structure of an ordinary
 Module, or part of one, is produced once from explicit inputs. The result belongs to its author and
