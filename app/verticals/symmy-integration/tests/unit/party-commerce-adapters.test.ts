@@ -3,6 +3,7 @@ import { UpdateCustomerGroupResultSchema } from '@app/commerce-customer-context/
 import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
 import {
   ApplyCustomerGroupMembershipSourceActionConflictProblemSchema,
+  ApplyCustomerGroupMembershipSourceActionForbiddenProblemSchema,
   ApplyCustomerGroupMembershipSourcePayloadSchema,
 } from '@app/commerce-customer-context/api/apply-customer-group-membership-source-action';
 import {
@@ -2973,14 +2974,24 @@ it.effect('settles reclaimed ERP work only from its exact fenced terminal fact',
     });
     for (const terminal of ['changed', 'unchanged', 'rejected', undefined] as const) {
       reset();
-      peer.fact = { actionInvocationId: invocationId, status: 'running' };
+      // The request was pinned, but the first worker did not reach Commerce.
+      peer.fact = null;
       expect(yield* adapter.recover(pinned)).toEqual({ status: 'retry_original_key' });
       peer.groupDefinition.succeed(membershipCurrentGroup);
-      peer.profileReceipt.answer(() => {
+      peer.membership.answerBy(() => {
         if (terminal !== undefined) {
           peer.fact = { actionInvocationId: invocationId, sourceEffectOutcome: terminal, status: 'succeeded' };
         }
-        return { _tag: 'REFUSED' as const };
+        return problemReply(
+          ApplyCustomerGroupMembershipSourceActionForbiddenProblemSchema,
+          ApplyCustomerGroupMembershipSourceActionForbiddenProblemSchema.make({
+            code: 'SOURCE_AUTHORITY_DENIED',
+            detail: 'Current authority denied',
+            status: 403,
+            title: 'Forbidden',
+            type: 'about:blank',
+          }),
+        );
       });
       if (terminal === undefined) {
         expect(yield* adapter.execute(pinned).pipe(Effect.flip)).toMatchObject({
@@ -2994,7 +3005,9 @@ it.effect('settles reclaimed ERP work only from its exact fenced terminal fact',
         });
       }
       expect(peer.factReads).toBe(2);
-      expect(peer.membership.sent).toHaveLength(0);
+      expect(peer.profileReceipt.sent).toHaveLength(0);
+      expect(peer.membership.sent).toHaveLength(1);
+      expect(peer.membership.sent[0]?.headers.get('idempotency-key')).toBe(erpEffect.ref.effectId);
       expect(peer.membershipReceipt.sent).toHaveLength(0);
     }
   }).pipe(asSymmyWorker),

@@ -58,6 +58,9 @@ FOR EACH ROW EXECUTE FUNCTION privacy.serialize_source_eligibility_change();
 CREATE TRIGGER source_eligibility_change BEFORE INSERT OR UPDATE OR DELETE ON privacy.applicability_policies
 FOR EACH ROW EXECUTE FUNCTION privacy.serialize_source_eligibility_change();
 --> statement-breakpoint
+CREATE TRIGGER source_eligibility_change BEFORE INSERT OR UPDATE OR DELETE ON privacy.legal_holds
+FOR EACH ROW EXECUTE FUNCTION privacy.serialize_source_eligibility_change();
+--> statement-breakpoint
 CREATE TRIGGER source_eligibility_change BEFORE INSERT OR UPDATE OR DELETE ON privacy.legal_basis_assignments
 FOR EACH ROW EXECUTE FUNCTION privacy.serialize_source_eligibility_change();
 --> statement-breakpoint

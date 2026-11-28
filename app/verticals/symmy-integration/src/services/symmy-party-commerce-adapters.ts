@@ -1750,7 +1750,12 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
       }).pipe(Effect.mapError(symmyJobWorkerUnavailable));
     }
     yield* currentMembershipDefinition(crypto, input, normalizedIntent);
-    if (!(yield* currentMembershipCustomer(crypto, input, normalizedIntent))) {
+    // After pinning, only the guarded Commerce call can settle this exact request.
+    // A separate negative customer read cannot say whether Commerce already committed it.
+    if (
+      input.originalRequestHash === undefined &&
+      !(yield* currentMembershipCustomer(crypto, input, normalizedIntent))
+    ) {
       return yield* outcome(input, 'denied');
     }
     yield* currentOrganizationIcoTarget(crypto, input, normalizedIntent);

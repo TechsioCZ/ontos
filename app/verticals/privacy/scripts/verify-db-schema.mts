@@ -95,6 +95,7 @@ const EXPECTED_GOVERNANCE_TRIGGERS = EffectArray.sort(
       'applicability_decisions',
       'applicability_policies',
       'legal_basis_assignments',
+      'legal_holds',
       'consent_decisions',
       'consent_scope_bindings',
       'processing_interventions',
