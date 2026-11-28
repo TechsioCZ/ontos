@@ -107,15 +107,6 @@ const constInitializerOf = (source: ModuleBindings, node: Node, seen: Set<Node>)
   return declarator.init;
 };
 
-/** Follow immutable namespace aliases without confusing shadowing parameters or local data with the import. */
-const isNamespace = (source: ModuleBindings, node: Node, seen = new Set<Node>()): boolean => {
-  if (resolvesToImport(source, node, (imported) => imported === '*')) {
-    return true;
-  }
-  const initializer = constInitializerOf(source, node, seen);
-  return initializer !== undefined && isNamespace(source, initializer, seen);
-};
-
 /** Computed member access can hide the factory behind a chain of immutable string bindings. */
 const memberNameOf = (source: ModuleBindings, node: Node, seen = new Set<Node>()): string | undefined => {
   const literal = stringOf(node);
@@ -124,6 +115,21 @@ const memberNameOf = (source: ModuleBindings, node: Node, seen = new Set<Node>()
   }
   const initializer = constInitializerOf(source, node, seen);
   return initializer === undefined ? undefined : memberNameOf(source, initializer, seen);
+};
+
+/** Follow immutable namespace aliases without confusing shadowing parameters or local data with the import. */
+const isNamespace = (source: ModuleBindings, node: Node, seen = new Set<Node>()): boolean => {
+  if (node.type === 'AwaitExpression') {
+    return isNamespace(source, node.argument, seen);
+  }
+  if (node.type === 'ImportExpression') {
+    return memberNameOf(source, node.source) === '@app/core-runtime';
+  }
+  if (resolvesToImport(source, node, (imported) => imported === '*')) {
+    return true;
+  }
+  const initializer = constInitializerOf(source, node, seen);
+  return initializer !== undefined && isNamespace(source, initializer, seen);
 };
 
 /** The node that names the factory in a call that registers: an imported name, or a namespace import's member. */
@@ -190,22 +196,29 @@ const destructuresNamespace = (source: ModuleBindings, property: Node): boolean 
   return false;
 };
 
+/** Ordinary string data is not a factory reference; quoted extraction and re-export can be. */
+const quotedFactoryUse = (source: ModuleBindings, node: Extract<Node, { readonly type: 'Literal' }>, parent: Node) => {
+  if (node.value !== registrationName) {
+    return false;
+  }
+  return parent.type === 'Property' && parent.key === node && !parent.computed
+    ? destructuresNamespace(source, parent)
+    : parent.type === 'ExportSpecifier';
+};
+
 /**
  * Whether a node uses the factory in a way the reading cannot follow. A name that an inner scope or a declaration of
  * the file's own binds is another thing, whatever it is called; an undeclared one is taken for the factory.
  */
 const handsOnFactory = (source: ModuleBindings, node: Node, parent: Node): boolean => {
+  if (node.type === 'Property' && node.computed && destructuresNamespace(source, node)) {
+    return memberNameOf(source, node.key) === registrationName;
+  }
   if (node.type === 'MemberExpression' && node.computed) {
     return isNamespace(source, node.object) && memberNameOf(source, node.property) === registrationName;
   }
   if (node.type === 'Literal') {
-    if (node.value !== registrationName) {
-      return false;
-    }
-    if (parent.type === 'Property' && parent.key === node) {
-      return destructuresNamespace(source, parent);
-    }
-    return parent.type === 'ExportSpecifier';
+    return quotedFactoryUse(source, node, parent);
   }
   if (node.type !== 'Identifier') {
     return false;

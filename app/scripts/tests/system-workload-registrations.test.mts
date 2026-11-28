@@ -79,7 +79,8 @@ export const label = 'registerSystemWorkload';
 export const labels = ['registerSystemWorkload'];
 export const metadata = { label: 'registerSystemWorkload', 'registerSystemWorkload': 'description' };
 const { 'registerSystemWorkload': dataLabel } = metadata;
-consume('registerSystemWorkload', dataLabel);
+const { [label]: computedLabel } = metadata;
+consume('registerSystemWorkload', dataLabel, computedLabel);
 `;
   expect(registeredSystemWorkloadKeys({ content: data, path: 'src/labels.ts' })).toEqual({ issues: [], keys: [] });
   expect(
@@ -111,6 +112,10 @@ it('rejects a computed factory reference named by a top-level constant without r
   expect(issuesOf([], `${importsNamespace}const method = 'otherOperation'; core[method]();`)).toEqual([]);
   for (const indirect of [
     `const runtime = core; runtime['registerSystemWorkload']({ jobKey: '${otherJob}' });`,
+    `${method} const { [method]: register } = core; register({ jobKey: '${otherJob}' });`,
+    `const runtime = core; ${method} const { [method]: register } = runtime; register({ jobKey: '${otherJob}' });`,
+    `export const run = async () => { const { 'registerSystemWorkload': register } = await import('@app/core-runtime'); register({ jobKey: '${otherJob}' }); };`,
+    `export const run = async () => { const runtime = await import('@app/core-runtime'); ${method} const { [method]: register } = runtime; register({ jobKey: '${otherJob}' }); };`,
     `const runtime = core; const alias = runtime; ${method} alias[method]({ jobKey: '${otherJob}' });`,
     `const runtime = core as typeof core; const method = 'registerSystemWorkload' as const; runtime[method]({ jobKey: '${otherJob}' });`,
     `export const run = () => { const runtime = core; ${method} const alias = method; runtime[alias]({ jobKey: '${otherJob}' }); };`,
