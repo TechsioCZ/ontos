@@ -1,13 +1,19 @@
 import { apiKey } from '@better-auth/api-key';
-import { DatabaseConfig } from '@app/core-runtime';
+import { ContextAccessLive, DatabaseConfig } from '@app/core-runtime';
+import { AuthenticationNamespaceRegistrationSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
 import {
+  AuthenticationNamespaceRegistry,
   TrustedAuthenticationAdmissionService,
   TrustedExternalSubjectAdmissionService,
   externalIdentityFailure,
+  makeAuthenticationNamespaceRegistry,
 } from '@app/core-runtime/auth/external-identity-admission';
 import { makeActiveApplicationCompositionService } from '@app/core-runtime/modules/active-application-composition';
-import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import {
+  STAFF_AUTHENTICATION_NAMESPACE_ID,
+  staffAuthenticationNamespaceRegistration,
+} from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { GatewayContextV2ClaimsSchema, GatewayContextV3ClaimsSchema } from '@app/shared-contracts';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
@@ -59,6 +65,8 @@ const ownerModuleId = 'party.registry';
 const customerNamespace = 'test.customer.external.v1';
 const authSecret = 'storefront-client-token-integration-secret';
 const workloadKey = 'commerce.storefront-client';
+/** The second workload a storefront Principal holds: Shell reads the customer's Principal Auth Binding with it. */
+const identityProviderWorkloadKey = 'core.identity-provider';
 
 const ProblemSchema = Schema.Struct({
   detail: Schema.String,
@@ -164,7 +172,9 @@ const makeKeyFactory = Effect.fn('StorefrontClientToken.keyFactory')(function* m
         .unsafe(
           `insert into core.access_workload_bindings
              (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
-           values (gen_random_uuid(), '${tenantId}', '${principalId}', '${workloadKey}', gen_random_uuid(), 'active')`,
+           values (gen_random_uuid(), '${tenantId}', '${principalId}', '${workloadKey}', gen_random_uuid(), 'active'),
+                  (gen_random_uuid(), '${tenantId}', '${principalId}', '${identityProviderWorkloadKey}',
+                   gen_random_uuid(), 'active')`,
         )
         .pipe(Effect.orDie);
     }
@@ -322,6 +332,19 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
   }).pipe(Layer.provide(scopeGrantRegistrarLayer()));
 
   const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
+  // The customer namespace is registered, so the binding read can answer that no such customer binding exists.
+  const namespaces = makeAuthenticationNamespaceRegistry([
+    yield* staffAuthenticationNamespaceRegistration(['shell-super-app']),
+    yield* Schema.decodeUnknownEffect(AuthenticationNamespaceRegistrationSchema)({
+      allowedAudiences: ['shell-super-app', ownerAppId],
+      authenticationNamespaceId: customerNamespace,
+      provider: 'fixture-provider',
+      requiresOperationAdmission: true,
+      reservationPrincipalKind: 'human',
+      subjectTypes: ['user'],
+      trustedAttesterPrincipalIds: [],
+    }),
+  ]);
   // No browser session is used here, and the production authentication layer would open the environment's database.
   const runtime = makeShellAuthenticationApiRuntime(
     Layer.succeed(AuthenticationService, makeAuthenticationServiceDouble()),
@@ -329,7 +352,7 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
     undefined,
     Effect.succeed(installed),
     false,
-    undefined,
+    Layer.mergeAll(ContextAccessLive, Layer.succeed(AuthenticationNamespaceRegistry, namespaces)),
     undefined,
     undefined,
     Layer.mergeAll(
@@ -648,6 +671,7 @@ const refusals = Effect.fn('StorefrontClientToken.refusals')(function* refusalsS
   }
 
   const principal = `where principal_id = '${world.storefrontA1.principalId}'`;
+  const storefrontWorkload = `${principal} and workload_key = '${workloadKey}'`;
   const moduleState = `where tenant_id = '${world.tenantA}' and module_key = '${edgeModuleId}'`;
   const company = `where legal_entity_id = '${world.companyA1}'`;
   const clientChanges = [
@@ -656,8 +680,8 @@ const refusals = Effect.fn('StorefrontClientToken.refusals')(function* refusalsS
       `update core.principals set status = 'active' ${principal}`,
     ],
     [
-      `update core.access_workload_bindings set status = 'revoked', revoked_at = now() ${principal}`,
-      `update core.access_workload_bindings set status = 'active', revoked_at = null ${principal}`,
+      `update core.access_workload_bindings set status = 'revoked', revoked_at = now() ${storefrontWorkload}`,
+      `update core.access_workload_bindings set status = 'active', revoked_at = null ${storefrontWorkload}`,
     ],
     [
       `update core.tenant_module_states set state = 'suspended' ${moduleState}`,
@@ -723,6 +747,7 @@ const exchanges = Effect.fn('StorefrontClientToken.exchanges')(function* exchang
 
   const key = `where id = '${world.storefrontA1.key.providerKeyId}'`;
   const principal = `where principal_id = '${world.storefrontA1.principalId}'`;
+  const storefrontWorkload = `${principal} and workload_key = '${workloadKey}'`;
   const moduleState = `where tenant_id = '${world.tenantA}' and module_key = '${edgeModuleId}'`;
   const nextRequest = [
     [401, `update auth.apikey set enabled = false ${key}`, `update auth.apikey set enabled = true ${key}`],
@@ -738,8 +763,8 @@ const exchanges = Effect.fn('StorefrontClientToken.exchanges')(function* exchang
     ],
     [
       403,
-      `update core.access_workload_bindings set status = 'revoked', revoked_at = now() ${principal}`,
-      `update core.access_workload_bindings set status = 'active', revoked_at = null ${principal}`,
+      `update core.access_workload_bindings set status = 'revoked', revoked_at = now() ${storefrontWorkload}`,
+      `update core.access_workload_bindings set status = 'active', revoked_at = null ${storefrontWorkload}`,
     ],
     [
       403,

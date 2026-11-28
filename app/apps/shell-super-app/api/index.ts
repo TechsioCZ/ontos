@@ -2060,18 +2060,15 @@ const refuseStorefrontClientKey = Effect.fn('ShellGateway.refuseStorefrontClient
 /** The same refusal for the delegated caller; what else is wrong with the key is the delegation's own decision. */
 const refuseStorefrontClientCaller = Effect.fn('ShellGateway.refuseStorefrontClientCaller')(
   function* refuseStorefrontClientCaller(providerKeyId: string) {
-    const identity = yield* (yield* PrincipalResolver).resolveBetterAuthApiKey(providerKeyId).pipe(
-      Effect.map(Option.some),
-      Effect.catch((error) =>
-        Predicate.isTagged(error, 'PrincipalResolverUnavailableError')
-          ? failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())
-          : Effect.succeedNone,
-      ),
+    return yield* (yield* PrincipalResolver).resolveBetterAuthApiKey(providerKeyId).pipe(
+      Effect.matchEffect({
+        onFailure: (error) =>
+          Predicate.isTagged(error, 'PrincipalResolverUnavailableError')
+            ? failApiKeyGatewayProblem(gatewayAuthenticationUnavailableProblem())
+            : Effect.void,
+        onSuccess: refuseStorefrontClientKey,
+      }),
     );
-    if (Option.isSome(identity)) {
-      yield* refuseStorefrontClientKey(identity.value);
-    }
-    return yield* Effect.void;
   },
 );
 
@@ -2546,6 +2543,9 @@ const storefrontClientTokenBoundaryLive = storefrontClientTokenBoundaryLayer(
     () => Effect.fail(unavailableTokenProblem),
     (cause) => ({ reasons: cause.reasons.map((reason) => reason._tag) }),
   ),
+);
+const storefrontClientTokenHandlersLive = storefrontClientTokenGroupLive.pipe(
+  Layer.provide(storefrontClientTokenBoundaryLive),
 );
 
 const corePersistenceLive = CorePersistenceLive.pipe(Layer.provide(DatabaseConfigLive));
@@ -3830,7 +3830,7 @@ export const makeShellAuthenticationApiRuntime = (
     compositionGroupLive,
     resourcesGroupLive,
     gatewayContextGroupLive,
-    storefrontClientTokenGroupLive.pipe(Layer.provide(storefrontClientTokenBoundaryLive)),
+    storefrontClientTokenHandlersLive,
     // @ontos-codesmith-core-read-server-layers:start
 
     // @ontos-core-read legal-entity-detail

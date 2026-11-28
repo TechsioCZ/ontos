@@ -153,12 +153,14 @@ import { RecordNoticeProvisionResultSchema } from '../../shared/actions/record-n
 import {
   AcknowledgePrivacyNoticeActionAuthenticationProblemSchema,
   AcknowledgePrivacyNoticeActionConflictProblemSchema,
+  AcknowledgePrivacyNoticeActionForbiddenProblemSchema,
   AcknowledgePrivacyNoticeActionIneligibleProblemSchema,
   AcknowledgePrivacyNoticeActionUnavailableProblemSchema,
 } from '../../shared/apis/acknowledge-privacy-notice-action.ts';
 import { RecordNoticeProvisionActionUnavailableProblemSchema } from '../../shared/apis/record-notice-provision-action.ts';
 import {
   NoticePresentationUnavailableProblemSchema,
+  NoticePresentationForbiddenProblemSchema,
   NoticePresentationPolicyConflictProblemSchema,
 } from '../../shared/apis/notice-presentation.ts';
 import { RecordConsentDecisionActionIneligibleProblemSchema } from '../../shared/apis/record-consent-decision-action.ts';
@@ -2173,8 +2175,11 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
           profileRef: { ...existingProfile.profileRef, kind: 'RETAIL' },
         },
       });
+      // A request that states its Party must never get a Party-free (BOUND_*) answer.
       const profile = yield* Match.value(profileResponse).pipe(
         Match.tagsExhaustive({
+          BOUND_PROFILE_AVAILABLE: () => Effect.fail(failed('actual-profile-unavailable')),
+          BOUND_PROFILE_RECONCILIATION_REQUIRED: () => Effect.fail(failed('actual-profile-unavailable')),
           PROFILE_AVAILABLE: (value) => Effect.succeed(value),
           PROFILE_RECONCILIATION_REQUIRED: () => Effect.fail(failed('actual-profile-unavailable')),
         }),
@@ -3275,16 +3280,18 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
       .pipe(
         Effect.flip,
         Effect.mapError(() => failed('revoked-notice-presentation-succeeded')),
-        Effect.flatMap(Schema.decodeUnknownEffect(NoticePresentationUnavailableProblemSchema)),
+        // The owner definitely refuses Consent management, which is a denial and not an outage.
+        Effect.flatMap(Schema.decodeUnknownEffect(NoticePresentationForbiddenProblemSchema)),
       );
-    yield* executeAcknowledgePrivacyNoticeWithAuthorization(
+    const revokedAck = yield* executeAcknowledgePrivacyNoticeWithAuthorization(
       acknowledgementPayload,
       ...(yield* privacyTransport('account', `retained-revoked-ack:${suffix}`)),
     ).pipe(
       Effect.flip,
       Effect.mapError(() => failed('revoked-notice-ack-succeeded')),
-      Effect.flatMap(Schema.decodeUnknownEffect(AcknowledgePrivacyNoticeActionUnavailableProblemSchema)),
+      Effect.flatMap(Schema.decodeUnknownEffect(AcknowledgePrivacyNoticeActionForbiddenProblemSchema)),
     );
+    expect(revokedAck.code).toBe('privacy_notice_acknowledgement_denied');
     expect(yield* noticeFacts()).toEqual(provisionFacts);
 
     return yield* Effect.void;
