@@ -23,8 +23,10 @@ import {
   Array as EffectArray,
   Clock,
   Config,
+  Deferred,
   Duration,
   Effect,
+  Fiber,
   FileSystem,
   Layer,
   Option,
@@ -500,6 +502,10 @@ export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker'
   return publishedWorker;
 });
 
+const decodeWorkerReady = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ type: Schema.Literal('ready') })),
+);
+
 export const startProductWorker = Effect.fn('SymmyC14ProductFixture.startWorker')(function* startWorker(
   artifact: string,
   environment: Readonly<Record<string, string>>,
@@ -511,18 +517,35 @@ export const startProductWorker = Effect.fn('SymmyC14ProductFixture.startWorker'
     stderr: 'pipe',
     stdout: 'pipe',
   });
+  const ready = yield* Deferred.make<boolean>();
   const diagnostic = yield* Ref.make('');
-  yield* Effect.forkScoped(
+  const stderr = yield* Effect.forkScoped(
     child.stderr.pipe(
       Stream.decodeText(),
       Stream.runForEach((chunk) => Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk))),
     ),
   );
-  yield* Effect.forkScoped(
+  const stdout = yield* Effect.forkScoped(
     child.stdout.pipe(
       Stream.decodeText(),
-      Stream.runForEach((chunk) => Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk))),
+      Stream.tap((chunk) => Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk))),
+      Stream.splitLines,
+      Stream.filter((line) => Option.isSome(decodeWorkerReady(line))),
+      Stream.runForEach(() => Deferred.succeed(ready, true)),
     ),
   );
+  const notReady = (reason: string) =>
+    Ref.get(diagnostic).pipe(Effect.flatMap((text) => unavailable(`Actual worker did not start (${reason}): ${text}`)));
+  // The child emits readiness inside NodeRuntime.runMain, after it can handle SIGTERM.
+  yield* Effect.raceFirst(
+    Deferred.await(ready),
+    child.exitCode.pipe(
+      Effect.flatMap((code) =>
+        Effect.all([Fiber.join(stdout), Fiber.join(stderr)], { concurrency: 2, discard: true }).pipe(
+          Effect.andThen(notReady(`exited with code ${code}`)),
+        ),
+      ),
+    ),
+  ).pipe(Effect.timeoutOrElse({ duration: Duration.seconds(30), orElse: () => notReady('readiness timed out') }));
   return { child, diagnostic: Ref.get(diagnostic) };
 });
