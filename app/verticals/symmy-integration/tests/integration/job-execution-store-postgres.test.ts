@@ -258,6 +258,7 @@ it.effect(
       const job = maybeJob.value;
       const [firstItem, secondItem] = job.plan.items;
       const [first, uncertain] = firstItem.effects;
+      assert.isDefined(first);
       const pending = secondItem?.effects[0];
       if (uncertain === undefined || pending === undefined) {
         return yield* Effect.die('bounded sibling fixture missing');
@@ -1397,7 +1398,9 @@ it.live(
           })),
         })),
       });
-      const { effectId } = savedPlan.items[0].effects[0].ref;
+      const [savedEffect] = savedPlan.items[0].effects;
+      assert.isDefined(savedEffect);
+      const { effectId } = savedEffect.ref;
       const keyDigest = yield* sha256Digest(key);
       const retentionKeyDigest = yield* sha256Digest(retentionKey);
       const intentDigest = yield* sha256Digest(

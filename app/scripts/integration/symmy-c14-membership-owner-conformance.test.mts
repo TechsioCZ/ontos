@@ -170,6 +170,13 @@ it.live(
               ),
             ),
           recordId: 'symmy-customer:INTERNAL_C14_NAMED_PERSON',
+          // Publication checks the complete declared customer-profile read graph, not just this PERSON branch.
+          // The fixture binds these to the authenticated integration and its one enrolled system executor.
+          workloads: [
+            'privacy.core.organization-business-check',
+            'commerce.customer-context.organization-ico-facts.read',
+            'integration.symmy.source-organization-facts.read',
+          ],
         });
         const { admin, integration, isolated, legalEntityId, shell, systemId, tenantId } = fixture;
         const sourceRouteId = yield* uuid;
@@ -1121,6 +1128,7 @@ it.live(
               'replace',
               yield* routeToken,
             );
+            expect(replacement.code, replacement.errors).not.toBe(0);
             expect(replacement.errors).toContain('outstanding_work');
             yield* deactivate;
             // No original delivery is running: the audited operator transition settled the pin itself.

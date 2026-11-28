@@ -202,12 +202,17 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
       const facts = factsOf('unseen-A', 'unseen-B');
       const plan = Option.getOrThrow(yield* build(rows, facts));
       expect(plan.items).toHaveLength(2);
-      expect(plan.items.map(({ effects }) => effects[0].originalTarget?.resourceId)).toEqual([
-        '44444444-4444-4444-8444-444444444441',
-        '44444444-4444-4444-8444-444444444442',
-      ]);
+      expect(
+        plan.items.map(({ effects }) => {
+          const [effect] = effects;
+          assert.isDefined(effect);
+          return effect.originalTarget?.resourceId;
+        }),
+      ).toEqual(['44444444-4444-4444-8444-444444444441', '44444444-4444-4444-8444-444444444442']);
       expect(JSON.stringify(template)).not.toContain('unseen-');
-      expect(plan.items[0]?.effects[0].intent).toMatchObject({
+      const [firstEffect] = plan.items[0].effects;
+      assert.isDefined(firstEffect);
+      expect(firstEffect.intent).toMatchObject({
         payload: {
           items: [
             {
