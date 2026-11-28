@@ -230,8 +230,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
         'Symmy migration journal, route gate, change token or record triggers, or runtime schema privileges mismatch',
     });
   }
-  // The membership ledger is held by three triggers: no ledger-ordered effect and no reservation commits without the
-  // other, and only an ERP membership route enrolls a ledger-ordered source.
+  // The reservation, scoped dispatch pin and its non-removable authorities must all be enforced.
   const [membershipLedger] = yield* client<{ enabled: boolean }>`
     select (select count(*) from pg_catalog.pg_trigger t where t.tgenabled = 'O' and (
         (t.tgrelid = 'symmy_integration.job_effects'::regclass
@@ -249,7 +248,12 @@ const verification = Effect.gen(function* verifySymmySchema() {
           and t.tgname = 'symmy_job_routes_membership_contract'
           and t.tgqual is null and cardinality(t.tgattr::smallint[])=0 and t.tgtype = 23 -- row-level BEFORE INSERT and UPDATE
           and t.tgfoid = to_regprocedure('symmy_integration.guard_symmy_membership_route()'))
-      )) = 3 as enabled`;
+        or (t.tgtype=19 and t.tgrelid='symmy_integration.job_effects'::regclass and t.tgname='membership_pin_authority'
+          and t.tgfoid=to_regprocedure('symmy_integration.lock_membership_pin_authority()'))
+        or (t.tgtype=17 and t.tgfoid=to_regprocedure('symmy_integration.restrict_membership_pin_retirement()')
+          and (t.tgrelid,t.tgname) in (('core.access_workload_bindings'::regclass,'membership_pin_workload_retirement'),
+             ('core.principals'::regclass,'membership_pin_executor_retirement'),('core.outbox_deliveries'::regclass,'membership_pin_delivery_retirement')))
+      )) = 7 as enabled`;
   if (!(membershipLedger?.enabled ?? false)) {
     yield* new SymmySchemaVerificationError({ reason: 'Membership ledger triggers mismatch' });
   }
@@ -279,6 +283,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'erase_symmy_plan_payload',
     'guard_route_enrollment_record',
     'guard_symmy_membership_route',
+    'lock_membership_pin_authority',
     'lock_symmy_enrollment_snapshot',
     'lock_symmy_privacy_execution',
     'mark_symmy_job_effect_blocked',
@@ -303,6 +308,8 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'require_membership_order_binding',
     'require_membership_order_reservation',
     'reserve_symmy_membership_order',
+    'restrict_membership_pin_retirement',
+    'settle_fenced_membership_orders',
     'settle_symmy_job_effect',
     'settle_symmy_job_notification',
     'symmy_membership_ledger_namespace',
@@ -311,6 +318,9 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'symmy_source_selector_code',
   ];
   const noRuntime = new Set([
+    'lock_membership_pin_authority',
+    'restrict_membership_pin_retirement',
+    'settle_fenced_membership_orders',
     'guard_symmy_membership_route',
     'require_membership_order_binding',
     'require_membership_order_reservation',
@@ -324,6 +334,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
     'symmy_membership_lineage',
   ]);
   const notDefiner = new Set([
+    'settle_fenced_membership_orders',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
     'symmy_source_selector_code',

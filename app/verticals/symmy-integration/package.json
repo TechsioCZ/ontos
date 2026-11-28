@@ -21,6 +21,7 @@
     "./api/symmy-sync-admission/client": "./src/api/symmy-sync-admission-client.ts",
     "./api/symmy-source-organization-facts": "./shared/apis/symmy-source-organization-facts.ts",
     "./api/symmy-source-organization-facts/client": "./src/api/symmy-source-organization-facts-client.ts",
+    "./ops/route-enrollment": "./src/ops/symmy-route-enrollment.ts",
     "./outbox-worker-host": "./src/worker-host/entry.ts",
     "./outbox/integration-symmy-job-admitted-v1": "./shared/outbox/integration-symmy-job-admitted-v1.ts",
     "./resources/import-job": "./shared/resources/import-job.ts",

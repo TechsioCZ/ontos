@@ -54,11 +54,7 @@ interface SymmyEffectAdapterInputBase {
 }
 export type SymmyEffectAdapterInput = SymmyEffectAdapterInputBase &
   (
-    | {
-        readonly admission?: never;
-        readonly context: OutboxWorkerHandlerContext;
-        readonly readPermanentOwnerFence: Effect.Effect<boolean, SymmyJobWorkerError>;
-      }
+    | { readonly admission?: never; readonly context: OutboxWorkerHandlerContext }
     | {
         readonly admission: {
           readonly actionInvocationId: string;

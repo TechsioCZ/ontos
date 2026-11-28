@@ -48,11 +48,7 @@ export const readOriginalActionInvocationFacts = Effect.fn('OriginalActionInvoca
           deliveryAuthContextRef === query.authContextRef
             ? sql<
                 'changed' | 'unchanged' | 'rejected' | null
-              >`case when ${actionInvocations.status} = 'succeeded' and ${actionInvocations.committedReplyJson}->>'kind' = 'rejection' then 'rejected' when ${actionInvocations.status} = 'succeeded'
-            and ${actionInvocations.committedReplyJson}->>'kind' = 'result'
-            and ${actionInvocations.committedReplyJson}#>>'{encoded,sourceEffectSettlement,key}' = ${actionInvocations.idempotencyKey}
-            and jsonb_typeof(${actionInvocations.committedReplyJson}#>'{encoded,sourceEffectSettlement,changed}') = 'boolean'
-            then case when (${actionInvocations.committedReplyJson}#>>'{encoded,sourceEffectSettlement,changed}')::boolean then 'changed' else 'unchanged' end end`
+              >`trust.source_effect_outcome(${actionInvocations.status}, ${actionInvocations.idempotencyKey}, ${actionInvocations.committedReplyJson})`
             : sql<null>`NULL`,
       })
       .from(actionInvocations)

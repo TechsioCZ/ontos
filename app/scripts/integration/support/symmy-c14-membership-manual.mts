@@ -45,6 +45,7 @@ export const prepareManualMembershipNativeFixture = Effect.fn('SymmyC14Membershi
       holders: [
         {
           capabilityKeys: [
+            'core.identity.system-workload-enrollment.change',
             'commerce.customer-context.customer-group.create',
             'commerce.customer-context.customer-group.assign',
             'commerce.customer-context.customer-group-membership.read-set-v1',

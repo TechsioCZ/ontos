@@ -307,11 +307,14 @@ export const makeSymmyC14CustomerFixture = <Failure, Requirements>(
     const symmyPrincipal = yield* seedPrincipal(admin, tenantId, 'service', shell.relaySourceProviderUserId);
     const systemId = yield* uuid;
     const governancePrincipalId = yield* uuid;
-    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
-          values(${systemId},${tenantId},'system','active','INTERNAL_C14 enrolled customer worker'),
-          (${governancePrincipalId},${tenantId},'human','active','INTERNAL_C14 explicit fixture governance')`;
+    yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name,system_workload_key)
+          values(${systemId},${tenantId},'system','active','INTERNAL_C14 enrolled customer worker',${customerWorkerKey}),
+          (${governancePrincipalId},${tenantId},'human','active','INTERNAL_C14 explicit fixture governance',null)`;
     for (const module of snapshot.composition.modules) {
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},${module.moduleId},'active')`;
+    }
+    if (options.includeErpMembership === true) {
+      yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenantId},'core.identity','active') on conflict do nothing`;
     }
     yield* options.initializeScopes({ admin, legalEntityId, principalId: governancePrincipalId, tenantId });
     for (const principalId of [integration.principalId, systemId]) {

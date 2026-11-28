@@ -20,18 +20,13 @@ const classifyOriginal = (
     readonly status: string;
   },
   fencedDenial?: FencedDenial,
-  permanentlyFenced = false,
 ): OriginalOwnerAttempt => {
   const { actionInvocationId, sourceEffectOutcome, status } = original;
   const { originalInvocationId } = input;
   if (originalInvocationId !== undefined && originalInvocationId !== actionInvocationId) {
     return { status: 'unavailable' };
   }
-  const open = status === 'received' || status === 'running';
-  if (
-    input.originalOwnerReceipt === undefined &&
-    (status === 'rejected' || status === 'failed' || (permanentlyFenced && (open || status === 'indeterminate')))
-  ) {
+  if ((status === 'rejected' || status === 'failed') && input.originalOwnerReceipt === undefined) {
     return fencedDenial ?? { status: 'unavailable' };
   }
   if (status === 'succeeded') {
@@ -39,7 +34,9 @@ const classifyOriginal = (
   }
   return {
     status:
-      open && input.canExecuteNewEffects && input.originalOwnerReceipt === undefined
+      (status === 'received' || status === 'running') &&
+      input.canExecuteNewEffects &&
+      input.originalOwnerReceipt === undefined
         ? 'retry_original_key'
         : 'unavailable',
   };
@@ -68,10 +65,6 @@ export const readOriginalOwnerAttempt = Effect.fn('SymmyOwnerRequest.readOrigina
     ) {
       return { status: 'unavailable' };
     }
-    // Read the exact invocation *after* the fence witness. Replacement/cancellation waited for every
-    // admitted write through commit; a concurrent winner's saved result must take priority over denial.
-    const permanentlyFenced =
-      fencedDenial !== undefined && input.context !== undefined && (yield* input.readPermanentOwnerFence);
     const original = yield* input.readOriginalActionInvocation({
       actionKey: input.effect.ref.operation.entrypointKey,
       idempotencyKey: input.effect.ref.effectId,
@@ -79,11 +72,8 @@ export const readOriginalOwnerAttempt = Effect.fn('SymmyOwnerRequest.readOrigina
       requestHash: originalRequestHash,
     });
     if (Option.isNone(original)) {
-      if (!hasAcknowledgement && permanentlyFenced && fencedDenial !== undefined) {
-        return fencedDenial;
-      }
       return { status: !hasAcknowledgement && input.canExecuteNewEffects ? 'retry_original_key' : 'unavailable' };
     }
-    return classifyOriginal(input, original.value, fencedDenial, permanentlyFenced);
+    return classifyOriginal(input, original.value, fencedDenial);
   },
 );

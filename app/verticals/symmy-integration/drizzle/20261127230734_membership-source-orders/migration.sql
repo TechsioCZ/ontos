@@ -524,6 +524,143 @@ RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,symmy_integratio
  FROM jsonb_array_elements(p_plan->'items') WITH ORDINALITY item(value,ordinality);
 $$;
 --> statement-breakpoint
+-- The audited route transition is the owner reconciliation command. It holds the route and the
+-- freshly rotated gate exclusively. Never take an absent invocation as proof on an open admission.
+CREATE FUNCTION symmy_integration.settle_fenced_membership_orders(p_tenant uuid,p_route uuid)
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
+DECLARE pin record; inv core.action_invocations%ROWTYPE; result text; owner_outcome text;
+BEGIN
+ FOR pin IN SELECT e.*,j.legal_entity_id,j.admission_invocation_id FROM symmy_integration.membership_source_orders o
+   JOIN symmy_integration.job_effects e USING(tenant_id,effect_id)
+   JOIN symmy_integration.import_jobs j ON (j.tenant_id,j.job_id)=(e.tenant_id,e.job_id)
+   WHERE o.tenant_id=p_tenant AND o.route_id=p_route AND j.route_id=p_route AND e.state<>'settled'
+     AND (e.owner_executor_principal_id IS NOT NULL OR e.owner_request_hash IS NOT NULL OR e.owner_invocation_id IS NOT NULL OR e.owner_receipt IS NOT NULL)
+   ORDER BY e.effect_id FOR UPDATE OF e LOOP
+   IF NOT EXISTS(SELECT FROM core.source_execution_fences f JOIN core.source_execution_gates g USING(tenant_id,gate_id)
+      WHERE f.tenant_id=p_tenant AND f.admission_invocation_id=pin.admission_invocation_id AND g.gate_id=p_route
+        AND g.owner_key='integration.symmy' AND (f.state='cancelled' OR f.gate_epoch<>g.epoch)) THEN
+     RAISE EXCEPTION 'ERP order % has no permanent execution fence',pin.effect_id USING ERRCODE='55000';
+   END IF;
+   -- Search by effect key first: an invocation with a different tuple is conflicting evidence, not absence.
+   BEGIN
+     SELECT i.* INTO STRICT inv FROM core.action_invocations i WHERE i.tenant_id=p_tenant
+       AND i.action_key=pin.effect#>>'{ref,operation,entrypointKey}' AND i.idempotency_key=pin.effect_id::text;
+   EXCEPTION WHEN no_data_found THEN inv:=NULL; END;
+   result:=NULL;
+   IF (pin.owner_auth_context_ref IS NULL) <> (pin.owner_request_hash IS NULL)
+       OR (pin.owner_request_hash IS NOT NULL AND pin.owner_executor_principal_id IS NULL) THEN
+     RAISE EXCEPTION 'Incomplete ERP request pin %',pin.effect_id USING ERRCODE='55000';
+   ELSIF inv.action_invocation_id IS NULL THEN
+     IF pin.owner_invocation_id IS NULL AND pin.owner_receipt IS NULL THEN result:='denied'; END IF;
+   ELSIF (inv.legal_entity_id,inv.principal_id,inv.auth_context_ref,inv.request_hash) IS NOT DISTINCT FROM
+         (pin.legal_entity_id,pin.owner_executor_principal_id,pin.owner_auth_context_ref,pin.owner_request_hash)
+       AND (pin.owner_invocation_id IS NULL OR pin.owner_invocation_id=inv.action_invocation_id) THEN
+     owner_outcome:=trust.source_effect_outcome(inv.status,inv.idempotency_key,inv.committed_reply_json);
+     IF owner_outcome='changed' THEN result:='accepted_change';
+     ELSIF owner_outcome='unchanged' THEN result:='accepted_no_change';
+     ELSIF pin.owner_receipt IS NULL AND (inv.status IN ('received','running','indeterminate','rejected','failed') OR owner_outcome='rejected') THEN
+       result:='denied';
+     END IF;
+   END IF;
+   IF result IS NULL THEN RAISE EXCEPTION 'Conflicting ERP settlement evidence for %',pin.effect_id USING ERRCODE='55000'; END IF;
+   UPDATE symmy_integration.job_effects SET state='settled', claim_token=NULL, lease_until=NULL, version=version+1,
+     owner_invocation_id=inv.action_invocation_id,
+     outcome=jsonb_build_object('effectId',pin.effect_id,'owner',pin.effect#>>'{ref,operation,moduleId}','status',result)
+     WHERE tenant_id=p_tenant AND effect_id=pin.effect_id;
+
+ END LOOP;
+END $$;
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION symmy_integration.publish_route_execution_gate()
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
+DECLARE replace_enrollment boolean := true;
+BEGIN
+  IF TG_OP='UPDATE' THEN
+    IF NEW IS NOT DISTINCT FROM OLD THEN RETURN NULL; END IF;
+    replace_enrollment := (OLD.active AND NOT NEW.active) OR (pg_catalog.to_jsonb(NEW) - 'active' - 'change_token')
+      IS DISTINCT FROM (pg_catalog.to_jsonb(OLD) - 'active' - 'change_token');
+  END IF;
+  IF TG_OP='DELETE' OR (TG_OP='UPDATE' AND (OLD.tenant_id,OLD.route_id) IS DISTINCT FROM (NEW.tenant_id,NEW.route_id)) THEN
+    PERFORM trust.publish_source_execution_gate(OLD.tenant_id,OLD.route_id,'integration.symmy',OLD.principal_id,
+      OLD.legal_entity_id,OLD.route_revision,OLD.mapping_version,false,true);
+  END IF;
+  IF TG_OP<>'DELETE' THEN
+    -- Reestablish the immutable policy in schema-only restores before any route can admit work.
+    IF TG_OP='INSERT' THEN
+      PERFORM trust.register_source_execution_gated_action('integration.symmy.admit-symmy-job','integration.symmy');
+      PERFORM trust.register_source_execution_gated_action('integration.symmy.admit-symmy-sync','integration.symmy');
+    END IF;
+    PERFORM trust.publish_source_execution_gate(NEW.tenant_id,NEW.route_id,'integration.symmy',NEW.principal_id,
+      NEW.legal_entity_id,NEW.route_revision,NEW.mapping_version,NEW.active,replace_enrollment);
+  END IF;
+  IF TG_OP='UPDATE' AND replace_enrollment AND 'ERP_MEMBERSHIP_V1'=ANY(OLD.fixture_ids) THEN
+    -- Publication has acquired the exclusive gate lock, draining all previous-epoch Commerce writes.
+    PERFORM symmy_integration.settle_fenced_membership_orders(OLD.tenant_id,OLD.route_id);
+  END IF;
+  RETURN NULL;
+END $$;
+--> statement-breakpoint
+-- A principal END and a delivery release must not race the first durable pin. The share locks
+-- serialize pin installation with the corresponding Core UPDATE; refusal rolls the entire operator
+-- transaction (including the audit row / revoked bindings) back. Redrive does not retire a delivery.
+CREATE FUNCTION symmy_integration.lock_membership_pin_authority() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
+BEGIN
+ IF NOT EXISTS(SELECT FROM symmy_integration.membership_source_orders o WHERE o.tenant_id=NEW.tenant_id AND o.effect_id=NEW.effect_id) THEN RETURN NEW; END IF;
+ IF NOT EXISTS(SELECT FROM symmy_integration.import_jobs j WHERE j.tenant_id=NEW.tenant_id AND j.job_id=NEW.job_id
+   AND trust.lock_source_execution_fence(j.tenant_id,j.admission_invocation_id)) THEN
+   RAISE EXCEPTION 'ERP admission is no longer executable' USING ERRCODE='55000';
+ END IF;
+ PERFORM FROM core.principals p JOIN core.access_workload_bindings b USING(tenant_id,principal_id)
+   WHERE p.tenant_id=NEW.tenant_id AND p.principal_id=NEW.owner_executor_principal_id AND p.kind='system'
+     AND p.status<>'archived' AND b.workload_key='integration.symmy.execute-symmy-job' AND b.status='active' FOR SHARE OF p,b;
+ IF NOT FOUND THEN RAISE EXCEPTION 'ERP executor is no longer enrolled' USING ERRCODE='55000'; END IF;
+ PERFORM FROM core.outbox_deliveries d JOIN core.outbox_messages m USING(outbox_message_id)
+     WHERE m.tenant_id=NEW.tenant_id AND m.payload_json->>'jobId'=NEW.job_id::text
+       AND d.worker_key='integration.symmy.execute-symmy-job' AND d.status<>'released'
+       AND (NEW.owner_auth_context_ref IS NULL OR NEW.owner_auth_context_ref='job:'||d.worker_key||':run:'||d.outbox_delivery_id::text) FOR SHARE OF d;
+ IF NOT FOUND THEN RAISE EXCEPTION 'ERP delivery is no longer runnable' USING ERRCODE='55000'; END IF;
+ RETURN NEW;
+END $$;
+--> statement-breakpoint
+CREATE TRIGGER membership_pin_authority BEFORE UPDATE OF owner_executor_principal_id,owner_auth_context_ref ON symmy_integration.job_effects
+FOR EACH ROW WHEN (OLD.owner_executor_principal_id IS DISTINCT FROM NEW.owner_executor_principal_id OR OLD.owner_auth_context_ref IS DISTINCT FROM NEW.owner_auth_context_ref)
+EXECUTE FUNCTION symmy_integration.lock_membership_pin_authority();
+--> statement-breakpoint
+-- Like a restricting foreign key: the owning module refuses Core retirement; it never runs a
+-- business write as the retiring principal or leaks a saved Commerce reply into an operator receipt.
+CREATE FUNCTION symmy_integration.restrict_membership_pin_retirement() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
+DECLARE tid uuid; principal uuid; auth_ref text; job text;
+BEGIN
+ IF TG_TABLE_NAME IN ('principals','access_workload_bindings') THEN tid:=NEW.tenant_id; principal:=NEW.principal_id;
+ ELSE
+   SELECT m.tenant_id,m.payload_json->>'jobId' INTO STRICT tid,job FROM core.outbox_messages m WHERE m.outbox_message_id=NEW.outbox_message_id;
+   auth_ref:='job:'||NEW.worker_key||':run:'||NEW.outbox_delivery_id::text;
+ END IF;
+ IF EXISTS(SELECT FROM symmy_integration.membership_source_orders o JOIN symmy_integration.job_effects e USING(tenant_id,effect_id)
+   WHERE o.tenant_id=tid AND e.state<>'settled' AND (e.owner_executor_principal_id=principal OR e.owner_auth_context_ref=auth_ref
+     OR (e.job_id::text=job AND e.owner_executor_principal_id IS NOT NULL))) THEN
+   RAISE EXCEPTION 'Outstanding ERP membership pin: drain delivery or deactivate its Symmy route before retirement' USING ERRCODE='55000';
+ END IF;
+ RETURN NULL;
+END $$;
+--> statement-breakpoint
+CREATE TRIGGER membership_pin_workload_retirement AFTER UPDATE OF status ON core.access_workload_bindings
+FOR EACH ROW WHEN (NEW.workload_key='integration.symmy.execute-symmy-job' AND OLD.status='active' AND NEW.status<>'active')
+EXECUTE FUNCTION symmy_integration.restrict_membership_pin_retirement();
+--> statement-breakpoint
+CREATE TRIGGER membership_pin_executor_retirement AFTER UPDATE OF status ON core.principals
+FOR EACH ROW WHEN (NEW.kind='system' AND OLD.status<>'archived' AND NEW.status='archived')
+EXECUTE FUNCTION symmy_integration.restrict_membership_pin_retirement();
+--> statement-breakpoint
+CREATE TRIGGER membership_pin_delivery_retirement AFTER UPDATE OF status ON core.outbox_deliveries
+FOR EACH ROW WHEN (NEW.worker_key='integration.symmy.execute-symmy-job' AND OLD.status<>'released' AND NEW.status='released')
+EXECUTE FUNCTION symmy_integration.restrict_membership_pin_retirement();
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION symmy_integration.lock_membership_pin_authority(), symmy_integration.restrict_membership_pin_retirement(),
+ symmy_integration.settle_fenced_membership_orders(uuid,uuid) FROM PUBLIC, ontos_runtime;
+--> statement-breakpoint
 RESET row_security;
 --> statement-breakpoint
 RESET statement_timeout;

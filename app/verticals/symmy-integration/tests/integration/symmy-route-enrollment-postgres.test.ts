@@ -357,7 +357,7 @@ it.effect(
       expect(outstanding[0]?.detail).toContain(`${blockedJob} (blocked)`);
       expect(outstanding[1]?.detail).toContain('integration.symmy.execute-symmy-retention');
 
-      // A deactivation stops the route whatever it admitted, keeps its revision and epoch, and names what it strands.
+      // A deactivation stops the route whatever it admitted, keeps its revision, rotates the epoch, and names what it strands.
       const stranded = {
         admissions: [],
         jobs: expect.arrayContaining([
@@ -375,7 +375,9 @@ it.effect(
       const stopped = yield* run({ change: deactivateAt(enrolledAt), request: v1, run: operator });
       expect(stopped).toMatchObject({ outcome: 'deactivated', strandedWork: stranded });
       const stoppedAt = tokenOf(stopped);
-      expect(yield* gate).toEqual({ active: false, epoch: first.epoch, revision: 'route-v1' });
+      const stoppedGate = yield* gate;
+      expect(stoppedGate).toMatchObject({ active: false, revision: 'route-v1' });
+      expect(stoppedGate.epoch).not.toBe(first.epoch);
       expect(yield* routes).toEqual([
         { change_token: stoppedAt, mapping_version: 'map-v1', route_revision: 'route-v1' },
       ]);
