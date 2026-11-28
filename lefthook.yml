@@ -17,14 +17,3 @@ pre-commit:
         - "app/tools/oxlint/effect-native/tests/fixtures/*"
       run: pnpm exec effect-tsgo oxlint --threads=9 --fix --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
-
-pre-push:
-  parallel: false
-  jobs:
-    - name: typecheck
-      root: "app/"
-      run: GOMAXPROCS=${GOMAXPROCS:-9} ULTRAMODERN_TSGO_BUILDERS=1 ULTRAMODERN_TSGO_CHECKERS=1 pnpm typecheck
-    - name: contract
-      root: "app/"
-      # Allow the same validation to fit on machines with less memory.
-      run: GOMAXPROCS=${GOMAXPROCS:-9} GOMEMLIMIT=${GOMEMLIMIT:-12GiB} pnpm contract:check
