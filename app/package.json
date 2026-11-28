@@ -92,6 +92,7 @@
     "scaffold:action": "node ./scripts/scaffolding/cli.mts action",
     "scaffold:action-http": "node ./scripts/scaffolding/cli.mts action-http",
     "scaffold:action-service": "node ./scripts/scaffolding/cli.mts action-service",
+    "scaffold:channel-ingress": "node ./scripts/scaffolding/cli.mts channel-ingress",
     "scaffold:external-http-adapter": "node ./scripts/scaffolding/cli.mts external-http-adapter",
     "scaffold:microvertical-page": "node ./scripts/scaffolding/cli.mts microvertical-page",
     "scaffold:module-contract": "node ./scripts/scaffolding/cli.mts module-contract",

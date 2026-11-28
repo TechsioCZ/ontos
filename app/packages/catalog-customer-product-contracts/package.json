@@ -1,0 +1,37 @@
+{
+  "name": "@app/catalog-customer-product-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Catalog-owned public customer-safe Product list and detail contracts and generated clients.",
+  "type": "module",
+  "exports": {
+    "./customer-product": "./src/domain/customer-product.ts",
+    "./customer-product-detail": "./src/apis/customer-product-detail.ts",
+    "./customer-product-detail/client": "./src/api/customer-product-detail-client.ts",
+    "./customer-product-page": "./src/apis/customer-product-page.ts",
+    "./customer-product-page/client": "./src/api/customer-product-page-client.ts"
+  },
+  "scripts": {
+    "test:unit": "rstest --project unit",
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+  },
+  "dependencies": {
+    "@app/core-runtime": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
+    "effect": "4.0.7"
+  },
+  "devDependencies": {
+    "@rstest/core": "0.12.6",
+    "@types/node": "20.19.43",
+    "effect-rstest": "1.0.0"
+  },
+  "ontosContractOwner": {
+    "appId": "catalog",
+    "moduleApis": [
+      "customer-product-detail",
+      "customer-product-page"
+    ],
+    "moduleId": "commerce.catalog",
+    "packageName": "@app/catalog"
+  }
+}

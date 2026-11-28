@@ -104,6 +104,25 @@ const untouchedTransaction = {
   },
 };
 
+const unprovableFacts = (reason: string): CatalogSelectionCurrentFacts => ({
+  assessedAt,
+  basis: [],
+  purpose: 'PURCHASE_ACCEPTANCE',
+  reason,
+  selection,
+  source: 'CATALOG_OWNER_CURRENT_READ',
+  status: 'INDETERMINATE',
+});
+
+/** One assessment whose first and revalidating owner reads give the two reasons. */
+const assessUnprovable = Effect.fn('assessUnprovable')(function* assessUnprovable(first: string, second: string) {
+  const reads = yield* Ref.make([first, second]);
+  return yield* catalogSelectionEvidenceFromCurrentReader({
+    read: () =>
+      Ref.getAndUpdate(reads, ([, ...rest]) => rest).pipe(Effect.map(([reason = second]) => unprovableFacts(reason))),
+  }).assess({ purpose: 'PURCHASE_ACCEPTANCE', selection });
+});
+
 describe('Catalog Selection evidence assembly service', () => {
   for (const change of ['STABLE', 'ALLOWANCE', 'TYPE_REVISION_ID', 'INHERITED_VALUE'] as const) {
     it.effect(`revalidates exact Set component-scoped ${change} source identity`, () =>
@@ -166,6 +185,7 @@ describe('Catalog Selection evidence assembly service', () => {
           validUntil: '2026-09-18T12:01:00.000Z',
         });
         expect(result.evidence).toMatchObject({ status: change === 'STABLE' ? 'VALID' : 'INDETERMINATE' });
+        expect(result.sourceChanged).toBe(change === 'STABLE' ? undefined : true);
         if (change === 'STABLE') {
           expect(result.validity).toBeDefined();
         } else {
@@ -440,6 +460,16 @@ describe('Catalog Selection evidence assembly service', () => {
       });
       expect(result.validity).toBeUndefined();
       expect(yield* Ref.get(reads)).toBe(2);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('tells a stable INDETERMINATE apart from a source that changed under revalidation', () =>
+    Effect.gen(function* stableIndeterminate() {
+      const stable = yield* assessUnprovable('Unit proof is missing', 'Unit proof is missing');
+      expect(stable.sourceChanged).toBeUndefined();
+      // A sub-read that fails only on revalidation surfaces as a different decision.
+      const changed = yield* assessUnprovable('Unit proof is missing', 'Unit source is unavailable');
+      expect(changed.sourceChanged).toBe(true);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

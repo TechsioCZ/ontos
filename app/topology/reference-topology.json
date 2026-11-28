@@ -7724,6 +7724,12 @@
       "description": "Commerce Storefront API-owned public error catalogue, Problem Details, partial notices and request headers."
     },
     {
+      "id": "commerce-customer-context-contracts",
+      "package": "@app/commerce-customer-context-contracts",
+      "path": "packages/commerce-customer-context-contracts",
+      "description": "Commerce Customer Context-owned consumer view of the Market bootstrap Read and its client."
+    },
+    {
       "id": "storefront-registry-contracts",
       "package": "@app/storefront-registry-contracts",
       "path": "packages/storefront-registry-contracts",
@@ -7734,6 +7740,12 @@
       "package": "@app/party-registry-contracts",
       "path": "packages/party-registry-contracts",
       "description": "Party Registry-owned schema-only Counterparty ResourceRef value kernel."
+    },
+    {
+      "id": "catalog-customer-product-contracts",
+      "package": "@app/catalog-customer-product-contracts",
+      "path": "packages/catalog-customer-product-contracts",
+      "description": "Catalog-owned public customer-safe Product list and detail contracts and generated clients."
     },
     {
       "id": "catalog-selection-contracts",

@@ -14,6 +14,7 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      context: () => import('./api/ingress/context-ingress.ts'),
       // </generated-module-registration-apis>
     },
     components: {

@@ -3,6 +3,7 @@
 // @ontos-module-id commerce.storefront-api
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
+import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/context';
 // </generated-module-manifest-imports>
 
 export const commerceStorefrontApiManifest = defineOntosModuleManifest({
@@ -26,6 +27,7 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
     ],
     api: {
       // <generated-module-manifest-apis>
+      context: ContextChannelApi,
       // </generated-module-manifest-apis>
     },
     components: {

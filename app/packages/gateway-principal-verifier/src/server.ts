@@ -336,6 +336,8 @@ interface VerifiedGatewayPrincipal {
 export interface GatewayAssertionClaimsVerification {
   readonly actor: VerifiedGatewayActor | undefined;
   readonly assertionVersion: SupportedGatewayContextClaims['ver'];
+  /** The signed and currently admitted release; a delegated exchange of this assertion must name it. */
+  readonly compositionRevision: string;
   readonly principal: TrustedPrincipalContext;
   readonly tokenUse: typeof STOREFRONT_ACCESS_TOKEN_USE | undefined;
   readonly workload: RegisteredGatewayWorkload | undefined;
@@ -802,9 +804,10 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
     GatewayPrincipalVerifierConfiguration | ActiveApplicationCompositionService
   > {
     return verifyPrincipal(authorization, options).pipe(
-      Effect.map(({ actor, assertionVersion, principal, tokenUse, workload }) => ({
+      Effect.map(({ actor, assertionVersion, compositionRevision, principal, tokenUse, workload }) => ({
         actor,
         assertionVersion,
+        compositionRevision,
         principal,
         tokenUse,
         workload,

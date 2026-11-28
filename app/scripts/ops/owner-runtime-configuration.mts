@@ -71,6 +71,7 @@ const PRICING_UNIT = 'pricing';
 const MARKET_CATALOG_UNIT = 'commerce-market-catalog';
 const CATALOG_UNIT = 'catalog';
 const COMMUNICATIONS_UNIT = 'communications';
+const STOREFRONT_API_UNIT = 'commerce-storefront-api';
 const PAYMENT_UNIT = 'payment';
 const PARTY_REGISTRY_UNIT = 'party-registry';
 const PRIVACY_UNIT = 'privacy';
@@ -123,6 +124,16 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     moduleCredentialVariable: moduleCredentialVariable(CATALOG_UNIT),
     operatorValues: [],
     unitId: CATALOG_UNIT,
+  },
+  {
+    // The Storefront API edge delegates every owner read through the Shell as the storefront workload. Its route
+    // limits are required configuration without an unlimited default.
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(STOREFRONT_API_UNIT),
+    operatorValues: [reference('ONTOS_STOREFRONT_ROUTE_LIMITS')],
+    unitId: STOREFRONT_API_UNIT,
   },
   {
     // Communications asks Privacy for Current Processing Eligibility, from its intake Action and from its pre-handoff

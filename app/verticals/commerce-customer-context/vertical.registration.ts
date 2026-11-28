@@ -71,6 +71,8 @@ import { customerSourceRouteRead } from './src/api/customer-source-route.read.ts
 import { decidePurchaseApprovalRequestAction } from './src/actions/decide-purchase-approval-request.action.ts';
 import { deliveryDestinationResolutionRead } from './src/api/delivery-destination-resolution.read.ts';
 import { effectiveCustomerGroupMembershipSetV1Read } from './src/api/effective-customer-group-membership-set-v1.read.ts';
+import { endReconciliationAddressFactsAction } from './src/actions/end-reconciliation-address-facts.action.ts';
+import { endReconciliationPaymentTermAction } from './src/actions/end-reconciliation-payment-term.action.ts';
 import { ensureRetailCustomerProfileAction } from './src/actions/ensure-retail-customer-profile.action.ts';
 import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measure.action.ts';
 import { executePrivacyMeasureWorker } from './src/workers/execute-privacy-measure.worker.ts';
@@ -101,6 +103,7 @@ import { purchaseLimitPolicyReadRead } from './src/api/purchase-limit-policy-rea
 import { reactivateCustomerGroupAction } from './src/actions/reactivate-customer-group.action.ts';
 import { reactivateCustomerProfileAction } from './src/actions/reactivate-customer-profile.action.ts';
 import { reconcilePartyMergeWorker } from './src/workers/reconcile-party-merge.worker.ts';
+import { recordAddressBookReconciliationDecisionAction } from './src/actions/record-address-book-reconciliation-decision.action.ts';
 import { recordPortalEnrollmentOutcomeAction } from './src/actions/record-portal-enrollment-outcome.action.ts';
 import { recoverRetailPortalProfileBindingAction } from './src/actions/recover-retail-portal-profile-binding.action.ts';
 import { relayPortalAuthCommunicationRequestAction } from './src/actions/relay-portal-auth-communication-request.action.ts';
@@ -125,6 +128,7 @@ import { retailPortalPermissionStatesRead } from './src/api/retail-portal-permis
 import { retailPortalProfileBindingReadRead } from './src/api/retail-portal-profile-binding-read.read.ts';
 import { retailPrincipalResolutionRead } from './src/api/retail-principal-resolution.read.ts';
 import { retailPurchasingSubjectCurrentV1Read } from './src/api/retail-purchasing-subject-current-v1.read.ts';
+import { retireReconciliationRetailBindingsAction } from './src/actions/retire-reconciliation-retail-bindings.action.ts';
 import { revalidateOrderPurchaseApprovalAction } from './src/actions/revalidate-order-purchase-approval.action.ts';
 import { revalidatePurchaseApprovalAction } from './src/actions/revalidate-purchase-approval.action.ts';
 import { revokeCounterpartyAccessInvitationAction } from './src/actions/revoke-counterparty-access-invitation.action.ts';
@@ -191,6 +195,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     createCustomerGroupAction,
     createPurchaseProposalRevisionAction,
     decidePurchaseApprovalRequestAction,
+    endReconciliationAddressFactsAction,
+    endReconciliationPaymentTermAction,
     ensureRetailCustomerProfileAction,
     executePrivacyMeasureAction,
     grantCounterpartyCommerceAccessAction,
@@ -203,6 +209,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     preparePurchaseProposalBasisAction,
     reactivateCustomerGroupAction,
     reactivateCustomerProfileAction,
+    recordAddressBookReconciliationDecisionAction,
     recordPortalEnrollmentOutcomeAction,
     recoverRetailPortalProfileBindingAction,
     relayPortalAuthCommunicationRequestAction,
@@ -218,6 +225,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     reserveMarketRetirementAction,
     reservePaymentTermRetirementAction,
     resolveProfileReconciliationAction,
+    retireReconciliationRetailBindingsAction,
     revalidateOrderPurchaseApprovalAction,
     revalidatePurchaseApprovalAction,
     revokeCounterpartyAccessInvitationAction,

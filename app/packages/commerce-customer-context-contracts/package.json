@@ -1,0 +1,24 @@
+{
+  "name": "@app/commerce-customer-context-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Commerce Customer Context-owned consumer view of the Market bootstrap Read and its client.",
+  "type": "module",
+  "exports": {
+    "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
+    "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts"
+  },
+  "scripts": {
+    "test:unit": "rstest --project unit",
+    "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
+  },
+  "dependencies": {
+    "@app/shared-contracts": "workspace:*",
+    "effect": "4.0.7"
+  },
+  "devDependencies": {
+    "@rstest/core": "0.12.6",
+    "@types/node": "20.19.43",
+    "effect-rstest": "1.0.0"
+  }
+}

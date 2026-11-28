@@ -61,6 +61,8 @@ export interface CatalogSelectionEvidenceServiceResult {
   readonly evidence: CatalogSelectionOwnerAssessmentResult;
   readonly missingRoles: readonly CatalogSelectionBasisRole[];
   readonly ownerEvidence?: CatalogSelectionInjectedOwnerEvidence | CatalogSelectionUnverifiableOwnerEvidence;
+  /** The revalidation read disagreed with the first read, so the INDETERMINATE outcome is transient. */
+  readonly sourceChanged?: true;
   readonly validity?: CatalogSelectionValidityAttestation;
 }
 
@@ -73,6 +75,7 @@ interface CatalogSelectionEvidenceAssemblyDraft {
   evidence: CatalogSelectionEvidence;
   missingRoles: readonly CatalogSelectionBasisRole[];
   ownerEvidence?: CatalogSelectionInjectedOwnerEvidence | CatalogSelectionUnverifiableOwnerEvidence;
+  sourceChanged?: true;
   validity?: CatalogSelectionValidityAttestation;
 }
 
@@ -206,6 +209,7 @@ export const catalogSelectionEvidenceFromCurrentReader = (
       const changedAssembly: CatalogSelectionEvidenceAssemblyDraft = {
         evidence: changed,
         missingRoles: revalidated.missingRoles,
+        sourceChanged: true,
       };
       if (revalidated.ownerEvidence !== undefined) {
         changedAssembly.ownerEvidence = revalidated.ownerEvidence;

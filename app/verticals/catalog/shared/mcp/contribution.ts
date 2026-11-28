@@ -594,6 +594,9 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     'create-product-unit-recovery': 'hidden',
     'create-set-composition-recovery': 'hidden',
     'create-variant-recovery': 'hidden',
+    // Commerce Storefront API edge reads for an authenticated Storefront Client; never a general agent tool.
+    'customer-product-detail': OntosMcpHidden,
+    'customer-product-page': OntosMcpHidden,
     'decide-product-type-unnecessary-recovery': 'hidden',
     'effective-attribute-values-current': {
       title: {

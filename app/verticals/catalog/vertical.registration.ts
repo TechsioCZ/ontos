@@ -53,6 +53,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'create-product-unit-recovery': () => import('./src/api/create-product-unit-recovery-client.ts'),
       'create-set-composition-recovery': () => import('./src/api/create-set-composition-recovery-client.ts'),
       'create-variant-recovery': () => import('./src/api/create-variant-recovery-client.ts'),
+      'customer-product-detail': () => import('@app/catalog-customer-product-contracts/customer-product-detail/client'),
+      'customer-product-page': () => import('@app/catalog-customer-product-contracts/customer-product-page/client'),
       'decide-product-type-unnecessary-recovery': () =>
         import('./src/api/decide-product-type-unnecessary-recovery-client.ts'),
       'effective-attribute-values-current': () => import('./src/api/effective-attribute-values-current-client.ts'),

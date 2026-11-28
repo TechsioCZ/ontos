@@ -5,18 +5,17 @@ Mechanics of the `commerce-storefront-api` channel edge. Boundaries are owned by
 [ADR-0032](../../../docs/adr/0032-commerce-storefront-api-edge.md).
 
 **Status: everything here is target design unless marked _Implemented_** (design accepted, open
-domain decisions in ADR-0032). No public edge route or channel-ingress generator exists yet.
+domain decisions in ADR-0032). One public route exists: `GET /storefront/v1/context`.
 Shell's side of [Storefront Client identity](#storefront-client-identity) is _Implemented_.
 `path:line` references point at the existing mechanism being reused, relative to `app/`, as of
 revision `666edb33f7`.
 
 ## Deployment shape
 
-_Implemented_: the unit itself, as a readiness-only api-only MicroVertical with its module contract
-and deployment topology, the `packages/commerce-storefront-api-contracts` error catalogue, Problem
-Details, notices and request headers, and unmounted ingress modules (`api/ingress/`). The unit
-declares no `api` entry, publishes no storefront route and does not call the module-state gate. The
-rest of this section is target design.
+_Implemented_: the unit as an api-only MicroVertical with its module contract and deployment
+topology, the `packages/commerce-storefront-api-contracts` error catalogue, Problem Details, notices,
+request headers and route inventory (`route-inventory.ts`), the ingress modules (`api/ingress/`), the
+module-state gate and the `context.read` route. The rest of this section is target design.
 
 | Fact           | Value                                                                   |
 | -------------- | ----------------------------------------------------------------------- |
@@ -53,8 +52,10 @@ consumed contract must live in a package that the owner also imports, not re-exp
 | Edge public requests, responses, problems       | new `packages/commerce-storefront-api-contracts`  |
 | Current Storefront application                  | existing `storefront-registry-contracts`          |
 | Current Payment Terms                           | existing `payment-term-catalog-contracts`         |
+| Customer Context Market bootstrap consumer view | `commerce-customer-context-contracts`             |
 | Customer Context reads, Actions, session read   | to be moved into a package; none holds them today |
-| Public Catalog and Assortment reads             | to be added to a package with the reads           |
+| Customer Product list and detail                | `catalog-customer-product-contracts`              |
+| Public Assortment visibility                    | to be added to a package with the read            |
 | Gateway, external identity, access-token claims | existing `shared-contracts`                       |
 
 Owner base paths come from the gateway answer, never from request data.
@@ -68,8 +69,10 @@ files before anything is committed.
 `MODULE_ENTRYPOINTS.md` forbids ungenerated APIs. Any `shared/api.ts` with endpoints currently
 needs the generated module-API seam (`scripts/check-module-entrypoint-boundaries.mts:4410`), which
 produces owner Reads. A generated readiness-only API is exempt (_Implemented_, including for a
-hyphenated slug). A new
-`scaffold:channel-ingress --vertical <vertical> --route-group <slug>` produces:
+hyphenated slug).
+`scaffold:channel-ingress --vertical <vertical> --route-group <slug> --channels <B2C[,B2B]>`
+(_Implemented_ for public reads: `publicRead`, `GET /storefront/v1/<slug>`; no customer forms or
+session handoff yet) produces:
 
 - once per vertical, the gateway adapter `api/ingress/channel-gateway.ts`: limits, token
   verification, module gate, application admission, session handoff, owner credentials, problem
@@ -235,6 +238,9 @@ subject.
 
 ## Request admission
 
+_Implemented_ for public reads: steps 1 to 4, with a presented customer session refused as
+`CUSTOMER_SESSION_INVALID`.
+
 1. Match a published route; anything else is 404 with no downstream call.
 2. Enforce header and body size, verify the token before decoding the body, then apply the module
    gate.
@@ -349,6 +355,12 @@ evidence owner exists.
 Public product routes answer the public visibility context. A request with a valid customer session
 receives the same public result, stated as `visibilityContext: "PUBLIC"`; customer-specific
 Assortment is not published in v1.
+
+No product route may be published without an Assortment visibility read; the Catalog Product list
+and detail state no visibility. The Catalog list owner's `nextCursor` is the last candidate id it
+examined, which may be a Product it omitted, so it discloses omitted ids. Before any product route
+is published, the edge must seal that cursor (encrypted and bound to Tenant, storefront and locale)
+and never pass it through.
 
 ## Required owner registrations
 

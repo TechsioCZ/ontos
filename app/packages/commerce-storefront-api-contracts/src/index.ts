@@ -35,6 +35,7 @@ export {
   StorefrontTimeoutProblemSchema,
   StorefrontUnavailableProblemSchema,
   makeStorefrontProblem,
+  storefrontProblemSchemas,
 } from './problems.ts';
 export type { StorefrontActionProposalAccepted, StorefrontProblem, StorefrontProblemCause } from './problems.ts';
 export {

@@ -78,6 +78,8 @@ import { DecidePurchaseApprovalRequestActionApi } from './apis/decide-purchase-a
 import { DeliveryDestinationResolutionApi } from './apis/delivery-destination-resolution.ts';
 import { EffectiveCustomerGroupMembershipsApi } from './apis/effective-customer-group-memberships.ts';
 import { EffectiveCustomerGroupMembershipSetV1Api } from './apis/effective-customer-group-membership-set-v1.ts';
+import { EndReconciliationAddressFactsActionApi } from './apis/end-reconciliation-address-facts-action.ts';
+import { EndReconciliationPaymentTermActionApi } from './apis/end-reconciliation-payment-term-action.ts';
 import { EnsureRetailCustomerProfileActionApi } from './apis/ensure-retail-customer-profile-action.ts';
 import { ExecutePrivacyMeasureActionApi } from './apis/execute-privacy-measure-action.ts';
 import { GrantCounterpartyCommerceAccessActionApi } from './apis/grant-counterparty-commerce-access-action.ts';
@@ -114,6 +116,7 @@ import { PurchaseLimitPolicyReadApi } from './apis/purchase-limit-policy-read.ts
 import { PurchaseProposalBasisApi } from './apis/purchase-proposal-basis.ts';
 import { ReactivateCustomerGroupActionApi } from './apis/reactivate-customer-group-action.ts';
 import { ReactivateCustomerProfileActionApi } from './apis/reactivate-customer-profile-action.ts';
+import { RecordAddressBookReconciliationDecisionActionApi } from './apis/record-address-book-reconciliation-decision-action.ts';
 import { RecordPortalEnrollmentOutcomeActionApi } from './apis/record-portal-enrollment-outcome-action.ts';
 import { RecoverRetailPortalProfileBindingActionApi } from './apis/recover-retail-portal-profile-binding-action.ts';
 import { RelayPortalAuthCommunicationRequestActionApi } from './apis/relay-portal-auth-communication-request-action.ts';
@@ -138,6 +141,7 @@ import { RetailPortalPermissionStatesApi } from './apis/retail-portal-permission
 import { RetailPortalProfileBindingReadApi } from './apis/retail-portal-profile-binding-read.ts';
 import { RetailPrincipalResolutionApi } from './apis/retail-principal-resolution.ts';
 import { RetailPurchasingSubjectCurrentV1Api } from './apis/retail-purchasing-subject-current-v1.ts';
+import { RetireReconciliationRetailBindingsActionApi } from './apis/retire-reconciliation-retail-bindings-action.ts';
 import { RevalidateOrderPurchaseApprovalActionApi } from './apis/revalidate-order-purchase-approval-action.ts';
 import { RevalidatePurchaseApprovalActionApi } from './apis/revalidate-purchase-approval-action.ts';
 import { RevokeCounterpartyAccessInvitationActionApi } from './apis/revoke-counterparty-access-invitation-action.ts';
@@ -268,6 +272,8 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof DeliveryDestinationResolutionApi
   | typeof EffectiveCustomerGroupMembershipsApi
   | typeof EffectiveCustomerGroupMembershipSetV1Api
+  | typeof EndReconciliationAddressFactsActionApi
+  | typeof EndReconciliationPaymentTermActionApi
   | typeof EnsureRetailCustomerProfileActionApi
   | typeof ExecutePrivacyMeasureActionApi
   | typeof GrantCounterpartyCommerceAccessActionApi
@@ -302,6 +308,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof PurchaseProposalBasisApi
   | typeof ReactivateCustomerGroupActionApi
   | typeof ReactivateCustomerProfileActionApi
+  | typeof RecordAddressBookReconciliationDecisionActionApi
   | typeof RecordPortalEnrollmentOutcomeActionApi
   | typeof RecoverRetailPortalProfileBindingActionApi
   | typeof RelayPortalAuthCommunicationRequestActionApi
@@ -326,6 +333,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof RetailPortalProfileBindingReadApi
   | typeof RetailPrincipalResolutionApi
   | typeof RetailPurchasingSubjectCurrentV1Api
+  | typeof RetireReconciliationRetailBindingsActionApi
   | typeof RevalidateOrderPurchaseApprovalActionApi
   | typeof RevalidatePurchaseApprovalActionApi
   | typeof RevokeCounterpartyAccessInvitationActionApi
@@ -423,6 +431,8 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(DeliveryDestinationResolutionApi)
   .addHttpApi(EffectiveCustomerGroupMembershipsApi)
   .addHttpApi(EffectiveCustomerGroupMembershipSetV1Api)
+  .addHttpApi(EndReconciliationAddressFactsActionApi)
+  .addHttpApi(EndReconciliationPaymentTermActionApi)
   .addHttpApi(EnsureRetailCustomerProfileActionApi)
   .addHttpApi(ExecutePrivacyMeasureActionApi)
   .addHttpApi(GrantCounterpartyCommerceAccessActionApi)
@@ -459,6 +469,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(PurchaseProposalBasisApi)
   .addHttpApi(ReactivateCustomerGroupActionApi)
   .addHttpApi(ReactivateCustomerProfileActionApi)
+  .addHttpApi(RecordAddressBookReconciliationDecisionActionApi)
   .addHttpApi(RecordPortalEnrollmentOutcomeActionApi)
   .addHttpApi(RecoverRetailPortalProfileBindingActionApi)
   .addHttpApi(RelayPortalAuthCommunicationRequestActionApi)
@@ -483,6 +494,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(RetailPortalProfileBindingReadApi)
   .addHttpApi(RetailPrincipalResolutionApi)
   .addHttpApi(RetailPurchasingSubjectCurrentV1Api)
+  .addHttpApi(RetireReconciliationRetailBindingsActionApi)
   .addHttpApi(RevalidateOrderPurchaseApprovalActionApi)
   .addHttpApi(RevalidatePurchaseApprovalActionApi)
   .addHttpApi(RevokeCounterpartyAccessInvitationActionApi)

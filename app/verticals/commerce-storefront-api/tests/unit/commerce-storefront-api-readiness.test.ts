@@ -1,34 +1,138 @@
-import { Effect, Schema } from 'effect';
+import { StorefrontAuthenticationProblemSchema } from '@app/commerce-storefront-api-contracts';
+import { ModuleStateGateLive, TenantModuleStateService } from '@app/core-runtime';
+import {
+  ActiveApplicationCompositionService,
+  makeActiveApplicationCompositionService,
+} from '@app/core-runtime/modules/active-application-composition';
+import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
+import { ConfigProvider, Effect, Layer, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
+import { channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { commerceStorefrontApiReadinessSchema } from '../../shared/api.ts';
 
-it.effect('production composition serves readiness and publishes no storefront or starter route', () =>
+/** No database, composition or key material is reachable: nothing here may be needed to refuse a request. */
+const unreachableDependencies = Layer.mergeAll(
+  ModuleStateGateLive.pipe(
+    Layer.provide(
+      Layer.succeed(TenantModuleStateService, {
+        getTenantModuleStates: () => Effect.die('The module state must not be read'),
+        listActiveTenantModules: () => Effect.die('The module state must not be listed'),
+        listTenantModuleStates: () => Effect.die('The module state must not be listed'),
+      }),
+    ),
+  ),
+  Layer.succeed(
+    ActiveApplicationCompositionService,
+    makeActiveApplicationCompositionService(Effect.die('The composition must not be read')),
+  ),
+  makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown({})),
+  nodeCryptoLayer,
+);
+
+const routeLimits = JSON.stringify(
+  Object.fromEntries(
+    Struct.keys(channelRoutes).map((routeKey) => [
+      routeKey,
+      { deadlineMillis: 5000, maxBodyBytes: 0, maxOwnerAttempts: channelRoutes[routeKey].ownerCalls.length },
+    ]),
+  ),
+);
+
+const startRuntime = (environment: Readonly<Record<string, string>>) => {
+  const runtime = makeCommerceStorefrontApiApiRuntime(unreachableDependencies);
+  return Effect.acquireRelease(
+    Effect.promise(() =>
+      createEffectBffTestHandler({
+        module: {
+          default: defineEffectBff({
+            ...runtime,
+            layer: runtime.layer.pipe(
+              Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+            ),
+          }),
+        },
+        prefix: '/commerce-storefront-api-api',
+      }),
+    ),
+    (resource) => Effect.promise(resource.dispose.bind(resource)),
+  ).pipe(
+    Effect.map(
+      (resource) => (path: string, init?: RequestInit) =>
+        Effect.promise(() =>
+          resource.handler(new Request(`http://localhost/commerce-storefront-api-api${path}`, init)),
+        ),
+    ),
+  );
+};
+
+it.live('serves readiness and publishes only the generated context route', () =>
   Effect.gen(function* commerceStorefrontApiRuntimePublication() {
-    const runtime = yield* Effect.acquireRelease(
-      Effect.sync(() => makeCommerceStorefrontApiApiRuntime().createHandler()),
-      (resource) => Effect.promise(() => resource.dispose()).pipe(Effect.orDie),
-    );
-    const send = (path: string, init?: RequestInit) =>
-      Effect.promise(() => runtime.handler(new Request(`http://localhost${path}`, init)));
+    const send = yield* startRuntime({ ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits });
     const response = yield* send('/commerce-storefront-api/readiness');
     expect(response.status).toBe(200);
     const readiness = yield* Schema.decodeUnknownEffect(commerceStorefrontApiReadinessSchema)(
       yield* Effect.promise(() => response.json()),
     );
-    expect(readiness.status).toBe('ready');
     expect(readiness.marker.appId).toBe('commerce-storefront-api');
     const unpublished = yield* Effect.all([
       send('/storefront/v1/products'),
-      send('/commerce-storefront-api'),
+      send('/storefront/v1/me'),
+      send('/storefront/v1/context', { method: 'POST' }),
       send('/commerce-storefront-api/starter-commerce-storefront-api'),
-      send('/commerce-storefront-api', {
-        body: '{"title":"starter"}',
-        headers: { 'content-type': 'application/json' },
-        method: 'POST',
-      }),
     ]);
     expect(unpublished.map((result) => result.status)).toEqual([404, 404, 404, 404]);
+  }),
+);
+
+it.live('refuses a request without a storefront access token before any dependency is used', () =>
+  Effect.gen(function* refusesUnauthenticated() {
+    const send = yield* startRuntime({ ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits });
+    for (const headers of [{}, { authorization: 'Basic dXNlcjpzZWNyZXQ=' }]) {
+      const response = yield* send('/storefront/v1/context', {
+        headers: { ...headers, 'ontos-channel': 'B2C', 'x-correlation-id': 'edge-unit' },
+      });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe('Bearer');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('x-correlation-id')).toBe('edge-unit');
+      expect(response.headers.get('content-type')).toContain('application/problem+json');
+      const body = yield* Effect.promise(() => response.text());
+      expect(body).not.toContain('dXNlcjpzZWNyZXQ');
+      const problem = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontAuthenticationProblemSchema))(
+        body,
+      );
+      expect(problem).toMatchObject({ code: 'STOREFRONT_AUTHENTICATION_FAILED', correlationId: 'edge-unit' });
+    }
+  }),
+);
+
+it.live('answers unavailable while the required route limits are not configured', () =>
+  Effect.gen(function* requiresLimits() {
+    const send = yield* startRuntime({});
+    const response = yield* send('/storefront/v1/context', { headers: { 'ontos-channel': 'B2C' } });
+    expect(response.status).toBe(503);
+    expect(yield* Effect.promise(() => response.text())).toContain('AUTHORIZATION_UNAVAILABLE');
+  }),
+);
+
+/** The framework's batch alias would dispatch up to 16 route calls under the one outer Authorization. */
+it.live('serves no batch endpoint', () =>
+  Effect.gen(function* refusesBatch() {
+    const send = yield* startRuntime({ ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits });
+    const response = yield* send('/_data/batch', {
+      body: JSON.stringify({
+        batchId: 'probe',
+        items: [{ headers: { 'ontos-channel': 'B2C' }, id: 'one', method: 'GET', path: '/storefront/v1/context' }],
+        protocolVersion: 2,
+        sentAt: 0,
+      }),
+      headers: { authorization: 'Bearer probe', 'content-type': 'application/json' },
+      method: 'POST',
+    });
+    expect(response.status).toBe(404);
   }),
 );

@@ -78,6 +78,8 @@ import { CreateSetCompositionActionApi } from './apis/create-set-composition-act
 import { CreateSetCompositionRecoveryApi } from './apis/create-set-composition-recovery.ts';
 import { CreateVariantActionApi } from './apis/create-variant-action.ts';
 import { CreateVariantRecoveryApi } from './apis/create-variant-recovery.ts';
+import { CustomerProductDetailApi } from '@app/catalog-customer-product-contracts/customer-product-detail';
+import { CustomerProductPageApi } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { DecideProductTypeUnnecessaryActionApi } from './apis/decide-product-type-unnecessary-action.ts';
 import { DecideProductTypeUnnecessaryRecoveryApi } from './apis/decide-product-type-unnecessary-recovery.ts';
 import { EffectiveAttributeValuesCurrentApi } from './apis/effective-attribute-values-current.ts';
@@ -313,6 +315,8 @@ type CatalogApiGroups = GroupsOf<
   | typeof CreateSetCompositionRecoveryApi
   | typeof CreateVariantActionApi
   | typeof CreateVariantRecoveryApi
+  | typeof CustomerProductDetailApi
+  | typeof CustomerProductPageApi
   | typeof DecideProductTypeUnnecessaryActionApi
   | typeof DecideProductTypeUnnecessaryRecoveryApi
   | typeof EffectiveAttributeValuesCurrentApi
@@ -525,6 +529,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CreateSetCompositionRecoveryApi)
   .addHttpApi(CreateVariantActionApi)
   .addHttpApi(CreateVariantRecoveryApi)
+  .addHttpApi(CustomerProductDetailApi)
+  .addHttpApi(CustomerProductPageApi)
   .addHttpApi(DecideProductTypeUnnecessaryActionApi)
   .addHttpApi(DecideProductTypeUnnecessaryRecoveryApi)
   .addHttpApi(EffectiveAttributeValuesCurrentApi)
@@ -1064,6 +1070,22 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_READER',
     businessTarget: 'variant',
     permission: 'commerce.catalog.read.create-variant-recovery',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.customer-product-detail': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.customer-product-detail',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.api.customer-product-page': {
+    accessKind: 'read',
+    authorityBundle: 'CATALOG_READER',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.read.customer-product-page',
     scope: 'tenant',
     version: '1',
   },
@@ -2397,6 +2419,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.release-local-override',
   ],
   CATALOG_READER: [
+    'commerce.catalog.read.customer-product-detail',
+    'commerce.catalog.read.customer-product-page',
     'commerce.catalog.read.bind-initial-variant-source-recovery',
     'commerce.catalog.read.catalog-source-products',
     'commerce.catalog.read.catalog-source-product-page',

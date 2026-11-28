@@ -1,5 +1,5 @@
 import { StorefrontChannelSchema, StorefrontIdempotencyKeySchema } from '@app/commerce-storefront-api-contracts';
-import { ByteSize, Effect, Layer, Schema } from 'effect';
+import { ByteSize, Context, Effect, Layer, Schema } from 'effect';
 import { HttpIncomingMessage } from 'effect/http';
 import type { Headers } from 'effect/http';
 
@@ -67,5 +67,6 @@ export const admitChannelBodyLength = (
  * and stops at the limit before buffering the rest. It covers the buffered accessors (`arrayBuffer`,
  * `text`, `json`), which HttpApi payload decoding uses, not a raw `stream`.
  */
-export const channelBodyLimitLayer = (maxBodyBytes: number) =>
-  Layer.succeed(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBodyBytes));
+export const channelBodyLimit = (maxBodyBytes: number) =>
+  Context.make(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(maxBodyBytes));
+export const channelBodyLimitLayer = (maxBodyBytes: number) => Layer.succeedContext(channelBodyLimit(maxBodyBytes));

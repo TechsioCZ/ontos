@@ -117,6 +117,8 @@ import { deliveryDestinationResolutionRead } from './src/api/delivery-destinatio
 import { EffectiveCustomerGroupMembershipsApi } from './shared/apis/effective-customer-group-memberships.ts';
 import { EffectiveCustomerGroupMembershipSetV1Api } from './shared/apis/effective-customer-group-membership-set-v1.ts';
 import { effectiveCustomerGroupMembershipSetV1Read } from './src/api/effective-customer-group-membership-set-v1.read.ts';
+import { endReconciliationAddressFactsAction } from './src/actions/end-reconciliation-address-facts.action.ts';
+import { endReconciliationPaymentTermAction } from './src/actions/end-reconciliation-payment-term.action.ts';
 import { ensureRetailCustomerProfileAction } from './src/actions/ensure-retail-customer-profile.action.ts';
 import { executePrivacyMeasureAction } from './src/actions/execute-privacy-measure.action.ts';
 import { grantCounterpartyCommerceAccessAction } from './src/actions/grant-counterparty-commerce-access.action.ts';
@@ -174,6 +176,7 @@ import { purchaseProposalBasisResourceDescriptor } from './shared/resources/purc
 import { purchaseProposalRevisionResourceDescriptor } from './shared/resources/purchase-proposal-revision.ts';
 import { reactivateCustomerGroupAction } from './src/actions/reactivate-customer-group.action.ts';
 import { reactivateCustomerProfileAction } from './src/actions/reactivate-customer-profile.action.ts';
+import { recordAddressBookReconciliationDecisionAction } from './src/actions/record-address-book-reconciliation-decision.action.ts';
 import { recordPortalEnrollmentOutcomeAction } from './src/actions/record-portal-enrollment-outcome.action.ts';
 import { recoverRetailPortalProfileBindingAction } from './src/actions/recover-retail-portal-profile-binding.action.ts';
 import { relayPortalAuthCommunicationRequestAction } from './src/actions/relay-portal-auth-communication-request.action.ts';
@@ -204,6 +207,7 @@ import { RetailPortalProfileBindingReadApi } from './shared/apis/retail-portal-p
 import { retailPortalProfileBindingResourceDescriptor } from './shared/resources/retail-portal-profile-binding.ts';
 import { RetailPrincipalResolutionApi } from './shared/apis/retail-principal-resolution.ts';
 import { RetailPurchasingSubjectCurrentV1Api } from './shared/apis/retail-purchasing-subject-current-v1.ts';
+import { retireReconciliationRetailBindingsAction } from './src/actions/retire-reconciliation-retail-bindings.action.ts';
 import { revalidateOrderPurchaseApprovalAction } from './src/actions/revalidate-order-purchase-approval.action.ts';
 import { revalidatePurchaseApprovalAction } from './src/actions/revalidate-purchase-approval.action.ts';
 import { revokeCounterpartyAccessInvitationAction } from './src/actions/revoke-counterparty-access-invitation.action.ts';
@@ -341,6 +345,8 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       createCustomerGroupAction,
       createPurchaseProposalRevisionAction,
       decidePurchaseApprovalRequestAction,
+      endReconciliationAddressFactsAction,
+      endReconciliationPaymentTermAction,
       ensureRetailCustomerProfileAction,
       executePrivacyMeasureAction,
       grantCounterpartyCommerceAccessAction,
@@ -353,6 +359,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       preparePurchaseProposalBasisAction,
       reactivateCustomerGroupAction,
       reactivateCustomerProfileAction,
+      recordAddressBookReconciliationDecisionAction,
       recordPortalEnrollmentOutcomeAction,
       recoverRetailPortalProfileBindingAction,
       relayPortalAuthCommunicationRequestAction,
@@ -368,6 +375,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       reserveMarketRetirementAction,
       reservePaymentTermRetirementAction,
       resolveProfileReconciliationAction,
+      retireReconciliationRetailBindingsAction,
       revalidateOrderPurchaseApprovalAction,
       revalidatePurchaseApprovalAction,
       revokeCounterpartyAccessInvitationAction,

@@ -367,7 +367,8 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     | '/assortment-api'
     | '/tax-api'
     | '/commerce-market-catalog-api'
-    | '/storefront-registry-api';
+    | '/storefront-registry-api'
+    | '/commerce-storefront-api-api';
 }) {
   const started = yield* Clock.monotonicTimeNanos;
   // These owner fixtures use native business routes against a clone without a Portal Auth realm.

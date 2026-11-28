@@ -94,6 +94,7 @@ import {
   hasGeneratedSourceHeader,
   hasGeneratedModuleApiContract,
 } from './generated-module-api-boundary.mts';
+import { channelIngressViolations, hasChannelIngress } from './channel-ingress-boundary.mts';
 import {
   maskNonCode,
   MODULE_CONTRACT_GENERATOR_HEADER,
@@ -4682,8 +4683,25 @@ const validateCanonicalModuleRoute = (state: BoundaryCheckState) =>
     }
   });
 
+/** A generated channel group declares the public entrypoint the edge gates before its handlers run. */
+const isChannelIngressDescriptor = (file: string): boolean =>
+  /^verticals\/[^/]+\/api\/ingress\/[a-z0-9-]+-ingress\.ts$/u.test(file);
+
+const validateChannelIngress = (state: BoundaryCheckState) =>
+  Effect.gen(function* validateChannelIngressEffect() {
+    for (const [verticalPath, appId] of state.owners) {
+      if (!verticalPath.startsWith('apps/') && hasChannelIngress(state.sourceMap, verticalPath)) {
+        const [violation] = channelIngressViolations(state.sourceMap, verticalPath, appId);
+        if (violation !== undefined) {
+          yield* fail(verticalPath, violation);
+        }
+      }
+    }
+  });
+
 const isInventoryDescriptorSource = (file: string): boolean =>
   file.endsWith(ACTION_EXTENSION) ||
+  isChannelIngressDescriptor(file) ||
   (file.endsWith('.worker.ts') && file.includes('/src/workers/')) ||
   file.endsWith('/route.meta.ts') ||
   (file.endsWith('.read.ts') && file.includes('/src/api/')) ||
@@ -5073,6 +5091,7 @@ const checkModuleEntrypointBoundariesEffect = (workspaceRoot: string) =>
     for (const problem of packageReadProblems(sourceMap, state.owners)) {
       yield* fail(problem.slice(0, problem.indexOf(': ')), problem.slice(problem.indexOf(': ') + 2));
     }
+    yield* validateChannelIngress(state);
     yield* validateCanonicalModuleRoute(state);
     yield* validateRouteManifests(path, files, root, state);
     yield* validateGatewayContract(state);

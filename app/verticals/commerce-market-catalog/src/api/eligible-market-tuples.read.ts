@@ -134,6 +134,7 @@ export const eligibleMarketTuplesRead = defineRead(
       reason:
         'Commerce Customer Context resolves eligible Market tuples for a verified purchasing subject during order and bootstrap reads.',
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.market-catalog.market-eligibility.list',

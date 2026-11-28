@@ -18,11 +18,15 @@
     "test:unit": "rstest --project unit"
   },
   "dependencies": {
+    "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/commerce-storefront-api-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
+    "@app/gateway-principal-verifier": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
+    "@app/storefront-registry-contracts": "workspace:*",
     "@effect/opentelemetry": "4.0.7",
+    "@effect/platform-node": "4.0.7",
     "@modern-js/backend-federation-contracts": "catalog:ultramodern",
     "@modern-js/bff-effect": "catalog:ultramodern",
     "@modern-js/plugin-bff": "catalog:ultramodern",

@@ -1,0 +1,344 @@
+import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
+import {
+  CustomerProductIdSchema,
+  CustomerVariantIdSchema,
+} from '@app/catalog-customer-product-contracts/customer-product';
+import type { CustomerProductId, CustomerVariantId } from '@app/catalog-customer-product-contracts/customer-product';
+import { CUSTOMER_PRODUCT_VARIANT_MAXIMUM } from '@app/catalog-customer-product-contracts/customer-product-detail';
+import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
+import { NodeCrypto } from '@effect/platform-node';
+import {
+  CatalogSelectionBasisSchema,
+  CatalogSelectionMembershipSchema,
+} from '@app/catalog-selection-contracts/catalog-selection-evidence';
+import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
+import { Effect, Schema } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+
+import { customerProductDetailRead, readCustomerProductDetail } from '../../src/api/customer-product-detail.read.ts';
+import { customerProductPageRead, readCustomerProductPage } from '../../src/api/customer-product-page.read.ts';
+import {
+  CUSTOMER_PRODUCT_ASSESSMENT_BUDGET,
+  customerProductReadiness,
+  withinVariantMaximum,
+} from '../../src/persistence/customer-product-reads.ts';
+import type { CustomerProductReads } from '../../src/persistence/customer-product-reads.ts';
+import { catalogSelectionEvidenceFromCurrentReader } from '../../src/persistence/catalog-selection-evidence-service.ts';
+import { ProductVariantSchema } from '../../shared/domain/product.ts';
+import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
+import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
+
+const uuid = (index: number) => `00000000-0000-4000-8000-00000000000${index}`;
+const first = CustomerProductIdSchema.make(uuid(1));
+const second = CustomerProductIdSchema.make(uuid(2));
+const third = CustomerProductIdSchema.make(uuid(3));
+const fourth = CustomerProductIdSchema.make(uuid(4));
+const ids = [first, second, third, fourth];
+const smallVariant = CustomerVariantIdSchema.make(uuid(5));
+const largeVariant = CustomerVariantIdSchema.make(uuid(6));
+
+const outage = new CatalogPersistenceUnavailable({
+  code: 'catalog_persistence_unavailable',
+  reason: 'private database diagnostic',
+});
+
+const catalog = (options: {
+  readonly notReady?: readonly CustomerProductId[];
+  readonly products: readonly CustomerProductId[];
+  readonly unverifiable?: readonly CustomerProductId[];
+  readonly variants?: Effect.Effect<readonly CustomerVariantId[], CatalogPersistenceUnavailable>;
+}) => {
+  const examined: CustomerProductId[] = [];
+  const services: CustomerProductReads = {
+    activeProductIds: (after, take) =>
+      Effect.succeed(options.products.filter((id) => after === undefined || id > after).slice(0, take)),
+    isCatalogReady: (productId) =>
+      Effect.suspend(() => {
+        examined.push(productId);
+        if (options.unverifiable?.includes(productId) === true) {
+          return Effect.fail(outage);
+        }
+        return Effect.succeed(options.products.includes(productId) && options.notReady?.includes(productId) !== true);
+      }),
+    recordedVariantIds: () => options.variants ?? Effect.succeed([largeVariant, smallVariant]),
+    summary: (productId, locale) =>
+      Effect.succeed<CustomerProductSummary>(
+        locale === 'cs'
+          ? { locale, name: `Produkt ${productId}`, productId, translationStatus: 'PRESENT' }
+          : { locale, productId, translationStatus: 'MISSING_TRANSLATION' },
+      ),
+  };
+  return { examined, services };
+};
+
+describe('customer Product page', () => {
+  it.effect(
+    'examines at most limit candidates, omits those not Catalog-ready and resumes after the last examined',
+    () =>
+      Effect.gen(function* keysetPage() {
+        const { examined, services } = catalog({ notReady: [second], products: ids });
+        const page = yield* readCustomerProductPage({ limit: 2, locale: 'cs' }, services);
+        expect(page).toEqual({
+          completeness: 'MORE_CANDIDATES',
+          items: [{ locale: 'cs', name: `Produkt ${first}`, productId: first, translationStatus: 'PRESENT' }],
+          nextCursor: second,
+        });
+        expect(examined).toEqual([first, second]);
+
+        const rest = yield* readCustomerProductPage({ cursor: second, limit: 2, locale: 'de' }, services);
+        expect(rest).toEqual({
+          completeness: 'CANDIDATES_EXHAUSTED',
+          items: [third, fourth].map((productId) => ({
+            locale: 'de',
+            productId,
+            translationStatus: 'MISSING_TRANSLATION',
+          })),
+        });
+      }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('reports a page with no ready candidate as empty while candidates remain', () =>
+    Effect.gen(function* emptyButNotExhausted() {
+      const { services } = catalog({ notReady: [first], products: [first, second] });
+      expect(yield* readCustomerProductPage({ limit: 1, locale: 'cs' }, services)).toEqual({
+        completeness: 'MORE_CANDIDATES',
+        items: [],
+        nextCursor: first,
+      });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('fails the whole page when one candidate cannot be verified instead of dropping it', () =>
+    Effect.gen(function* unverifiableCandidate() {
+      const { services } = catalog({ products: [first, second], unverifiable: [second] });
+      const failure = yield* readCustomerProductPage({ limit: 10, locale: 'cs' }, services).pipe(Effect.flip);
+      expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+      expect(failure.reason).not.toContain('private');
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+});
+
+describe('customer Product detail', () => {
+  it.effect('lists the verified ACTIVE recorded Variants of a ready Product by id in a stable order', () =>
+    Effect.gen(function* readyDetail() {
+      const { services } = catalog({ products: [first] });
+      expect(yield* readCustomerProductDetail({ locale: 'cs', productId: first }, services)).toEqual({
+        locale: 'cs',
+        name: `Produkt ${first}`,
+        productId: first,
+        translationStatus: 'PRESENT',
+        variants: [{ variantId: smallVariant }, { variantId: largeVariant }],
+      });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('answers an absent, inactive or not ready Product with one identical not-found', () =>
+    Effect.gen(function* hiddenAndAbsent() {
+      const { services } = catalog({ notReady: [first], products: [first] });
+      const read = (productId: CustomerProductId) =>
+        readCustomerProductDetail({ locale: 'cs', productId }, services).pipe(Effect.flip);
+      const notReady = yield* read(first);
+      expect(Schema.is(ReadHandlerNotFound)(notReady)).toBe(true);
+      expect(yield* read(second)).toEqual(notReady);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('is unavailable when readiness or the recorded combinations cannot be verified', () =>
+    Effect.gen(function* unverifiableDetail() {
+      for (const options of [
+        { products: [first], unverifiable: [first] },
+        { products: [first], variants: Effect.fail(outage) },
+        { products: [first], variants: Effect.succeed([]) },
+      ]) {
+        const failure = yield* readCustomerProductDetail(
+          { locale: 'cs', productId: first },
+          catalog(options).services,
+        ).pipe(Effect.flip);
+        expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+      }
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+});
+
+const OutcomeSchema = Schema.Literals(['CHANGED', 'INCOMPLETE', 'UNREADABLE', 'VALID']);
+type Outcome = typeof OutcomeSchema.Type;
+
+const tenantId = uuid(9);
+const assessedAt = '2026-11-27T10:00:00.000Z';
+const catalogRef = <const Kind extends string>(resourceType: Kind, resourceId: string) => ({
+  moduleId: 'commerce.catalog' as const,
+  resourceId,
+  resourceType,
+  tenantId,
+});
+
+/** The first Variant id group names the Current outcome the scripted owner reader gives that Variant. */
+const outcomeGroups = {
+  CHANGED: '0000000c',
+  INCOMPLETE: '0000000d',
+  UNREADABLE: '0000000e',
+  VALID: '0000000a',
+} satisfies Record<Outcome, string>;
+
+const decodeVariant = Schema.decodeUnknownSync(ProductVariantSchema);
+const decodeBasis = Schema.decodeUnknownSync(CatalogSelectionBasisSchema);
+const decodeMembership = Schema.decodeUnknownSync(CatalogSelectionMembershipSchema);
+const fact = (role: string, resourceRef: ReturnType<typeof catalogRef> | CatalogSelection['productRef']) =>
+  decodeBasis({ role, source: { resourceRef, revision: 1 } });
+
+const candidate = (productId: CustomerProductId, outcomes: readonly Outcome[]) => {
+  const productRef = catalogRef('commerce.catalog.product', productId);
+  return {
+    lifecycle: 'ACTIVE' as const,
+    variants: outcomes.map((outcome, index) => {
+      const variantId = `${outcomeGroups[outcome]}-0000-4000-8000-${String(index).padStart(12, '0')}`;
+      return decodeVariant({
+        lifecycle: 'ACTIVE',
+        productRef,
+        variantId,
+        variantRef: catalogRef('commerce.catalog.variant', variantId),
+      });
+    }),
+  };
+};
+
+const validFacts = (selection: CatalogSelection): CatalogSelectionCurrentFacts => {
+  const { productRef, variantRef } = selection;
+  return {
+    assessedAt,
+    basis: [
+      fact('PRODUCT', productRef),
+      fact('VARIANT', variantRef),
+      fact('PRODUCT_TYPE', catalogRef('commerce.catalog.product-type', uuid(7))),
+      fact('VARIANT_AXIS', productRef),
+      fact('UNIT_RULE', catalogRef('commerce.catalog.product-unit', uuid(8))),
+      fact('UNIT_TARGET_DIVISIBILITY', variantRef),
+    ],
+    dependentFactsComplete: true,
+    membership: decodeMembership({
+      attestationId: 'customer-product-readiness',
+      observedAt: assessedAt,
+      productRef,
+      source: 'CATALOG_OWNER_CURRENT_READ',
+      variant: { resourceRef: variantRef, revision: 1 },
+    }),
+    productLifecycle: 'ACTIVE',
+    purpose: 'PURCHASE_ACCEPTANCE',
+    selection,
+    source: 'CATALOG_OWNER_CURRENT_READ',
+    status: 'OBSERVED',
+    variantLifecycle: 'ACTIVE',
+  };
+};
+
+/** The real evidence service over a scripted owner reader, so readiness sees real assessment results. */
+const readiness = () => {
+  const reads = new Map<string, number>();
+  const assessed: string[] = [];
+  const evidence = catalogSelectionEvidenceFromCurrentReader({
+    read: ({ purpose, selection }) =>
+      Effect.suspend(() => {
+        const { resourceId } = selection.variantRef;
+        const read = (reads.get(resourceId) ?? 0) + 1;
+        reads.set(resourceId, read);
+        if (read === 1) {
+          assessed.push(resourceId);
+        }
+        if (resourceId.startsWith(outcomeGroups.UNREADABLE)) {
+          return Effect.fail(outage);
+        }
+        if (resourceId.startsWith(outcomeGroups.VALID)) {
+          return Effect.succeed(validFacts(selection));
+        }
+        return Effect.succeed<CatalogSelectionCurrentFacts>({
+          assessedAt,
+          basis: [],
+          purpose,
+          reason: resourceId.startsWith(outcomeGroups.CHANGED)
+            ? `Source observation ${read}`
+            : 'Current Unit proof is missing',
+          selection,
+          source: 'CATALOG_OWNER_CURRENT_READ',
+          status: 'INDETERMINATE',
+        });
+      }),
+  });
+  const isReady = customerProductReadiness(evidence.assess);
+  return { assessed, isReady: (input: ReturnType<typeof candidate>) => isReady(input, ['Observed sample']) };
+};
+
+const isUnavailable = Schema.is(CatalogPersistenceUnavailable);
+
+describe('customer Product readiness', () => {
+  it.effect('is unverifiable, not hidden, when a Current source is unreadable or changes during assessment', () =>
+    Effect.gen(function* transientOutcomes() {
+      for (const outcome of ['UNREADABLE', 'CHANGED'] as const) {
+        const failure = yield* readiness()
+          .isReady(candidate(first, [outcome, 'INCOMPLETE']))
+          .pipe(Effect.flip);
+        expect(isUnavailable(failure)).toBe(true);
+        expect(yield* readiness().isReady(candidate(first, [outcome, 'VALID']))).toBe(true);
+      }
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('hides a deterministically incomplete Product without failing the page that holds it', () =>
+    Effect.gen(function* badlyConfiguredNeighbour() {
+      const { isReady } = readiness();
+      const { services } = catalog({ products: [first, second] });
+      const page = yield* readCustomerProductPage(
+        { limit: 2, locale: 'cs' },
+        {
+          ...services,
+          isCatalogReady: (productId) =>
+            isReady(candidate(productId, productId === first ? ['INCOMPLETE', 'INCOMPLETE'] : ['VALID'])),
+        },
+      );
+      expect(page.items.map((item) => item.productId)).toEqual([second]);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('is unavailable once one request has spent its assessment budget across Products', () =>
+    Effect.gen(function* boundedWork() {
+      const { assessed, isReady } = readiness();
+      const incomplete = (count: number) =>
+        candidate(
+          first,
+          Array.from({ length: count }, () => 'INCOMPLETE' as const),
+        );
+      expect(yield* isReady(incomplete(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET - 1))).toBe(false);
+      // The last assessment of the budget may still decide a Product.
+      expect(yield* isReady(candidate(second, ['VALID']))).toBe(true);
+      const failure = yield* isReady(candidate(third, ['VALID'])).pipe(Effect.flip);
+      expect(isUnavailable(failure)).toBe(true);
+      expect(assessed).toHaveLength(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('reads no recorded Variant of a Product with more ACTIVE Variants than the contract lists', () =>
+    Effect.gen(function* variantMaximum() {
+      let reads = 0;
+      const read = Effect.sync(() => (reads += 1));
+      expect(yield* withinVariantMaximum(CUSTOMER_PRODUCT_VARIANT_MAXIMUM, read)).toBe(1);
+      const failure = yield* withinVariantMaximum(CUSTOMER_PRODUCT_VARIANT_MAXIMUM + 1, read).pipe(Effect.flip);
+      expect(isUnavailable(failure)).toBe(true);
+      expect(reads).toBe(1);
+    }),
+  );
+});
+
+describe('customer Product read declarations', () => {
+  it.effect('admits only the Storefront API edge acting for a registered Storefront Client, with no company', () =>
+    Effect.sync(() => {
+      for (const read of [customerProductPageRead, customerProductDetailRead]) {
+        expect(read.descriptor.accessActor).toMatchObject({
+          callers: ['commerce-storefront-api'],
+          subject: 'rights',
+          subjectWorkloads: ['commerce.storefront-client'],
+        });
+        expect(read.descriptor.legalEntityScope).toBe('forbidden');
+        expect(read.descriptor.evidencePolicy.captureMode).toBe('metadata_only');
+      }
+    }),
+  );
+});

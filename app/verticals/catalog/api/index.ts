@@ -114,6 +114,8 @@ import { createSetCompositionActionApiLive } from './create-set-composition-acti
 import { createSetCompositionRecoveryReadApiLive } from './create-set-composition-recovery-read-server.ts';
 import { createVariantActionApiLive } from './create-variant-action-server.ts';
 import { createVariantRecoveryReadApiLive } from './create-variant-recovery-read-server.ts';
+import { customerProductDetailReadApiLive } from './customer-product-detail-read-server.ts';
+import { customerProductPageReadApiLive } from './customer-product-page-read-server.ts';
 import { decideProductTypeUnnecessaryActionApiLive } from './decide-product-type-unnecessary-action-server.ts';
 import { decideProductTypeUnnecessaryRecoveryReadApiLive } from './decide-product-type-unnecessary-recovery-read-server.ts';
 import { effectiveAttributeValuesCurrentReadApiLive } from './effective-attribute-values-current-read-server.ts';
@@ -466,6 +468,8 @@ export const makeCatalogApiRuntime = (
     createSetCompositionRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     createVariantActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createVariantRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    customerProductDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    customerProductPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     decideProductTypeUnnecessaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     decideProductTypeUnnecessaryRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     effectiveAttributeValuesCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

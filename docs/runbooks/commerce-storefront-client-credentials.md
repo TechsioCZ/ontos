@@ -55,6 +55,23 @@ references; `pnpm env:local:ensure` writes local defaults.
   caller's failures lock out all of them. Counters are per Shell instance. The numbers above are
   placeholders, not measured values.
 
+## Deployment configuration (Commerce Storefront API edge)
+
+- `ONTOS_GATEWAY_MODULE_API_KEY`: the edge's own module credential, issued as every module credential
+  ([Deployment](../../app/docs/architecture/DEPLOYMENT.md#module-credentials-and-bindings)) and bound to
+  `commerce-storefront-api` in `ONTOS_GATEWAY_MODULE_BINDINGS`. Every release changes the binding.
+- `ONTOS_STOREFRONT_ROUTE_LIMITS`: JSON object with one entry per route the edge declares
+  (`app/verticals/commerce-storefront-api/api/ingress/channel-routes.ts`), no default:
+
+  ```json
+  { "context.read": { "deadlineMillis": 10000, "maxBodyBytes": 0, "maxOwnerAttempts": 2 } }
+  ```
+
+  A missing or incomplete value answers every route 503. `maxOwnerAttempts` is at least the route's
+  declared owner calls. Set numbers from measurement; `pnpm env:local:ensure` writes local ones.
+
+- `DATABASE_URL`: used only for the module-state gate.
+
 ## Before the first deployment of this release
 
 Any Principal that holds, or ever held, a `commerce.storefront-client` workload binding becomes

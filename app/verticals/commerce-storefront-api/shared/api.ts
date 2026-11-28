@@ -1,4 +1,5 @@
 // <generated-governed-http-api-imports>
+import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/context';
 // </generated-governed-http-api-imports>
 
 import { identity } from 'effect';
@@ -30,6 +31,7 @@ export const commerceStorefrontApiFoundationApi = HttpApi.make('CommerceStorefro
 export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(commerceStorefrontApiFoundationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(ContextChannelApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

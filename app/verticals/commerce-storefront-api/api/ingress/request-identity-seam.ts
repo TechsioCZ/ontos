@@ -6,10 +6,10 @@ import { Headers, UrlParams } from 'effect/http';
 const credentialHeaderNames = ['authorization', 'cookie', 'ontos-customer-session', 'set-cookie', 'x-api-key'];
 
 /** Redacts the credential headers and every query value from the platform's request diagnostics. */
-export const ChannelHeaderRedactionLive = Layer.mergeAll(
-  Layer.succeed(Headers.CurrentRedactedNames, credentialHeaderNames),
-  Layer.succeed(UrlParams.CurrentRedactedNames, [/(?:)/u]),
+export const channelHeaderRedaction = Context.make(Headers.CurrentRedactedNames, credentialHeaderNames).pipe(
+  Context.add(UrlParams.CurrentRedactedNames, [/(?:)/u]),
 );
+export const ChannelHeaderRedactionLive = Layer.succeedContext(channelHeaderRedaction);
 
 /** Shorter shared fragments, such as `Bearer`, are not evidence that a value repeats a secret. */
 const secretFragmentLength = 8;

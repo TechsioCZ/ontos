@@ -153,6 +153,7 @@ export const resolveCommerceMarketRead = defineRead(
       callers: ['commerce-customer-context'],
       reason: "Commerce Customer Context resolves the Market for the buyer it relays, under that buyer's own rights.",
       subject: 'rights',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.market-catalog.market.resolve',

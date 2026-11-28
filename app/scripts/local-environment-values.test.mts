@@ -1,4 +1,4 @@
-import { Config, ConfigProvider, Effect } from 'effect';
+import { Config, ConfigProvider, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -10,6 +10,7 @@ import {
 } from './local-environment-values.mts';
 import { loadStorefrontClientBindings } from '../apps/shell-super-app/api/auth/storefront-client/bindings.ts';
 import { loadStorefrontClientTokenLimits } from '../apps/shell-super-app/api/auth/storefront-client/limits.ts';
+import { ChannelRouteLimitsSchema } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
 const spiceDbGrpcPort = '50052';
 const spiceDbHttpPort = '8444';
@@ -189,8 +190,18 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
       Effect.provideService(ConfigProvider.ConfigProvider, provider),
     );
     expect(limits.forwardedForHops).toBe(1);
-    expect(localStorefrontValues(['ONTOS_STOREFRONT_CLIENT_BINDINGS=[]', 'ONTOS_STOREFRONT_TOKEN_LIMITS={}'])).toEqual(
-      {},
-    );
+    // The edge reads one entry per declared route and has no unlimited default.
+    const routeLimits = yield* Config.schema(
+      Schema.fromJsonString(ChannelRouteLimitsSchema),
+      'ONTOS_STOREFRONT_ROUTE_LIMITS',
+    ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
+    expect(routeLimits['context.read'].maxOwnerAttempts).toBe(2);
+    expect(
+      localStorefrontValues([
+        'ONTOS_STOREFRONT_CLIENT_BINDINGS=[]',
+        'ONTOS_STOREFRONT_ROUTE_LIMITS={}',
+        'ONTOS_STOREFRONT_TOKEN_LIMITS={}',
+      ]),
+    ).toEqual({});
   }),
 );

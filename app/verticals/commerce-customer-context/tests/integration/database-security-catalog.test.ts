@@ -19,6 +19,7 @@ const securityDefinerSearchPath = 'search_path=pg_catalog, commerce_customer_con
 /** Routines the owner boundary keeps private: reachable only from another routine's definer context. */
 const privateRoutines = [
   'access_grant_row',
+  'admit_reconciliation_ending',
   'assert_customer_commerce_policy_scope',
   'assert_customer_payment_terms_scope',
   'assert_profile_operation_scope',
@@ -46,11 +47,13 @@ const privateRoutines = [
 ] as const;
 
 const privateInvokerSearchPaths = {
+  admit_reconciliation_ending: securityDefinerSearchPath,
   apply_partial_membership_set_locked: securityDefinerSearchPath,
   customer_group_membership_snapshot_digest: 'search_path=pg_catalog, pg_temp',
   customer_profile_source_search_match: 'search_path=pg_catalog, pg_temp',
   customer_source_route_document: 'search_path=pg_catalog, pg_temp',
   customer_source_route_state: 'search_path=pg_catalog, pg_temp',
+  follow_customer_profile_alias: securityDefinerSearchPath,
   lock_customer_group_membership_scope: 'search_path=pg_catalog, pg_temp',
   project_membership_source_result: 'search_path=pg_catalog, pg_temp',
   project_organization_membership_result: 'search_path=pg_catalog, pg_temp',
@@ -90,6 +93,7 @@ const grantedRoutines = [
   'create_purchase_proposal_revision',
   'customer_profile_ico_state',
   'decide_purchase_approval_request',
+  'end_reconciliation_address_facts',
   'ensure_counterparty_profile',
   'ensure_retail_profile',
   'ensure_source_customer_profile',
@@ -108,6 +112,7 @@ const grantedRoutines = [
   'lock_access_grant_authority',
   'lock_customer_source_route',
   'lock_profile_ico_correlation',
+  'list_profile_reconciliation_blockers',
   'lock_retail_portal_binding',
   'migrate_customer_profile_ico',
   'migrate_price_group_assignments',
@@ -123,6 +128,7 @@ const grantedRoutines = [
   'persist_market_bootstrap_policy_state',
   'persist_payment_term_policy_state',
   'persist_purchase_currency_policy_state',
+  'persist_reconciliation_payment_terms',
   'profile_ico_target_inventory',
   'purchase_proposal_basis_state',
   'reactivate_customer_group',
@@ -162,6 +168,7 @@ const grantedRoutines = [
   'read_profile_reconciliation',
   'read_profile_trading_gate',
   'read_purchase_limit_policies',
+  'read_reconciliation_payment_terms',
   'read_retail_portal_binding',
   'read_retail_portal_binding_grants',
   'read_retail_portal_permission_states',
@@ -192,6 +199,7 @@ const grantedRoutines = [
   'resolve_price_group_assignments',
   'resolve_profile_reconciliation',
   'resolve_retail_principal',
+  'retire_reconciliation_retail_bindings',
   'revalidate_purchase_approval',
   'revoke_access',
   'stage_invitation_claim_proof_delivery',

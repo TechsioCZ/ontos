@@ -9,7 +9,11 @@
     "./error-catalogue": "./src/error-catalogue.ts",
     "./notices": "./src/notices.ts",
     "./problems": "./src/problems.ts",
-    "./request-headers": "./src/request-headers.ts"
+    "./request-headers": "./src/request-headers.ts",
+    "./channel-boundary": "./src/channel-boundary.ts",
+    "./channel-request": "./src/channel-request.ts",
+    "./context": "./src/context.ts",
+    "./route-inventory": "./src/route-inventory.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

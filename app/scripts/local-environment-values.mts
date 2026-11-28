@@ -1,6 +1,7 @@
 import { Config, ConfigProvider, Effect, Option, Redacted } from 'effect';
 
 import { DATABASE_IDENTITIES, SHARED_RUNTIME_IDENTITY } from '../packages/core-runtime/src/db/database-identities.ts';
+import { channelRoutes } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
 const assignmentPattern = /^(?<key>[A-Z][A-Z0-9_]*)=(?<value>.*)$/u;
 
@@ -59,14 +60,25 @@ export const localModuleValues = (lines: readonly string[]): Readonly<Record<str
 const LOCAL_STOREFRONT_TOKEN_LIMITS =
   '{"failedAttemptsPerSource":10,"forwardedForHops":1,"maxBodyBytes":4096,"requestsPerSource":120,"requestsTotal":600,"windowSeconds":60}';
 
+/** Local deadlines and budgets of every declared edge route; a deployment sets its own measured values. */
+const localStorefrontRouteLimits = () =>
+  `{${Object.entries(channelRoutes)
+    .map(
+      ([routeKey, { ownerCalls }]) =>
+        `"${routeKey}":{"deadlineMillis":10000,"maxBodyBytes":16384,"maxOwnerAttempts":${ownerCalls.length}}`,
+    )
+    .join(',')}}`;
+
 /**
- * The Shell's Storefront Client enrollment and token endpoint limits. Both are required by the Shell, which has no
- * unlimited default, so a missing value gets the local one: no enrolled client. An existing value is kept.
+ * The Shell's Storefront Client enrollment and token endpoint limits and the Storefront API edge's route limits. All
+ * are required and none has an unlimited default, so a missing value gets the local one: no enrolled client. An
+ * existing value is kept.
  */
 export const localStorefrontValues = (lines: readonly string[]) => {
   const existing = existingValues(lines);
   const defaults = {
     ONTOS_STOREFRONT_CLIENT_BINDINGS: '[]',
+    ONTOS_STOREFRONT_ROUTE_LIMITS: localStorefrontRouteLimits(),
     ONTOS_STOREFRONT_TOKEN_LIMITS: LOCAL_STOREFRONT_TOKEN_LIMITS,
   };
   return Object.fromEntries(Object.entries(defaults).filter(([key]) => existing[key] === undefined));

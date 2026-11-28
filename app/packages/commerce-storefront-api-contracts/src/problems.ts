@@ -154,7 +154,8 @@ export const StorefrontActionTimeoutProblemSchema = makeProblemDetailsSchema(
   extensions(['ACTION_SERVICE_UNAVAILABLE']),
 );
 
-export const StorefrontProblemSchema = Schema.Union([
+/** Every declared answer, for the `error` list of a published endpoint. */
+export const storefrontProblemSchemas = [
   StorefrontInvalidRequestProblemSchema,
   StorefrontAuthenticationProblemSchema,
   StorefrontForbiddenProblemSchema,
@@ -172,7 +173,9 @@ export const StorefrontProblemSchema = Schema.Union([
   StorefrontActionCommitUnconfirmedProblemSchema,
   StorefrontTimeoutProblemSchema,
   StorefrontActionTimeoutProblemSchema,
-]);
+] as const;
+
+export const StorefrontProblemSchema = Schema.Union(storefrontProblemSchemas);
 export type StorefrontProblem = typeof StorefrontProblemSchema.Type;
 
 /** The success answer of a change that was parked for approval; never a committed change. */

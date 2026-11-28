@@ -1184,6 +1184,7 @@ it.effect('reports an actor-less v2 assertion without redeeming or trusting it',
 
     expect(first.assertionVersion).toBe(EXTERNAL_GATEWAY_ASSERTION_VERSION);
     expect(first.principal).toStrictEqual(storefrontApplicationPrincipal);
+    expect(first.compositionRevision).toMatch(/^[\da-f]{64}$/u);
     expect(first.actor).toBeUndefined();
     expect(first.workload).toBeUndefined();
     expect(second).toStrictEqual(first);

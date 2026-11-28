@@ -52,9 +52,11 @@ import type {
   OpenProfileReconciliationResult,
 } from '../../shared/actions/open-profile-reconciliation.ts';
 import {
+  ProfileReconciliationBlockingFactSchema,
   ProfileReconciliationDurableProgressSchema,
-  ResolveProfileReconciliationResultSchema,
+  ReconciliationResolvedSchema,
 } from '../../shared/actions/resolve-profile-reconciliation.ts';
+import type { RetireReconciliationRetailBindingsServices } from '../actions/retire-reconciliation-retail-bindings.action.ts';
 import type {
   ProfileReconciliationDurableProgress,
   ProfileReconciliationOwnerOutcomeRecordRequest,
@@ -440,6 +442,24 @@ const OwnerVerificationPayloadSchema = Schema.Struct({
   survivorProfileId: Schema.String,
 });
 
+const BlockingFactsSchema = Schema.Array(ProfileReconciliationBlockingFactSchema);
+
+/** The bindings one retirement revoked, with the activation each portal access stands for. */
+const RetiredBindingsPayloadSchema = Schema.Struct({
+  retiredBindings: Schema.Array(
+    Schema.Struct({
+      activationRevision: IntegerSchema,
+      bindingId: Schema.String,
+      principalId: Schema.String,
+      profileId: Schema.String,
+      revision: IntegerSchema,
+    }),
+  ),
+});
+export type RetiredReconciliationBinding = (typeof RetiredBindingsPayloadSchema.Type)['retiredBindings'][number];
+
+const decodeDurableProgress = Schema.decodeUnknownOption(ProfileReconciliationDurableProgressSchema);
+
 type RoutineRow = typeof RoutineRowSchema.Type;
 type OwnerVerificationPayload = typeof OwnerVerificationPayloadSchema.Type;
 type BindingPayload = typeof BindingPayloadSchema.Type;
@@ -619,6 +639,32 @@ const readReconciliationRoutine = routine('read_profile_reconciliation', 'profil
   ...scopeParameters,
   { source: 'input', type: 'uuid' },
 ] as const);
+const listReconciliationBlockersRoutine = routine(
+  'list_profile_reconciliation_blockers',
+  'profile.reconciliation-blockers-list',
+  [
+    ...scopeParameters,
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'timestamptz' },
+  ] as const,
+);
+const retireReconciliationRetailBindingsRoutine = routine(
+  'retire_reconciliation_retail_bindings',
+  'profile.reconciliation-retail-bindings-retire',
+  [
+    ...scopeParameters,
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'integer' },
+    { source: 'input', type: 'bigint' },
+    { source: 'input', type: 'jsonb' },
+    { source: 'input', type: 'timestamptz' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ] as const,
+);
 const recordGuestAttributionRoutine = routine('record_guest_attribution', 'profile.guest-record', [
   ...scopeParameters,
   { source: 'input', type: 'text' },
@@ -1750,6 +1796,19 @@ const bindingRejection = (
 ): RetailPortalBindingActionRejected => new RetailPortalBindingActionRejected({ code, reason, retryable });
 
 /** Core refused or could not write the bound person's portal access, so the binding rolls back with it. */
+/** The portal access one activation of a Retail Portal binding stands for. */
+const retailBindingPortalAccess = (
+  legalEntityId: string,
+  principalId: string,
+  bindingId: string,
+  activationRevision: number,
+) => ({
+  legalEntityId,
+  principalId,
+  role: RETAIL_CUSTOMER_PORTAL_ROLE,
+  source: retailPortalBindingActivationSource(bindingId, activationRevision),
+});
+
 const portalAccessRejection = (failure: AccessPortalError): RetailPortalBindingActionRejected =>
   bindingRejection(
     failure.code === 'access_portal_unavailable' ? 'PERSISTENCE_UNAVAILABLE' : 'DEPENDENCY_UNAVAILABLE',
@@ -1922,12 +1981,12 @@ function bindingServices(
         bindingRejection('OUTCOME_INDETERMINATE', 'The revoked binding names no activation to end', true),
       );
     }
-    const input = {
-      legalEntityId: scope.legalEntityId,
-      principalId: payload.principalRef.resourceId,
-      role: RETAIL_CUSTOMER_PORTAL_ROLE,
-      source: retailPortalBindingActivationSource(result.bindingRef.resourceId, activationRevision),
-    };
+    const input = retailBindingPortalAccess(
+      scope.legalEntityId,
+      payload.principalRef.resourceId,
+      result.bindingRef.resourceId,
+      activationRevision,
+    );
     return (operation === 'REVOKE' ? portal.revoke(input) : portal.grant(input)).pipe(
       Effect.mapError(portalAccessRejection),
       Effect.asVoid,
@@ -2000,13 +2059,35 @@ const reconciliationServices = (
 ): {
   readonly open: OpenProfileReconciliationServices;
   readonly resolve: ResolveProfileReconciliationServices;
+  readonly retire: RetireReconciliationRetailBindingsServices;
 } => {
+  /** What the retiring profiles still hold, so an unfinished Resolve names the owner and the fact. */
+  const readBlockingFacts = (payload: ResolveProfileReconciliationPayload) =>
+    transaction
+      .invoke(listReconciliationBlockersRoutine, [
+        payload.caseRef.resourceId,
+        payload.survivorProfileRef.resourceId,
+        payload.effectiveAt,
+      ])
+      .pipe(
+        Effect.mapError((failure) =>
+          rejectReconciliation('PERSISTENCE_UNAVAILABLE', routineFailureReason(failure), true),
+        ),
+        Effect.flatMap(([row]) =>
+          Schema.is(BlockingFactsSchema)(row?.payload)
+            ? Effect.succeed(row.payload)
+            : Effect.fail(
+                rejectReconciliation('OUTCOME_INDETERMINATE', 'The blocking reconciliation facts are invalid', false),
+              ),
+        ),
+      );
+
   const readProgress = (
     payload: ResolveProfileReconciliationPayload,
     unavailableOwners: Parameters<ResolveProfileReconciliationServices['ownerReconciler']['finalize']>[2],
     conflictingOwners: Parameters<ResolveProfileReconciliationServices['ownerReconciler']['finalize']>[3],
-  ): Effect.Effect<ResolveProfileReconciliationResult, ProfileReconciliationActionRejected> =>
-    transaction.invoke(readReconciliationRoutine, [payload.caseRef.resourceId]).pipe(
+  ): Effect.Effect<ResolveProfileReconciliationResult, ProfileReconciliationActionRejected> => {
+    const progress = transaction.invoke(readReconciliationRoutine, [payload.caseRef.resourceId]).pipe(
       Effect.mapError((failure) =>
         rejectReconciliation('PERSISTENCE_UNAVAILABLE', routineFailureReason(failure), true),
       ),
@@ -2044,8 +2125,72 @@ const reconciliationServices = (
         },
       ),
     );
+    return Effect.all([progress, readBlockingFacts(payload)], { concurrency: 1 }).pipe(
+      Effect.map(([result, blockingFacts]) => (blockingFacts.length === 0 ? result : { ...result, blockingFacts })),
+    );
+  };
 
   const ownerVerifier = dependencies.reconciliationOwnerVerifier ?? profileReconciliationOwnerVerifierUnavailable;
+
+  /** The portal access of each retired binding ends in the transaction that revokes it. */
+  const retireBindings: RetireReconciliationRetailBindingsServices['retire'] = Effect.fn(
+    'ProfilePersistence.retireReconciliationRetailBindings',
+  )(function* retireReconciliationRetailBindings(payload, context) {
+    const { portalAccess } = dependencies;
+    if (portalAccess === undefined) {
+      return yield* rejectReconciliation(
+        'DEPENDENCY_UNAVAILABLE',
+        'Core portal access is not composed for this reconciliation transaction',
+        true,
+      );
+    }
+    const [row] = yield* transaction
+      .invoke(retireReconciliationRetailBindingsRoutine, [
+        payload.caseRef.resourceId,
+        payload.survivorProfileRef.resourceId,
+        payload.expectedRevision,
+        payload.expectedEventVersion,
+        payload.dispositions.map(({ bindingRef: disposed, expectedRevision }) => ({
+          bindingId: disposed.resourceId,
+          expectedRevision,
+        })),
+        payload.effectiveAt,
+        payload.reason,
+        context.actionInvocationId,
+        scope.principalId,
+      ])
+      .pipe(
+        Effect.mapError((failure) =>
+          rejectReconciliation('PERSISTENCE_UNAVAILABLE', routineFailureReason(failure), true),
+        ),
+      );
+    if (!Schema.is(RetiredBindingsPayloadSchema)(row?.payload)) {
+      return yield* rejectReconciliation(
+        reconciliationRejectionCode(row?.outcome),
+        'The dispositions do not match the Active bindings of the retiring profiles in this case',
+        reconciliationFailureIsRetryable(row),
+      );
+    }
+    const { retiredBindings } = row.payload;
+    yield* Effect.forEach(
+      retiredBindings,
+      ({ activationRevision, bindingId, principalId }) =>
+        portalAccess.revoke(retailBindingPortalAccess(scope.legalEntityId, principalId, bindingId, activationRevision)),
+      { concurrency: 1, discard: true },
+    ).pipe(
+      Effect.mapError((failure) =>
+        preserveFailureCause(
+          rejectReconciliation(
+            failure.code === 'access_portal_unavailable' ? 'PERSISTENCE_UNAVAILABLE' : 'DEPENDENCY_UNAVAILABLE',
+            `Core could not end the portal access of a retired binding (${failure.code})`,
+            failure.code === 'access_portal_unavailable',
+          ),
+          failure,
+        ),
+      ),
+    );
+    return retiredBindings;
+  });
 
   return {
     open: {
@@ -2131,26 +2276,28 @@ const reconciliationServices = (
               Effect.mapError((failure) =>
                 rejectReconciliation('PERSISTENCE_UNAVAILABLE', routineFailureReason(failure), true),
               ),
-              Effect.flatMap(([row]) => {
-                if (
-                  row?.payload !== null &&
-                  row?.payload !== undefined &&
-                  Schema.is(ResolveProfileReconciliationResultSchema)(row.payload)
-                ) {
-                  return Effect.succeed(row.payload);
-                }
-                if (row?.outcome === 'RECONCILIATION_INCOMPLETE') {
-                  return readProgress(payload, unavailableOwners, conflictingOwners);
-                }
-                const code = row?.outcome;
-                return Effect.fail(
-                  rejectReconciliation(
-                    reconciliationRejectionCode(code),
-                    'The reconciliation case could not be finalized',
-                    reconciliationFailureIsRetryable(row),
-                  ),
-                );
-              }),
+              Effect.flatMap(
+                ([row]): Effect.Effect<ResolveProfileReconciliationResult, ProfileReconciliationActionRejected> => {
+                  if (
+                    row?.payload !== null &&
+                    row?.payload !== undefined &&
+                    Schema.is(ReconciliationResolvedSchema)(row.payload)
+                  ) {
+                    return Effect.succeed(row.payload);
+                  }
+                  if (row?.outcome === 'RECONCILIATION_INCOMPLETE' || row?.outcome === 'RECONCILIATION_BLOCKED') {
+                    return readProgress(payload, unavailableOwners, conflictingOwners);
+                  }
+                  const code = row?.outcome;
+                  return Effect.fail(
+                    rejectReconciliation(
+                      reconciliationRejectionCode(code),
+                      'The reconciliation case could not be finalized',
+                      reconciliationFailureIsRetryable(row),
+                    ),
+                  );
+                },
+              ),
             );
         },
         load: (caseRef, context) => {
@@ -2218,12 +2365,10 @@ const reconciliationServices = (
               ),
               Effect.flatMap(
                 ([row]): Effect.Effect<ProfileReconciliationDurableProgress, ProfileReconciliationActionRejected> => {
-                  if (
-                    row?.payload !== null &&
-                    row?.payload !== undefined &&
-                    Schema.is(ProfileReconciliationDurableProgressSchema)(row.payload)
-                  ) {
-                    return Effect.succeed(row.payload);
+                  // The routine answers in the encoded form: its event version is a JSON string.
+                  const progress = decodeDurableProgress(row?.payload);
+                  if (Option.isSome(progress)) {
+                    return Effect.succeed(progress.value);
                   }
                   const code = row?.outcome;
                   return Effect.fail(
@@ -2239,6 +2384,7 @@ const reconciliationServices = (
       },
       ownerVerifier,
     },
+    retire: { retire: retireBindings },
   };
 };
 
@@ -3365,6 +3511,7 @@ export interface ProfilePersistenceServices {
   readonly retailConsentBinding: RetailConsentBindingServices;
   readonly retailPortalProfileBindingRead: RetailPortalProfileBindingReadServices;
   readonly retailPrincipalResolution: RetailPrincipalResolutionServices;
+  readonly retireReconciliationRetailBindings: RetireReconciliationRetailBindingsServices;
   readonly revokeRetailPortalProfileBinding: RevokeRetailPortalProfileBindingServices;
   readonly suspendCustomerProfile: SuspendCustomerProfileServices;
 }
@@ -3395,6 +3542,7 @@ export const profilePersistenceServicesForTransaction = (
     retailConsentBinding: reads.retailConsentBinding,
     retailPortalProfileBindingRead: reads.retailPortalProfileBindingRead,
     retailPrincipalResolution: reads.retailPrincipalResolution,
+    retireReconciliationRetailBindings: reconciliation.retire,
     revokeRetailPortalProfileBinding: bindingServices(transaction, scope, 'REVOKE', dependencies.portalAccess),
     suspendCustomerProfile: lifecycleServices(transaction, scope, 'SUSPEND', dependencies),
   };

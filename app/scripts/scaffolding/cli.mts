@@ -13,6 +13,8 @@ import actionHttpGenerator from './action-http/scaffold.mts';
 import { actionHttpProposalGenerator } from './action-http/proposal.mts';
 import actionServiceGenerator from './action-service/scaffold.mts';
 import actionGenerator from './action/scaffold.mts';
+import channelIngressGenerator from './channel-ingress/scaffold.mts';
+import type { ChannelIngressScaffoldConfig, ChannelIngressScaffoldResult } from './channel-ingress/scaffold.mts';
 import externalHttpAdapterGenerator from './external-http-adapter/scaffold.mts';
 import actionBoundaryGenerator from './microvertical-action-boundary/scaffold.mts';
 import microverticalPageGenerator from './microvertical-page/scaffold.mts';
@@ -71,6 +73,7 @@ const scaffoldCommandValues = [
   'action',
   ACTION_HTTP_COMMAND,
   'action-service',
+  'channel-ingress',
   'external-http-adapter',
   'microvertical-action-boundary',
   'microvertical-page',
@@ -96,6 +99,7 @@ const SCHEMA_MODULE_FLAG = 'schema-module';
 const RESULT_SCHEMA_FLAG = 'result-schema';
 const LEGAL_ENTITY_SCOPE_FLAG = 'legal-entity-scope';
 const REQUEST_FILTERS_FLAG = 'request-filters';
+const ROUTE_GROUP_FLAG = 'route-group';
 const ACCESS_RISK_FLAG = 'access-risk';
 const ACCESS_SELECTORS_FLAG = 'access-selectors';
 const ACCESS_WORKLOAD_FLAG = 'access-workload';
@@ -118,6 +122,7 @@ type GeneratorResult =
   | CoreActionHttpScaffoldResult
   | ActionScaffoldResult
   | ActionServiceScaffoldResult
+  | ChannelIngressScaffoldResult
   | ExternalHttpAdapterScaffoldResult
   | ModuleContractScaffoldResult
   | GovernedContributionScaffoldResult
@@ -135,6 +140,7 @@ type GeneratorConfig =
   | CoreActionHttpScaffoldConfig
   | ActionScaffoldConfig
   | ActionServiceScaffoldConfig
+  | ChannelIngressScaffoldConfig
   | ExternalHttpAdapterScaffoldConfig
   | ModuleContractScaffoldConfig
   | GovernedContributionScaffoldConfig
@@ -175,6 +181,7 @@ interface ParsedScaffoldFlags {
   readonly accessWorkloadKeys: string | undefined;
   readonly action: string | undefined;
   readonly authorizationMode: string | undefined;
+  readonly channels: string | undefined;
   readonly contractModule: string | undefined;
   readonly core: boolean;
   readonly domainErrorKind: string | undefined;
@@ -194,6 +201,7 @@ interface ParsedScaffoldFlags {
   readonly requestServices: string | undefined;
   readonly resource: string | undefined;
   readonly resultSchema: string | undefined;
+  readonly routeGroup: string | undefined;
   readonly schemaModule: string | undefined;
   readonly scope: string | undefined;
   readonly service: string | undefined;
@@ -707,6 +715,31 @@ Options:
         vertical: flags.vertical ?? '',
       }),
   }),
+  'channel-ingress': defineCommand({
+    flags: ['channels', ROUTE_GROUP_FLAG, 'vertical'],
+    generator: channelIngressGenerator,
+    help: `Usage: pnpm scaffold:channel-ingress -- --vertical <vertical> --route-group <slug> --channels <B2C[,B2B]>
+
+Generate one public read route group of a channel edge: its contract in <vertical>-contracts, its handlers, once the
+gateway adapter, and the mounted API, manifest and registration entries. The route must already be declared in
+api/ingress/channel-routes.ts; customer routes are not generated until a session handoff exists.
+
+Required flags:
+  --vertical <vertical>   Existing generated api-only vertical folder (lower-kebab-case)
+  --route-group <slug>    Route group; publishes GET /storefront/v1/<slug> as <slug>.read
+  --channels <channels>   Comma-separated Channels, exactly as the route table declares them
+
+Options:
+  --help                  Show this help without writing
+`,
+    requiredFlags: ['channels', ROUTE_GROUP_FLAG, 'vertical'],
+    toConfig: (flags) =>
+      Effect.succeed({
+        channels: (flags.channels ?? '').split(','),
+        routeGroup: flags.routeGroup ?? '',
+        vertical: flags.vertical ?? '',
+      }),
+  }),
   'external-http-adapter': defineCommand({
     flags: ['operation', 'provider', 'vertical'],
     generator: externalHttpAdapterGenerator,
@@ -1207,6 +1240,7 @@ const parseFlags = (
       accessWorkloadKeys: parsed.get(ACCESS_WORKLOAD_KEYS_FLAG),
       action: parsed.get('action'),
       authorizationMode: parsed.get('authorization'),
+      channels: parsed.get('channels'),
       contractModule: parsed.get(CONTRACT_MODULE_FLAG),
       core,
       domainErrorKind: parsed.get(DOMAIN_ERROR_KIND_FLAG),
@@ -1226,6 +1260,7 @@ const parseFlags = (
       requestServices: parsed.get(REQUEST_SERVICES_FLAG),
       resource: parsed.get('resource'),
       resultSchema: parsed.get(RESULT_SCHEMA_FLAG),
+      routeGroup: parsed.get(ROUTE_GROUP_FLAG),
       schemaModule: parsed.get(SCHEMA_MODULE_FLAG),
       scope: parsed.get('scope'),
       service: parsed.get('service'),
@@ -1264,6 +1299,7 @@ const cliFlags = {
   accessWorkloadKeys: optionalTextFlag(ACCESS_WORKLOAD_KEYS_FLAG),
   action: optionalTextFlag('action'),
   authorization: optionalTextFlag('authorization'),
+  channels: optionalTextFlag('channels'),
   contractModule: optionalTextFlag(CONTRACT_MODULE_FLAG),
   core: Flag.Boolean('core').pipe(Flag.withDefault(false)),
   domainErrorKind: Flag.String(DOMAIN_ERROR_KIND_FLAG).pipe(
@@ -1289,6 +1325,7 @@ const cliFlags = {
   requestServices: optionalTextFlag(REQUEST_SERVICES_FLAG),
   resource: optionalTextFlag('resource'),
   resultSchema: optionalTextFlag(RESULT_SCHEMA_FLAG),
+  routeGroup: optionalTextFlag(ROUTE_GROUP_FLAG),
   schemaModule: optionalTextFlag(SCHEMA_MODULE_FLAG),
   scope: optionalTextFlag('scope'),
   service: optionalTextFlag('service'),

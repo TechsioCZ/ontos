@@ -1,6 +1,5 @@
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
-import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
-import { Effect, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
+import { Effect, HttpApiBuilder, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 
 import { commerceStorefrontApiApi, commerceStorefrontApiOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
@@ -8,9 +7,23 @@ import { ultramodernApiMarker } from '../shared/ultramodern-build.ts';
 
 import { Layer, Logger, References, Tracer } from 'effect';
 
+import {
+  CorePersistenceLive,
+  DatabaseConfigLive,
+  ModuleStateGateLive,
+  TenantModuleStateServiceLive,
+} from '@app/core-runtime';
+import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
+import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
+import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/server';
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { FetchHttpClient } from 'effect/http';
+
 // <generated-governed-http-handler-support-imports>
+import { channelOutboundTransport } from './ingress/channel-gateway.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
+import { contextChannelIngressLive } from './ingress/context-ingress.ts';
 // </generated-governed-http-handler-imports>
 
 // Readiness only: a public route is published when its owner capability is real (ADR-0032).
@@ -67,14 +80,39 @@ const commerceStorefrontApiReadinessLayer = HttpApiBuilder.group(commerceStorefr
 const apiHandlersLive = Layer.mergeAll(
   commerceStorefrontApiReadinessLayer,
   // <generated-governed-http-handler-layers>
+  contextChannelIngressLive,
   // </generated-governed-http-handler-layers>
 );
-export const makeCommerceStorefrontApiApiRuntime = () =>
-  assembleEffectBffRuntime({
+const compositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
+  Layer.provide(FetchHttpClient.layer.pipe(Layer.provide(Layer.succeedContext(channelOutboundTransport)))),
+);
+
+/** What the channel boundary needs from its host: the module-state gate, the admitted release and verification keys. */
+const channelGatewayDependenciesLive = Layer.mergeAll(
+  ModuleStateGateLive.pipe(
+    Layer.provide(TenantModuleStateServiceLive),
+    Layer.provide(CorePersistenceLive),
+    Layer.provide(DatabaseConfigLive),
+  ),
+  ActiveApplicationCompositionConfigLive.pipe(Layer.provide(compositionSourceLive)),
+  GatewayPrincipalVerifierLive,
+  nodeCryptoLayer,
+);
+
+export const makeCommerceStorefrontApiApiRuntime = (
+  channelGatewayDependencies: typeof channelGatewayDependenciesLive = channelGatewayDependenciesLive,
+) =>
+  defineEffectBff({
     api: commerceStorefrontApiApi,
-    handlers: apiHandlersLive.pipe(
-      Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive)),
-      Layer.orDie,
+    // The framework's batch alias would run up to 16 route calls under one outer Authorization.
+    dataPlatform: { batch: { enabled: false } },
+    layer: HttpApiBuilder.layer(commerceStorefrontApiApi).pipe(
+      Layer.provide(
+        apiHandlersLive.pipe(
+          Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, channelGatewayDependencies)),
+          Layer.orDie,
+        ),
+      ),
     ),
   });
 const apiRuntime = makeCommerceStorefrontApiApiRuntime();

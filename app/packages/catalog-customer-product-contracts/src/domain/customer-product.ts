@@ -1,0 +1,39 @@
+import { Schema } from 'effect';
+
+/** The Catalog Product `resourceId`. Callers never receive or send a ResourceRef. */
+export const CustomerProductIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerProductId'),
+);
+export type CustomerProductId = typeof CustomerProductIdSchema.Type;
+
+/** The Catalog Variant `resourceId`. */
+export const CustomerVariantIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerVariantId'),
+);
+export type CustomerVariantId = typeof CustomerVariantIdSchema.Type;
+
+/** Matched exactly against stored Catalog locales; no fallback language is ever substituted. */
+export const CustomerProductLocaleSchema = Schema.String.check(
+  Schema.isMinLength(2),
+  Schema.isMaxLength(64),
+  Schema.isTrimmed(),
+);
+
+const customerTextSchema = (maximum: number) =>
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maximum), Schema.isTrimmed());
+
+/** The customer-safe fields of a Product whose Catalog name exists in the requested locale. */
+export const translatedCustomerProductFields = {
+  description: Schema.optionalKey(customerTextSchema(4000)),
+  locale: CustomerProductLocaleSchema,
+  name: customerTextSchema(240),
+  productId: CustomerProductIdSchema,
+  translationStatus: Schema.Literal('PRESENT'),
+};
+
+/** `locale` is the requested locale; the missing translation is never filled from another one. */
+export const untranslatedCustomerProductFields = {
+  locale: CustomerProductLocaleSchema,
+  productId: CustomerProductIdSchema,
+  translationStatus: Schema.Literal('MISSING_TRANSLATION'),
+};

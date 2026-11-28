@@ -244,15 +244,18 @@ describe('Commerce Market public contracts', () => {
     ).toThrow();
     expect(eligibleMarketTuplesRead.descriptor.legalEntityScope).toBe('optional');
     expect(resolveCommerceMarketRead.descriptor.legalEntityScope).toBe('optional');
+    // The Storefront API edge reaches both only through Customer Context, as the storefront workload it relays.
     expect(eligibleMarketTuplesRead.descriptor.accessActor).toEqual({
       callers: ['commerce-customer-context'],
       reason: expect.any(String),
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     });
     expect(resolveCommerceMarketRead.descriptor.accessActor).toEqual({
       callers: ['commerce-customer-context'],
       reason: expect.any(String),
       subject: 'rights',
+      subjectWorkloads: ['commerce.storefront-client'],
     });
   });
 
