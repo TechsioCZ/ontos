@@ -85,11 +85,11 @@ under Open points.
 6. **Canonical facts stay in the governed store.** Resources that other Modules reference and
    Published Events are committed there, where the kernel commits state, event, and audit together.
    A Module's own datastore holds data that no other Module references.
-7. **Inbound Endpoints, Published Events, and Outbound Webhooks are vocabulary items.** A request
-   from outside OntOS arrives at an Inbound Endpoint that the owning Module declares, not at a
-   handler in the Shell. A Module reacts to another Module's Published Event through an Outbox
-   Worker it declares. An Outbound Webhook is Tenant configuration over a Published Event and needs
-   no Module code.
+7. **Inbound Endpoints and Published Events are Module vocabulary.** A request from outside OntOS
+   arrives at an Inbound Endpoint that the owning Module declares, not at a handler in the Shell.
+   A Module reacts to another Module's Published Event through an Outbox Worker it declares. An
+   Outbound Webhook is Tenant configuration over a Published Event and needs no Module code. It is
+   not another declaration in the closed Module vocabulary.
 8. **A Module Audience is a CoreSDK capability.** A Module that serves people outside the staff
    Shell, such as a game with a minimal registration, declares a Module Audience: who may register,
    which details are collected, and which login methods are offered. Core runs registration, login,
@@ -110,9 +110,9 @@ under Open points.
      Every Module Audience publishes the same standard Published Events, such as a member
      registering, signing in, or being removed, which any analytics Module can consume.
 
-   The first CoreSDK version includes this capability, and it applies to any Module. Commerce owns a
-   separate realm for Commerce Portal Accounts today
-   ([ADR-0017](0017-commerce-application-boundaries.md),
+   The first CoreSDK version targets this capability for any Module. Whether it ships then or with
+   the first non-staff host remains open. Commerce owns a separate realm for Commerce Portal
+   Accounts today ([ADR-0017](0017-commerce-application-boundaries.md),
    [ADR-0014](0014-authenticated-principal-session.md)); it moves onto a Module Audience later.
    The first non-staff interface host and the Module that proves this capability remain open.
    The staff Shell alone does not provide an interface host for Audience members.
@@ -137,10 +137,11 @@ under Open points.
 
 13. **Module code is runtime-neutral.** The CoreSDK does not assume Node.js. Node.js, Bun, and
     Cloudflare Workers are intended targets and other serverless hosts are not excluded. Module
-    Federation remains the intended delivery mechanism for browser and server code. This is not a
-    claim that the current server loader runs on every target. Its filesystem and VM dependencies
-    do not establish support on Workers. The Workers delivery adapter remains open, including whether
-    a selected immutable server build runs in a separate Worker rather than as a remote loaded at
+    Federation is required for browser and server code. Whether a separately deployed Worker can
+    meet that requirement remains open. This is not a claim that the current server loader runs on
+    every target. Its filesystem and VM dependencies do not establish support on Workers. The
+    Workers delivery adapter remains open, including whether a selected immutable server build runs
+    in a separate Worker rather than as a remote loaded at
     runtime. No adapter may bypass the host's code-loading restrictions. A target is supported only
     after its adapter proves version selection, admission, and retirement on that host.
 14. **One version of the shared foundations.** One CoreSDK version pins exactly one version of
@@ -188,7 +189,10 @@ under Open points.
       version, every selected Platform Module version is rebuilt and checked against the new shared
       foundations. Channels keep their source-version selections but receive new build identities
       through one validated composition move. An Environment never admits builds from two CoreSDK
-      versions together. Tenant Module failures follow decision 16.
+      versions together. Artifact retention does not authorize execution against the outgoing
+      CoreSDK after the move. Settlement of work pinned to that CoreSDK, including callbacks, must
+      be defined before such a move can be implemented. That procedure remains an open point.
+      Tenant Module failures follow decision 16.
     - The trusted build records the ordered migration identities and content hashes, the CoreSDK
       and shared-foundation versions, and the provided and required contracts. The record covers
       requests, successes, typed errors, operation effect kinds, recovery reads, Published Events,
@@ -206,8 +210,11 @@ under Open points.
       work that may already have produced an external effect.
     - A switch can move a Module's server code as well as its browser code. Core resolves one
       admitted, immutable selection at ingress and carries it through nested calls, durable work,
-      and retries. A callback correlated to an existing operation uses that operation's recorded
-      selection. Other work without a person uses the Tenant's selection, or the Environment's
+      and retries. A request from an open document uses the selection that document carries while
+      it remains admitted. A new document resolves the current selection at ingress. Once admission
+      closes, the old document must switch or reload before it can submit new work. A callback
+      correlated to an existing operation uses that operation's recorded selection. Other work
+      without a person uses the Tenant's selection, or the Environment's
       selection when no Tenant selection applies. Domain, group, and personal preview selections
       do not independently route personless work. Each schedule occurrence and logical Outbox
       delivery has one selected consumer, not one execution per live build.
@@ -242,16 +249,21 @@ under Open points.
         results, unmounts the old interface, and mounts the new selection before work resumes. A
         failed preparation exposes no partial selection. A suspended tab must pass admission again
         before submitting to a migrated server.
-      - Every browser build has a unique container and chunk namespace. Module code starts no
-        timers, listeners, fibers, or mutable execution state outside CoreSDK-owned scopes. Build
-        checks enforce this rule. Module Federation replaces loader registrations, not retained
-        references. Old code may remain in memory but cannot submit work or update the active
-        interface after retirement.
+      - Every browser build has a unique container and chunk namespace. Module code must start its
+        work in CoreSDK-owned scopes. Build checks reject direct use of timers, listeners, fibers,
+        and module-scope mutable execution state outside those scopes. They cannot prove that
+        arbitrary library code obeys this rule. CoreSDK fences submissions and interface results
+        through its owned scopes. Conforming Module code cannot submit work or update the active
+        interface through those scopes after retirement. Module Federation replaces registrations,
+        not retained references. This lifecycle protocol is not browser confinement. Tenant Module
+        browser isolation remains the separate open design in decision 12.
       - A document moves from one complete selection of versions to another and never runs a mix of
         the two. This is a CoreSDK lifecycle guarantee, not a feature supplied by Module Federation.
-16. **A Tenant Module never blocks a CoreSDK upgrade.** Every Platform Module builds and passes on a
-    new CoreSDK version before an Environment moves to it. A Tenant Module that still fails after
-    the automatic codemod does not hold the Environment back. Its Tenant receives a highly visible
+16. **A Tenant Module never blocks a CoreSDK upgrade.** Every Platform Module that uses the CoreSDK
+    builds and passes on the new version before an Environment moves to it. During incremental
+    migration, Modules using earlier authoring forms must still satisfy the new shared-foundation,
+    wire-contract, and admission checks. They do not have to migrate authoring forms in that move.
+    A Tenant Module that still fails after the automatic codemod does not hold the Environment back. Its Tenant receives a highly visible
     warning, before the Environment moves, that the Module will stop on the new CoreSDK version
     unless OntOS repairs it with an agent. A Module still failing when the Environment moves stops,
     because decision 14 admits no Module built against another version.
@@ -280,7 +292,9 @@ under Open points.
     chosen to differ as much as possible. `projects` is small and has an interface. `payment` has
     the hardest server side: provider notifications, schedules, and recovery. The third is a small
     tagging module, for labels that staff put on other Modules' records. It proves the two extension
-    points of decision 10 and attaching to any Module's Resources by ResourceRef.
+    points of decision 10 and attaching to any Module's Resources by ResourceRef. Tagging owns its
+    tag Resources and associations. A ResourceRef does not modify the referenced Module's Resource
+    or create a third extension point.
 
 ### Package and migration
 
@@ -298,8 +312,9 @@ under Open points.
 
 Decisions 24 to 26 come from the third council. The Product Owner accepted decision 24, adopted
 decision 25 because all three council delegates recommended it, and decided in decision 26 that the
-build generates the list. The amendments listed under decision 24 were recommended by all three
-delegates and are recorded on that basis, without a separate decision by the Product Owner.
+build generates the list. The amendments listed under decision 24 came from the council delegates
+and the later readiness reviews. They are recorded on that basis, without a separate decision by
+the Product Owner.
 
 24. **A declaration is a named class in its own file, and its handler is in a separate file.**
     Everything a Module declares is one named class in its own file. The class holds data only: its
@@ -313,7 +328,7 @@ delegates and are recorded on that basis, without a separate decision by the Pro
     success, and error schemas, its access rule, the one operation it calls, the one setting it
     uses, and the one event it publishes. Its handler can reach nothing else.
 
-    The amendments on which all three delegates agreed belong to this decision:
+    The amendments below belong to this decision:
     - A page or a component is bound to its declaration in the same checked way as a handler, not
       named by a path in a string.
     - A call that writes declares the read through which its outcome is recovered.
@@ -357,6 +372,10 @@ These are not decided yet. They are listed so that no reader takes the decisions
 - How the Workers adapter delivers selected immutable server builds within the host's restrictions,
   and whether that requires separate Worker deployments rather than runtime-loaded federation
   (decision 13). Node.js loader support is not proof of Workers support.
+- How outstanding operations pinned to the previous CoreSDK version are settled during a CoreSDK
+  upgrade, including one without database migrations. The procedure must preserve effect ownership
+  without silently moving retries or callbacks to rebuilt code. Keeping an artifact is not
+  permission to execute it under an incompatible CoreSDK.
 - Whether a version with the same migrations but an incompatible public contract can ever use a
   coordinated replacement, and what happens to open documents then (decision 15). Selection and
   side-by-side operation are refused under the compatibility rule; no alternative cutover is
