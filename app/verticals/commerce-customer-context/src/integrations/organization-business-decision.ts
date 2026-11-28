@@ -36,6 +36,13 @@ const denied = () =>
     code: 'DENIED',
     reason: 'Current Organization authority does not permit the exact native business projection',
   });
+const notCurrent = (outcome: OrganizationBusinessApplicabilityResponse['outcome']) =>
+  outcome === 'INDETERMINATE'
+    ? new CommerceSourceProcessingRejected({
+        code: 'UNAVAILABLE',
+        reason: 'Privacy could not determine current Organization authority',
+      })
+    : denied();
 const sameRef = (
   left: {
     readonly moduleId: string;
@@ -208,7 +215,7 @@ export const validateOrganizationBusinessDecision = Effect.fn('OrganizationBusin
       response.inputDigest !== input.inputDigest ||
       scope.legalEntityId === undefined
     ) {
-      return yield* denied();
+      return yield* notCurrent(response.outcome);
     }
     const allowed = new Set<string>(response.allowedFields);
     if (allowed.size !== input.fields.length || !input.fields.every((field) => allowed.has(field))) {

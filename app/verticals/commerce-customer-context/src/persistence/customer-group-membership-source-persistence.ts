@@ -266,6 +266,13 @@ export const customerGroupMembershipSourceServiceFactory: ReadServiceFactory<
       .pipe(Effect.mapError(privacyRejected));
     return yield* Effect.void;
   });
+  const holdEligibility = Effect.fn('CustomerGroupMembershipSource.holdEligibility')(function* holdEligibility() {
+    const [interlock] = yield* transaction.invoke(holdSourceEligibilityStable, []).pipe(Effect.mapError(unavailable));
+    if (interlock?.held !== true) {
+      return yield* unavailable();
+    }
+    return yield* Effect.void;
+  });
   const sameCustomerSource = Schema.toEquivalence(CustomerProfileSourceAssertionSchema);
   /**
    * An ERP membership names the exact customer record its profile was resolved from. Symmy read it in another
@@ -370,18 +377,17 @@ export const customerGroupMembershipSourceServiceFactory: ReadServiceFactory<
             reason: rejectionReasons.SOURCE_AUTHORITY_DENIED,
           });
         }
-        if (Option.isSome(customerSource)) {
+        const checkMembership = checkPrivacy(payload, payload.source, WRITE_PRIVACY_OPERATION, requirement, payload);
+        if (Option.isSome(customerSource) || payload.processingKind === 'ORG_BUSINESS_REFERENCE') {
           // The prior positive was in Symmy's transaction. Re-evaluate both independent decisions while
           // Privacy cannot commit a change to their governing inputs. No policy is replicated in Commerce.
-          const [interlock] = yield* transaction
-            .invoke(holdSourceEligibilityStable, [])
-            .pipe(Effect.mapError(unavailable));
-          if (interlock?.held !== true) {
-            return yield* unavailable();
-          }
+          yield* holdEligibility();
+        }
+        if (Option.isSome(customerSource)) {
           // A definitive refusal before any mutation can be committed against this exact Action key.
           // Unavailable infrastructure still rolls back and is never a terminal refusal.
           const refusal = yield* requireCurrentCustomerSource(payload, customerSource.value).pipe(
+            Effect.andThen(checkMembership),
             Effect.as(Option.none<CustomerGroupMembershipSourceRejected>()),
             Effect.catchIf(
               (error) => error.code === 'SOURCE_AUTHORITY_DENIED' || error.code === 'TARGET_INELIGIBLE',
@@ -391,8 +397,9 @@ export const customerGroupMembershipSourceServiceFactory: ReadServiceFactory<
           if (Option.isSome(refusal)) {
             return { refusal: refusal.value };
           }
+        } else {
+          yield* checkMembership;
         }
-        yield* checkPrivacy(payload, payload.source, WRITE_PRIVACY_OPERATION, requirement, payload);
         const [row] = yield* transaction
           .invoke(applyMembershipSourceRoutine, [
             scope.principalId,
