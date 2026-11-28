@@ -1,0 +1,125 @@
+# D24 acceptance evidence — #1427
+
+**Verdict: D24 is not accepted and nothing here is production ready.** Of the #1427 matrix, two rows
+pass. This is delivery evidence for one revision, not current guidance. It changes no GitHub state.
+Related: [roll-ups and per-issue verdicts](rollups.md), [downstream handoff](handoff.md).
+
+## Pinned revision and limits of this evidence
+
+- Branch `feat/d24-commerce-storefront-api` at `75ce13b4e5`, merge base `a393efe5a3`, 17 commits
+  behind `origin/main` (`8c1f242d64`) on 28 November 2026. No upstream, pull request, CI run or
+  deployment. There is **no deployment snapshot**.
+- Uncommitted Customer Context changes that appeared in the worktree while this was written
+  (including Permission catalogue and owner authorization code) are **not covered**. Re-run GRANT, E2E
+  and the unit suite after they are committed.
+- Integration results are local developer runs whose logs are not committed. They were read, not
+  repeated, while writing this document.
+- The composed test is not a deployed environment. Shell runs in-process with a staff-authentication
+  test double; edge and owners are built processes on loopback with a fixture Composition and local
+  route limits. Storefront, Market, portal account and profile are seeded by SQL or owner routines;
+  registry, credential, module and Permission changes are made the same way, not by published Actions.
+
+Statuses: `PASS` — a test on this branch asserts the row on the composed HTTP path. `PARTIAL` — some
+of it is asserted; the gap is named. `NOT RUN` — no composed test; unit or stub tests do not count.
+`BLOCKED` — a required owner capability, decision or route is missing.
+
+## Tests relied on
+
+| Key     | Test                                                                                                                                 | Last recorded local run (CET)      |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
+| E2E     | [composed edge](../../../apps/shell-super-app/tests/integration/commerce-storefront-api-context.test.ts)                             | pass, 28 Nov 06:01                 |
+| TOKEN   | [token endpoint](../../../apps/shell-super-app/tests/integration/storefront-client-token.test.ts)                                    | pass, 28 Nov 04:51                 |
+| EXT     | [external identity](../../../apps/shell-super-app/tests/integration/external-identity-http.test.ts)                                  | pass, 28 Nov 04:51; changed since¹ |
+| SESSION | [portal verification](../../../verticals/commerce-customer-context/tests/integration/portal-auth-verification-http.test.ts)          | pass, 28 Nov 06:03                 |
+| GRANT   | [Retail grants](../../../verticals/commerce-customer-context/tests/integration/retail-portal-permission-grant-postgres.test.ts)      | pass, 28 Nov 06:03                 |
+| BACKF   | [grant backfill](../../../verticals/commerce-customer-context/tests/integration/retail-portal-permission-backfill-migration.test.ts) | pass, 27 Nov 23:54                 |
+| RECON   | [reconciliation](../../../verticals/commerce-customer-context/tests/integration/profile-reconciliation-postgres.test.ts)             | pass, 28 Nov 02:07                 |
+| CAT     | [Catalog customer reads](../../../verticals/catalog/tests/integration/customer-product-reads-postgres.test.ts)                       | pass, 27 Nov 23:03                 |
+
+¹ The external-identity route and this test changed after that run; no later run is recorded.
+
+Unit tests re-run for this document: edge 78, edge contracts 18, Catalog customer contracts 4, all
+passed. **The unit suite is not shown to be green.** The last recorded workspace run had 12 failures
+(11 Customer Context, 1 Tax), and re-running those four files fails again. The 11 Customer Context
+failures also occur on unmodified `main` at `666edb33f7`, recorded before any change of this branch.
+The Tax failure reads an absent build output in a package this branch does not change; it was not
+compared with `main`.
+
+## Matrix
+
+### Identity and context
+
+| Row   | Status  | Asserted                                                                                                                                                      | Missing                                                                                                                    |
+| ----- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| ID-01 | PASS    | E2E: token from the Shell endpoint, Current Registry application, owner answer; API key and non-access-token assertions refused at the edge. TOKEN: issuance. | —                                                                                                                          |
+| ID-02 | PARTIAL | E2E: other Tenant, unregistered application and a Channel not allowed are refused. TOKEN: two applications of one Tenant get distinct identities.             | Two Current registered applications of one Tenant calling the edge, each refused the other's data.                         |
+| ID-03 | PARTIAL | E2E: missing or wrong credential, disabled key, suspended application, inactive module, owner outages. TOKEN: expired and revoked keys; outage is not 401.    | Expired access token presented to the edge; Shell or issuer outage seen by the edge; Channel withdrawn after a success.    |
+| ID-04 | PARTIAL | E2E: real portal sign-in; no, forged and signed-out session refused; no Principal in another Tenant; never answered as Guest.                                 | Expired session and revoked Principal Auth Binding on the composed path; signed-out session on a change.                   |
+| ID-05 | BLOCKED | —                                                                                                                                                             | No public Product route; anonymous Assortment visibility is undecided.                                                     |
+| ID-06 | BLOCKED | —                                                                                                                                                             | #895; no Guest evidence issuer; no Price route.                                                                            |
+| ID-07 | PARTIAL | E2E: revoking one Permission stops the next request of the same session, others still work. GRANT (owner only): recovery restores nothing.                    | One customer with two bound profiles through the edge; revoke by the published Action and no-regrant on the composed path. |
+| ID-08 | NOT RUN | —                                                                                                                                                             | No Counterparty route is published; no #328 work on this branch.                                                           |
+| ID-09 | PARTIAL | E2E: sole eligible and explicit Market, half or unavailable selection refused, owner outage 503.                                                              | Selection required among several Markets or sellers, conflict, B2B Channel.                                                |
+
+### Reads, errors, cache and load
+
+| Row   | Status  | Asserted                                                                                                            | Missing                                                                                                                             |
+| ----- | ------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| RD-01 | BLOCKED | CAT proves the Catalog owner reads only; the edge publishes none.                                                   | Assortment public visibility read, cursor and count decision, edge routes.                                                          |
+| RD-02 | BLOCKED | —                                                                                                                   | Same. Hidden/absent mapping exists only as unit tests.                                                                              |
+| RD-03 | BLOCKED | —                                                                                                                   | No Product response; no notice is ever emitted.                                                                                     |
+| RD-04 | BLOCKED | —                                                                                                                   | #895.                                                                                                                               |
+| RD-05 | BLOCKED | —                                                                                                                   | #874 and a Storefront path.                                                                                                         |
+| RD-06 | PARTIAL | E2E: Retail profile, address list, detail and defaults; foreign profiles refused alike on profile and list; revoke. | Preferences and payment terms, Consent (including mixed references), B2B; foreign detail/defaults; owner outage on a customer read. |
+| RD-07 | BLOCKED | —                                                                                                                   | No content or media route; published contract of #1460/#1462 is not consumed.                                                       |
+| RD-08 | PARTIAL | E2E: Problem Details, status, code, correlation, challenges for the exercised refusals.                             | Most catalogue codes, owner timeout and limit refusals, product notices; proposed wording is unapproved.                            |
+| RD-09 | PARTIAL | E2E: `no-store`; revocation and suspension apply to the next request; cross-Tenant and cross-profile refusal.       | Two applications of one Tenant, Counterparty, Guest session; customer data while its owner is down.                                 |
+| RD-10 | NOT RUN | Unit tests only for body size, attempt budget and limit configuration.                                              | Composed boundary tests and measured load. The edge has no rate or concurrency limit; configured numbers are not from measurement.  |
+
+### Actions, diagnostics and handoff
+
+| Row    | Status  | Asserted                                                                                                           | Missing                                                                                                                        |
+| ------ | ------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| ACT-01 | PARTIAL | E2E: all seven saved address Actions, governed reads, stale revision, foreign profile and revoked Permission.      | Audit evidence of the change; owner rejection of semantically invalid input; Counterparty addresses.                           |
+| ACT-02 | BLOCKED | —                                                                                                                  | Cross-module consent grant is undecided; no route. Privacy routing has unit tests only.                                        |
+| ACT-03 | NOT RUN | —                                                                                                                  | No payment term preference or Counterparty access route.                                                                       |
+| ACT-04 | PARTIAL | E2E, address add: same key answers the same reply, one address; changed body is 409 `ACTION_IDEMPOTENCY_CONFLICT`. | The other six Actions; Core invocation or effect count across the replay.                                                      |
+| ACT-05 | NOT RUN | Unit tests only for committed, indeterminate and proposal outcomes.                                                | A composed uncertain commit. No public commit-resolution operation exists.                                                     |
+| ACT-06 | BLOCKED | —                                                                                                                  | #326 lifecycle and #1405 delivery; no route.                                                                                   |
+| ACT-07 | PASS    | E2E: generic Action paths and an unpublished method answer 404 and record no Action for the customer.              | —                                                                                                                              |
+| SEC-01 | PARTIAL | E2E: correlation id returned on success and refusal. Unit: forwarding and the request record.                      | Tracing one request to the owner outcome and build revision on the composed path.                                              |
+| SEC-02 | PARTIAL | E2E: refusals carry no Party id or address. TOKEN: Shell logs carry no client secret or token.                     | Edge and owner logs for customer session, keys and personal data across success, failure and retry; diagnostic access control. |
+| SEC-03 | PARTIAL | E2E builds the edge and owners from this branch's release contracts.                                               | A deployed Composition and its recorded build and configuration revisions.                                                     |
+| SEC-04 | PARTIAL | Versioned inventory, error catalogue and these documents.                                                          | Reviewed request/response/error examples, deployment snapshot, measured limits.                                                |
+
+## Owner gates
+
+**#327 gate: BLOCKED.** RECON proves on real PostgreSQL, through registered Actions: two Retail
+profiles reconcile without deadlock, ResourceRefs and a durable alias remain, no Permission is added
+or restored, and a restart changes nothing. `APPROVAL` and `CONNECTOR_CORRELATION` publish no
+evidence; the test uses a stand-in for both, so a deployment keeps such a case open. The effect on a
+Storefront request (`PROFILE_RECONCILIATION_REQUIRED`) is unit tested only.
+
+| Owner | Status here                                                                        | Needed from the owner issue                                              |
+| ----- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| #1417 | Issuer, validator and Registry binding implemented (E2E, TOKEN).                   | ID-02/03 gaps; a way to enrol a client outside stage.                    |
+| #895  | No work on this branch.                                                            | Pricing adoption and Purchasing Context authority.                       |
+| #325  | Single grant and revoke Actions and recovery proven at owner level (GRANT, BACKF). | Own acceptance and closure.                                              |
+| #326  | No work on this branch.                                                            | Lifecycle, delivery, claim, grants.                                      |
+| #328  | No work on this branch.                                                            | Own acceptance.                                                          |
+| #332  | Retail Permissions enforced on published routes; consent routing unit tested only. | Composed Privacy Consent proof, payment term preference, own acceptance. |
+| #874  | No work on this branch.                                                            | Protected Availability read.                                             |
+
+## Required outputs (#1427 H1–H9)
+
+| Item                    | State                                                                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| H1 API inventory        | Present for published routes: [route inventory](../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts).         |
+| H2 Contracts/examples   | Schemas and [error catalogue](../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts) present; examples missing. |
+| H3 Authorization matrix | Actor, permission and owner operations per route in the inventory; Retail and public only.                                           |
+| H4 E2E report           | This document; no committed run output, so expected/observed evidence per route is incomplete.                                       |
+| H5 Dependencies         | Owner gates above and [blocked scope](handoff.md#blocked-scope).                                                                     |
+| H6 Deployment snapshot  | Missing.                                                                                                                             |
+| H7 Cache/load/privacy   | No edge cache, `no-store`. No measurements, load limits unproven, no retention or diagnostic-access inventory.                       |
+| H8 Handoff              | [Handoff](handoff.md); not yet linked from #1427.                                                                                    |
+| H9 Completion gate      | **Not met.**                                                                                                                         |

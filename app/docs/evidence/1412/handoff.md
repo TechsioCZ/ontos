@@ -1,0 +1,122 @@
+# D24 downstream handoff
+
+Pinned as in the [acceptance evidence](acceptance.md). Development input only: no route is accepted,
+deployed or ready for production exposure.
+
+## Published routes
+
+The record of method, path, actor, Channel, permission, owner operations, fields and public errors is
+the [route inventory](../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts).
+It holds `GET /storefront/v1/context` and, for a signed-in Retail customer, profile and saved address
+reads and changes. Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md);
+decision: [ADR-0032](../../../../docs/adr/0032-commerce-storefront-api-edge.md).
+[Route declarations](../../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts) that
+are absent from the inventory are not mounted.
+
+## For D25 (storefront backend, #896)
+
+- Call server to server only. The browser never holds the client secret or access token; the edge
+  offers no browser caching or CORS contract. No Medusa-shaped route exists.
+- Get a token from the Shell token endpoint with OAuth2 client credentials. It names one Selling
+  Legal Entity and expires in 300 s without a refresh token; a storefront with several sellers holds
+  one per seller. Honour `Retry-After`.
+- Send `Ontos-Channel`. Send `Ontos-Customer-Session` only on customer routes; the public route
+  refuses a presented session. Sign-in and sign-out go to the Commerce Portal Auth realm, not the edge.
+- **No published route tells the storefront which `profileId` the signed-in customer has.** The
+  current-user route is declared but not mounted, so D25 cannot start a Retail flow from the edge alone.
+- Send `Idempotency-Key` on every change and keep it for the same intent. The edge never retries a
+  change. On `RESOLVE_COMMIT`, read Current state before doing anything else.
+- Localize by `messageKey`; follow `recovery`; never derive meaning from the status alone.
+- **Guest Checkout without registration or Commerce Portal login stays a Launch invariant** for D29
+  and D33–D34 (#341). A technical anonymous Guest session is allowed. The edge today creates, accepts
+  and forwards no Guest session or evidence, and D24 proves no Cart, Checkout or Order.
+- D25 still owes the browser/BFF proof, cookie handling and customer UI. #869, #324, #344 and #891
+  stay deferred.
+
+## Blocked scope
+
+| Scope                                  | Blocked on                                                                                                  | Who decides or delivers             |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Public Product list and detail         | Anonymous visibility without Guest evidence; count and page semantics; the design's cursor precondition     | PO, Assortment, Catalog             |
+| Price, Guest Quotation                 | Pricing adoption, Purchasing Context and Guest evidence authority                                           | #895                                |
+| Availability                           | Protected owner read                                                                                        | #874                                |
+| Content and media                      | Published owner contract is not consumed                                                                    | #1460/#1462                         |
+| Consent                                | Cross-module customer grant; delegation cannot revalidate a customer session for a second owner hop         | PO, Privacy, Customer Context, Core |
+| Payment terms and preference           | Not mounted; the current-payment-terms read does not admit the edge; second-hop rule above where it applies | Payment Term Catalog, #332          |
+| B2B profile, access, addresses         | Not mounted; no owner work here                                                                             | #328                                |
+| Invitations                            | Lifecycle and real delivery                                                                                 | #326, #1405                         |
+| Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                             | Their owners, #327                  |
+| Enrolling a real client outside stage  | No operator API to register or revoke the workload bindings                                                 | Core, #1417                         |
+| Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                              | Owner issues, PO                    |
+
+## Deployment prerequisites
+
+The steps and settings are owned by the
+[Storefront Client credentials runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md)
+and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before first use:
+
+1. Rebase, pass CI, and run the runbook's pre-deployment query: Principals with the storefront
+   workload become token-only. Follow its rollback step before ever rolling Shell back.
+2. Apply the four new Customer Context migrations (Permission grants with backfill, reconciliation).
+   A not yet replaced deployment refuses a Binding with a narrowed Permission set during rollout.
+3. Provision the new `commerce-storefront-api` service, its module credential and its entry in the
+   gateway module bindings (updated every release).
+4. Set on Shell `ONTOS_STOREFRONT_CLIENT_BINDINGS` and `ONTOS_STOREFRONT_TOKEN_LIMITS`; on the edge
+   `ONTOS_STOREFRONT_ROUTE_LIMITS`, with an entry for **every declared** route, mounted or not.
+5. For customer routes also set the Commerce Portal realm (`COMMERCE_PORTAL_AUTH_*`),
+   `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` and `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`.
+   `zerops.yaml` supplies neither the realm values nor the external identity deployment.
+6. Per Tenant: register the service Principal, its two workload bindings and key; activate
+   `commerce.storefront-api`; register the application, Channels and Market association; give
+   administrators the Retail grant and revoke permissions where needed.
+7. Provide request-rate and concurrency limiting in front of the edge, verify the trusted proxy hop
+   count, and replace placeholder limits with measured values.
+
+Behaviour change to announce: every Commerce-namespace gateway context now requires the session
+credential. No production caller was found in this repository.
+
+## Residual security risks
+
+Stated without reproduction detail; the repository is public.
+
+- A customer assertion names no channel actor, so owners cannot limit a protected call to the edge's
+  routes ([design](../../architecture/COMMERCE_STOREFRONT_API.md#session-handoff)).
+- The edge enforces no request rate or concurrency limit; token endpoint counters are per instance.
+- Token exchange does not yet recheck the write access class; the edge's own gate enforces it. A
+  suspended application still obtains tokens, which the edge refuses.
+- Later owner-to-owner hops recheck the credential only.
+- Revocation of workload bindings has no operator path; revoke the key or disable the Principal.
+- Redaction is not proven across edge and owner logs.
+- No independent security review of the final revision is recorded here. Shell availability bounds
+  all public traffic.
+
+## Open product-owner questions
+
+Design decisions ([ADR-0032](../../../../docs/adr/0032-commerce-storefront-api-edge.md#open-domain-decisions)):
+
+1. How is public Product visibility decided without Guest evidence, including for signed-in customers?
+2. How does a Customer Context consent grant authorize a Privacy Action?
+3. What count and page semantics may a visibility-filtered list promise?
+
+Wording and error contract:
+
+4. Approve or change every entry marked `proposed` in the
+   [error catalogue](../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts).
+5. A repeated key whose commit is stored answers the original success again; #1423/#1427 describe
+   `ACTION_ALREADY_COMMITTED`, which now appears only when the owner cannot replay. Accept?
+6. No public commit resolution exists; "read Current state" replaces resolving the original
+   invocation. Accept for Launch?
+7. A foreign and an unknown profile answer alike with 403 (`PROFILE_ACCESS_DENIED` on reads,
+   `ACTION_PERMISSION_DENIED` on changes), not 404. Accept?
+
+Permission and reconciliation behaviour:
+
+8. Binding recovery restores no Permission; each is granted again one by one. Accept the operator work?
+9. A Permission withdrawn on a retired profile stays withheld when that person binds the survivor.
+10. Reconciliation revokes the losing profile's bindings and moves none, so a person bound only there
+    loses access until bound again.
+11. An operator may leave retired address facts on the losing profile. Confirm who may decide that.
+12. Existing open cases drop the retired `CURRENCY_PREFERENCE` requirement, and no case needing
+    `APPROVAL` or `CONNECTOR_CORRELATION` can complete until they publish. Accept for Launch?
+13. A storefront client Principal permanently loses direct API-key calls, including enrollment
+    Actions the edge does not publish. Is a replacement path needed?
