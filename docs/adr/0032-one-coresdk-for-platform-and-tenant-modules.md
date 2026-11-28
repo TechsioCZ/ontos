@@ -276,8 +276,10 @@ delegates and are recorded on that basis, without a separate decision by the Pro
     - The CoreSDK checks that a Module declares nothing outside the vocabulary of decision 2 and
       that every key carries the identifier of its Module.
 
-    A handler must not write a Resource owned by another Module. How that ownership boundary is
-    enforced at authoring time remains an open point below; no particular mechanism is decided here.
+    The owning Module of a Resource is part of its type, so a handler that writes a Resource of
+    another Module does not compile. This point was not put to the Product Owner and the delegates
+    did not all agree on it; it is recorded because it follows from decision 3, which enforces on
+    types. The alternative was a lint rule with the runtime check of the kernel.
 25. **A provider publishes references, never its declaration classes.** For every public operation,
     Published Event, and public component, the trusted build produces a reference: its schemas as
     runnable code, its types, and a machine-readable description. Another Module imports only
@@ -297,11 +299,6 @@ delegates and are recorded on that basis, without a separate decision by the Pro
 
 These are not decided yet. They are listed so that no reader takes the decisions above as complete.
 
-- Whether a Resource's owning Module is encoded in its type so a cross-owner write does not
-  compile, or checked by lint and the kernel at runtime. The Product Owner was not asked to choose
-  this mechanism and the delegates did not all agree; decision 3 does not settle it.
-- How form entries are restored when a surviving field changes type or meaning, or fails validation
-  under the new version (decision 15).
 - How A/B tests and gradual rollout are modelled (decision 15).
 - When the Commerce Portal realm moves onto a Module Audience.
 - Whether inference from one Module Definition stays fast and readable at the size of the largest

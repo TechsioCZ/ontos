@@ -67,11 +67,11 @@ business behavior.
 **Shell** — The staff application boundary that authenticates staff, resolves trusted context, and
 composes governed module entrypoints. It is not a business fact owner.
 
-**CoreSDK** — The server-side boundary for public writes and governed reads, through which Core
-applies shared scope, authorization, policy, evidence, transaction, event, and outbox semantics.
-It is not a BFF business layer or a direct database path. Under the proposed target in ADR-0032,
-every Module is authored against and executed through one CoreSDK. Platform Modules and Tenant
-Modules would use the same CoreSDK, differing in what they are granted, not in how they are written.
+**CoreSDK** — The one boundary every Module is authored against and executed through. Public writes
+and governed reads pass through it so Core can apply shared scope, authorization, policy, evidence,
+transaction, event, and outbox semantics. Platform Modules and Tenant Modules use the same CoreSDK;
+they differ in what they are granted, not in how they are written. It is not a BFF business layer or
+a direct database path.
 _Avoid_: Module SDK, customer SDK, a second or simplified SDK for Tenant Modules.
 
 **UltraModern.js MicroVertical** — A cohesive full-stack capability behind a strict independently
@@ -175,10 +175,9 @@ business obligations.
 semantics while excluding private tables, migrations, handlers, registrations, routes, fixtures,
 and tests. The exact current and target fields are owned by app-local manifest guidance.
 
-**Module Definition** — Under the proposed target in ADR-0032, the one authored description of what
-a Module publishes and what it needs from outside itself. Every other description of that Module
-would follow from it; current Modules migrate to this form gradually.
-_Avoid in that target_: a second, separately maintained description of the same Module.
+**Module Definition** — The one authored description of what a Module publishes and what it needs
+from outside itself. Every other description of that Module follows from it.
+_Avoid_: a second, separately maintained description of the same Module.
 
 **Module Blueprint** — A named, repeatable pattern from which the business structure of an ordinary
 Module, or part of one, is produced once from explicit inputs. The result belongs to its author and
