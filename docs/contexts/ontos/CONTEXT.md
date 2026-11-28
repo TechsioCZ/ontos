@@ -95,16 +95,17 @@ and it is not a Core company registry or a corporate ownership ledger.
 system variant, for consistent discovery and governance. It is not tenant-optional business logic.
 
 **Platform Module** — A Foundational or Business Module whose implementation OntOS publishes and
-maintains for every Tenant. A Tenant never changes a Platform Module's implementation; it configures
-the module, builds a Tenant Module on its public contract, or uses a Module Replacement.
+maintains for every Tenant. A Tenant never changes a Platform Module's implementation. Under the
+proposed target in ADR-0032, it configures the module, builds a Tenant Module on its public contract,
+or, in a later version, uses a Module Replacement.
 _Avoid_: native module, core module, forking or patching a module for one Tenant.
 
-**Tenant Module** — A Business Module authored for and owned by one Tenant and available only inside
+**Tenant Module** — A proposed post-V0 Business Module authored for and owned by one Tenant and available only inside
 that Tenant. It is an ordinary Module: it owns its Resources, Actions, and events under its own
 identity and reaches other Modules only through their public contracts.
 _Avoid_: customer module, plugin, extension, vibe module.
 
-**Vibe Module** — The Platform Module through which a Tenant's authorized people, with AI
+**Vibe Module** — The proposed post-V0 Platform Module through which a Tenant's authorized people, with AI
 assistance, create and change that Tenant's Tenant Modules and modify its Channel Applications. It
 is the authoring tool, not what it produces.
 _Avoid_: calling a Tenant Module a vibe module.
@@ -112,16 +113,17 @@ _Avoid_: calling a Tenant Module a vibe module.
 **Module Runtime** — The execution environment in which a Module's server behavior runs.
 _Avoid_: worker, Worker Runtime.
 
-**Module Replacement** — Use, for one Tenant, of a different Module Implementation Identity for the
-same Module Contract Identity. A substitute that cannot honour the complete contract is a different
+**Module Replacement** — Under the later-version target in ADR-0032, use, for one Tenant, of a
+different Module Implementation Identity for the same Module Contract Identity. A substitute that cannot honour the complete contract is a different
 Module installed alongside the original, not a Module Replacement.
 _Avoid_: override, fork, redirecting a module's address.
 
 **Application Composition** — A named dependency-closed graph of compatible Foundational and
 Business Modules serving a coherent purpose.
 
-**Release Channel** — A named selection of one version of every Platform Module, owned by OntOS
-operators, that decides which Platform Module versions serve the people it applies to. A Tenant
+**Release Channel** — Under the proposed target in ADR-0032, a named selection of one version of
+every Platform Module, owned by OntOS operators, that decides which Platform Module versions serve
+the people it applies to. A Tenant
 never chooses a Release Channel or the version of a Platform Module.
 _Avoid_: tag, track, bare channel (a Release Channel is not a Commerce Channel, a Channel
 Application, or a Communication Channel).
