@@ -263,8 +263,9 @@ under Open points.
     builds and passes on the new version before an Environment moves to it. During incremental
     migration, Modules using earlier authoring forms must still satisfy the new shared-foundation,
     wire-contract, and admission checks. They do not have to migrate authoring forms in that move.
-    A Tenant Module that still fails after the automatic codemod does not hold the Environment back. Its Tenant receives a highly visible
-    warning, before the Environment moves, that the Module will stop on the new CoreSDK version
+    A Tenant Module that still fails after the automatic codemod does not hold the Environment back.
+    Its Tenant receives a highly visible warning, before the Environment moves, that the Module will
+    stop on the new CoreSDK version
     unless OntOS repairs it with an agent. A Module still failing when the Environment moves stops,
     because decision 14 admits no Module built against another version.
 
@@ -482,5 +483,4 @@ compared before the council chose.
     makes PostgreSQL canonical for operational facts. ADR-0004 is amended before the first Module
     uses that exception.
 - [ADR-0007](0007-no-product-ai-in-v0.md) keeps the Vibe Module out of V0 and still does.
-  [Product](../PRODUCT.md) is amended in the same change to name Tenant Modules as a target for what
-  follows V0.
+  [Product](../PRODUCT.md) already names Tenant Modules as a target for what follows V0.
