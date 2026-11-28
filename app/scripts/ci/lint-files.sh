@@ -43,6 +43,12 @@ if ! jq -e --rawfile globals "$work/global-jobs" '
   exit 1
 fi
 failed=0
+# A fixer could undo a dirty checkout and make the final diff empty. Run every job, but never
+# certify tracked input that did not match the commit when the first hook started.
+if ! git diff --quiet HEAD; then
+  echo '::error::Tracked lint inputs differ from HEAD before the hook.'
+  failed=1
+fi
 while IFS= read -r job; do
   echo "::group::pre-commit / global $job"
   LEFTHOOK_EXCLUDE='' "$hook" run pre-commit --files-from-stdin --no-auto-install --no-stage-fixed \
@@ -100,10 +106,12 @@ while IFS= read -r -d '' file; do
   printf '%s\0' "$file" >>"$work/batch"
   bytes=$((bytes + cost))
 done <"$work/files"
+if [[ -n "$file" ]]; then
+  echo '::error::Lint paths must be NUL-terminated.'
+  failed=1
+fi
 # Empty, all-deletion and proof inputs have no file work; globals already ran exactly once.
 if [[ -s "$work/batch" ]]; then run_batch; fi
-# The shell-ui-candidates global generates ignored output and fails on invalid utilities. Its success does not
-# prove a committed projection was fresh: no projection is committed. The diff below covers tracked files only.
 # --fix can make a failing finding disappear from the tool's exit status. Print every resulting diff even when
 # another batch/job failed. The final diff proves tracked content equals HEAD, not that the checkout is clean:
 # untracked files are not checked.

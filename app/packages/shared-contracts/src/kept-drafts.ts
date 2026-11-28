@@ -5,11 +5,11 @@
  * writes the drafts the forms report as unsaved to this tab's session storage, and the new document hands each form
  * its own draft back once.
  *
- * The registry and the drafts read back live on `globalThis`, so the separately bundled remotes of one tab share them.
+ * The registry and the drafts read back live on the document, so the separately bundled remotes of one tab share them.
  */
 
-const registryKey = Symbol.for('ontos.kept-drafts.registry');
-const restoredKey = Symbol.for('ontos.kept-drafts.restored');
+import { DateTime, Duration, Option, Schema } from 'effect';
+
 /**
  * Set on `globalThis` right before the reload that keeps the drafts. The unsaved-changes guard of `@app/admin-ui`
  * reads the same symbol and then does not make the browser ask "leave page?": a listener added here at click time
@@ -18,32 +18,21 @@ const restoredKey = Symbol.for('ontos.kept-drafts.restored');
 const leavingKey = Symbol.for('ontos.kept-drafts.leaving');
 const storagePrefix = 'ontos:kept-drafts:';
 /** A kept entry older than this belongs to an earlier visit of the page, not to the reload that wrote it. */
-const keptForMillis = 10 * 60 * 1000;
+const keptForMillis = Duration.toMillis(Duration.minutes(10));
+const now = () => DateTime.toEpochMillis(DateTime.nowUnsafe());
+const decodeEntry = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ at: Schema.Number, drafts: Schema.JsonObject })),
+);
+// Form snapshots can contain optional fields; the JSON writer omits them before the new document decodes its entry.
+const encodeEntry = Schema.encodeOption(
+  Schema.fromJsonString(Schema.Struct({ at: Schema.Number, drafts: Schema.ObjectKeyword })),
+);
 
-type Snapshot = () => unknown;
-
-interface KeptEntry {
-  readonly at: number;
-  readonly drafts: Readonly<Record<string, unknown>>;
+type Snapshot = () => object | undefined;
+interface DraftSession {
+  readonly drafts: Map<string, Schema.Json>;
+  readonly forms: Map<string, Snapshot>;
 }
-
-const isKeptEntry = (value: unknown): value is KeptEntry =>
-  typeof value === 'object' &&
-  value !== null &&
-  typeof Reflect.get(value, 'at') === 'number' &&
-  typeof Reflect.get(value, 'drafts') === 'object' &&
-  Reflect.get(value, 'drafts') !== null;
-
-const globalMap = <V>(key: symbol, fill: (map: Map<string, V>) => void = () => undefined): Map<string, V> => {
-  const existing: unknown = Reflect.get(globalThis, key);
-  if (existing instanceof Map) {
-    return existing;
-  }
-  const created = new Map<string, V>();
-  Reflect.set(globalThis, key, created);
-  fill(created);
-  return created;
-};
 
 const sessionStore = (): Storage | undefined => {
   try {
@@ -56,39 +45,47 @@ const sessionStore = (): Storage | undefined => {
 /** One entry per page: a reload comes back to the same path. */
 const storageKey = () => `${storagePrefix}${globalThis.location.pathname}`;
 
-/** The forms on screen and how each reports its unsaved draft. */
-const registry = () => globalMap<Snapshot>(registryKey);
-
 /** The drafts the reload into this document kept, read from session storage once per document and removed there. */
-const restored = () =>
-  globalMap<unknown>(restoredKey, (drafts) => {
-    const storage = 'location' in globalThis ? sessionStore() : undefined;
-    if (storage === undefined) {
-      return;
-    }
+const restorePage = () => {
+  const drafts = new Map<string, Schema.Json>();
+  const storage = 'location' in globalThis ? sessionStore() : undefined;
+  if (storage !== undefined) {
     try {
       const stored = storage.getItem(storageKey());
       storage.removeItem(storageKey());
-      const parsed: unknown = stored === null ? null : JSON.parse(stored);
-      // @effect-diagnostics-next-line globalDate:off -- A plain browser read at page start; no Effect runtime is involved.
-      if (isKeptEntry(parsed) && Date.now() - parsed.at < keptForMillis) {
-        for (const [key, draft] of Object.entries(parsed.drafts)) {
+      const entry = decodeEntry(stored);
+      if (Option.isSome(entry) && now() - entry.value.at < keptForMillis) {
+        for (const [key, draft] of Object.entries(entry.value.drafts)) {
           drafts.set(key, draft);
         }
       }
     } catch {
       // Unreadable storage keeps nothing: the forms open with the server version.
     }
-  });
+  }
+  return drafts;
+};
+// The document owns the session, including across separately bundled remotes. Never keep forms across SSR requests.
+const session = (): DraftSession => {
+  const document: (Document & { readonly ontosKeptDrafts?: DraftSession }) | undefined = globalThis.document;
+  if (document?.ontosKeptDrafts !== undefined) {
+    return document.ontosKeptDrafts;
+  }
+  const value = { drafts: restorePage(), forms: new Map<string, Snapshot>() };
+  if (document !== undefined) {
+    Object.defineProperty(document, 'ontosKeptDrafts', { value });
+  }
+  return value;
+};
 
 /**
  * Keeps `snapshot` as the draft named `key` for a reload that keeps drafts, for as long as the form is on screen.
  * `snapshot` answers the form's unsaved draft, or `undefined` when nothing typed would be lost. Returns how to stop.
  * The form on screen owns its draft from now on: a draft the last reload kept under `key` is not handed out again.
  */
-export const keepDraftOnReload = (key: string, snapshot: () => unknown): (() => void) => {
-  restored().delete(key);
-  const forms = registry();
+export const keepDraftOnReload = (key: string, snapshot: Snapshot): (() => void) => {
+  const { drafts, forms } = session();
+  drafts.delete(key);
   forms.set(key, snapshot);
   return () => {
     if (forms.get(key) === snapshot) {
@@ -98,7 +95,7 @@ export const keepDraftOnReload = (key: string, snapshot: () => unknown): (() => 
 };
 
 /** Whether the reload into this document kept a draft named `key` that no form has taken yet. */
-export const hasKeptDraft = (key: string): boolean => restored().has(key);
+export const hasKeptDraft = (key: string): boolean => session().drafts.has(key);
 
 /**
  * The draft named `key` that the reload into this document kept, until a form on screen registers its own draft
@@ -107,8 +104,9 @@ export const hasKeptDraft = (key: string): boolean => restored().has(key);
  * version it reads now, as a new release may have added fields.
  */
 export const keptDraft = <A>(key: string): A | undefined =>
+  // SAFETY: The form owns its storage key and reads the snapshot it registered under that key before reload.
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- The entry was written under this key by the same form before the reload.
-  restored().get(key) as A | undefined;
+  session().drafts.get(key) as A | undefined;
 
 /**
  * "Načíst novou verzi a obnovit úpravy": writes every unsaved draft the forms on screen report to this tab's session
@@ -117,16 +115,16 @@ export const keptDraft = <A>(key: string): A | undefined =>
  */
 export const reloadKeepingDrafts = (): void => {
   const drafts = Object.fromEntries(
-    [...registry()].flatMap(([key, snapshot]) => {
+    [...session().forms].flatMap(([key, snapshot]) => {
       const draft = snapshot();
       return draft === undefined ? [] : [[key, draft] as const];
     }),
   );
   const storage = sessionStore();
   try {
-    if (storage !== undefined) {
-      // @effect-diagnostics-next-line globalDate:off -- A plain browser write right before the reload; no Effect runtime is involved.
-      storage.setItem(storageKey(), JSON.stringify({ at: Date.now(), drafts } satisfies KeptEntry));
+    const encoded = encodeEntry({ at: now(), drafts });
+    if (storage !== undefined && Option.isSome(encoded)) {
+      storage.setItem(storageKey(), encoded.value);
       // The reload the user chose keeps the drafts, so the forms' "leave page?" question is not asked.
       Reflect.set(globalThis, leavingKey, true);
     }

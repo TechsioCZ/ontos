@@ -33,7 +33,11 @@ const unavailable = (cause?: unknown) =>
 
 type Item = SourceAdmissionSetRequest['items'][number];
 type Loaded =
-  | { readonly kind: 'COUNTERPARTY'; readonly counterparty: SourceAdmissionCounterparty; readonly correlated: SourceCorrelatedParty }
+  | {
+      readonly kind: 'COUNTERPARTY';
+      readonly counterparty: SourceAdmissionCounterparty;
+      readonly correlated: SourceCorrelatedParty;
+    }
   | { readonly kind: 'PERSON'; readonly correlated: SourceCorrelatedParty }
   | undefined;
 
@@ -70,7 +74,7 @@ export const readSourceAdmissionSet = Effect.fn('SourceAdmissionSet.read')(funct
     (item) =>
       item.kind === 'COUNTERPARTY' && admissible(item) && legalEntityId !== undefined
         ? loadSourceAdmissionCounterparty(transaction, scope, legalEntityId, item)
-        : Effect.succeed(undefined),
+        : Effect.succeed(null),
     { concurrency: 1 },
   );
   const correlationInputs = input.items.flatMap((item, index) => {
@@ -80,8 +84,8 @@ export const readSourceAdmissionSet = Effect.fn('SourceAdmissionSet.read')(funct
     if (item.kind === 'PERSON') {
       return [{ index, request: item }];
     }
-    const counterparty = counterparties[index];
-    return counterparty === undefined
+    const counterparty = counterparties[index] ?? null;
+    return counterparty === null
       ? []
       : [
           {
@@ -102,13 +106,13 @@ export const readSourceAdmissionSet = Effect.fn('SourceAdmissionSet.read')(funct
   const loaded: Loaded[] = input.items.map((item, index) => {
     const correlated = correlatedByIndex.get(index);
     if (correlated === undefined) {
-      return undefined;
+      return correlated;
     }
     if (item.kind === 'PERSON') {
       return { correlated, kind: 'PERSON' };
     }
-    const counterparty = counterparties[index];
-    return counterparty === undefined ? undefined : { correlated, counterparty, kind: 'COUNTERPARTY' };
+    const counterparty = counterparties[index] ?? null;
+    return counterparty === null ? undefined : { correlated, counterparty, kind: 'COUNTERPARTY' };
   });
   yield* authorizePartyClientSourceReferences(
     input.items.flatMap((item, index) => {

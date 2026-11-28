@@ -73,6 +73,7 @@ interface DetailSaveInput {
   readonly confirmed: DetailDraft;
   /** The product version the draft is based on. */
   readonly expectedVersion: number;
+  readonly onWriteThroughFailed: (message: string | null) => void;
   readonly productId: ProductRecord['id'];
   /** The catalogue revision the page read. */
   readonly revision: number;
@@ -80,8 +81,7 @@ interface DetailSaveInput {
    * A product imported through Symmy: a changed price is written to Pricing first, so Symmy reads it back; when that
    * fails, nothing is saved and the failure is the save's outcome.
    */
-  readonly symmy: { readonly catalogProductId: string; readonly catalogVariantId: string } | undefined;
-  readonly onWriteThroughFailed: (message: string | null) => void;
+  readonly symmy: { readonly catalogProductId: string; readonly catalogVariantId: string } | null;
   readonly value: DetailDraft;
 }
 
@@ -109,7 +109,7 @@ const saveDetailEffect = ({
   if (!fieldsChanged && !priceChanged) {
     return Effect.succeed('saved');
   }
-  if (priceChanged && symmy !== undefined) {
+  if (priceChanged && symmy !== null) {
     return writeThroughSymmyVariant({
       catalogProductId: symmy.catalogProductId,
       catalogVariantId: symmy.catalogVariantId,
@@ -124,7 +124,17 @@ const saveDetailEffect = ({
           }),
         onSuccess: () =>
           Effect.sync(() => onWriteThroughFailed(null)).pipe(
-            Effect.andThen(saveDetailEffect({ confirmed, expectedVersion, onWriteThroughFailed, productId, revision, symmy: undefined, value })),
+            Effect.andThen(
+              saveDetailEffect({
+                confirmed,
+                expectedVersion,
+                onWriteThroughFailed,
+                productId,
+                revision,
+                symmy: null,
+                value,
+              }),
+            ),
           ),
       }),
     );
@@ -167,7 +177,7 @@ const refusalOf = (
     return refusedSave(confirmed, expectedVersion);
   }
   // The fields went through and left product version `revision`; the price, naming it, was refused.
-  if (typeof result === 'object' && result.outcome === 'conflict') {
+  if (!Predicate.isString(result) && !Predicate.isNumber(result) && result.outcome === 'conflict') {
     return refusedSave(result.confirmed, result.revision);
   }
   return undefined;
@@ -202,16 +212,15 @@ export const useProductDetailDraft = ({ onReload, product, revision }: ProductDe
   const server = draftOf(product);
   // A reload that kept this form's draft: it comes back unsaved over this release's draft shape.
   const keepKey = `merchandise:product-detail:${product.id}`;
-  const [kept] = useState(() => {
-    const draft = keptDraft<KeptDraft<DetailDraft>>(keepKey);
-    return draft === undefined
+  const draft = keptDraft<KeptDraft<DetailDraft>>(keepKey);
+  const kept =
+    draft === undefined
       ? undefined
       : {
           confirmed: { ...server, ...draft.confirmed, realVariants },
           revision: draft.revision,
           value: { ...server, ...draft.value, realVariants },
         };
-  });
   // A save someone else's change refused, until the draft is rebased on the version they saved.
   const refusal = useRef<Refusal<DetailDraft> | undefined>(undefined);
   // Why the last save of a Symmy product's price wrote nothing: Pricing refused the write-through.
@@ -219,7 +228,7 @@ export const useProductDetailDraft = ({ onReload, product, revision }: ProductDe
   const symmy =
     product.importedVia === 'symmy' && product.catalogProductId !== undefined && product.catalogVariantId !== undefined
       ? { catalogProductId: product.catalogProductId, catalogVariantId: product.catalogVariantId }
-      : undefined;
+      : null;
   const record = useRecordDraft<DetailDraft, never>({
     equals: sameDetailDraft,
     isValid: (value) => !detailDraftInvalid(value),

@@ -2,6 +2,7 @@
 import { Effect, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
+import { FetchHttpClient } from 'effect/http';
 
 import {
   DocumentCompositionRevisionError,
@@ -157,14 +158,15 @@ it.effect('rejects issuer admission for a different document before constructing
         attempts += 1;
         return Effect.void;
       })
-      .pipe(Effect.flip, Effect.forkChild);
-    while (fiber.pollUnsafe() === undefined) {
-      yield* TestClock.adjust('20 seconds');
-      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 5)));
-    }
+      .pipe(
+        Effect.flip,
+        Effect.provideService(FetchHttpClient.Fetch, () => Promise.resolve(new Response(null, { status: 503 }))),
+        Effect.forkChild,
+      );
+    yield* TestClock.adjust('5 minutes');
     const failure = yield* Fiber.join(fiber);
     expect(failure).toBeInstanceOf(DocumentCompositionRevisionError);
-    expect(failure instanceof DocumentCompositionRevisionError ? failure.reason : undefined).toBe('revision-mismatch');
+    expect(failure).toMatchObject({ reason: 'revision-mismatch' });
     expect(issued).toBe(7);
     expect(attempts).toBe(0);
   }),

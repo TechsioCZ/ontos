@@ -13,7 +13,7 @@ const adoptedCompositionRevisionKey = Symbol.for('ontos.adopted-composition-revi
 
 /** The release this tab adopted after a deploy, if any. */
 export const adoptedCompositionRevision = (): string | undefined => {
-  const adopted: unknown = Reflect.get(globalThis, adoptedCompositionRevisionKey);
+  const adopted: unknown = Object.getOwnPropertyDescriptor(globalThis, adoptedCompositionRevisionKey)?.value;
   return Schema.is(revisionSchema)(adopted) ? adopted : undefined;
 };
 

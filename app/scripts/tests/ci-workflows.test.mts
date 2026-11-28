@@ -1792,7 +1792,7 @@ it('prints all failing hook chunks and later fixes without changing the index', 
   );
   expect(regressions).toContain('every quoted path reported through run, args and both');
   expect(regressions).toContain('Unsupported file templates');
-  expect(regressions).toContain('Ignored projections regenerate without a diff; generation failures still block');
+  expect(regressions).toContain('Global failures, dirty tracked inputs and unterminated path lists block lint.');
   expect(regressions).toContain('Global-name/tag collisions fail closed before any job executes.');
 });
 

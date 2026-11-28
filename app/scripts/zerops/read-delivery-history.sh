@@ -34,15 +34,47 @@ trap 'rm -rf "$work"' EXIT
 
 empty() { jq -n '{runs: null, mutations: [], comparison: null}'; }
 
+# GitHub lists newest runs first. Read only through the first page containing our newest earlier
+# success. A moving page boundary, missing page, or missing origin must never hide a later mutation.
+read_runs() {
+  local page=1 suffix='' total='' expected count offset=0
+  local route="$repository/actions/workflows/zerops-stage.yml/runs?branch=demo%2Fsales-crm&per_page=50"
+  : >"$work/runs.jsonl"
+  while :; do
+    gh api "$route$suffix" >"$work/page.json" || return 1
+    jq -e '(.total_count | type == "number" and . >= 0 and floor == .) and
+      (.workflow_runs | type == "array") and all(.workflow_runs[];
+        (.id | type == "number") and (.event | type == "string") and
+        (.run_number | type == "number") and (.head_branch | type == "string") and
+        (.path | type == "string") and (.status | type == "string") and has("conclusion") and
+        (if (.event == "push" or .event == "workflow_dispatch") then
+          (.repository.id | type == "number") and (.head_repository.id | type == "number") and
+          (.head_sha | type == "string" and test("^[a-f0-9]{40}\\z"))
+        else true end))' "$work/page.json" >/dev/null || return 1
+    expected="$(jq '.total_count' "$work/page.json")"
+    if [[ -z "$total" ]]; then total="$expected"; fi
+    [[ "$expected" == "$total" ]] || return 1
+    count="$(jq '.workflow_runs | length' "$work/page.json")"
+    ((count <= 50 && offset + count <= total && (count == 50 || offset + count == total))) || return 1
+    jq -c '.workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch") and
+      .head_repository.id == .repository.id) | {conclusion, head_branch, head_sha, id, path, run_attempt, run_number, status}' \
+      "$work/page.json" >>"$work/runs.jsonl" || return 1
+    offset=$((offset + count))
+    if ((offset == total)) || jq -se --arg branch "$branch" --arg workflow "$workflow" --argjson n "$GITHUB_RUN_NUMBER" \
+      'any(.[]; .head_branch == $branch and .path == $workflow and .run_number < $n and
+        .status == "completed" and .conclusion == "success")' "$work/runs.jsonl" >/dev/null; then break; fi
+    page=$((page + 1))
+    suffix="&page=$page"
+  done
+  jq -sc 'if (map(.id) | length == (unique | length)) then . else error("overlapping run pages") end' "$work/runs.jsonl"
+}
+
 mode="${1:?comparison or complete is required}"
 case "$mode" in
   comparison)
     # Push and dispatch runs in this repository only: a pull request from a fork can name its branch demo/sales-crm and
     # run its own copy of this workflow, and both push and dispatch need write access here.
-    if ! runs="$(gh api "$repository/actions/workflows/zerops-stage.yml/runs?branch=demo%2Fsales-crm&per_page=50" \
-      --jq '[.workflow_runs[] | select((.event == "push" or .event == "workflow_dispatch") and .head_repository.id == .repository.id) |
-        {conclusion, head_branch, head_sha, id, path, run_attempt, run_number, status}]')" ||
-      ! jq -e 'type == "array"' <<<"$runs" >/dev/null 2>&1; then
+    if ! runs="$(read_runs)"; then
       echo 'the run history could not be read; every service deploys' >&2
       empty
       exit 0

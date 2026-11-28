@@ -14,17 +14,13 @@ const storefrontBadgeLabel = (status: StorefrontVisibilityStatus) => {
   return status.pageOpens ? 'Jen přímým odkazem' : 'Na e-shopu: ne';
 };
 
-/** The grey line under the product name in the list: what hides the product, from the same status; nothing when fully visible. */
-export const storefrontListNote = (product: ProductRecord): string | null => {
-  const facts = product.storefrontVisibility;
-  if (facts === undefined) {
-    return null;
-  }
-  const status = storefrontVisibilityStatus(facts);
+const storefrontExplanation = (status: StorefrontVisibilityStatus) => {
   if (status.visible) {
-    return null;
+    return 'Produkt je v e-shopu ve výpisech kategorií, ve vyhledávání i na vlastní stránce.';
   }
-  return status.pageOpens ? 'jen přímým odkazem, není ve výpisech' : 'skryto v e-shopu';
+  return status.pageOpens
+    ? 'Stránka produktu se otevře přímým odkazem, ve výpisech a ve vyhledávání e-shopu ale není.'
+    : 'Zákazník produkt v e-shopu nenajde.';
 };
 
 /** List cell: one icon-only link to the product page on the shop, nothing when the page does not open. */
@@ -37,17 +33,17 @@ export const StorefrontStatusCell = ({ product }: { readonly product: ProductRec
   return (
     <span className="flex justify-center" data-storefront-status={status.visible ? 'visible' : 'hidden'}>
       {status.pageOpens && facts.href !== undefined && (
-        <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
-          <Link
-            aria-label="Otevřít v e-shopu"
-            className="inline-flex items-center"
-            external
-            href={facts.href}
-            title="Otevřít v e-shopu"
-          >
-            <Icon aria-hidden="true" icon="icon-[mdi--open-in-new]" size="sm" />
-          </Link>
-        </span>
+        <Link
+          aria-label="Otevřít v e-shopu"
+          className="inline-flex items-center"
+          external
+          href={facts.href}
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+          title="Otevřít v e-shopu"
+        >
+          <Icon aria-hidden="true" icon="icon-[mdi--open-in-new]" size="sm" />
+        </Link>
       )}
     </span>
   );
@@ -69,13 +65,7 @@ export const StorefrontStatusPanel = ({ product }: { readonly product: ProductRe
         <Badge severity={status.visible ? 'success' : 'warning'} size="sm">
           {storefrontBadgeLabel(status)}
         </Badge>
-        <span className="text-sm">
-          {status.visible
-            ? 'Produkt je v e-shopu ve výpisech kategorií, ve vyhledávání i na vlastní stránce.'
-            : status.pageOpens
-              ? 'Stránka produktu se otevře přímým odkazem, ve výpisech a ve vyhledávání e-shopu ale není.'
-              : 'Zákazník produkt v e-shopu nenajde.'}
-        </span>
+        <span className="text-sm">{storefrontExplanation(status)}</span>
         {status.pageOpens && facts.href !== undefined && (
           <Link className="ml-auto" external href={facts.href} target="_blank">
             Otevřít v e-shopu

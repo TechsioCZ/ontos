@@ -5,7 +5,7 @@ import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { SaveBar, UnsavedChangesDialog, saveLabelsFor, useDraftSave, useUnsavedChangesGuard } from '@app/admin-ui';
 import type { DraftSave, DraftSaveOutcome, KeptDraft, PartlySaved, UnsavedChangesGuard } from '@app/admin-ui';
 import { keepDraftOnReload, keptDraft, reloadKeepingDrafts } from '@app/shared-contracts';
-import { Array as Arr, Effect, Equal, Option } from 'effect';
+import { Array as Arr, Effect, Equal, Option, Predicate, Schema } from 'effect';
 import { useEffect, useRef, useState } from 'react';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { productCommandOutcome, versionedCommand } from './products-api.ts';
@@ -35,14 +35,15 @@ const tabSaveOutcome = (outcome: CommandOutcome): DraftSaveOutcome => {
  * never reads a field the draft from before the reload did not have.
  */
 const overServer = <V,>(server: V, kept: V): V =>
-  typeof server === 'object' && server !== null && !Array.isArray(server) && typeof kept === 'object' && kept !== null
-    ? { ...server, ...kept }
-    : kept;
+  Predicate.isObject(server) && Predicate.isObject(kept) ? { ...server, ...kept } : kept;
 
 /** Two drafts as JSON keeps them: a kept draft lost its undefined fields on the way through the reload. */
-const sameKept = (left: unknown, right: unknown): boolean => {
-  const asKept = (value: unknown): unknown => JSON.parse(JSON.stringify(value) ?? 'null');
-  return Equal.equals(asKept(left), asKept(right));
+const encodeDraft = Schema.encodeOption(Schema.fromJsonString(Schema.ObjectKeyword));
+const decodeDraft = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
+const asKept = <V extends object>(value: V) => Option.flatMap(encodeDraft(value), decodeDraft);
+const sameKept = <V extends object>(left: V, right: V): boolean => {
+  const normalized = asKept(left);
+  return Option.isSome(normalized) && Equal.equals(normalized, asKept(right));
 };
 
 /** How far one save got: the commands that went through, the product version they left and how the last one ended. */
@@ -123,11 +124,6 @@ export interface ProductTabSaveOptions<V> {
   readonly partlyConfirmed?: (value: V, confirmed: V, sent: readonly ProductCommand[]) => V;
   /** Puts `value` (the confirmed version) back into the form's state. */
   readonly reset: (value: V) => void;
-  /**
-   * Writes what another owner keeps first (a Symmy variant's price to Pricing); its Czech failure sentence saves
-   * nothing and becomes the save's error.
-   */
-  readonly writeThrough?: (value: V, confirmed: V) => Effect.Effect<void, string>;
   /** The catalogue revision the page read, sent with every command; a product edit is checked by `version` instead. */
   readonly revision: number;
   /**
@@ -143,6 +139,11 @@ export interface ProductTabSaveOptions<V> {
    * so the server refuses it only when this product changed since, not when another write in the company did.
    */
   readonly version: number;
+  /**
+   * Writes what another owner keeps first (a Symmy variant's price to Pricing); its Czech failure sentence saves
+   * nothing and becomes the save's error.
+   */
+  readonly writeThrough?: (value: V, confirmed: V) => Effect.Effect<void, string>;
 }
 
 export interface ProductTabSave<V> {
@@ -160,12 +161,12 @@ export interface ProductTabSave<V> {
  * other change did, otherwise kept unsaved behind the conflict message until "Načíst aktuální verzi". A change parked
  * for approval saved nothing.
  */
-export const useProductTabSave = <V,>(options: ProductTabSaveOptions<V>): ProductTabSave<V> => {
+export const useProductTabSave = <V extends object>(options: ProductTabSaveOptions<V>): ProductTabSave<V> => {
   const label = useProductLabel();
   const [error, setError] = useState<string | null>(null);
   // The draft a reload kept for this form: it comes back unsaved, based on the product version it had.
   const keepKey = `merchandise:product-tab:${options.keepAs}`;
-  const [kept] = useState(() => {
+  const [kept, setKept] = useState(() => {
     const draft = keptDraft<KeptDraft<V>>(keepKey);
     return draft === undefined
       ? undefined
@@ -175,11 +176,15 @@ export const useProductTabSave = <V,>(options: ProductTabSaveOptions<V>): Produc
           value: overServer(options.server, draft.value),
         };
   });
-  const restoring = useRef(kept);
   // The product version the next save is based on. A clean draft follows the page's version, and so does a pending one
   // while the server still has the form's part of the version it builds on; otherwise it keeps the one it started from,
   // so the server refuses a save over someone else's change. A saved draft moves it to the version the server returned.
-  const base = useRef(kept?.revision ?? options.version);
+  const initialVersion = kept?.revision ?? options.version;
+  const base = useRef(
+    kept !== undefined && sameKept(options.server, kept.confirmed)
+      ? Math.max(initialVersion, options.version)
+      : initialVersion,
+  );
   // The product version the last save of this form committed. A product read older than it (one that started before
   // the save and landed after it) still shows the version before the save: it must not replace the saved draft.
   const [committedVersion, setCommittedVersion] = useState(0);
@@ -189,35 +194,42 @@ export const useProductTabSave = <V,>(options: ProductTabSaveOptions<V>): Produc
   const refusal = useRef<Refusal<V> | undefined>(undefined);
   const saveCommands = (value: V) =>
     runCommands(Arr.ensure(options.commandOf(value, confirmedNow.current)), base.current, options.revision).pipe(
-      Effect.map(({ committed, outcome, refused, sent }): DraftSaveOutcome | PartlySaved<V, Exclude<DraftSaveOutcome, 'saved'>> => {
-        // Commands that went through before a refused one moved the version; a retry starts after them.
-        base.current = Math.max(base.current, committed);
-        if (outcome.ok) {
-          base.current = committed;
-          setCommittedVersion(committed);
-          setError(null);
-          options.onSaved();
-          return 'saved';
-        }
-        setError(
-          (refused === null ? undefined : options.failureText?.(outcome, value, refused)) ??
-            (outcome.reason === 'rejected' ? label('messages.rejected') : label('messages.failed')),
-        );
-        const result = tabSaveOutcome(outcome);
-        const { partlyConfirmed } = options;
-        if (sent.length > 0 && partlyConfirmed !== undefined) {
-          confirmedNow.current = partlyConfirmed(value, confirmedNow.current, sent);
-        }
-        if (result === 'conflict') {
-          // Read the version someone else saved; the draft's own changes then go over it.
-          refusal.current = refusedSave(confirmedNow.current, base.current);
-          options.onReload();
-        }
-        if (sent.length === 0 || partlyConfirmed === undefined || result === 'saved') {
-          return result;
-        }
-        return { confirmed: confirmedNow.current, outcome: result, revision: committed };
-      }),
+      Effect.map(
+        ({
+          committed,
+          outcome,
+          refused,
+          sent,
+        }): DraftSaveOutcome | PartlySaved<V, Exclude<DraftSaveOutcome, 'saved'>> => {
+          // Commands that went through before a refused one moved the version; a retry starts after them.
+          base.current = Math.max(base.current, committed);
+          if (outcome.ok) {
+            base.current = committed;
+            setCommittedVersion(committed);
+            setError(null);
+            options.onSaved();
+            return 'saved';
+          }
+          setError(
+            (refused === null ? undefined : options.failureText?.(outcome, value, refused)) ??
+              (outcome.reason === 'rejected' ? label('messages.rejected') : label('messages.failed')),
+          );
+          const result = tabSaveOutcome(outcome);
+          const { partlyConfirmed } = options;
+          if (sent.length > 0 && partlyConfirmed !== undefined) {
+            confirmedNow.current = partlyConfirmed(value, confirmedNow.current, sent);
+          }
+          if (result === 'conflict') {
+            // Read the version someone else saved; the draft's own changes then go over it.
+            refusal.current = refusedSave(confirmedNow.current, base.current);
+            options.onReload();
+          }
+          if (sent.length === 0 || partlyConfirmed === undefined || result === 'saved') {
+            return result;
+          }
+          return { confirmed: confirmedNow.current, outcome: result, revision: committed };
+        },
+      ),
     );
   const draft = useDraftSave<V, never>({
     initial: kept?.confirmed,
@@ -246,22 +258,14 @@ export const useProductTabSave = <V,>(options: ProductTabSaveOptions<V>): Produc
     // A kept draft about to be put back stays on the version it was based on. Any other draft follows the page's
     // version while the server still has the form's part of the version it builds on: a newer product version that
     // left this form's fields alone is no conflict.
-    if (restoring.current === undefined && (!pending || Equal.equals(serverNow, confirmedNow.current))) {
+    if (kept === undefined && (!pending || Equal.equals(serverNow, confirmedNow.current))) {
       base.current = Math.max(base.current, options.version);
     }
-  }, [options.version, pending, serverNow]);
-  useEffect(() => {
-    const restored = restoring.current;
-    if (restored === undefined) {
-      return;
-    }
-    restoring.current = undefined;
-    // The server still has the version the draft builds on: newer versions changed something else.
-    if (sameKept(serverNow, restored.confirmed)) {
-      base.current = Math.max(base.current, options.version);
-    }
-    putBack(restored.value);
-  }, [options.version, putBack, serverNow]);
+  }, [kept, options.version, pending, serverNow]);
+  if (kept !== undefined) {
+    setKept(undefined);
+    putBack(kept.value);
+  }
   const { confirmed: keptBase, dirty: unsaved } = draft;
   const { value: shown } = options;
   useEffect(

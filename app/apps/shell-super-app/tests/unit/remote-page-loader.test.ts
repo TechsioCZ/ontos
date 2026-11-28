@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing';
 import { afterAll, beforeEach, expect, it, rs } from 'effect-rstest';
 
 import { awaitPrimaryModuleReads } from '../../src/routes/browser-request-cache.ts';
+import { businessShellTheme } from '../../src/routes/tenant-theme.ts';
 import { modulePageProps, prepareModulePage, RemotePagePreparation } from '../../src/routes/remote-page-loader.ts';
 import type { loadRemotePage, ReadyRemotePage } from '../../src/routes/remote-page-loader.ts';
 import type { AuthenticatedHomePageModel } from '../../src/routes/[lang]/home-page-model.ts';
@@ -397,6 +398,7 @@ const tenantOnlyModel = (
   navigation: { deniedAppIds: [], items: [], moduleIds: [], state: 'available', unavailableDeployments: [] },
   state: 'authenticated',
   tenants: { items: [], state: 'available' },
+  theme: businessShellTheme,
 });
 const companyModel = (): AuthenticatedHomePageModel => ({
   ...tenantOnlyModel(),

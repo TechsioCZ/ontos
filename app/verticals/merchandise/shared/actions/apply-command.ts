@@ -484,14 +484,16 @@ const SourceIdTextSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMax
  * Reachable only through the source-catalog import Action.
  */
 export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('UpsertSourceProduct', {
-  sourceRecordId: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
-  catalogProductId: SourceIdTextSchema,
-  erpCode: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
-  name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
-  lifecycle: Schema.Literals(['ACTIVE', 'DRAFT', 'RETIRED']),
+  catalogProductId: SourceIdTextSchema.pipe(Schema.brand('CatalogProductId')),
   categoryName: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   description: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(20_000))),
+  erpCode: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
   imageUrl: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500))),
+  lifecycle: Schema.Literals(['ACTIVE', 'DRAFT', 'RETIRED']),
+  name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  sourceRecordId: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200)).pipe(
+    Schema.brand('SourceRecordId'),
+  ),
   /**
    * When the ERP last changed the source product (main Catalog `updatedAt`). A shop product staff unlinked from Symmy
    * is linked again only by a source product changed after the unlink; without it the unlink stays.
@@ -499,18 +501,20 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
   sourceUpdatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   variants: Schema.Array(
     Schema.Struct({
-      catalogVariantId: SourceIdTextSchema,
-      sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+      catalogVariantId: SourceIdTextSchema.pipe(Schema.brand('CatalogVariantId')),
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
+      priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
+      sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+      stockOnHand: Schema.optionalKey(
+        Schema.toEncoded(Schema.OptionFromNullOr(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))),
+      ),
       unit: Schema.optionalKey(Schema.String),
-      priceNetMinor: Schema.optionalKey(Schema.NullOr(MinorAmountSchema)),
-      stockOnHand: Schema.optionalKey(Schema.NullOr(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
 });
 export const SourceUpsertResultSchema = Schema.Struct({
   outcome: Schema.Literals(['CREATED', 'UPDATED', 'UNCHANGED', 'REFUSED']),
-  productId: Schema.String,
+  productId: ProductIdReferenceSchema,
   reason: Schema.optionalKey(
     Schema.Literals(['CODE_HELD_BY_NATIVE_PRODUCT', 'SKU_HELD_BY_NATIVE_PRODUCT', 'UNLINKED_BY_STAFF']),
   ),

@@ -7,23 +7,24 @@
 // not depend on the Pricing, Inventory or Catalog packages.
 import { issueGatewayContext, makeOperationGateway } from '@app/shared-contracts';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
-import { DateTime, Effect, Option, Random, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+import { newUuid as uuid } from './browser-crypto.ts';
 
 export interface SymmyWriteThroughInput {
   readonly catalogProductId: string;
   readonly catalogVariantId: string;
   /** The new base price without VAT as a decimal text (e.g. `7.33`); omitted when unchanged. */
   readonly priceNet?: string;
-  /** The new absolute on-hand as a decimal text (e.g. `37`); omitted when unchanged. Exclusive with stockDelta. */
-  readonly stockOnHand?: string;
+  /** The staff member's reason, kept in the owners' audit. */
+  readonly reason: string;
   /**
    * A stock movement: the signed change applied to Inventory's CURRENT on-hand of the variant (never to the merchandise
    * figure, which can lag behind the ERP). Exclusive with stockOnHand.
    */
   readonly stockDelta?: number;
-  /** The staff member's reason, kept in the owners' audit. */
-  readonly reason: string;
+  /** The new absolute on-hand as a decimal text (e.g. `37`); omitted when unchanged. Exclusive with stockDelta. */
+  readonly stockOnHand?: string;
 }
 
 const staffSource = 'ontos-staff-erp-editor';
@@ -32,25 +33,17 @@ const staffMapping = { mappingContractRef: staffSource, mappingContractVersion: 
 /** A fixed grant start, so a repeated grant for the same key is the same grant. */
 const grantFrom = '2020-01-01T00:00:00.000Z';
 
-const uuid = Effect.gen(function* fresh() {
-  const hex = yield* Effect.forEach(Array.from({ length: 16 }), () => Random.nextIntBetween(0, 256));
-  const bytes = hex.map((byte, index) => (index === 6 ? (byte & 0x0f) | 0x40 : index === 8 ? (byte & 0x3f) | 0x80 : byte));
-  const text = bytes.map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  return `${text.slice(0, 8)}-${text.slice(8, 12)}-${text.slice(12, 16)}-${text.slice(16, 20)}-${text.slice(20)}`;
-});
-
 /** One owner endpoint: the payload goes as JSON as it is, the answer is decoded where it is used. */
+const OwnerPayload = Schema.Record(Schema.String, Schema.Unknown);
 const endpointApi = (name: string, path: `/${string}`) =>
   HttpApi.make(`SymmyWriteThrough${name}`).add(
     HttpApiGroup.make('owner').add(
       HttpApiEndpoint.post('execute', path, {
-        payload: Schema.Record(Schema.String, Schema.Unknown),
-        success: Schema.Unknown,
+        payload: OwnerPayload,
+        success: Schema.Json,
       }),
     ),
   );
-
-type Audience = 'catalog' | 'inventory' | 'pricing' | 'symmy-integration';
 
 const gateways = {
   catalog: makeOperationGateway('catalog'),
@@ -63,19 +56,20 @@ const gateways = {
   ),
 } as const;
 
-const prefixes: Readonly<Record<Audience, string>> = {
+type Audience = keyof typeof gateways;
+const prefixes = {
   catalog: '/catalog-api',
   inventory: '/inventory-api',
   pricing: '/pricing-api',
   'symmy-integration': '/symmy-integration-api',
-};
+} satisfies Record<Audience, string>;
 
 /** Calls one owner endpoint under a fresh Shell assertion; any failure becomes the step's Czech sentence. */
 const call = (
   label: string,
   audience: Audience,
   path: `/${string}`,
-  payload: Readonly<Record<string, unknown>>,
+  payload: typeof OwnerPayload.Type,
   idempotencyKey?: string,
 ) =>
   uuid.pipe(
@@ -83,50 +77,67 @@ const call = (
       gateways[audience].invoke((credential, { apiBaseUrl, compositionRevision }) =>
         makeGovernedEffectBffClient(
           {
-            api: endpointApi(label.replace(/[^A-Za-z]/gu, ''), path),
+            api: endpointApi(label.replaceAll(/[^A-Za-z]/gu, ''), path),
             credential: Redacted.make(credential),
             defaultApiPrefix: prefixes[audience],
-            ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+            idempotencyKey,
             requestCorrelation,
           },
           { baseUrl: apiBaseUrl, compositionRevision },
-        ).pipe(
-          Effect.flatMap((client) =>
-client.owner.execute({ payload })
-          ),
-        ),
+        ).pipe(Effect.flatMap((client) => client.owner.execute({ payload }))),
       ),
     ),
     Effect.mapError((problem) => {
-      const tag = typeof problem === 'object' && problem !== null && '_tag' in problem ? String(problem._tag) : 'chyba';
-      return `${label} se nepodařil (${tag})`;
+      const reason = Match.value(problem).pipe(
+        Match.tag('GatewayAuthenticationRequiredProblem', () => 'je potřeba se přihlásit'),
+        Match.tag('GatewayForbiddenProblem', () => 'přístup byl odepřen'),
+        Match.tag(
+          'DocumentCompositionRevisionError',
+          'GatewayReloadRequiredProblem',
+          () => 'načtěte novou verzi stránky',
+        ),
+        Match.tag('GatewayRateLimitedProblem', () => 'příliš mnoho požadavků'),
+        Match.tag('GatewayAudienceInvalidProblem', 'SchemaError', () => 'neplatný požadavek nebo odpověď'),
+        Match.tag(
+          'HttpClientError',
+          'GatewayUnavailableProblem',
+          'GatewayInternalProblem',
+          () => 'služba není dostupná',
+        ),
+        Match.exhaustive,
+      );
+      return `${label} se nepodařil (${reason})`;
     }),
   );
 
 const decode =
   <S extends Schema.Top>(label: string, schema: S) =>
-  (value: unknown) =>
-    Schema.decodeUnknownEffect(schema)(value).pipe(Effect.mapError(() => `${label}: neočekávaná odpověď`));
+  (value: Schema.Json) =>
+    Schema.decodeUnknownEffect(schema)(value).pipe(
+      Effect.mapError((problem) => `${label}: neočekávaná odpověď (${problem.name})`),
+    );
 
 const OwnerRefSchema = Schema.Struct({
-  moduleId: Schema.String,
-  resourceId: Schema.String,
+  moduleId: Schema.String.pipe(Schema.brand('ModuleId')),
+  resourceId: Schema.String.pipe(Schema.brand('ResourceId')),
   resourceType: Schema.String,
-  tenantId: Schema.String,
+  tenantId: Schema.String.pipe(Schema.brand('TenantId')),
 });
 
 const OfferScopesSchema = Schema.Struct({
   scopes: Schema.Array(
     Schema.Struct({
-      channelId: Schema.String,
+      channelId: Schema.String.pipe(Schema.brand('ChannelId')),
       currencyCode: Schema.String,
-      marketId: Schema.String,
-      unitId: Schema.String,
+      marketId: Schema.String.pipe(Schema.brand('MarketId')),
+      unitId: Schema.String.pipe(Schema.brand('UnitId')),
       unitQuantity: Schema.String,
     }),
   ),
 });
-const StockSourcesSchema = Schema.Struct({ customerConfigurationIds: Schema.Array(Schema.String) });
+const StockSourcesSchema = Schema.Struct({
+  customerConfigurationIds: Schema.Array(Schema.String.pipe(Schema.brand('CustomerConfigurationId'))),
+});
 
 /** The ERP offer of the signed-in company: its one standing price scope and its one Symmy stock configuration. */
 const readOffer = Effect.gen(function* offer() {
@@ -202,7 +213,7 @@ const PagePricesSchema = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         _tag: Schema.String,
-        priceRef: Schema.optionalKey(Schema.Unknown),
+        priceRef: Schema.optionalKey(OwnerRefSchema),
         priceRevision: Schema.optionalKey(Schema.Struct({ monetaryAmount: MoneySchema })),
       }),
     ),
@@ -226,7 +237,10 @@ const ScheduleSchema = Schema.Struct({
             revision: Schema.Struct({ revision: Schema.Unknown, revisionId: Schema.Unknown }),
           }),
           // Revise fences on the whole period, the open end (null) included.
-          effectivePeriod: Schema.Struct({ effectiveFrom: Schema.String, effectiveTo: Schema.NullOr(Schema.String) }),
+          effectivePeriod: Schema.Struct({
+            effectiveFrom: Schema.String,
+            effectiveTo: Schema.toEncoded(Schema.OptionFromNullOr(Schema.String)),
+          }),
         }),
       ),
       scheduleRevision: Schema.Unknown,
@@ -271,12 +285,12 @@ const writePrice = Effect.fn('SymmyWriteThrough.writePrice')(function* price(
     ],
     marketId: offer.marketId,
   }).pipe(Effect.flatMap(decode('Čtení ceny', PagePricesSchema)));
-  const found = answer.prices?.find(({ _tag }) => _tag === 'PRICE_FOUND');
+  const found = answer.prices?.find((entry): boolean => Predicate.isTagged(entry, 'PRICE_FOUND'));
   if (found?.priceRef === undefined || found.priceRevision === undefined) {
     return yield* Effect.fail('Varianta nemá v Cenách žádnou cenu, kterou by šlo změnit');
   }
   if (canonical(found.priceRevision.monetaryAmount.amount) === amount) {
-    return;
+    return yield* Effect.void;
   }
   const schedule = yield* call('Rozvrh ceny', 'pricing', '/reads/price-schedule', { priceRef: found.priceRef }).pipe(
     Effect.flatMap(decode('Rozvrh ceny', ScheduleSchema)),
@@ -312,9 +326,9 @@ const writePrice = Effect.fn('SymmyWriteThrough.writePrice')(function* price(
       ? DateTime.add(currentFrom.value, { milliseconds: 1 })
       : skewed,
   );
-  const [sourceAssertionId, version, revisionKey] = yield* Effect.all([uuid, uuid, uuid]);
+  const [sourceAssertionId, version, revisionKey] = yield* Effect.all([uuid, uuid, uuid], { concurrency: 1 });
   const monetaryAmount = { amount, currencyCode: identityKey.currencyCode };
-  const priceRef = found.priceRef as { readonly resourceId: string };
+  const { priceRef } = found;
   const revised = yield* call(
     'Změna ceny',
     'pricing',
@@ -352,6 +366,7 @@ const writePrice = Effect.fn('SymmyWriteThrough.writePrice')(function* price(
   if (revised.proposalId !== undefined) {
     return yield* Effect.fail('Změna ceny čeká na schválení');
   }
+  return yield* Effect.void;
 });
 
 const QuantitySchema = Schema.Struct({ amount: Schema.String });
@@ -374,12 +389,12 @@ const OnHandPageSchema = Schema.Struct({
   ),
 });
 const StockGrantSchema = Schema.Struct({
-  coverageEffectIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  coverageEffectIds: Schema.optionalKey(Schema.Array(Schema.String.pipe(Schema.brand('CoverageEffectId')))),
   issuer: Schema.optionalKey(Schema.Unknown),
   itemExternalKey: Schema.optionalKey(Schema.Unknown),
   locationExternalKey: Schema.optionalKey(Schema.Unknown),
   orderingEvidence: Schema.optionalKey(Schema.Unknown),
-  selectedAt: Schema.optionalKey(Schema.String),
+  selectedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
 });
 const StockImportSchema = Schema.Struct({
   items: Schema.optionalKey(Schema.Array(Schema.Struct({ status: Schema.String }))),
@@ -387,8 +402,8 @@ const StockImportSchema = Schema.Struct({
 
 /** Inventory's on-hand of the variant before and after a stock write; after is what the merchandise row must hold. */
 export interface SymmyStockResult {
-  readonly before: number;
   readonly after: number;
+  readonly before: number;
 }
 
 /**
@@ -396,11 +411,10 @@ export interface SymmyStockResult {
  * signed delta applied to Inventory's current on-hand (a movement), so the ERP balance is never replaced by an older
  * merchandise figure.
  */
-const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
+type StockChange = { readonly absolute: string } | { readonly delta: number };
+const readStockPosition = Effect.fn('SymmyWriteThrough.readStockPosition')(function* readStock(
   offer: Offer,
   refs: Refs,
-  change: { readonly absolute: string } | { readonly delta: number },
-  reason: string,
 ) {
   const page = yield* call('Čtení skladu', 'inventory', '/reads/catalog-variant-on-hand-page', {
     customerConfigurationId: offer.customerConfigurationId,
@@ -417,6 +431,113 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
     return yield* Effect.fail(`Varianta nemá skladovou pozici (${answer?.outcome ?? 'bez odpovědi'})`);
   }
   const known = answer.outcome === 'ON_HAND' && answer.total !== undefined ? Number(answer.total.amount) : undefined;
+  return { backend: page.backend.kind, known, position, stockItem: answer.stockItem };
+});
+type StockPosition = Effect.Success<ReturnType<typeof readStockPosition>>;
+const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* writeExternal(
+  offer: Offer,
+  { position, stockItem }: StockPosition,
+  target: string,
+  why: string,
+) {
+  const grant = yield* call(
+    'Oprávnění zdroje skladu',
+    'inventory',
+    '/inventory/actions/grant-staff-stock-source-authority',
+    { customerConfigurationId: offer.customerConfigurationId, positionRef: position.positionRef, reason: why },
+    yield* uuid,
+  ).pipe(Effect.flatMap(decode('Oprávnění zdroje skladu', StockGrantSchema)));
+  if (grant.issuer === undefined || grant.selectedAt === undefined) {
+    return yield* Effect.fail('Oprávnění zdroje skladu čeká na schválení');
+  }
+  const now = DateTime.subtract(yield* DateTime.now, { seconds: 5 });
+  const at = DateTime.formatIso(DateTime.isLessThan(now, grant.selectedAt) ? grant.selectedAt : now);
+  const [assertionId, evidence, importKey] = yield* Effect.all([uuid, uuid, uuid], { concurrency: 1 });
+  const imported = yield* call(
+    'Zápis skladu',
+    'inventory',
+    '/inventory/actions/import-source-assertion',
+    {
+      authorizationTargetRef: position.positionRef,
+      items: [
+        {
+          assertionId,
+          businessObservedAt: at,
+          coverage: (grant.coverageEffectIds ?? []).map((effectId) => ({
+            assertionId,
+            effectId,
+            ownerEvidenceRef: `ontos-staff:${evidence}`,
+            relation: 'INCLUDES',
+          })),
+          customerConfigurationId: offer.customerConfigurationId,
+          factMeaning: 'ABSOLUTE_PHYSICAL_ON_HAND',
+          issuer: grant.issuer,
+          itemExternalKey: grant.itemExternalKey,
+          locationExternalKey: grant.locationExternalKey,
+          orderingEvidence: grant.orderingEvidence,
+          ownerEvidenceRef: `ontos-staff:${evidence}`,
+          positionRef: position.positionRef,
+          quantity: { amount: target, unitRef: stockItem.unitRef },
+          receivedAt: at,
+          sourceReference: `ontos-staff:${assertionId}`,
+        },
+      ],
+    },
+    importKey,
+  ).pipe(Effect.flatMap(decode('Zápis skladu', StockImportSchema)));
+  const outcome = imported.items?.[0];
+  if (imported.items === undefined) {
+    return yield* Effect.fail('Zápis skladu čeká na schválení');
+  }
+  if (outcome === undefined || outcome.status !== 'ACCEPTED') {
+    return yield* Effect.fail(`Sklad nepřijal nový stav (${outcome?.status ?? 'bez odpovědi'})`);
+  }
+  return yield* Effect.void;
+});
+const moveStock = Effect.fn('SymmyWriteThrough.moveStock')(function* writeMovement(
+  offer: Offer,
+  { position, stockItem }: StockPosition,
+  target: string,
+  change: StockChange,
+  why: string,
+) {
+  // An OntOS-held position: a receipt or an issue of the difference (a movement's own delta).
+  const current = Number(position.onHand.quantity?.amount ?? '0');
+  const delta = 'delta' in change ? change.delta : Number(target) - current;
+  if (delta === 0) {
+    return yield* Effect.void;
+  }
+  const amount = canonical(String(Math.abs(Math.round(delta * 1000) / 1000))) ?? '0';
+  const [effectId, key] = yield* Effect.all([uuid, uuid], { concurrency: 1 });
+  const label = delta > 0 ? 'Příjem na sklad' : 'Výdej ze skladu';
+  const done = yield* call(
+    label,
+    'inventory',
+    delta > 0 ? '/inventory/actions/stock-receipt' : '/inventory/actions/stock-issue',
+    {
+      customerConfigurationId: offer.customerConfigurationId,
+      effectId,
+      positionRef: position.positionRef,
+      quantity: { amount, unitRef: stockItem.unitRef },
+      reason: { code: delta > 0 ? 'STAFF_RECEIPT' : 'STAFF_ISSUE', reference: why },
+      stockItemRef: stockItem.stockItemRef,
+    },
+    key,
+  ).pipe(Effect.flatMap(decode(label, ProposalSchema)));
+  if (done.proposalId !== undefined) {
+    return yield* Effect.fail(`${label} čeká na schválení`);
+  }
+  return yield* Effect.void;
+});
+
+const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
+  offer: Offer,
+  refs: Refs,
+  change: StockChange,
+  reason: string,
+) {
+  const state = yield* readStockPosition(offer, refs);
+  const { known } = state;
   if ('delta' in change && (known === undefined || !Number.isFinite(known))) {
     return yield* Effect.fail('Stav skladu v ERP není známý, pohyb nelze zapsat.');
   }
@@ -431,87 +552,9 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
     return result;
   }
   const why = reason.slice(0, 300).trim();
-  if (page.backend.kind === 'external_business_system') {
-    const grant = yield* call(
-      'Oprávnění zdroje skladu',
-      'inventory',
-      '/inventory/actions/grant-staff-stock-source-authority',
-      { customerConfigurationId: offer.customerConfigurationId, positionRef: position.positionRef, reason: why },
-      yield* uuid,
-    ).pipe(Effect.flatMap(decode('Oprávnění zdroje skladu', StockGrantSchema)));
-    if (grant.issuer === undefined || grant.selectedAt === undefined) {
-      return yield* Effect.fail('Oprávnění zdroje skladu čeká na schválení');
-    }
-    const now = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { seconds: 5 }));
-    const at = now < grant.selectedAt ? grant.selectedAt : now;
-    const [assertionId, evidence, importKey] = yield* Effect.all([uuid, uuid, uuid]);
-    const imported = yield* call(
-      'Zápis skladu',
-      'inventory',
-      '/inventory/actions/import-source-assertion',
-      {
-        authorizationTargetRef: position.positionRef,
-        items: [
-          {
-            assertionId,
-            businessObservedAt: at,
-            coverage: (grant.coverageEffectIds ?? []).map((effectId) => ({
-              assertionId,
-              effectId,
-              ownerEvidenceRef: `ontos-staff:${evidence}`,
-              relation: 'INCLUDES',
-            })),
-            customerConfigurationId: offer.customerConfigurationId,
-            factMeaning: 'ABSOLUTE_PHYSICAL_ON_HAND',
-            issuer: grant.issuer,
-            itemExternalKey: grant.itemExternalKey,
-            locationExternalKey: grant.locationExternalKey,
-            orderingEvidence: grant.orderingEvidence,
-            ownerEvidenceRef: `ontos-staff:${evidence}`,
-            positionRef: position.positionRef,
-            quantity: { amount: target, unitRef: answer.stockItem.unitRef },
-            receivedAt: at,
-            sourceReference: `ontos-staff:${assertionId}`,
-          },
-        ],
-      },
-      importKey,
-    ).pipe(Effect.flatMap(decode('Zápis skladu', StockImportSchema)));
-    const outcome = imported.items?.[0];
-    if (imported.items === undefined) {
-      return yield* Effect.fail('Zápis skladu čeká na schválení');
-    }
-    if (outcome === undefined || outcome.status !== 'ACCEPTED') {
-      return yield* Effect.fail(`Sklad nepřijal nový stav (${outcome?.status ?? 'bez odpovědi'})`);
-    }
-    return result;
-  }
-  // An OntOS-held position: a receipt or an issue of the difference (a movement's own delta).
-  const current = Number(position.onHand.quantity?.amount ?? '0');
-  const delta = 'delta' in change ? change.delta : Number(target) - current;
-  if (delta === 0) {
-    return result;
-  }
-  const amount = canonical(String(Math.abs(Math.round(delta * 1000) / 1000))) ?? '0';
-  const [effectId, key] = yield* Effect.all([uuid, uuid]);
-  const label = delta > 0 ? 'Příjem na sklad' : 'Výdej ze skladu';
-  const done = yield* call(
-    label,
-    'inventory',
-    delta > 0 ? '/inventory/actions/stock-receipt' : '/inventory/actions/stock-issue',
-    {
-      customerConfigurationId: offer.customerConfigurationId,
-      effectId,
-      positionRef: position.positionRef,
-      quantity: { amount, unitRef: answer.stockItem.unitRef },
-      reason: { code: delta > 0 ? 'STAFF_RECEIPT' : 'STAFF_ISSUE', reference: why },
-      stockItemRef: answer.stockItem.stockItemRef,
-    },
-    key,
-  ).pipe(Effect.flatMap(decode(label, ProposalSchema)));
-  if (done.proposalId !== undefined) {
-    return yield* Effect.fail(`${label} čeká na schválení`);
-  }
+  yield* state.backend === 'external_business_system'
+    ? importStock(offer, state, target, why)
+    : moveStock(offer, state, target, change, why);
   return result;
 });
 
@@ -539,8 +582,12 @@ export const writeThroughSymmyVariant = Effect.fn('SymmyWriteThrough.variant')(f
   if (stock !== undefined && stockDelta !== undefined) {
     return yield* Effect.fail('Sklad lze zapsat jen jako nový stav, nebo jako pohyb.');
   }
-  const change =
-    stock !== undefined ? { absolute: stock } : stockDelta !== undefined ? { delta: stockDelta } : undefined;
+  let change: { readonly absolute: string } | { readonly delta: number } | undefined;
+  if (stock !== undefined) {
+    change = { absolute: stock };
+  } else if (stockDelta !== undefined) {
+    change = { delta: stockDelta };
+  }
   if (price === undefined && change === undefined) {
     return noStock;
   }

@@ -138,6 +138,7 @@ it.live(
         // provides exact current decisions to exercise Commerce's actual transactional owner boundary.
         const ordinary = Layer.mergeAll(
           Layer.succeed(CommerceSourceProfileOwnerProof, {
+            admissionSet: () => Effect.die('Ordinary profile reads must not use source-sync admission'),
             counterparty: (scope, requestedCounterparty, _source, reference, operationRequirementKey) =>
               Effect.sync(() => {
                 observedPartyRequirements.add(operationRequirementKey);
@@ -292,6 +293,7 @@ it.live(
                     outcome: 'ALLOWED',
                   } as const);
             },
+            checkSet: () => Effect.die('Ordinary profile reads must not use source-sync processing'),
           }),
           profileReactivationEligibilityEvaluatorFactoryLive,
           partyRegistryGuestResolverFactoryLive,

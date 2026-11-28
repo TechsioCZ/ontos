@@ -242,6 +242,10 @@ const readHistory = (
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
 const RUNS = 'repos/owner/repo/actions/workflows/zerops-stage.yml/runs?branch=demo%2Fsales-crm&per_page=50';
+const runPage = (runs: readonly ReturnType<typeof run>[], total = runs.length) =>
+  JSON.stringify({ total_count: total, workflow_runs: runs });
+const greenPage = runPage([run(10, 10, 'success')]);
+const failedAfterGreen = runPage([run(13, 13, 'failure'), run(10, 10, 'success')]);
 const COMPARE = `repos/owner/repo/compare/${BASE}...${HEAD}?per_page=1`;
 const jobsOf = (id: number) => `repos/owner/repo/actions/runs/${String(id)}/jobs?filter=all&per_page=100`;
 const artifactsOf = (id: number) => `repos/owner/repo/actions/runs/${String(id)}/artifacts?name=zerops-delivery-plan`;
@@ -260,19 +264,17 @@ it.effect('reads the newest green run as the base, every later run that changed 
         }),
         [jobsOf(12)]: JSON.stringify(jobs(null)),
         [jobsOf(13)]: JSON.stringify(jobs('success')),
-        [RUNS]: JSON.stringify({
-          workflow_runs: [
-            run(13, 13, 'failure'),
-            run(12, 12, 'cancelled'),
-            run(10, 10, 'success'),
-            run(9, 9, 'failure'),
-            { ...run(14, 14, 'success'), head_branch: 'other' },
-            // Pull requests that name their branch like the stage branch and run their own copy of this workflow,
-            // one from a fork: never a base, never a run that changed stage.
-            { ...run(16, 16, 'success'), event: 'pull_request', head_repository: { id: 2 } },
-            { ...run(15, 15, 'failure'), event: 'pull_request' },
-          ],
-        }),
+        [RUNS]: runPage([
+          run(13, 13, 'failure'),
+          run(12, 12, 'cancelled'),
+          run(10, 10, 'success'),
+          run(9, 9, 'failure'),
+          { ...run(14, 14, 'success'), head_branch: 'other' },
+          // Pull requests that name their branch like the stage branch and run their own copy of this workflow,
+          // one from a fork: never a base, never a run that changed stage.
+          { ...run(16, 16, 'success'), event: 'pull_request', head_repository: { id: 2 } },
+          { ...run(15, 15, 'failure'), event: 'pull_request' },
+        ]),
       },
       { 'repos/owner/repo/actions/artifacts/77/zip': ['storefront', 'shop'] },
     );
@@ -293,6 +295,19 @@ it.effect('reads the newest green run as the base, every later run that changed 
   }),
 );
 
+it.effect('reads past a full page of newer runs and does not trust a partial or moving run list', () =>
+  Effect.gen(function* paginatedRuns() {
+    const newer = Array.from({ length: 50 }, (_, index) => run(80 - index, 80 - index, 'failure'));
+    const first = { [COMPARE]: JSON.stringify({ files: [], status: 'ahead' }), [RUNS]: runPage(newer, 51) };
+    const next = `${RUNS}&page=2`;
+    const complete = yield* readHistory({ ...first, [next]: runPage([run(10, 10, 'success')], 51) });
+    expect(complete).toMatchObject({ comparison: { base: BASE }, mutations: [] });
+    for (const partial of [first, { ...first, [next]: runPage([], 51) }, { ...first, [next]: greenPage }]) {
+      expect(yield* readHistory(partial)).toEqual({ comparison: null, mutations: [], runs: null });
+    }
+  }),
+);
+
 it.effect('reads mutation markers beyond 100 jobs and treats incomplete attempts as unknown', () =>
   Effect.gen(function* paginatedMutations() {
     const first = {
@@ -304,7 +319,7 @@ it.effect('reads mutation markers beyond 100 jobs and treats incomplete attempts
       [artifactsOf(13)]: JSON.stringify({ artifacts: [{ id: 77 }] }),
       [COMPARE]: JSON.stringify({ files: [], status: 'identical' }),
       [jobsOf(13)]: JSON.stringify(first),
-      [RUNS]: JSON.stringify({ workflow_runs: [run(13, 13, 'failure'), run(10, 10, 'success')] }),
+      [RUNS]: failedAfterGreen,
     };
     const history = yield* readHistory(
       { ...common, [`${jobsOf(13)}&page=2`]: JSON.stringify(second) },
@@ -351,7 +366,7 @@ it.effect('leaves every part it cannot read empty, so the plan deploys every ser
         status: 'ahead',
       }),
       [jobsOf(13)]: JSON.stringify(jobs('success')),
-      [RUNS]: JSON.stringify({ workflow_runs: [run(13, 13, 'failure'), run(10, 10, 'success')] }),
+      [RUNS]: failedAfterGreen,
     });
     expect(partial).toMatchObject({
       comparison: { truncated: true },
@@ -359,7 +374,7 @@ it.effect('leaves every part it cannot read empty, so the plan deploys every ser
     });
     const diverged = yield* readHistory({
       [COMPARE]: JSON.stringify({ files: [], status: 'diverged' }),
-      [RUNS]: JSON.stringify({ workflow_runs: [run(10, 10, 'success')] }),
+      [RUNS]: greenPage,
     });
     expect(diverged).toMatchObject({ comparison: { ancestor: false } });
   }),
@@ -512,7 +527,7 @@ it.effect('leaves malformed comparison file records unknown rather than granting
     ]) {
       const history = yield* readHistory({
         [COMPARE]: JSON.stringify({ files, status: 'identical' }),
-        [RUNS]: JSON.stringify({ workflow_runs: [run(10, 10, 'success')] }),
+        [RUNS]: greenPage,
       });
       expect(history).toMatchObject({ comparison: null });
     }
@@ -530,7 +545,7 @@ it.effect('accepts every documented GitHub file status and preserves supplied co
           ],
           status: 'ahead',
         }),
-        [RUNS]: JSON.stringify({ workflow_runs: [run(10, 10, 'success')] }),
+        [RUNS]: greenPage,
       });
       expect(history).toMatchObject({
         comparison: { changedPaths: origin ? ['new.txt', 'old.txt'] : ['new.txt'], truncated: false },
@@ -540,7 +555,7 @@ it.effect('accepts every documented GitHub file status and preserves supplied co
     expect(
       yield* readHistory({
         [COMPARE]: JSON.stringify({ files: [{ filename: 'copy.txt', status: 'copied' }], status: 'ahead' }),
-        [RUNS]: JSON.stringify({ workflow_runs: [run(10, 10, 'success')] }),
+        [RUNS]: greenPage,
       }),
     ).toMatchObject({ comparison: { changedPaths: ['copy.txt'] } });
   }),
@@ -553,7 +568,7 @@ it.effect('retains both names when a renamed configuration makes unchanged files
         files: [{ filename: 'notes/old-config.txt', previous_filename: '.editorconfig', status: 'renamed' }],
         status: 'ahead',
       }),
-      [RUNS]: JSON.stringify({ workflow_runs: [run(10, 10, 'success')] }),
+      [RUNS]: greenPage,
     });
     expect(history).toMatchObject({
       comparison: { changedPaths: ['.editorconfig', 'notes/old-config.txt'], truncated: false },
@@ -569,7 +584,7 @@ it.effect('keeps an unavailable terminal marker outcome unknown unless another a
       const history = yield* readHistory({
         [COMPARE]: JSON.stringify({ files: [], status: 'identical' }),
         [jobsOf(13)]: JSON.stringify({ jobs: allJobs, total_count: allJobs.length }),
-        [RUNS]: JSON.stringify({ workflow_runs: [run(13, 13, 'failure'), run(10, 10, 'success')] }),
+        [RUNS]: failedAfterGreen,
       });
       expect(history).toMatchObject({ mutations: [{ mutated: proved ? true : null, runId: 13, services: null }] });
     }

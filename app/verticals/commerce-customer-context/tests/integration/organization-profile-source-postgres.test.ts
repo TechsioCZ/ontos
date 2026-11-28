@@ -161,6 +161,7 @@ it.live(
         // Native Commerce effects, source bindings, and original receipts below use real registered Core and PostgreSQL.
         const ordinary = Layer.mergeAll(
           Layer.succeed(CommerceSourceProfileOwnerProof, {
+            admissionSet: () => Effect.die('Organization fields cannot borrow a personal admission set'),
             counterparty: () => {
               personalCalls += 1;
               return Effect.succeed({ outcome: 'INELIGIBLE' as const });
@@ -180,6 +181,7 @@ it.live(
                 }),
               );
             },
+            checkSet: () => Effect.die('Organization fields cannot borrow a personal Privacy decision set'),
           }),
           Layer.succeed(CommerceOrganizationBusinessEligibility, {
             check: (scope, input) =>

@@ -11,7 +11,7 @@ import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 import { LiveShopConfirm } from './live-shop-confirm.tsx';
 import { useCommandFailure } from './product-form-labels.ts';
 import { runCommand } from './products-api.ts';
-import { isSymmyImported } from './symmy-provenance.tsx';
+import { isSymmyImported } from './symmy-product.ts';
 
 interface SymmyLinkSectionProps {
   readonly onCommitted: (message: string) => void;
@@ -21,7 +21,7 @@ interface SymmyLinkSectionProps {
 }
 
 /** A shop product linked to a Symmy product by its SKU (not a row Symmy created itself). */
-export const isSymmyLinkedShopProduct = (product: Pick<ProductRecord, 'id' | 'importedVia'>): boolean =>
+const isSymmyLinkedShopProduct = (product: Pick<ProductRecord, 'id' | 'importedVia'>): boolean =>
   isSymmyImported(product) && !product.id.startsWith('symmy-');
 
 /** Shown for a linked shop product and for one staff unlinked; nothing for any other product. */
@@ -40,20 +40,24 @@ export const SymmyLinkSection = ({ onCommitted, onReload, product, revision }: S
     setAsking(false);
     setBusy(true);
     setError(null);
-    runCommand({ _tag: 'SetSymmyLink', action, expectedUpdatedAt: product.updatedAt, id: product.id }, revision, (outcome) => {
-      setBusy(false);
-      if (!outcome.ok) {
-        const message = failure(outcome.reason, onReload, outcome.proposal);
-        setError(message);
-        toaster.create({ title: message, type: 'error' });
-        return;
-      }
-      onCommitted(
-        action === 'UNLINK'
-          ? 'Produkt je odpojený od Symmy. Cena a sklad už se neřídí ERP.'
-          : 'Propojení se Symmy je povolené. Symmy produkt propojí při příští synchronizaci.',
-      );
-    });
+    runCommand(
+      { _tag: 'SetSymmyLink', action, expectedUpdatedAt: product.updatedAt, id: product.id },
+      revision,
+      (outcome) => {
+        setBusy(false);
+        if (!outcome.ok) {
+          const message = failure(outcome.reason, onReload, outcome.proposal);
+          setError(message);
+          toaster.create({ title: message, type: 'error' });
+          return;
+        }
+        onCommitted(
+          action === 'UNLINK'
+            ? 'Produkt je odpojený od Symmy. Cena a sklad už se neřídí ERP.'
+            : 'Propojení se Symmy je povolené. Symmy produkt propojí při příští synchronizaci.',
+        );
+      },
+    );
   };
   return (
     <SectionCard title="Propojení se Symmy">

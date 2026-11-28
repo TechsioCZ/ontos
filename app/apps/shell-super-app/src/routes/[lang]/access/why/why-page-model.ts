@@ -182,10 +182,8 @@ export const whySearchFromRequest = (request: Request): Option.Option<WhySearchD
  */
 const openingWhyResult = (options: ClientOptions): Effect.Effect<WhyResultView> =>
   listAccessAdministrationPages(options).pipe(
-    Effect.match({
-      onFailure: (): WhyResultView => ({ state: 'idle' }),
-      onSuccess: ({ pages }): WhyResultView => (pages.includes('why') ? { state: 'idle' } : { state: 'forbidden' }),
-    }),
+    Effect.map(({ pages }): WhyResultView => (pages.includes('why') ? { state: 'idle' } : { state: 'forbidden' })),
+    Effect.orElseSucceed((): WhyResultView => ({ state: 'idle' })),
   );
 
 export const loadWhyPageModel = Effect.fn('WhyPageModel.load')(function* loadWhy(request: Request) {

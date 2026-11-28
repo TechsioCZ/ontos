@@ -1,5 +1,5 @@
 import type { LiveChange } from '@app/core-runtime/live/change-notification';
-import { Clock, Context, Deferred, Duration, Effect, Layer, Option, Queue, Random, RcRef, Stream } from 'effect';
+import { Clock, Context, Deferred, Duration, Effect, Exit, Layer, Option, Queue, Random, RcRef, Stream } from 'effect';
 
 import { LiveChangeTail } from './listener.ts';
 import type { LiveChangeSink } from './listener.ts';
@@ -179,9 +179,16 @@ export const LiveChangeHubLive = Layer.effect(
     const followers = new Set<LiveChangeSink>();
     // A follower never stops the tail: whatever one does with a change is its own.
     const toFollowers = (feed: (follower: LiveChangeSink) => Effect.Effect<void>) =>
-      Effect.forEach(followers, (follower) => feed(follower).pipe(Effect.catchCause(() => Effect.void)), {
-        discard: true,
-      });
+      Effect.forEach(
+        followers,
+        Effect.fnUntraced(function* notifyFollower(follower) {
+          const delivered = yield* Effect.exit(feed(follower));
+          if (Exit.isFailure(delivered)) {
+            yield* Effect.logWarning('Live change follower did not consume the notification', delivered.cause);
+          }
+        }),
+        { concurrency: 1, discard: true },
+      );
     const log: ChangeLog = {
       entries: [],
       epoch: (yield* Random.nextIntBetween(0, Number.MAX_SAFE_INTEGER)).toString(36),

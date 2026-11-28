@@ -285,12 +285,8 @@ describe('market form model', () => {
   });
 
   it('validates the price list and builds ConfigureMarket', () => {
-    expect(
-      pricingIssues({ currency: 'EUR', exchangeRate: '0,04', offerMode: 'WHOLE_CATALOGUE', roundingMinor: '10' }),
-    ).toEqual([]);
-    expect(
-      pricingIssues({ currency: 'EUR', exchangeRate: '0', offerMode: 'WHOLE_CATALOGUE', roundingMinor: '0' }),
-    ).toEqual(['exchangeRate', 'roundingMinor']);
+    expect(pricingIssues({ exchangeRate: '0,04', roundingMinor: '10' })).toEqual([]);
+    expect(pricingIssues({ exchangeRate: '0', roundingMinor: '0' })).toEqual(['exchangeRate', 'roundingMinor']);
     const command = configureMarketCommand({
       expectedRevision: 3,
       form: { currency: 'EUR', exchangeRate: '0,04', offerMode: 'SELECTED_PRODUCTS', roundingMinor: ' 10 ' },

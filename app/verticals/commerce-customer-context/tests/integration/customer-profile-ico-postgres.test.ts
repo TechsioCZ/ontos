@@ -221,6 +221,7 @@ const nativeFixture = Effect.fn('ProfileIcoTests.nativeFixture')(function* nativ
               }),
             )
           : allowFixtureSourceProcessing(scope, input, requirementKey),
+      checkSet: () => Effect.die('An ICO proof must not request a source-sync page'),
     }),
     profileCounterpartyRoleEligibilityResolverFactoryLive,
     profileReactivationEligibilityEvaluatorFactoryLive,

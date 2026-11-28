@@ -1,5 +1,5 @@
-import { Effect, Redacted, Schema } from 'effect';
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
+import { Effect, Predicate, Redacted, Schema } from 'effect';
+import { FetchHttpClient, HttpClientError } from 'effect/http';
 import { ReferenceGatewayCredentialsSchema } from './reference-gateway.ts';
 
 import {
@@ -57,66 +57,58 @@ const skippingDeniedAudiences =
 
 const browserGatewayContextIssuer = skippingDeniedAudiences(issueGatewayContext);
 
-const fieldOf = (value: unknown, key: string): unknown =>
-  typeof value === 'object' && value !== null && key in value ? Reflect.get(value, key) : undefined;
-
-const httpStatusOf = (error: unknown): unknown => fieldOf(fieldOf(error, 'response'), 'status');
+const revisionMismatch = 'revision-mismatch';
+const isReloadRequired = Predicate.isTagged('GatewayReloadRequiredProblem');
+const isTransientProblem = Schema.is(
+  Schema.Union([
+    Schema.Struct({ code: Schema.Literal('action_permission_check_failed') }),
+    Schema.Struct({ status: Schema.Literal(503) }),
+    Schema.Struct({ response: Schema.Struct({ status: Schema.Literals([502, 503]) }) }),
+  ]),
+);
 
 /**
  * A deploy switched the release this document was opened with: the Shell refuses an assertion for the old revision,
  * or the module API refuses the old revision or module build with a plain 409.
  */
-const releaseChanged = (error: unknown): boolean => {
-  const tag = fieldOf(error, '_tag');
-  if (tag === 'GatewayReloadRequiredProblem') {
-    return true;
-  }
-  if (tag === 'DocumentCompositionRevisionError') {
-    return fieldOf(error, 'reason') === 'revision-mismatch';
-  }
-  if (tag === 'HttpClientError') {
-    const url = fieldOf(fieldOf(error, 'request'), 'url');
-    return httpStatusOf(error) === 409 && typeof url === 'string' && url.includes('/module-api/');
-  }
-  return false;
-};
+const releaseChanged = <E>(error: E): boolean =>
+  isReloadRequired(error) ||
+  (Schema.is(DocumentCompositionRevisionError)(error) && error.reason === revisionMismatch) ||
+  (HttpClientError.isHttpClientError(error) &&
+    error.response?.status === 409 &&
+    error.request.url.includes('/module-api/'));
 
 /**
  * The tab can no longer reach the release its document was built from: only a page reload loads the new one
  * (`reloadKeepingDrafts` keeps the unsaved drafts across it).
  */
-export const releaseGone = (error: unknown): boolean => {
-  const tag = fieldOf(error, '_tag');
-  return tag === 'DocumentCompositionRevisionError' || tag === 'GatewayReloadRequiredProblem';
-};
+export const releaseGone = <E>(error: E): boolean =>
+  Predicate.isTagged(error, 'DocumentCompositionRevisionError') || isReloadRequired(error);
 
 /** Short outages while a deploy switches instances (the owner's permission check, the Shell issuer). */
-const transientlyUnavailable = (error: unknown): boolean =>
-  fieldOf(error, 'code') === 'action_permission_check_failed' ||
-  fieldOf(error, '_tag') === 'GatewayUnavailableProblem' ||
-  fieldOf(error, 'status') === 503 ||
-  httpStatusOf(error) === 503 ||
-  httpStatusOf(error) === 502;
+const transientlyUnavailable = <E>(error: E): boolean =>
+  Predicate.isTagged(error, 'GatewayUnavailableProblem') ||
+  isTransientProblem(error) ||
+  (HttpClientError.isHttpClientError(error) && (error.response?.status === 502 || error.response?.status === 503));
 
 const revisionMetaPattern = /<meta\b[^>]*\bname="ontos-composition-revision"[^>]*>/u;
-const revisionContentPattern = /\bcontent="([\da-f]{64})"/u;
+const revisionContentPattern = /\bcontent="(?<revision>[\da-f]{64})"/u;
 
 /** The release the Shell serves now, read from a fresh render of this page (the document's own pin stays sealed). */
-const currentReleaseRevision = HttpClient.HttpClient.pipe(
-  Effect.flatMap((client) =>
-    client.execute(
-      HttpClientRequest.get(globalThis.location.href, {
+const currentReleaseRevision = FetchHttpClient.Fetch.pipe(
+  Effect.flatMap((fetchPage) =>
+    Effect.tryPromise(async (signal) => {
+      const response = await fetchPage(globalThis.location.href, {
         headers: { accept: 'text/html', 'cache-control': 'no-cache' },
-      }),
-    ),
+        signal,
+      });
+      return response.status === 200 ? await response.text() : '';
+    }),
   ),
-  Effect.flatMap((response) => (response.status === 200 ? response.text : Effect.succeed(''))),
   Effect.map((html) => {
     const tag = revisionMetaPattern.exec(html)?.[0];
-    return tag === undefined ? undefined : revisionContentPattern.exec(tag)?.[1];
+    return tag === undefined ? undefined : revisionContentPattern.exec(tag)?.groups?.['revision'];
   }),
-  // @effect-diagnostics-next-line strictEffectProvide:off -- This browser read is its own entry point: the operation gateway's callers provide no HttpClient, as the generated gateway clients carry their own transport.
-  Effect.provide(FetchHttpClient.layer),
   Effect.timeout('15 seconds'),
   Effect.orElseSucceed((): string | undefined => undefined),
 );
@@ -132,16 +124,24 @@ const recoveryDelayMillis = (round: number) => (round === 0 ? 0 : 1500 * round);
  * refusal came last, so every editor offers the reload. Other failures pass through.
  */
 const recoveringAcrossDeploys = <Success, Failure>(once: Effect.Effect<Success, Failure>) => {
-  const recover = (error: Failure, round: number): Effect.Effect<Success, Failure | DocumentCompositionRevisionError> => {
+  const recover = (
+    error: Failure,
+    round: number,
+  ): Effect.Effect<Success, Failure | DocumentCompositionRevisionError> => {
     if (!('document' in globalThis)) {
       return Effect.fail(error);
     }
     if (round >= RECOVERY_ROUNDS) {
       return Effect.fail(
-        releaseChanged(error) ? new DocumentCompositionRevisionError({ cause: error, reason: 'revision-mismatch' }) : error,
+        releaseChanged(error)
+          ? new DocumentCompositionRevisionError({ cause: error, reason: revisionMismatch })
+          : error,
       );
     }
-    const retry = once.pipe(Effect.catch((error_: Failure) => recover(error_, round + 1)));
+    const retry = Effect.matchEffect(once, {
+      onFailure: (nextFailure) => recover(nextFailure, round + 1),
+      onSuccess: Effect.succeed,
+    });
     if (releaseChanged(error)) {
       return Effect.sleep(recoveryDelayMillis(round)).pipe(
         Effect.andThen(currentReleaseRevision),
@@ -158,7 +158,7 @@ const recoveringAcrossDeploys = <Success, Failure>(once: Effect.Effect<Success, 
     }
     return Effect.fail(error);
   };
-  return once.pipe(Effect.catch((error: Failure) => recover(error, 0)));
+  return Effect.matchEffect(once, { onFailure: (failure) => recover(failure, 0), onSuccess: Effect.succeed });
 };
 
 const makeOperationGatewayWithIssuer = <Audience extends string, IssuerFailure>(
@@ -186,7 +186,7 @@ const makeOperationGatewayWithIssuer = <Audience extends string, IssuerFailure>(
                   token,
                 }): Effect.Effect<Success, AttemptFailure | DocumentCompositionRevisionError> => {
                   if (compositionRevision !== documentRevision) {
-                    return Effect.fail(new DocumentCompositionRevisionError({ reason: 'revision-mismatch' }));
+                    return Effect.fail(new DocumentCompositionRevisionError({ reason: revisionMismatch }));
                   }
                   const authorization = Redacted.make(`Bearer ${token}`);
                   return attempt(Redacted.value(authorization), { apiBaseUrl, compositionRevision });

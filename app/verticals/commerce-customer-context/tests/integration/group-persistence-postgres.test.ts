@@ -123,9 +123,10 @@ it.live('preserves Customer Group temporal, replay, and concurrency invariants i
       // INTERNAL_CONTRACT Privacy seam, as in the owner lifecycle suite. Snapshot admission
       // still executes the registered Action, actual Core transaction, producer and access evidence.
       const admissionContext = yield* Layer.build(
-        Layer.succeed(CommerceSourceProcessingEligibility, { check: allowFixtureSourceProcessing }).pipe(
-          Layer.provideMerge(fixture.layer),
-        ),
+        Layer.succeed(CommerceSourceProcessingEligibility, {
+          check: allowFixtureSourceProcessing,
+          checkSet: () => Effect.die('Group snapshot admission must not request a source-sync page'),
+        }).pipe(Layer.provideMerge(fixture.layer)),
       );
       const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
       const runtimeClient = yield* makeTestPgClient(connections.runtime.connectionString, { maxConnections: 4 });

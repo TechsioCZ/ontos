@@ -148,6 +148,7 @@ it.live(
                   )
                 : allowFixtureSourceProcessing(scope, input, requirementKey);
             },
+            checkSet: () => Effect.die('A saved-address proof must not request a source-sync page'),
           }),
           profileReactivationEligibilityEvaluatorFactoryLive,
           partyRegistryGuestResolverFactoryLive,

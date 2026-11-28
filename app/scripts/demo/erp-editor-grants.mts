@@ -479,7 +479,8 @@ const reconcileRole = Effect.fn('ErpEditorGrants.reconcileRole')(function* recon
 ) {
   const store = yield* AccessChangesStore;
   const roleId = RoleIdSchema.make(stableUuid(owned.idSeed));
-  const label = `tenant ${scope.tenantId}${legalEntityId === undefined ? '' : ` company ${legalEntityId}`}: role "${owned.name}" (${roleId})`;
+  const company = legalEntityId === undefined ? '' : ` company ${legalEntityId}`;
+  const label = `tenant ${scope.tenantId}${company}: role "${owned.name}" (${roleId})`;
   const load = store.loadTenantChanges(scope).pipe(
     Effect.mapError(() => failure(`${label} could not be read`)),
     Effect.map(({ roles }) => Option.fromUndefinedOr(roles.find(({ role }) => role.id === roleId))),
@@ -992,9 +993,9 @@ const grantTenant = Effect.fn('ErpEditorGrants.grantTenant')(function* grantTena
       `tenant ${tenantId}: ${unplaced.map(({ email }) => email).join(', ')} is no live member of any company, so prices, stock and images stay refused; its account setup admits it, this step admits only ERP_EDITOR_ADMISSIONS`,
     );
   }
-  const reached = companies.filter(({ scopeId }) =>
-    editors.some((operator) => companiesOf(operator).some((company) => company.scopeId === scopeId)),
-  );
+  const editorsOf = (scopeId: string) =>
+    editors.filter((operator) => companiesOf(operator).some((company) => company.scopeId === scopeId));
+  const reached = companies.filter(({ scopeId }) => editorsOf(scopeId).length > 0);
   yield* Effect.forEach(
     reached,
     ({ legalEntityId, scopeId }) =>
@@ -1004,7 +1005,7 @@ const grantTenant = Effect.fn('ErpEditorGrants.grantTenant')(function* grantTena
           name: ERP_EDITOR_ROLE_NAME,
         });
         yield* Effect.forEach(
-          editors.filter((operator) => companiesOf(operator).some((company) => company.scopeId === scopeId)),
+          editorsOf(scopeId),
           (operator) =>
             assignOperator(scope, companyRoleId, operator, scopeId, admittedTo.get(operator.principalId) === scopeId),
           { discard: true },
@@ -1105,8 +1106,8 @@ export const grantErpEditors = Effect.gen(function* grantErpEditors() {
 export const erpEditorGrantsCommand = Command.make(
   'erp-editor-grants',
   { dryRun: Flag.Boolean('dry-run').pipe(Flag.withDefault(false)) },
-  ({ dryRun }) => grantErpEditors.pipe(Effect.provideService(ErpEditorGrantsDryRun, dryRun)),
-);
+  () => grantErpEditors,
+).pipe(Command.provide(({ dryRun }) => Layer.succeed(ErpEditorGrantsDryRun, dryRun)));
 
 if (import.meta.main) {
   NodeRuntime.runMain(

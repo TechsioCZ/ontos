@@ -2,14 +2,11 @@ import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 
-/**
- * A product the ERP connector Symmy imported is an ordinary product of this list with one mark. The mark and the ERP
- * code are server-owned provenance on the product document; companies without Symmy products never see either.
- */
-export const isSymmyImported = (product: Pick<ProductRecord, 'importedVia'>): boolean => product.importedVia === 'symmy';
+import { Tooltip } from '@techsio/ui-kit/atoms/tooltip';
+import { isSymmyImported } from './symmy-product.ts';
 
 /** The ERP code of an imported product when it differs from what the SKU already shows. */
-export const erpCodeShown = (product: Pick<ProductRecord, 'erpCode' | 'importedVia' | 'sku'>): string | undefined =>
+const erpCodeShown = (product: Pick<ProductRecord, 'erpCode' | 'importedVia' | 'sku'>): string | undefined =>
   isSymmyImported(product) && product.erpCode !== undefined && product.erpCode !== product.sku
     ? product.erpCode
     : undefined;
@@ -35,12 +32,21 @@ export const SymmyWriteThroughNote = ({ product }: { readonly product: Pick<Prod
 };
 
 /** The ERP code under the SKU, labelled; nothing when there is none to add. */
-export const ErpCodeLine = ({ product }: { readonly product: Pick<ProductRecord, 'erpCode' | 'importedVia' | 'sku'> }) => {
+export const ErpCodeLine = ({
+  product,
+}: {
+  readonly product: Pick<ProductRecord, 'erpCode' | 'importedVia' | 'sku'>;
+}) => {
   const { t } = useModernI18n();
   const code = erpCodeShown(product);
-  return code === undefined ? null : (
-    <span className="truncate text-fg-secondary text-xs" title={`${t(`${key}.erpCode`)}: ${code}`}>
-      {t(`${key}.erpCode`)}: {code}
-    </span>
+  if (code === undefined) {
+    return null;
+  }
+  const label = t(`${key}.erpCode`);
+  const caption = `${label}: ${code}`;
+  return (
+    <Tooltip content={caption}>
+      <span className="truncate text-fg-secondary text-xs">{caption}</span>
+    </Tooltip>
   );
 };

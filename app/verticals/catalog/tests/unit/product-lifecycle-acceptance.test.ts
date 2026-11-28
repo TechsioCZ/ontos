@@ -2,7 +2,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Match, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { catalogReadiness, productActivationBlockers, ProductSchema } from '../../shared/domain/product.ts';
@@ -44,6 +44,7 @@ const principalId = '00000000-0000-4000-8000-000000000002';
 const productId = '00000000-0000-4000-8000-000000000003';
 const variantId = '00000000-0000-4000-8000-000000000004';
 const secondVariantId = '00000000-0000-4000-8000-000000000006';
+const noVariant = Option.getOrUndefined(Option.none<string>());
 const invocationId = '00000000-0000-4000-8000-000000000005';
 const foreignTenantId = '00000000-0000-4000-8000-0000000000ff';
 const now = new Date('2026-09-17T10:00:00.000Z');
@@ -452,8 +453,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       });
       const outcome = yield* persistence.update({
         actionInvocationId: invocationId,
-        // oxlint-disable-next-line sonarjs/no-undefined-assignment -- Update input explicitly models an absent target Variant.
-        activateVariantId: undefined,
+        activateVariantId: noVariant,
         expectedRevision: 1,
         principalId,
         productId,
@@ -538,7 +538,7 @@ describe('Product lifecycle acceptance (#414)', () => {
       const retireBy = (expectedRevision: number, sourceProduct?: CreateProductPayload) =>
         persistence.update({
           actionInvocationId: invocationId,
-          activateVariantId: undefined,
+          activateVariantId: noVariant,
           expectedRevision,
           principalId,
           productId,
@@ -547,12 +547,25 @@ describe('Product lifecycle acceptance (#414)', () => {
           targetLifecycle: 'RETIRED',
           tenantId,
         });
-      expect(yield* retireBy(2)).toMatchObject({ _tag: 'lifecycle_conflict' });
-      expect(yield* retireBy(1, source.sourceProduct)).toMatchObject({ _tag: 'revision_conflict', actualRevision: 2 });
+      expect(Predicate.isTagged(yield* retireBy(2), 'lifecycle_conflict')).toBe(true);
+      const stale = yield* retireBy(1, source.sourceProduct);
+      const actual = Match.value(stale).pipe(
+        Match.tag('revision_conflict', ({ actualRevision }) => actualRevision),
+        Match.orElse(() => null),
+      );
+      expect(actual).toBe(2);
       expect(state.revisions).toHaveLength(0);
 
-      expect(yield* retireBy(2, source.sourceProduct)).toMatchObject({
-        _tag: 'updated',
+      const retireAsSource = (revision: number) =>
+        retireBy(revision, source.sourceProduct).pipe(
+          Effect.map((result) =>
+            Match.value(result).pipe(
+              Match.tag('updated', (value) => value),
+              Match.orElse(() => null),
+            ),
+          ),
+        );
+      expect(yield* retireAsSource(2)).toMatchObject({
         changed: true,
         product: { lifecycle: 'RETIRED', revision: 3 },
       });
@@ -562,12 +575,11 @@ describe('Product lifecycle acceptance (#414)', () => {
       ]);
       expect(state.lifecycleEvents).toEqual([expect.objectContaining({ event: 'RETIRED' })]);
 
-      expect(yield* retireBy(3, source.sourceProduct)).toMatchObject({
-        _tag: 'updated',
+      expect(yield* retireAsSource(3)).toMatchObject({
         changed: false,
         product: { lifecycle: 'RETIRED', revision: 3 },
       });
-      expect(yield* retireBy(3)).toMatchObject({ _tag: 'lifecycle_conflict' });
+      expect(Predicate.isTagged(yield* retireBy(3), 'lifecycle_conflict')).toBe(true);
       expect(state.revisions).toHaveLength(1);
       expect(state.lifecycleEvents).toHaveLength(1);
     }).pipe(Effect.provide(NodeCrypto.layer)),
@@ -657,7 +669,7 @@ describe('Product lifecycle acceptance (#414)', () => {
         reason: 'Product retired by mistake',
         tenantId,
       });
-      expect(outcome._tag).toBe('reactivated');
+      expect(Predicate.isTagged(outcome, 'reactivated')).toBe(true);
       expect(state.product.lifecycleState).toBe('ACTIVE');
       expect(state.revisions).toHaveLength(1);
       expect(state.lifecycleEvents).toHaveLength(1);

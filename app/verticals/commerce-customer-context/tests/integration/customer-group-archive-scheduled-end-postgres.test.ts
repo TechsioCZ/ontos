@@ -568,6 +568,7 @@ const nativeFixture = Effect.fn('GroupArchive.nativeFixture')(function* nativeFi
         }
         return yield* allowFixtureSourceProcessing(scope, input, requirementKey);
       }),
+    checkSet: () => Effect.die('A group archive must not request a source-sync page'),
   });
   const setSourcePrivacyDenied = (denied: boolean) => {
     sourcePrivacyDenied = denied;

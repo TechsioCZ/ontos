@@ -108,7 +108,7 @@ export const symmyUpsertSourceProductCommand = (
       item.variantSources.length > 1
         ? symmyVariantName(name, variant.localizedNames?.find(({ locale }) => /^cs(?:-|$)/iu.test(locale))?.name)
         : undefined;
-    const fields = variantName === undefined ? { catalogVariantId, sku } : { catalogVariantId, sku, name: variantName };
+    const fields = variantName === undefined ? { catalogVariantId, sku } : { catalogVariantId, name: variantName, sku };
     const priced = priceNetMinor === undefined ? fields : { ...fields, priceNetMinor };
     return [stockOnHand === undefined ? priced : { ...priced, stockOnHand }];
   });
@@ -532,6 +532,7 @@ const CopyProcess = Context.Reference<Ref.Ref<CopyProcessState>>(
   },
 );
 const copyProcessState = CopyProcess.pipe(Effect.flatMap(Ref.get));
+const targetedCopyStopped = 'targeted copy stopped';
 const logCopyExit = (message: string) => (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isFailure(exit) ? Console.error(`${LOG} ${message}: ${describe(exit.cause)}`) : Effect.void;
 
@@ -686,9 +687,10 @@ export const copySymmyProductsToMerchandise = Effect.fn('SymmyMerchandiseCopy.co
   )({ ...Object.fromEntries(outcomes), priced, stocked }).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)),
   );
+  const triggerNote = trigger.note === undefined ? '' : ` ${trigger.note()}`;
   yield* Console.log(
     `${LOG} company=${legalEntityId} ${run} products=${String(products.length)} ms=${String(ms)} read=${String(readMs)}` +
-      `${trigger.note === undefined ? '' : ` ${trigger.note()}`} ${summary}` +
+      `${triggerNote} ${summary}` +
       ` refused=[${refused.join(', ')}] withoutPrice=[${unpriced.join(', ')}]`,
   );
   return { outcomes: Object.fromEntries(outcomes) } as const;
@@ -807,7 +809,7 @@ const readJobSettled = Effect.fn('SymmyMerchandiseCopy.jobSettled')(function* jo
     yield* newRequestIdentifier(job.admission),
     { baseUrl, compositionRevision: assertion.compositionRevision },
   ).pipe(
-    Effect.map((status) => String(status.phase).startsWith('completed')),
+    Effect.map((status) => status.phase.startsWith('completed')),
     Effect.catchTag('SymmyJobStatusNotFoundProblem', () => Effect.succeed(true)),
   );
 });
@@ -816,26 +818,25 @@ const readJobSettled = Effect.fn('SymmyMerchandiseCopy.jobSettled')(function* jo
 const settleJobs = (jobs: readonly WatchedJob[]): Effect.Effect<void> =>
   Effect.forEach(
     jobs,
-    (job) =>
-      readJobSettled(job).pipe(
-        Effect.flatMap((settled) =>
-          settled
-            ? Clock.currentTimeMillis.pipe(
-                Effect.map((at) => {
-                  job.settledAt = at;
-                }),
-              )
-            : Effect.void,
-        ),
-        Effect.catchCause((cause) => Console.warn(`${LOG} job ${job.jobId} status unreadable: ${describe(cause)}`)),
-      ),
+    Effect.fnUntraced(function* settleJob(job) {
+      const settled = yield* readJobSettled(job).pipe(
+        Effect.matchCauseEffect({
+          onFailure: (cause) =>
+            Console.warn(`${LOG} job ${job.jobId} status unreadable: ${describe(cause)}`).pipe(Effect.as(false)),
+          onSuccess: Effect.succeed,
+        }),
+      );
+      if (settled) {
+        job.settledAt = yield* Clock.currentTimeMillis;
+      }
+    }),
     { concurrency: 4, discard: true },
   ).pipe(Effect.timeoutOrElse({ duration: SETTLE_WAIT, orElse: () => Effect.void }));
 
-const jobsNote = (jobs: readonly WatchedJob[]) => () =>
-  jobs.length === 0
-    ? 'jobs=[]'
-    : `jobs=[${jobs.map((job) => `${job.jobId}:${job.settledAt === null ? 'open' : 'settled'}`).join(', ')}]`;
+const jobsNote = (jobs: readonly WatchedJob[]) => () => {
+  const states = jobs.map((job) => `${job.jobId}:${job.settledAt === null ? 'open' : 'settled'}`);
+  return `jobs=[${states.join(', ')}]`;
+};
 
 /** A copy that read these jobs' products after they settled leaves nothing of theirs to copy: they are unwatched. */
 const unwatchSettled = (watches: Map<string, Watch>, company: string, jobs: readonly WatchedJob[]) => {
@@ -1071,7 +1072,7 @@ export const copySymmyProductsOnCommit = (
     if ((ownerCommitAt.get(company.tenantId) ?? 0) >= at) {
       yield* copyJobs(company.key, [job]);
     }
-  }).pipe(Effect.onExit(logCopyExit('targeted copy stopped')), Effect.forkDetach, Effect.asVoid);
+  }).pipe(Effect.onExit(logCopyExit(targetedCopyStopped)), Effect.forkDetach, Effect.asVoid);
 
 /**
  * After a job poll found a products job completed: when no copy has read its products since it settled and none is
@@ -1081,18 +1082,20 @@ export const copySymmyProductsOnCommit = (
 export const copySymmyJobOnCompleted = (jobId: string): Effect.Effect<void> =>
   Effect.gen(function* copyCompletedJob() {
     const { targeted, watches } = yield* copyProcessState;
-    for (const [company, watch] of watches) {
-      const job = watch.jobs.get(jobId);
-      if (
-        job !== undefined &&
-        job.settledAt === null &&
-        targeted.current?.targets.jobs.has(job) !== true &&
-        targeted.pending.get(company)?.jobs.has(job) !== true
-      ) {
-        return yield* copyJobs(company, [job]);
-      }
+    const candidate = watches
+      .entries()
+      .map(([company, watch]) => ({ company, job: watch.jobs.get(jobId) }))
+      .find(
+        ({ company, job }) =>
+          job !== undefined &&
+          job.settledAt === null &&
+          targeted.current?.targets.jobs.has(job) !== true &&
+          targeted.pending.get(company)?.jobs.has(job) !== true,
+      );
+    if (candidate?.job !== undefined) {
+      yield* copyJobs(candidate.company, [candidate.job]);
     }
-  }).pipe(Effect.onExit(logCopyExit('targeted copy stopped')), Effect.forkDetach, Effect.asVoid);
+  }).pipe(Effect.onExit(logCopyExit(targetedCopyStopped)), Effect.forkDetach, Effect.asVoid);
 
 /** After an accepted stock import: the products of its items are copied at once. Never fails and never waits. */
 export const copySymmyStockToMerchandise = (
@@ -1114,4 +1117,4 @@ export const copySymmyStockToMerchandise = (
         write: company.write,
       });
     }
-  }).pipe(Effect.onExit(logCopyExit('targeted copy stopped')), Effect.forkDetach, Effect.asVoid);
+  }).pipe(Effect.onExit(logCopyExit(targetedCopyStopped)), Effect.forkDetach, Effect.asVoid);

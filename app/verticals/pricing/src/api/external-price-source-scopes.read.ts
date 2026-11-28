@@ -26,6 +26,8 @@ const unavailable = (cause: unknown) =>
 const canonicalQuantity = (quantity: string) =>
   quantity.includes('.') ? quantity.replace(/0+$/u, '').replace(/\.$/u, '') : quantity;
 
+const scopeKey = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+
 /**
  * The selected company's standing external price source policies that cover base prices (no Price Group) now: not
  * before their start, not past their own end or an end recorded for them. One row per distinct Price key scope.
@@ -65,15 +67,17 @@ export const externalPriceSourceScopesServices = (transaction: ScopedTransaction
             or(isNull(externalPriceSourcePolicyEnds.effectiveTo), gt(externalPriceSourcePolicyEnds.effectiveTo, now)),
           ),
         );
-      const scopes = new Map(
-        rows.map((row) => {
+      const entries = yield* Effect.forEach(
+        rows,
+        (row) => {
           const entry = { ...row, unitQuantity: canonicalQuantity(row.unitQuantity) };
-          return [
-            JSON.stringify([entry.channelId, entry.marketId, entry.currencyCode, entry.unitId, entry.unitQuantity]),
-            entry,
-          ];
-        }),
+          return scopeKey([entry.channelId, entry.marketId, entry.currencyCode, entry.unitId, entry.unitQuantity]).pipe(
+            Effect.map((key) => [key, entry] as const),
+          );
+        },
+        { concurrency: 1 },
       );
+      const scopes = new Map(entries);
       return [...scopes].toSorted(([left], [right]) => left.localeCompare(right)).map(([, entry]) => entry);
     }),
   });

@@ -64,7 +64,7 @@ import {
 import { DEFAULT_TAX_CLASSIFICATION, classificationChoices, useTaxLabels } from './product-tax-classification.ts';
 import type { CompanyVat } from './product-tax-classification.ts';
 import { TaxClassificationSelect } from './product-tax-classification-select.tsx';
-import { isSymmyImported } from './symmy-provenance.tsx';
+import { isSymmyImported } from './symmy-product.ts';
 
 export interface FormDialogProps {
   /** Called after a successful command. The page shows the toast and reloads. */

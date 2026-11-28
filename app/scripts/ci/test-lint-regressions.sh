@@ -5,7 +5,7 @@ root="$(git rev-parse --show-toplevel)"
 hook="$root/app/node_modules/.bin/lefthook"
 runner="$root/app/scripts/ci/lint-files.sh"
 selector="$root/app/scripts/ci/lint-shard-files.sh"
-# Reproduce the real global job's root filter: root affects selection as well as working directory.
+# A global job may still specify a root: it affects selection as well as working directory.
 global_root=app/
 work="$(mktemp -d "${TMPDIR:-/tmp}/lint-regressions.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
@@ -74,7 +74,16 @@ CONFIG
   FAIL_GENERATION=true bash "$runner" </dev/null >global-failure.log 2>&1 || status=$?
   test "$status" -eq 1
   grep -q '^GLOBAL' global-failure.log
-  echo 'Ignored projections regenerate without a diff; generation failures still block empty and proof inputs.'
+  printf 'app/fixtures/excluded.ts' >files
+  if bash "$runner" <files >partial.log 2>&1; then return 1; fi
+  grep -q 'NUL-terminated' partial.log
+  # A formatter restoring exactly HEAD must not conceal that CI started from a different tree.
+  printf 'dirty\n' >app/fixtures/excluded.ts
+  printf 'pre-commit:\n  jobs:\n    - name: restore\n      run: git restore app/fixtures/excluded.ts\n' >lefthook.yml
+  if bash "$runner" </dev/null >dirty.log 2>&1; then return 1; fi
+  grep -q 'differ from HEAD before the hook' dirty.log
+  git diff --exit-code HEAD
+  echo 'Global failures, dirty tracked inputs and unterminated path lists block lint.'
 }
 quoted_boundary() {
   # 176 apostrophes per path: +4 bytes each, not +3. The old 160-path estimate fits 120 kB,

@@ -9,8 +9,22 @@ import { formatKc } from '../../../../list-format.ts';
 import type { TagsOf } from '../../../../tags/subject-tags.ts';
 import { useImageSource } from './product-image-source.ts';
 import { listPriceOf } from './product-list-price.ts';
-import { StorefrontStatusCell, storefrontListNote } from './storefront-status.tsx';
-import { ErpCodeLine, SymmyImportedBadge, isSymmyImported } from './symmy-provenance.tsx';
+import { Tooltip } from '@techsio/ui-kit/atoms/tooltip';
+import { storefrontVisibilityStatus } from '../../../../../shared/domain/storefront-visibility.ts';
+import { StorefrontStatusCell } from './storefront-status.tsx';
+import { ErpCodeLine, SymmyImportedBadge } from './symmy-provenance.tsx';
+import { isSymmyImported } from './symmy-product.ts';
+
+const storefrontListNote = (product: ProductRecord): string | null => {
+  if (product.storefrontVisibility === undefined) {
+    return null;
+  }
+  const status = storefrontVisibilityStatus(product.storefrontVisibility);
+  if (status.visible) {
+    return null;
+  }
+  return status.pageOpens ? 'jen přímým odkazem, není ve výpisech' : 'skryto v e-shopu';
+};
 
 /** The product's main image as a small list thumbnail; nothing while it loads or when nothing can serve it. */
 const ProductThumbnail = ({ image, productId }: { readonly image: string; readonly productId: ProductId }) => {
@@ -79,16 +93,16 @@ const stockFlagOf = (product: ProductRecord, label: (path: string) => string): S
  * Product table columns over summary rows (no variants, only their `variantCount`). VAT, the active flag and the
  * variants themselves live in the detail.
  * Numbers are end-aligned. Every column but „Název“ is as wide as its content needs (long SKUs and categories truncate
- * with the full value in a title) and „Název“ takes the rest, so the table fits a 1280 px window without scrolling.
+ * with the full value in a tooltip) and „Název“ takes the rest, so the table fits a 1280 px window without scrolling.
  */
 export const productColumns = (label: (path: string) => string, tagsOf: TagsOf): ColumnDef<ProductRecord>[] => [
   {
     accessorKey: 'sku',
     cell: (info) => (
       <span className="flex min-w-0 flex-col">
-        <span className="block truncate" title={info.getValue<string>()}>
-          {info.getValue<string>()}
-        </span>
+        <Tooltip content={info.getValue<string>()}>
+          <span className="block truncate">{info.getValue<string>()}</span>
+        </Tooltip>
         <ErpCodeLine product={info.row.original} />
       </span>
     ),
@@ -154,9 +168,9 @@ export const productColumns = (label: (path: string) => string, tagsOf: TagsOf):
   {
     accessorKey: 'category',
     cell: (info) => (
-      <span className="block truncate" title={info.getValue<string>()}>
-        {info.getValue<string>()}
-      </span>
+      <Tooltip content={info.getValue<string>()}>
+        <span className="block truncate">{info.getValue<string>()}</span>
+      </Tooltip>
     ),
     header: label('columns.category'),
     meta: { type: 'string', width: 90 },
@@ -193,13 +207,15 @@ export const productColumns = (label: (path: string) => string, tagsOf: TagsOf):
           {value}
         </span>
       ) : (
-        <span className="inline-flex items-center gap-50 whitespace-nowrap" title={flag.reason}>
-          {flag.empty && <Icon aria-hidden="true" icon="token-icon-alert-circle" severity="danger" size="sm" />}
-          <Badge className="tabular-nums" severity={flag.severity} size="sm">
-            {value}
-          </Badge>
-          <span className="sr-only">{`, ${flag.reason}`}</span>
-        </span>
+        <Tooltip content={flag.reason}>
+          <span className="inline-flex items-center gap-50 whitespace-nowrap">
+            {flag.empty && <Icon aria-hidden="true" icon="token-icon-alert-circle" severity="danger" size="sm" />}
+            <Badge className="tabular-nums" severity={flag.severity} size="sm">
+              {value}
+            </Badge>
+            <span className="sr-only">{`, ${flag.reason}`}</span>
+          </span>
+        </Tooltip>
       );
     },
     header: label('columns.onHand'),
