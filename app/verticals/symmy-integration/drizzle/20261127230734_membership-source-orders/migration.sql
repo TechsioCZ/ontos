@@ -534,18 +534,17 @@ BEGIN
    JOIN symmy_integration.job_effects e USING(tenant_id,effect_id)
    JOIN symmy_integration.import_jobs j ON (j.tenant_id,j.job_id)=(e.tenant_id,e.job_id)
    WHERE o.tenant_id=p_tenant AND o.route_id=p_route AND j.route_id=p_route AND e.state<>'settled'
-     AND (e.owner_executor_principal_id IS NOT NULL OR e.owner_request_hash IS NOT NULL OR e.owner_invocation_id IS NOT NULL OR e.owner_receipt IS NOT NULL)
    ORDER BY e.effect_id FOR UPDATE OF e LOOP
    IF NOT EXISTS(SELECT FROM core.source_execution_fences f JOIN core.source_execution_gates g USING(tenant_id,gate_id)
       WHERE f.tenant_id=p_tenant AND f.admission_invocation_id=pin.admission_invocation_id AND g.gate_id=p_route
         AND g.owner_key='integration.symmy' AND (f.state='cancelled' OR f.gate_epoch<>g.epoch)) THEN
      RAISE EXCEPTION 'ERP order % has no permanent execution fence',pin.effect_id USING ERRCODE='55000';
    END IF;
-   -- Search by effect key first: an invocation with a different tuple is conflicting evidence, not absence.
-   BEGIN
-     SELECT i.* INTO STRICT inv FROM core.action_invocations i WHERE i.tenant_id=p_tenant
-       AND i.action_key=pin.effect#>>'{ref,operation,entrypointKey}' AND i.idempotency_key=pin.effect_id::text;
-   EXCEPTION WHEN no_data_found THEN inv:=NULL; END;
+   -- Core keys belong to principals. An invocation belonging to another principal is not evidence about this pin.
+   -- No executor means no dispatch: the closed gate and effect row lock prevent a later pin.
+   SELECT i.* INTO inv FROM core.action_invocations i WHERE i.tenant_id=p_tenant
+     AND i.principal_id=pin.owner_executor_principal_id AND i.action_key=pin.effect#>>'{ref,operation,entrypointKey}'
+     AND i.idempotency_key=pin.effect_id::text;
    result:=NULL;
    IF (pin.owner_auth_context_ref IS NULL) <> (pin.owner_request_hash IS NULL)
        OR (pin.owner_request_hash IS NOT NULL AND pin.owner_executor_principal_id IS NULL) THEN
@@ -613,8 +612,13 @@ BEGIN
  END IF;
  PERFORM FROM core.principals p JOIN core.access_workload_bindings b USING(tenant_id,principal_id)
    WHERE p.tenant_id=NEW.tenant_id AND p.principal_id=NEW.owner_executor_principal_id AND p.kind='system'
-     AND p.status<>'archived' AND b.workload_key='integration.symmy.execute-symmy-job' AND b.status='active' FOR SHARE OF p,b;
+     AND p.status='active' AND b.workload_key='integration.symmy.execute-symmy-job' AND b.status='active' FOR SHARE OF p,b;
  IF NOT FOUND THEN RAISE EXCEPTION 'ERP executor is no longer enrolled' USING ERRCODE='55000'; END IF;
+ PERFORM FROM symmy_integration.import_jobs j JOIN core.principals p USING(tenant_id,principal_id)
+   JOIN core.access_workload_bindings b USING(tenant_id,principal_id)
+   WHERE j.tenant_id=NEW.tenant_id AND j.job_id=NEW.job_id AND p.kind='integration' AND p.status='active'
+     AND b.workload_key='integration.symmy-admit' AND b.status='active' FOR SHARE OF p,b;
+ IF NOT FOUND THEN RAISE EXCEPTION 'ERP submitter is no longer enrolled' USING ERRCODE='55000'; END IF;
  PERFORM FROM core.outbox_deliveries d JOIN core.outbox_messages m USING(outbox_message_id)
      WHERE m.tenant_id=NEW.tenant_id AND m.payload_json->>'jobId'=NEW.job_id::text
        AND d.worker_key='integration.symmy.execute-symmy-job' AND d.status<>'released'
@@ -631,27 +635,37 @@ EXECUTE FUNCTION symmy_integration.lock_membership_pin_authority();
 -- business write as the retiring principal or leaks a saved Commerce reply into an operator receipt.
 CREATE FUNCTION symmy_integration.restrict_membership_pin_retirement() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
-DECLARE tid uuid; principal uuid; auth_ref text; job text;
+DECLARE outstanding boolean; executor uuid; submitter uuid;
 BEGIN
- IF TG_TABLE_NAME IN ('principals','access_workload_bindings') THEN tid:=NEW.tenant_id; principal:=NEW.principal_id;
+ IF TG_TABLE_NAME='outbox_deliveries' THEN
+   SELECT EXISTS(SELECT FROM core.outbox_messages m
+     JOIN symmy_integration.job_effects delivered ON delivered.tenant_id=m.tenant_id AND delivered.job_id::text=m.payload_json->>'jobId'
+     JOIN symmy_integration.membership_source_orders original ON (original.tenant_id,original.effect_id)=(delivered.tenant_id,delivered.effect_id)
+     JOIN symmy_integration.membership_source_orders o ON (o.tenant_id,o.lineage_digest)=(original.tenant_id,original.lineage_digest)
+     JOIN symmy_integration.job_effects e ON (e.tenant_id,e.effect_id)=(o.tenant_id,o.effect_id)
+     WHERE m.outbox_message_id=NEW.outbox_message_id AND e.state<>'settled') INTO outstanding;
  ELSE
-   SELECT m.tenant_id,m.payload_json->>'jobId' INTO STRICT tid,job FROM core.outbox_messages m WHERE m.outbox_message_id=NEW.outbox_message_id;
-   auth_ref:='job:'||NEW.worker_key||':run:'||NEW.outbox_delivery_id::text;
+   IF TG_TABLE_NAME='principals' THEN
+     executor:=NEW.principal_id; submitter:=NEW.principal_id;
+   ELSIF NEW.workload_key='integration.symmy-admit' THEN submitter:=NEW.principal_id;
+   ELSE executor:=NEW.principal_id; END IF;
+   SELECT EXISTS(SELECT FROM symmy_integration.membership_source_orders o JOIN symmy_integration.job_effects e USING(tenant_id,effect_id)
+     JOIN symmy_integration.import_jobs j ON (j.tenant_id,j.job_id)=(e.tenant_id,e.job_id)
+     WHERE o.tenant_id=NEW.tenant_id AND e.state<>'settled' AND e.owner_executor_principal_id IS NOT NULL
+       AND (e.owner_executor_principal_id=executor OR j.principal_id=submitter)) INTO outstanding;
  END IF;
- IF EXISTS(SELECT FROM symmy_integration.membership_source_orders o JOIN symmy_integration.job_effects e USING(tenant_id,effect_id)
-   WHERE o.tenant_id=tid AND e.state<>'settled' AND (e.owner_executor_principal_id=principal OR e.owner_auth_context_ref=auth_ref
-     OR (e.job_id::text=job AND e.owner_executor_principal_id IS NOT NULL))) THEN
-   RAISE EXCEPTION 'Outstanding ERP membership pin: drain delivery or deactivate its Symmy route before retirement' USING ERRCODE='55000';
+ IF outstanding THEN
+   RAISE EXCEPTION 'Outstanding ERP membership order: drain delivery or deactivate its Symmy route before retirement' USING ERRCODE='55000';
  END IF;
  RETURN NULL;
 END $$;
 --> statement-breakpoint
 CREATE TRIGGER membership_pin_workload_retirement AFTER UPDATE OF status ON core.access_workload_bindings
-FOR EACH ROW WHEN (NEW.workload_key='integration.symmy.execute-symmy-job' AND OLD.status='active' AND NEW.status<>'active')
+FOR EACH ROW WHEN (NEW.workload_key IN ('integration.symmy.execute-symmy-job','integration.symmy-admit') AND OLD.status='active' AND NEW.status<>'active')
 EXECUTE FUNCTION symmy_integration.restrict_membership_pin_retirement();
 --> statement-breakpoint
 CREATE TRIGGER membership_pin_executor_retirement AFTER UPDATE OF status ON core.principals
-FOR EACH ROW WHEN (NEW.kind='system' AND OLD.status<>'archived' AND NEW.status='archived')
+FOR EACH ROW WHEN (NEW.kind IN ('system','integration') AND OLD.status='active' AND NEW.status<>'active')
 EXECUTE FUNCTION symmy_integration.restrict_membership_pin_retirement();
 --> statement-breakpoint
 CREATE TRIGGER membership_pin_delivery_retirement AFTER UPDATE OF status ON core.outbox_deliveries

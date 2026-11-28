@@ -65,6 +65,14 @@ BEGIN
       -- A misconfigured receiver is an operational failure, not a terminal business denial.
       RAISE EXCEPTION 'Invalid Commerce decision attestation' USING ERRCODE='28000';
     END IF;
+    -- The admission fixes the effect ID; only the running native invocation under that Core key can write it.
+    IF NOT EXISTS (SELECT FROM core.action_invocations i WHERE i.tenant_id=p_tenant_id
+        AND i.legal_entity_id=p_legal_entity_id AND i.principal_id=p_actor_principal_id
+        AND i.action_invocation_id=p_invocation_id AND i.status='running'
+        AND i.action_key='commerce.customer-context.apply-customer-group-membership-source'
+        AND i.idempotency_key=p_payload#>>'{source,effectId}') THEN
+      RETURN QUERY SELECT 'SOURCE_AUTHORITY_DENIED'::text,NULL::jsonb; RETURN;
+    END IF;
     -- This is the authoritative group check, including recovery after pin-before-send. Lock the
     -- selected route and binding first, then use the owner's existing CURRENT reader projection.
     PERFORM 1 FROM commerce_customer_context.customer_group_definition_source_routes r
