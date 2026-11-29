@@ -32,6 +32,8 @@ const encodeEntry = Schema.encodeOption(
 );
 
 type Snapshot = () => object | undefined;
+/** False refuses the reload; undefined means this form has nothing unsaved. */
+type ReloadSnapshot = () => ReturnType<Snapshot> | false;
 /** The exact page and checkpoint observed by one mounted form. */
 export interface KeptDraftCursor {
   readonly key: string;
@@ -46,7 +48,7 @@ export interface KeptDraftRef {
 interface DraftSession {
   readonly checkpoints: Map<string, Schema.Json> | undefined;
   readonly drafts: Map<string, Schema.Json>;
-  readonly forms: Map<string, Snapshot>;
+  readonly forms: Map<string, ReloadSnapshot>;
   readonly owners: Map<string, symbol>;
   readonly versions: Map<string, symbol>;
 }
@@ -121,7 +123,7 @@ const session = (path = currentPath()): DraftSession => {
   const value = {
     checkpoints,
     drafts,
-    forms: new Map<string, Snapshot>(),
+    forms: new Map<string, ReloadSnapshot>(),
     owners: new Map<string, symbol>(),
     versions: new Map<string, symbol>(),
   };
@@ -148,10 +150,11 @@ const availableDraft = (key: string): Schema.Json | undefined => {
 
 /**
  * Keeps `snapshot` as the draft named `key` for a reload that keeps drafts, for as long as the form is on screen.
- * `snapshot` answers the form's unsaved draft, or `undefined` when nothing typed would be lost. Returns how to stop.
+ * `snapshot` answers the form's unsaved draft, undefined when nothing would be lost, or false to refuse an unsafe
+ * reload without dropping the typed input. Returns how to stop.
  * The form on screen owns its draft from now on: a draft the last reload kept under `key` is not handed out again.
  */
-export const keepDraftOnReload = (key: string, snapshot: Snapshot): (() => void) => {
+export const keepDraftOnReload = (key: string, snapshot: ReloadSnapshot): (() => void) => {
   const { drafts, forms } = session();
   drafts.delete(key);
   forms.set(key, snapshot);
@@ -177,16 +180,16 @@ export const observeKeptDraft = ({
   return { key, pathname, version: MutableRef.make(version) };
 };
 
+/** Pure validation for every output path, including reload serializers. It never transfers submission ownership. */
+export const isKeptDraftCurrent = (cursor: KeptDraftCursor | undefined): boolean =>
+  cursor !== undefined && MutableRef.get(cursor.version) === session(cursor.pathname).versions.get(cursor.key);
+
 /** A stale mounted form must reopen or adopt the current intent, never overwrite it with another native request. */
 export const claimKeptDraft = (cursor: KeptDraftCursor | undefined): KeptDraftRef | undefined => {
-  if (cursor === undefined) {
+  if (cursor === undefined || !isKeptDraftCurrent(cursor)) {
     return undefined;
   }
-  const { owners, versions } = session(cursor.pathname);
-  const observed = MutableRef.get(cursor.version);
-  if (observed !== versions.get(cursor.key)) {
-    return undefined;
-  }
+  const { owners } = session(cursor.pathname);
   const owner = Symbol(cursor.key);
   owners.set(cursor.key, owner);
   return { cursor, owner };
@@ -263,18 +266,23 @@ export const keptDraft = <A>(key: string): A | undefined =>
 /**
  * "Načíst novou verzi a obnovit úpravy": writes every unsaved draft the forms on screen report to this tab's session
  * storage and reloads the page, which loads the release the Shell serves now. Drafts that cannot be written leave the
- * browser's own question about unsaved changes in place.
+ * browser's own question about unsaved changes in place. A refused snapshot stops before any write or reload, so a
+ * stale stock intent cannot be revived in a fresh document and unrelated typed input stays on screen.
  */
 export const reloadKeepingDrafts = (): void => {
-  const drafts = Object.fromEntries(
-    [...session().forms].flatMap(([key, snapshot]) => {
-      const draft = snapshot();
-      return draft === undefined ? [] : [[key, draft] as const];
-    }),
-  );
+  const drafts = new Map<string, ReturnType<Snapshot>>();
+  for (const [key, snapshot] of session().forms) {
+    const draft = snapshot();
+    if (draft === false) {
+      return;
+    }
+    if (draft !== undefined) {
+      drafts.set(key, draft);
+    }
+  }
   const storage = sessionStore();
   try {
-    const encoded = encodeEntry({ at: now(), drafts });
+    const encoded = encodeEntry({ at: now(), drafts: Object.fromEntries(drafts) });
     if (storage !== undefined && Option.isSome(encoded)) {
       storage.setItem(storageKey(currentPath()), encoded.value);
       // The reload the user chose keeps the drafts, so the forms' "leave page?" question is not asked.

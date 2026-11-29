@@ -25,6 +25,7 @@ import {
 } from '@app/core-runtime/ui/form';
 import {
   claimKeptDraft,
+  isKeptDraftCurrent,
   keepDraftOnReload,
   keptDraft,
   observeKeptDraft,
@@ -53,6 +54,8 @@ const variantLabel = (variant: VariantRow) => `${variant.name} (${variant.sku})`
 const MANUAL_REASONS: readonly ManualReason[] = ManualReasonSchema.literals;
 type MovementCommand = typeof RecordStockMovementPayloadSchema.Type.command;
 const sameMovement = Schema.toEquivalence(RecordStockMovementPayloadSchema.fields.command);
+
+const staleMovement = 'Stav skladového pohybu se změnil. Otevřete formulář znovu a zkontrolujte původní pohyb.';
 
 const pendingMovement = (save: SymmyStockSave | undefined): MovementCommand | undefined =>
   save?.movement !== undefined && !save.movement.rejected ? save.command : undefined;
@@ -318,14 +321,18 @@ const MovementFields = ({
   const setBusy = (next: boolean) => setSubmission((current) => ({ ...current, busy: next }));
   const stockSave = useRef<SymmyStockSave>(restored ?? {});
   const [pending, setPending] = useState(() => pendingMovement(restored));
+  const [serverError, setServerError] = useState<string | null>(null);
   useEffect(
     () =>
-      keepDraftOnReload(keepKey, () =>
-        isMovementDraftDirty(draft) || stockSave.current.movement !== undefined
-          ? { ...draft, stockSave: stockSave.current }
-          : undefined,
-      ),
-    [draft, keepKey],
+      keepDraftOnReload(keepKey, () => {
+        const hasDraft = isMovementDraftDirty(draft) || stockSave.current.movement !== undefined;
+        if (hasDraft && !isKeptDraftCurrent(cursor)) {
+          setServerError(staleMovement);
+          return false;
+        }
+        return hasDraft ? { ...draft, stockSave: stockSave.current } : undefined;
+      }),
+    [cursor, draft, keepKey],
   );
   const { note, quantity, reason, variantId } = draft;
   const needsVariant = variants.length > 0;
@@ -333,7 +340,6 @@ const MovementFields = ({
   const variantMissing = needsVariant && variant === undefined;
   const available = needsVariant ? (variant?.stockOnHand ?? 0) : stockOnHand;
   const [submitted, setSubmitted] = useState(false);
-  const [serverError, setServerError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   // Only read when sending, so a ref: the revision the last own command returned.
   const savedRevision = useRef(revision);
@@ -345,7 +351,7 @@ const MovementFields = ({
   const errorKey = quantityErrorKey(reason, quantity, replay ? undefined : available);
   const noteError = tooLongMessage(k, note, PRODUCT_LIMITS.note);
 
-  const submit = () => {
+  const submit = (form: HTMLFormElement | null) => {
     if (busy) {
       return;
     }
@@ -364,7 +370,7 @@ const MovementFields = ({
     }
     const checkpoint = claimKeptDraft(cursor);
     if (checkpoint === undefined) {
-      setServerError('Stav skladového pohybu se změnil. Otevřete formulář znovu a zkontrolujte původní pohyb.');
+      setServerError(staleMovement);
       return;
     }
     setBusy(true);
@@ -396,7 +402,10 @@ const MovementFields = ({
           stockSave.current = {};
           setPending(undefined);
           savedRevision.current = outcome.revision;
-          setValues(movementValuesOf(EMPTY_MOVEMENT_DRAFT));
+          // The form atoms are shared. A late receipt must not reset another mount's input.
+          if (form?.isConnected === true) {
+            setValues(movementValuesOf(EMPTY_MOVEMENT_DRAFT));
+          }
           setSubmitted(false);
           const recorded = k('messages.movementRecorded');
           const message =
@@ -546,7 +555,7 @@ const MovementFields = ({
           appearance="outline"
           isLoading={busy}
           loadingText={k('movements.submit')}
-          onClick={submit}
+          onClick={(event) => submit(event.currentTarget.form)}
           severity="secondary"
           type="button"
         >

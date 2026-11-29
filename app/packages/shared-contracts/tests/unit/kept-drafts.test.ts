@@ -6,6 +6,7 @@ import type { KeptDraftCursor, KeptDraftRef } from '../../src/kept-drafts.ts';
 import {
   claimKeptDraft,
   hasKeptDraft,
+  isKeptDraftCurrent,
   keepDraftOnReload,
   keptDraft,
   observeKeptDraft,
@@ -15,6 +16,7 @@ import {
 
 const entries = new Map<string, string>();
 const blocked = { read: false, write: false };
+const reloadPage = rstest.fn();
 const storage: Storage = {
   clear: () => entries.clear(),
   getItem: (key) => {
@@ -81,7 +83,8 @@ beforeEach(() => {
   blocked.read = false;
   blocked.write = false;
   rstest.stubGlobal('sessionStorage', storage);
-  rstest.stubGlobal('location', { pathname: '/products', reload: rstest.fn() });
+  reloadPage.mockClear();
+  rstest.stubGlobal('location', { pathname: '/products', reload: reloadPage });
   discardDocumentCache();
 });
 afterEach(() => {
@@ -328,6 +331,31 @@ describe('pending owner-write checkpoints', () => {
 
   it('never claims an address that was not observed by the mounted form', () => {
     expect(claimKeptDraft({ ...stockAddress, version: MutableRef.make(Symbol('unobserved')) })).toBeUndefined();
+  });
+
+  it('refuses an unsafe reload before writing any form or dropping unrelated typed input', () => {
+    const description = { text: 'Unique unsaved text' };
+    keepDraftOnReload('description', () => description);
+    keepDraftOnReload('stock', () => false);
+    const before = [...entries];
+    reloadKeepingDrafts();
+    expect(reloadPage).not.toHaveBeenCalled();
+    expect([...entries]).toEqual(before);
+    expect(description.text).toBe('Unique unsaved text');
+  });
+
+  it('does not serialize a stale rejected intent after another submission completes and clears it', () => {
+    expect(persistKeptDraft(stockRef, () => ({ ...movement, rejected: true }))).toBe(true);
+    const staleMount = observeKeptDraft(stockAddress);
+    keepDraftOnReload('stock', () => (isKeptDraftCurrent(staleMount) ? { ...movement, rejected: true } : false));
+    expect(persistKeptDraft(stockRef)).toBe(true);
+    expect(isKeptDraftCurrent(staleMount)).toBe(false);
+    const before = [...entries];
+    reloadKeepingDrafts();
+    expect(reloadPage).not.toHaveBeenCalled();
+    expect([...entries]).toEqual(before);
+    discardDocumentCache();
+    expect(hasKeptDraft('stock')).toBe(false);
   });
 
   it('refuses to promise persistence when session storage is unavailable', () => {

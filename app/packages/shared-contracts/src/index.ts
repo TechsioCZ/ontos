@@ -180,6 +180,7 @@ export { makeOperationGateway, makeReferenceGatewayCredentials, releaseGone } fr
 export {
   claimKeptDraft,
   hasKeptDraft,
+  isKeptDraftCurrent,
   keepDraftOnReload,
   keptDraft,
   observeKeptDraft,

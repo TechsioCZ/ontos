@@ -21,6 +21,7 @@ import {
 } from '@app/core-runtime/ui/form';
 import {
   claimKeptDraft,
+  isKeptDraftCurrent,
   keepDraftOnReload,
   keptDraft,
   observeKeptDraft,
@@ -197,6 +198,7 @@ export interface PanelProps {
 }
 
 const sameMovement = Schema.toEquivalence(RecordStockMovementPayloadSchema.fields.command);
+const staleMovement = 'Stav skladového pohybu se změnil. Otevřete formulář znovu a zkontrolujte původní pohyb.';
 type MovementReason = ManualReason;
 const reasonLabels = {
   ADJUSTMENT: 'Korekce (inventura)',
@@ -265,22 +267,24 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
     reason,
     variantId,
   } = Option.getOrElse(useAtomValue(stockForm.values), () => stockValuesOf(firstVariant));
+  const [error, setError] = useState<string | null>(null);
   useEffect(
     () =>
-      keepDraftOnReload(keepKey, () =>
-        stockSave.current.movement === undefined
-          ? undefined
-          : {
-              stockSave: stockSave.current,
-              values: { quantity: typedQuantity, reason, variantId },
-            },
-      ),
-    [keepKey, reason, typedQuantity, variantId],
+      keepDraftOnReload(keepKey, () => {
+        const hasDraft = stockSave.current.movement !== undefined;
+        if (hasDraft && !isKeptDraftCurrent(cursor)) {
+          setError(staleMovement);
+          return false;
+        }
+        return hasDraft
+          ? { stockSave: stockSave.current, values: { quantity: typedQuantity, reason, variantId } }
+          : undefined;
+      }),
+    [cursor, keepKey, reason, typedQuantity, variantId],
   );
   const setValues = useAtomSet(stockForm.setValues);
   const setReason = useAtomSet(stockReasonField.setValue);
   const setVariantId = useAtomSet(stockVariantField.setValue);
-  const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   // A refused quantity is marked on its field until it is typed again.
   const [quantityRefused, setQuantityRefused] = useState(false);
@@ -302,7 +306,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
       : 'merchandise.pages.products.validation.quantity',
   );
 
-  const submit = () => {
+  const submit = (form: HTMLFormElement | null) => {
     if (!quantityValid || variant === undefined || busy) {
       setQuantityRefused(!quantityValid);
       return;
@@ -328,7 +332,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
     }
     const checkpoint = claimKeptDraft(cursor);
     if (checkpoint === undefined) {
-      setError('Stav skladového pohybu se změnil. Otevřete formulář znovu a zkontrolujte původní pohyb.');
+      setError(staleMovement);
       return;
     }
     const persist = () =>
@@ -369,7 +373,10 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
             return;
           }
           stockSave.current = {};
-          clear();
+          // The form atoms are shared. A late receipt must not reset another mount's input.
+          if (form?.isConnected === true) {
+            clear();
+          }
           const message = `Pohyb zapsán: ${variant.name} ${formatDelta(delta)} ks${
             stock === undefined ? '' : `, stav ve skladu ERP je nyní ${stock.after} ks`
           }.`;
@@ -476,7 +483,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
           appearance="outline"
           isLoading={busy}
           loadingText="Zapisuji…"
-          onClick={submit}
+          onClick={(event) => submit(event.currentTarget.form)}
           severity="secondary"
           type="button"
         >

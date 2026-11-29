@@ -220,8 +220,8 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
         state.amount = String(Number(state.amount) + (kind === 'RECEIPT' ? 1 : -1) * Number(payload.quantity.amount));
         applied.add(payload.effectId);
       }
+      yield* state.ownerReplyGate ?? Effect.void;
       if (state.loseOwnerReply) {
-        yield* state.ownerReplyGate ?? Effect.void;
         return HttpServerResponse.text('truncated receipt');
       }
       return HttpServerResponse.jsonUnsafe({
@@ -1045,6 +1045,7 @@ for (const form of stockForms.literals) {
       expect(ledger.state.balance).toBe(14);
       expect(state.amount).toBe('14');
       expect(messages).toHaveLength(1);
+      expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe(form === 'product' ? '1' : '10');
       expect(durableDraft(key)).toBeUndefined();
     }).pipe(
       Effect.provide(network),
@@ -1056,6 +1057,108 @@ for (const form of stockForms.literals) {
       ),
     );
   });
+
+  for (const checkpoint of ['rejected', 'pending'] as const) {
+    it.live(`${form}: keeping drafts refuses a stale ${checkpoint} receipt after another form completes it`, () => {
+      const ledger = merchandiseLedger(11, 'RECEIPT');
+      ledger.state.loseReplies = false;
+      const { network, state, writes } = owners(ledger.route);
+      state.wms = true;
+      state.park = false;
+      state.terminal = checkpoint === 'rejected' ? 'REJECTED' : 'APPLIED';
+      const key = formKey(form);
+      const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
+      const shownQuantity = () => document.querySelector<HTMLInputElement>(quantity)?.value;
+      const messages: string[] = [];
+      const mount = stockFormMount(form, ledger, messages);
+      const submit = acted(() => submitStockForm(form));
+      return Effect.gen(function* staleReceipt() {
+        yield* pinTestDocument;
+        yield* mount();
+        yield* acted(() => typeField(quantity, '3'));
+        const waiting = yield* Latch.make();
+        const release = yield* Latch.make();
+        const gate = waiting.open.pipe(Effect.andThen(release.await));
+        if (checkpoint === 'rejected') {
+          yield* submit;
+          yield* networkIdle;
+          // A retries the rejected receipt, but has not finished reading stock for the replacement.
+          state.stockReadGate = gate;
+          state.terminal = 'APPLIED';
+        } else {
+          // WMS applies A's first receipt, but A has not yet seen the reply or projected the movement.
+          state.ownerReplyGate = gate;
+        }
+        yield* submit;
+        yield* waiting.await;
+        const first = Option.getOrThrow(Option.fromUndefinedOr(writes[0]));
+        const snapshot = durableDraft(key);
+        expect(snapshot).toMatchObject({
+          stockSave: {
+            command: { delta: 3 },
+            movement:
+              checkpoint === 'rejected' ? { lookup: { effectId: first.key }, rejected: true } : { payload: first.body },
+          },
+        });
+        expect(state.amount).toBe(checkpoint === 'rejected' ? '11' : '14');
+        expect(ledger.attempts).toEqual([]);
+        unmountAll();
+        yield* mount();
+        expect(shownQuantity()).toBe('3');
+        expect(durableDraft(key)).toEqual(snapshot);
+        yield* release.open;
+        yield* networkIdle;
+        const applied = Option.getOrThrow(Option.fromUndefinedOr(writes.at(-1)));
+        const receipts = checkpoint === 'rejected' ? [first, applied] : [first];
+        if (checkpoint === 'rejected') {
+          expect(applied.key).not.toBe(first.key);
+        }
+        expect(writes.map(({ path }) => path)).toEqual(receipts.map(() => receipt.path));
+        expect(ledger.attempts).toMatchObject([
+          { key: applied.key, payload: { command: { delta: 3, reason: 'RECEIPT' } } },
+        ]);
+        expect(messages).toHaveLength(1);
+        expect(durableDraft(key)).toBeUndefined();
+        expect(shownQuantity()).toBe('3');
+
+        if (checkpoint === 'rejected') {
+          yield* submit;
+          yield* networkIdle;
+          expect(document.body.textContent).toContain('Otevřete formulář znovu');
+        } else {
+          expect(document.body.textContent).not.toContain('Otevřete formulář znovu');
+        }
+        const reload = rstest.spyOn(window.location, 'reload').mockImplementation(constVoid);
+        try {
+          yield* acted(reloadKeepingDrafts);
+          expect(reload).not.toHaveBeenCalled();
+          expect(sessionStorage.getItem(`ontos:kept-drafts:${window.location.pathname}`)).toBeNull();
+          expect(shownQuantity()).toBe('3');
+          expect(document.body.textContent).toContain('Otevřete formulář znovu');
+        } finally {
+          reload.mockRestore();
+        }
+
+        unmountAll();
+        yield* mount();
+        expect(shownQuantity()).toBe(form === 'product' ? '1' : '10');
+        expect(ledger.state.balance).toBe(14);
+        expect(state.amount).toBe('14');
+        expect(writes).toEqual(receipts);
+        expect(ledger.attempts).toHaveLength(1);
+        expect(ledger.receipts.size).toBe(1);
+        expect(durableDraft(key)).toBeUndefined();
+      }).pipe(
+        Effect.provide(network),
+        Effect.ensuring(
+          Effect.sync(() => {
+            unmountAll();
+            clearDraft(key);
+          }),
+        ),
+      );
+    });
+  }
 
   it.live(`${form}: a late Merchandise receipt cannot clear or continue over the next movement's checkpoint`, () => {
     // Product: late final receipt. Variant: late correction receipt would also start a stale chained command.
