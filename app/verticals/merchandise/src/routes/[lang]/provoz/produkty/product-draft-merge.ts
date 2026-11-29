@@ -1,6 +1,6 @@
 // A product draft that a save over someone else's change left unsaved, put over the version they saved: what the
 // operator changed since the version the draft was based on goes over the fresh version, everything else is theirs.
-import { Equal, Struct } from 'effect';
+import { Equal, Schema, Struct } from 'effect';
 
 /** A draft rebased on a newer server version. */
 export interface DraftMerge<V> {
@@ -14,13 +14,13 @@ export interface DraftMerge<V> {
 }
 
 /** A plain record of fields (a form draft or part of one); class instances such as an Option are single values. */
-const isFields = <T>(value: T): value is T & object => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-};
+const DraftFields = Schema.ObjectKeyword.check(
+  Schema.makeFilter((value) => {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+  }),
+);
+const isFields = Schema.is(DraftFields);
 
 /**
  * Three-way merge of a draft: `base` is the version the draft was based on, `mine` the operator's draft and `theirs`

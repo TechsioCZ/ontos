@@ -1,4 +1,5 @@
 // The three-way merge that rebases a refused product draft on the version someone else saved.
+import { Option } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { mergeDraft, mergeKeyedDrafts } from '../../src/routes/[lang]/provoz/produkty/product-draft-merge.ts';
 
@@ -23,6 +24,16 @@ describe('product draft merge', () => {
       merged: { brand: 'Akros', weight: '10' },
       overlap: true,
     });
+  });
+
+  it('treats lists and Option values as indivisible fields, not records to merge by index or key', () => {
+    const base = { items: [1, 2], selection: Option.some({ a: 1, b: 2 }) };
+    const mine = { items: [3, 2], selection: Option.some({ a: 3, b: 2 }) };
+    const theirs = { items: [1, 4], selection: Option.some({ a: 1, b: 4 }) };
+    const { merged, overlap } = mergeDraft(base, mine, theirs);
+    expect(overlap).toBe(true);
+    expect(merged.items).toBe(mine.items);
+    expect(merged.selection).toBe(mine.selection);
   });
 
   it('merges identified variants one by one, keeps added ones and drops an untouched one removed elsewhere', () => {

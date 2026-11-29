@@ -458,14 +458,16 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* type({ name: 'Etiopie B' });
       yield* saveNow;
       expect(edit().record.status).toBe('conflict');
+      // The operator can keep typing while the new read is in flight; retry the visible draft, not the refusal.
+      yield* type({ name: 'Etiopie C' });
 
       yield* view.reload(productOf({ description: 'Nový popis', version: 1 }), 2);
       yield* waitUntil(() => edit().record.status === 'saved');
       expect(sent()).toEqual([
         { named: 0, patch: { name: 'Etiopie B' }, tag: 'UpdateProduct' },
-        { named: 1, patch: { name: 'Etiopie B' }, tag: 'UpdateProduct' },
+        { named: 1, patch: { name: 'Etiopie C' }, tag: 'UpdateProduct' },
       ]);
-      expect(edit().draft.name).toBe('Etiopie B');
+      expect(edit().draft.name).toBe('Etiopie C');
       expect(edit().draft.description).toBe('Nový popis');
     }).pipe(Effect.provide(network)),
   );
