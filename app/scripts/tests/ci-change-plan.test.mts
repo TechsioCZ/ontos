@@ -128,7 +128,7 @@ it('selects owner and transitive consumer tests without selecting an unrelated o
   ).toEqual([CATALOG_DIRECTORY, PRICING_DIRECTORY]);
   expect(plan.integration.filter(preproposalRow)).toHaveLength(2);
   expect(plan.unit.flatMap(({ commands }) => commands.split('\n'))).toContain(
-    'pnpm -r --no-sort --if-present --filter ./verticals/catalog run test:unit',
+    'pnpm -r --no-bail --no-sort --if-present --filter ./verticals/catalog run test:unit',
   );
 });
 

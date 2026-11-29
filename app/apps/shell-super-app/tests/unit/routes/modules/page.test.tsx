@@ -153,6 +153,9 @@ const FailingRemoteFixture = (): never => {
 const MissingChunkRemoteFixture = (): never => {
   throw new Error('Loading chunk 42 failed');
 };
+const WrappedMissingChunkRemoteFixture = (): never => {
+  throw new Error('Loading chunk 42 failed', { cause: new Error('HTTP 404') });
+};
 const ExactListComponent = () => <div>exact exposed list component</div>;
 const ExactDetailComponent = () => <div>exact exposed detail component</div>;
 const StaleRemoteComponent = () => <div>stale previous remote</div>;
@@ -497,13 +500,13 @@ it.live('keeps a failed equivalent target contained and resets only for the newl
   }),
 );
 
-it.live('reloads for a missing chunk and offers manual recovery if the next chunk failure is guarded', () =>
-  Effect.gen(function* recoversFromChunkFailureOnce() {
+const recoversFromChunkFailureOnce = (remote: typeof MissingChunkRemoteFixture) =>
+  Effect.gen(function* verifiesChunkRecovery() {
     const nextModel = {
       ...resolvedModel,
       target: targetFixture('contacts.core.page-customer-detail', 'contacts.core.page.customer-detail'),
     };
-    const missingChunk = Effect.succeed({ default: MissingChunkRemoteFixture });
+    const missingChunk = Effect.succeed({ default: remote });
     const fx = yield* federation({
       scripted: answering({
         [exposeRequest(nextModel.target)]: missingChunk,
@@ -524,14 +527,13 @@ it.live('reloads for a missing chunk and offers manual recovery if the next chun
       reload.mockRestore();
       globalThis.sessionStorage.removeItem('ontos:stale-build-reload-at');
     }
-  }),
-);
+  });
 
-it.live('does not reload over an active draft when a remote render fails on a missing chunk', () =>
-  Effect.gen(function* keepsDraftOnChunkFailure() {
+const keepsDraftOnChunkFailure = (remote: typeof MissingChunkRemoteFixture) =>
+  Effect.gen(function* verifiesDraftProtection() {
     yield* federation({
       scripted: answering({
-        [exposeRequest(resolvedModel.target)]: Effect.succeed({ default: MissingChunkRemoteFixture }),
+        [exposeRequest(resolvedModel.target)]: Effect.succeed({ default: remote }),
       }),
     });
     const reload = rstest.spyOn(globalThis.location, 'reload').mockImplementation(constVoid);
@@ -547,8 +549,19 @@ it.live('does not reload over an active draft when a remote render fails on a mi
       draft.remove();
       reload.mockRestore();
     }
-  }),
-);
+  });
+
+for (const [failure, remote] of [
+  ['a missing chunk', MissingChunkRemoteFixture],
+  ['a missing chunk wrapping a non-chunk cause', WrappedMissingChunkRemoteFixture],
+] as const) {
+  it.live(`reloads for ${failure} and offers manual recovery if the next chunk failure is guarded`, () =>
+    recoversFromChunkFailureOnce(remote),
+  );
+  it.live(`does not reload over an active draft when a remote render fails on ${failure}`, () =>
+    keepsDraftOnChunkFailure(remote),
+  );
+}
 
 it.live('requests a full document reload instead of locally executing the failed entrypoint again', () =>
   Effect.gen(function* recoveryRequiresFreshDocumentAdmission() {

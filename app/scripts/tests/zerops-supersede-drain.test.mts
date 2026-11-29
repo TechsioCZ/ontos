@@ -132,9 +132,16 @@ interface Answer {
 const send = (
   port: number,
   pathname: string,
-  options: { body?: Uint8Array; expectContinue?: boolean; headers?: Record<string, string>; method?: string } = {},
+  options: {
+    body?: Uint8Array;
+    expectContinue?: boolean;
+    firstData?: Deferred.Deferred<true>;
+    headers?: Record<string, string>;
+    method?: string;
+  } = {},
 ) =>
   Effect.callback<Answer>((resume) => {
+    const { firstData } = options;
     const request = httpRequest(
       {
         agent: false,
@@ -147,6 +154,9 @@ const send = (
       (response) => {
         const chunks: Buffer[] = [];
         response.on('data', (chunk: Buffer) => {
+          if (chunks.length === 0 && firstData !== undefined) {
+            Deferred.doneUnsafe(firstData, Effect.succeed(true));
+          }
           chunks.push(chunk);
         });
         response.on('end', () =>
@@ -683,13 +693,16 @@ it.live('a request target reaches the unit as received, directly and through a d
 );
 
 /** A connection that writes `bytes` and then only waits; resolves with what it read once the server closed it. */
-const heldConnection = (port: number, bytes: string) =>
+const heldConnection = (port: number, bytes: string, firstData?: Deferred.Deferred<true>) =>
   Effect.callback<string>((resume) => {
     const socket = connect(port, '127.0.0.1', () => {
       socket.write(bytes);
     });
     const chunks: Buffer[] = [];
     socket.on('data', (chunk: Buffer) => {
+      if (chunks.length === 0 && firstData !== undefined) {
+        Deferred.doneUnsafe(firstData, Effect.succeed(true));
+      }
       chunks.push(chunk);
     });
     socket.on('close', () => {
@@ -714,6 +727,14 @@ const unfinishedUpload = (port: number) =>
     });
   });
 
+const FIXTURE_PORT_PREFIX = 'PORT ';
+const seenFixtureLine = (lines: Ref.Ref<readonly string[]>, prefix: string) =>
+  Ref.get(lines).pipe(
+    Effect.map((all) => all.find((line) => line.startsWith(prefix))),
+    Effect.repeat({ schedule: Schedule.spaced('50 millis'), until: (line) => line !== undefined }),
+    Effect.timeout('30 seconds'),
+  );
+
 it.live(
   'on SIGTERM a host ends its relayed event stream and the upload in flight, then closes, well within the bound',
   () =>
@@ -722,38 +743,49 @@ it.live(
       const fixture = path.join(import.meta.dirname, '../integration/fixtures/stop-signal-host.mts');
       const child = yield* spawner.spawn(ChildProcess.make(process.execPath, [fixture], { stderr: 'inherit' }));
       const lines = yield* Ref.make<readonly string[]>([]);
-      yield* Effect.forkChild(
+      const stdout = yield* Effect.forkChild(
         child.stdout.pipe(
           Stream.decodeText(),
           Stream.splitLines,
           Stream.runForEach((line) => Ref.update(lines, (all) => [...all, line])),
         ),
       );
-      const portLine = yield* Ref.get(lines).pipe(
-        Effect.map((all) => all.find((line) => line.startsWith('PORT '))),
-        Effect.repeat({ schedule: Schedule.spaced('50 millis'), until: (line) => line !== undefined }),
-        Effect.timeout('30 seconds'),
-      );
-      const port = Number(portLine?.slice('PORT '.length));
-      const events = yield* Effect.forkChild(send(port, '/_m/crm/events'));
-      const upload = yield* Effect.forkChild(unfinishedUpload(port));
-      // A finite read in flight at the stop signal: it gets its answer, not a 502.
-      const slowRead = yield* Effect.forkChild(send(port, '/_m/crm/slow'));
-      // A kept-alive connection idle after its answer, and one whose request head never ends (the server's own
-      // header timeout is 66 s).
-      const keptAlive = yield* Effect.forkChild(
-        heldConnection(port, 'GET /_m/crm/echo HTTP/1.1\r\nHost: stage.test\r\nConnection: keep-alive\r\n\r\n'),
-      );
+      const port = Number((yield* seenFixtureLine(lines, FIXTURE_PORT_PREFIX))?.slice(FIXTURE_PORT_PREFIX.length));
+      // The incomplete head is the public server's first socket; wait for it to receive the bytes.
       const halfSent = yield* Effect.forkChild(
         heldConnection(port, 'GET /_m/crm/echo HTTP/1.1\r\nHost: stage.test\r\n'),
       );
-      yield* Effect.sleep('300 millis');
-      const started = yield* Clock.currentTimeMillis;
+      yield* seenFixtureLine(lines, '[fixture] first public socket received bytes');
+      const streamStarted = yield* Deferred.make<true>();
+      const events = yield* Effect.forkChild(send(port, '/_m/crm/events', { firstData: streamStarted }));
+      const upload = yield* Effect.forkChild(unfinishedUpload(port));
+      const slowRead = yield* Effect.forkChild(send(port, '/_m/crm/slow'));
+      const keepAliveAnswered = yield* Deferred.make<true>();
+      const keptAlive = yield* Effect.forkChild(
+        heldConnection(
+          port,
+          'GET /_m/crm/echo HTTP/1.1\r\nHost: stage.test\r\nConnection: keep-alive\r\n\r\n',
+          keepAliveAnswered,
+        ),
+      );
+      yield* Effect.all(
+        [
+          Deferred.await(streamStarted),
+          Deferred.await(keepAliveAnswered),
+          seenFixtureLine(lines, '[fixture] slow read in flight'),
+          seenFixtureLine(lines, '[fixture] upload body in flight'),
+        ],
+        { concurrency: 'unbounded' },
+      ).pipe(Effect.timeout('30 seconds'));
+      expect(keptAlive.pollUnsafe()).toBeUndefined();
+      expect(halfSent.pollUnsafe()).toBeUndefined();
       yield* child.kill({ forceKillAfter: '25 seconds', killSignal: 'SIGTERM' });
-      const stoppedAfter = (yield* Clock.currentTimeMillis) - started;
       expect(yield* child.exitCode).toBe(0);
+      yield* Fiber.join(stdout);
+      const output = yield* Ref.get(lines);
+      const stoppedAfter = Number(output.find((line) => line.startsWith('STOPPED '))?.slice('STOPPED '.length));
       // Requests in flight get the finish budget to answer, then what still runs is cut and a half-sent request gets the
-      // force-close grace: the server's graceful close is left nothing to wait for.
+      // force-close grace. Bound the host's exit, not the runner's observation of it.
       expect(stoppedAfter).toBeLessThan(
         Duration.toMillis(PUBLIC_PORT_FINISH_BUDGET) + Duration.toMillis(PUBLIC_PORT_FORCE_CLOSE_AFTER) + 1000,
       );
@@ -770,7 +802,7 @@ it.live(
       const cut = yield* Fiber.join(upload);
       expect(cut).toMatch(/^HTTP\/1\.1 502 /u);
       expect(cut.toLowerCase()).not.toContain('retry-after');
-      expect(yield* Ref.get(lines)).toEqual(
+      expect(output).toEqual(
         expect.arrayContaining([
           '[app-host] SIGTERM received; stopping gracefully',
           '[fixture] closing the public port',
@@ -799,16 +831,10 @@ it.live('on SIGTERM after the drain deadline closed the listener, a half-sent re
         Stream.runForEach((line) => Ref.update(lines, (all) => [...all, line])),
       ),
     );
-    const seen = (prefix: string) =>
-      Ref.get(lines).pipe(
-        Effect.map((all) => all.find((line) => line.startsWith(prefix))),
-        Effect.repeat({ schedule: Schedule.spaced('50 millis'), until: (line) => line !== undefined }),
-        Effect.timeout('30 seconds'),
-      );
-    const port = Number((yield* seen('PORT '))?.slice('PORT '.length));
+    const port = Number((yield* seenFixtureLine(lines, FIXTURE_PORT_PREFIX))?.slice(FIXTURE_PORT_PREFIX.length));
     // A request head that never ends, opened before the deadline; the listener then closes under it.
     const halfSent = yield* Effect.forkChild(heldConnection(port, 'GET /_m/crm/echo HTTP/1.1\r\nHost: stage.test\r\n'));
-    yield* seen('[fixture] drain deadline: listener closed');
+    yield* seenFixtureLine(lines, '[fixture] drain deadline: listener closed');
     const started = yield* Clock.currentTimeMillis;
     yield* child.kill({ forceKillAfter: '25 seconds', killSignal: 'SIGTERM' });
     const stoppedAfter = (yield* Clock.currentTimeMillis) - started;

@@ -23,7 +23,7 @@ export const reportModuleEntrypointFailure = (
         onSome: ({ cause: description }) => description.stack ?? description.message,
       });
   // A deploy removed the chunk this open document asks for: a fresh document of the same URL recovers.
-  if ('document' in globalThis && isChunkLoadFailure({ message: diagnostic })) {
+  if ('document' in globalThis && (isChunkLoadFailure(error) || isChunkLoadFailure({ message: diagnostic }))) {
     recoverFromStaleBuild();
   }
   return Effect.logError(`Remote module entrypoint failed (${moduleOwner}; phase=${phase})`, diagnostic).pipe(

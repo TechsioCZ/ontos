@@ -1,12 +1,22 @@
-/**
- * A public host process for the stop-signal test: the real `hostApplication` on its own port, its `crm` unit serving
- * an event stream, a read that answers after a second and an upload that only answers once its body ended, the real `publicPortClosing` and the real
- * `stopSignal` race, wired as `app-host.mts` wires them. Prints `PORT <n>` once it serves.
- */
+/** The real host, public port shutdown and stop signal, with a loopback unit for the stop-signal tests. */
 import { createServer } from 'node:http';
 
 import { NodeHttpServer } from '@effect/platform-node';
-import { Config, Console, Context, Effect, Exit, Layer, Option, Ref, Scope, Stream } from 'effect';
+import {
+  Clock,
+  Config,
+  Console,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Ref,
+  Scope,
+  Stream,
+} from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
 
@@ -24,6 +34,10 @@ import { SupersedeDrains, SupersedeDrainsLive } from '../../zerops/supersede-dra
 const unit = Effect.gen(function* unitAnswer() {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.url.startsWith('/slow')) {
+    const drain = yield* SupersedeDrains;
+    yield* Console.log('[fixture] slow read in flight');
+    // Stay in flight until shutdown starts, then answer within the finite-request budget.
+    yield* Deferred.await(drain.closing);
     yield* Effect.sleep('1 second');
     return HttpServerResponse.text('slow');
   }
@@ -32,6 +46,19 @@ const unit = Effect.gen(function* unitAnswer() {
       Stream.tick('50 millis').pipe(Stream.map((): Uint8Array => new TextEncoder().encode('data: tick\n\n'))),
       { contentType: 'text/event-stream' },
     );
+  }
+  if (request.url.startsWith('/upload')) {
+    const bytes = yield* request.stream.pipe(
+      Stream.runFoldEffect(
+        () => 0,
+        (size, chunk) =>
+          (size === 0 ? Console.log('[fixture] upload body in flight') : Effect.void).pipe(
+            Effect.as(size + chunk.byteLength),
+          ),
+      ),
+      Effect.orDie,
+    );
+    return HttpServerResponse.text(String(bytes));
   }
   const body = yield* request.arrayBuffer.pipe(Effect.orDie);
   return HttpServerResponse.text(String(body.byteLength));
@@ -59,6 +86,11 @@ const program = Effect.gen(function* stopSignalHost() {
   );
   // The public server exactly as the host makes it: kept-alive connections and its stop bounds included.
   const publicServer = withKeepAlive(createServer)();
+  publicServer.once('connection', (socket) => {
+    socket.once('data', () => {
+      process.stdout.write('[fixture] first public socket received bytes\n');
+    });
+  });
   const server = yield* NodeHttpServer.make(() => publicServer, {
     gracefulShutdownTimeout: PUBLIC_PORT_GRACEFUL_CLOSE_CAP,
     host: '127.0.0.1',
@@ -73,6 +105,15 @@ const program = Effect.gen(function* stopSignalHost() {
       Effect.andThen(Console.log('[fixture] public port closed')),
     ),
   );
+  const clock = yield* Clock.Clock;
+  // Start at native SIGTERM delivery; report once no active handles remain, independently of the parent runner.
+  process.prependOnceListener('SIGTERM', () => {
+    const started = clock.monotonicTimeNanosUnsafe();
+    process.once('beforeExit', () => {
+      const elapsed = Duration.nanos(clock.monotonicTimeNanosUnsafe() - started);
+      process.stdout.write(`STOPPED ${Duration.toMillis(elapsed)}\n`);
+    });
+  });
   yield* Console.log(`PORT ${String(port)}`);
   // FIXTURE_DRAIN_DEADLINE_AFTER_MS: the drain's deadline passes then, and closes the listener only, as the host's does.
   const deadlineAfter = yield* Config.Int('FIXTURE_DRAIN_DEADLINE_AFTER_MS').pipe(Config.option);
