@@ -9,7 +9,7 @@ import type { CustomerProductSummary } from '@app/catalog-customer-product-contr
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import { and, asc, eq, gt } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 
 import { catalogReadiness } from '../../shared/domain/product.ts';
 import { products } from '../database/schema.ts';
@@ -41,7 +41,11 @@ export interface CustomerProductReads {
   /** False for an absent, not ACTIVE or not Catalog-ready Product. */
   readonly isCatalogReady: (
     productId: CustomerProductId,
-  ) => Effect.Effect<boolean, CatalogPersistenceUnavailable | CustomerProductAssessmentBudgetSpent, Crypto.Crypto>;
+  ) => Effect.Effect<
+    boolean,
+    CatalogPersistenceUnavailable | CustomerProductAssessmentBudgetSpent,
+    SecureRandom.SecureRandom
+  >;
   /** ACTIVE Variants whose Current values still reproduce their recorded combination. */
   readonly recordedVariantIds: (
     productId: CustomerProductId,
@@ -89,7 +93,7 @@ const readinessAfter = (
 export const customerProductReadiness = (
   assess: (
     request: CatalogSelectionEvidenceRequest,
-  ) => Effect.Effect<CatalogSelectionEvidenceServiceResult, never, Crypto.Crypto>,
+  ) => Effect.Effect<CatalogSelectionEvidenceServiceResult, never, SecureRandom.SecureRandom>,
 ) => {
   let remaining = CUSTOMER_PRODUCT_ASSESSMENT_BUDGET;
   return Effect.fn('CustomerProductReads.readiness')(function* readiness(

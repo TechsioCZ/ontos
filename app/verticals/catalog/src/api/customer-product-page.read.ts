@@ -2,7 +2,7 @@
 import type { ReadLoadContext } from '@app/core-runtime';
 import { ReadHandlerUnavailable, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import {
   CustomerProductPageRequestSchema,
   CustomerProductPageResponseSchema,
@@ -36,7 +36,7 @@ interface PageWalk {
 export const readCustomerProductPage = Effect.fn('CustomerProductPageRead.read')(function* readCustomerProductPage(
   input: CustomerProductPageRequest,
   services: CustomerProductReads,
-): Effect.fn.Return<CustomerProductPageResponse, ReadHandlerUnavailable, Crypto.Crypto> {
+): Effect.fn.Return<CustomerProductPageResponse, ReadHandlerUnavailable, SecureRandom.SecureRandom> {
   // One candidate beyond the page proves whether more remain; it is never assessed or returned.
   const candidates = yield* services.activeProductIds(input.cursor, input.limit + 1).pipe(Effect.mapError(unavailable));
   const examined = candidates.slice(0, input.limit);

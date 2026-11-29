@@ -1,5 +1,6 @@
 import { StorefrontCorrelationIdSchema, StorefrontTraceparentSchema } from '@app/commerce-storefront-api-contracts';
-import { Context, Crypto, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { Headers, UrlParams } from 'effect/http';
 
 /** Header values that are credentials. They are redacted in every span and log of the platform. */
@@ -7,7 +8,7 @@ const credentialHeaderNames = ['authorization', 'cookie', 'ontos-customer-sessio
 
 /** Redacts the credential headers and every query value from the platform's request diagnostics. */
 export const channelHeaderRedaction = Context.make(Headers.CurrentRedactedNames, credentialHeaderNames).pipe(
-  Context.add(UrlParams.CurrentRedactedNames, [/(?:)/u]),
+  Context.add(UrlParams.CurrentRedactedNames, [/^/u]),
 );
 export const ChannelHeaderRedactionLive = Layer.succeedContext(channelHeaderRedaction);
 
@@ -40,7 +41,7 @@ export const resolveChannelRequestIdentity = Effect.fn('ChannelCorrelation.resol
   const correlationId =
     Schema.is(StorefrontCorrelationIdSchema)(supplied) && !repeatsCredential(supplied, headers)
       ? supplied
-      : yield* (yield* Crypto.Crypto).randomUUIDv4();
+      : yield* (yield* SecureRandom.SecureRandom).uuidV4();
   const { traceparent } = headers;
   return Schema.is(StorefrontTraceparentSchema)(traceparent)
     ? ChannelRequestIdentity.of({ correlationId, traceparent })

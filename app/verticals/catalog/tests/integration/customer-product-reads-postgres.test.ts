@@ -15,7 +15,6 @@ import {
   Array as EffectArray,
   ConfigProvider,
   Context,
-  Crypto,
   DateTime,
   Effect,
   Layer,
@@ -24,6 +23,7 @@ import {
   Redacted,
   Schema,
 } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
@@ -46,7 +46,7 @@ import { catalogRegistration } from '../../vertical.registration.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
 import { produceCatalogSelection, retiredSiblingTestServices } from '../support/retired-sibling-receiver.fixture.ts';
 
-const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
 const catalogOrigin = 'http://catalog.test';
 const productIdOf = (ref: { readonly resourceId: string }) => CustomerProductIdSchema.make(ref.resourceId);

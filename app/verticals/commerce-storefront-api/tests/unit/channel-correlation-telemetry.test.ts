@@ -1,5 +1,6 @@
 import { StorefrontCorrelationIdSchema } from '@app/commerce-storefront-api-contracts';
-import { Context, Crypto, Effect, Exit, Fiber, Layer, Logger, Schema, Tracer } from 'effect';
+import { Context, Effect, Exit, Fiber, Layer, Logger, Schema, Tracer } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 import { Headers, HttpClient, HttpClientResponse, HttpMiddleware, HttpRouter, HttpServerResponse } from 'effect/http';
 
@@ -14,11 +15,8 @@ import type { ChannelRequestRecord } from '../../api/ingress/channel-telemetry.t
 import { sanitizeChannelDefect } from '../../api/ingress/http-error-seam.ts';
 
 const cryptoLive = Layer.succeed(
-  Crypto.Crypto,
-  Crypto.make({
-    digest: () => Effect.die('The correlation seam hashes nothing'),
-    randomBytes: (size) => new Uint8Array(size).fill(7),
-  }),
+  SecureRandom.SecureRandom,
+  SecureRandom.make((size) => new Uint8Array(size).fill(7)),
 );
 const generated = '07070707-0707-4707-8707-070707070707';
 const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';

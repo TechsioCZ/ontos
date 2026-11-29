@@ -41,7 +41,6 @@ import {
   Clock,
   Config,
   Context,
-  Crypto,
   DateTime,
   Duration,
   Effect,
@@ -54,6 +53,7 @@ import {
   Schema,
 } from 'effect';
 import type { Types } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpEffect, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { HttpApiError } from 'effect/http-api';
 
@@ -264,7 +264,7 @@ const ownerDelegation = (
  * the subject. Every owner attempt takes its own single-use assertion, within the route's attempt budget.
  */
 const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationInput) {
-  const crypto = yield* Crypto.Crypto;
+  const crypto = yield* SecureRandom.SecureRandom;
   const { correlationId } = yield* ChannelRequestIdentity;
   return Effect.fn('ChannelGateway.delegate')(function* delegate(audience: string) {
     const { claimAttempt, refuse, token } = input;
@@ -272,7 +272,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     const configuration = yield* ownerCallConfiguration.pipe(
       Effect.catchTag('ConfigError', () => refuse(authorizationUnavailable)),
     );
-    const exchangeId = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+    const exchangeId = yield* crypto.uuidV4();
     const issued = yield* issueDelegatedGatewayContext(
       {
         audience,
@@ -619,11 +619,11 @@ export const storefrontChannelBoundaryLive = (entrypoint: ChannelEntrypoint) =>
       const gate = yield* ModuleStateGate;
       const composition = yield* ActiveApplicationCompositionService;
       const verification = yield* GatewayPrincipalVerifierConfiguration;
-      const crypto = yield* Crypto.Crypto;
+      const crypto = yield* SecureRandom.SecureRandom;
       const host = Context.make(ModuleStateGate, gate).pipe(
         Context.add(ActiveApplicationCompositionService, composition),
         Context.add(GatewayPrincipalVerifierConfiguration, verification),
-        Context.add(Crypto.Crypto, crypto),
+        Context.add(SecureRandom.SecureRandom, crypto),
       );
       return StorefrontChannelBoundary.of((operation, { endpoint, group }) =>
         applyBoundary(entrypoint, operation, \`\${group.identifier}.\${endpoint.identifier}\`).pipe(

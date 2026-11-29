@@ -7,7 +7,7 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import { Effect } from 'effect';
-import type { Crypto } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
 import {
   CustomerProductDetailRequestSchema,
   CustomerProductDetailResponseSchema,
@@ -37,7 +37,11 @@ export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.re
   function* readCustomerProductDetail(
     input: CustomerProductDetailRequest,
     services: CustomerProductReads,
-  ): Effect.fn.Return<CustomerProductDetailResponse, ReadHandlerNotFound | ReadHandlerUnavailable, Crypto.Crypto> {
+  ): Effect.fn.Return<
+    CustomerProductDetailResponse,
+    ReadHandlerNotFound | ReadHandlerUnavailable,
+    SecureRandom.SecureRandom
+  > {
     const ready = yield* services.isCatalogReady(input.productId).pipe(Effect.mapError(unavailable));
     if (!ready) {
       return yield* notFound();

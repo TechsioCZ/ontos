@@ -4,8 +4,9 @@ import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Array as EffectArray, Crypto, Effect, FileSystem, Layer, Order, Stream } from 'effect';
+import { Array as EffectArray, Effect, FileSystem, Layer, Order, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
 
 import {
@@ -87,14 +88,10 @@ const bindProfile = Effect.fn('RetailPortalPermissionBackfill.bindProfile')(func
   admin: OwnerDatabase,
   scope: BackfillScope,
 ) {
-  const crypto = yield* Crypto.Crypto;
-  const principalId = yield* crypto.randomUUIDv4();
-  const authBindingId = yield* crypto.randomUUIDv4();
-  const [ensureId, bindId, revokeId] = [
-    yield* crypto.randomUUIDv4(),
-    yield* crypto.randomUUIDv4(),
-    yield* crypto.randomUUIDv4(),
-  ];
+  const crypto = yield* SecureRandom.SecureRandom;
+  const principalId = yield* crypto.uuidV4();
+  const authBindingId = yield* crypto.uuidV4();
+  const [ensureId, bindId, revokeId] = [yield* crypto.uuidV4(), yield* crypto.uuidV4(), yield* crypto.uuidV4()];
   const { actorId, legalEntityId, tenantId } = scope;
   const [ensured] = yield* admin.transaction((transaction) =>
     scoped(transaction, scope).pipe(
@@ -136,11 +133,11 @@ it.live(
   () =>
     Effect.scoped(
       Effect.gen(function* retailPortalPermissionBackfill() {
-        const crypto = yield* Crypto.Crypto;
+        const crypto = yield* SecureRandom.SecureRandom;
         const fs = yield* FileSystem.FileSystem;
         const source = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
         const cluster = yield* database(source.admin.connectionString);
-        const migrator = `ontos_test_migrator_${(yield* crypto.randomUUIDv4()).replaceAll('-', '')}`;
+        const migrator = `ontos_test_migrator_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
         // Acquired first, so it is dropped after the database that holds everything it owns.
         yield* Effect.acquireRelease(
           cluster.execute(sql`create role ${sql.identifier(migrator)} nologin nosuperuser nobypassrls`),
@@ -166,10 +163,10 @@ it.live(
           runtime: isolated.connections.runtime.connectionString,
         });
 
-        const tenantId = yield* crypto.randomUUIDv4();
+        const tenantId = yield* crypto.uuidV4();
         const scope = {
-          actorId: yield* crypto.randomUUIDv4(),
-          legalEntityId: yield* crypto.randomUUIDv4(),
+          actorId: yield* crypto.uuidV4(),
+          legalEntityId: yield* crypto.uuidV4(),
           tenantId,
         };
         const active = yield* bindProfile(admin, scope);
