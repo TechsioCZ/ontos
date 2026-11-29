@@ -3,6 +3,7 @@ import { SecureRandom } from 'effect/crypto';
 
 import { unavailableDocumentLinkOwnerLayer } from '../domain/documents/document-owner.ts';
 import { unavailableMessageHandoffLayer } from '../domain/handoff/message-handoff.ts';
+import { unavailableProtectedReleaseLayer } from '../domain/handoff/protected-release.ts';
 import { productionCatalogLayer } from '../domain/intake/message-type-catalog.ts';
 import { notEstablishedRecipientLanguageLayer } from '../domain/intake/recipient-language.ts';
 import { undeclaredProcessingScopeLayer } from '../domain/intake/scope-declaration.ts';
@@ -65,12 +66,14 @@ export const communicationsProductionOwnerPortsLive = Layer.unwrap(
 );
 
 /**
- * The ports of the pre-handoff worker: the same decision ports (each asked again, never remembered) plus the handoff
- * port. Until step 22 provides the Messaging Adapter the handoff is the explicit unavailable form, which answers that
- * nothing was submitted; no provider adapter and no `EmailDeliveryService` is wired here.
+ * The ports of the pre-handoff worker: the same decision ports (each asked again, never remembered) plus the protected
+ * release and the handoff port. No source owner publishes a release yet, so every preparation stops there as an unavailable
+ * owner; until step 22 provides the Messaging Adapter the handoff is the explicit unavailable form too, which answers that
+ * nothing was submitted. No provider adapter and no `EmailDeliveryService` is wired here.
  */
 export const communicationsWorkerOwnerPortsLive = Layer.mergeAll(
   communicationsProductionOwnerPortsLive,
+  unavailableProtectedReleaseLayer,
   unavailableMessageHandoffLayer,
 );
 

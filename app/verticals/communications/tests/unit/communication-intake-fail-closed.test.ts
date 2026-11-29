@@ -1,5 +1,10 @@
+import {
+  CommunicationPurposeKeySchema,
+  CommunicationResourceRefSchema,
+} from '@app/communications-contracts/communication-request';
+import { ObservationTenantIdSchema } from '@app/communications-contracts/message-handoff';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Exit, Layer, Option, Redacted } from 'effect';
+import { DateTime, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -15,6 +20,8 @@ import {
   RecipientRoleSchema,
 } from '../../src/domain/catalog/vocabulary.ts';
 import { MessageHandoff, unavailableMessageHandoffLayer } from '../../src/domain/handoff/message-handoff.ts';
+import { ProtectedRelease } from '../../src/domain/handoff/protected-release.ts';
+import { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-release-errors.ts';
 import { MessageTypeCatalog, productionCatalogLayer } from '../../src/domain/intake/message-type-catalog.ts';
 import {
   notEstablishedRecipientLanguageLayer,
@@ -200,30 +207,70 @@ describe('The production composition fails closed (#1401)', () => {
         const port = yield* MessageHandoff;
         const attemptId = DeliveryAttemptIdSchema.make('00000000-0000-4000-8000-0000000000e1');
         const intentId = MessageIntentIdSchema.make('00000000-0000-4000-8000-0000000000e2');
-        const evidence = yield* port.handoff({
+        const tenantId = ObservationTenantIdSchema.make(fixtureRequest().tenantId);
+        const bound = yield* port.bind({
           attemptId,
-          endpoint: {
-            channel: 'email',
-            contactRef: binding('original-recipient', 'r-1').recipientRef,
-            mask: 'x***',
-            value: Redacted.make('x@example.test'),
+          channel: 'email',
+          documents: [],
+          intentId,
+          purpose: CommunicationPurposeKeySchema.make('fixture.single'),
+          recipientRef: Schema.decodeSync(CommunicationResourceRefSchema)({
+            moduleId: 'fixture.party',
+            resourceId: 'r-1',
+            resourceType: 'fixture.recipient',
+          }),
+          recipientRole: binding('original-recipient', 'r-1').role,
+          subject: Redacted.make('[FICTIONAL] subject'),
+          template: {
+            contentDigest: 'fixture-digest',
+            language: 'cs',
+            revisionId: pinOf('cs').revisionId,
+            revisionNumber: 1,
           },
-          intentId,
-          language: 'cs',
-          purpose: 'fixture.single',
-          recipientRef: binding('original-recipient', 'r-1').recipientRef,
-          template: pinOf('cs'),
-          tenantId: fixtureRequest().tenantId,
+          tenantId,
+          text: Redacted.make('[FICTIONAL] text'),
+          to: Redacted.make('x@example.test'),
+          typeId: 'fixture.single-message',
         });
-        expect(evidence).toEqual({
-          attemptId,
-          intentId,
-          outcome: { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' },
-          tenantId: fixtureRequest().tenantId,
+        expect(bound).toEqual({
+          kind: 'NOT_SUBMITTED',
+          result: {
+            attemptId,
+            intentId,
+            outcome: { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' },
+            tenantId,
+          },
         });
       }).pipe(Effect.provide(composition), Effect.provide(NodeCrypto.layer)),
     );
   }
+
+  it.effect(
+    'the production worker has no release owner: every release is unavailable, so nothing is prepared (#1617)',
+    () =>
+      Effect.gen(function* release() {
+        const port = yield* ProtectedRelease;
+        const failure = yield* Effect.flip(
+          port.release({
+            binding: { attemptId: 'a', intentId: 'i', templateContentDigest: 'd' },
+            boundEndpoint: {
+              channel: 'email',
+              contactRef: binding('original-recipient', 'r-1').recipientRef,
+              mask: 'x***',
+            },
+            occurrence: fixtureRequest().occurrence,
+            ownerSlots: [],
+            ownerValueNames: [],
+            purpose: fixtureRequest().purpose,
+            recipientRef: binding('original-recipient', 'r-1').recipientRef,
+            sourceModule: fixtureRequest().source.moduleKey,
+            tenantId: fixtureRequest().tenantId,
+            typeId: MessageTypeIdSchema.make('fixture.single-message'),
+          }),
+        );
+        expect(failure).toBeInstanceOf(ProtectedReleaseUnavailable);
+      }).pipe(Effect.provide(communicationsWorkerOwnerPortsLive), Effect.provide(NodeCrypto.layer)),
+  );
 
   it('composes the production ports without a provider adapter, an EmailDeliveryService or a real recipient owner', () => {
     expect(communicationsProductionOwnerPortsLive).toBeDefined();

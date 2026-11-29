@@ -12,11 +12,14 @@ import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from './communication-
  * - ACCEPTED: the provider took the API submission. It is NEVER delivery: the history says PROVIDER_ACCEPTED and nothing more;
  * - REJECTED: the provider explicitly refused it, so nothing was accepted (a proven non-acceptance);
  * - UNAVAILABLE: with `configuration` no request was made at all (nothing was submitted); with `provider_unavailable` the
- *   provider could not be used, which does NOT prove it did not accept the message (the effect is unknown);
+ *   provider could not be used, which does NOT prove it did not accept the message (the effect is unknown). `providerStatus`
+ *   is the provider's HTTP status when it answered one, kept as safe evidence and never as a proof either way;
  * - INDETERMINATE: a timeout, a transport failure or an unreadable answer; the message may have been accepted, so the effect
  *   is unknown, nothing is ever resent blindly and only a reconciliation (a `ProviderObservationInput` proving acceptance or
  *   non-acceptance) ends the doubt;
- * - NOT_ATTEMPTED: no adapter exists in the deployment; nothing was submitted;
+ * - NOT_ATTEMPTED: nothing was submitted. `NO_ADAPTER_CONFIGURED`: no adapter exists in the deployment.
+ *   `CALL_NOT_AUTHORIZED`: the call boundary refused the call before any request was possible. It is a fact of that boundary
+ *   only, never of a message stopped during its preparation;
  * - MESSAGE_INVALID: our own message was malformed and the provider was NEVER asked. The adapter must state that proof
  *   (`proof: 'PROVIDER_NOT_ASKED'`); Communications never infers it from a provider answer or a worker guess, so a failure
  *   that was not proven this way stays INDETERMINATE.
@@ -52,7 +55,7 @@ export const HandoffIndeterminateSchema = Schema.Struct({
 });
 export const HandoffNotAttemptedSchema = Schema.Struct({
   kind: Schema.Literal('NOT_ATTEMPTED'),
-  reason: Schema.Literal('NO_ADAPTER_CONFIGURED'),
+  reason: Schema.Literals(['CALL_NOT_AUTHORIZED', 'NO_ADAPTER_CONFIGURED']),
 });
 export const HandoffRejectedSchema = Schema.Struct({
   kind: Schema.Literal('REJECTED'),
@@ -60,6 +63,7 @@ export const HandoffRejectedSchema = Schema.Struct({
 });
 export const HandoffUnavailableSchema = Schema.Struct({
   kind: Schema.Literal('UNAVAILABLE'),
+  providerStatus: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 100 }))),
   reason: Schema.Literals(['configuration', 'provider_unavailable']),
 });
 /** The only way a malformed message becomes a certain failure: the adapter proves it never asked the provider. */

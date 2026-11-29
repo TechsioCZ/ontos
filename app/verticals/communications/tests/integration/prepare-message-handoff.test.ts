@@ -1,3 +1,4 @@
+import type { PreparedSubmission } from '@app/communications-contracts/prepared-submission';
 import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -23,7 +24,6 @@ import {
   MessageIntentIdSchema,
 } from '../../shared/communication-intake.ts';
 import { MessageHandoff, unavailableMessageHandoffLayer } from '../../src/domain/handoff/message-handoff.ts';
-import type { PinnedHandoff } from '../../src/domain/handoff/message-handoff.ts';
 import {
   deactivateRevision,
   invalidateRevisionAsUnsafe,
@@ -37,7 +37,13 @@ import { privacyAllowed, privacyIndeterminate, privacyNotAllowed } from '../unit
 import { ORIGINAL_ADDRESS, unusable } from '../unit/support/recipient-fixtures.ts';
 import { historyOf } from '../support/history-world.ts';
 import { companyA, domainFor, fictionalDraft, fixtureTemplateTypes } from '../support/template-fixtures.ts';
-import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
+import {
+  communicationRequest,
+  handoffDouble,
+  handoffResultOf,
+  originalRecipient,
+  providerBindingOf,
+} from '../support/intake-fixtures.ts';
 import { decided, intakeWorld, requestFor, templateBase } from '../support/intake-world.ts';
 import { FIXTURE_SOURCE_MODULE_KEY } from '../support/intake-runner.ts';
 import { actorWith, makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
@@ -157,11 +163,11 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         expect(outcome.kind).toBe('HANDED_OFF');
         expect(handoff.calls).toHaveLength(1);
         const [call] = handoff.calls;
-        expect(call).toMatchObject({ intentId, language: 'cs', purpose: 'fixture.single', tenantId: world.tenantId });
+        expect(call).toMatchObject({ intentId, purpose: 'fixture.single', tenantId: world.tenantId });
         expect(call?.template).toMatchObject({ language: 'cs', revisionNumber: 1 });
-        // the usable address exists only in memory, as a protected value, for this one call
-        expect(Redacted.value(call?.endpoint.value ?? Redacted.make(''))).toBe(ORIGINAL_ADDRESS);
-        expect(Redacted.isRedacted(call?.endpoint.value)).toBe(true);
+        // the released address exists only in memory, as a protected value, for this one call
+        expect(Redacted.value(call?.to ?? Redacted.make(''))).toBe(ORIGINAL_ADDRESS);
+        expect(Redacted.isRedacted(call?.to)).toBe(true);
         const [attempt] = yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts));
         expect(attempt).toMatchObject({ attemptNumber: 1, intentId, state: 'ACCEPTED' });
         expect(attempt?.attemptId).toBe(call?.attemptId);
@@ -260,19 +266,24 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
     () =>
       Effect.gen(function* mixedUp() {
         const world = yield* setup();
-        const calls: PinnedHandoff[] = [];
+        const calls: PreparedSubmission[] = [];
         const wrongAttempt = {
+          bound: calls,
           calls,
           layer: Layer.succeed(MessageHandoff, {
-            handoff: (message) => {
-              calls.push(message);
-              return Effect.succeed({
-                attemptId: DeliveryAttemptIdSchema.make('00000000-0000-4000-8000-0000000000ff'),
-                intentId: message.intentId,
-                outcome: { kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: 'r-x' } as const,
-                tenantId: message.tenantId,
-              });
-            },
+            bind: (message) =>
+              Effect.succeed({
+                binding: providerBindingOf(message),
+                kind: 'BOUND',
+                submit: () =>
+                  Effect.sync(() => {
+                    calls.push(message);
+                    return handoffResultOf(
+                      { ...message, attemptId: DeliveryAttemptIdSchema.make('00000000-0000-4000-8000-0000000000ff') },
+                      { kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: 'r-x' },
+                    );
+                  }),
+              }),
           }),
         };
         const intentId = yield* decidedIntent(world);
@@ -451,7 +462,13 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         expect(stored).toMatchObject({ language: 'cs' });
         expect(yield* step(world, handoff, intentId)).toMatchObject({ kind: 'HANDED_OFF' });
         // the pin names the Tenant-wide scope it was taken from, not the Legal Entity the request ran in
-        expect(handoff.calls[0]?.template).toMatchObject({ scope: { kind: 'tenant' }, source: 'TENANT_REVISION' });
+        expect(stored?.languageDecision).toMatchObject({
+          pin: { scope: { kind: 'tenant' }, source: 'TENANT_REVISION' },
+        });
+        expect(handoff.calls[0]).toMatchObject({
+          legalEntityId: companyA,
+          template: { revisionId: stored?.templateRevisionId },
+        });
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
@@ -578,8 +595,7 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         const world = yield* setup();
         const intentId = yield* decidedIntent(world);
         // the production composition today: owner ports enabled, no Messaging Adapter (step 22)
-        const calls: PinnedHandoff[] = [];
-        const none = { calls, layer: unavailableMessageHandoffLayer };
+        const none = { bound: [], calls: [], layer: unavailableMessageHandoffLayer };
         expect(yield* step(world, none, intentId)).toMatchObject({
           evidence: { outcome: { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' } },
           kind: 'HANDED_OFF',

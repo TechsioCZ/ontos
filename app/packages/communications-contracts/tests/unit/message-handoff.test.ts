@@ -31,6 +31,19 @@ describe('the handoff result the Messaging Adapter returns (step 21 contract, #1
     expect(accepts(MessageHandoffResultSchema)({ attemptId, outcome: outcomes[0] })).toBe(false);
   });
 
+  it('says CALL_NOT_AUTHORIZED when the call boundary refused, and may carry the HTTP status of an unusable provider (#1617)', () => {
+    expect(accepts(MessageHandoffOutcomeSchema)({ kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' })).toBe(true);
+    expect(accepts(MessageHandoffOutcomeSchema)({ kind: 'NOT_ATTEMPTED', reason: 'PREPARATION_STOPPED' })).toBe(false);
+    const unavailable = { kind: 'UNAVAILABLE', reason: 'provider_unavailable' };
+    expect(Schema.decodeUnknownSync(MessageHandoffOutcomeSchema)({ ...unavailable, providerStatus: 409 })).toEqual({
+      ...unavailable,
+      providerStatus: 409,
+    });
+    for (const providerStatus of ['409', 409.5, 42, 600]) {
+      expect(accepts(MessageHandoffOutcomeSchema)({ ...unavailable, providerStatus })).toBe(false);
+    }
+  });
+
   it('refuses a message-invalid answer without the proof that the provider was never asked', () => {
     const guess = { field: 'to', kind: 'MESSAGE_INVALID', reason: 'invalid_format' };
     expect(accepts(MessageHandoffOutcomeSchema)(guess)).toBe(false);

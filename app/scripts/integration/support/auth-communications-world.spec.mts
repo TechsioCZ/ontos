@@ -16,22 +16,23 @@ import {
   nativeServices,
   ProcessingScopeSchema,
   ProcessingScopeUndeclared,
+  ProtectedReleaseAnswer,
+  ProtectedReleaseUnavailable,
 } from '@app/communications/testing/source-owner-world';
 import type {
   CommunicationRequestEncoded,
   MessagingAdapterDouble,
-  PinnedHandoff,
   PortalAuthOwnerTransport,
+  PreparedSubmission,
   PrivacyOwnerTransport,
+  ProtectedReleaseService,
   ProviderEvidenceCase,
 } from '@app/communications/testing/source-owner-world';
 import {
-  fillOwnerRenderedSlots,
   makePortalAuthSource,
   originalEndpointOf,
   PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE,
   PORTAL_AUTH_EMAIL_FLOWS,
-  PORTAL_ORIGIN,
   PortalAuthCommunicationUnavailable,
   portalAuthCommunicationPurposeOf,
   portalAuthIssuanceSourceAnswer,
@@ -52,8 +53,7 @@ import {
   preVerificationPrivacyDatabaseLive,
 } from '@app/privacy/testing/pre-verification-binding-native';
 import type { PreVerificationPrivacyNative } from '@app/privacy/testing/pre-verification-binding-native';
-import { Struct, Deferred, Effect, Layer, Option, Predicate, Schema } from 'effect';
-import type { Redacted } from 'effect';
+import { Struct, Deferred, Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import { randomUUID } from 'node:crypto';
 
 /**
@@ -82,9 +82,11 @@ import { randomUUID } from 'node:crypto';
  * - the relay's transport to the public Action is in process: the request is decided by the REAL handler under the sealed
  *   registered-source-worker principal of `commerce.customer-context` (the carrier the production Outbox Worker obtains), with
  *   no HTTP gateway between them (the HTTP leg is proven in `production-http-authorization.test.ts`);
- * - the Messaging Adapter (step 22) resolves the original address from Auth itself (as the real adapter must: Auth's Read never
- *   discloses it), renders the pinned revision with the REAL generic renderer, asks Auth's REAL owner-slot completion for the
- *   secret slot, and then "sends" into an in-memory mailbox with a scripted provider answer. It is NOT delivery evidence;
+ * - Auth's protected release (no Auth release Read exists yet): the ORIGINAL address from Auth itself (Auth's Read never
+ *   discloses it) and Auth's REAL owner-slot completion for the secret slot. Communications renders the pinned revision and
+ *   fills the slot itself;
+ * - the Messaging Adapter (step 22) "sends" the prepared submission into an in-memory mailbox with a scripted provider answer.
+ *   It is NOT delivery evidence;
  * - every Tenant revision below is clearly FICTIONAL and labelled so; a Portal Auth language the suite seeds no revision
  *   for has no text at all: only a revision an administrator activated is used (#1398, R-D1), so its message is not sent.
  */
@@ -262,7 +264,7 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
     [];
   const outboxes: (readonly { readonly payloadJson: unknown; readonly topic: string }[])[] = [];
   const providerAnswer = {
-    current: (_message: PinnedHandoff): ProviderEvidenceCase => ({
+    current: (_message: PreparedSubmission): ProviderEvidenceCase => ({
       kind: 'ACCEPTED',
       providerKey: 'fictional-provider',
       providerRef: 'fictional-ref',
@@ -315,52 +317,52 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
       }),
   } satisfies Parameters<typeof owner.intakeOnProduction>[0]['producerScope'];
 
-  const intake = owner.intakeOnProduction({ portalAuth, producerScope });
+  /** The labelled double of Auth's protected release: whatever Auth will not give is an owner that cannot release. */
+  const protectedRelease: ProtectedReleaseService = {
+    release: (request) =>
+      Effect.gen(function* releaseFromAuth() {
+        const flow = flowOfPurpose(request.purpose);
+        const issuanceRef = decodeIssuanceRef(request.boundEndpoint.contactRef.resourceId);
+        const address = yield* originalEndpointOf(auth.handoff, {
+          issuanceRef,
+          recipientSubjectId: request.recipientRef.resourceId,
+        });
+        if (flow === undefined || Option.isNone(address)) {
+          return yield* new ProtectedReleaseUnavailable({ reason: 'OWNER_UNAVAILABLE' });
+        }
+        // the issuance reaches Auth as the contact reference of the ORIGINAL endpoint that Auth itself bound
+        const ownerSlots = yield* auth.completion.complete({ flow, issuanceRef, slots: request.ownerSlots });
+        const { mask: _mask, ...contact } = request.boundEndpoint;
+        return ProtectedReleaseAnswer.Released({
+          binding: request.binding,
+          endpoint: { ...contact, address: address.value },
+          ownerSlots,
+          ownerValues: {},
+          recipientRef: request.recipientRef,
+        });
+      }).pipe(Effect.mapError(() => new ProtectedReleaseUnavailable({ reason: 'OWNER_UNAVAILABLE' }))),
+  };
 
-  /** The Messaging Adapter double: the original address from Auth, REAL generic rendering, REAL Auth owner-slot completion, then a scripted provider answer. */
+  const intake = owner.intakeOnProduction({ portalAuth, producerScope, protectedRelease });
+
+  /** The Messaging Adapter double: it takes the prepared submission as it is and answers the scripted provider outcome. */
   const messageHandoff = messagingAdapterDouble((message) =>
-    Effect.gen(function* render() {
+    Effect.suspend(() => {
       const flow = flowOfPurpose(message.purpose);
       if (flow === undefined) {
-        return { kind: 'REJECTED', reason: 'provider_rejected' } as const;
+        return Effect.succeed<ProviderEvidenceCase>({ kind: 'REJECTED', reason: 'provider_rejected' });
       }
-      const issuanceRef = decodeIssuanceRef(message.endpoint.contactRef.resourceId);
-      // Auth's Read never discloses the address: the adapter resolves the ORIGINAL one from Auth itself, for this account only
-      const address = yield* originalEndpointOf(auth.handoff, {
-        issuanceRef,
-        recipientSubjectId: message.recipientRef.resourceId,
-      });
-      if (Option.isNone(address)) {
-        return { kind: 'UNAVAILABLE', reason: 'provider_unavailable' } as const;
-      }
-      const rendered = yield* owner.renderPinned(message, { allowedOrigins: [PORTAL_ORIGIN], ownerSlot: slotOf(flow) });
-      if (Option.isNone(rendered)) {
-        return { kind: 'REJECTED', reason: 'provider_rejected' } as const;
-      }
-      // the issuance reaches Auth as the contact reference of the ORIGINAL endpoint that Auth itself bound
-      const values = yield* auth.completion.complete({
-        flow,
-        issuanceRef,
-        slots: rendered.value.ownerSlots,
-      });
-      const finished = fillOwnerRenderedSlots(rendered.value, values);
       mailbox.push({
         flow,
-        html: finished.html,
+        html: message.html ?? Redacted.make(''),
         intentId: message.intentId,
-        language: message.language,
-        subject: finished.subject,
-        text: finished.text,
-        to: address.value,
+        language: message.template.language,
+        subject: Redacted.value(message.subject),
+        text: message.text,
+        to: message.to,
       });
-      return providerAnswer.current(message);
-    }).pipe(
-      // an Auth refusal at the transport edge is a provider-side unavailability: nothing was submitted
-      Effect.catchTag('OwnerSlotStop', () =>
-        Effect.succeed({ kind: 'UNAVAILABLE', reason: 'provider_unavailable' } as const),
-      ),
-      Effect.orElseSucceed(() => ({ kind: 'UNAVAILABLE', reason: 'provider_unavailable' }) as const),
-    ),
+      return Effect.succeed(providerAnswer.current(message));
+    }),
   );
 
   /** The relay's transport, in process: the REAL handler under the sealed registered-source-worker principal of the source module. */

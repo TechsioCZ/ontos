@@ -90,20 +90,32 @@ export const EndpointChannelSchema = Schema.String.check(
 );
 
 /**
- * The original endpoint as its owner hands it over for the last stoppable handoff. The usable value is
- * `Redacted`: it prints as `<redacted>`, is never part of evidence, history or a log, and only the handoff adapter
- * unwraps it. `contactRef`, `contactRevision` and `snapshotRef` echo which contact and which revision or snapshot the
- * owner resolved, so a gate that answered for another contact, revision or snapshot is caught. `mask` is the only form that may be stored.
+ * Which endpoint an owner answered for: `contactRef`, `contactRevision` and `snapshotRef` echo which contact and which
+ * revision or snapshot it resolved, so an answer for another contact, revision or snapshot is caught.
  */
-export const ProtectedEndpointSchema = Schema.Struct({
-  channel: EndpointChannelSchema,
-  contactRef: CommunicationResourceRefSchema,
-  contactRevision: Schema.optionalKey(RevisionSchema),
-  mask: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
-  snapshotRef: Schema.optionalKey(CommunicationResourceRefSchema),
-  value: Schema.Redacted(Schema.String),
-});
-export type ProtectedEndpoint = typeof ProtectedEndpointSchema.Type;
+export interface EndpointIdentity {
+  readonly channel: typeof EndpointChannelSchema.Type;
+  readonly contactRef: CommunicationResourceRef;
+  readonly contactRevision?: typeof RevisionSchema.Type;
+  readonly snapshotRef?: CommunicationResourceRef;
+}
+
+/**
+ * The original endpoint as the Current gates BIND it: which one it is and the mask that may be stored. It holds no address:
+ * the address exists only once the owner releases it for one attempt (`ReleasedEndpoint`).
+ */
+export interface BoundEndpoint extends EndpointIdentity {
+  readonly mask: string;
+}
+
+/**
+ * The original endpoint as its owner RELEASES it for one attempt (`ProtectedRelease`). The address is `Redacted`: it prints
+ * as `<redacted>`, is never part of evidence, history or a log, and only the transport unwraps it. There is deliberately no
+ * Schema of it, so nothing can encode it.
+ */
+export interface ReleasedEndpoint extends EndpointIdentity {
+  readonly address: Redacted.Redacted;
+}
 
 /** A mask that still reads as a whole e-mail style address: it hides nothing. */
 const looksLikeWholeAddress = (value: string) => {
@@ -113,11 +125,12 @@ const looksLikeWholeAddress = (value: string) => {
 };
 
 /**
- * A mask is storable only if it hides the endpoint: it must not equal or contain the protected value and must not
- * itself look like a whole address. The value is read here to compare and is never returned, stored or logged.
+ * A mask is storable only if it hides the endpoint: no word of it may read as a whole address and, where the released
+ * address is at hand, it must not equal or contain it. The address is read only to compare and is never returned, stored
+ * or logged.
  */
-export const endpointMaskIsSafe = ({ mask, value }: Pick<ProtectedEndpoint, 'mask' | 'value'>) => {
+export const endpointMaskIsSafe = (mask: string, address?: Redacted.Redacted) => {
   const shown = mask.trim().toLowerCase();
-  const secret = Redacted.value(value).trim().toLowerCase();
-  return !looksLikeWholeAddress(shown) && (secret.length === 0 || !shown.includes(secret));
+  const secret = address === undefined ? '' : Redacted.value(address).trim().toLowerCase();
+  return !shown.split(/\s+/u).some(looksLikeWholeAddress) && (secret.length === 0 || !shown.includes(secret));
 };

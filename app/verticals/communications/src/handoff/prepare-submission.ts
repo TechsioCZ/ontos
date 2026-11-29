@@ -1,0 +1,225 @@
+import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
+import { CommunicationResourceRefSchema } from '@app/communications-contracts/communication-request';
+import { ObservationTenantIdSchema } from '@app/communications-contracts/message-handoff';
+import type {
+  CallAuthorization,
+  PreparedDocumentLink,
+  PreparedSubmission,
+} from '@app/communications-contracts/prepared-submission';
+import { Effect, Option, Result, Schema } from 'effect';
+
+import type { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
+import type { CommunicationDecisionRequest } from '../domain/catalog/decision-request.ts';
+import type { CommunicationResourceRef } from '../domain/catalog/vocabulary.ts';
+import type { TransactionalMessageType } from '../domain/catalog/message-type.ts';
+import { templateContractOf } from '../domain/catalog/template-contract.ts';
+import type { DocumentPin } from '../domain/documents/document-pin.ts';
+import { MessageHandoff } from '../domain/handoff/message-handoff.ts';
+import { ProtectedRelease, ProtectedReleaseAnswer } from '../domain/handoff/protected-release.ts';
+import type { ProtectedReleaseCase, ProtectedReleaseRequest } from '../domain/handoff/protected-release.ts';
+import type { ProtectedReleaseUnavailable } from '../domain/handoff/protected-release-errors.ts';
+import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE, releaseStopOf } from '../domain/handoff/release-checks.ts';
+import { renderPinnedRevision } from '../domain/language/handoff-render.ts';
+import { fillOwnerSlots } from '../domain/language/owner-slots.ts';
+import type { CompletedContent } from '../domain/language/owner-slots.ts';
+import type { SelectedLanguageDecision } from '../domain/language/vocabulary.ts';
+import type { BoundEndpoint, OriginalRecipientBinding } from '../domain/recipient/original-binding.ts';
+import type { RecoveryStopReason } from '../domain/recovery/vocabulary.ts';
+import type { TemplateRevisionRecord } from '../services/template-revision-port.service.ts';
+import type { DocumentVerdict } from './document-disclosure-step.ts';
+
+/**
+ * The preparation of ONE Delivery Attempt (#1617): what the source owner is asked to release for it, and the prepared
+ * transport input built from the pinned revision, the release and the cleared documents. It all happens BEFORE the attempt
+ * is recorded, so every way it can end is an ordinary pre-handoff stop and no provider was ever near. The result is protected
+ * content in memory: it is handed to the transport and nowhere else.
+ */
+
+/** A reference of this owner in the published shape. The rules are the same, so a refusal is a defect of this build. */
+const publishedRef = (ref: CommunicationResourceRef) =>
+  Schema.decodeEffect(CommunicationResourceRefSchema)(ref).pipe(Effect.orDie);
+
+/** The identities and pins of the attempt being prepared; nothing here is looked up again. */
+export interface AttemptContent {
+  readonly attemptId: typeof DeliveryAttemptIdSchema.Type;
+  readonly binding: OriginalRecipientBinding;
+  readonly decisionRequest: CommunicationDecisionRequest;
+  readonly intentId: typeof MessageIntentIdSchema.Type;
+  readonly language: SelectedLanguageDecision;
+  readonly request: CommunicationRequest;
+  /** The pinned revision as this evaluation loaded it. */
+  readonly revision: TemplateRevisionRecord;
+  readonly tenantId: string;
+  readonly type: TransactionalMessageType;
+}
+
+/** What the source owner was asked, and what it answered or failed to answer. */
+interface AskedRelease {
+  readonly answer: Result.Result<ProtectedReleaseCase, ProtectedReleaseUnavailable>;
+  readonly asked: ProtectedReleaseRequest;
+}
+
+const releaseRequestOf = (content: AttemptContent, boundEndpoint: BoundEndpoint): ProtectedReleaseRequest => {
+  const { attemptId, binding, decisionRequest, intentId, revision, tenantId, type } = content;
+  const { legalEntityId } = content.request.scope;
+  const request = {
+    binding: { attemptId, intentId, templateContentDigest: revision.contentDigest },
+    boundEndpoint,
+    occurrence: decisionRequest.occurrence,
+    ownerSlots: templateContractOf(type).placeholders.flatMap(({ kind, name }) =>
+      kind === 'owner-rendered' ? [name] : [],
+    ),
+    // no placeholder of a contract is marked as supplied by the source owner, so no generic value is asked for
+    ownerValueNames: [],
+    purpose: decisionRequest.purpose,
+    recipientRef: binding.recipientRef,
+    sourceModule: decisionRequest.source.moduleKey,
+    tenantId,
+    typeId: type.typeId,
+  };
+  return legalEntityId === undefined ? request : { ...request, legalEntityId };
+};
+
+/** Asks the source owner to release for exactly this attempt; an owner that cannot answer is data, not a failed step. */
+export const askRelease = Effect.fn('Communications.askProtectedRelease')(function* ask(
+  content: AttemptContent,
+  boundEndpoint: BoundEndpoint,
+) {
+  const asked = releaseRequestOf(content, boundEndpoint);
+  const answer = yield* (yield* ProtectedRelease).release(asked).pipe(Effect.result);
+  return { answer, asked } satisfies AskedRelease;
+});
+
+const preparedLinkOf = ({
+  assetRef,
+  classification,
+  document,
+  form,
+  position,
+  revision,
+}: DocumentPin & { form: 'LINK' }) =>
+  Effect.all({ assetRef: publishedRef(assetRef), documentRef: publishedRef(document) }, { concurrency: 1 }).pipe(
+    Effect.map((refs): PreparedDocumentLink => ({
+      ...refs,
+      classification,
+      form,
+      position,
+      recipientScope: 'ORIGINAL_RECIPIENT',
+      revision,
+    })),
+  );
+
+/**
+ * The cleared documents as the link references the transport input can express, in their order; none when one of them is an
+ * attachment, which is never dropped or turned into a link.
+ */
+export const preparedLinksOf = Effect.fn('Communications.preparedLinks')(function* linksOf(
+  pins: readonly DocumentPin[],
+) {
+  const links = pins.flatMap((pin) => (pin.form === 'LINK' ? [{ ...pin, form: pin.form }] : []));
+  return links.length === pins.length
+    ? Option.some(
+        yield* Effect.forEach(
+          links.toSorted((left, right) => left.position - right.position),
+          preparedLinkOf,
+          { concurrency: 1 },
+        ),
+      )
+    : Option.none<readonly PreparedDocumentLink[]>();
+});
+
+export interface SubmissionPreparation {
+  /** The endpoint of the latest Current reading. */
+  readonly boundEndpoint: BoundEndpoint;
+  readonly content: AttemptContent;
+  readonly documents: readonly PreparedDocumentLink[];
+  readonly release: AskedRelease;
+  readonly slotValues: Extract<DocumentVerdict, { readonly kind: 'CLEARED' }>['slotValues'];
+}
+
+/**
+ * The content of the attempt, or the one reason there is none: the release is checked first, the pinned revision is then
+ * rendered with the released values and every owner slot is filled. Pure.
+ */
+const preparedContentOf = ({
+  boundEndpoint,
+  content,
+  release: { answer, asked },
+  slotValues = [],
+}: SubmissionPreparation): Result.Result<
+  CompletedContent & { readonly to: PreparedSubmission['to'] },
+  RecoveryStopReason
+> => {
+  if (Result.isFailure(answer)) {
+    return Result.fail(RELEASE_UNAVAILABLE);
+  }
+  if (ProtectedReleaseAnswer.$is('Refused')(answer.success)) {
+    return Result.fail({ category: 'SOURCE_STALE', cause: answer.success.reason, proven: true });
+  }
+  const released = answer.success;
+  const stop = releaseStopOf(released, { asked, boundEndpoint, originalContact: content.binding.originalContact });
+  if (stop !== undefined) {
+    return Result.fail(stop);
+  }
+  const { language, revision, type } = content;
+  const rendered = renderPinnedRevision({
+    contract: templateContractOf(type),
+    language: language.language,
+    revision,
+    values: released.ownerValues,
+  });
+  if (Result.isFailure(rendered)) {
+    const { code } = rendered.failure;
+    return Result.fail(
+      code === 'required_value_missing'
+        ? RELEASE_INCOMPLETE
+        : { category: 'TEMPLATE_CONTENT', cause: code, proven: true },
+    );
+  }
+  const completed = fillOwnerSlots(
+    rendered.success,
+    new Map([...released.ownerSlots, ...slotValues.map(({ slot, value }) => [slot, value] as const)]),
+  );
+  return Option.isNone(completed)
+    ? Result.fail(RELEASE_INCOMPLETE)
+    : Result.succeed({ ...completed.value, to: released.endpoint.address });
+};
+
+/**
+ * The prepared transport input bound by the Messaging Adapter, or the one reason there is no input. Binding does no I/O: the
+ * content is fixed in the returned handle, and only the identities of the call authorization are given back with it.
+ */
+export const bindPreparedSubmission = Effect.fn('Communications.bindPreparedSubmission')(function* bind(
+  preparation: SubmissionPreparation,
+) {
+  const prepared = preparedContentOf(preparation);
+  if (Result.isFailure(prepared)) {
+    return Result.fail(prepared.failure);
+  }
+  const { attemptId, binding, intentId, language, request, revision, tenantId, type } = preparation.content;
+  const authorization = {
+    attemptId,
+    intentId,
+    tenantId: ObservationTenantIdSchema.make(tenantId),
+  } satisfies CallAuthorization;
+  const submission = {
+    ...prepared.success,
+    ...authorization,
+    channel: 'email',
+    documents: preparation.documents,
+    purpose: request.purpose,
+    recipientRef: yield* publishedRef(binding.recipientRef),
+    recipientRole: binding.role,
+    template: {
+      contentDigest: revision.contentDigest,
+      language: language.language,
+      revisionId: language.pin.revisionId,
+      revisionNumber: language.pin.revisionNumber,
+    },
+    typeId: type.typeId,
+  } satisfies PreparedSubmission;
+  const { legalEntityId } = request.scope;
+  const transport = yield* MessageHandoff;
+  const bound = yield* transport.bind(legalEntityId === undefined ? submission : { ...submission, legalEntityId });
+  return Result.succeed({ authorization, bound });
+});

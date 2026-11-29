@@ -18,7 +18,7 @@ import type { World } from '../support/history-world.ts';
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
-import { answers, kindOf, recoveriesOf, stepWith, stopsOf } from '../support/recovery-world.ts';
+import { answers, attemptsOf, kindOf, recoveriesOf, stepWith, stopsOf } from '../support/recovery-world.ts';
 
 /**
  * [#1409] The document disclosure of the pre-handoff step, on native PostgreSQL as the runtime role and through the REAL scoped
@@ -98,7 +98,7 @@ describe('a message type without documents is exactly what it always was (#1409)
         const { intentId } = yield* decideWith(world, []);
         expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('HANDED_OFF');
         expect(handoff.calls).toHaveLength(1);
-        expect(handoff.calls[0]).not.toHaveProperty('documents');
+        expect(handoff.calls[0]?.documents).toEqual([]);
         expect(world.documents.asked).toEqual([]);
         expect(yield* pinsOf(world, intentId)).toEqual([]);
       }
@@ -130,13 +130,17 @@ describe('a document-bearing type end to end through the worker (#1409)', () => 
         expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('HANDED_OFF');
         expect(handoff.calls[0]?.documents).toEqual([
           {
-            document: {
+            assetRef: assetRef('asset-1'),
+            classification: 'fixture.classification.customer',
+            documentRef: {
               moduleId: 'fixture.documents',
               resourceId: 'doc-1',
               resourceType: 'fixture.documents.document',
             },
             form: 'LINK',
-            link: { assetRef: assetRef('asset-1'), revision: 1 },
+            position: 0,
+            recipientScope: 'ORIGINAL_RECIPIENT',
+            revision: 1,
           },
         ]);
         // the recipient and Privacy gates were asked in the SAME evaluation, before the owner and before the handoff
@@ -159,15 +163,24 @@ describe('a document-bearing type end to end through the worker (#1409)', () => 
   );
 
   it.live(
-    'an ATTACHMENT needs the type approval, the owner approval and the Current recipient and Privacy before it is submitted',
+    '[#1617] an ATTACHMENT the type and its owner approved still reaches no transport: the prepared input carries links only',
     () =>
       Effect.gen(function* attachment() {
         const world = yield* setup([linkType({ documents: policy(true) })]);
         world.documents.assign('doc-1', assetRef('asset-1'));
         const handoff = handoffDouble();
-        const { intentId } = yield* decideWith(world, [{ documentId: 'doc-1', form: 'ATTACHMENT' }]);
-        expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('HANDED_OFF');
-        expect(handoff.calls[0]?.documents?.[0]).toMatchObject({ form: 'ATTACHMENT', link: { revision: 1 } });
+        const { intentId, requestId } = yield* decideWith(world, [{ documentId: 'doc-1', form: 'ATTACHMENT' }]);
+        expect(stoppedReasons(yield* stepWith(world, handoff, intentId))).toEqual([
+          'DOCUMENT_ATTACHMENT_UNSUPPORTED:true',
+        ]);
+        // neither dropped nor turned into a link: nothing is bound, submitted, pinned, attempted or released
+        expect([handoff.bound, handoff.calls, world.release.requests]).toEqual([[], [], []]);
+        expect(yield* pinsOf(world, intentId)).toEqual([]);
+        expect(yield* attemptsOf(world, intentId)).toEqual([]);
+        expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({
+          attention: 'FAILURE',
+          reason: 'DOCUMENT_ATTACHMENT_UNSUPPORTED',
+        });
         expect(world.documents.asked).toEqual([{ kind: 'resolve', subject: 'ATTACHMENT:doc-1' }]);
         // a type that approved only the link never discloses an attachment, and never even asks the owner
         const linkOnly = yield* setup([linkType()]);

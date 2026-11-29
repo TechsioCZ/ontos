@@ -44,7 +44,7 @@ import {
 } from './support/recipient-fixtures.ts';
 import type { OwnerAnswer } from './support/recipient-fixtures.ts';
 import { feedOfDecision, feedSummary } from './support/required-feed.ts';
-import { assessmentSummary, outcomeSummary, revealedAddresses, verdictSummaries } from './support/summaries.ts';
+import { assessmentSummary, outcomeSummary, boundContacts, verdictSummaries } from './support/summaries.ts';
 
 const single = fixtureType();
 
@@ -97,7 +97,7 @@ describe('#1395 Rule: the historical recipient is binding, but Current eligibili
         { outcome: 'recipient-allowed', recipient: 'recipient-a' },
       ]);
       const [first] = evaluated;
-      expect(revealedAddresses(first === undefined ? [] : [first])).toEqual([ORIGINAL_ADDRESS]);
+      expect(boundContacts(first === undefined ? [] : [first])).toEqual(['contact-original']);
       // The source context is evidenced: the occurrence, its revision, the type and the original contact.
       expect(first?.evidence).toMatchObject({
         authorization: 'RECIPIENT_ALLOWED',
@@ -123,7 +123,7 @@ describe('#1395 Rule: the historical recipient is binding, but Current eligibili
         });
         const [first] = yield* run;
 
-        expect(revealedAddresses(first === undefined ? [] : [first])).toEqual([ORIGINAL_ADDRESS]);
+        expect(boundContacts(first === undefined ? [] : [first])).toEqual(['contact-original']);
         // The gate was only ever asked about the original contact; the newer one was never offered or read.
         expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-original']);
         expect(JSON.stringify(gate.queries)).not.toContain('contact-new');
@@ -557,7 +557,7 @@ describe('#1395 Rule: one failing owner check never takes the other recipients d
 
 const evaluateWithMask = (mask: string) =>
   assess(evaluationInput(single, [binding(FIXTURE_ORIGINAL_ROLE, 'recipient-a', 'contact-original')]), {
-    'contact-original': usableWithMask(ORIGINAL_ADDRESS, mask),
+    'contact-original': usableWithMask(mask),
   }).run;
 
 describe('#1395 Rule: a recorded endpoint mask never exposes the protected address (BR-11)', () => {
@@ -566,6 +566,9 @@ describe('#1395 Rule: a recorded endpoint mask never exposes the protected addre
     ['equals it in another case', ORIGINAL_ADDRESS.toUpperCase()],
     ['contains the address', `to: ${ORIGINAL_ADDRESS}`],
     ['reads as a whole address', 'someone@example.test'],
+    // the gates never hold the address, so any word of a mask that reads as a whole address is refused (#1617)
+    ['names a whole address after a label', 'to: a@b.example.test'],
+    ['names a whole address in brackets', 'Holder <a@b.example.test>'],
   ] as const)('a mask that %s is not allowed and is never recorded', ([, mask]) =>
     Effect.gen(function* unsafeMask() {
       const [evaluated] = yield* evaluateWithMask(mask);
@@ -614,7 +617,7 @@ describe('#1395 Rule: Auth and invitation owner bindings cannot be overwritten (
       });
       const [first] = yield* run;
 
-      expect(revealedAddresses(first === undefined ? [] : [first])).toEqual([ORIGINAL_ADDRESS]);
+      expect(boundContacts(first === undefined ? [] : [first])).toEqual(['contact-reset']);
       expect(gate.queries).toHaveLength(1);
       expect(gate.queries[0]?.recipient.recipientRef.resourceId).toBe('account-a');
       expect(gate.queries[0]?.contact.contactRef.resourceId).toBe('contact-reset');
@@ -634,7 +637,7 @@ describe('#1395 Rule: Auth and invitation owner bindings cannot be overwritten (
           recipient: 'account-a',
         });
         // A refusal carries no endpoint at all: there is nothing to retarget and nothing to resend.
-        expect(revealedAddresses(first === undefined ? [] : [first])).toEqual([]);
+        expect(boundContacts(first === undefined ? [] : [first])).toEqual([]);
         expect(first?.evidence.recipientRef.resourceId).toBe('account-a');
       }),
   );
@@ -711,7 +714,7 @@ describe('#1395 Rule: recipient evidence is minimal, safe and immutable (BR-10, 
 
         expect(verdictSummaries([...stoppedVerdicts, ...keptVerdicts])).toMatchObject([
           { assessment: { reason: 'ORIGINAL_CONTACT_CHANGED' }, kind: 'Stopped' },
-          { address: ORIGINAL_ADDRESS, kind: 'Proceed' },
+          { contact: 'contact-original', kind: 'Proceed' },
         ]);
         // Only the original contact was ever asked about; the rebuilt one and its address never surfaced.
         expect(gate.queries.map(({ contact }) => contact.contactRef.resourceId)).toEqual(['contact-original']);

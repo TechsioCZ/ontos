@@ -8,7 +8,7 @@ import type {
   PortalAuthIssuanceSourceResponse,
 } from '@app/portal-auth-contracts/portal-auth-issuance-source';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Data, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Data, Effect, Layer, Option, Schema } from 'effect';
 import type { Duration } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
@@ -20,7 +20,7 @@ import { SourceOccurrenceUnavailable } from '../domain/intake/source-authority-e
 import { RecipientAuthorityUnavailable } from '../domain/recipient/current-gate-errors.ts';
 import { RecipientCurrentGate, RecipientGateVerdict } from '../domain/recipient/current-gate.ts';
 import type { RecipientCurrentGateService, RecipientGateQuery } from '../domain/recipient/current-gate.ts';
-import type { ProtectedEndpoint } from '../domain/recipient/original-binding.ts';
+import type { BoundEndpoint } from '../domain/recipient/original-binding.ts';
 import { CurrentOwnerCall } from './owner-call.ts';
 import type { OwnerCall } from './owner-call.ts';
 
@@ -31,9 +31,9 @@ import type { OwnerCall } from './owner-call.ts';
  * made under the authority of the operation in progress with a FRESH audience-scoped assertion, so no earlier answer is remembered
  * and no credential of Communications' own is used.
  *
- * The Read answers state and binding facts only. It never answers the address, token, one-time code or link, so a usable
- * endpoint built here carries an EMPTY protected value: the handoff transport (step 22) resolves the original address from Auth
- * itself and this adapter never has, stores or invents one.
+ * The Read answers state and binding facts only. It never answers the address, token, one-time code or link, so an endpoint
+ * built here is BOUND only (which contact, and its mask): the address and the secret come from the protected release of one
+ * attempt, and this adapter never has, stores or invents one.
  */
 
 /**
@@ -206,13 +206,7 @@ export const portalAuthRecipientCurrentGateOver = (
       return RecipientGateVerdict.Unusable({ reason: 'ORIGINAL_ENDPOINT_UNUSABLE' });
     }
     // the owner echoes the snapshot it resolved, exactly as the contact binding names it
-    const endpoint: ProtectedEndpoint = {
-      channel: 'email',
-      contactRef: contact.contactRef,
-      mask: original.mask,
-      // Auth never discloses the address over its Read; the handoff transport resolves it from Auth itself
-      value: Redacted.make(''),
-    };
+    const endpoint: BoundEndpoint = { channel: 'email', contactRef: contact.contactRef, mask: original.mask };
     return RecipientGateVerdict.Usable({
       endpoint:
         contact.evidence.kind === 'HISTORICAL_SNAPSHOT'

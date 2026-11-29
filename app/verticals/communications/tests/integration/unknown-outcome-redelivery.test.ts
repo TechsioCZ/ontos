@@ -29,9 +29,9 @@ import { resolveDeadOutboxDelivery } from '../../../../packages/core-runtime/src
 import { makeOutboxRepository } from '../../../../packages/core-runtime/src/outbox/repository.ts';
 import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/runtime.ts';
 import { makeNativeOutboxWorkerFixture } from '../../../../packages/core-runtime/tests/support/outbox-worker-native-fixture.ts';
-import type { ProviderEvidenceCase } from '../../src/domain/handoff/message-handoff.ts';
 import { prepareMessageHandoffWorker } from '../../src/workers/prepare-message-handoff.worker.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
+import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld, requestFor } from '../support/intake-world.ts';
 import { historyOf, intentIdAt } from '../support/history-world.ts';
 import { makeRuntimeDatabase, nativeServices, nextId } from '../support/persistence.fixture.ts';

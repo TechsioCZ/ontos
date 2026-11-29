@@ -4,7 +4,6 @@ import { describe, expect, it } from 'effect-rstest';
 import { communicationRequests } from '../../src/database/schema.ts';
 import { requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
 import { attemptIdOf } from '../../src/domain/intake/identity.ts';
-import type { ProviderEvidenceCase } from '../../src/domain/handoff/message-handoff.ts';
 import { setLanguageMode } from '../../src/services/language-policy-domain.service.ts';
 import {
   deactivateRevision,
@@ -21,6 +20,7 @@ import {
 import { ORIGINAL_ADDRESS, unusable, usable } from '../unit/support/recipient-fixtures.ts';
 import { decideOne, historyOf, intentHistoryOf } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
+import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
 import { intakeWorld, templateBase } from '../support/intake-world.ts';
 import { actorWith, makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { fixtureTemplateTypes } from '../support/template-fixtures.ts';
@@ -74,14 +74,14 @@ describe('Technical Retry of the same Message Intent (#1403)', () => {
         const [first, second] = handoff.calls;
         // the retry is the SAME message: the same intent, tenant, original endpoint, language and pinned template revision
         expect(second).toMatchObject({
+          channel: first?.channel,
           intentId,
-          language: first?.language,
           purpose: first?.purpose,
           recipientRef: first?.recipientRef,
           template: first?.template,
           tenantId: world.tenantId,
         });
-        expect(Redacted.value(second?.endpoint.value ?? Redacted.make(''))).toBe(ORIGINAL_ADDRESS);
+        expect(Redacted.value(second?.to ?? Redacted.make(''))).toBe(ORIGINAL_ADDRESS);
         expect(second?.attemptId).not.toBe(first?.attemptId);
         // a new attempt under the same intent, linked to the proven refusal; the first attempt is untouched
         const attempts = yield* attemptsOf(world, intentId);

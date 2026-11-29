@@ -1,18 +1,18 @@
 import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Match, Option, Ref, Result, Schema } from 'effect';
+import { Effect, Layer, Match, Option, Ref, Schema } from 'effect';
 
 import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { deliveryAttempts, messageIntents } from '../../src/database/schema.ts';
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
 import type { TransactionalMessageType } from '../../src/domain/catalog/message-type.ts';
-import type { PinnedHandoff } from '../../src/domain/handoff/message-handoff.ts';
+import { ProtectedRelease } from '../../src/domain/handoff/protected-release.ts';
+import type { ProtectedReleaseService } from '../../src/domain/handoff/protected-release.ts';
 import { approvedCatalogLayer } from '../../src/domain/intake/message-type-catalog.ts';
 import { RecipientLanguageAuthority } from '../../src/domain/intake/recipient-language.ts';
 import { ProcessingScopeDeclaration } from '../../src/domain/intake/scope-declaration.ts';
 import type { ProcessingScopeDeclarationService } from '../../src/domain/intake/scope-declaration.ts';
-import { renderMessage } from '../../src/domain/language/interpolation.ts';
 import type { RecipientLanguageContext } from '../../src/domain/language/vocabulary.ts';
 import { communicationsOwnerPortsOver } from '../../src/composition/owner-ports.ts';
 import { HandoffStoreUnavailable, processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
@@ -21,7 +21,6 @@ import { actionOwnerCall, underOwnerCall } from '../../src/integrations/owner-ca
 import type { PortalAuthOwnerTransport } from '../../src/integrations/portal-auth-owner.ts';
 import type { PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
 import { setLanguageMode } from '../../src/services/language-policy-domain.service.ts';
-import { pinnedTemplateText } from '../../src/services/template-revision-domain.service.ts';
 import { loadRequestHistory } from '../../src/services/message-history.service.ts';
 import { accessReads, nativeRuntimeClient, visibilityDouble } from './access-reads.ts';
 import type { handoffDouble } from './intake-fixtures.ts';
@@ -48,7 +47,10 @@ import { actorFor, domainFor, fictionalDraft, identity } from './template-fixtur
  *   the declaration the SOURCE would make;
  * - the trusted recipient language, only when a suite asks for `recipientLanguage: 'LABELLED_DOUBLE'`: no owner publishes one
  *   (R-D12), so production establishes none and the language is `cs`;
- * - the Messaging Adapter is `messagingAdapterDouble` (step 22), which only records the handoffs and answers what the test scripts;
+ * - the Messaging Adapter is `messagingAdapterDouble` (step 22), which only records the prepared submissions it is given and
+ *   answers what the test scripts;
+ * - the protected release of the source owner (`protectedRelease`): no owner publishes one yet, so a suite supplies how the
+ *   SOURCE would release the original address and its own slot values;
  * - every Template Revision is the FICTIONAL copy the suite hands to `revisionOf`; no approved copy is implied (R-D1).
  *
  * `ownerPortSources` states, per port, whether it came from production or is a labelled double, so a suite can fail on a
@@ -66,7 +68,11 @@ export { recoveryPolicyOf, resendPolicyOf } from '../../src/domain/catalog/messa
 export type { TransactionalMessageType } from '../../src/domain/catalog/message-type.ts';
 export { buildMessageTypeRegistry, findMessageTypeByPurpose } from '../../src/domain/catalog/registry.ts';
 export { CommunicationPurposeKeySchema, SourceStateKeySchema } from '../../src/domain/catalog/vocabulary.ts';
-export type { PinnedHandoff, ProviderEvidenceCase } from '../../src/domain/handoff/message-handoff.ts';
+export type { PreparedSubmission } from '@app/communications-contracts/prepared-submission';
+export { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
+export type { ProtectedReleaseRequest, ProtectedReleaseService } from '../../src/domain/handoff/protected-release.ts';
+export { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-release-errors.ts';
+export type { ProviderEvidenceCase } from './intake-fixtures.ts';
 export type { PortalAuthOwnerTransport } from '../../src/integrations/portal-auth-owner.ts';
 export type { PrivacyOwnerQuestion, PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
 export { ProcessingScopeUndeclared } from '../../src/domain/intake/scope-declaration-errors.ts';
@@ -117,6 +123,8 @@ export interface SourceOwnerWorldOptions {
 export interface SourceOwnerSeams {
   readonly portalAuth: PortalAuthOwnerTransport;
   readonly producerScope: ProcessingScopeDeclarationService;
+  /** The labelled double of the source owner's protected release; production composes the unavailable one. */
+  readonly protectedRelease: ProtectedReleaseService;
 }
 
 /** Where each owner port of the intake came from. Anything but `PRODUCTION` is a labelled double. */
@@ -124,13 +132,14 @@ export interface OwnerPortSources {
   readonly catalog: 'OVERRIDDEN_FOR_THE_CASE' | 'PRODUCTION';
   readonly documentOwner: 'PRODUCTION_UNAVAILABLE_FORM';
   readonly privacyGate: 'PRODUCTION_ADAPTER_OVER_PRIVACY_TRANSPORT';
+  readonly protectedRelease: 'LABELLED_SOURCE_DOUBLE';
   readonly recipientGate: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT';
   readonly recipientLanguage: 'LABELLED_DOUBLE' | 'PRODUCTION_NOT_ESTABLISHED';
   readonly scopeDeclaration: 'LABELLED_PRODUCER_DOUBLE';
   readonly sourceAuthority: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT';
 }
 
-/** The Messaging Adapter (step 22) double (`messagingAdapterDouble`): it records each pinned handoff and answers what the test scripts. */
+/** The Messaging Adapter (step 22) double (`messagingAdapterDouble`): it records each prepared submission and answers what the test scripts. */
 export type MessagingAdapterDouble = ReturnType<typeof handoffDouble>;
 
 type HistoryAccess = Parameters<typeof accessReads>[1]['access'];
@@ -198,6 +207,7 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
     catalog: options.types === approvedMessageTypes ? 'PRODUCTION' : 'OVERRIDDEN_FOR_THE_CASE',
     documentOwner: 'PRODUCTION_UNAVAILABLE_FORM',
     privacyGate: 'PRODUCTION_ADAPTER_OVER_PRIVACY_TRANSPORT',
+    protectedRelease: 'LABELLED_SOURCE_DOUBLE',
     recipientGate: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
     recipientLanguage: languageIsDouble ? 'LABELLED_DOUBLE' : 'PRODUCTION_NOT_ESTABLISHED',
     scopeDeclaration: 'LABELLED_PRODUCER_DOUBLE',
@@ -241,6 +251,7 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
           ? [Layer.succeed(RecipientLanguageAuthority, { languageOf: () => Ref.get(languageRef) })]
           : []),
         Layer.succeed(ProcessingScopeDeclaration, seams.producerScope),
+        Layer.succeed(ProtectedRelease, seams.protectedRelease),
         NodeCrypto.layer,
       );
     const runner = intakeRunnerOver(database, portsFor(options.types));
@@ -260,37 +271,6 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
         ),
     };
   };
-
-  /**
-   * The pinned revision of a handoff rendered by the REAL generic renderer, its owner-rendered slot left in place for the
-   * source owner to complete; none when the revision is missing or the renderer refuses it.
-   */
-  const renderPinned = (
-    message: PinnedHandoff,
-    rendering: { readonly allowedOrigins: readonly string[]; readonly ownerSlot: string },
-  ) =>
-    database
-      .withPort(message.tenantId, (port) => pinnedTemplateText(port, message.template))
-      .pipe(
-        Effect.map(
-          Option.flatMap((revision) =>
-            Result.getSuccess(
-              renderMessage({
-                contract: [{ kind: 'owner-rendered', name: rendering.ownerSlot }],
-                language: message.language,
-                linkPolicy: { allowedOrigins: [...rendering.allowedOrigins] },
-                template: {
-                  body: revision.body,
-                  optionalPlaceholders: revision.optionalPlaceholders,
-                  requiredPlaceholders: revision.requiredPlaceholders,
-                  subject: revision.subject,
-                },
-                values: {},
-              }),
-            ),
-          ),
-        ),
-      );
 
   /** The safe history record of a request of the Tenant, as an owner-internal read; never a public Read. */
   const historyOfRequest = (requestId: string) =>
@@ -366,7 +346,6 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
     /** The message intents of the Tenant, as the runtime role reads them. */
     intentRows: database.inTenant(tenantId, (transaction) => transaction.select().from(messageIntents)),
     ownerPortSources,
-    renderPinned,
     replaceTemplate,
     setTrustedLanguage,
     tenantId,

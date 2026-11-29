@@ -1,4 +1,5 @@
 import { Effect } from 'effect';
+import type { Redacted } from 'effect';
 
 import type { CommunicationResourceRef, MessageTypeId, RecipientRole } from '../domain/catalog/vocabulary.ts';
 import { assessDocumentDisclosure, DocumentDisclosure, stopIsProven } from '../domain/documents/disclosure.ts';
@@ -49,7 +50,13 @@ export interface DocumentStepInput {
 
 export type DocumentVerdict =
   /** Every document may travel: `existing` keep their stored pin and `toPin` are the owner's first answer, to store before the handoff. */
-  | { readonly existing: readonly DocumentPin[]; readonly kind: 'CLEARED'; readonly toPin: readonly DocumentPin[] }
+  | {
+      readonly existing: readonly DocumentPin[];
+      readonly kind: 'CLEARED';
+      /** Transient values for owner slots of the body that a document owner fills; never stored. */
+      readonly slotValues?: readonly { readonly slot: string; readonly value: Redacted.Redacted }[];
+      readonly toPin: readonly DocumentPin[];
+    }
   | { readonly kind: 'STOPPED'; readonly reasons: readonly RecoveryStopReason[] };
 
 export const documentStopOf = (reason: DocumentStopReason): RecoveryStopReason => ({

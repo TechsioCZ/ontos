@@ -1,6 +1,6 @@
 import { PortalAuthIssuanceSourceStateSchema } from '@app/portal-auth-contracts/portal-auth-issuance-source';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { Duration, Effect, Fiber, Redacted, Schema } from 'effect';
+import { Duration, Effect, Fiber, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -255,9 +255,9 @@ describe('The Portal Auth recipient Current gate (#1395 BR-03)', () => {
         const { endpoint } = verdict;
         expect(endpoint.mask).toBe('h***@example.test');
         expect(endpoint.channel).toBe('email');
-        // the address is never disclosed over the Read, so the protected value is empty and the mask hides nothing it names
-        expect(Redacted.value(endpoint.value)).toBe('');
-        expect(endpointMaskIsSafe(endpoint)).toBe(true);
+        // the address is never disclosed over the Read, so the endpoint is BOUND only: there is no address field to fill
+        expect(Object.keys(endpoint).toSorted()).toEqual(['channel', 'contactRef', 'mask', 'snapshotRef']);
+        expect(endpointMaskIsSafe(endpoint.mask)).toBe(true);
         // the owner echoes the original contact and the snapshot it resolved
         expect(endpoint.contactRef.resourceId).toBe('pa-1');
         expect(endpoint.snapshotRef?.resourceId).toBe('pa-1');

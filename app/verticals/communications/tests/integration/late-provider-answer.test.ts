@@ -4,6 +4,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { privacyAllowed, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { decideOne, historyOf, intentHistoryOf, targetOf } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
+import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
 import { intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import {
@@ -21,7 +22,6 @@ import {
 } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import type { World } from '../support/history-world.ts';
-import type { ProviderEvidenceCase } from '../../src/domain/handoff/message-handoff.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from '../../src/handoff/handoff-lease.ts';
 
 /** When the labelled step 22 double claims its reconciliation happened: informational only, never an order. */

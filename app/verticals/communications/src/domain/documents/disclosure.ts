@@ -29,6 +29,8 @@ import type { DisclosureRecipientScope, DocumentForm, DocumentPolicy } from './d
 export const DocumentStopReasonSchema = Schema.Literals([
   'ATTACHMENT_NOT_APPROVED_FOR_TYPE',
   'DOCUMENT_ASSET_NOT_CORE_MEDIA',
+  // the prepared transport input carries link references only, so an attachment is never handed off, dropped or converted
+  'DOCUMENT_ATTACHMENT_UNSUPPORTED',
   'DOCUMENT_CLASSIFICATION_MISMATCH',
   'DOCUMENT_MEDIA_UNAVAILABLE',
   'DOCUMENT_NOT_APPROVED_FOR_TYPE',

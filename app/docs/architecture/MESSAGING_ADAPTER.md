@@ -74,11 +74,35 @@ Proof: `packages/email-delivery/tests/unit`, and for redirects through the real 
     passes that credential): Auth hands them to Communications, which submits nothing today
     (`api/portal-auth/provider/communications-email-delivery.ts`). The route follows the credential
     (#1681).
-- Communications imports the package for types only. Its production handoff is
+- Communications imports the package for types only. Its production composition has no protected
+  release (`unavailableProtectedReleaseLayer`), so a message stops in preparation, and its handoff is
   `unavailableMessageHandoffLayer`, which answers `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`
   (`verticals/communications/src/composition/owner-ports.ts`).
 - Lean Core, staff Auth and the Shell neither depend on nor import the package
   (`scripts/tests/communications-core-absence.test.mts`).
+
+## The handoff boundary (#1617)
+
+Communications prepares and releases; the adapter validates and submits. The published types are in
+`@app/communications-contracts/prepared-submission`; the published answer is `MessageHandoffResult`.
+
+1. Communications asks every Current gate, then the source owner's protected release for the original
+   address and the owner's own values for exactly the next attempt id and template content digest.
+2. It checks the release against the bound recipient and endpoint, renders the pinned revision and
+   fills the owner slots. A refusal, a mismatch or an incomplete release is a pre-handoff stop: no
+   attempt exists and the transport is never asked.
+3. `MessageTransport.bind` takes the `PreparedSubmission` without I/O and returns either a `submit`
+   handle bound to that content, or `NOT_SUBMITTED` with its result. Communications records the
+   attempt first; a `NOT_SUBMITTED` result is recorded in the same transaction.
+4. `submit` takes only Tenant, intent and attempt. Other identities reach no provider
+   (`NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`).
+
+The prepared input is protected content in memory. It has no Schema and must never reach an outbox,
+Action, HTTP payload, stored row, log, span or error. It carries documents as link references only; a
+cleared attachment stops with `DOCUMENT_ATTACHMENT_UNSUPPORTED`.
+
+Proof, with labelled doubles for the transport and the release (not provider evidence):
+`verticals/communications/tests/integration/prepared-submission-handoff.test.ts`.
 
 ## What the demo dispatcher keeps to itself (#1615)
 
@@ -253,7 +277,7 @@ below.
 
 | Communications handoff outcome                            | What it proves                | Next submission                                                       |
 | --------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------- |
-| `NOT_ATTEMPTED` `NO_ADAPTER_CONFIGURED`                   | Nothing was submitted         | The same intent may continue when it is evaluated again               |
+| `NOT_ATTEMPTED`                                           | Nothing was submitted         | The same intent may continue when it is evaluated again               |
 | `UNAVAILABLE` `configuration`                             | No request was made           | The same. An adapter may answer this only before any request          |
 | `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`               | The provider was not asked    | Halted                                                                |
 | `REJECTED`                                                | The provider refused          | Only `rate_limited` under an approved recovery rule; otherwise halted |
@@ -339,14 +363,14 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 
 | Gap                                                                                                                                                                         | Issue                         |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| The adapter's input is private to Communications and carries no content or call authority                                                                                   | #1617                         |
 | No adapter translates transport answers into `MessageHandoffOutcome`; production composes the unavailable one                                                               | #1619, #1649                  |
 | The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                    | Product owner decision, #1605 |
-| Content and the Auth link or code are not released; the original address reaches only the handoff port, which has no transport                                              | #1618, #1631 to #1636         |
+| No source owner publishes a protected release, so no address, Auth link or code is released and nothing is prepared                                                         | #1618, #1632, #1633           |
 | No process calls the observation ingest as the adapter workload, and no credential is set for it                                                                            | #1622                         |
 | One process-wide key, sender and endpoint; no tenant or account binding                                                                                                     | #1638                         |
 | A missing sender is reported as the configuration reason `api_key`                                                                                                          | #1638                         |
 | A key or API key with a character outside Latin-1 passes the checks. On Node no request is made and the outcome reads as unknown; on Workers the request is sent            | #1643, #1649                  |
+| The call authority is only the bound handle; no committed call permit exists                                                                                                | #1656                         |
 | No provider, account or environment is stored with the attempt before the call                                                                                              | #1641, #1656                  |
 | No attempt-scoped idempotency key and no stored digest of what was sent                                                                                                     | #1643                         |
 | The Auth route follows the presence of the relay credential: no pinned route, no guard against a second send                                                                | #1681                         |

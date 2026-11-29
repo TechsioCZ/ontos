@@ -85,6 +85,7 @@ describe('The Auth -> Communications suites decide on the production owner ports
           catalog: 'PRODUCTION',
           documentOwner: 'PRODUCTION_UNAVAILABLE_FORM',
           privacyGate: 'PRODUCTION_ADAPTER_OVER_PRIVACY_TRANSPORT',
+          protectedRelease: 'LABELLED_SOURCE_DOUBLE',
           recipientGate: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
           recipientLanguage: 'PRODUCTION_NOT_ESTABLISHED',
           scopeDeclaration: 'LABELLED_PRODUCER_DOUBLE',

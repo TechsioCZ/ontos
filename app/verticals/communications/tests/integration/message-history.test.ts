@@ -726,7 +726,7 @@ describe('Truthful message history on native PostgreSQL (#1402)', () => {
         yield* step(world, handoff, first.intentId);
         yield* step(world, handoff, second.intentId);
         // both profiles really share ONE e-mail address
-        expect(new Set(handoff.calls.map((call) => Redacted.value(call.endpoint.value))).size).toBe(1);
+        expect(new Set(handoff.calls.map((call) => Redacted.value(call.to))).size).toBe(1);
         const firstAttempt = yield* attemptAt(world, first.intentId);
         const secondAttempt = yield* attemptAt(world, second.intentId);
         const observedAt = yield* minutesFromNow(5);

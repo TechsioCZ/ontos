@@ -12,7 +12,7 @@ import { checkBoundRecipient, evaluatedRecipientOf, GATE_CONCURRENCY } from './a
 import type { RecipientCurrentGate } from './current-gate.ts';
 import type { EvaluatedRecipient, RecipientEvaluationInput } from './assess-recipients.ts';
 import { contactBindingKey } from './original-binding.ts';
-import type { OriginalRecipientBinding, ProtectedEndpoint } from './original-binding.ts';
+import type { BoundEndpoint, OriginalRecipientBinding } from './original-binding.ts';
 import { RecipientAssessment } from './recipient-assessment.ts';
 import type { NotAllowedReason, RecipientAssessmentCase } from './recipient-assessment.ts';
 import { groupStoppedEvidenceOf } from './recipient-evidence.ts';
@@ -103,9 +103,9 @@ export type HandoffVerdictCase = Data.TaggedEnum<{
   AlreadyHandedOff: { readonly identity: MessageIntentIdentity; readonly reconciliationRequired: boolean };
   /** Individually allowed, but its approved indivisible group cannot complete, so nothing is handed off. */
   GroupStopped: { readonly evidence: RecipientEvidence; readonly identity: MessageIntentIdentity };
-  /** The original endpoint may be handed off now. `endpoint` is protected and never stored. */
+  /** The original endpoint may be handed off now. `endpoint` is bound, without an address. */
   Proceed: {
-    readonly endpoint: ProtectedEndpoint;
+    readonly endpoint: BoundEndpoint;
     readonly evidence: RecipientEvidence;
     readonly identity: MessageIntentIdentity;
   };

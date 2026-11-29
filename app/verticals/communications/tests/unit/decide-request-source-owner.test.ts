@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Effect, Layer, Option, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationOutcome } from '../../src/domain/catalog/decision.ts';
@@ -209,7 +209,6 @@ describe('Every stored reason is of the closed stop vocabulary (#1401)', () => {
                 contactRef: query.contact.contactRef,
                 contactRevision: 1,
                 mask: 'p***',
-                value: Redacted.make('+420000000000'),
               },
             }),
           ),

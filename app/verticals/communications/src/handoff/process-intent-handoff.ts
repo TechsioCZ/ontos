@@ -1,5 +1,7 @@
 import { CommunicationRequestSchema } from '@app/communications-contracts/communication-request';
 import { MessageHandoffResultSchema } from '@app/communications-contracts/message-handoff';
+import type { MessageHandoffResult } from '@app/communications-contracts/message-handoff';
+import type { BoundSubmission, CallAuthorization } from '@app/communications-contracts/prepared-submission';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { Clock, Data, DateTime, Duration, Effect, Exit, Match, Option, Result, Schema } from 'effect';
 
@@ -13,12 +15,10 @@ import {
   CommunicationResourceRefSchema,
   MessageTypeIdSchema,
 } from '../domain/catalog/vocabulary.ts';
-import { MessageHandoff } from '../domain/handoff/message-handoff.ts';
-import type { PinnedHandoff, ProviderEvidence } from '../domain/handoff/message-handoff.ts';
 import { recoveryPolicyOf } from '../domain/catalog/message-type.ts';
 import { templateContractOf } from '../domain/catalog/template-contract.ts';
-import { DocumentPinSchema, pinnedDocumentOf, samePin } from '../domain/documents/document-pin.ts';
-import type { DocumentPin, PinnedDocument } from '../domain/documents/document-pin.ts';
+import { DocumentPinSchema, samePin } from '../domain/documents/document-pin.ts';
+import type { DocumentPin } from '../domain/documents/document-pin.ts';
 import type { DocumentReference } from '../domain/documents/document-reference.ts';
 import { attemptMayHaveLeft } from '../domain/history/delivery-result.ts';
 import { stopReasonCodeOf } from '../domain/history/timeline.ts';
@@ -34,6 +34,7 @@ import { ProcessingScopeSchema } from '../domain/privacy/processing-scope.ts';
 import { HandoffFact, MessageHandoffDecision, SourceCurrentness } from '../domain/privacy/suppression.ts';
 import type { SourceCurrentnessCase, SuppressionReason } from '../domain/privacy/suppression.ts';
 import { OriginalRecipientBindingSchema } from '../domain/recipient/original-binding.ts';
+import type { BoundEndpoint } from '../domain/recipient/original-binding.ts';
 import { HandoffPinSchema } from '../domain/recipient/recheck-before-handoff.ts';
 import { assessAttemptHistory, confirmContinuation } from '../domain/recovery/retry-eligibility.ts';
 import type { Continuation, HistoryAssessment } from '../domain/recovery/retry-eligibility.ts';
@@ -58,9 +59,12 @@ import { storeUnavailable } from './handoff-errors.ts';
 import type { HandoffStoreUnavailable } from './handoff-errors.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from './handoff-lease.ts';
 import { OwnerUnavailableRetryDue } from './owner-unavailable-retry-due.ts';
+import { askRelease, bindPreparedSubmission, preparedLinksOf } from './prepare-submission.ts';
+import type { AttemptContent, SubmissionPreparation } from './prepare-submission.ts';
+import { withOwnerReading } from '../integrations/owner-reading.ts';
 import { languagePolicyPortOverRoutines, readTemplatePortOverRoutines } from '../persistence/snapshot-ports.ts';
 import { verifyLanguageForHandoff } from '../services/language-selection.service.ts';
-import type { TemplateReadPortContract } from '../services/template-revision-port.service.ts';
+import type { TemplateReadPortContract, TemplateRevisionRecord } from '../services/template-revision-port.service.ts';
 import { pinnedTemplateText } from '../services/template-revision-domain.service.ts';
 
 /**
@@ -71,9 +75,13 @@ import { pinnedTemplateText } from '../services/template-revision-domain.service
  * 2. it asks every Current gate again NOW (approved type, language and template pin, source validity, the ORIGINAL
  *    recipient and endpoint, Privacy for the exact stored scope); a retained ALLOWED is never an input;
  * 3. any stop is recorded with its reasons and nothing is handed off;
- * 4. otherwise the delivery attempt is recorded BEFORE the handoff is called, so a crash after the call leaves
+ * 4. otherwise the source owner releases the address and its own values for exactly the next attempt, the message is prepared
+ *    from the pinned revision and the Messaging Adapter binds it (#1617). A release that is not exactly the bound one, or
+ *    leaves the message incomplete, stops here, before any attempt;
+ * 5. then the delivery attempt is recorded BEFORE the transport is asked to submit, so a crash after the call leaves
  *    evidence that an effect may exist and no later processing resends blindly (I-09). A second worker that finds the
- *    attempt never calls out; an attempt without a provider answer stays unresolved until reconciliation.
+ *    attempt never calls out; an attempt without a provider answer stays unresolved until reconciliation. A transport that
+ *    proves it submits nothing is recorded in the very transaction that began the attempt.
  *
  * RECOVERY (#1403). The same step is the only entry of Technical Retry, and every delivery of it is a fresh evaluation, so
  * nothing runs on a clock: Core redelivering the message (also its technical redrive, which is not a new send approval) or
@@ -148,14 +156,14 @@ export type LateAnswerRecord = typeof LateAnswerRecordSchema.Type;
 
 export type HandoffProcessing =
   | {
-      readonly evidence: ProviderEvidence;
+      readonly evidence: MessageHandoffResult;
       readonly followUp: HandoffFollowUp;
       readonly intentId: string;
       readonly kind: 'HANDED_OFF';
     }
   /** The provider answered AFTER its attempt was closed by reconciliation: never swallowed, and never a reason to send again. */
   | {
-      readonly evidence: ProviderEvidence;
+      readonly evidence: MessageHandoffResult;
       readonly intentId: string;
       readonly kind: 'LATE_ANSWER';
       readonly recorded: LateAnswerRecord;
@@ -340,13 +348,12 @@ interface StepInput {
   readonly tenantId: string;
 }
 
-/** What every gate allowed: the original endpoint to call with, and the pins the provider is told. */
+/** What every gate allowed: the original endpoint as bound, without an address. */
 interface Cleared {
+  readonly decisionRequest: AttemptContent['decisionRequest'];
   /** The documents the source named, as references: the document step turns them into pins AFTER the gates (#1409). */
   readonly documentRefs: readonly DocumentReference[];
-  readonly endpoint: PinnedHandoff['endpoint'];
-  readonly language: typeof SelectedLanguageDecisionSchema.Type;
-  readonly recipientRef: PinnedHandoff['recipientRef'];
+  readonly endpoint: BoundEndpoint;
 }
 
 type GateVerdict = { readonly cleared: Cleared } | { readonly reasons: readonly StopReason[] };
@@ -354,7 +361,8 @@ type GateVerdict = { readonly cleared: Cleared } | { readonly reasons: readonly 
 /**
  * The pinned revision rendered against the approved type's template contract (#1399): a missing required value, a value of
  * the wrong kind, a link outside the owner's policy, a secret slot in the subject or a required secret slot that never
- * reaches the message each stop the handoff with their own closed cause. Nothing is sent and nothing is stored here.
+ * reaches the message each stop the handoff with their own closed cause. Nothing is sent and nothing is stored here; the
+ * checked revision is what the preparation of the attempt renders.
  */
 const renderGate = Effect.fn('Communications.renderGate')(function* checkRender(
   templates: TemplateReadPortContract,
@@ -363,7 +371,7 @@ const renderGate = Effect.fn('Communications.renderGate')(function* checkRender(
 ) {
   const revision = yield* pinnedTemplateText(templates, language.pin);
   if (Option.isNone(revision)) {
-    return Option.some(own('TEMPLATE_PIN', 'pinned_template_revision_unavailable', true));
+    return Result.fail(own('TEMPLATE_PIN', 'pinned_template_revision_unavailable', true));
   }
   const rendered = renderPinnedRevision({
     contract: templateContractOf(type),
@@ -371,8 +379,8 @@ const renderGate = Effect.fn('Communications.renderGate')(function* checkRender(
     revision: revision.value,
   });
   return Result.isFailure(rendered)
-    ? Option.some(own('TEMPLATE_CONTENT', rendered.failure.code, true))
-    : Option.none<StopReason>();
+    ? Result.fail(own('TEMPLATE_CONTENT', rendered.failure.code, true))
+    : Result.succeed(revision.value);
 });
 
 /** The language and template pin, verified over one consistent snapshot read in this scope, then rendered safely. */
@@ -391,11 +399,11 @@ const languageGate = Effect.fn('Communications.languageGate')(function* checkLan
       result.outcome === 'proceed'
         ? renderGate(templates, type, language)
         : Effect.succeed(
-            Option.some(own('LANGUAGE_GATE', result.reason, result.reason !== 'language_policy_unreadable')),
+            Result.fail(own('LANGUAGE_GATE', result.reason, result.reason !== 'language_policy_unreadable')),
           ),
     ),
     Effect.catchTags({
-      TemplatePinBlocked: (blocked) => Effect.succeed(Option.some(own('TEMPLATE_PIN', blocked.code, true))),
+      TemplatePinBlocked: (blocked) => Effect.succeed(Result.fail(own('TEMPLATE_PIN', blocked.code, true))),
       TemplateStoreUnavailable: (cause) =>
         Effect.fail(storeUnavailable('The template revisions could not be verified', cause)),
     }),
@@ -407,6 +415,8 @@ interface OpenPins {
   readonly binding: typeof OriginalRecipientBindingSchema.Type;
   readonly language: typeof SelectedLanguageDecisionSchema.Type;
   readonly request: typeof CommunicationRequestSchema.Type;
+  /** The pinned revision the local gates loaded and checked. */
+  readonly revision: TemplateRevisionRecord;
   readonly scope: typeof ProcessingScopeSchema.Type;
   readonly type: TransactionalMessageType;
 }
@@ -447,10 +457,10 @@ const localGates = Effect.fn('Communications.localGates')(function* gates(
   if (Option.isNone(pins)) {
     return { reasons: [own('PIN_UNREADABLE', 'STORED_PIN_INVALID', true)] } satisfies LocalGate;
   }
-  const languageStop = yield* languageGate(invoker, pins.value.language, type.value);
-  return Option.isSome(languageStop)
-    ? ({ reasons: [languageStop.value] } satisfies LocalGate)
-    : ({ open: { ...pins.value, type: type.value } } satisfies LocalGate);
+  const revision = yield* languageGate(invoker, pins.value.language, type.value);
+  return Result.isFailure(revision)
+    ? ({ reasons: [revision.failure] } satisfies LocalGate)
+    : ({ open: { ...pins.value, revision: revision.success, type: type.value } } satisfies LocalGate);
 });
 
 /**
@@ -459,13 +469,13 @@ const localGates = Effect.fn('Communications.localGates')(function* gates(
  * owner may wait for it. Nothing here is transactional: what must be (a second caller, a stop, an attempt) is decided
  * again by the routines of the next scoped transaction.
  */
-const ownerGates = Effect.fn('Communications.ownerGates')(function* gates(
+const askOwners = Effect.fn('Communications.ownerGates')(function* gates(
   document: IntentDocument,
   pins: OpenPins,
   group: HandoffGroup,
 ) {
   const { intent } = document;
-  const { binding, language, request, scope, type } = pins;
+  const { binding, request, scope, type } = pins;
   const input = yield* decodeIntakeInput(request);
   const facts = yield* (yield* SourceOccurrenceAuthority).read(input.decisionRequest).pipe(Effect.option);
   if (Option.isNone(facts)) {
@@ -529,14 +539,18 @@ const ownerGates = Effect.fn('Communications.ownerGates')(function* gates(
   return MessageHandoffDecision.$match(decision, {
     AlreadyHandedOff: (): GateVerdict => ({ reasons: [own('HANDOFF_INDETERMINATE', 'UNEXPECTED_HANDED_OFF', false)] }),
     Proceed: ({ endpoint }): GateVerdict => ({
-      cleared: { documentRefs: input.documents, endpoint, language, recipientRef: binding.recipientRef },
+      cleared: { decisionRequest: input.decisionRequest, documentRefs: input.documents, endpoint },
     }),
     ReconciliationRequired: (): GateVerdict => ({ reasons: [own('HANDOFF_INDETERMINATE', 'EFFECT_UNKNOWN', false)] }),
     Suppressed: ({ reasons }): GateVerdict => ({ reasons: reasons.map(asStopReason) }),
   });
 });
 
-const finishState = (evidence: ProviderEvidence) =>
+/** The Current owner gates as ONE reading: whatever is asked in it is asked for this recipient, now. */
+const ownerGates = (document: IntentDocument, pins: OpenPins, group: HandoffGroup) =>
+  askOwners(document, pins, group).pipe(withOwnerReading({ recipientRef: pins.binding.recipientRef }));
+
+const finishState = (evidence: MessageHandoffResult) =>
   Match.value(evidence.outcome).pipe(
     Match.when({ kind: 'ACCEPTED' }, () => 'ACCEPTED' as const),
     Match.when({ kind: 'REJECTED' }, () => 'REJECTED' as const),
@@ -548,16 +562,25 @@ const finishState = (evidence: ProviderEvidence) =>
     Match.orElse(() => 'UNAVAILABLE' as const),
   );
 
-const echoes = (evidence: ProviderEvidence, message: PinnedHandoff) =>
-  evidence.tenantId === message.tenantId &&
-  evidence.intentId === message.intentId &&
-  evidence.attemptId === message.attemptId;
-
 /**
  * Whether an answer meets the published handoff contract. A certain failure (`MESSAGE_INVALID`) is stored only with the proof the
  * contract demands; an answer that is not a contract answer at all is an unreadable one, never a guess, so it ends INDETERMINATE.
  */
 const answersContract = Schema.is(MessageHandoffResultSchema);
+
+const indeterminate = (
+  { attemptId, intentId, tenantId }: CallAuthorization,
+  reason: 'response_invalid' | 'timeout' | 'transport',
+): MessageHandoffResult => ({ attemptId, intentId, outcome: { kind: 'INDETERMINATE', reason }, tenantId });
+
+/** The adapter's answer, only when it is a contract answer bound to exactly the attempt it was asked about. */
+const answerFor = (call: CallAuthorization, answer: MessageHandoffResult): MessageHandoffResult =>
+  answer.tenantId === call.tenantId &&
+  answer.intentId === call.intentId &&
+  answer.attemptId === call.attemptId &&
+  answersContract(answer)
+    ? answer
+    : indeterminate(call, 'response_invalid');
 
 /**
  * The handoff call. Whatever comes back, or does not, is data: a defect, an interruption, an answer bound to another
@@ -569,36 +592,36 @@ const answersContract = Schema.is(MessageHandoffResultSchema);
  * still answer, which is exactly what reconciliation relies on before it closes a PREPARED attempt (`handoff-lease.ts`).
  */
 const callHandoff = Effect.fn('Communications.callHandoff')(function* call(
-  message: PinnedHandoff,
+  submit: BoundSubmission['submit'],
+  authorization: CallAuthorization,
   remainingMs: number,
 ) {
-  const handoff = yield* MessageHandoff;
-  const indeterminate = (reason: 'response_invalid' | 'timeout' | 'transport'): ProviderEvidence => ({
-    attemptId: message.attemptId,
-    intentId: message.intentId,
-    outcome: { kind: 'INDETERMINATE', reason },
-    tenantId: message.tenantId,
-  });
-  const exit = yield* Effect.suspend(() => handoff.handoff(message)).pipe(
+  const exit = yield* Effect.suspend(() => submit(authorization)).pipe(
     Effect.timeoutOrElse({
       duration: Duration.millis(Math.max(0, remainingMs)),
-      orElse: () => Effect.succeed(indeterminate('timeout')),
+      orElse: () => Effect.succeed(indeterminate(authorization, 'timeout')),
     }),
     Effect.exit,
   );
-  if (Exit.isFailure(exit)) {
-    return indeterminate('transport');
-  }
-  return echoes(exit.value, message) && answersContract(exit.value) ? exit.value : indeterminate('response_invalid');
+  return Exit.isFailure(exit) ? indeterminate(authorization, 'transport') : answerFor(authorization, exit.value);
 });
 
-/** What the first phase decided: stop, skip, or "this caller owns the one attempt and may call the provider". */
+/** What the first phases decided: stop or skip, or "this caller owns the one attempt". */
 type Prepared =
   | HandoffProcessing
+  /** The attempt is committed and PREPARED: this caller, and only this caller, may ask the bound transport to submit. */
   | {
       readonly attemptId: typeof DeliveryAttemptIdSchema.Type;
-      readonly kind: 'READY';
-      readonly message: Omit<PinnedHandoff, 'attemptId'>;
+      readonly authorization: CallAuthorization;
+      /** The binding and the submit handle, in memory only. */
+      readonly bound: BoundSubmission;
+      readonly kind: 'BOUND';
+    }
+  /** The transport proved it submits nothing, and that answer is already committed with the attempt. */
+  | {
+      readonly attemptId: typeof DeliveryAttemptIdSchema.Type;
+      readonly kind: 'NOT_SUBMITTED';
+      readonly processing: HandoffProcessing;
     };
 
 /** The reason a second caller does not own the attempt: an earlier caller stopped, or began, or finished it. */
@@ -745,28 +768,98 @@ const pinDocuments = Effect.fn('Communications.pinDocuments')(function* pin(
     : ({ kind: 'DIVERGED' } as const);
 });
 
-const byPosition = (left: DocumentPin, right: DocumentPin) => left.position - right.position;
+/**
+ * An ACCEPTED answer as the one fact of the history that proves a presence: appended, never an edit of the closed attempt.
+ * Any other answer adds nothing the closed attempt does not already say.
+ */
+const recordLateAnswer = Effect.fn('Communications.recordLateAnswer')(function* record(
+  invoker: ScopedRoutineInvoker,
+  evidence: MessageHandoffResult,
+) {
+  const { outcome } = evidence;
+  if (outcome.kind !== 'ACCEPTED') {
+    return 'NO_NEW_PROOF' as const satisfies LateAnswerRecord;
+  }
+  const observation = yield* Schema.decodeUnknownEffect(ProviderObservationInputSchema)({
+    attemptId: evidence.attemptId,
+    evidence: { basis: 'PROVIDER_EVENT', kind: 'ACCEPTANCE_PROVEN' },
+    intentId: evidence.intentId,
+    observationKey: `submission-answer.${evidence.attemptId}`,
+    observedAt: DateTime.formatIso(yield* DateTime.now),
+    providerKey: outcome.providerKey,
+    providerRef: outcome.providerRef,
+    tenantId: evidence.tenantId,
+  }).pipe(Effect.option);
+  if (Option.isNone(observation)) {
+    return 'NOT_RECORDED';
+  }
+  const recorded = yield* ingestProviderObservation(invoker, observation.value);
+  return recorded === 'RECORDED' || recorded === 'DUPLICATE' ? 'ACCEPTANCE_OBSERVED' : 'NOT_RECORDED';
+});
 
-/** Phase 1c (scoped, short): the next attempt of a message every gate cleared; the routine re-checks everything transactional. */
+/**
+ * Phase 3 (scoped): commits what the provider answered. The answer of the finish routine is NEVER swallowed. When the attempt
+ * is no longer PREPARED (a reconciliation closed it as an unanswered INDETERMINATE while the call was in flight, or after the
+ * call outlived its lease) the provider's own answer is still the truth: an ACCEPTED answer is appended as an acceptance
+ * observation in the same transaction, which makes the intent accepted (or contradictory) and so blocks every later send; no
+ * answer ever begins an attempt. Any other late answer adds nothing the closed attempt does not already say (an unknown effect).
+ */
+const finishAttempt = Effect.fn('Communications.finishAttempt')(function* finish(
+  invoker: ScopedRoutineInvoker,
+  attemptId: typeof DeliveryAttemptIdSchema.Type,
+  evidence: MessageHandoffResult,
+  intentId: typeof MessageIntentIdSchema.Type,
+) {
+  const rows = yield* invoker
+    .invoke(workerFinishAttemptRoutine, [attemptId, finishState(evidence), { ...evidence.outcome }])
+    .pipe(Effect.mapError((cause) => storeUnavailable('The provider evidence could not be recorded', cause)));
+  const { outcome } = yield* documentOf(rows, FinishAnswerSchema, 'The delivery attempt finish answer was unreadable');
+  if (outcome === 'FINISHED') {
+    return { evidence, followUp: 'NONE', intentId, kind: 'HANDED_OFF' } satisfies HandoffProcessing;
+  }
+  if (outcome === 'MISSING') {
+    return yield* storeUnavailable('The delivery attempt to finish no longer exists');
+  }
+  return {
+    evidence,
+    intentId,
+    kind: 'LATE_ANSWER',
+    recorded: yield* recordLateAnswer(invoker, evidence),
+  } satisfies HandoffProcessing;
+});
+
+/** What the phases before the transaction established about the next attempt. */
+interface AttemptPlan {
+  readonly attemptNumber: number;
+  readonly continuation: Extract<Continuation, { readonly kind: 'BEGIN_FIRST' | 'BEGIN_RETRY' }>;
+  readonly preparation: SubmissionPreparation;
+  /** The documents whose first pin is stored together with the attempt. */
+  readonly toPin: readonly DocumentPin[];
+}
+
+/**
+ * Phase 1c (scoped, short): the release is checked and the message prepared and bound, then the stop or the next attempt of a
+ * message every gate cleared is recorded; the routine re-checks everything transactional. Nothing here does I/O but the store.
+ */
 const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
-  input: StepInput,
   invoker: ScopedRoutineInvoker,
   document: IntentDocument,
-  cleared: Cleared,
-  continuation: Extract<Continuation, { readonly kind: 'BEGIN_FIRST' | 'BEGIN_RETRY' }>,
-  documents: Extract<DocumentVerdict, { readonly kind: 'CLEARED' }>,
+  plan: AttemptPlan,
 ) {
-  const { intentId } = input;
+  const { attemptNumber, continuation, preparation } = plan;
+  const { attemptId, intentId } = preparation.content;
+  // the content is fixed in the bound handle before anything is committed
+  const prepared = yield* bindPreparedSubmission(preparation);
+  if (Result.isFailure(prepared)) {
+    return (yield* stopIntent(invoker, document, [prepared.failure])) satisfies Prepared;
+  }
+  const { authorization, bound } = prepared.success;
   // the pins are committed together with the attempt, BEFORE the provider is asked, so no handoff names an unpinned document
-  const pinning = yield* pinDocuments(invoker, intentId, documents.toPin);
+  const pinning = yield* pinDocuments(invoker, intentId, plan.toPin);
   if (pinning.kind === 'DIVERGED') {
     // another evaluation pinned another answer first: this one never goes on with its own, and never adopts the other
     return (yield* stopIntent(invoker, document, [documentStopOf('DOCUMENT_PIN_NOT_CURRENT')])) satisfies Prepared;
   }
-  const pinned = [...documents.existing, ...pinning.pins];
-  // the next attempt number: 1, or the one after an attempt that provably did not leave (`continuation.basis` says why)
-  const attemptNumber = (latestAttemptOf(document)?.attemptNumber ?? 0) + 1;
-  const attemptId = yield* attemptIdOf(intentId, attemptNumber);
   const rows = yield* (
     continuation.kind === 'BEGIN_FIRST'
       ? invoker.invoke(workerBeginAttemptRoutine, [intentId, attemptId, attemptNumber])
@@ -788,21 +881,14 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
   if (begun.outcome !== 'BEGUN') {
     return skipped(intentId, notBegunReason(begun)) satisfies Prepared;
   }
-  const message = {
-    endpoint: cleared.endpoint,
-    intentId,
-    language: cleared.language.language,
-    purpose: document.intent.purpose,
-    recipientRef: cleared.recipientRef,
-    template: cleared.language.pin,
-    tenantId: input.tenantId,
-  } satisfies Omit<PinnedHandoff, 'attemptId' | 'documents'>;
-  // a message without documents carries no `documents` at all: it is exactly what it always was
-  const documentsOf: readonly PinnedDocument[] = pinned.toSorted(byPosition).map(pinnedDocumentOf);
+  if (bound.kind === 'BOUND') {
+    return { attemptId, authorization, bound, kind: 'BOUND' } satisfies Prepared;
+  }
+  // no request is possible: the attempt never stays PREPARED, which would read as an unknown effect
   return {
     attemptId,
-    kind: 'READY',
-    message: pinned.length === 0 ? message : { ...message, documents: documentsOf },
+    kind: 'NOT_SUBMITTED',
+    processing: yield* finishAttempt(invoker, attemptId, answerFor(authorization, bound.result), intentId),
   } satisfies Prepared;
 });
 
@@ -841,7 +927,8 @@ const documentGate = Effect.fn('Communications.documentGate')(function* gate(
 });
 
 /**
- * Phases 1b and 1c: ask the other owners with no connection held, then record the stop, the halt or the next attempt. The
+ * Phases 1b and 1c: ask the other owners with no connection held (the gates, the documents when named, the protected release
+ * of the next attempt, and one final reading when documents were named), then record the stop, the halt or the next attempt. The
  * continuation is evaluated AFTER the gates answered, but over the history the step read in phase 1a (BEFORE the gates), so it
  * is a read-side pre-check only. The authority over a reconciliation that lands in between is the `worker_begin_attempt` /
  * `worker_begin_retry_attempt` routines of the next scoped transaction, which re-check the history under the intent's lock.
@@ -875,74 +962,46 @@ const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* deci
   if (continuation.kind === 'SKIP' || 'reasons' in verdict) {
     return skipped(input.intentId, 'RECONCILIATION_REQUIRED') satisfies Prepared;
   }
+  const stop = (reasons: readonly StopReason[]) => scoped((invoker) => stopIntent(invoker, document, reasons));
   // AFTER the recipient and Privacy gates cleared and BEFORE the handoff: a message that names no document never gets here
-  const disclosure = yield* documentGate(document, loaded.pins, loaded.group, verdict.cleared);
-  if (disclosure.kind === 'STOPPED') {
-    return (yield* scoped((invoker) => stopIntent(invoker, document, disclosure.reasons))) satisfies Prepared;
+  const documents: DocumentVerdict = yield* documentGate(document, loaded.pins, loaded.group, verdict.cleared);
+  if (documents.kind === 'STOPPED') {
+    return (yield* stop(documents.reasons)) satisfies Prepared;
   }
-  return (yield* scoped((invoker) =>
-    beginAttempt(input, invoker, document, verdict.cleared, continuation, disclosure),
-  )) satisfies Prepared;
-});
-
-/**
- * An ACCEPTED answer as the one fact of the history that proves a presence: appended, never an edit of the closed attempt.
- * Any other answer adds nothing the closed attempt does not already say.
- */
-const recordLateAnswer = Effect.fn('Communications.recordLateAnswer')(function* record(
-  invoker: ScopedRoutineInvoker,
-  evidence: ProviderEvidence,
-) {
-  const { outcome } = evidence;
-  if (outcome.kind !== 'ACCEPTED') {
-    return 'NO_NEW_PROOF' as const satisfies LateAnswerRecord;
+  const links = yield* preparedLinksOf([...documents.existing, ...documents.toPin]);
+  if (Option.isNone(links)) {
+    return (yield* stop([documentStopOf('DOCUMENT_ATTACHMENT_UNSUPPORTED')])) satisfies Prepared;
   }
-  const observation = yield* Schema.decodeUnknownEffect(ProviderObservationInputSchema)({
-    attemptId: evidence.attemptId,
-    evidence: { basis: 'PROVIDER_EVENT', kind: 'ACCEPTANCE_PROVEN' },
-    intentId: evidence.intentId,
-    observationKey: `submission-answer.${evidence.attemptId}`,
-    observedAt: DateTime.formatIso(yield* DateTime.now),
-    providerKey: outcome.providerKey,
-    providerRef: outcome.providerRef,
-    tenantId: evidence.tenantId,
-  }).pipe(Effect.option);
-  if (Option.isNone(observation)) {
-    return 'NOT_RECORDED';
+  // the next attempt number: 1, or the one after an attempt that provably did not leave (`continuation.basis` says why)
+  const attemptNumber = (latestAttemptOf(document)?.attemptNumber ?? 0) + 1;
+  const { binding, language, request, revision, type } = loaded.pins;
+  const content = {
+    attemptId: yield* attemptIdOf(input.intentId, attemptNumber),
+    binding,
+    decisionRequest: verdict.cleared.decisionRequest,
+    intentId: input.intentId,
+    language,
+    request,
+    revision,
+    tenantId: input.tenantId,
+    type,
+  } satisfies AttemptContent;
+  const release = yield* askRelease(content, verdict.cleared.endpoint);
+  // the documents and the release took owner calls: one more reading is the Current one the message is prepared on
+  const reading =
+    verdict.cleared.documentRefs.length === 0 ? verdict : yield* ownerGates(document, loaded.pins, loaded.group);
+  if ('reasons' in reading) {
+    return (yield* stop(reading.reasons)) satisfies Prepared;
   }
-  const recorded = yield* ingestProviderObservation(invoker, observation.value);
-  return recorded === 'RECORDED' || recorded === 'DUPLICATE' ? 'ACCEPTANCE_OBSERVED' : 'NOT_RECORDED';
-});
-
-/**
- * Phase 3 (scoped): commits what the provider answered. The answer of the finish routine is NEVER swallowed. When the attempt
- * is no longer PREPARED (a reconciliation closed it as an unanswered INDETERMINATE while the call was in flight, or after the
- * call outlived its lease) the provider's own answer is still the truth: an ACCEPTED answer is appended as an acceptance
- * observation in the same transaction, which makes the intent accepted (or contradictory) and so blocks every later send; no
- * answer ever begins an attempt. Any other late answer adds nothing the closed attempt does not already say (an unknown effect).
- */
-const finishAttempt = Effect.fn('Communications.finishAttempt')(function* finish(
-  invoker: ScopedRoutineInvoker,
-  attemptId: typeof DeliveryAttemptIdSchema.Type,
-  evidence: ProviderEvidence,
-  intentId: typeof MessageIntentIdSchema.Type,
-) {
-  const rows = yield* invoker
-    .invoke(workerFinishAttemptRoutine, [attemptId, finishState(evidence), { ...evidence.outcome }])
-    .pipe(Effect.mapError((cause) => storeUnavailable('The provider evidence could not be recorded', cause)));
-  const { outcome } = yield* documentOf(rows, FinishAnswerSchema, 'The delivery attempt finish answer was unreadable');
-  if (outcome === 'FINISHED') {
-    return { evidence, followUp: 'NONE', intentId, kind: 'HANDED_OFF' } satisfies HandoffProcessing;
-  }
-  if (outcome === 'MISSING') {
-    return yield* storeUnavailable('The delivery attempt to finish no longer exists');
-  }
-  return {
-    evidence,
-    intentId,
-    kind: 'LATE_ANSWER',
-    recorded: yield* recordLateAnswer(invoker, evidence),
-  } satisfies HandoffProcessing;
+  const preparation = {
+    boundEndpoint: reading.cleared.endpoint,
+    content,
+    documents: links.value,
+    release,
+    slotValues: documents.slotValues,
+  } satisfies SubmissionPreparation;
+  const plan = { attemptNumber, continuation, preparation, toPin: documents.toPin } satisfies AttemptPlan;
+  return (yield* scoped((invoker) => beginAttempt(invoker, document, plan))) satisfies Prepared;
 });
 
 /**
@@ -954,7 +1013,7 @@ const finishAttempt = Effect.fn('Communications.finishAttempt')(function* finish
 const followUpOf = (
   document: IntentDocument,
   attempt: { readonly attemptId: string; readonly attemptNumber: number },
-  evidence: ProviderEvidence,
+  evidence: MessageHandoffResult,
   policy: ReturnType<typeof recoveryPolicyOf> | { readonly kind: 'NONE' },
   now: DateTime.Utc,
 ): HandoffFollowUp => {
@@ -980,9 +1039,9 @@ export const processIntentHandoff = Effect.fn('Communications.processIntentHando
   scoped: ScopedRunner,
 ) {
   // Three short scoped transactions and one call that holds none: (1a) read the intent and run the local gates, then,
-  // with NO connection held, (1b) ask the other owners, then (1c) record the stop or the attempt. The attempt is COMMITTED
-  // before the provider is asked; phase 3 commits what the provider answered. A second caller, a stop or an attempt that
-  // appeared between the phases is decided again by the routines, so nothing relies on the phases being atomic.
+  // with NO connection held, (1b) ask the other owners, then (1c) prepare the message and record the stop or the attempt. The
+  // attempt is COMMITTED before the provider is asked; phase 3 commits what the provider answered. A second caller, a stop or
+  // an attempt that appeared between the phases is decided again by the routines, so nothing relies on the phases being atomic.
   //
   // The delivery has the Core worker lease and no more: the provider call is bounded by what is left of it, measured from here,
   // which is before the attempt row is stamped. So a PREPARED attempt older than the lease has no call that can still answer.
@@ -990,12 +1049,17 @@ export const processIntentHandoff = Effect.fn('Communications.processIntentHando
   const leaseMs = input.callLeaseMs ?? PREPARE_MESSAGE_HANDOFF_LEASE_MS;
   const loaded = yield* scoped((invoker) => loadAndGate(input, invoker));
   const prepared = yield* prepareHandoff(input, scoped, loaded);
-  if (prepared.kind !== 'READY') {
+  if (prepared.kind !== 'BOUND' && prepared.kind !== 'NOT_SUBMITTED') {
     return prepared;
   }
-  const remainingMs = leaseMs - ((yield* Clock.currentTimeMillis) - startedAt);
-  const evidence = yield* callHandoff({ ...prepared.message, attemptId: prepared.attemptId }, remainingMs);
-  const finished = yield* scoped((invoker) => finishAttempt(invoker, prepared.attemptId, evidence, input.intentId));
+  let finished: HandoffProcessing;
+  if (prepared.kind === 'NOT_SUBMITTED') {
+    finished = prepared.processing;
+  } else {
+    const remainingMs = leaseMs - ((yield* Clock.currentTimeMillis) - startedAt);
+    const answer = yield* callHandoff(prepared.bound.submit, prepared.authorization, remainingMs);
+    finished = yield* scoped((invoker) => finishAttempt(invoker, prepared.attemptId, answer, input.intentId));
+  }
   if (finished.kind !== 'HANDED_OFF' || loaded.kind !== 'OPEN') {
     return finished;
   }
@@ -1007,7 +1071,7 @@ export const processIntentHandoff = Effect.fn('Communications.processIntentHando
     followUp: followUpOf(
       loaded.document,
       { attemptId: prepared.attemptId, attemptNumber },
-      evidence,
+      finished.evidence,
       policy,
       yield* DateTime.now,
     ),
