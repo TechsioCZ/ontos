@@ -81,6 +81,27 @@ because the runtime role cannot write them (see below); retired and draft states
   written outside the supported path.
 - Not run: the full `test:unit`, `test:scripts` and `test:integration`, any deployment.
 
+### Anonymous Product hardening, 30 November 2026
+
+Code commits `8a798a71f2`, `dce7d68a81`, `a2f779e275` and `8c1c6992bc`, local developer runs against a
+throwaway PostgreSQL and SpiceDB; logs are not committed.
+
+- Decision Evidence is one record per distinct decision facts, not per request; anonymous reads no
+  longer lock the Assortment or Catalog fences; the rule set is proved once per request; rule and
+  Binding writes require canonical reference identities; policy administration uses owner routines
+  under the runtime role ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-assortment-visibility)).
+- The database part of the gap above is closed. The composed test's rules are now written by
+  Assortment's persistence under the runtime role, not by the administrative login. It does not use
+  the Actions.
+- The rule Actions ran through Core's Action runtime under the runtime role and made an anonymous
+  Product visible, hidden and visible again **only with the owner Current check replaced by an allow
+  stand-in**. With the deployed check, Create Rule and Create and End Binding are refused; an `ALL`
+  selector Revision and Retire Rule succeed. **Staff still cannot publish or revoke visibility
+  rules.**
+- Passed: composed edge 1/1; Assortment unit and integration, including the database verifier;
+  Catalog classification batch integration; Catalog and Symmy unit tests.
+- Not run: any deployment or load measurement.
+
 ## Matrix
 
 ### Identity and context

@@ -456,27 +456,48 @@ company: `commerce.assortment.api.storefront-product-listing` (up to 50 Product 
 `commerce.assortment.api.storefront-product-visibility` (one Product). Both take only Product ids and
 an optional Market selector. Assortment verifies the Current B2C application with Storefront Registry
 and the Market with Market Catalog, issues its own immutable Guest browse context, reads its policy
-under one fence, classifies the Products with Catalog, and publishes only what survives final
-revalidation of all of those, with one bounded retry.
+with its fence generation in one snapshot, classifies the Products with Catalog, and publishes only
+what survives final revalidation of all of those, with one bounded retry.
+
+Neither Assortment's policy read nor Catalog's classification read locks, so anonymous traffic cannot
+hold back a staff change. Assortment reads again before publishing and discards an attempt whose
+generation or rules differ; Catalog compares its fence revision before and after its facts. A change
+that commits after that final read belongs to later requests.
+
+The request's applicable rules are materialized and proved once and shared by all its Products. The
+proof identifies the browse context, the rules and the fence generation, not the request time.
 
 - The listing answers the disclosable ids. It states no total, omitted id, count or reason, records no
   Decision Evidence, and is not a complete set of the visible Products (#701). A page may be short or
   empty while the caller's cursor continues. An empty list of ids asks only whether the Market and
   the visibility configuration can answer the request.
 - The detail read answers `NOT_DISCLOSABLE` alike for a hidden, undecidable and absent Product, and
-  records Decision Evidence for an ELIGIBLE or INELIGIBLE outcome.
+  records Decision Evidence for an ELIGIBLE or INELIGIBLE outcome (#700).
+- The ledger holds **one record per distinct set of decision facts**: company, request, browse
+  context, Product, outcome, candidates and every fact and set proof, apart from the operation time.
+  Deciding the same facts again answers the existing record and changes nothing; any changed fact or
+  proof, including any policy write in the Tenant, is a new record, and no earlier one is updated.
+  Not recorded: the operation and record time of a repeat (a record keeps those of its first
+  decision), and how often or how recently the same facts were decided. Growth follows Products,
+  contexts and fact changes, not request count. Core's own read evidence per request is unchanged.
 - Anything that concerns the whole request fails it as unavailable: an owner outage, no applicable
   SHARED VISIBILITY rule, an unprovable classification while a CATEGORY rule applies, or facts that
   keep changing.
 - Nothing is visible without an explicit ALLOW rule. Every Current SHARED VISIBILITY Binding of the
   company must store its scope and selector canonically: Channel `B2C` or `B2B`; Market Catalog Market
   id and Storefront Registry application id as lower-case UUIDs; selectors as `commerce.catalog`
-  references of type `commerce.catalog.product` or `commerce.catalog.product-category`. One Binding in
-  another form fails every anonymous request for that company; Assortment logs its id.
-- The runtime role holds no privilege on Assortment policy tables; these reads use scoped owner
-  routines. **Open gap**: for the same reason staff cannot currently create Assortment rules through
-  Assortment's Actions, so a deployment has no supported way to publish the ALLOW rules anonymous
-  browsing needs.
+  references of type `commerce.catalog.product` or `commerce.catalog.product-category`. The Rule,
+  Rule Revision, Create Binding and Replace Binding payloads require those identities; a Binding
+  stored otherwise still fails every anonymous request for that company, and Assortment logs its id.
+- The runtime role holds no privilege on Assortment policy tables. Anonymous reads, the policy
+  Actions, their Current check and the Rule, Revision and Binding configuration reads go through
+  scoped owner routines.
+- **Open gap, staff cannot yet publish rules.** Assortment's owner Current check, which every Action
+  passes through, still answers "unavailable" for Create Rule, for Create, End and Replace Binding and
+  for a Revision with a Catalog selector, because the referenced owners publish no Current proof it
+  accepts. Only Revisions with an `ALL` selector and Retire Rule pass, and retirement does not stop
+  an existing Binding from applying. A deployment therefore has no supported way to publish or revoke
+  the rules anonymous browsing needs.
 
 ## Required owner registrations
 

@@ -103,9 +103,10 @@ references; `pnpm env:local:ensure` writes local defaults.
    and, for the selling company, canonical Assortment visibility rules with at least one ALLOW.
    Without an applicable rule both routes answer 503.
 
-   **Open gap.** Assortment rules cannot currently be created through Assortment's Actions: the runtime
-   database role has no privilege on its policy tables. Until that is repaired, a deployment has no
-   supported way to publish these rules.
+   **Open gap.** Assortment's Create Rule and Create, End and Replace Binding Actions are refused by
+   its own owner Current check (`action_permission_check_failed`) until the referenced owners publish
+   Current proofs it accepts. Until then a deployment has no supported way to publish or revoke these
+   rules.
 
 ## Deployment configuration (signed-in customer routes)
 
