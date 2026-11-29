@@ -1817,15 +1817,22 @@ const POSTGRES_SQLSTATE = /^[0-9A-Z]{5}$/u;
 const POSTGRES_IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
 
 /** Read evidence wraps the native INSERT failure; never print its query, parameters or driver message. */
-const readEvidenceFailureMetadata = (failure: ReadEvidencePersistenceError) => {
-  const postgres = Option.getOrUndefined(findPostgresFailure(failure, ({ code }) => POSTGRES_SQLSTATE.test(code)));
+export const readEvidenceFailureMetadata = (failure: ReadEvidencePersistenceError) => {
   const driver = Option.getOrUndefined(decodeDatabaseDriverFailure(failure));
+  const socketCode = driver?.kind === 'socket' ? driver.code : undefined;
+  const postgres = Option.getOrUndefined(
+    findPostgresFailure(failure, ({ code }) => POSTGRES_SQLSTATE.test(code) && code !== socketCode),
+  );
   const original: unknown = failure.cause;
   const queryCause = isDrizzleQueryError(original) ? original.cause : original;
   const errors = Cause.isCause(queryCause)
     ? queryCause.reasons.flatMap((reason) => {
-        if (Cause.isFailReason(reason)) {return [reason.error];}
-        if (Cause.isDieReason(reason)) {return [reason.defect];}
+        if (Cause.isFailReason(reason)) {
+          return [reason.error];
+        }
+        if (Cause.isDieReason(reason)) {
+          return [reason.defect];
+        }
         return [];
       })
     : [queryCause];
@@ -1834,7 +1841,7 @@ const readEvidenceFailureMetadata = (failure: ReadEvidencePersistenceError) => {
       postgres?.constraint !== undefined && POSTGRES_IDENTIFIER.test(postgres.constraint)
         ? postgres.constraint
         : undefined,
-    socketCode: driver?.kind === 'socket' ? driver.code : undefined,
+    socketCode,
     sqlReason: errors.find(isSqlError)?.reason._tag,
     sqlState: postgres?.code,
     timedOut: original === 'Read evidence persistence timed out',
