@@ -39,8 +39,8 @@ import { attemptsOf, recoverableType, retryLinksOf } from '../support/recovery-w
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
 
 /**
- * [#1616] Neither Core redelivering a message nor an operator redriving a dead delivery turns an unknown or unavailable
- * answer into a second submission. This is the REAL pre-handoff worker under Core's own outbox runtime (claim, retry,
+ * [#1616] Neither Core redelivering a message nor an operator redriving a dead delivery turns an unknown outcome into a
+ * second submission. This is the REAL pre-handoff worker under Core's own outbox runtime (claim, retry,
  * dead letter, redrive) on an isolated clone of the native database, with the type's recovery rule APPROVED, so only the
  * unknown effect holds the message back.
  *
@@ -285,10 +285,11 @@ describe('Core redelivery and operator redrive after an unknown submission outco
   );
 
   it.live(
-    'control: the same harness does see the next attempt when the first provably made no request',
+    'control: the same harness does see the next attempt when D21 allows one',
     () =>
       Effect.gen(function* control() {
         const harness = yield* makeHarness();
+        // nothing submitted continues with or without a recovery rule
         const provenNoRequest = yield* harness.tenant(() =>
           Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const),
         );
@@ -300,6 +301,16 @@ describe('Core redelivery and operator redrive after an unknown submission outco
           { attemptNumber: 2, state: 'UNAVAILABLE' },
         ]);
         expect(yield* provenNoRequest.retryLinks).toMatchObject([{ basisKind: 'PRIOR_NOT_ATTEMPTED' }]);
+
+        // last, because its delivery stays pending: a temporary refusal continues only under the type's approved recovery
+        // rule, so the rule of the cases above is really in force
+        const refused = yield* harness.tenant(() =>
+          Effect.succeed({ kind: 'REJECTED', reason: 'rate_limited' } as const),
+        );
+        yield* refused.deliver('ANSWER_STORED_ACK_LOST');
+        yield* refused.deliver();
+        expect(refused.handoff.calls).toHaveLength(2);
+        expect(yield* refused.retryLinks).toMatchObject([{ basisKind: 'PRIOR_REJECTED' }]);
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 120_000 },
   );

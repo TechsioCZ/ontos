@@ -107,7 +107,9 @@ it.effect('propagates injected delivery failure through the Better Auth Promise 
   });
 });
 
-// [#1616] the direct sender is a live send path of its own: no answer that leaves the effect unknown becomes a second send
+// [#1616] ONLY the direct sender's callbacks: one callback is one `send`, and an unknown outcome reaches its caller. This says
+// nothing about how often a callback is invoked. The enrollment continuation invokes the verification one again after an
+// unknown outcome, which is an open gap (`docs/architecture/MESSAGING_ADAPTER.md`).
 const unknownOutcomes = [
   new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: 500 }),
   new EmailDeliveryAcceptanceIndeterminate({ reason: 'response_invalid' }),
@@ -115,7 +117,7 @@ const unknownOutcomes = [
   new EmailDeliveryAcceptanceIndeterminate({ reason: 'transport' }),
 ] as const;
 
-it.effect.each(unknownOutcomes)('submits each message once and surfaces the unknown outcome $reason', (failure) => {
+it.effect.each(unknownOutcomes)('one callback is one send and surfaces the unknown outcome $reason', (failure) => {
   const messages: EmailDeliveryMessage[] = [];
   const delivery: EmailDeliveryServiceContract = {
     send: (message) => {
