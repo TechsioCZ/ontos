@@ -74,10 +74,12 @@ Proof: `packages/email-delivery/tests/unit`, and for redirects through the real 
     passes that credential): Auth hands them to Communications, which submits nothing today
     (`api/portal-auth/provider/communications-email-delivery.ts`). The route follows the credential
     (#1681).
-- Communications imports the package for types only. Its production composition has no protected
-  release (`unavailableProtectedReleaseLayer`), so a message stops in preparation, and its handoff is
-  `unavailableMessageHandoffLayer`, which answers `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`
-  (`verticals/communications/src/composition/owner-ports.ts`).
+- Communications imports the package for types only. Its production composition asks Portal Auth's
+  protected release, and its handoff is `unavailableMessageHandoffLayer`, which answers
+  `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`
+  (`verticals/communications/src/composition/owner-ports.ts`). Communications declares no registered
+  workload call for the release yet (#1618), so the Shell admits none and a message stops in
+  preparation.
 - Lean Core, staff Auth and the Shell neither depend on nor import the package
   (`scripts/tests/communications-core-absence.test.mts`).
 
@@ -118,6 +120,21 @@ cleared attachment stops with `DOCUMENT_ATTACHMENT_UNSUPPORTED`.
 
 Proof, with labelled doubles for the transport and the release (not provider evidence):
 `verticals/communications/tests/integration/prepared-submission-handoff.test.ts`.
+
+### Portal Auth assessment and release (#1632, #1633)
+
+Portal Auth is the only source owner that publishes both Reads.
+
+- `portal-auth-issuance-source` is the safe assessment: Auth's verdict, the account binding and a
+  mask. One answer feeds the source and the recipient gate of one owner reading. It carries no
+  address.
+- `portal-auth-protected-release` releases the original address and the one slot of the flow
+  (`verification_link`, `reset_link` or `otp_code`) for one attempt, or refuses with a closed reason.
+  Only the `prepare-message-handoff` delivery may ask. Auth issues, extends and changes nothing.
+
+Auth judges its lifecycle; Communications keeps no Auth state names. Proof, with the transports run
+in process and a labelled Messaging Adapter double: `scripts/integration/auth-communications-*`, and
+for who may call, `verticals/commerce-customer-context/tests/integration/communications-owner-reads-admission.test.ts`.
 
 ### The one call of an attempt (#1656)
 
@@ -487,7 +504,7 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
 | No adapter translates transport answers into `MessageHandoffOutcome`; production composes the unavailable one                                                               | #1619, #1649                  |
 | The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                    | Product owner decision, #1605 |
-| No source owner publishes a protected release, so no address, Auth link or code is released and nothing is prepared                                                         | #1618, #1632, #1633           |
+| Communications declares no registered workload call for the Auth release, so production releases and prepares nothing                                                       | #1618                         |
 | No process calls the observation ingest as the adapter workload, and no credential is set for it                                                                            | #1622                         |
 | One process-wide key, sender and endpoint; no tenant or account binding                                                                                                     | #1638                         |
 | A missing sender is reported as the configuration reason `api_key`                                                                                                          | #1638                         |
