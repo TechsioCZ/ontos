@@ -1,4 +1,5 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Result, Schema } from 'effect';
+import { ImportSourceCatalogPayloadSchema } from '../../shared/actions/import-source-catalog.ts';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
@@ -46,6 +47,41 @@ const nativeProduct = {
   taxClassificationCode: 'cz.vat.standard',
   unit: 'ks',
 } as const;
+
+it.effect(
+  'the public source import refuses excess quantity precision before normalization and preserves exact accepted balances',
+  () =>
+    Effect.gen(function* exactSourceQuantity() {
+      for (const stockOnHand of [0.9999999, 1_000_000_000.0000001]) {
+        const command = { ...source, variants: [{ ...source.variants[0], stockOnHand }] };
+        expect(
+          Result.isFailure(
+            Schema.decodeUnknownResult(ImportSourceCatalogPayloadSchema)({
+              command,
+              expectedRevision: 0,
+              sourceRequestDigest: 'a'.repeat(64),
+            }),
+          ),
+        ).toBe(true);
+        expect(Result.isFailure(Schema.decodeUnknownResult(MerchandiseCommandSchema)(command))).toBe(true);
+      }
+      for (const stockOnHand of [0.999999, 10_000_000_000.000011]) {
+        const command = { ...source, variants: [{ ...source.variants[0], stockOnHand }] };
+        expect(
+          Result.isSuccess(
+            Schema.decodeUnknownResult(ImportSourceCatalogPayloadSchema)({
+              command,
+              expectedRevision: 0,
+              sourceRequestDigest: 'a'.repeat(64),
+            }),
+          ),
+        ).toBe(true);
+        const created = yield* apply(empty, command, `exact-source-${String(stockOnHand)}`);
+        expect(created.state.movements.map(({ delta }) => delta)).toEqual([stockOnHand]);
+      }
+      expect(empty.movements).toEqual([]);
+    }),
+);
 
 it.effect('creates the source product once and preserves the state on an identical later sweep', () =>
   Effect.gen(function* replaySourceProduct() {

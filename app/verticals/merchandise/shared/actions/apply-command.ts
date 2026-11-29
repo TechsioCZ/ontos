@@ -1,7 +1,7 @@
-import { hasQuantityPrecision, MAX_QUANTITY } from '../domain/order-quantity.ts';
+import { hasQuantityPrecision, MAX_QUANTITY, QUANTITY_DECIMAL_PLACES } from '../domain/order-quantity.ts';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
 import { MediaImageUploadSchema } from '@app/core-runtime/media/image-contract';
-import { Schema } from 'effect';
+import { BigDecimal, Option, Schema } from 'effect';
 import {
   AiBatchIdSchema,
   AiChangeIdSchema,
@@ -506,7 +506,20 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
       stockOnHand: Schema.optionalKey(
-        Schema.toEncoded(Schema.OptionFromNullOr(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)))),
+        Schema.toEncoded(
+          Schema.OptionFromNullOr(
+            Schema.Finite.check(
+              Schema.isGreaterThanOrEqualTo(0),
+              Schema.makeFilter(
+                (quantity) =>
+                  Option.exists(
+                    BigDecimal.fromNumber(quantity),
+                    (amount) => BigDecimal.normalize(amount).scale <= QUANTITY_DECIMAL_PLACES,
+                  ) || 'Source stock must have at most six decimal places',
+              ),
+            ),
+          ),
+        ),
       ),
       unit: Schema.optionalKey(Schema.String),
     }),
