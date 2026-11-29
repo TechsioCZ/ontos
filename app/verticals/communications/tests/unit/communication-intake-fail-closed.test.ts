@@ -4,7 +4,10 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/communications-core-message-intent-prepared-v1.ts';
-import { communicationsProductionOwnerPortsLive } from '../../src/composition/owner-ports.ts';
+import {
+  communicationsProductionOwnerPortsLive,
+  communicationsWorkerOwnerPortsLive,
+} from '../../src/composition/owner-ports.ts';
 import { CommunicationDecisionService } from '../../src/domain/catalog/decision-service.ts';
 import {
   AudienceSlotKeySchema,
@@ -187,9 +190,12 @@ describe('The production composition fails closed (#1401)', () => {
     ),
   );
 
-  it.effect(
-    'the handoff port is the explicit unavailable adapter: it answers that nothing was submitted, never "accepted"',
-    () =>
+  for (const [name, composition] of [
+    ['the explicit unavailable adapter', unavailableMessageHandoffLayer],
+    // [#1613] the transport exists in the workspace, but the production worker is not composed with it
+    ['what the production worker is composed with', communicationsWorkerOwnerPortsLive],
+  ] as const) {
+    it.effect(`the handoff port of ${name} answers that nothing was submitted, never "accepted"`, () =>
       Effect.gen(function* handoff() {
         const port = yield* MessageHandoff;
         const attemptId = DeliveryAttemptIdSchema.make('00000000-0000-4000-8000-0000000000e1');
@@ -215,8 +221,9 @@ describe('The production composition fails closed (#1401)', () => {
           outcome: { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' },
           tenantId: fixtureRequest().tenantId,
         });
-      }).pipe(Effect.provide(unavailableMessageHandoffLayer)),
-  );
+      }).pipe(Effect.provide(composition), Effect.provide(NodeCrypto.layer)),
+    );
+  }
 
   it('composes the production ports without a provider adapter, an EmailDeliveryService or a real recipient owner', () => {
     expect(communicationsProductionOwnerPortsLive).toBeDefined();

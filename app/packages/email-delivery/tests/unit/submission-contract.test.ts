@@ -1,0 +1,131 @@
+import { Effect, Option, Redacted, Result, Schema } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+
+import { parseResendEmailDeliveryConfig, ResendEmailDeliveryConfigurationError } from '../../src/resend.ts';
+import type { ResendEmailDeliveryConfigValue, ResendEmailDeliveryEnvironment } from '../../src/resend.ts';
+import { EmailDeliveryInvalidMessage, EmailDeliveryRejected, EmailDeliveryUnavailable } from '../../src/server.ts';
+import type { EmailDeliveryMessage } from '../../src/server.ts';
+import { configuration, json, message, providerDouble, sendOnce } from '../support/resend-fixture.ts';
+
+/**
+ * [#1613] The contract D22 takes over from `@app/email-delivery`: one `send` is at most one provider submission, a receipt
+ * says the provider accepted that submission and nothing more, and nothing is submitted without a usable configuration and
+ * message. The unknown outcomes are in `unknown-outcome.test.ts`. HTTP 408 and 409 are deliberately absent: their current
+ * mapping is a recorded gap (#1649, `docs/architecture/MESSAGING_ADAPTER.md`) and is not locked in here.
+ */
+
+const failureOf = <Value, Failure>(result: Result.Result<Value, Failure>) =>
+  Option.getOrThrow(Result.getFailure(result));
+
+describe('one submission and its receipt (#1613)', () => {
+  it.live('keeps only the acceptance and the provider reference, whatever else the provider claims', () =>
+    Effect.gen(function* receiptOnly() {
+      const provider = providerDouble(
+        json(200, { delivered: true, delivered_at: '2026-11-29T10:00:00Z', id: 'ref-1', last_event: 'delivered' }),
+      );
+      const result = yield* sendOnce(provider);
+      expect(Result.getOrThrow(result)).toStrictEqual({ accepted: true, id: 'ref-1' });
+      expect(provider.requests).toHaveLength(1);
+    }),
+  );
+
+  it.live(
+    'has no memory of its own: a second call is a second submission, so the owner alone must not call twice',
+    () =>
+      Effect.gen(function* noMemory() {
+        const provider = providerDouble(json(200, { id: 'ref-1' }));
+        yield* sendOnce(provider);
+        yield* sendOnce(provider);
+        expect(provider.requests.map((request) => request.headers['idempotency-key'])).toStrictEqual([
+          message.idempotencyKey,
+          message.idempotencyKey,
+        ]);
+      }),
+  );
+
+  it.live('sends no idempotency header when the owner supplies no key, so it never invents an identity', () =>
+    Effect.gen(function* noKey() {
+      const provider = providerDouble(json(200, { id: 'ref-1' }));
+      yield* sendOnce(provider, {
+        message: { subject: message.subject, text: message.text, to: message.to },
+      });
+      expect(provider.requests.map((request) => 'idempotency-key' in request.headers)).toStrictEqual([false]);
+    }),
+  );
+});
+
+describe('a documented provider refusal (#1613)', () => {
+  it.live.each([
+    [400, 'provider_rejected'],
+    [401, 'provider_rejected'],
+    [403, 'provider_rejected'],
+    [404, 'provider_rejected'],
+    [405, 'provider_rejected'],
+    [422, 'provider_rejected'],
+    [429, 'rate_limited'],
+  ] as const)('HTTP %s is one request and EmailDeliveryRejected(%s)', ([status, reason]) =>
+    Effect.gen(function* refused() {
+      const provider = providerDouble(json(status, { message: 'refused', name: 'validation_error' }));
+      const result = yield* sendOnce(provider);
+      expect(Schema.is(EmailDeliveryRejected)(failureOf(result))).toBe(true);
+      expect(failureOf(result)).toMatchObject({ reason, status });
+      expect(provider.requests).toHaveLength(1);
+    }),
+  );
+});
+
+describe('nothing is submitted without a usable configuration and message (#1613)', () => {
+  const unusable: readonly [string, Partial<ResendEmailDeliveryConfigValue>][] = [
+    ['an empty API key', { apiKey: Redacted.make('') }],
+    ['an API key with a header break', { apiKey: Redacted.make('re_test\r\nx: y') }],
+    ['a plaintext endpoint', { endpoint: 'http://fixture.resend.test/emails' }],
+    ['credentials in the endpoint', { endpoint: 'https://user:pass@fixture.resend.test/emails' }],
+    ['an endpoint that is not a URL', { endpoint: 'not a url' }],
+    ['a sender that is not an address', { from: 'OntOS' }],
+  ];
+
+  it.live.each(unusable)('%s makes no request and reports configuration', ([, override]) =>
+    Effect.gen(function* unusableConfiguration() {
+      const provider = providerDouble(json(200, { id: 'ref-1' }));
+      const result = yield* sendOnce(provider, { configuration: { ...configuration, ...override } });
+      expect(Schema.is(EmailDeliveryUnavailable)(failureOf(result))).toBe(true);
+      expect(failureOf(result)).toMatchObject({ reason: 'configuration' });
+      expect(provider.requests).toStrictEqual([]);
+    }),
+  );
+
+  const invalid: readonly [string, Partial<EmailDeliveryMessage>, string, string][] = [
+    ['an empty recipient', { to: ' ' }, 'to', 'empty'],
+    ['an empty subject', { subject: ' ' }, 'subject', 'empty'],
+    ['an empty text', { text: Redacted.make('') }, 'text', 'empty'],
+    ['a control character in the HTML', { html: Redacted.make('<p>\u0000</p>') }, 'html', 'control_character'],
+    ['an oversized idempotency key', { idempotencyKey: 'k'.repeat(257) }, 'idempotencyKey', 'too_long'],
+  ];
+
+  it.live.each(invalid)('%s makes no request and names the field', ([, override, field, reason]) =>
+    Effect.gen(function* invalidMessage() {
+      const provider = providerDouble(json(200, { id: 'ref-1' }));
+      const result = yield* sendOnce(provider, { message: { ...message, ...override } });
+      expect(Schema.is(EmailDeliveryInvalidMessage)(failureOf(result))).toBe(true);
+      expect(failureOf(result)).toMatchObject({ field, reason });
+      expect(provider.requests).toStrictEqual([]);
+    }),
+  );
+
+  const environment = { RESEND_API_KEY: 're_test_secret', RESEND_FROM_EMAIL: 'no-reply@example.test' } as const;
+  const environments: readonly [string, ResendEmailDeliveryEnvironment, string][] = [
+    ['no API key', { RESEND_FROM_EMAIL: environment.RESEND_FROM_EMAIL }, 'api_key'],
+    ['an invalid sender', { ...environment, RESEND_FROM_EMAIL: 'OntOS' }, 'from'],
+    ['a plaintext endpoint', { ...environment, RESEND_API_URL: 'http://fixture.resend.test' }, 'endpoint'],
+  ];
+
+  it.effect.each(environments)(
+    'a deployment environment with %s builds no configuration at all',
+    ([, candidate, reason]) =>
+      Effect.gen(function* refusedEnvironment() {
+        const error = yield* Effect.flip(parseResendEmailDeliveryConfig(candidate));
+        expect(Schema.is(ResendEmailDeliveryConfigurationError)(error)).toBe(true);
+        expect(error).toMatchObject({ reason });
+      }),
+  );
+});
