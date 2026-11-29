@@ -1,24 +1,22 @@
 import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Match, Option, Ref, Schema } from 'effect';
+import { Effect, Layer, Match, Option, Ref } from 'effect';
 
 import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { deliveryAttempts, messageIntents } from '../../src/database/schema.ts';
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
 import type { TransactionalMessageType } from '../../src/domain/catalog/message-type.ts';
-import { ProtectedRelease } from '../../src/domain/handoff/protected-release.ts';
-import type { ProtectedReleaseService } from '../../src/domain/handoff/protected-release.ts';
 import { approvedCatalogLayer } from '../../src/domain/intake/message-type-catalog.ts';
 import { RecipientLanguageAuthority } from '../../src/domain/intake/recipient-language.ts';
 import { ProcessingScopeDeclaration } from '../../src/domain/intake/scope-declaration.ts';
 import type { ProcessingScopeDeclarationService } from '../../src/domain/intake/scope-declaration.ts';
 import type { RecipientLanguageContext } from '../../src/domain/language/vocabulary.ts';
-import { communicationsOwnerPortsOver } from '../../src/composition/owner-ports.ts';
+import { communicationsOwnerPortsOver, communicationsProtectedReleaseOver } from '../../src/composition/owner-ports.ts';
 import { HandoffStoreUnavailable, processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
 import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
-import { actionOwnerCall, underOwnerCall } from '../../src/integrations/owner-call.ts';
-import type { PortalAuthOwnerTransport } from '../../src/integrations/portal-auth-owner.ts';
+import { OWNER_ASK_CONSUMERS } from '../../src/handoff/requirement-keys.ts';
+import { underOwnerCall, workerOwnerCall } from '../../src/integrations/owner-call.ts';
+import type { PortalAuthOwnerTransport, PortalAuthReleaseTransport } from '../../src/integrations/portal-auth-owner.ts';
 import type { PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
 import { setLanguageMode } from '../../src/services/language-policy-domain.service.ts';
 import { loadRequestHistory } from '../../src/services/message-history.service.ts';
@@ -35,11 +33,13 @@ import { actorFor, domainFor, fictionalDraft, identity } from './template-fixtur
  * under the sealed registered-source-worker principal of the source module, the durable decision and intents, the
  * pre-handoff step and the authorized history Reads).
  *
- * The OWNER PORTS ARE THE PRODUCTION COMPOSITION (`communicationsOwnerPortsOver`, T1-04): the catalog, the source-occurrence
- * authority and the recipient gate of Portal Auth (the live adapters over Auth's published Read), the Privacy gate over
- * Privacy's published Reads, the unavailable document owner and the production recipient language. A suite supplies only how
- * each owner is REACHED (the two transports) and nothing replaces what is asked or how an answer is read: this seam accepts no
- * source-authority, recipient-gate or Privacy-gate port, so a test cannot stand one in.
+ * The OWNER PORTS ARE THE PRODUCTION COMPOSITION (`communicationsOwnerPortsOver` and, for the handoff step,
+ * `communicationsProtectedReleaseOver`, T1-04): the catalog, the source-occurrence authority and the recipient gate of Portal
+ * Auth (the live adapters over Auth's published assessment), Auth's protected release (the live adapter over Auth's published
+ * release Read), the Privacy gate over Privacy's published Reads, the unavailable document owner and the production recipient
+ * language. A suite supplies only how each owner is REACHED (the transports) and nothing replaces what is asked or how an
+ * answer is read: this seam accepts no source-authority, recipient-gate, release or Privacy-gate port, so a test cannot stand
+ * one in.
  *
  * LABELLED DOUBLES that remain (each at the edge of ANOTHER owner and open owner gates, never a claim that the owner answers so):
  * - the producer's Privacy-scope declaration (`producerScope`): production deliberately declares NONE (#1396 J: the source
@@ -49,8 +49,6 @@ import { actorFor, domainFor, fictionalDraft, identity } from './template-fixtur
  *   (R-D12), so production establishes none and the language is `cs`;
  * - the Messaging Adapter is `messagingAdapterDouble` (step 22), which only records the prepared submissions it is given and
  *   answers what the test scripts;
- * - the protected release of the source owner (`protectedRelease`): no owner publishes one yet, so a suite supplies how the
- *   SOURCE would release the original address and its own slot values;
  * - every Template Revision is the FICTIONAL copy the suite hands to `revisionOf`; no approved copy is implied (R-D1).
  *
  * `ownerPortSources` states, per port, whether it came from production or is a labelled double, so a suite can fail on a
@@ -69,11 +67,8 @@ export type { TransactionalMessageType } from '../../src/domain/catalog/message-
 export { buildMessageTypeRegistry, findMessageTypeByPurpose } from '../../src/domain/catalog/registry.ts';
 export { CommunicationPurposeKeySchema, SourceStateKeySchema } from '../../src/domain/catalog/vocabulary.ts';
 export type { PreparedSubmission } from '@app/communications-contracts/prepared-submission';
-export { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
-export type { ProtectedReleaseRequest, ProtectedReleaseService } from '../../src/domain/handoff/protected-release.ts';
-export { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-release-errors.ts';
 export type { ProviderEvidenceCase } from './intake-fixtures.ts';
-export type { PortalAuthOwnerTransport } from '../../src/integrations/portal-auth-owner.ts';
+export type { PortalAuthOwnerTransport, PortalAuthReleaseTransport } from '../../src/integrations/portal-auth-owner.ts';
 export type { PrivacyOwnerQuestion, PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
 export { ProcessingScopeUndeclared } from '../../src/domain/intake/scope-declaration-errors.ts';
 export { SourceOccurrenceUnavailable } from '../../src/domain/intake/source-authority-errors.ts';
@@ -117,14 +112,14 @@ export interface SourceOwnerWorldOptions {
 }
 
 /**
- * What a source owner supplies to compose the intake on the PRODUCTION owner ports: how its published Read is reached and the
- * scope its producer declares (a labelled double: production declares none yet). It supplies no port of the decision itself.
+ * What a source owner supplies to compose the intake on the PRODUCTION owner ports: how its published Reads are reached and
+ * the scope its producer declares (a labelled double: production declares none yet). It supplies no port of the decision or
+ * of the release itself.
  */
 export interface SourceOwnerSeams {
   readonly portalAuth: PortalAuthOwnerTransport;
+  readonly portalAuthRelease: PortalAuthReleaseTransport;
   readonly producerScope: ProcessingScopeDeclarationService;
-  /** The labelled double of the source owner's protected release; production composes the unavailable one. */
-  readonly protectedRelease: ProtectedReleaseService;
 }
 
 /** Where each owner port of the intake came from. Anything but `PRODUCTION` is a labelled double. */
@@ -132,7 +127,7 @@ export interface OwnerPortSources {
   readonly catalog: 'OVERRIDDEN_FOR_THE_CASE' | 'PRODUCTION';
   readonly documentOwner: 'PRODUCTION_UNAVAILABLE_FORM';
   readonly privacyGate: 'PRODUCTION_ADAPTER_OVER_PRIVACY_TRANSPORT';
-  readonly protectedRelease: 'LABELLED_SOURCE_DOUBLE';
+  readonly protectedRelease: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT';
   readonly recipientGate: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT';
   readonly recipientLanguage: 'LABELLED_DOUBLE' | 'PRODUCTION_NOT_ESTABLISHED';
   readonly scopeDeclaration: 'LABELLED_PRODUCER_DOUBLE';
@@ -207,23 +202,36 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
     catalog: options.types === approvedMessageTypes ? 'PRODUCTION' : 'OVERRIDDEN_FOR_THE_CASE',
     documentOwner: 'PRODUCTION_UNAVAILABLE_FORM',
     privacyGate: 'PRODUCTION_ADAPTER_OVER_PRIVACY_TRANSPORT',
-    protectedRelease: 'LABELLED_SOURCE_DOUBLE',
+    protectedRelease: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
     recipientGate: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
     recipientLanguage: languageIsDouble ? 'LABELLED_DOUBLE' : 'PRODUCTION_NOT_ESTABLISHED',
     scopeDeclaration: 'LABELLED_PRODUCER_DOUBLE',
     sourceAuthority: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
   } as const satisfies OwnerPortSources;
-  /** The step runs as the pre-handoff worker would: under the authority of an operation in progress of the Tenant. */
+  /**
+   * The step runs under the call of the pre-handoff WORKER, which alone may ask for a protected release. The delivery is
+   * fictional: the in-process transports sign nothing with it, and the Shell's admission of it is proven elsewhere.
+   */
   const preHandoffCall = Effect.gen(function* preHandoffCall() {
-    const scope = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
-      authBindingId: yield* nextId,
-      authContextRef: 'fixture:pre-handoff-worker',
-      authenticationNamespaceId: 'core.staff',
-      authMethod: 'session',
-      principalId: yield* nextId,
-      tenantId,
-    }).pipe(Effect.orDie);
-    return actionOwnerCall({ ...scope, correlationId: 'fixture:pre-handoff-worker' });
+    const deliveryId = yield* nextId;
+    return workerOwnerCall(
+      {
+        attemptNumber: 1,
+        claimId: `fixture:${deliveryId}`,
+        compositionRevision: 'a'.repeat(64),
+        consumerModuleKey: 'communications.core',
+        deliveryId,
+        domainEventId: deliveryId,
+        legalEntityScope: 'forbidden',
+        messageId: deliveryId,
+        producerModuleKey: 'communications.core',
+        tenantId,
+        tenantSequenceNo: 1n,
+        topic: 'communications.core.message-intent-prepared.v1',
+        workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF,
+      },
+      OWNER_ASK_CONSUMERS.PREPARE_HANDOFF,
+    );
   });
   const scopedRunner: ScopedRunner = (program) =>
     database
@@ -238,7 +246,7 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
       );
 
   /**
-   * Composes the intake on the PRODUCTION owner ports over the two transports the source owner supplies, plus the labelled
+   * Composes the intake on the PRODUCTION owner ports over the transports the source owner supplies, plus the labelled
    * producer scope. The catalog is the production one unless the case overrides the approved types.
    */
   const intakeOnProduction = (seams: SourceOwnerSeams) => {
@@ -251,7 +259,7 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
           ? [Layer.succeed(RecipientLanguageAuthority, { languageOf: () => Ref.get(languageRef) })]
           : []),
         Layer.succeed(ProcessingScopeDeclaration, seams.producerScope),
-        Layer.succeed(ProtectedRelease, seams.protectedRelease),
+        communicationsProtectedReleaseOver(seams.portalAuthRelease),
         NodeCrypto.layer,
       );
     const runner = intakeRunnerOver(database, portsFor(options.types));

@@ -39,10 +39,6 @@ import { CommercePortalAuthCommunicationStore } from '../../src/portal-auth/comm
 import { CommercePortalAuthIssuedFacts } from '../../src/portal-auth/communications/issued-facts.ts';
 import type { IssuedFactsService } from '../../src/portal-auth/communications/issued-facts.ts';
 import {
-  CommercePortalAuthOwnerSlotCompletion,
-  ownerSlotCompletionLayer,
-} from '../../src/portal-auth/communications/owner-completion.ts';
-import {
   CommercePortalAuthPreVerificationPrivacyBinding,
   privacyPreVerificationBindingLayer,
   unsupportedPreVerificationPrivacyBindingLayer,
@@ -88,8 +84,8 @@ import {
  * PUBLISHED TEST-ONLY seam (`@app/commerce-customer-context/testing/portal-auth-communications`) of the Portal Auth realm as the
  * SOURCE of its three e-mail flows (#1406). Everything here is the REAL Auth source: the Better Auth realm callbacks over the
  * deployment's own `commerce_auth` schema, the recovery ledger, the Communications-routed delivery, the protected handoff with
- * its sealed values in Auth's own PostgreSQL store (D2), the Auth-local outbox and its relay (D1), the owner-slot completion and
- * the enrollment gateway. It knows no Communications code: the relay submits through whatever submitter the suite hands it.
+ * its sealed values in Auth's own PostgreSQL store (D2), the Auth-local outbox and its relay (D1), the answer bodies of the
+ * assessment and protected-release Reads and the enrollment gateway. It knows no Communications code: the relay submits through whatever submitter the suite hands it.
  *
  * The pre-verification Privacy binding is composed in one of three ways:
  * - `privacyTransport`: Auth's REAL production binding (Privacy's public bind Action, read with Privacy's published result
@@ -110,7 +106,6 @@ export {
 export {
   PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE,
   PORTAL_AUTH_EMAIL_FLOWS,
-  PORTAL_AUTH_ISSUANCE_STATE,
   PORTAL_AUTH_RECIPIENT_ROLE,
   PORTAL_AUTH_RESOURCE_TYPE,
   PortalAuthIssuanceRefSchema,
@@ -126,14 +121,12 @@ export type {
 export { PortalAuthCommunicationUnavailable } from '../../src/portal-auth/communications/communication-unavailable.ts';
 export type { PreVerificationPrivacyTransportService } from '../../src/portal-auth/communications/pre-verification-privacy-transport.ts';
 export { PreVerificationPrivacyBindingUnavailable } from '../../src/portal-auth/communications/privacy-binding-unavailable.ts';
-export {
-  issuanceSourceStateOf,
-  maskedAddressOf,
-  originalEndpointOf,
-} from '../../src/portal-auth/communications/owner-facts.ts';
-export { fillOwnerRenderedSlots } from '../../src/portal-auth/communications/owner-completion.ts';
+export { maskedAddressOf } from '../../src/portal-auth/communications/owner-facts.ts';
 export type { IssuanceLedgerProbe } from '../../src/portal-auth/communications/protected-handoff.ts';
 export { portalAuthIssuanceSourceAnswer } from '../../src/api/portal-auth-issuance-source.read.ts';
+export { portalAuthProtectedReleaseAnswer } from '../../src/api/portal-auth-protected-release.read.ts';
+// the published wire form of a release, so a suite can carry Auth's answer to its asker exactly as HTTP would
+export { PortalAuthProtectedReleaseResponseSchema } from '@app/portal-auth-contracts/portal-auth-protected-release';
 export { portalAuthCommunicationRequest } from '../../src/portal-auth/communications/request.ts';
 export {
   communicationRequestOutbox,
@@ -214,7 +207,7 @@ export interface PortalAuthSourceOptions {
 }
 
 /**
- * The Auth side of a Portal Auth e-mail suite: one Auth "process" (its own pool, store, sealed handoff and slot completion),
+ * The Auth side of a Portal Auth e-mail suite: one Auth "process" (its own pool, store and sealed handoff),
  * the Communications-routed delivery the realms install, and one relay tick over the Auth-local outbox. A realm that owns a
  * real recovery ledger installs its probe and its store here. `restart` replaces the process with a fresh one over the same
  * database (D2). The rows the Tenant left in the shared realm database are removed after it, whatever happened.
@@ -241,12 +234,7 @@ export const makePortalAuthSource = Effect.fn('PortalAuthCommunicationsSource.ma
     const handoff = yield* CommercePortalAuthProtectedHandoff.pipe(
       Effect.provide(protectedHandoffLayer((held) => ledgerProbe.current(held)).pipe(Layer.provide(storeLayers))),
     );
-    const completion = yield* CommercePortalAuthOwnerSlotCompletion.pipe(
-      Effect.provide(
-        ownerSlotCompletionLayer.pipe(Layer.provide(Layer.succeed(CommercePortalAuthProtectedHandoff, handoff))),
-      ),
-    );
-    return { authDatabase, completion, handoff, store };
+    return { authDatabase, handoff, store };
   });
   const auth = { process: yield* openProcess };
   const firstProcess = auth.process;
@@ -317,10 +305,6 @@ export const makePortalAuthSource = Effect.fn('PortalAuthCommunicationsSource.ma
 
   return {
     binding,
-    /** The owner-slot completion of the CURRENT Auth process. */
-    get completion() {
-      return auth.process.completion;
-    },
     /** The protected handoff of the CURRENT Auth process. */
     get handoff() {
       return auth.process.handoff;

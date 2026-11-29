@@ -1870,17 +1870,16 @@ const submitHarness = Effect.fnUntraced(function* submitHarness() {
       if (authBehavior.current === 'UNAVAILABLE') {
         return { body: {}, status: 503 };
       }
-      const facts = {
-        issuanceRef: asked.issuanceRef,
-        kind: 'FACTS',
-        latestRevision: 1,
-        state: 'commerce.customer-context.portal-auth.issuance-current',
-      };
+      const facts = { kind: 'FACTS', latestRevision: 1, verdict: { kind: 'CURRENT' } };
       return {
         body:
           asked.recipientSubjectId === undefined
-            ? facts
-            : { ...facts, originalEndpoint: { kind: 'CURRENT', mask: 'h***@example.test' } },
+            ? { ...facts, binding: { issuanceRef: asked.issuanceRef } }
+            : {
+                ...facts,
+                binding: { issuanceRef: asked.issuanceRef, recipientSubjectId: asked.recipientSubjectId },
+                originalEndpoint: { kind: 'CURRENT', mask: 'h***@example.test' },
+              },
         status: 200,
       };
     }),
@@ -2075,11 +2074,12 @@ describe('submit-communication-request over real HTTP, the registered workload g
           const replayed = yield* submitOnce();
           expect(replayed.body).toMatchObject({ outcome: 'DECIDED', replayed: true });
           expect((yield* stored).tenant).toEqual(afterDecision.tenant);
-          // every ask of Auth carried fresh delegated authority
+          // every ask of Auth carried fresh delegated authority. The intake Action asks ONCE per decision for both the occurrence
+          // and the recipient (#1632): once while Auth was down, once for the stored decision, and never for the replay
           const asks = (yield* Ref.get(authPeer.received)).filter(({ path }) =>
             path.endsWith('/reads/portal-auth-issuance-source'),
           );
-          expect(asks.length).toBeGreaterThanOrEqual(2);
+          expect(asks).toHaveLength(2);
           expect(asks.every(({ authorization }) => authorization === 'Bearer fictional-auth-owner-token')).toBe(true);
         }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
       ),

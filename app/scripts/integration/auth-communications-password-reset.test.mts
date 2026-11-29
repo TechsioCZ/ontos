@@ -431,7 +431,10 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
           { tenantId: world.tenantId },
         );
         const outcome = yield* world.submitter.submit(crafted);
-        expect(outcome).toMatchObject({ decision: { intents: [{ status: 'SUPPRESSED' }], kind: 'MESSAGE_INTENTS' } });
+        // Auth answers FOREIGN_RECIPIENT: a known issuance that can lead to no message for this account (#1632), never an
+        // unknown occurrence; no intent exists, so nothing can ever be released or sent for it
+        expect(outcome).toMatchObject({ decision: { kind: 'NO_MESSAGE', reason: 'SOURCE_STATE_INELIGIBLE' } });
+        expect(world.releaseAsked).toEqual([]);
         expect(other).not.toBe(subjectId);
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );

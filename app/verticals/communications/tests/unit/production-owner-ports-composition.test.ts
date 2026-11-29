@@ -11,6 +11,7 @@ import { ProcessingScopeDeclaration } from '../../src/domain/intake/scope-declar
 import type { ProcessingEligibilityGate } from '../../src/domain/privacy/eligibility-gate.ts';
 import { communicationsOwnerPortsOver } from '../../src/composition/owner-ports.ts';
 import { actionOwnerCall, underOwnerCall } from '../../src/integrations/owner-call.ts';
+import { withSoleRecipientReading } from '../../src/integrations/owner-reading.ts';
 import type { PortalAuthOwnerTransport } from '../../src/integrations/portal-auth-owner.ts';
 import type { PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
 import { makeInMemoryResendPort } from '../support/in-memory-resend-port.ts';
@@ -53,15 +54,14 @@ const ownerCall = actionOwnerCall({
 
 /** Auth's published answer while the issuance is Current for its account. */
 const currentAnswer = (question: { readonly recipientSubjectId?: string }) => {
-  const stated = {
-    issuanceRef: ISSUANCE,
-    kind: 'FACTS',
-    latestRevision: 1,
-    state: `${AUTH}.portal-auth.issuance-current`,
-  };
+  const stated = { kind: 'FACTS', latestRevision: 1, verdict: { kind: 'CURRENT' } };
   return question.recipientSubjectId === undefined
-    ? stated
-    : { ...stated, originalEndpoint: { kind: 'CURRENT', mask: 'h***@example.test' } };
+    ? { ...stated, binding: { issuanceRef: ISSUANCE } }
+    : {
+        ...stated,
+        binding: { issuanceRef: ISSUANCE, recipientSubjectId: question.recipientSubjectId },
+        originalEndpoint: { kind: 'CURRENT', mask: 'h***@example.test' },
+      };
 };
 
 const authBinding = () =>
@@ -93,19 +93,17 @@ const decide = (
       }).pipe(Effect.andThen(Effect.fail(new Error('a scripted Privacy transport answers nothing'))));
     const templates = makeInMemoryTemplatePort();
     yield* seedLanguages(templates.port, ['cs', 'en'], { ...baseIdentity, messageType: type.typeId });
-    const plan = yield* decideRequest(
-      communicationRequest({
-        bindings: [authBinding()],
-        occurrenceId: ISSUANCE,
-        purpose: type.purpose,
-        sourceModule: type.sourceOwner,
-      }),
-      {
-        policies: makeInMemoryLanguagePolicyPort().port,
-        resend: makeInMemoryResendPort().port,
-        templates: templates.port,
-      },
-    ).pipe(
+    const request = communicationRequest({
+      bindings: [authBinding()],
+      occurrenceId: ISSUANCE,
+      purpose: type.purpose,
+      sourceModule: type.sourceOwner,
+    });
+    const plan = yield* decideRequest(request, {
+      policies: makeInMemoryLanguagePolicyPort().port,
+      resend: makeInMemoryResendPort().port,
+      templates: templates.port,
+    }).pipe(
       // a case that names a producer double replaces exactly the scope declaration and the Privacy gate, and nothing else
       Effect.provide(
         producer === undefined
@@ -113,6 +111,8 @@ const decide = (
           : Layer.merge(communicationsOwnerPortsOver({ portalAuth, privacy }), producer),
       ),
       underOwnerCall(ownerCall),
+      // exactly as the intake Action runs the decision: one reading about the recipient the request names
+      withSoleRecipientReading(request.originalRecipients.map(({ recipientRef }) => recipientRef)),
     );
     return { authAsked, plan, privacyAsked };
   }).pipe(Effect.provide(NodeCrypto.layer));
@@ -135,8 +135,8 @@ describe('An ACTIVE type is decided by the real production owner ports (T1-01)',
           }),
         ).toBe(1);
         expect(plan.intents).toHaveLength(1);
-        // Auth was asked about the occurrence and again about the recipient, both through its published Read
-        expect(authAsked).toEqual([{ issuanceRef: ISSUANCE }, { issuanceRef: ISSUANCE, recipientSubjectId: ACCOUNT }]);
+        // ONE ask of Auth's published Read answered both the occurrence and the recipient (#1632)
+        expect(authAsked).toEqual([{ issuanceRef: ISSUANCE, recipientSubjectId: ACCOUNT }]);
         // no producer declares a Privacy scope yet (#1396 J), so Privacy is never asked about a guess and nothing reaches handoff
         expect(privacyAsked).toHaveLength(0);
         expect(plan.intents[0]).toMatchObject({

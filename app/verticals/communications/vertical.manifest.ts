@@ -3,7 +3,7 @@
 // @ontos-module-id communications.core
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
-import { OWNER_ASK_CONSUMERS, OWNER_ASKS } from './src/handoff/requirement-keys.ts';
+import { OWNER_ASKS } from './src/handoff/requirement-keys.ts';
 // <generated-module-manifest-imports>
 import { activateTemplateRevisionAction } from './src/actions/activate-template-revision.action.ts';
 import { BuiltInTemplateDefaultsApi } from './shared/apis/built-in-template-defaults.ts';
@@ -33,18 +33,13 @@ import { templateRevisionListRead } from './src/api/template-revision-list.read.
 
 /**
  * ONE operation requirement per (consuming entrypoint, owner Read) the intake Action and the two pre-handoff workers ask Now:
- * Core binds a requirement to exactly one consuming entrypoint. The keys, conditions and evidence meanings are the ones the
- * adapters send (`src/handoff/requirement-keys.ts`); the provider operations are the owners' published Reads. The condition and
- * evidence names are PROPOSED (R-D9): no owner has confirmed them.
+ * Core binds a requirement to exactly one consuming entrypoint. Which entrypoint may ask what, and the keys, conditions and
+ * evidence meanings the adapters send, are stated in `src/handoff/requirement-keys.ts` (the protected release is the handoff
+ * worker's alone); the provider operations are the owners' published Reads. The condition and evidence names are PROPOSED
+ * (R-D9): no owner has confirmed them.
  */
 const ownerAskRequirements = Object.values(OWNER_ASKS).flatMap(({ condition, evidence, keys, provider }) =>
-  Object.values(OWNER_ASK_CONSUMERS).map((entrypointKey) => ({
-    condition,
-    entrypointKey,
-    evidence,
-    key: keys[entrypointKey],
-    provider,
-  })),
+  Object.entries(keys).map(([entrypointKey, key]) => ({ condition, entrypointKey, evidence, key, provider })),
 );
 
 export const communicationsManifest: OntosModuleManifestInput = defineOntosModuleManifest({

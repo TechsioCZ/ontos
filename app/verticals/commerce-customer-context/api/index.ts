@@ -280,6 +280,7 @@ import { paymentTermAffectedUseAssessmentReadApiLive } from './payment-term-affe
 import { paymentTermPolicyCurrentReadApiLive } from './payment-term-policy-current-read-server.ts';
 import { paymentTermsResolutionReadApiLive } from './payment-terms-resolution-read-server.ts';
 import { portalAuthIssuanceSourceReadApiLive } from './portal-auth-issuance-source-read-server.ts';
+import { portalAuthProtectedReleaseReadApiLive } from './portal-auth-protected-release-read-server.ts';
 import { preparePurchaseProposalBasisActionApiLive } from './prepare-purchase-proposal-basis-action-server.ts';
 import { pricingPurchaseContextVerificationReadApiLive } from './pricing-purchase-context-verification-read-server.ts';
 import { privacyMeasureExecutionReadApiLive } from './privacy-measure-execution-read-server.ts';
@@ -498,8 +499,10 @@ const selectIssuanceStateLive = (
   route === 'COMMUNICATIONS'
     ? commercePortalAuthCommunicationsIssuanceRealmLive
     : commercePortalAuthDirectIssuanceStateLive;
-export const commercePortalAuthIssuanceStateLive = Layer.unwrap(
-  portalAuthEmailRoute.pipe(Effect.map(selectIssuanceStateLive)),
+export const commercePortalAuthIssuanceStateLive = Layer.merge(
+  Layer.unwrap(portalAuthEmailRoute.pipe(Effect.map(selectIssuanceStateLive))),
+  // the owner Reads answer only in the realm's own Tenant; reading it needs no realm configuration
+  configuredTrustedScopeLayer,
 );
 const commercePortalAuthEmailDeliveryLive = CommercePortalAuthEmailDeliveryLive.pipe(
   Layer.provideMerge(commercePortalAuthEmailRouteLive),
@@ -1117,8 +1120,8 @@ export const commerceCustomerContextActionRuntimeAwaitingOwnerPreparation =
   );
 const productionReadRuntimeLive = commerceCustomerContextReadRuntime.pipe(
   Layer.provideMerge(configuredProductionExternalPortsLive),
-  // the issuance-source Read answers from Auth's own protected handoff when the deployment routes its e-mails through
-  // Communications, and typed unavailable when it does not (#1406)
+  // the issuance-source and protected-release Reads answer from Auth's own protected handoff when the deployment routes its
+  // e-mails through Communications, and typed unavailable when it does not (#1406)
   Layer.provideMerge(commercePortalAuthIssuanceStateLive),
 );
 
@@ -1310,6 +1313,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     paymentTermPolicyCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     paymentTermsResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     portalAuthIssuanceSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    portalAuthProtectedReleaseReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     preparePurchaseProposalBasisActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     pricingPurchaseContextVerificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     privacyMeasureExecutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

@@ -2,7 +2,6 @@ import { Effect, Layer } from 'effect';
 
 import { PortalAuthIssuanceStateUnavailable } from '../../../src/portal-auth/communications/issuance-state-unavailable.ts';
 import { CommercePortalAuthIssuedFacts } from '../../../src/portal-auth/communications/issued-facts.ts';
-import { ownerSlotCompletionLayer } from '../../../src/portal-auth/communications/owner-completion.ts';
 import {
   CommercePortalAuthProtectedHandoff,
   protectedHandoffLayerOverProbe,
@@ -26,8 +25,8 @@ import { CommercePortalAuthTransactionalEmailLive } from './transactional-email.
  * - `commercePortalAuthDirectEmailRouteLive` (the default): the unchanged English direct sender and a replay that re-issues the
  *   link exactly as before. Its issuance state is the explicit unavailable form (a direct deployment holds no issuance, so the
  *   Read answers typed unavailable and discloses nothing);
- * - `commercePortalAuthCommunicationsEmailRouteLive`: the Communications-routed delivery, the Communications replay rule, and the
- *   owner-slot completion, over Auth's own protected handoff (the sealed store of D2 and the ledger probe over Auth's own recovery
+ * - `commercePortalAuthCommunicationsEmailRouteLive`: the Communications-routed delivery and the Communications replay rule,
+ *   over Auth's own protected handoff (the sealed store of D2 and the ledger probe over Auth's own recovery
  *   ledger), the outcome reader, the trusted Tenant of the realm and the one-time-code challenge key reader.
  */
 
@@ -35,13 +34,13 @@ const unavailable = () => Effect.fail(new PortalAuthIssuanceStateUnavailable({ f
 
 /** A direct deployment holds no issuance: every question about one is the typed unavailable, never an invented fact. */
 export const commercePortalAuthDirectIssuanceStateLive = Layer.succeed(CommercePortalAuthProtectedHandoff, {
+  assess: unavailable,
   currentness: unavailable,
-  endpointOf: unavailable,
   forget: unavailable,
   hold: () => Effect.die('A direct deployment holds no Portal Auth issuance'),
   issuanceOf: unavailable,
+  release: unavailable,
   reserve: () => Effect.void,
-  revealSecret: unavailable,
   settle: unavailable,
   takeReservation: () => Effect.succeedNone,
 });
@@ -75,5 +74,4 @@ export const commercePortalAuthCommunicationsIssuanceStateLive = protectedHandof
 export const commercePortalAuthCommunicationsEmailRouteLive = Layer.mergeAll(
   CommercePortalAuthCommunicationsEmailLive,
   verificationReplayLayer,
-  ownerSlotCompletionLayer,
 );

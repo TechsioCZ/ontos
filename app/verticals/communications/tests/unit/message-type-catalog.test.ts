@@ -77,7 +77,16 @@ describe('#1394 Rule: the catalog approves types explicitly', () => {
       expect(recoveryPolicyOf(type)).toEqual({ kind: 'NONE' });
       expect(resendPolicyOf(type)).toBe('NOT_ALLOWED');
       expect(type.documents).toBeUndefined();
-      expect(type.eligibleSourceStates).toEqual(['commerce.customer-context.portal-auth.issuance-current']);
+      // only Auth's Current verdict is eligible; no state name or transition of Auth is mirrored here
+      expect(type.eligibleSourceStates).toEqual(['communications.core.source-verdict.current']);
+      expect(type.ineligibleSourceStates?.map(({ reason }) => reason)).toEqual([
+        'SOURCE_CONSUMED',
+        'SOURCE_EXPIRED',
+        'SOURCE_NOT_RESUMABLE',
+        'SOURCE_REVOKED',
+        'SOURCE_SUPERSEDED',
+      ]);
+      expect(JSON.stringify(type)).not.toContain('portal-auth.issuance-');
       expect(
         type.result.kind === 'MESSAGE_INTENTS' && type.result.slots.map(({ source }) => source.evidenceKinds),
       ).toEqual([['HISTORICAL_SNAPSHOT']]);

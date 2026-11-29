@@ -16,26 +16,25 @@ import {
   nativeServices,
   ProcessingScopeSchema,
   ProcessingScopeUndeclared,
-  ProtectedReleaseAnswer,
-  ProtectedReleaseUnavailable,
 } from '@app/communications/testing/source-owner-world';
 import type {
   CommunicationRequestEncoded,
   MessagingAdapterDouble,
   PortalAuthOwnerTransport,
+  PortalAuthReleaseTransport,
   PreparedSubmission,
   PrivacyOwnerTransport,
-  ProtectedReleaseService,
   ProviderEvidenceCase,
 } from '@app/communications/testing/source-owner-world';
 import {
   makePortalAuthSource,
-  originalEndpointOf,
   PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE,
   PORTAL_AUTH_EMAIL_FLOWS,
   PortalAuthCommunicationUnavailable,
   portalAuthCommunicationPurposeOf,
   portalAuthIssuanceSourceAnswer,
+  portalAuthProtectedReleaseAnswer,
+  PortalAuthProtectedReleaseResponseSchema,
   PortalAuthIssuanceRefSchema,
   PORTAL_AUTH_RESOURCE_TYPE,
   portalAuthOwnerRenderedSlotOf,
@@ -75,16 +74,14 @@ import { randomUUID } from 'node:crypto';
  *   #1396 J: the source producer declares the scope and the Privacy owner has not confirmed the values), so the positive path
  *   uses the scope the SOURCE would declare from Auth's REAL binding over REAL Privacy. A world with `evidencing: false` is
  *   Auth's composition without a transport to Privacy: no scope is declared, as in production today;
- * - the transport of Communications' Auth adapters to Auth's published Read runs the Read's REAL answer body (state, binding and
- *   mask only) in process: the generated HTTP client and the Shell delegated assertion are NOT run here;
+ * - the transports of Communications' Auth adapters to Auth's two published Reads run the Reads' REAL answer bodies in process
+ *   (the safe assessment, and the protected release carried through the published wire form): the generated HTTP client, the
+ *   Shell delegated assertion and the Read's admission of its caller are NOT run here;
  * - the trusted recipient language is production's (none established, so `cs`); a suite that needs a trusted language asks for
  *   `recipientLanguage: 'LABELLED_DOUBLE'`, because no owner publishes one (R-D12);
  * - the relay's transport to the public Action is in process: the request is decided by the REAL handler under the sealed
  *   registered-source-worker principal of `commerce.customer-context` (the carrier the production Outbox Worker obtains), with
  *   no HTTP gateway between them (the HTTP leg is proven in `production-http-authorization.test.ts`);
- * - Auth's protected release (no Auth release Read exists yet): the ORIGINAL address from Auth itself (Auth's Read never
- *   discloses it) and Auth's REAL owner-slot completion for the secret slot. Communications renders the pinned revision and
- *   fills the slot itself;
  * - the Messaging Adapter (step 22) "sends" the prepared submission into an in-memory mailbox with a scripted provider answer.
  *   It is NOT delivery evidence;
  * - every Tenant revision below is clearly FICTIONAL and labelled so; a Portal Auth language the suite seeds no revision
@@ -317,33 +314,29 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
       }),
   } satisfies Parameters<typeof owner.intakeOnProduction>[0]['producerScope'];
 
-  /** The labelled double of Auth's protected release: whatever Auth will not give is an owner that cannot release. */
-  const protectedRelease: ProtectedReleaseService = {
-    release: (request) =>
-      Effect.gen(function* releaseFromAuth() {
-        const flow = flowOfPurpose(request.purpose);
-        const issuanceRef = decodeIssuanceRef(request.boundEndpoint.contactRef.resourceId);
-        const address = yield* originalEndpointOf(auth.handoff, {
-          issuanceRef,
-          recipientSubjectId: request.recipientRef.resourceId,
-        });
-        if (flow === undefined || Option.isNone(address)) {
-          return yield* new ProtectedReleaseUnavailable({ reason: 'OWNER_UNAVAILABLE' });
-        }
-        // the issuance reaches Auth as the contact reference of the ORIGINAL endpoint that Auth itself bound
-        const ownerSlots = yield* auth.completion.complete({ flow, issuanceRef, slots: request.ownerSlots });
-        const { mask: _mask, ...contact } = request.boundEndpoint;
-        return ProtectedReleaseAnswer.Released({
-          binding: request.binding,
-          endpoint: { ...contact, address: address.value },
-          ownerSlots,
-          ownerValues: {},
-          recipientRef: request.recipientRef,
-        });
-      }).pipe(Effect.mapError(() => new ProtectedReleaseUnavailable({ reason: 'OWNER_UNAVAILABLE' }))),
+  /** Every release Communications' PRODUCTION release adapter asked Auth for, in order. */
+  const releaseAsked: Parameters<PortalAuthReleaseTransport>[0][] = [];
+  /** Set to make the release Read of Auth unreachable, as an outage between the assessment and the release would. */
+  const releaseOutage = { current: false };
+  /** What happens in Auth between the safe assessment and the release: nothing, or what a suite makes Auth itself do. */
+  const beforeRelease = { current: Effect.void } satisfies { current: Effect.Effect<void> };
+  /** How the PRODUCTION release adapter reaches Auth's published release Read: its REAL answer body over the wire form. */
+  const portalAuthRelease: PortalAuthReleaseTransport = (question) => {
+    releaseAsked.push(question);
+    if (releaseOutage.current) {
+      return Effect.fail({ status: 503 });
+    }
+    return beforeRelease.current.pipe(
+      Effect.andThen(
+        Effect.suspend(() => portalAuthProtectedReleaseAnswer(question, { handoff: Option.some(auth.handoff) })),
+      ),
+      Effect.flatMap(Schema.encodeEffect(PortalAuthProtectedReleaseResponseSchema)),
+      Effect.flatMap(Schema.decodeUnknownEffect(PortalAuthProtectedReleaseResponseSchema)),
+      Effect.mapError(() => ({ status: 503 })),
+    );
   };
 
-  const intake = owner.intakeOnProduction({ portalAuth, producerScope, protectedRelease });
+  const intake = owner.intakeOnProduction({ portalAuth, portalAuthRelease, producerScope });
 
   /** The Messaging Adapter double: it takes the prepared submission as it is and answers the scripted provider outcome. */
   const messageHandoff = messagingAdapterDouble((message) =>
@@ -406,6 +399,7 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
   return {
     attemptRows: owner.attemptRows,
     authAsked,
+    beforeRelease,
     everyStoredRow: owner.everyStoredRow,
     /** The protected handoff of the CURRENT Auth process. */
     get handoff() {
@@ -437,6 +431,8 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
     },
     providerAnswer,
     rawDelivery: auth.rawDelivery,
+    releaseAsked,
+    releaseOutage,
     /** The Tenant's authorised user replacing one text with an own revision (prepare + activate). */
     recoveryStore: auth.recoveryStore,
     replaceTemplate: owner.replaceTemplate,

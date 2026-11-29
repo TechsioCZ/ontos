@@ -459,6 +459,8 @@ const REVIEWED_COMMUNICATIONS_CONSTANTS = {
   'apps/shell-super-app/api/auth/gateway-privacy-dispatch-evidence.ts': [RECEIPT_TAG],
   'packages/core-runtime/src/auth/system-principal-context-provenance.ts': [RECEIPT_TAG],
   'packages/core-runtime/src/install/stage-accounts-file.ts': [
+    'commerce.customer-context.communications-protected-release',
+    'commerce.customer-context.communications-source-assessment',
     'commerce.customer-context.portal-auth-communication-relay',
     'communications.core.messaging-adapter',
     'communications.core.request-source',

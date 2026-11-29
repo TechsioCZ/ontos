@@ -22,6 +22,7 @@ import { decideRequest } from '../domain/intake/decide-request.ts';
 import { requestFingerprintOf, requestIdentityKeyOf } from '../domain/intake/identity.ts';
 import { scopeKey } from '../domain/recipient/original-binding.ts';
 import { actionOwnerCall, underOwnerCall } from '../integrations/owner-call.ts';
+import { withSoleRecipientReading } from '../integrations/owner-reading.ts';
 import type { StoredCommunicationDecision } from '../services/communication-intake-port.service.ts';
 import { communicationIntakeService } from '../services/communication-intake.service.ts';
 import { OutboxPayloadSchema as MessageIntentPreparedPayloadSchema } from '../../shared/outbox/communications-core-message-intent-prepared-v1.ts';
@@ -125,8 +126,10 @@ export const handleSubmitCommunicationRequest = Effect.fn('SubmitCommunicationRe
         requestId: stored.requestId,
       } satisfies SubmitCommunicationRequestResult;
     }
+    // the decision is ONE reading of the owners about the recipient: one answer states both the source and the recipient
     const plan = yield* decideRequest(payload, { policies, resend, templates }).pipe(
       underOwnerCall(actionOwnerCall(context.scope)),
+      withSoleRecipientReading(payload.originalRecipients.map(({ recipientRef }) => recipientRef)),
     );
     const stored = yield* intake.insertDecision({
       actionInvocationId: context.actionInvocationId,

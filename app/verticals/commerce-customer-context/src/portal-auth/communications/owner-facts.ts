@@ -1,52 +1,51 @@
 import { Effect, Match, Option, Redacted } from 'effect';
 
-import type { PortalAuthIssuanceSourceResponse } from '@app/portal-auth-contracts/portal-auth-issuance-source';
-import {
-  PORTAL_AUTH_ISSUANCE_REVISION,
-  PORTAL_AUTH_ISSUANCE_STATE,
-} from '../../../shared/portal-auth-communications.ts';
-import type { PortalAuthIssuanceRef, PortalAuthIssuanceState } from '../../../shared/portal-auth-communications.ts';
+import type {
+  PortalAuthIssuanceSourceResponse,
+  PortalAuthSourceVerdict,
+} from '@app/portal-auth-contracts/portal-auth-issuance-source';
+import type {
+  PortalAuthProtectedReleaseRequest,
+  PortalAuthProtectedReleaseResponse,
+  PortalAuthReleaseRefusal,
+} from '@app/portal-auth-contracts/portal-auth-protected-release';
+import { PortalAuthRecipientSubjectIdSchema } from '@app/portal-auth-contracts/portal-auth-issuance';
+import type {
+  PortalAuthIssuanceStopReason,
+  PortalAuthRecipientSubjectId,
+} from '@app/portal-auth-contracts/portal-auth-issuance';
+import { PORTAL_AUTH_ISSUANCE_REVISION } from '../../../shared/portal-auth-communications.ts';
+import type { PortalAuthIssuanceRef } from '../../../shared/portal-auth-communications.ts';
 import type { PortalAuthIssuanceStateUnavailable } from './issuance-state-unavailable.ts';
 import type { IssuanceCurrentness } from './issuance.ts';
+import type { OwnerSlotStop } from './owner-slot-stop.ts';
 import type { ProtectedHandoffService } from './protected-handoff.ts';
 
 /**
- * The facts Auth, as the sole source owner, answers when Communications asks again at the decision and at the last
- * stoppable handoff (AUTH-COM-02/04/07). They are Auth's own CURRENT lifecycle and original binding, never a language,
- * revision or recipient-profile fact, so no localisation choice can extend, shorten or redirect an issuance.
+ * What Auth, as the sole source owner, answers about one issuance (AUTH-COM-02/04/07). It is Auth's own CURRENT lifecycle and
+ * original binding, never a language, revision or recipient-profile fact, so no localisation choice can extend, shorten or
+ * redirect an issuance.
  *
- * Both answers are pure reads of the protected handoff. They reach Communications through the published owner Read
- * `commerce.customer-context.api.portal-auth-issuance-source` (`issuanceSourceAnswerOf` below), which answers state and
- * binding facts only and never the address, token, one-time code or link.
+ * There are two answers and they are kept apart. The SAFE assessment (`portal-auth-issuance-source`) states a verdict, the
+ * binding and a mask, and never the address, token, one-time code or link. The PROTECTED release
+ * (`portal-auth-protected-release`) gives the original address and the one slot value of one attempt, after a new check.
+ * Auth alone judges its lifecycle: the asking owner receives the verdict, never Auth's states.
  */
 
-/** The source state Auth reports for an issuance. Only `current` lets an approved type proceed; every other state stops it. */
-export const issuanceSourceStateOf = (currentness: IssuanceCurrentness): PortalAuthIssuanceState =>
-  Match.value(currentness).pipe(
-    Match.when('CURRENT', () => PORTAL_AUTH_ISSUANCE_STATE.current),
-    Match.when('EXPIRED', () => PORTAL_AUTH_ISSUANCE_STATE.expired),
-    Match.when('CONSUMED', () => PORTAL_AUTH_ISSUANCE_STATE.consumed),
-    Match.when('REVOKED', () => PORTAL_AUTH_ISSUANCE_STATE.revoked),
-    Match.when('SUPERSEDED', () => PORTAL_AUTH_ISSUANCE_STATE.superseded),
-    Match.when('NOT_RESUMABLE', () => PORTAL_AUTH_ISSUANCE_STATE.notResumable),
+/** The reason an issuance that is no longer Current can lead to no message, as Auth judges it. */
+const issuanceStopReasonOf = (state: Exclude<IssuanceCurrentness, 'CURRENT'>): PortalAuthIssuanceStopReason =>
+  Match.value(state).pipe(
+    Match.when('EXPIRED', () => 'SOURCE_EXPIRED' as const),
+    Match.when('CONSUMED', () => 'SOURCE_CONSUMED' as const),
+    Match.when('REVOKED', () => 'SOURCE_REVOKED' as const),
+    Match.when('SUPERSEDED', () => 'SOURCE_SUPERSEDED' as const),
+    Match.when('NOT_RESUMABLE', () => 'SOURCE_NOT_RESUMABLE' as const),
     Match.exhaustive,
   );
 
-/**
- * The ORIGINAL address Auth bound to the issuance, only for the account the message is addressed to and only while the
- * issuance is Current. An issuance of another account answers nothing: the same address on two accounts never merges them,
- * and a profile edit never redirects a message (the address is the one held at issuance, never a Current profile).
- */
-export const originalEndpointOf = Effect.fn('PortalAuthOwnerFacts.originalEndpoint')(function* endpoint(
-  handoff: Pick<ProtectedHandoffService, 'endpointOf' | 'issuanceOf'>,
-  input: { readonly issuanceRef: PortalAuthIssuanceRef; readonly recipientSubjectId: string },
-): Effect.fn.Return<Option.Option<Redacted.Redacted>, PortalAuthIssuanceStateUnavailable> {
-  const issuance = yield* handoff.issuanceOf(input.issuanceRef);
-  if (!Option.exists(issuance, ({ providerSubjectId }) => providerSubjectId === input.recipientSubjectId)) {
-    return Option.none();
-  }
-  return yield* handoff.endpointOf(input.issuanceRef);
-});
+/** Auth's verdict on an issuance it holds. Only `CURRENT` lets an approved type proceed. */
+export const issuanceSourceVerdictOf = (state: IssuanceCurrentness): PortalAuthSourceVerdict =>
+  state === 'CURRENT' ? { kind: 'CURRENT' } : { kind: 'STOPPED', reason: issuanceStopReasonOf(state) };
 
 const MASK_PREFIX_LENGTH = 1;
 const MASK_HIDDEN = '***';
@@ -63,37 +62,76 @@ export const maskedAddressOf = (address: Redacted.Redacted): string => {
 };
 
 /**
- * What the published owner Read answers for ONE issuance (never a secret, an address or a provider reference):
- * - an issuance that exists but belongs to ANOTHER account answers `NO_FACTS` when an account is named, so the same address on two
- *   accounts never merges and nothing about the other account's issuance is disclosed;
- * - otherwise the source state of the issuance (a row Auth no longer holds is its `not-resumable` state, never a guess);
- * - when the account is named, whether the ORIGINAL endpoint is still Current for it, with only the mask of the address.
- * A store that cannot answer is `PortalAuthIssuanceStateUnavailable`, never a state.
+ * The safe assessment of ONE issuance (never a secret, an address or a provider reference), from one reading of Auth's lifecycle:
+ * - an issuance Auth holds no record of answers `NO_FACTS`;
+ * - one that belongs to ANOTHER account than the named one answers `FOREIGN_RECIPIENT` and discloses nothing about it, so the
+ *   same address on two accounts never merges;
+ * - otherwise Auth's verdict, and for a named account whether the ORIGINAL endpoint is still Current, with only its mask.
+ * A store that cannot answer is `PortalAuthIssuanceStateUnavailable`, never a verdict.
  */
 export const issuanceSourceAnswerOf = Effect.fn('PortalAuthOwnerFacts.issuanceSourceAnswer')(function* answer(
-  handoff: Pick<ProtectedHandoffService, 'currentness' | 'endpointOf' | 'issuanceOf'>,
-  input: { readonly issuanceRef: PortalAuthIssuanceRef; readonly recipientSubjectId?: string | undefined },
+  handoff: Pick<ProtectedHandoffService, 'assess'>,
+  input: {
+    readonly issuanceRef: PortalAuthIssuanceRef;
+    readonly recipientSubjectId?: PortalAuthRecipientSubjectId | undefined;
+  },
 ): Effect.fn.Return<PortalAuthIssuanceSourceResponse, PortalAuthIssuanceStateUnavailable> {
   const { issuanceRef, recipientSubjectId } = input;
-  if (recipientSubjectId !== undefined) {
-    const issuance = yield* handoff.issuanceOf(issuanceRef);
-    if (Option.exists(issuance, ({ providerSubjectId }) => providerSubjectId !== recipientSubjectId)) {
-      return { kind: 'NO_FACTS' };
-    }
+  const { endpoint, issuance, state } = yield* handoff.assess(issuanceRef);
+  if (Option.isNone(issuance)) {
+    return { kind: 'NO_FACTS' };
   }
-  const state = issuanceSourceStateOf(yield* handoff.currentness(issuanceRef));
-  if (recipientSubjectId === undefined) {
-    return { issuanceRef, kind: 'FACTS', latestRevision: PORTAL_AUTH_ISSUANCE_REVISION, state };
-  }
-  const address = yield* originalEndpointOf(handoff, { issuanceRef, recipientSubjectId });
-  return {
-    issuanceRef,
+  const facts = {
     kind: 'FACTS',
     latestRevision: PORTAL_AUTH_ISSUANCE_REVISION,
-    originalEndpoint: Option.match(address, {
+    verdict: issuanceSourceVerdictOf(state),
+  } as const;
+  if (recipientSubjectId === undefined) {
+    return { ...facts, binding: { issuanceRef } };
+  }
+  if (issuance.value.providerSubjectId !== recipientSubjectId) {
+    return { kind: 'FOREIGN_RECIPIENT' };
+  }
+  return {
+    ...facts,
+    binding: { issuanceRef, recipientSubjectId },
+    originalEndpoint: Option.match(endpoint, {
       onNone: () => ({ kind: 'NOT_CURRENT' as const }),
-      onSome: (value) => ({ kind: 'CURRENT' as const, mask: maskedAddressOf(value) }),
+      onSome: (address) => ({ kind: 'CURRENT' as const, mask: maskedAddressOf(address) }),
     }),
-    state,
   };
+});
+
+/** What Auth tells the asking owner when it releases nothing: its lifecycle verdict, else only that this request gets nothing. */
+const releaseRefusalOf = (reason: OwnerSlotStop['reason']): PortalAuthReleaseRefusal =>
+  Match.value(reason).pipe(
+    Match.when('FOREIGN_RECIPIENT', () => 'SOURCE_STATE_INELIGIBLE' as const),
+    Match.when('SLOT_NOT_DECLARED', () => 'SOURCE_STATE_INELIGIBLE' as const),
+    Match.orElse(issuanceStopReasonOf),
+  );
+
+/**
+ * The protected release of ONE attempt: the original address and the value of the flow's own slot after a new check, echoing
+ * the attempt it was asked for and the issuance and account Auth itself holds. A refusal is a fact about the issuance; a store
+ * that cannot answer is `PortalAuthIssuanceStateUnavailable` and never a refusal.
+ */
+export const protectedReleaseAnswerOf = Effect.fn('PortalAuthOwnerFacts.protectedReleaseAnswer')(function* answer(
+  handoff: Pick<ProtectedHandoffService, 'release'>,
+  request: PortalAuthProtectedReleaseRequest,
+): Effect.fn.Return<PortalAuthProtectedReleaseResponse, PortalAuthIssuanceStateUnavailable> {
+  const { binding, slot } = request;
+  return yield* handoff.release(request).pipe(
+    Effect.map(({ endpoint, issuance, secret }): PortalAuthProtectedReleaseResponse => ({
+      binding,
+      endpoint,
+      issuanceRef: issuance.issuanceRef,
+      kind: 'RELEASED',
+      recipientSubjectId: PortalAuthRecipientSubjectIdSchema.make(issuance.providerSubjectId),
+      slot,
+      value: secret,
+    })),
+    Effect.catchTag('OwnerSlotStop', ({ reason }) =>
+      Effect.succeed<PortalAuthProtectedReleaseResponse>({ kind: 'REFUSED', reason: releaseRefusalOf(reason) }),
+    ),
+  );
 });

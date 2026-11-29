@@ -19,6 +19,8 @@ import type { OwnerAsk, OwnerAskConsumer } from '../handoff/requirement-keys.ts'
  */
 export interface OwnerCall {
   readonly correlation: () => string;
+  /** Whether the operation in progress declares a requirement for this question at all; without one it is not asked. */
+  readonly mayAsk: (ask: OwnerAsk) => boolean;
   readonly subjectFor: (question: {
     /** Which published owner Read is asked; the call names the requirement of ITS consuming entrypoint for it. */
     readonly ask: OwnerAsk;
@@ -43,18 +45,20 @@ export const underOwnerCall = (call: OwnerCall) => Effect.updateService(CurrentO
 /** An Action runs as a human principal (delegated as itself) or as a registered workload / recovery (its requirement). */
 export const actionOwnerCall = (scope: OperationalScope): OwnerCall => ({
   correlation: () => scope.correlationId,
+  mayAsk: (ask) => ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, ask) !== undefined,
   subjectFor: ({ ask, declarationKey, decodedRequest }) => {
-    const operationRequirementKey = ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, ask);
+    const requirementKey = ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, ask);
+    const required = requirementKey === undefined ? {} : { operationRequirementKey: requirementKey };
     const recovery = readVerifiedGatewayRecovery(scope);
     if (scope.authMethod !== 'system' && readVerifiedGatewayWorkload(scope) === undefined && recovery === undefined) {
       return { _tag: 'Assertion', scope };
     }
     return recovery === undefined
-      ? { _tag: 'RegisteredAssertion', declarationKey, operationRequirementKey, scope }
+      ? { _tag: 'RegisteredAssertion', declarationKey, ...required, scope }
       : {
           _tag: 'RegisteredAssertion',
           declarationKey,
-          operationRequirementKey,
+          ...required,
           recoveryRequestHash: computeCanonicalValueHash(decodedRequest),
           scope,
         };
@@ -70,10 +74,10 @@ export const workerOwnerCall = (
   consumer: Exclude<OwnerAskConsumer, typeof OWNER_ASK_CONSUMERS.SUBMIT>,
 ): OwnerCall => ({
   correlation: () => context.correlationId ?? context.deliveryId,
-  subjectFor: ({ ask, declarationKey }) => ({
-    _tag: 'RegisteredWorkload',
-    context,
-    declarationKey,
-    operationRequirementKey: ownerAskRequirementKey(consumer, ask),
-  }),
+  mayAsk: (ask) => ownerAskRequirementKey(consumer, ask) !== undefined,
+  subjectFor: ({ ask, declarationKey }) => {
+    const requirementKey = ownerAskRequirementKey(consumer, ask);
+    const subject = { _tag: 'RegisteredWorkload', context, declarationKey } as const;
+    return requirementKey === undefined ? subject : { ...subject, operationRequirementKey: requirementKey };
+  },
 });

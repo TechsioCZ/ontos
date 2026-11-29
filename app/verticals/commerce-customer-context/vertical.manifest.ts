@@ -154,6 +154,8 @@ import { PaymentTermsResolutionApi } from './shared/apis/payment-terms-resolutio
 import { paymentTermsResolutionRead } from './src/api/payment-terms-resolution.read.ts';
 import { PortalAuthIssuanceSourceApi } from '@app/portal-auth-contracts/portal-auth-issuance-source';
 import { portalAuthIssuanceSourceRead } from './src/api/portal-auth-issuance-source.read.ts';
+import { PortalAuthProtectedReleaseApi } from '@app/portal-auth-contracts/portal-auth-protected-release';
+import { portalAuthProtectedReleaseRead } from './src/api/portal-auth-protected-release.read.ts';
 import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purchase-proposal-basis.action.ts';
 import { PricingPurchaseContextVerificationApi } from './shared/apis/pricing-purchase-context-verification.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
@@ -441,6 +443,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'payment-term-policy-current': PaymentTermPolicyCurrentApi,
       'payment-terms-resolution': PaymentTermsResolutionApi,
       'portal-auth-issuance-source': PortalAuthIssuanceSourceApi,
+      'portal-auth-protected-release': PortalAuthProtectedReleaseApi,
       'pricing-purchase-context-verification': PricingPurchaseContextVerificationApi,
       'privacy-measure-execution': PrivacyMeasureExecutionApi,
       'profile-reconciliation-read': ProfileReconciliationReadApi,
@@ -646,6 +649,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'portal-auth-issuance-source',
         operationKey: 'portalAuthIssuanceSource.execute',
         registration: portalAuthIssuanceSourceRead,
+      },
+      {
+        apiKey: 'portal-auth-protected-release',
+        operationKey: 'portalAuthProtectedRelease.execute',
+        registration: portalAuthProtectedReleaseRead,
       },
       {
         apiKey: 'pricing-purchase-context-verification',

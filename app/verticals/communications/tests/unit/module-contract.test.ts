@@ -209,11 +209,26 @@ describe('Communications module contract', () => {
     expect(communicationsManifest.requirements?.coreCapabilities).toEqual([
       { id: 'ontos.module-dependency-contracts', version: '1' },
     ]);
-    expect(operations).toHaveLength(2 + asks.length * consumers.length);
+    // plus the protected release, which only the handoff worker may ask (#1632)
+    expect(operations).toHaveLength(2 + asks.length * consumers.length + 1);
+    expect(operations.filter(({ key }) => key.includes('protected-release'))).toEqual([
+      expect.objectContaining({
+        entrypointKey: 'communications.core.prepare-message-handoff',
+        key: 'communications.core.requirement.prepare-handoff-auth-protected-release',
+        provider: {
+          entrypointKey: 'commerce.customer-context.api.portal-auth-protected-release',
+          moduleId: 'commerce.customer-context',
+          schemaVersion: '1',
+        },
+      }),
+    ]);
+    expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, 'AUTH_PROTECTED_RELEASE')).toBeUndefined();
+    expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE, 'AUTH_PROTECTED_RELEASE')).toBeUndefined();
     for (const ask of asks) {
       const { condition, provider } = OWNER_ASKS[ask];
       for (const consumer of consumers) {
         const key = ownerAskRequirementKey(consumer, ask);
+        expect(key).toBeDefined();
         expect(operations.filter((operation) => operation.key === key)).toEqual([
           expect.objectContaining({ condition, entrypointKey: consumer, provider }),
         ]);

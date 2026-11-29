@@ -55,6 +55,8 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLERS: ReadonlyMap<string, readonly 
   ['commerce.catalog.symmy-variant-gtin-recovery', [symmyIntegration]],
   ['commerce.catalog.symmy-variant-localized-facts', [symmyIntegration]],
   ['commerce.catalog.symmy-variant-localized-facts-recovery', [symmyIntegration]],
+  ['commerce.customer-context.communications-protected-release', ['communications']],
+  ['commerce.customer-context.communications-source-assessment', ['communications']],
   ['commerce.customer-context.organization-ico-facts.read', ['privacy']],
   ['commerce.customer-context.source-profile-proof', ['privacy']],
   ['commerce.customer-context.source-read', [symmyIntegration]],

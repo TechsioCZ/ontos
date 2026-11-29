@@ -3,13 +3,17 @@ import { SecureRandom } from 'effect/crypto';
 
 import { unavailableDocumentLinkOwnerLayer } from '../domain/documents/document-owner.ts';
 import { unavailableMessageHandoffLayer } from '../domain/handoff/message-handoff.ts';
-import { unavailableProtectedReleaseLayer } from '../domain/handoff/protected-release.ts';
 import { productionCatalogLayer } from '../domain/intake/message-type-catalog.ts';
 import { notEstablishedRecipientLanguageLayer } from '../domain/intake/recipient-language.ts';
 import { undeclaredProcessingScopeLayer } from '../domain/intake/scope-declaration.ts';
 import { unavailableAntiResurrectionProtectionsLayer } from '../domain/retention/anti-resurrection-protections.ts';
-import { portalAuthOwnerPortsOver, portalAuthOwnerTransportLive } from '../integrations/portal-auth-owner.ts';
-import type { PortalAuthOwnerTransport } from '../integrations/portal-auth-owner.ts';
+import {
+  portalAuthOwnerPortsOver,
+  portalAuthOwnerTransportLive,
+  portalAuthProtectedReleaseLayer,
+  portalAuthReleaseTransportLive,
+} from '../integrations/portal-auth-owner.ts';
+import type { PortalAuthOwnerTransport, PortalAuthReleaseTransport } from '../integrations/portal-auth-owner.ts';
 import {
   privacyOwnerTransportLive,
   privacyProcessingEligibilityGateOver,
@@ -66,14 +70,27 @@ export const communicationsProductionOwnerPortsLive = Layer.unwrap(
 );
 
 /**
+ * The protected release over a given transport, bounded by the same deadline as every owner check. Portal Auth, the sole
+ * source owner of the approved types, releases through its published Read; any other source cannot.
+ */
+export const communicationsProtectedReleaseOver = (transport: PortalAuthReleaseTransport) =>
+  portalAuthProtectedReleaseLayer({ checkTimeout: GATE_CHECK_TIMEOUT }, transport);
+
+const productionProtectedReleaseLive = Layer.unwrap(
+  Effect.gen(function* productionProtectedRelease() {
+    const crypto = yield* SecureRandom.SecureRandom;
+    return communicationsProtectedReleaseOver(portalAuthReleaseTransportLive(crypto));
+  }),
+);
+
+/**
  * The ports of the pre-handoff worker: the same decision ports (each asked again, never remembered) plus the protected
- * release and the handoff port. No source owner publishes a release yet, so every preparation stops there as an unavailable
- * owner; until step 22 provides the Messaging Adapter the handoff is the explicit unavailable form too, which answers that
- * nothing was submitted. No provider adapter and no `EmailDeliveryService` is wired here.
+ * release and the handoff port. Until step 22 provides the Messaging Adapter the handoff is the explicit unavailable form,
+ * which answers that nothing was submitted. No provider adapter and no `EmailDeliveryService` is wired here.
  */
 export const communicationsWorkerOwnerPortsLive = Layer.mergeAll(
   communicationsProductionOwnerPortsLive,
-  unavailableProtectedReleaseLayer,
+  productionProtectedReleaseLive,
   unavailableMessageHandoffLayer,
 );
 

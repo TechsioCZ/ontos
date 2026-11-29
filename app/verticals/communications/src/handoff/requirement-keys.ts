@@ -13,12 +13,31 @@ export type OwnerAskConsumer = (typeof OWNER_ASK_CONSUMERS)[keyof typeof OWNER_A
 
 /**
  * The published owner Reads Communications asks. Each names the provider operation the manifest requires, the branch condition
- * and the evidence meanings it relies on, and the requirement key per consuming entrypoint that the adapter sends and Core
+ * and the evidence meanings it relies on, and the requirement key per entrypoint that may ask it, which the adapter sends and Core
  * matches against the manifest's `requirements.operations`. The condition and evidence names are PROPOSED: no owner has
  * confirmed them (R-D9); they are Communications' own vocabulary and Core never evaluates them.
  */
 export const OWNER_ASKS = {
-  /** Auth's Current state and original endpoint binding of the issuance a Communication Request names. */
+  /**
+   * Auth's protected release of the original address and the one slot of an attempt. Only the handoff step releases, so only
+   * that worker names a requirement for it: the intake Action and the reconcile worker can ask Auth for no secret.
+   */
+  AUTH_PROTECTED_RELEASE: {
+    condition: 'communications.core.condition.cleared-attempt-preparation',
+    evidence: [
+      'communications.core.evidence.auth.original-endpoint-release',
+      'communications.core.evidence.auth.owner-slot-release',
+    ],
+    keys: {
+      [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]: 'communications.core.requirement.prepare-handoff-auth-protected-release',
+    },
+    provider: {
+      entrypointKey: 'commerce.customer-context.api.portal-auth-protected-release',
+      moduleId: 'commerce.customer-context',
+      schemaVersion: '1',
+    },
+  },
+  /** Auth's Current verdict and original endpoint binding of the issuance a Communication Request names. */
   AUTH_ISSUANCE_SOURCE: {
     condition: 'communications.core.condition.current-source-occurrence',
     evidence: [
@@ -74,6 +93,11 @@ export const OWNER_ASKS = {
 
 export type OwnerAsk = keyof typeof OWNER_ASKS;
 
-/** The requirement the manifest declares for ONE ask made by ONE consuming entrypoint. */
-export const ownerAskRequirementKey = (consumer: OwnerAskConsumer, ask: OwnerAsk): string =>
-  OWNER_ASKS[ask].keys[consumer];
+/**
+ * The requirement the manifest declares for ONE ask made by ONE consuming entrypoint; none for an entrypoint that may not make
+ * that ask at all.
+ */
+export const ownerAskRequirementKey = (consumer: OwnerAskConsumer, ask: OwnerAsk): string | undefined => {
+  const keys: Partial<Record<OwnerAskConsumer, string>> = OWNER_ASKS[ask].keys;
+  return keys[consumer];
+};

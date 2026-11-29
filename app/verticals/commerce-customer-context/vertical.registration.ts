@@ -92,6 +92,7 @@ import { organizationCustomerProfileIcoRead } from './src/api/organization-custo
 import { paymentTermAffectedUseAssessmentRead } from './src/api/payment-term-affected-use-assessment.read.ts';
 import { paymentTermsResolutionRead } from './src/api/payment-terms-resolution.read.ts';
 import { portalAuthIssuanceSourceRead } from './src/api/portal-auth-issuance-source.read.ts';
+import { portalAuthProtectedReleaseRead } from './src/api/portal-auth-protected-release.read.ts';
 import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purchase-proposal-basis.action.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
 import { purchaseCurrencyResolutionRead } from './src/api/purchase-currency-resolution.read.ts';
@@ -294,6 +295,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'payment-term-policy-current': () => import('./src/api/payment-term-policy-current-client.ts'),
       'payment-terms-resolution': () => import('./src/api/payment-terms-resolution-client.ts'),
       'portal-auth-issuance-source': () => import('@app/portal-auth-contracts/portal-auth-issuance-source/client'),
+      'portal-auth-protected-release': () => import('@app/portal-auth-contracts/portal-auth-protected-release/client'),
       'pricing-purchase-context-verification': () =>
         import('./src/api/pricing-purchase-context-verification-client.ts'),
       'privacy-measure-execution': () => import('./src/api/privacy-measure-execution-client.ts'),
@@ -403,6 +405,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     paymentTermAffectedUseAssessmentRead,
     paymentTermsResolutionRead,
     portalAuthIssuanceSourceRead,
+    portalAuthProtectedReleaseRead,
     pricingPurchaseContextVerificationRead,
     purchaseCurrencyResolutionRead,
     savedAddressSourceReceiptRead,

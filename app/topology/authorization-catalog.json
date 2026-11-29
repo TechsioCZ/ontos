@@ -9122,15 +9122,32 @@
             "moduleKey": "commerce.customer-context",
             "role": "api",
             "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "communications"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.customer-context.portal-auth-protected-release.read",
+            "kind": "read",
+            "modes": [
+              "run"
             ],
-            "subject": "identity",
-            "subjectWorkloads": [
-              "communications.core.request-source"
-            ]
+            "placement": {
+              "group": "portal-auth-protected-release",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.portal-auth-protected-release",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
           }
         },
         {

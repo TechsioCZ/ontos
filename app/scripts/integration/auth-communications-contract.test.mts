@@ -6,7 +6,6 @@ import {
   COMMERCE_PORTAL_AUTH_POLICY,
   PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE,
   PORTAL_AUTH_EMAIL_FLOWS,
-  PORTAL_AUTH_ISSUANCE_STATE,
   PORTAL_AUTH_RECIPIENT_ROLE,
   PORTAL_AUTH_RESOURCE_TYPE,
   PortalAuthIssuanceRefSchema,
@@ -33,14 +32,22 @@ import { makeOtpRealm } from './support/auth-communications-realms.spec.mts';
  */
 
 describe('The Portal Auth vocabulary and the approved Communications catalog agree (#1406)', () => {
-  it("every Auth flow has exactly one approved type, owned by Auth, with Auth's own source state, role and contact source", () => {
+  it("every Auth flow has exactly one approved type, owned by Auth, with Auth's verdicts, role and contact source", () => {
     expect(approvedMessageTypes).toHaveLength(PORTAL_AUTH_EMAIL_FLOWS.length);
     for (const flow of PORTAL_AUTH_EMAIL_FLOWS) {
       const type = approvedMessageTypes.find(({ purpose }) => purpose === portalAuthCommunicationPurposeOf(flow));
       expect(type).toBeDefined();
       expect(flowOfPurpose(type?.purpose ?? '')).toBe(flow);
       expect(type?.sourceOwner).toBe(PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE);
-      expect(type?.eligibleSourceStates).toEqual([PORTAL_AUTH_ISSUANCE_STATE.current]);
+      // Communications keeps no Auth state: only Auth's Current verdict is eligible and each stop verdict is its own reason
+      expect(type?.eligibleSourceStates).toEqual(['communications.core.source-verdict.current']);
+      expect(type?.ineligibleSourceStates?.map(({ reason }) => reason)).toEqual([
+        'SOURCE_CONSUMED',
+        'SOURCE_EXPIRED',
+        'SOURCE_NOT_RESUMABLE',
+        'SOURCE_REVOKED',
+        'SOURCE_SUPERSEDED',
+      ]);
       expect(type?.result.kind).toBe('MESSAGE_INTENTS');
       if (type?.result.kind === 'MESSAGE_INTENTS') {
         expect(type.result.slots).toHaveLength(1);

@@ -2,6 +2,7 @@ import { Result, Schema } from 'effect';
 
 import { TransactionalMessageTypeSchema } from './message-type.ts';
 import type { TransactionalMessageType } from './message-type.ts';
+import { SourceStopReasonSchema } from './vocabulary.ts';
 
 const decodeType = Schema.decodeUnknownResult(TransactionalMessageTypeSchema, { onExcessProperty: 'error' });
 
@@ -10,16 +11,15 @@ const decodeType = Schema.decodeUnknownResult(TransactionalMessageTypeSchema, { 
  * link, expiry, binding and recovery, and the only module that may issue a request for them (#1406, AUTH-COM-01).
  */
 const PORTAL_AUTH_OWNER = 'commerce.customer-context';
-/** The one source state in which an Auth issuance may still lead to a message; every other state stops it (expired, consumed, revoked). */
-const PORTAL_AUTH_ISSUANCE_CURRENT = 'commerce.customer-context.portal-auth.issuance-current';
-/** Each other state Auth reports means its own closed stop reason in the history (#1406); the names equal Auth's `PORTAL_AUTH_ISSUANCE_STATE`. */
-const PORTAL_AUTH_INELIGIBLE_STATES = [
-  { reason: 'SOURCE_CONSUMED', state: 'commerce.customer-context.portal-auth.issuance-consumed' },
-  { reason: 'SOURCE_EXPIRED', state: 'commerce.customer-context.portal-auth.issuance-expired' },
-  { reason: 'SOURCE_NOT_RESUMABLE', state: 'commerce.customer-context.portal-auth.issuance-not-resumable' },
-  { reason: 'SOURCE_REVOKED', state: 'commerce.customer-context.portal-auth.issuance-revoked' },
-  { reason: 'SOURCE_SUPERSEDED', state: 'commerce.customer-context.portal-auth.issuance-superseded' },
-] as const;
+/** What Portal Auth's assessment answers about an issuance: its own verdict, or that it is another account's. */
+type SourceVerdict = 'CURRENT' | 'FOREIGN_RECIPIENT' | typeof SourceStopReasonSchema.Type;
+/**
+ * The source state an Auth answer reads as. Auth alone judges its issuance lifecycle and answers a verdict, so no state name
+ * or transition of Auth exists here: only `CURRENT` is eligible, each of Auth's stop reasons stops with that same reason
+ * (#1406), and an issuance of another account stays the generic ineligible state.
+ */
+export const sourceVerdictStateKey = (verdict: SourceVerdict) =>
+  `communications.core.source-verdict.${verdict.toLowerCase().replaceAll('_', '-')}`;
 /** Where the ORIGINAL recipient contact comes from: the endpoint Auth bound to the issuance, evidenced by its issuance-time snapshot. */
 const PORTAL_AUTH_CONTACT = {
   contactOwner: PORTAL_AUTH_OWNER,
@@ -42,8 +42,11 @@ const portalAuthType = (flow: string, ownerRenderedSlot: string, meaning: string
     decodeType({
       audience: { mode: 'INDIVIDUAL' },
       currentness: { requireLatestSourceRevision: true },
-      eligibleSourceStates: [PORTAL_AUTH_ISSUANCE_CURRENT],
-      ineligibleSourceStates: PORTAL_AUTH_INELIGIBLE_STATES.map((declared) => ({ ...declared })),
+      eligibleSourceStates: [sourceVerdictStateKey('CURRENT')],
+      ineligibleSourceStates: SourceStopReasonSchema.literals.map((reason) => ({
+        reason,
+        state: sourceVerdictStateKey(reason),
+      })),
       meaning,
       onboarding: 'ACTIVE',
       privacyPurposeRefs: [`commerce.customer-context.portal-auth.${flow}`],
