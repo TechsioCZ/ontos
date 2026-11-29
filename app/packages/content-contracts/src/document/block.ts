@@ -24,6 +24,7 @@ export const SourceSchema = Schema.Struct(sourceFields(ContentLinkSchema));
 export type ContentSource = typeof SourceSchema.Type;
 
 export const ComparisonColumnSchema = Schema.Struct(comparisonColumnFields);
+export type ComparisonColumn = typeof ComparisonColumnSchema.Type;
 export const ComparisonRowSchema = Schema.Struct(comparisonRowFields(SpansSchema));
 export type ComparisonRow = typeof ComparisonRowSchema.Type;
 

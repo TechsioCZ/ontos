@@ -98,7 +98,7 @@ export const fullDocument = () => ({
           rowId: 'model-a',
           subject: variantRef(19),
         },
-        { cells: { weight: [words('1.4')] }, label: 'Model B', rowId: 'model-b' },
+        { cells: { weight: [words('1.4')] }, label: 'Model B', rowId: 'model-b', unit: 'kg' },
       ],
       type: 'comparisonTable',
     },

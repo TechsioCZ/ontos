@@ -24,6 +24,8 @@ export const comparisonRowFields = <Spans extends Schema.Constraint>(spans: Span
     rowId: BlockIdSchema,
     /** The product the row describes. */
     subject: Schema.optionalKey(ProductSubjectSchema),
+    /** The unit of the row's values, for a table whose columns are the products. */
+    unit: Schema.optionalKey(boundedText(1000)),
   }) as const;
 
 export const comparisonTableFields = <

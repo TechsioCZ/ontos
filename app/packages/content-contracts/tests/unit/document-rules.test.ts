@@ -3,9 +3,15 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { ContentKindSchema } from '../../src/domain/content.ts';
 import { foreignReferencePaths } from '../../src/domain/tenant-references.ts';
+import type { ContentBlock } from '../../src/document/block.ts';
 import { ContentDocumentSchema } from '../../src/document/document.ts';
 import { contentDocumentKindIssues } from '../../src/document/kind-rules.ts';
-import { attributionSubjects, blockSubjects, tableRowSubjects } from '../../src/document/subjects.ts';
+import {
+  attributionSubjects,
+  blockSubjects,
+  tableColumnSubjects,
+  tableRowSubjects,
+} from '../../src/document/subjects.ts';
 import {
   document,
   fullDocument,
@@ -15,6 +21,7 @@ import {
   tenantId,
   toProduct,
   linkTo,
+  words,
 } from '../support/document.fixture.ts';
 
 const decode = Schema.decodeUnknownSync(ContentDocumentSchema, { onExcessProperty: 'error' });
@@ -134,6 +141,9 @@ describe('Tenant of every reference', () => {
 const ids = (subjects: readonly { readonly resourceId: string }[]) =>
   subjects.map((subject) => Number(subject.resourceId.slice(-12)));
 
+const tableOf = (candidate: ContentBlock | undefined) =>
+  candidate?.type === 'comparisonTable' ? candidate : expect.unreachable('not a comparison table');
+
 describe('subjects of each unit', () => {
   const full = decode(fullDocument());
   const block = (blockId: string) => {
@@ -161,9 +171,38 @@ describe('subjects of each unit', () => {
   });
 
   it('keeps each table row separable from the table and from the other rows', () => {
-    const table = block('compare');
-    const rows = table.type === 'comparisonTable' ? table.rows.map((row) => ids(tableRowSubjects(row))) : [];
-    expect(rows).toEqual([[19, 18], []]);
+    expect(tableOf(block('compare')).rows.map((row) => ids(tableRowSubjects(row)))).toEqual([[19, 18], []]);
+  });
+
+  it('keeps each table column separable from the table and from the other columns', () => {
+    const { columns, rows } = tableOf(block('compare'));
+    expect(columns.map((column) => ids(tableColumnSubjects(column, rows)))).toEqual([[], [17, 18]]);
+  });
+
+  it('leaves no product of a table outside the table, its rows and its columns', () => {
+    const table = tableOf(block('compare'));
+    const stated = [
+      ...blockSubjects(table),
+      ...table.rows.flatMap(tableRowSubjects),
+      ...table.columns.flatMap((column) => tableColumnSubjects(column, table.rows)),
+    ];
+    // The table holds four references, so these four are all it names.
+    expect(foreignReferencePaths(table, otherTenantId)).toHaveLength(4);
+    expect(new Set(ids(stated))).toEqual(new Set([16, 17, 18, 19]));
+  });
+
+  it('binds a product that only a column describes', () => {
+    const thermos = decode(
+      document({
+        blockId: 'thermos',
+        columns: [{ header: 'Thermos A', key: 'a', subject: productRef(1) }],
+        rows: [{ cells: { a: [words('0.5')] }, label: 'Volume', rowId: 'volume', unit: 'l' }],
+        type: 'comparisonTable',
+      }),
+    );
+    const table = tableOf(thermos.blocks[0]);
+    expect(table.rows.map((row) => row.unit)).toEqual(['l']);
+    expect(table.columns.map((column) => ids(tableColumnSubjects(column, table.rows)))).toEqual([[1]]);
   });
 
   it('adds the products of attribution sources to the attribution', () => {

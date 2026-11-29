@@ -12,7 +12,10 @@ export const sourceTargets = (source: ContentSource | undefined): readonly Conte
 export const rowTargets = (row: ComparisonRow): readonly ContentLinkTarget[] =>
   Object.values(row.cells).flatMap(spanTargets);
 
-/** The targets of the block as a unit: everything but its table rows, which are separate units. */
+export const columnTargets = (key: string, rows: readonly ComparisonRow[]): readonly ContentLinkTarget[] =>
+  rows.flatMap((row) => spanTargets(row.cells[key]));
+
+/** The targets of the block as a unit: everything but its table cells, which belong to their rows and columns. */
 export const blockOwnTargets: (block: ContentBlock) => readonly ContentLinkTarget[] = Match.type<ContentBlock>().pipe(
   Match.discriminatorsExhaustive('type')({
     banner: ({ link, text }) => [...(link === undefined ? [] : [link.target]), ...spanTargets(text)],
