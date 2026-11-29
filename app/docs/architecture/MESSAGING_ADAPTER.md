@@ -188,6 +188,8 @@ What is not proven or not closed:
 - **408, 409 and 3xx read as proven refusal today (#1649).** A 409 can mean that a request with the
   same key already exists. No automatic retry follows (`provider_rejected` halts), but the history
   shows a failure, and an Explicit Resend of a type that allows one would be admitted.
+- Observation ingest and the retry begin take different advisory locks, so evidence of acceptance can
+  commit while a retry after a proven non-acceptance is being begun (#1656).
 - An unknown outcome stays unknown. No transport can look an outcome up, and a redelivery after a lost
   answer completes without calling anything. Obtaining the evidence, an acceptance lost between the
   call and its record, a stalled caller that calls after its lease, recovery limits and the
@@ -201,7 +203,7 @@ What is not proven or not closed:
 | The adapter's input is private to Communications and carries no content or call authority                     | #1617                        |
 | No adapter translates transport answers into `MessageHandoffOutcome`; production composes the unavailable one | #1619, #1649                 |
 | Content, original address and Auth link or code are not released to a transport                               | #1618, #1631 to #1636        |
-| No Communications-side workload admits provider observations in a deployment                                  | #1622                        |
+| No process calls the observation ingest as the adapter workload, and no credential is set for it              | #1622                        |
 | One process-wide key, sender and endpoint; no tenant or account binding; the package sets no redirect policy  | #1638                        |
 | No provider, account or environment is stored with the attempt before the call                                | #1641, #1656                 |
 | No attempt-scoped idempotency key and no stored digest of what was sent                                       | #1643                        |
