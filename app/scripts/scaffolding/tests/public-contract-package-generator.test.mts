@@ -80,13 +80,14 @@ const otherPackageReads = [
   'market-subject-restrictions-current',
   'market-retirement-reservation-recovery',
   'portal-auth-issuance-source',
+  'portal-auth-protected-release',
 ];
 
 const focusOnCustomerAffectedUseSeam = (sources: ReadonlyMap<string, string>): ReadonlyMap<string, string> => {
   const manifestApiStart = '// <generated-module-manifest-apis>';
   const kept = ['payment-term-affected-use-assessment', ...otherPackageReads];
   const keptBindings =
-    /[Pp]aymentTermAffectedUseAssessment|[Mm]arketAffectedUseAssessment|[Mm]arketSubjectRestrictionsCurrent|[Mm]arketRetirementReservationRecovery|[Pp]ortalAuthIssuanceSource|ActionApi/u;
+    /[Pp]aymentTermAffectedUseAssessment|[Mm]arketAffectedUseAssessment|[Mm]arketSubjectRestrictionsCurrent|[Mm]arketRetirementReservationRecovery|[Pp]ortalAuthIssuanceSource|[Pp]ortalAuthProtectedRelease|ActionApi/u;
   const manifestApiEnd = '// </generated-module-manifest-apis>';
   // Only the owner's read contracts leave; its Action contracts stay, since the code beyond the slots still uses them.
   const focused = new Map(
