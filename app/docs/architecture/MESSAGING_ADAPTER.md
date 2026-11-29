@@ -59,6 +59,49 @@ Proof: `packages/email-delivery/tests/unit`.
 - Lean Core, staff Auth and the Shell neither depend on nor import the package
   (`scripts/tests/communications-core-absence.test.mts`).
 
+## What the demo dispatcher keeps to itself (#1615)
+
+The demo commit `987b04163cb2d7f3feaac2ff2dd5d01e9295c85a` is evidence only. It is not an ancestor of
+this code, and nothing here changes or removes its behaviour. Paths are under `app/`.
+
+| Demo part                                                                                                    | What it is                                                                             | Decision        |
+| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- | --------------- |
+| `packages/email-delivery/src/{smtp,cloudflare,cloudflare-api}.ts`                                            | Provider transport                                                                     | Candidates only |
+| `.../src/{transport,transport.node,transport.workerd,transport-runtime}.ts`                                  | Demo provider selection: test-capture routing by recipient, defaults, company settings | Not adopted     |
+| `.../src/dispatcher/{sources,person-invitation}.ts`                                                          | SQL over other owners' tables                                                          | Not adopted     |
+| `.../src/dispatcher/{plan,templates,senders,recipients}.ts`                                                  | Business planning: which message, to whom, from whom, with what content                | Not adopted     |
+| `.../src/dispatcher/dispatch.ts`                                                                             | Its own send decision and scheduling                                                   | Not adopted     |
+| `.../src/dispatcher/{ledger,scope}.ts`                                                                       | A second send history with its own `RETRY` backoff and window                          | Not adopted     |
+| `.../src/dispatcher/contract.ts`                                                                             | Demo vocabulary, `DEMO_TENANT_ID` and hard-coded company ids                           | Not adopted     |
+| `.../src/{receipt-api,receipt-client}.ts`, `apps/shell-super-app/api/email/`                                 | A second Read of what was sent                                                         | Not adopted     |
+| `scripts/demo/email-dispatcher/` and the five `demo_email` migrations under `packages/core-runtime/drizzle/` | Demo runner and ledger schema inside Core                                              | Not adopted     |
+
+### Owner inputs the demo took without a public contract
+
+Communications approves three message types today, all of Commerce Portal Auth. None of the demo's
+inputs has an approved message type or a published source contract, and D22 does not add one. A
+missing or unavailable owner contract stops the message; it is never replaced by a private read.
+
+| Demo message       | Private data it read                                                               | What its owner would have to publish first                                                   |
+| ------------------ | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Order status       | `demo_merchandise.orders`                                                          | An Order occurrence and recipient Read (D34, not activated)                                  |
+| Rent reminder      | `finance_billing.finance_states`, `core.legal_entities`                            | A Billing occurrence and recipient Read (not activated)                                      |
+| Agenda notice      | `facility_operations.agenda_states`, `core.principal_auth_bindings`, `auth."user"` | The agenda owner's occurrence and recipient Read                                             |
+| Storefront inquiry | `work_tasks.work_states`                                                           | The inquiry owner's occurrence and a configured staff inbox                                  |
+| Staff invitation   | `core.person_invitations`, `auth."user"`, `auth.verification` (reads the token)    | A Core or staff Auth release contract. This is not the Commerce invitation of #1661 to #1665 |
+
+Provider evidence belongs to exactly one Delivery Attempt (`tenantId`, `intentId`, `attemptId` in
+`MessageHandoffResult` and `ProviderObservationInput`). Technical correlation data that a later D22
+issue stores supports that history; it is not a second history and never approves a submission.
+
+### Boundary guard
+
+`scripts/tests/email-delivery-transport-boundary.test.mts` (`pnpm test:scripts`, CI Repository
+Tooling gate) pins the package's dependencies, exports, source modules and every imported name. It
+fails on a database or queue client, an owner package, a new module such as a planner or ledger, a
+persistence or queue capability of Effect, and a computed load. It does not judge logic written
+inside a reviewed module; review does.
+
 ## Gaps and their owners
 
 | Gap                                                                                                           | Issue                        |
