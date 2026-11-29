@@ -174,6 +174,7 @@ import {
   toProductRecord,
   variantStockOf,
 } from './stock-levels.ts';
+import type { StockLevels } from './stock-levels.ts';
 import { normalizeSearchText } from './storefront-catalog.ts';
 import { orderCustomerReferenceEligible } from '../../shared/order-customer-reference.ts';
 import { isMediaImageReference, mediaImageReference, photoLibraryAfter } from '../../shared/domain/product-images.ts';
@@ -1760,60 +1761,178 @@ const StockBalanceKeySchema = Schema.fromJsonString(
   Schema.Tuple([ProductIdSchema, Schema.OptionFromNullOr(VariantIdSchema)]),
 );
 const encodeStockBalanceKey = Schema.encodeResult(StockBalanceKeySchema);
-/** Return only the outstanding ORDER debit per product/variant; cancel + remove never double-credits. */
-const returnOrderStock = Effect.fn('Merchandise.returnOrderStock')(function* returnOrderStock(
+type OrderStockTarget = Pick<StockMovement, 'productId' | 'variantId'>;
+type OrderStockStep = OrderStockTarget & Pick<StockMovement, 'delta'>;
+interface OrderStockChange {
+  readonly delta: BigDecimal.BigDecimal;
+  readonly target: OrderStockTarget;
+}
+interface OrderStockPlanEntry extends OrderStockChange {
+  readonly components: readonly BigDecimal.BigDecimal[];
+}
+
+const stockBalanceKeyOf = ({ productId, variantId }: OrderStockTarget) =>
+  Result.getOrThrow(encodeStockBalanceKey([productId, Option.fromUndefinedOr(variantId)]));
+
+/** Positive ORDER movements reduce what is owed. Never undo a credit that another command may have used. */
+const orderStockDebits = (state: MerchandiseState, order: Order) => {
+  const debits = new Map<string, OrderStockChange & { readonly components: BigDecimal.BigDecimal[] }>();
+  for (let index = state.movements.length - 1; index >= 0; index -= 1) {
+    const movement = state.movements[index];
+    if (movement?.reason !== 'ORDER' || movement.reference !== order.number) {
+      continue;
+    }
+    const { productId, variantId } = movement;
+    const target = { productId, ...stockVariantFields(variantId) };
+    const key = stockBalanceKeyOf(target);
+    const existing = debits.get(key);
+    const delta = quantityDecimal(movement.delta);
+    const components = existing?.components ?? [];
+    if (BigDecimal.isNegative(delta)) {
+      components.push(BigDecimal.negate(delta));
+    }
+    debits.set(key, { components, delta: BigDecimal.subtract(existing?.delta ?? zeroQuantity, delta), target });
+  }
+  return debits;
+};
+
+const balanceFits = (initial: number, delta: BigDecimal.BigDecimal) =>
+  Option.exists(exactQuantityNumber(BigDecimal.sum(quantityDecimal(initial), delta)), (balance) => balance >= 0);
+
+const feasibleOrderStockStep = (levels: StockLevels, target: OrderStockTarget, exact: BigDecimal.BigDecimal) => {
+  const native = exactQuantityNumber(exact);
+  if (Option.isNone(native)) {
+    return null;
+  }
+  const step = { ...target, delta: native.value };
+  const folded = foldStockMovements([step], () => levels);
+  const next = Result.isSuccess(folded) ? folded.success.get(target.productId) : undefined;
+  return next === undefined ? null : { next, step };
+};
+
+/** Search only within a product: its variants share a parent prefix, but other products do not. */
+const planProductStockChanges = (initial: StockLevels, changes: readonly OrderStockPlanEntry[]) => {
+  if (
+    !balanceFits(initial.total, BigDecimal.sumAll(changes.map(({ delta }) => delta))) ||
+    changes.some(
+      ({ delta, target: { variantId } }) =>
+        variantId !== undefined && !balanceFits(initial.variants.get(variantId) ?? 0, delta),
+    )
+  ) {
+    return null;
+  }
+
+  const plan: OrderStockStep[] = [];
+  const failed = new Set<string>();
+  const search = (levels: StockLevels, pending: readonly (OrderStockPlanEntry | undefined)[]): boolean => {
+    if (pending.every((entry) => entry === undefined)) {
+      return true;
+    }
+    // Each key keeps its array slot. The remaining exact deltas determine the current balances.
+    const key = pending
+      .map((entry) => (entry === undefined ? '' : [entry.delta, ...entry.components].map(BigDecimal.format).join(',')))
+      .join(';');
+    if (failed.has(key)) {
+      return false;
+    }
+    for (const [index, entry] of pending.entries()) {
+      if (entry === undefined) {
+        continue;
+      }
+      const { components, delta, target } = entry;
+      // Prefer one exact credit when it fits both balances. Otherwise try the original debit lots,
+      // capped by the outstanding amount, and backtrack if an eligible prefix strands later credits.
+      const seen = new Set<string>();
+      for (const [choice, amount] of [delta, ...components].entries()) {
+        const credit = BigDecimal.min(delta, amount);
+        const creditKey = BigDecimal.format(credit);
+        const candidate = seen.has(creditKey) ? null : feasibleOrderStockStep(levels, target, credit);
+        seen.add(creditKey);
+        if (candidate === null) {
+          continue;
+        }
+        const remaining = BigDecimal.subtract(delta, credit);
+        const next = pending.with(
+          index,
+          BigDecimal.isZero(remaining)
+            ? undefined
+            : { components: components.toSpliced(choice - 1, 1), delta: remaining, target },
+        );
+        plan.push(candidate.step);
+        if (search(candidate.next, next)) {
+          return true;
+        }
+        plan.pop();
+      }
+    }
+    failed.add(key);
+    return false;
+  };
+  return search(initial, changes) ? plan : null;
+};
+
+/** Plan the whole exact refund (or edit), then stamp only the selected native writes. */
+const orderStockMovements = Effect.fn('Merchandise.orderStockMovements')(function* orderStockMovements(
   state: MerchandiseState,
   order: Order,
   input: MerchandiseCommandInput,
-  note: string,
+  changes: readonly OrderStockChange[],
+  debits: ReadonlyMap<string, OrderStockPlanEntry>,
+  note?: string,
 ) {
-  const outstanding = new Map<string, BigDecimal.BigDecimal>();
-  const debits: { readonly key: string; readonly movement: StockMovement; readonly quantity: BigDecimal.BigDecimal }[] =
-    [];
-  for (const movement of state.movements) {
-    if (movement.reason !== 'ORDER' || movement.reference !== order.number) {
-      continue;
+  const products = new Map<string, OrderStockPlanEntry[]>();
+  for (const { delta, target } of changes) {
+    const debit = BigDecimal.isPositive(delta) ? debits.get(stockBalanceKeyOf(target)) : undefined;
+    if (BigDecimal.isPositive(delta) && (debit === undefined || BigDecimal.isGreaterThan(delta, debit.delta))) {
+      return yield* conflict('Order stock refund exceeds the outstanding debit');
     }
-    const key = Result.getOrThrow(
-      encodeStockBalanceKey([movement.productId, Option.fromUndefinedOr(movement.variantId)]),
-    );
-    const delta = quantityDecimal(movement.delta);
-    outstanding.set(key, BigDecimal.subtract(outstanding.get(key) ?? zeroQuantity, delta));
-    if (BigDecimal.isNegative(delta)) {
-      debits.push({ key, movement, quantity: BigDecimal.negate(delta) });
-    }
+    const entries = products.get(target.productId) ?? [];
+    entries.push({ components: debit?.components ?? [], delta, target });
+    products.set(target.productId, entries);
   }
-
-  // Reverse the posting order across variants to retrace the original stock levels. Earlier returns
-  // only reduce the outstanding quantity; never take them back (someone else may have used that stock).
-  return yield* Effect.reduce(
-    debits.toReversed(),
-    (): StockMovement[] => [],
-    Effect.fn('Merchandise.returnOrderDebit')(function* returnOrderDebit(returned, { key, movement, quantity }) {
-      const remaining = outstanding.get(key) ?? zeroQuantity;
-      if (!BigDecimal.isPositive(remaining)) {
-        return returned;
-      }
-      const credit = BigDecimal.min(remaining, quantity);
-      const delta = exactQuantityNumber(credit);
-      if (Option.isNone(delta)) {
-        return yield* stockChangeUnrepresentable();
-      }
-      returned.push({
+  const plan: OrderStockStep[] = [];
+  for (const [productId, entries] of products) {
+    const steps = planProductStockChanges(stockLevelsOf(state.movements, productId), entries);
+    if (steps === null) {
+      return yield* stockChangeUnrepresentable();
+    }
+    plan.push(...steps);
+  }
+  const fields: Mutable<Pick<StockMovement, 'note'>> = {};
+  if (note !== undefined) {
+    fields.note = note;
+  }
+  return yield* Effect.forEach(
+    plan,
+    Effect.fn('Merchandise.stampOrderStockMovement')(function* stampOrderStockMovement(
+      step: OrderStockStep,
+      index: number,
+    ) {
+      return {
+        ...step,
+        ...fields,
         at: input.now,
-        delta: delta.value,
-        id: yield* movementIdOf(input.resourceId, returned.length),
-        note,
-        productId: movement.productId,
-        reason: 'ORDER',
+        id: yield* movementIdOf(input.resourceId, index),
+        reason: 'ORDER' as const,
         reference: order.number,
-        ...stockVariantFields(movement.variantId),
-      });
-      outstanding.set(key, BigDecimal.subtract(remaining, credit));
-      return returned;
+      };
     }),
+    { concurrency: 1 },
   );
 });
+
+/** Return only the outstanding ORDER debit per product/variant; cancel + remove never double-credits. */
+const returnOrderStock = (state: MerchandiseState, order: Order, input: MerchandiseCommandInput, note: string) => {
+  const debits = orderStockDebits(state, order);
+  return orderStockMovements(
+    state,
+    order,
+    input,
+    [...debits.values()].filter(({ delta }) => BigDecimal.isPositive(delta)),
+    debits,
+    note,
+  );
+};
 
 /** Cancelling returns the order's outstanding stock debit. */
 const changeOrderStatus = Effect.fn('Merchandise.changeOrderStatus')(function* changeOrderStatus(
@@ -2578,36 +2697,27 @@ const reconciledOrderMovements = Effect.fn('Merchandise.reconcileOrderMovements'
       line,
     });
   }
-  const changed = [...quantities.values()].filter(({ delta }) => !BigDecimal.isZero(delta));
-  const added = yield* Effect.forEach(
-    changed,
-    Effect.fn('Merchandise.reconcileOrderLine')(function* reconcileOrderLine(
-      { delta: exact, line }: { readonly delta: BigDecimal.BigDecimal; readonly line: OrderLine },
-      index: number,
-    ) {
-      const delta = exactQuantityNumber(exact);
-      if (Option.isNone(delta)) {
+  const changed: OrderStockChange[] = [];
+  for (const { delta, line } of quantities.values()) {
+    if (BigDecimal.isZero(delta)) {
+      continue;
+    }
+    if (BigDecimal.isNegative(delta)) {
+      const native = exactQuantityNumber(delta);
+      if (Option.isNone(native)) {
         return yield* stockChangeUnrepresentable();
       }
       const stock =
         line.variantId === undefined
           ? stockOnHandOf(state.movements, line.productId)
           : variantStockOf(state.movements, line.productId, line.variantId);
-      if (applyStockDelta(stock, delta.value) < 0) {
+      if (applyStockDelta(stock, native.value) < 0) {
         return yield* conflict(`Insufficient stock for ${line.sku}`);
       }
-      return {
-        at: input.now,
-        delta: delta.value,
-        id: yield* movementIdOf(input.resourceId, index),
-        productId: line.productId,
-        reason: 'ORDER' as const,
-        reference: existing.number,
-        ...stockVariantFields(line.variantId),
-      };
-    }),
-    { concurrency: 1 },
-  );
+    }
+    changed.push({ delta, target: { productId: line.productId, ...stockVariantFields(line.variantId) } });
+  }
+  const added = yield* orderStockMovements(state, existing, input, changed, orderStockDebits(state, existing));
   return [...state.movements, ...added];
 });
 

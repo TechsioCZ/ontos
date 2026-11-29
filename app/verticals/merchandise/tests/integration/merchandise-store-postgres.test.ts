@@ -283,14 +283,19 @@ it.live('PostgreSQL stock updates fold a batch in order without narrowing its co
         expect(ledger.movements.at(-1)?.balanceAfter).toBe(expected);
         expect(productRow(yield* rowsOf(fixture), productId)?.stockOnHand).toBe(expected);
         if (productId === 'p4') {
+          yield* runCommand(
+            fixture,
+            { _tag: 'RecordStockMovement', delta: 1, productId, reason: 'RECEIPT' },
+            'receipt-p4',
+          );
           yield* runCommand(fixture, { _tag: 'ChangeOrderStatus', id: 'order-p4', status: 'CANCELLED' }, 'cancel-p4');
           const restored = yield* productMovements(fixture.db, fixture.scope, productId);
           expect(restored.movements.slice(-3).map(({ balanceAfter, delta }) => [delta, balanceAfter])).toEqual([
-            [0.999997, 0.999998],
-            [17_179_869_183, 17_179_869_183.999998],
-            [0.000002, 17_179_869_184],
+            [1, 1.000001],
+            [0.999997, 1.999998],
+            [17_179_869_183.000002, 17_179_869_185],
           ]);
-          expect(productRow(yield* rowsOf(fixture), productId)?.stockOnHand).toBe(17_179_869_184);
+          expect(productRow(yield* rowsOf(fixture), productId)?.stockOnHand).toBe(17_179_869_185);
         } else {
           yield* runCommand(fixture, { _tag: 'RecordStockMovement', delta: -expected, productId, reason: 'ISSUE' });
           expect(productRow(yield* rowsOf(fixture), productId)?.stockOnHand).toBe(0);
