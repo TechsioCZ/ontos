@@ -966,6 +966,172 @@ it.effect('cancellation still splits credits on the coarser parent grid', () =>
   }),
 );
 
+it.effect('order edits split debits on the coarser parent grid and can release the same stock', () =>
+  Effect.gen(function* splitDebitsOnParentGrid() {
+    const opening = 68_719_476_736;
+    const opened = yield* apply(empty, sourceStock([0.00001, 0.00004, opening + 1]), 'import-product');
+    const product = yield* Effect.fromNullishOr(opened.state.products[0]);
+    const productId = product.id;
+    const a = yield* Effect.fromNullishOr(product.variants?.[0]?.id);
+    const b = yield* Effect.fromNullishOr(product.variants?.[1]?.id);
+    const c = yield* Effect.fromNullishOr(product.variants?.[2]?.id);
+    const line = { productId, quantity: 1, variantId: c };
+    const order = yield* placeOrder(opened.state, 'variant-order', [line], 'variant-order');
+    const existing = yield* Effect.fromNullishOr(order.state.orders[0]);
+    expect(onHand(order.state, productId)).toBe(68_719_476_736.00005);
+
+    // Exercise the native planner with the exact mirror of the coarse-grid refund, below the edit ingress minimum.
+    const edited = yield* evolveMerchandiseState(
+      order.state,
+      {
+        _tag: 'EditOrder',
+        id: existing.id,
+        lines: [line, { productId, quantity: 0.00001, variantId: a }, { productId, quantity: 0.00004, variantId: b }],
+      },
+      { actor, now: t1, resourceId: 'edit-order', tax: TEST_TAX },
+    );
+    const debits = edited.state.movements.slice(order.state.movements.length);
+    expect(debits.map(({ delta, variantId }) => [variantId, delta])).toEqual([
+      [b, -0.00002],
+      [a, -0.00001],
+      [b, -0.00002],
+    ]);
+    expect(
+      debits.map((_, index) =>
+        onHand({ ...order.state, movements: [...order.state.movements, ...debits.slice(0, index + 1)] }, productId),
+      ),
+    ).toEqual([68_719_476_736.00003, 68_719_476_736.00002, opening]);
+    expect(stockLevelsOf(edited.state.movements, productId)).toEqual({
+      total: opening,
+      variants: new Map([
+        [a, 0],
+        [b, 0],
+        [c, opening],
+      ]),
+    });
+
+    const reversed = yield* apply(
+      edited.state,
+      { _tag: 'EditOrder', id: existing.id, lines: [line] },
+      'reverse-edit',
+      t1,
+    );
+    expect(stockLevelsOf(reversed.state.movements, productId)).toEqual(stockLevelsOf(order.state.movements, productId));
+    const cancelled = yield* setOrderStatus(edited.state, existing.id, 'CANCELLED', 'cancel-edited');
+    expect(stockLevelsOf(cancelled.state.movements, productId)).toEqual(
+      stockLevelsOf(opened.state.movements, productId),
+    );
+  }),
+);
+
+it.effect('order edits split a debit below a binade to make a finer credit possible', () =>
+  Effect.gen(function* splitDebitBeforeCredit() {
+    const sourceC = 68_719_476_735.99994;
+    const { imported, productId, variantIds } = yield* sourceRefundOrder(
+      [0.00001, 1, 1],
+      [0, 0.000004, 0.000056, sourceC],
+    );
+    const [creditId, aId, bId, c] = variantIds;
+    const credit = yield* Effect.fromNullishOr(creditId);
+    const a = yield* Effect.fromNullishOr(aId);
+    const b = yield* Effect.fromNullishOr(bId);
+    expect(onHand(imported.state, productId)).toBe(68_719_476_736);
+    const edited = yield* apply(
+      imported.state,
+      {
+        _tag: 'EditOrder',
+        id: 'variant-order',
+        lines: [
+          { productId, quantity: 1.000004, variantId: a },
+          { productId, quantity: 1.000056, variantId: b },
+        ],
+      },
+      'edit-mixed',
+      t1,
+    );
+    const movements = edited.state.movements.slice(imported.state.movements.length);
+    expect(movements[0]?.variantId).toBe(b);
+    expect(movements[0]?.delta).toBeLessThan(0);
+    expect(movements[0]?.delta).toBeGreaterThan(-0.000056);
+    expect(movements.every(({ delta, variantId }) => (variantId === credit ? delta > 0 : delta < 0))).toBe(true);
+    expect(stockLevelsOf(edited.state.movements, productId)).toEqual({
+      total: 68_719_476_735.99995,
+      variants: new Map([
+        [credit, 0.00001],
+        [a, 0],
+        [b, 0],
+        [c, sourceC],
+      ]),
+    });
+  }),
+);
+
+it.effect('order edits find exact partial debits between the preferred decimal cuts', () =>
+  Effect.gen(function* findDescendingNativeEndpoint() {
+    const { imported, productId, variantIds } = yield* sourceRefundOrder(
+      [1, 0, 1],
+      [34_359_738_368.00105, 34_359_738_367.99887, 68_719_476_736.00185],
+    );
+    const [aId, c, bId] = variantIds;
+    const a = yield* Effect.fromNullishOr(aId);
+    const b = yield* Effect.fromNullishOr(bId);
+    expect(onHand(imported.state, productId)).toBe(137_438_953_472.00177);
+    const edited = yield* apply(
+      imported.state,
+      {
+        _tag: 'EditOrder',
+        id: 'variant-order',
+        lines: [
+          { productId, quantity: 1.00002, variantId: a },
+          { productId, quantity: 1.00029, variantId: b },
+        ],
+      },
+      'edit-descending',
+      t1,
+    );
+    expect(
+      edited.state.movements.slice(imported.state.movements.length).map(({ delta, variantId }) => [variantId, delta]),
+    ).toEqual([
+      [b, -0.00003],
+      [b, -0.00012],
+      [a, -0.00002],
+      [b, -0.00014],
+    ]);
+    expect(stockLevelsOf(edited.state.movements, productId)).toEqual({
+      total: 137_438_953_472.00146,
+      variants: new Map([
+        [a, 34_359_738_368.00103],
+        [c, 34_359_738_367.99887],
+        [b, 68_719_476_736.00156],
+      ]),
+    });
+  }),
+);
+
+it.effect('order edits reject a debit key off the reachable parent grid even when the net target fits', () =>
+  Effect.gen(function* rejectOffGridDebit() {
+    const opening = 68_719_476_736;
+    const { imported, productId, variantIds } = yield* sourceRefundOrder([1, 1], [0.000001, 0.009999, opening]);
+    const a = yield* Effect.fromNullishOr(variantIds[0]);
+    const b = yield* Effect.fromNullishOr(variantIds[1]);
+    expect(onHand(imported.state, productId)).toBe(68_719_476_736.01);
+    const error = yield* apply(
+      imported.state,
+      {
+        _tag: 'EditOrder',
+        id: 'variant-order',
+        lines: [
+          { productId, quantity: 1.000001, variantId: a },
+          { productId, quantity: 1.009999, variantId: b },
+        ],
+      },
+      'edit-impossible',
+      t1,
+    ).pipe(Effect.flip);
+    expect(error).toMatchObject({ reason: 'Stock change cannot be represented at six decimal places' });
+  }),
+);
+
 it.effect('order edits can debit below a binade before issuing a finer credit', () =>
   Effect.gen(function* editIntoFinerParentBalance() {
     const sourceC = 68_719_476_735.998985;

@@ -1804,44 +1804,49 @@ const feasibleOrderStockStep = (levels: StockLevels, target: OrderStockTarget, e
   return next === undefined ? null : { next, step };
 };
 
-// Decimal prefixes, tails and single-place chunks of the outstanding amount, not of its historical lines.
-const decimalOrderCredits = function* decimalOrderCredits(delta: BigDecimal.BigDecimal) {
-  // Keep a mixed-scale refund in two movements when its fractional tail frees a whole-unit credit.
-  yield BigDecimal.subtract(delta, BigDecimal.round(delta, { mode: 'floor', scale: 0 }));
+// Decimal prefixes, tails and single-place chunks of the outstanding magnitude, not of its historical lines.
+const decimalOrderCuts = function* decimalOrderCuts(magnitude: BigDecimal.BigDecimal) {
+  // A fractional tail can free a whole-unit movement for a mixed-scale change.
+  yield BigDecimal.subtract(magnitude, BigDecimal.round(magnitude, { mode: 'floor', scale: 0 }));
   let scale = QUANTITY_DECIMAL_PLACES;
-  while (BigDecimal.isLessThan(BigDecimal.make(1n, scale - 1), delta)) {
+  while (BigDecimal.isLessThan(BigDecimal.make(1n, scale - 1), magnitude)) {
     scale -= 1;
   }
-  // Try coarse splits first: peeling off micro-credits is rarely useful for a large balance.
+  // Try coarse splits first: peeling off micro-movements is rarely useful for a large balance.
   for (; scale <= QUANTITY_DECIMAL_PLACES; scale += 1) {
-    const bulk = BigDecimal.round(delta, { mode: 'floor', scale });
-    yield BigDecimal.subtract(delta, bulk);
+    const bulk = BigDecimal.round(magnitude, { mode: 'floor', scale });
+    yield BigDecimal.subtract(magnitude, bulk);
     yield bulk;
     for (let digit = 9n; digit > 0n; digit -= 1n) {
       yield BigDecimal.make(digit, scale);
     }
     for (let digit = 1n; digit <= 9n; digit += 1n) {
-      yield BigDecimal.subtract(delta, BigDecimal.make(digit, scale));
+      yield BigDecimal.subtract(magnitude, BigDecimal.make(digit, scale));
     }
   }
 };
 
-const preferredOrderCredits = function* preferredOrderCredits(
+const preferredOrderStockSteps = function* preferredOrderStockSteps(
   levels: StockLevels,
   { delta, target }: OrderStockChange,
 ) {
-  yield* decimalOrderCredits(delta);
+  const debit = BigDecimal.isNegative(delta);
+  const magnitude = BigDecimal.abs(delta);
+  for (const cut of decimalOrderCuts(magnitude)) {
+    yield debit ? BigDecimal.negate(cut) : cut;
+  }
   // The exact gap at large magnitudes need not be a decimal chunk. Project the cuts onto each native balance.
   const balances = [zeroQuantity, quantityDecimal(levels.total)];
   if (target.variantId !== undefined) {
     balances.push(quantityDecimal(levels.variants.get(target.variantId) ?? 0));
   }
-  for (const amount of [delta, ...decimalOrderCredits(delta)]) {
-    if (!BigDecimal.isPositive(amount) || BigDecimal.isGreaterThan(amount, delta)) {
+  for (const cut of [magnitude, ...decimalOrderCuts(magnitude)]) {
+    if (!BigDecimal.isPositive(cut) || BigDecimal.isGreaterThan(cut, magnitude)) {
       continue;
     }
     for (const balance of balances) {
-      const nearby = BigDecimal.toNumberUnsafe(BigDecimal.sum(balance, amount));
+      const endpoint = debit ? BigDecimal.subtract(balance, cut) : BigDecimal.sum(balance, cut);
+      const nearby = BigDecimal.toNumberUnsafe(endpoint);
       if (Number.isFinite(nearby)) {
         yield BigDecimal.subtract(quantityDecimal(nearby), balance);
       }
@@ -1869,42 +1874,54 @@ const nativeStockGrid = (lower: BigDecimal.BigDecimal) => {
   return { quantum: BigDecimal.make(1n, scale), spacing };
 };
 
-const nextPositiveFloat = (value: number, bits: DataView) => {
+const adjacentStockFloat = (value: number, bits: DataView, direction: -1n | 1n) => {
   bits.setFloat64(0, value);
-  bits.setBigUint64(0, bits.getBigUint64(0) + 1n);
+  bits.setBigUint64(0, bits.getBigUint64(0) + direction);
   return bits.getFloat64(0);
 };
 
-const nativeOrderCredits = function* nativeOrderCredits(levels: StockLevels, { delta, target }: OrderStockChange) {
-  // Every exact credit must appear as a gap on the coarsest of these balances.
+const nativeOrderStockSteps = function* nativeOrderStockSteps(
+  levels: StockLevels,
+  { delta, target }: OrderStockChange,
+) {
+  // Every exact movement must appear as a gap on both balances. Walk the coarser one and check the other separately.
   const variant = target.variantId === undefined ? 0 : (levels.variants.get(target.variantId) ?? 0);
   const balance = Math.max(0, levels.total, variant);
   const initial = quantityDecimal(balance);
-  const { quantum } = nativeStockGrid(initial);
+  const debit = BigDecimal.isNegative(delta);
+  const creditGrid = nativeStockGrid(initial);
   const bits = new DataView(new ArrayBuffer(8));
   let current = balance;
   let endpoint = initial;
   while (true) {
-    // No canonical endpoint can lie between two grid points. If the next grid
-    // point rounds back to this float, advance directly to its IEEE-754 successor.
-    const next = BigDecimal.toNumberUnsafe(BigDecimal.sum(endpoint, quantum));
-    current = next > current ? next : nextPositiveFloat(current, bits);
-    if (!Number.isFinite(current)) {
+    // At zero a debit has no lower nonnegative endpoint, so do not decrement its IEEE-754 bits.
+    if (debit && current === 0) {
+      return;
+    }
+    const previous = debit ? adjacentStockFloat(current, bits, -1n) : undefined;
+    // An ascending walk never gets finer. A debit out of a power of two enters the finer binade immediately.
+    const { quantum } = previous === undefined ? creditGrid : nativeStockGrid(quantityDecimal(previous));
+    // No canonical endpoint lies between grid points. If the next point rounds back to this float, use its neighbor.
+    const next = BigDecimal.toNumberUnsafe(
+      debit ? BigDecimal.subtract(endpoint, quantum) : BigDecimal.sum(endpoint, quantum),
+    );
+    current = (debit ? next < current : next > current) ? next : (previous ?? adjacentStockFloat(current, bits, 1n));
+    if (current < 0 || !Number.isFinite(current)) {
       return;
     }
     endpoint = quantityDecimal(current);
-    const credit = BigDecimal.subtract(endpoint, initial);
-    if (!BigDecimal.isLessThan(credit, delta)) {
+    const amount = BigDecimal.subtract(endpoint, initial);
+    if (debit ? !BigDecimal.isGreaterThan(amount, delta) : !BigDecimal.isLessThan(amount, delta)) {
       return;
     }
-    yield credit;
+    yield amount;
   }
 };
 
 type PendingOrderStock = readonly (OrderStockChange | null)[];
 
 const orderStockPrefixes = function* orderStockPrefixes(levels: StockLevels, pending: PendingOrderStock) {
-  // Try whole amounts across all variants before splitting any credit.
+  // Try whole amounts across all variants before splitting any movement.
   for (const [index, entry] of pending.entries()) {
     if (entry !== null) {
       const candidate = feasibleOrderStockStep(levels, entry.target, entry.delta);
@@ -1912,30 +1929,28 @@ const orderStockPrefixes = function* orderStockPrefixes(levels: StockLevels, pen
     }
   }
   const splits = pending.flatMap((entry, index) =>
-    entry === null || !BigDecimal.isPositive(entry.delta)
-      ? []
-      : [{ entry, index, native: nativeOrderCredits(levels, entry), seen: new Set<string>() }],
+    entry === null ? [] : [{ entry, index, native: nativeOrderStockSteps(levels, entry), seen: new Set<string>() }],
   );
-  const split = ({ entry: { delta, target }, index }: (typeof splits)[number], credit: BigDecimal.BigDecimal) => {
-    const candidate = feasibleOrderStockStep(levels, target, credit);
+  const split = ({ entry: { delta, target }, index }: (typeof splits)[number], amount: BigDecimal.BigDecimal) => {
+    // Every partial movement must advance its key toward zero without overshooting.
+    const partial = BigDecimal.isNegative(delta)
+      ? BigDecimal.isNegative(amount) && BigDecimal.isGreaterThan(amount, delta)
+      : BigDecimal.isPositive(amount) && BigDecimal.isLessThan(amount, delta);
+    const candidate = partial ? feasibleOrderStockStep(levels, target, amount) : null;
     return candidate === null
       ? null
-      : { ...candidate, pending: pending.with(index, { delta: BigDecimal.subtract(delta, credit), target }) };
+      : { ...candidate, pending: pending.with(index, { delta: BigDecimal.subtract(delta, amount), target }) };
   };
   // Prioritize decimal cuts for all variants before exploring their remaining native endpoints.
   for (const source of splits) {
-    for (const credit of preferredOrderCredits(levels, source.entry)) {
-      const key = BigDecimal.format(credit);
-      if (
-        !BigDecimal.isPositive(credit) ||
-        !BigDecimal.isLessThan(credit, source.entry.delta) ||
-        source.seen.has(key)
-      ) {
+    for (const amount of preferredOrderStockSteps(levels, source.entry)) {
+      const key = BigDecimal.format(amount);
+      if (source.seen.has(key)) {
         yield null;
         continue;
       }
       source.seen.add(key);
-      yield split(source, credit);
+      yield split(source, amount);
     }
   }
   let active = splits;

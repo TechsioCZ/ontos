@@ -369,6 +369,75 @@ it.live('PostgreSQL persists interleaved partial credits for single-line variant
   );
 });
 
+it.live('PostgreSQL persists interleaved partial debits and restores them after an order edit', () => {
+  const productId = 'p1';
+  const opening = 68_719_476_736;
+  const state = withStoredGross(
+    decodeState({
+      ...richInput,
+      movements: [
+        { at, delta: 1.00001, id: 'opening-a', productId, reason: 'ADJUSTMENT', variantId: 'a' },
+        { at, delta: 1.00004, id: 'opening-b', productId, reason: 'ADJUSTMENT', variantId: 'b' },
+        { at, delta: opening + 1, id: 'opening-c', productId, reason: 'ADJUSTMENT', variantId: 'c' },
+      ],
+      products: richInput.products.map((product) =>
+        product.id === productId
+          ? { ...product, variants: ['a', 'b', 'c'].map((id) => ({ attributes: '', id, name: id, priceMinor: 100 })) }
+          : product,
+      ),
+    }),
+  );
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* persistPartialVariantDebits() {
+      const id = 'split-debit-order';
+      const { change } = yield* runCommand(fixture, {
+        _tag: 'CreateOrder',
+        id,
+        lines: ['c', 'a', 'b'].map((variantId) => ({ productId, quantity: 1, variantId })),
+        partyId: 'party-1',
+      });
+      const order = yield* requiredFixtureValue(change.state.orders.find((entry) => entry.id === id));
+      expect(productRow(yield* rowsOf(fixture), productId)?.stockOnHand).toBe(68_719_476_736.00005);
+      // Increasing existing lines keeps every requested quantity above the edit minimum.
+      yield* runCommand(
+        fixture,
+        {
+          _tag: 'EditOrder',
+          expectedUpdatedAt: DateTime.formatIso(order.updatedAt),
+          id,
+          lines: [
+            { productId, quantity: 1, variantId: 'c' },
+            { productId, quantity: 1.00001, variantId: 'a' },
+            { productId, quantity: 1.00004, variantId: 'b' },
+          ],
+        },
+        'edit-variants',
+      );
+      const ledger = yield* productMovements(fixture.db, fixture.scope, productId);
+      expect(
+        ledger.movements
+          .slice(-3)
+          .map(({ balanceAfter, delta, id: moveId, variantId }) => [moveId, variantId, delta, balanceAfter]),
+      ).toEqual([
+        ['edit-variants:0', 'b', -0.00002, 0.00002],
+        ['edit-variants:1', 'a', -0.00001, 0],
+        ['edit-variants:2', 'b', -0.00002, 0],
+      ]);
+      const edited = yield* rowsOf(fixture);
+      expect(productRow(edited, productId)?.stockOnHand).toBe(opening);
+      expect(
+        edited.variants.filter((row) => row.productId === productId).map(({ stockOnHand }) => stockOnHand),
+      ).toEqual([0, 0, opening]);
+      yield* runCommand(fixture, { _tag: 'ChangeOrderStatus', id, status: 'CANCELLED' }, 'cancel-edit');
+      const cancelled = yield* rowsOf(fixture);
+      expect(productRow(cancelled, productId)?.stockOnHand).toBe(68_719_476_739.00005);
+      expect(
+        cancelled.variants.filter((row) => row.productId === productId).map(({ stockOnHand }) => stockOnHand),
+      ).toEqual([1.00001, 1.00004, opening + 1]);
+    }),
+  );
+});
+
 it.live('readSnapshot returns exactly what replaceSnapshot wrote', () => {
   const state = withStoredGross(decodeState(richInput));
   return withMerchandise(state, (fixture) =>
