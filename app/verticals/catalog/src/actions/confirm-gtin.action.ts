@@ -61,6 +61,10 @@ export const confirmGtinAction: ActionRegistration<
       captureMode: 'metadata_only',
       policyKey: 'commerce.catalog.confirm-gtin.access.v1',
     },
+    accessWorkload: {
+      reason: 'Confirm an explicitly supplied Variant GTIN for the registered Symmy product import',
+      workloads: ['commerce.catalog.symmy-variant-gtin'],
+    },
     actionKey: ACTION_KEY,
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',

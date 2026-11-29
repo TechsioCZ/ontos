@@ -1,5 +1,6 @@
 import { BindInitialVariantSourcePayloadSchema } from '@app/catalog/api/bind-initial-variant-source-action';
 import { AddProductCategoryAssignmentPayloadSchema } from '@app/catalog/api/add-product-category-assignment-action';
+import { ConfirmGtinPayloadSchema } from '@app/catalog/api/confirm-gtin-action';
 import { CorrectProductPayloadSchema } from '@app/catalog/api/correct-product-action';
 import { CreateProductPayloadSchema } from '@app/catalog/api/create-product-action';
 import { CreateVariantPayloadSchema } from '@app/catalog/api/create-variant-action';
@@ -103,6 +104,14 @@ const productDependentRequest = Schema.Union([
       expectedRevision: updatedProduct.expectedRevision,
       reason: updatedProduct.reason,
       targetLifecycle: updatedProduct.targetLifecycle,
+    }),
+  }),
+  Schema.TaggedStruct('ConfirmVariantGtin', {
+    payload: Schema.Struct({
+      attributionEvidenceRef: ConfirmGtinPayloadSchema.fields.attributionEvidenceRef,
+      code: ConfirmGtinPayloadSchema.fields.code,
+      effectiveAt: ConfirmGtinPayloadSchema.fields.effectiveAt,
+      reason: ConfirmGtinPayloadSchema.fields.reason,
     }),
   }),
   Schema.TaggedStruct('SetVariantLocalizedFacts', {
@@ -225,5 +234,6 @@ export const SymmyCatalogPricingInventoryIntentSchema = Schema.Union([
   Schema.TaggedStruct('CatalogReadinessUnit', { payload: SetProductUnitTargetDivisibilityPayloadSchema }),
   Schema.TaggedStruct('CatalogReadinessUntyped', { payload: DecideProductTypeUnnecessaryPayloadSchema }),
   Schema.TaggedStruct('CatalogAddProductCategoryAssignment', { payload: AddProductCategoryAssignmentPayloadSchema }),
+  Schema.TaggedStruct('CatalogConfirmGtin', { payload: ConfirmGtinPayloadSchema, productRef: ProductRefSchema }),
 ]);
 export type SymmyCatalogPricingInventoryIntent = typeof SymmyCatalogPricingInventoryIntentSchema.Type;

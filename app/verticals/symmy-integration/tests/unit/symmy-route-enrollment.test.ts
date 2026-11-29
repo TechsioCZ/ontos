@@ -14,6 +14,7 @@ import {
 import { reviseOperation } from '../../src/persistence/symmy-price-batch-plan.ts';
 import { groupOperation, priceOperation } from '../../src/persistence/symmy-price-list-plan.ts';
 import {
+  confirmGtinOperation,
   createProductOperation,
   createVariantOperation,
   updateProductOperation,
@@ -388,6 +389,26 @@ describe('Symmy route inventories', () => {
     }
   });
 
+  it('enrolls GTIN write and recovery without a company scope, and its current read with one', () => {
+    const inventory = inventoryOf('productsBatch');
+    const gtinOperation = inventory.operations.find(
+      ({ entrypointKey }) => entrypointKey === 'commerce.catalog.confirm-gtin',
+    );
+    expect(gtinOperation?.reads).toContainEqual({
+      entrypointKey: 'commerce.catalog.api.gtin-current',
+      schemaVersion: '1',
+    });
+    for (const [entrypointKey, legalEntityScope] of [
+      ['commerce.catalog.confirm-gtin', 'forbidden'],
+      ['commerce.catalog.api.confirm-gtin-recovery', 'forbidden'],
+      ['commerce.catalog.api.gtin-current', 'required'],
+    ] as const) {
+      expect(
+        symmyIntegrationRegisteredWorkloadCalls.find((call) => call.entrypointKey === entrypointKey)?.legalEntityScope,
+      ).toBe(legalEntityScope);
+    }
+  });
+
   it('lists every operation a plan builder calls in its route inventory, at the builder version and entity kind', () => {
     const built: readonly (readonly [
       Enrollable,
@@ -398,6 +419,7 @@ describe('Symmy route inventories', () => {
       ['productsBatch', updateProductOperation, 'PRODUCT'],
       ['productsBatch', createVariantOperation, 'VARIANT'],
       ['productsBatch', variantFactsOperation, 'VARIANT'],
+      ['productsBatch', confirmGtinOperation, 'VARIANT'],
       ['productsBatch', priceOperation, 'PRICE'],
       ['priceListsBatchUpsert', groupOperation, 'PRICE_GROUP'],
       ['priceListsBatchUpsert', priceOperation, 'PRICE'],

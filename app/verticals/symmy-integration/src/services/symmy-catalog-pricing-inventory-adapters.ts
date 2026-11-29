@@ -7,6 +7,11 @@ import {
   setVariantLocalizedFactsRequestIdentity,
   updateProductRequestIdentity,
 } from '@app/catalog/api/native-action-request-identity';
+import { ConfirmGtinPayloadSchema } from '@app/catalog/api/confirm-gtin-action';
+import { validateGtin } from '@app/catalog/domain/commercial-code';
+import { executeConfirmGtinWithAuthorization } from '@app/catalog/api/confirm-gtin-action-client';
+import { executeConfirmGtinRecoveryWithAuthorization } from '@app/catalog/api/confirm-gtin-recovery-client';
+import { executeGtinCurrentWithAuthorization } from '@app/catalog/api/gtin-current-client';
 import { AddProductCategoryAssignmentPayloadSchema } from '@app/catalog/api/add-product-category-assignment-action';
 import { executeAddProductCategoryAssignmentWithAuthorization } from '@app/catalog/api/client';
 import { executeAddProductCategoryAssignmentRecoveryWithAuthorization } from '@app/catalog/api/add-product-category-assignment-recovery-client';
@@ -370,6 +375,14 @@ const checkedIntent = Effect.fn('SymmyOwnerAdapters.checkedIntent')(function* ch
         entityKind === 'PRODUCT' && expectedTarget(payload.productRef) && payload.categoryRef.tenantId === tenantId,
       CatalogBindInitialVariantSource: ({ payload }) =>
         target !== undefined && qualifiedSource(input, payload.productSource),
+      CatalogConfirmGtin: ({ payload, productRef }) =>
+        entityKind === 'VARIANT' &&
+        target !== undefined &&
+        payload.target.kind === 'VARIANT' &&
+        payload.target.tenantId === tenantId &&
+        payload.target.variantId === target.resourceId &&
+        target.tenantId === tenantId &&
+        productRef.tenantId === tenantId,
       CatalogCorrectProduct: ({ payload }) => entityKind === 'PRODUCT' && expectedTarget(payload.productRef),
       CatalogCreateProduct: ({ payload }) =>
         entityKind === 'PRODUCT' && target === undefined && qualifiedSource(input, payload.sourceCorrelation),
@@ -441,6 +454,7 @@ const symmyCatalogPricingInventoryContracts: readonly AdapterContract[] = [
   ...(
     [
       ['add-product-category-assignment', 'product-category-assignment.add', 'CatalogAddProductCategoryAssignment'],
+      ['confirm-gtin', 'gtin.confirm', 'CatalogConfirmGtin'],
       ['govern-variant-axes', 'variant-axes.govern', 'CatalogReadinessAxes'],
       ['confirm-variant-combination', 'variant-combination.confirm', 'CatalogReadinessConfirm'],
       ['set-product-localized-facts', 'product-localized-facts.set', 'CatalogReadinessName'],
@@ -586,8 +600,11 @@ const freshGateway = Effect.fn('SymmyOwnerAdapters.freshGateway')(function* fres
   crypto: SecureRandom.SecureRandom['Service'],
 ) {
   const requestCorrelation = yield* crypto.uuidV4();
-  const legalEntityId = contract.audience === 'pricing' ? input.legalEntityId : undefined;
-  if (contract.audience === 'pricing' && legalEntityId === undefined) {
+  const needsLegalEntity =
+    contract.audience === 'pricing' ||
+    (recovery && contract.recoveryEntrypointKey === 'commerce.catalog.api.gtin-current');
+  const legalEntityId = needsLegalEntity ? input.legalEntityId : undefined;
+  if (needsLegalEntity && legalEntityId === undefined) {
     return yield* symmyJobWorkerInvalid();
   }
   const declarationKey = recovery ? contract.recoveryDeclarationKey : contract.declarationKey;
@@ -817,6 +834,24 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
             intent: { _tag: 'CatalogUpdateProduct', payload: { ...payload, productRef } },
             target: productRef,
           })
+        : Effect.fail(symmyJobWorkerInvalid()),
+    ),
+    Match.tag('ConfirmVariantGtin', ({ payload }) =>
+      target === undefined
+        ? requireCreatedVariant(input, intent, product).pipe(
+            Effect.map((variantRef) => ({
+              intent: {
+                _tag: 'CatalogConfirmGtin',
+                payload: {
+                  ...payload,
+                  expectedRevision: 0,
+                  target: { kind: 'VARIANT', tenantId: variantRef.tenantId, variantId: variantRef.resourceId },
+                },
+                productRef,
+              },
+              target: variantRef,
+            })),
+          )
         : Effect.fail(symmyJobWorkerInvalid()),
     ),
     Match.tag('SetVariantLocalizedFacts', ({ payload }) =>
@@ -1103,7 +1138,7 @@ const resolveProductDependency = Effect.fn('SymmyOwnerAdapters.resolveProductDep
   );
 });
 
-/** A persisted provisioning command is evidence, not authority to choose a different SKU or Catalog selection. */
+/** A persisted dependent command is evidence, not authority to change the accepted facts or target. */
 const validateProvisioningResolution = Effect.fn('SymmyOwnerAdapters.validateProvisioningResolution')(
   function* validate(input: SymmyEffectAdapterInput) {
     const originals = input.acceptedPlan?.items.flatMap(({ effects }) =>
@@ -1112,9 +1147,13 @@ const validateProvisioningResolution = Effect.fn('SymmyOwnerAdapters.validatePro
     const [original] = originals ?? [];
     const resolvedProtected =
       input.effect.effectKey === readinessActivateKey ||
-      Schema.is(Schema.Union([Schema.TaggedStruct('InventoryProvision', {}), readinessResolvedIntentSchema]))(
-        input.effect.intent,
-      );
+      Schema.is(
+        Schema.Union([
+          Schema.TaggedStruct('CatalogConfirmGtin', {}),
+          Schema.TaggedStruct('InventoryProvision', {}),
+          readinessResolvedIntentSchema,
+        ]),
+      )(input.effect.intent);
     if (originals?.length !== 1 || original === undefined) {
       if (!resolvedProtected) {
         return yield* Effect.void;
@@ -1135,6 +1174,7 @@ const validateProvisioningResolution = Effect.fn('SymmyOwnerAdapters.validatePro
           Schema.TaggedStruct('ProvisionSourceStockItem', {}),
           Schema.TaggedStruct('CatalogReadiness', {}),
           Schema.TaggedStruct('AddProductCategoryAssignment', {}),
+          Schema.TaggedStruct('ConfirmVariantGtin', {}),
         ]),
       )(admitted.request)
     ) {
@@ -1274,6 +1314,7 @@ const verifyExistingCatalogTarget = Effect.fn('SymmyOwnerAdapters.verifyCatalogS
       Match.tags({
         CatalogAddProductCategoryAssignment: () => Option.some(occurrenceSource),
         CatalogBindInitialVariantSource: ({ payload }) => Option.some(payload.productSource),
+        CatalogConfirmGtin: () => Option.some(occurrenceSource),
         CatalogCorrectProduct: () => Option.some(occurrenceSource),
         CatalogCreateProduct: () => Option.none(),
         CatalogCreateVariant: ({ productSource }) => Option.some(productSource),
@@ -1315,6 +1356,7 @@ const verifyExistingCatalogTarget = Effect.fn('SymmyOwnerAdapters.verifyCatalogS
     }
     const variantProduct = Match.value(requestIntent).pipe(
       Match.tag('CatalogSetVariantLocalizedFacts', ({ payload }) => Option.some(payload.productRef)),
+      Match.tag('CatalogConfirmGtin', ({ productRef }) => Option.some(productRef)),
       Match.orElse(Option.none<ProductRef>),
     );
     const wire = yield* freshGateway(
@@ -1405,6 +1447,15 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
           return initialVariantBindingOutcome(input, result);
         },
       ),
+      CatalogConfirmGtin: Effect.fn('SymmyOwnerAdapters.recoverConfirmGtin')(function* recoverConfirmGtin() {
+        const result = yield* executeConfirmGtinRecoveryWithAuthorization(
+          catalogRequest,
+          credential,
+          requestCorrelation,
+          options,
+        ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+        return result.revision === 1 ? safeOutcome(input, 'accepted_change') : safeOutcome(input, 'unresolved');
+      }),
       CatalogCorrectProduct: Effect.fn('SymmyOwnerAdapters.CatalogCorrectProduct')(function* CatalogCorrectProduct() {
         const result = yield* executeCorrectProductRecoveryWithAuthorization(
           catalogRequest,
@@ -1673,6 +1724,7 @@ const recoveryReadRequestHash = Effect.fn('SymmyOwnerAdapters.recoveryReadReques
     Match.tags({
       CatalogAddProductCategoryAssignment: () => catalog,
       CatalogBindInitialVariantSource: () => catalog,
+      CatalogConfirmGtin: () => catalog,
       CatalogCorrectProduct: () => catalog,
       CatalogCreateProduct: () => catalog,
       CatalogCreateVariant: () => catalog,
@@ -1812,6 +1864,55 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
           return 'variantId' in result ? initialVariantBindingOutcome(input, result) : safeOutcome(input, 'unresolved');
         },
       ),
+      CatalogConfirmGtin: Effect.fn('SymmyOwnerAdapters.confirmGtin')(function* confirmGtin({ payload }) {
+        const readWire = yield* freshGateway(
+          input,
+          {
+            ...contract,
+            recoveryDeclarationKey: 'commerce.catalog.gtin-current.read',
+            recoveryEntrypointKey: 'commerce.catalog.api.gtin-current',
+          },
+          true,
+          crypto,
+        );
+        const current = yield* executeGtinCurrentWithAuthorization(
+          { code: payload.code },
+          readWire.credential,
+          readWire.requestCorrelation,
+          readWire.options,
+        ).pipe(
+          Effect.map(Option.some),
+          Effect.catch((error) =>
+            Schema.is(
+              Schema.Struct({
+                status: Schema.Literal(404),
+                type: Schema.Literal('https://ontos.dev/problems/read-not-found'),
+              }),
+            )(error)
+              ? Effect.succeed(Option.none())
+              : Effect.fail(error),
+          ),
+        );
+        if (Option.isSome(current)) {
+          const existing = current.value;
+          return safeOutcome(
+            input,
+            existing.state === 'CONFIRMED' &&
+              existing.target.kind === 'VARIANT' &&
+              payload.target.kind === 'VARIANT' &&
+              existing.target.tenantId === payload.target.tenantId &&
+              existing.target.variantId === payload.target.variantId
+              ? 'accepted_no_change'
+              : 'conflict',
+          );
+        }
+        const result = yield* executeConfirmGtinWithAuthorization(payload, credential, requestCorrelation, options);
+        if (!('revision' in result) || result.revision !== 1) {
+          return safeOutcome(input, 'unresolved');
+        }
+        yield* recordCurrentNativeInvocation(input, contract);
+        return safeOutcome(input, 'accepted_change');
+      }),
       CatalogCorrectProduct: Effect.fn('SymmyOwnerAdapters.CatalogCorrectProduct')(
         function* CatalogCorrectProduct(intent) {
           const result = yield* executeCorrectProductWithAuthorization(
@@ -2117,6 +2218,8 @@ export const prepareSymmyCatalogPricingInventoryRequestHash = Effect.fn(
         bindInitialVariantSourceRequestIdentity(payload).pipe(
           Effect.map((identity) => computeActionRequestHash({ ...identity, principal: tenantPrincipal })),
         ),
+      CatalogConfirmGtin: ({ payload }) =>
+        catalogReadinessHash('commerce.catalog.confirm-gtin', ConfirmGtinPayloadSchema, payload),
       CatalogCorrectProduct: ({ payload }) =>
         correctProductRequestIdentity(payload).pipe(
           Effect.map((identity) => computeActionRequestHash({ ...identity, principal: tenantPrincipal })),
@@ -2581,8 +2684,19 @@ const heldPriceReviseCode = Schema.Literals([
 const priceReviseRefusalStatus = (error: typeof problemStatus.Type): 'invalid' | 'unresolved' =>
   Schema.is(Schema.Struct({ code: heldPriceReviseCode }))(error) ? 'unresolved' : 'invalid';
 
+const gtinRefusalStatus = (error: typeof problemStatus.Type): 'invalid' | 'unresolved' | null => {
+  if (error.status === 400) {
+    return 'invalid';
+  }
+  if (error.status === 422) {
+    return 'unresolved';
+  }
+  return null;
+};
+
 const nativeAbsentOrHeldStatus = (intent: SymmyCatalogPricingInventoryIntent, error: typeof problemStatus.Type) =>
   Match.value(intent).pipe(
+    Match.tag('CatalogConfirmGtin', () => gtinRefusalStatus(error)),
     Match.tag('CatalogAddProductCategoryAssignment', () => (error.status === 404 ? ('unresolved' as const) : null)),
     Match.tag('PriceRevise', () =>
       error.status === 404 || error.status === 422 ? priceReviseRefusalStatus(error) : null,
@@ -2678,6 +2792,14 @@ const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRando
     if (!input.canExecuteNewEffects) {
       return yield* symmyJobWorkerInvalid();
     }
+    if (Schema.is(Schema.TaggedStruct('CatalogConfirmGtin', {}))(intent)) {
+      if (input.legalEntityId === undefined) {
+        return { owner: catalogModuleId, reason: 'missing_context', status: 'unsupported' } as const;
+      }
+      if (validateGtin(intent.payload.code).status === 'INVALID') {
+        return safeOutcome(input, 'invalid');
+      }
+    }
     const batchGroupMatches = yield* observe(
       'batch-price-group',
       verifyBatchPriceGroup(input, intent, contract, crypto),
@@ -2741,6 +2863,7 @@ const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRando
       Effect.flatMap((outcome) =>
         Schema.is(
           Schema.Literals([
+            'CatalogConfirmGtin',
             'CatalogCreateProduct',
             'CatalogCreateVariant',
             'PriceDefine',

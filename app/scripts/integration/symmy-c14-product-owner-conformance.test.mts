@@ -91,6 +91,13 @@ const priceOperation = {
 };
 const createProductAction = 'commerce.catalog.create-product';
 const productEffectKey = 'product-create';
+const gtinEffectKey = 'variant-gtin';
+const readyProductIdentifier = 'INTERNAL_C14_READY_SOURCE_PRODUCT';
+const readyVariantIdentifier = 'INTERNAL_C14_READY_INITIAL_VARIANT';
+const readyProductName = 'INTERNAL_C14 explicitly prepared existing source Product';
+const gtinWriteWorkload = 'commerce.catalog.symmy-variant-gtin';
+const gtinReadWorkload = 'commerce.catalog.symmy-variant-gtin-read';
+const gtinRecoveryWorkload = 'commerce.catalog.symmy-variant-gtin-recovery';
 const variantFactsWorkload = 'commerce.catalog.symmy-variant-localized-facts';
 const variantFactsRecoveryWorkload = 'commerce.catalog.symmy-variant-localized-facts-recovery';
 const variantFactsOperation = {
@@ -168,6 +175,11 @@ const ledgerSchema = Schema.Struct({
   resolved_target: Schema.OptionFromNullOr(Schema.Unknown),
   state: Schema.String,
 });
+type LedgerRow = typeof ledgerSchema.Type;
+const hasSettledGtin = (rows: readonly LedgerRow[]) =>
+  rows.some((row) => row.effect_key === gtinEffectKey && row.state === 'settled');
+const gtinOutcome = (rows: readonly LedgerRow[]) =>
+  Option.getOrUndefined(rows.find((row) => row.effect_key === gtinEffectKey)?.outcome ?? Option.none());
 const sourceRecordIdSchema = Schema.String.pipe(Schema.brand('SourceRecordId'));
 const readProjectionSchema = Schema.Struct({
   count: Schema.Int,
@@ -301,9 +313,9 @@ const bindProviderKey = (
 const readyBody = (prices: readonly Schema.Json[] = []) => ({
   products: [
     {
-      identifier: { type: 'erpId', value: 'INTERNAL_C14_READY_SOURCE_PRODUCT' },
-      name: 'INTERNAL_C14 explicitly prepared existing source Product',
-      variants: [{ identifier: { type: 'variantId', value: 'INTERNAL_C14_READY_INITIAL_VARIANT' }, prices }],
+      identifier: { type: 'erpId', value: readyProductIdentifier },
+      name: readyProductName,
+      variants: [{ identifier: { type: 'variantId', value: readyVariantIdentifier }, prices }],
     },
   ],
 });
@@ -377,6 +389,7 @@ it.live(
             {
               capabilityKeys: [
                 'commerce.catalog.product-unit.create',
+                'commerce.catalog.gtin-current.read',
                 'commerce.market-catalog.market.create',
                 catalogSelectionRead,
                 'commerce.pricing.currency-support.read-current',
@@ -400,6 +413,9 @@ it.live(
           [systemId, catalogRead],
           [systemId, variantFactsWorkload],
           [systemId, variantFactsRecoveryWorkload],
+          [systemId, gtinWriteWorkload],
+          [systemId, gtinReadWorkload],
+          [systemId, gtinRecoveryWorkload],
           [systemId, priceWrite],
           [systemId, priceRead],
           [integration.principalId, priceWrite],
@@ -977,7 +993,7 @@ it.live(
           Schema.Tuple([readProjectionSchema.fields.products.value]),
         )(
           readySourceReadback.products.filter(
-            (item) => item.sourceRecordId === productRecordId('INTERNAL_C14_READY_SOURCE_PRODUCT'),
+            (item) => item.sourceRecordId === productRecordId(readyProductIdentifier),
           ),
         );
         expect(readySourceProduct.product.lifecycle).toBe('DRAFT');
@@ -985,10 +1001,7 @@ it.live(
         expect(readySourceProduct.product.variants.map((variant) => variant.lifecycle)).toEqual(['WORK_IN_PROGRESS']);
         // Paging, q and fields over the two source Products now present, in ascending source record order.
         const sourceKeys = EffectArray.sort(
-          [
-            productRecordId(internalProductSource.productIdentifier),
-            productRecordId('INTERNAL_C14_READY_SOURCE_PRODUCT'),
-          ],
+          [productRecordId(internalProductSource.productIdentifier), productRecordId(readyProductIdentifier)],
           Order.String,
         );
         const readPage = (query: string) =>
@@ -1011,7 +1024,7 @@ it.live(
         const byOtherName = yield* readPage('?q=%20Prepared%20');
         expect(byOtherName.count).toBe(1);
         expect(byOtherName.products.map((item) => item.sourceRecordId)).toEqual([
-          productRecordId('INTERNAL_C14_READY_SOURCE_PRODUCT'),
+          productRecordId(readyProductIdentifier),
         ]);
         const pagedMatches = yield* readPage('?q=product&limit=1&offset=1');
         expect(pagedMatches).toMatchObject({ count: 2, offset: 1 });
@@ -1075,6 +1088,119 @@ it.live(
           productRef: readyCreated.productRef,
           variantRef: readyCreated.initialVariantRef,
         });
+        // The target was made ACTIVE through Catalog's native readiness operations above. A replay of its
+        // enrolled source identity must attach the GTIN to that actual receipt, not a newly planned UUID.
+        const gtinCode = '4006381333931';
+        const gtinEffectiveAt = '2026-01-01T00:00:00Z';
+        const gtinProduct = {
+          identifier: { type: 'erpId', value: readyProductIdentifier },
+          name: readyProductName,
+          variants: [
+            {
+              gtin: { code: gtinCode, effectiveAt: gtinEffectiveAt },
+              identifier: { type: 'variantId', value: readyVariantIdentifier },
+            },
+          ],
+        };
+        const gtinBody = { products: [gtinProduct] };
+        const gtinJob = yield* submit('INTERNAL_C14_VARIANT_GTIN', gtinBody);
+        const gtinLedger = yield* observeUntil(
+          'The GTIN owner effect did not settle',
+          ledgerFor(gtinJob.jobId),
+          hasSettledGtin,
+        );
+        expect(gtinOutcome(gtinLedger)).toMatchObject({ status: 'accepted_change' });
+        const gtinReader = yield* shell.issueFixtureSetupGateway({
+          audience: catalogApp,
+          legalEntityId: governanceLegalEntityId,
+        });
+        const gtinRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
+          body: yield* HttpBody.json({ code: gtinCode }),
+          headers: { authorization: `Bearer ${gtinReader.token}` },
+        });
+        expect(gtinRead.status).toBe(200);
+        expect(yield* gtinRead.json).toMatchObject({
+          code: gtinCode,
+          revision: 1,
+          state: 'CONFIRMED',
+          target: { kind: 'VARIANT', tenantId, variantId: readiness.selection.variantRef.resourceId },
+        });
+        const replayGtin = yield* submit('INTERNAL_C14_VARIANT_GTIN_REPLAY', gtinBody);
+        const replayLedger = yield* observeUntil(
+          'The GTIN replay did not settle',
+          ledgerFor(replayGtin.jobId),
+          hasSettledGtin,
+        );
+        expect(gtinOutcome(replayLedger)).toMatchObject({ status: 'accepted_no_change' });
+        expect(yield* submit('INTERNAL_C14_VARIANT_GTIN', gtinBody)).toEqual(gtinJob);
+        const otherVariant = {
+          gtin: { code: gtinCode, effectiveAt: gtinEffectiveAt },
+          identifier: { type: 'variantId', value: internalProductSource.initialVariantIdentifier },
+        };
+        const otherTarget = {
+          identifier: { type: 'erpId', value: internalProductSource.productIdentifier },
+          name: 'INTERNAL_C14 native Product',
+          variants: [otherVariant],
+        };
+        const otherTargetBody = { products: [otherTarget] };
+        const conflictJob = yield* submit('INTERNAL_C14_VARIANT_GTIN_CONFLICT', otherTargetBody);
+        const conflictLedger = yield* observeUntil(
+          'The GTIN conflict did not settle',
+          ledgerFor(conflictJob.jobId),
+          hasSettledGtin,
+        );
+        expect(gtinOutcome(conflictLedger)).toMatchObject({ status: 'conflict' });
+        const draftBody = {
+          products: [
+            {
+              ...otherTarget,
+              variants: [{ ...otherVariant, gtin: { code: '96385074', effectiveAt: gtinEffectiveAt } }],
+            },
+          ],
+        };
+        const draftJob = yield* submit('INTERNAL_C14_VARIANT_GTIN_DRAFT', draftBody);
+        const draftLedger = yield* observeUntil(
+          'The draft GTIN did not settle',
+          ledgerFor(draftJob.jobId),
+          hasSettledGtin,
+        );
+        expect(gtinOutcome(draftLedger)).toMatchObject({ status: 'unresolved' });
+        const draftRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
+          body: yield* HttpBody.json({ code: '96385074' }),
+          headers: { authorization: `Bearer ${gtinReader.token}` },
+        });
+        expect(draftRead.status).toBe(404);
+        const [draftState] = yield* admin<{ product_state: string; variant_state: string }>`
+          select p.lifecycle_state as product_state, v.lifecycle_state as variant_state
+          from catalog.products p join catalog.product_variants v on v.tenant_id=p.tenant_id and v.product_id=p.product_id
+          where p.tenant_id=${tenantId} and p.product_id=${originalReceipt.productRef.resourceId}
+            and v.variant_id=${originalReceipt.initialVariantRef.resourceId}`;
+        expect(draftState).toEqual({ product_state: 'DRAFT', variant_state: 'WORK_IN_PROGRESS' });
+        const badBody = {
+          products: [
+            {
+              ...gtinProduct,
+              variants: [
+                {
+                  gtin: { code: '4006381333932', effectiveAt: gtinEffectiveAt },
+                  identifier: { type: 'variantId', value: readyVariantIdentifier },
+                },
+              ],
+            },
+          ],
+        };
+        const invalidJob = yield* submit('INTERNAL_C14_VARIANT_GTIN_BAD_CHECKSUM', badBody);
+        const invalidLedger = yield* observeUntil(
+          'The invalid GTIN did not settle',
+          ledgerFor(invalidJob.jobId),
+          hasSettledGtin,
+        );
+        expect(gtinOutcome(invalidLedger)).toMatchObject({ status: 'invalid' });
+        const invalidRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
+          body: yield* HttpBody.json({ code: '4006381333932' }),
+          headers: { authorization: `Bearer ${gtinReader.token}` },
+        });
+        expect(invalidRead.status).toBe(404);
         const priceAt = DateTime.formatIso(yield* DateTime.now);
         const priceGrant = yield* makeInternalC14ProductPriceGrant({
           effectiveFrom: priceAt,

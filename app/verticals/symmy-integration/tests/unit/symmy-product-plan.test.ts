@@ -154,6 +154,36 @@ const priceRequestOf = (effect: Effect_) =>
   );
 const requestTagOf = (effect: Effect_) => dependentOf(effect)?.request._tag;
 
+it.effect('plans a GTIN on its exact variant and waits for an explicit ACTIVE transition', () =>
+  Effect.gen(function* gtinPlan() {
+    const source = templateInput(priceDefaults);
+    const confirm = operation('commerce.catalog', 'commerce.catalog.confirm-gtin', '1');
+    const enrolled = decodeTemplate({
+      ...source,
+      items: [
+        source.items[0],
+        enroll('VARIANT', 'enrolled-variant', createVariant, variantFacts, confirm),
+        source.items[2],
+      ],
+    });
+    const gtin = { code: '4006381333931', effectiveAt: '2026-01-01T00:00:00.000Z' };
+    const plan = Option.getOrThrow(
+      yield* build(rowsOf(product({ lifecycle: 'ACTIVE' }, [variant({ gtin })])), { template: enrolled }),
+    );
+    const effect = effectOf(plan, 'product-0-variant-0', 'variant-gtin');
+    expect(effect.dependsOn).toContainEqual({ effectKey: 'product-update', itemKey: 'product-0' });
+    const gtinPayload = Option.getOrThrow(
+      Match.value(dependentOf(effect)?.request).pipe(
+        Match.when({ _tag: 'ConfirmVariantGtin' }, ({ payload }) => payload),
+        Match.option,
+      ),
+    );
+    expect(gtinPayload).toMatchObject({ ...gtin, reason: 'Symmy product import' });
+    expect(symmyProductPlanSize({ variants: [{ gtin }] })).toEqual({ effects: 2, items: 2 });
+    expect(Option.isNone(yield* build(rowsOf(product({}, [variant({ gtin })]))))).toBe(true);
+  }),
+);
+
 it.effect('pins source Categories after Product creation and makes every Price wait for their assignments', () =>
   Effect.gen(function* categoryPlan() {
     const categories = [

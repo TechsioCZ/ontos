@@ -79,6 +79,10 @@ export const confirmGtinRecoveryRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
+    accessWorkload: {
+      reason: 'Recover a GTIN confirmation made by the registered Symmy product import',
+      workloads: ['commerce.catalog.symmy-variant-gtin-recovery'],
+    },
     entrypoint: confirmGtinRecoveryEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',
