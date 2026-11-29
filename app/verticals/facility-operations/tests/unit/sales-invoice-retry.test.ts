@@ -8,7 +8,9 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Layer, Predicate, Schema } from 'effect';
+import { Effect, Fiber, Layer, Predicate, Schema } from 'effect';
+import { HttpServerRequest } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { beforeEach, expect, it } from 'effect-rstest';
 import { applyCommandActionSchemaErrorLive } from '../../../finance-billing/api/apply-command-action-problems.ts';
 import { ApplyCommandResultSchema } from '@app/finance-billing/contracts/apply-command';
@@ -117,7 +119,10 @@ const createdInvoice = (current = invoice) =>
     invoice: Schema.encodeSync(InvoiceSchema)(current),
     revision: 2,
   });
-const creates: (typeof ApplyCommandPayloadSchema.Encoded)[] = [];
+const creates: {
+  readonly idempotencyKey: string | undefined;
+  readonly payload: typeof ApplyCommandPayloadSchema.Encoded;
+}[] = [];
 const reads: RecordsRequest[] = [];
 const vatReads: VatChoicesRequest[] = [];
 const failures: true[] = [];
@@ -139,9 +144,11 @@ const network = browserNetwork(
     OwnerActionApi,
     HttpApiBuilder.group(OwnerActionApi, 'applyCommandAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
-          creates.push(payload);
-        }).pipe(Effect.andThen(Effect.suspend(() => createAnswer))),
+        Effect.gen(function* createInvoice() {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          creates.push({ idempotencyKey: request.headers['idempotency-key'], payload });
+          return yield* createAnswer;
+        }),
       ),
     ).pipe(Layer.provide(applyCommandActionSchemaErrorLive)),
   ),
@@ -198,7 +205,7 @@ it.live('Finance drafts the invoice under the identity of the order, never under
     const outcome = yield* attempt(runner);
     yield* networkIdle;
     expect(outcome).toMatchObject({ number: invoice.number, ok: true });
-    const [payload] = creates;
+    const payload = creates[0]?.payload;
     expect(payload).toMatchObject({ command: { sourceOrder: { id: order.id, number: order.number } } });
     expect(payload).not.toHaveProperty('command.documentNumber');
     expect(runner.sent).toEqual([
@@ -232,13 +239,15 @@ it.live('after a failed link a fresh attempt links the invoice Finance holds for
   }).pipe(Effect.provide(network)),
 );
 
-it.live('when Finance stored the invoice but its answer was lost, the retry links that invoice', () =>
+it.effect('when Finance stored the invoice but its answer was lost, the retry links that invoice', () =>
   Effect.gen(function* lostAnswer() {
     yield* pinTestDocument;
     const runner = recordingRunner();
-    // Finance commits, but cannot return a determinate successful answer to this attempt.
+    // Finance commits once but still cannot confirm the commit during gateway recovery.
     createAnswer = Effect.sync(() => {
-      financeRecords = snapshot([invoice]);
+      if (creates.length === 1) {
+        financeRecords = snapshot([invoice]);
+      }
     }).pipe(
       Effect.andThen(
         Effect.fail(
@@ -254,18 +263,37 @@ it.live('when Finance stored the invoice but its answer was lost, the retry link
         ),
       ),
     );
-    const lost = yield* attempt(runner);
+    const pending = yield* attempt(runner).pipe(Effect.forkChild);
+    // Run all six recovery rounds on virtual time, letting each HTTP response reach the client first.
+    for (let round = 0; round < 6; round += 1) {
+      yield* networkIdle;
+      yield* TestClock.adjust('8 seconds');
+    }
+    const lost = yield* Fiber.join(pending);
     yield* networkIdle;
     expect(lost.ok).toBe(false);
     expect(runner.sent).toEqual([]);
-    // Finance is read again, so the panel shows the invoice that now waits for its link.
     expect(failures).toHaveLength(1);
-    financeRecords = snapshot([invoice]);
+    expect(creates).toHaveLength(7);
+    expect(creates[0]?.idempotencyKey).toEqual(expect.stringMatching(/^sales-invoice:order-1:/u));
+    expect(creates).toEqual(Array.from({ length: 7 }, () => creates[0]));
+
+    // A fresh attempt reads the committed invoice and links it without another create.
     const linked = yield* attempt(runner);
     yield* networkIdle;
     expect(linked).toMatchObject({ number: invoice.number, ok: true });
-    expect(creates).toHaveLength(1);
-    expect(runner.sent).toHaveLength(1);
+    expect(reads).toHaveLength(2);
+    expect(vatReads).toHaveLength(1);
+    expect(creates).toHaveLength(7);
+    expect(runner.sent).toEqual([
+      {
+        _tag: 'SalesOrderLinkInvoice',
+        invoiceId: invoice.ref.resourceId,
+        number: invoice.number,
+        orderId: order.id,
+        totalMinor: invoice.totalMinor,
+      },
+    ]);
   }).pipe(Effect.provide(network)),
 );
 

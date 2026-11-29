@@ -1,7 +1,8 @@
 // @rstest-environment happy-dom
 import { beforeEach, expect, it } from 'effect-rstest';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Fiber, Layer, Option, Schema } from 'effect';
 import { HttpServerRequest } from 'effect/http';
+import { TestClock } from 'effect/testing';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { ApplyCommandResultSchema } from '@app/work-tasks/contracts/apply-command';
 import type { ApplyCommandPayloadSchema } from '@app/work-tasks/contracts/apply-command';
@@ -81,6 +82,7 @@ const result = Schema.decodeUnknownSync(ApplyCommandResultSchema)({
 });
 
 const commands: {
+  readonly idempotencyKey: string | undefined;
   readonly payload: typeof ApplyCommandPayloadSchema.Encoded;
   readonly referenceCredentials: string | undefined;
 }[] = [];
@@ -102,7 +104,11 @@ const network = browserNetwork(
       group.handle('execute', ({ payload }) =>
         Effect.gen(function* applyCommand() {
           const request = yield* HttpServerRequest.HttpServerRequest;
-          commands.push({ payload, referenceCredentials: request.headers['x-ontos-reference-credentials'] });
+          commands.push({
+            idempotencyKey: request.headers['idempotency-key'],
+            payload,
+            referenceCredentials: request.headers['x-ontos-reference-credentials'],
+          });
           return yield* answer;
         }),
       ),
@@ -150,7 +156,7 @@ it.live('passes the property owner credential and preserves the structured refer
   }).pipe(Effect.provide(network)),
 );
 
-it.live('never retries an unavailable owner by dropping contextRefs', () =>
+it.effect('never retries an unavailable owner by dropping contextRefs', () =>
   Effect.gen(function* serviceTaskReference() {
     yield* pinTestDocument;
     const unavailable = Schema.decodeUnknownSync(ApplyCommandActionUnavailableProblemSchema)({
@@ -163,10 +169,33 @@ it.live('never retries an unavailable owner by dropping contextRefs', () =>
       type: 'urn:ontos:work-reference-unavailable',
     });
     answer = Effect.fail(unavailable);
-    expect(yield* createServiceTask(draft, { device, tenantId })).toEqual({ status: 'failed' });
+    const pending = yield* createServiceTask(draft, { device, tenantId }).pipe(Effect.forkChild);
+    // Run all six recovery rounds on virtual time, letting each HTTP response reach the client first.
+    for (let round = 0; round < 6; round += 1) {
+      yield* networkIdle;
+      yield* TestClock.adjust('8 seconds');
+    }
+    expect(yield* Fiber.join(pending)).toEqual({ status: 'failed' });
     yield* networkIdle;
-    expect(commands).toHaveLength(1);
-    expect(commands[0]?.payload.command).toHaveProperty('contextRefs');
+    expect(commands).toHaveLength(7);
+    expect(issuer.issued.filter(({ audience }) => audience === 'property-portfolio')).toHaveLength(1);
+    expect(commands[0]).toMatchObject({
+      idempotencyKey: expect.stringMatching(/^facility-operations:security:/u),
+      payload: {
+        command: {
+          contextRefs: [
+            {
+              moduleId: 'property.portfolio',
+              resourceId: propertyId,
+              resourceType: 'property.portfolio.property',
+              tenantId,
+            },
+          ],
+        },
+      },
+      referenceCredentials: propertyCredentials(0),
+    });
+    expect(commands).toEqual(Array.from({ length: 7 }, () => commands[0]));
   }).pipe(Effect.provide(network)),
 );
 
