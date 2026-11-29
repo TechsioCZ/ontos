@@ -564,7 +564,10 @@ const sameSets = (observed: Observed['sets'], current: Observed['sets']) =>
       observed[index]?.completeness.evidence.proof.evidenceRef.resourceId,
   );
 
-/** The fence is locked again and every outcome is published, with its evidence, in this one transaction. */
+/**
+ * The set is read again and every outcome is published, with its evidence, in this one transaction. That read is the
+ * final revalidation: no lock holds policy writers back, so a change committed after it belongs to later requests.
+ */
 const publish = (
   context: StorefrontVisibilityContext,
   attempt: AttemptContext,

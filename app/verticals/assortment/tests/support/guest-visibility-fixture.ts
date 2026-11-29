@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
 
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -48,7 +49,12 @@ const installed = <Value, Failure, Requirements>(
 const transactionsOf =
   (database: GuestVisibilityDatabases['admin'], scope: OperationalScope) =>
   <Value, Failure, Requirements>(operation: ScopedOperation<Value, Failure, Requirements>) =>
-    database.transaction((transaction) => installed(scope, transaction, operation));
+    database.transaction((transaction) =>
+      // A write a reader held back fails here instead of hanging the test that expects it to proceed.
+      transaction
+        .execute(sql`set local lock_timeout = '10s'`)
+        .pipe(Effect.andThen(installed(scope, transaction, operation))),
+    );
 
 interface GuestRuleBinding {
   /** Stored Channel id; the canonical spelling is `B2C`. */

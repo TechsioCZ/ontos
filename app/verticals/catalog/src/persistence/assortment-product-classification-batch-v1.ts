@@ -216,6 +216,10 @@ export const observeOrVerifyAssortmentProductClassificationBatchV1 = Effect.fn(
   });
 });
 
+const sameFence = Option.makeEquivalence<ClassificationRevision>(
+  (left, right) => left.assignments === right.assignments && left.hierarchy === right.hierarchy,
+);
+
 const readFailed = (cause: unknown) => categoryPersistenceUnavailable('Classification batch read failed', cause);
 
 export const assortmentProductClassificationBatchV1SourceForScope = (
@@ -223,73 +227,75 @@ export const assortmentProductClassificationBatchV1SourceForScope = (
   scope: OperationalScope,
 ): AssortmentProductClassificationBatchV1Source => {
   const { tenantId } = scope;
-  const readFence = (lock: boolean) => {
-    const query = transaction
+  const readFence = Effect.suspend(() =>
+    transaction
       .select()
       .from(productCategoryHierarchyRevisions)
       .where(eq(productCategoryHierarchyRevisions.tenantId, tenantId))
-      .limit(1);
-    return (lock ? query.for('share') : query).pipe(
-      Effect.map((rows) =>
-        Option.map(Option.fromUndefinedOr(rows[0]), (row) => ({
-          assignments: row.assignmentRevision,
-          hierarchy: row.hierarchyRevision,
-        })),
-      ),
-      Effect.mapError(readFailed),
-    );
-  };
-  return {
-    read: Effect.fn('AssortmentProductClassificationBatchV1Source.read')(function* read(productIds) {
-      // Every Category write locks the fence row FOR UPDATE first, so its shared lock, taken first, freezes
-      // the reads below.
-      const [fence, existing] = yield* Effect.all(
-        [
-          readFence(true),
-          transaction
-            .select({ productId: products.productId })
-            .from(products)
-            .where(and(eq(products.tenantId, tenantId), inArray(products.productId, [...productIds])))
-            .pipe(Effect.mapError(readFailed)),
-        ],
-        { concurrency: 1 },
-      );
+      .limit(1),
+  ).pipe(
+    Effect.map((rows) =>
+      Option.map(Option.fromUndefinedOr(rows[0]), (row) => ({
+        assignments: row.assignmentRevision,
+        hierarchy: row.hierarchyRevision,
+      })),
+    ),
+    Effect.mapError(readFailed),
+  );
+  /** `None` when a Category write committed between the two fence reads, so the facts may mix two states. */
+  const readBetweenFenceReads = Effect.fn('AssortmentProductClassificationBatchV1Source.readBetweenFenceReads')(
+    function* readBetweenFenceReads(productIds: readonly ProductId[]) {
+      const fence = yield* readFence;
+      const existing = yield* transaction
+        .select({ productId: products.productId })
+        .from(products)
+        .where(and(eq(products.tenantId, tenantId), inArray(products.productId, [...productIds])))
+        .pipe(Effect.mapError(readFailed));
       const existingProductIds = new Set<string>(existing.map(({ productId }) => productId));
-      if (Option.isNone(fence)) {
-        // A fence that appeared meanwhile means category facts this read never locked.
-        if (Option.isSome(yield* readFence(false))) {
-          return yield* categoryPersistenceUnavailable('The classification completeness fence changed');
-        }
-        return { assignments: [], categories: [], existingProductIds, fence };
-      }
-      const [assignments, categories] = yield* Effect.all(
-        [
-          transaction
-            .select({
-              categoryId: productCategoryAssignments.categoryId,
-              productId: productCategoryAssignments.productId,
-            })
-            .from(productCategoryAssignments)
-            .where(
-              and(
-                eq(productCategoryAssignments.tenantId, tenantId),
-                inArray(productCategoryAssignments.productId, [...productIds]),
-              ),
-            )
-            .pipe(Effect.mapError(readFailed)),
-          transaction
-            .select({
-              categoryId: productCategories.categoryId,
-              lifecycleState: productCategories.lifecycleState,
-              parentCategoryId: productCategories.parentCategoryId,
-            })
-            .from(productCategories)
-            .where(eq(productCategories.tenantId, tenantId))
-            .pipe(Effect.mapError(readFailed)),
-        ],
-        { concurrency: 1 },
+      const [assignments, categories] = Option.isNone(fence)
+        ? [[], []]
+        : yield* Effect.all(
+            [
+              transaction
+                .select({
+                  categoryId: productCategoryAssignments.categoryId,
+                  productId: productCategoryAssignments.productId,
+                })
+                .from(productCategoryAssignments)
+                .where(
+                  and(
+                    eq(productCategoryAssignments.tenantId, tenantId),
+                    inArray(productCategoryAssignments.productId, [...productIds]),
+                  ),
+                )
+                .pipe(Effect.mapError(readFailed)),
+              transaction
+                .select({
+                  categoryId: productCategories.categoryId,
+                  lifecycleState: productCategories.lifecycleState,
+                  parentCategoryId: productCategories.parentCategoryId,
+                })
+                .from(productCategories)
+                .where(eq(productCategories.tenantId, tenantId))
+                .pipe(Effect.mapError(readFailed)),
+            ],
+            { concurrency: 1 },
+          );
+      return sameFence(fence, yield* readFence)
+        ? Option.some({ assignments, categories, existingProductIds, fence })
+        : Option.none();
+    },
+  );
+  return {
+    // No fence lock: a steady stream of anonymous readers must never hold back a Category write. Every Category write
+    // advances a fence revision in its own transaction, so an unchanged fence around the reads means one state.
+    read: Effect.fn('AssortmentProductClassificationBatchV1Source.read')(function* read(productIds) {
+      const snapshot = yield* readBetweenFenceReads(productIds).pipe(Effect.repeat({ times: 1, until: Option.isSome }));
+      return yield* Effect.fromOption(snapshot).pipe(
+        Effect.mapError((cause) =>
+          categoryPersistenceUnavailable('The classification completeness fence changed', cause),
+        ),
       );
-      return { assignments, categories, existingProductIds, fence };
     }),
   };
 };

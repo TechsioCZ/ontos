@@ -69,7 +69,7 @@ export interface GuestProductProofInput {
   readonly candidates: readonly AssortmentCandidate[];
   readonly classification: Option.Option<AssortmentCategoryClassification>;
   readonly owners: AssortmentGuestBrowseFacts;
-  /** The Product's complete ordinary set, as read under the fence. */
+  /** The Product's complete ordinary set, with the proof of one owner read. */
   readonly set: AssortmentCompleteOrdinaryCandidateSetV1;
   readonly trustedContext: AssortmentTrustedCommerceContext;
 }

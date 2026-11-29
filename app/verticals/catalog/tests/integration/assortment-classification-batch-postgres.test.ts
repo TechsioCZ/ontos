@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { eq } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { eq, sql } from 'drizzle-orm';
+import { DateTime, Deferred, Effect, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -16,7 +16,12 @@ import type {
   AssortmentClassificationBatchV1OperationRequest,
   AssortmentProductClassificationBatchV1Response,
 } from '../../shared/apis/assortment-product-classification-batch-v1.ts';
-import { catalogRelations, productCategories, products } from '../../src/database/schema.ts';
+import {
+  catalogRelations,
+  productCategories,
+  productCategoryHierarchyRevisions,
+  products,
+} from '../../src/database/schema.ts';
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
 import {
   assortmentProductClassificationBatchV1SourceForScope,
@@ -170,6 +175,93 @@ it.live('proves per-Product category chains under one Tenant fence and detects l
 
       yield* assign(root, uncategorised);
       expect(yield* verify(afterRetirement)).toEqual({ operation: 'VERIFY_CURRENT', status: 'STALE' });
+    }),
+  ),
+);
+
+it.live('never blocks a Category write and discards a read that a write cut across', () =>
+  Effect.scoped(
+    Effect.gen(function* classificationBatchConcurrency() {
+      const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
+      const admin = yield* makeTestDatabaseFromClient(adminClient, catalogRelations);
+      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
+      const tenant = { ...scope, tenantId: randomUUID() };
+      const runScoped = <Value, Failure>(
+        operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure>,
+      ) =>
+        runtime.transaction((transaction) =>
+          // A write a reader held back fails here instead of hanging the test that expects it to proceed.
+          transaction
+            .execute(sql`set local lock_timeout = '10s'`)
+            .pipe(Effect.andThen(installOperationalScope(transaction, tenant)), Effect.flatMap(operation)),
+        );
+      const observe = (transaction: ScopedTransactionExecutor, id: typeof categorised) =>
+        observeOrVerifyAssortmentProductClassificationBatchV1(
+          { effectiveAt, operation: 'OBSERVE', productIds: [id] },
+          tenant.tenantId,
+          assortmentProductClassificationBatchV1SourceForScope(transaction, tenant),
+        );
+      const createCategory = (name: string) =>
+        runScoped((transaction) =>
+          Effect.flatMap(categoryPersistenceForScope(transaction, tenant), (categories) =>
+            categories.createCategory({
+              actionInvocationId: randomUUID(),
+              categoryId: randomUUID(),
+              name,
+              principalId,
+              reason: 'Classification batch fixture',
+              tenantId: tenant.tenantId,
+            }),
+          ),
+        );
+      const id = productId();
+      yield* createCategory('First');
+
+      // A write commits while a reading transaction is still open.
+      const read = yield* Deferred.make<boolean>();
+      const written = yield* Deferred.make<boolean>();
+      const openReader = yield* runScoped((transaction) =>
+        Effect.gen(function* readTwiceAroundAWrite() {
+          const before = observation(yield* observe(transaction, id));
+          yield* Deferred.succeed(read, true);
+          yield* Deferred.await(written);
+          return [before, observation(yield* observe(transaction, id))];
+        }),
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(read);
+      yield* createCategory('Second');
+      yield* Deferred.succeed(written, true);
+      const [before, after] = yield* Fiber.join(openReader);
+      expect(before?.classification).toMatchObject({ revision: { hierarchy: 1 } });
+      expect(after?.classification).toMatchObject({ revision: { hierarchy: 2 } });
+
+      // A write that commits between the fence read and the facts is seen: the read is taken again.
+      const locked = yield* Deferred.make<boolean>();
+      const writer = yield* admin
+        .transaction((transaction) =>
+          Effect.gen(function* holdFactsThenAdvance() {
+            yield* transaction.execute(sql`set local statement_timeout = '10s'`);
+            yield* transaction.execute(sql`lock table catalog.product_category_assignments in access exclusive mode`);
+            yield* Deferred.succeed(locked, true);
+            // Commit only once the reader, past its first fence read, waits for the facts.
+            yield* transaction.execute(sql`do $$ begin
+              while not exists (select from pg_catalog.pg_locks
+                where relation = 'catalog.product_category_assignments'::regclass and not granted)
+              loop perform pg_catalog.pg_sleep(0.02); end loop;
+            end $$`);
+            yield* transaction
+              .update(productCategoryHierarchyRevisions)
+              .set({ assignmentRevision: sql`${productCategoryHierarchyRevisions.assignmentRevision} + 1` })
+              .where(eq(productCategoryHierarchyRevisions.tenantId, tenant.tenantId));
+          }),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(locked);
+      const cutAcross = yield* runScoped((transaction) => observe(transaction, id)).pipe(Effect.forkChild);
+      yield* Fiber.join(writer);
+      expect(observation(yield* Fiber.join(cutAcross)).classification).toMatchObject({
+        revision: { assignments: 1, hierarchy: 2 },
+      });
     }),
   ),
 );

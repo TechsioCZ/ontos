@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { StorefrontVisibilityProductIdSchema } from '@app/assortment-storefront-contracts/storefront-visibility';
 import type { StorefrontVisibilityProductId } from '@app/assortment-storefront-contracts/storefront-visibility';
 import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
+import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -14,6 +15,8 @@ import {
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { runStorefrontProductListing } from '../../src/api/storefront-product-listing.read.ts';
 import { runStorefrontProductVisibility } from '../../src/api/storefront-product-visibility.read.ts';
+import { AssortmentGuestPurchaseContextSchema } from '../../shared/domain/decision-contracts.ts';
+import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-visibility-candidates.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import { ownerWorld, visibilityContext } from '../support/storefront-visibility-owners.ts';
@@ -259,6 +262,69 @@ it.live('records each distinct set of decision facts once, however often it is r
         'ELIGIBLE',
       ]);
       expect((yield* ledger(databases, fixture)).slice(0, 3)).toEqual(third);
+    }),
+  ),
+);
+
+it.live('never blocks a policy writer, however long or often anonymous requests read the policy', () =>
+  Effect.scoped(
+    Effect.gen(function* writerProgress() {
+      const databases = yield* connections;
+      const fixture = guestVisibilityFixture(databases);
+      const id = productId();
+      const trustedContext = fixture.trustedContext(DateTime.makeUnsafe('2030-01-01T00:00:00.000Z'));
+      const subject = yield* Schema.decodeEffect(AssortmentGuestPurchaseContextSchema)({
+        guestEvidence: {
+          evidenceRef: {
+            moduleId: 'commerce.assortment',
+            resourceId: `v1-${'0'.repeat(64)}`,
+            resourceType: 'commerce.assortment.guest-browse-context',
+            tenantId: fixture.tenantId,
+          },
+          ownerModuleId: 'commerce.assortment',
+        },
+        kind: 'GUEST_PURCHASE_CONTEXT',
+      });
+      /** The proof of the set as the runtime role reads it now. */
+      const candidates = (transaction: ScopedTransactionExecutor) =>
+        readAssortmentGuestVisibilityCandidatesV1(transaction, {
+          productRefs: [fixture.productRef(id)],
+          subject,
+          trustedContext,
+        }).pipe(Effect.map(([set]) => set?.completeness.evidence.proof.evidenceRef.resourceId));
+      yield* fixture.bind({ effect: 'ALLOW' });
+
+      // A DENY commits while a reading transaction is still open, and that transaction then sees it.
+      const read = yield* Deferred.make<boolean>();
+      const written = yield* Deferred.make<boolean>();
+      const openReader = yield* fixture
+        .asRuntime((transaction) =>
+          Effect.gen(function* readTwiceAroundAWrite() {
+            const before = yield* candidates(transaction);
+            yield* Deferred.succeed(read, true);
+            yield* Deferred.await(written);
+            return [before, yield* candidates(transaction)];
+          }),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(read);
+      yield* fixture.bind({ effect: 'DENY', selector: { productId: id } });
+      yield* Deferred.succeed(written, true);
+      const [before, after] = yield* Fiber.join(openReader);
+      expect(before).not.toEqual(after);
+
+      // Readers whose transactions overlap without a gap leave the writer room too.
+      const looping = yield* Effect.forEach(
+        [1, 2, 3, 4],
+        () => fixture.asRuntime(candidates).pipe(Effect.forever, Effect.forkChild),
+        { concurrency: 'unbounded' },
+      );
+      yield* Effect.forEach([1, 2, 3, 4, 5], () => fixture.bind({ channel: 'B2B', effect: 'DENY' }), {
+        concurrency: 1,
+        discard: true,
+      });
+      yield* Fiber.interruptAll(looping);
+      expect(yield* detail(fixture, worldOf(ownerWorld()), id)).toEqual({ outcome: 'NOT_DISCLOSABLE' });
     }),
   ),
 );
