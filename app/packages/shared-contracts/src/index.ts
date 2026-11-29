@@ -177,7 +177,7 @@ export type {
   MicroVerticalReadiness,
 } from '@modern-js/bff-effect/microvertical-api';
 export { makeOperationGateway, makeReferenceGatewayCredentials, releaseGone } from './operation-gateway.ts';
-export { hasKeptDraft, keepDraftOnReload, keptDraft, reloadKeepingDrafts } from './kept-drafts.ts';
+export { hasKeptDraft, keepDraftOnReload, keptDraft, persistKeptDraft, reloadKeepingDrafts } from './kept-drafts.ts';
 export { ReferenceGatewayCredentialsSchema, REFERENCE_GATEWAY_CREDENTIALS_HEADER } from './reference-gateway.ts';
 export type { OperationGateway, OperationGatewayAttempt, OperationGatewayIssuer } from './operation-gateway.ts';
 export {

@@ -28,6 +28,7 @@ import { symmyIntegrationApi } from '@app/symmy-integration/api';
 import { DateTime, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpApi } from 'effect/http-api';
 import type { StockProjection } from './products-api.ts';
+import type { RecordStockMovementPayload } from '../../../../../shared/actions/record-stock-movement.ts';
 import { newUuid as uuid } from './browser-crypto.ts';
 
 interface VariantEdit {
@@ -41,21 +42,38 @@ interface VariantEdit {
 
 /** One stock submission, kept by the form until Merchandise commits. Only owner evidence confirms it. */
 export interface SymmyStockSave {
-  movement?: {
-    readonly delta: number;
-    readonly input: string | number;
-    lookup?: InventoryEffectOutcomeRequest;
-    readonly payload: Parameters<typeof executeStockIssue>[0];
-    projection?: StockProjection;
-    rejected?: true;
-    readonly variantId: string;
-  };
+  command?: RecordStockMovementPayload['command'];
+  movement?: PhysicalMovement | ExternalMovement;
 }
+
+interface MovementIdentity {
+  readonly input: string | number;
+  projection?: StockProjection;
+  rejected?: true;
+  readonly variantId: string;
+}
+interface PhysicalMovement extends MovementIdentity {
+  readonly delta: number;
+  lookup?: InventoryEffectOutcomeRequest;
+  readonly payload: Parameters<typeof executeStockIssue>[0];
+}
+interface ExternalMovement extends MovementIdentity {
+  assertion?: Parameters<typeof executeImportSourceAssertion>[0];
+  readonly assertionId: string;
+  readonly grant: Parameters<typeof executeGrantStaffStockSourceAuthority>[0];
+  readonly grantKey: string;
+  readonly quantity: Parameters<typeof executeStockIssue>[0]['quantity'];
+  readonly result: SymmyStockResult;
+}
+
+export const stockCheckpointFailed = 'Stav zápisu skladu nelze uchovat pro obnovení stránky. Zkuste to znovu.';
+const checkpoint = (persist: () => boolean) => (persist() ? Effect.void : Effect.fail(stockCheckpointFailed));
 
 export type SymmyWriteThroughInput = VariantEdit &
   (
-    | { stockDelta?: never; stockOnHand?: never; stockSave?: never }
+    | { persistStock?: never; stockDelta?: never; stockOnHand?: never; stockSave?: never }
     | {
+        readonly persistStock: () => boolean;
         /** A signed change applied to Inventory's current on-hand, never to the potentially older merchandise figure. */
         readonly stockDelta?: number;
         /** The new absolute on-hand as a decimal text (e.g. `37`); exclusive with stockDelta. */
@@ -349,41 +367,37 @@ const readStockPosition = Effect.fn('SymmyWriteThrough.readStockPosition')(funct
   };
 });
 type StockPosition = Effect.Success<ReturnType<typeof readStockPosition>>;
-const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* writeExternal(
-  offer: Offer,
-  { position, stockItem }: StockPosition,
-  target: string,
-  why: string,
+const stockGrantFailure = stepFailure('Oprávnění zdroje skladu');
+const stockImportFailure = stepFailure('Zápis skladu');
+const prepareAssertion = Effect.fn('SymmyWriteThrough.prepareAssertion')(function* prepareAssertion(
+  movement: ExternalMovement,
+  persist: () => boolean,
 ) {
-  if (!Predicate.isTagged(position.onHand, 'SOURCE_REPORTED')) {
-    return yield* Effect.fail('Stav skladu v ERP není doložen aktuálním hlášením.');
-  }
-  const expectedCurrentAssertionId = position.onHand.assertionId;
-  const [grantKey, grantId] = yield* Effect.all([uuid, uuid], { concurrency: 1 });
-  const grant = yield* Schema.decodeEffect(GrantStaffStockSourceAuthorityPayloadSchema)({
-    customerConfigurationId: offer.customerConfigurationId,
-    expectedCurrentAssertionId,
-    positionRef: position.positionRef,
-    reason: why,
+  const { assertionId, grantKey } = movement;
+  const { customerConfigurationId, expectedCurrentAssertionId, positionRef } = movement.grant;
+  yield* checkpoint(persist);
+  const grant = yield* executeGrantStaffStockSourceAuthority(movement.grant, grantKey, {
+    idempotencyKey: grantKey,
   }).pipe(
-    Effect.flatMap((payload) => executeGrantStaffStockSourceAuthority(payload, grantId, { idempotencyKey: grantKey })),
-    Effect.mapError((problem) =>
-      'code' in problem && problem.code === 'staff_stock_source_authority_rejected'
-        ? 'Sklad odmítl změnu této pozice. Načtěte aktuální stav a zkuste to znovu.'
-        : stepFailure('Oprávnění zdroje skladu')(problem),
-    ),
+    Effect.mapError((problem) => {
+      if ('code' in problem && problem.code === 'staff_stock_source_authority_rejected') {
+        movement.rejected = true;
+        return 'Sklad odmítl změnu této pozice. Načtěte aktuální stav a zkuste to znovu.';
+      }
+      return stockGrantFailure(problem);
+    }),
   );
   if (!('issuer' in grant)) {
     return yield* Effect.fail('Oprávnění zdroje skladu čeká na schválení');
   }
   const selectedAt = yield* Schema.decodeEffect(Schema.DateTimeUtcFromString)(grant.selectedAt).pipe(
-    Effect.mapError(stepFailure('Oprávnění zdroje skladu')),
+    Effect.mapError(stockGrantFailure),
   );
   const now = DateTime.subtract(yield* DateTime.now, { seconds: 5 });
   const at = DateTime.formatIso(DateTime.isLessThan(now, selectedAt) ? selectedAt : now);
-  const [assertionId, evidence, importKey, importId] = yield* Effect.all([uuid, uuid, uuid, uuid], { concurrency: 1 });
-  const imported = yield* Schema.decodeEffect(ImportSourceAssertionPayloadSchema)({
-    authorizationTargetRef: position.positionRef,
+  const evidence = yield* uuid;
+  return yield* Schema.decodeEffect(ImportSourceAssertionPayloadSchema)({
+    authorizationTargetRef: positionRef,
     expectedCurrentAssertionId,
     items: [
       {
@@ -395,31 +409,56 @@ const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* writeEx
           ownerEvidenceRef: `ontos-staff:${evidence}`,
           relation: 'INCLUDES',
         })),
-        customerConfigurationId: offer.customerConfigurationId,
+        customerConfigurationId,
         factMeaning: 'ABSOLUTE_PHYSICAL_ON_HAND',
         issuer: grant.issuer,
         itemExternalKey: grant.itemExternalKey,
         locationExternalKey: grant.locationExternalKey,
         orderingEvidence: grant.orderingEvidence,
         ownerEvidenceRef: `ontos-staff:${evidence}`,
-        positionRef: position.positionRef,
-        quantity: { amount: target, unitRef: stockItem.unitRef },
+        positionRef,
+        quantity: movement.quantity,
         receivedAt: at,
         sourceReference: `ontos-staff:${assertionId}`,
       },
     ],
-  }).pipe(
-    Effect.flatMap((payload) => executeImportSourceAssertion(payload, importId, { idempotencyKey: importKey })),
-    Effect.mapError(stepFailure('Zápis skladu')),
-  );
+  }).pipe(Effect.mapError(stockImportFailure));
+});
+
+const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* importStock(
+  movement: ExternalMovement,
+  persist: () => boolean,
+) {
+  movement.assertion ??= yield* prepareAssertion(movement, persist);
+  yield* checkpoint(persist);
+  const imported = yield* executeImportSourceAssertion(movement.assertion, movement.assertionId, {
+    idempotencyKey: movement.assertionId,
+  }).pipe(Effect.mapError(stockImportFailure));
   if (!('items' in imported)) {
     return yield* Effect.fail('Zápis skladu čeká na schválení');
   }
   const [outcome] = imported.items;
-  if (outcome === undefined || outcome.status !== 'ACCEPTED') {
-    return yield* Effect.fail(`Sklad nepřijal nový stav (${outcome?.status ?? 'bez odpovědi'})`);
+  if (outcome?.assertionId !== movement.assertionId) {
+    return yield* Effect.fail('Sklad nepotvrdil původní hlášení.');
   }
-  return yield* Effect.void;
+  if (outcome.status !== 'ACCEPTED') {
+    if (outcome.status === 'REJECTED' || outcome.status === 'STALE') {
+      movement.rejected = true;
+    }
+    return yield* Effect.fail(`Sklad nepřijal nový stav (${outcome.status})`);
+  }
+  const observed = outcome.postEffectOnHand;
+  if (
+    observed.unitRef.resourceId !== movement.quantity.unitRef.resourceId ||
+    observed.unitRef.tenantId !== movement.quantity.unitRef.tenantId
+  ) {
+    return yield* Effect.fail('Sklad potvrdil stav v jiné měrné jednotce.');
+  }
+  // The accepted assertion can include physical effects that landed after qualification. Project the owner's balance,
+  // not our proposed absolute quantity, while retaining the staff movement as the second step of any correction.
+  const after = Number(observed.amount);
+  const delta = movement.result.after - movement.result.before;
+  return { after, before: Math.round((after - delta) * 1000) / 1000 };
 });
 const prepareMovement = Effect.fn('SymmyWriteThrough.prepareMovement')(function* prepareMovement(
   offer: Offer,
@@ -447,8 +486,10 @@ const prepareMovement = Effect.fn('SymmyWriteThrough.prepareMovement')(function*
 });
 
 const confirmMovement = Effect.fn('SymmyWriteThrough.confirmMovement')(function* confirmMovement(
-  movement: NonNullable<SymmyStockSave['movement']>,
+  movement: PhysicalMovement,
+  persist: () => boolean,
 ) {
+  yield* checkpoint(persist);
   const { delta, payload } = movement;
   const { effectId } = payload;
   const label = delta > 0 ? 'Příjem na sklad' : 'Výdej ze skladu';
@@ -468,6 +509,7 @@ const confirmMovement = Effect.fn('SymmyWriteThrough.confirmMovement')(function*
       effectId,
       intent: { _tag: delta > 0 ? 'PHYSICAL_RECEIPT' : 'PHYSICAL_ISSUE', request },
     }).pipe(Effect.mapError(stepFailure(label)));
+    yield* checkpoint(persist);
   }
   const result = yield* executeInventoryEffectOutcome(movement.lookup, yield* uuid).pipe(
     Effect.mapError(stepFailure(label)),
@@ -499,9 +541,10 @@ const confirmMovement = Effect.fn('SymmyWriteThrough.confirmMovement')(function*
 const confirmedStock = Effect.fn('SymmyWriteThrough.confirmedStock')(function* confirmedStock(
   offer: Offer,
   refs: Refs,
-  movement: NonNullable<SymmyStockSave['movement']>,
+  movement: PhysicalMovement,
+  persist: () => boolean,
 ) {
-  yield* confirmMovement(movement);
+  yield* confirmMovement(movement, persist);
   const confirmed = yield* readStockPosition(offer, refs);
   if (
     confirmed.backend !== 'ontos_wms' ||
@@ -514,6 +557,23 @@ const confirmedStock = Effect.fn('SymmyWriteThrough.confirmedStock')(function* c
   return { after: confirmed.known, before: Math.round((confirmed.known - movement.delta) * 1000) / 1000 };
 });
 
+const sameStockPosition = (
+  movement: PhysicalMovement | ExternalMovement,
+  state: StockPosition,
+  offer: Offer,
+  refs: Refs,
+  intent: string | number,
+) => {
+  const source = 'grant' in movement ? movement.grant : movement.payload;
+  return (
+    movement.variantId === refs.variantRef.resourceId &&
+    movement.input === intent &&
+    source.positionRef.resourceId === state.position.positionRef.resourceId &&
+    source.positionRef.tenantId === state.position.positionRef.tenantId &&
+    source.customerConfigurationId === offer.customerConfigurationId
+  );
+};
+
 const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
   offer: Offer,
   refs: Refs,
@@ -521,21 +581,20 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
   change: StockChange,
   reason: string,
   save: SymmyStockSave,
+  persist: () => boolean,
 ) {
   const intent = 'delta' in change ? change.delta : change.absolute;
   const why = reason.slice(0, 300).trim();
   if (save.movement !== undefined) {
     const { movement } = save;
-    if (
-      movement.variantId === refs.variantRef.resourceId &&
-      movement.input === intent &&
-      movement.payload.reason.reference === why &&
-      state.backend === 'ontos_wms' &&
-      movement.payload.positionRef.resourceId === state.position.positionRef.resourceId &&
-      movement.payload.positionRef.tenantId === state.position.positionRef.tenantId &&
-      movement.payload.customerConfigurationId === offer.customerConfigurationId
-    ) {
-      return yield* confirmedStock(offer, refs, movement);
+    if (sameStockPosition(movement, state, offer, refs, intent)) {
+      if ('grant' in movement) {
+        if (!movement.rejected && state.backend === 'external_business_system' && movement.grant.reason === why) {
+          return yield* importStock(movement, persist);
+        }
+      } else if (state.backend === 'ontos_wms' && movement.payload.reason.reference === why) {
+        return yield* confirmedStock(offer, refs, movement, persist);
+      }
     }
     if (!movement.rejected) {
       return yield* Effect.fail('Nejprve dokončete ověření původního skladového pohybu.');
@@ -560,13 +619,34 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
     return result;
   }
   if (state.backend === 'external_business_system') {
-    yield* importStock(offer, state, target, why);
-    return result;
+    if (!Predicate.isTagged(state.position.onHand, 'SOURCE_REPORTED')) {
+      return yield* Effect.fail('Stav skladu v ERP není doložen aktuálním hlášením.');
+    }
+    const grant = yield* Schema.decodeEffect(GrantStaffStockSourceAuthorityPayloadSchema)({
+      customerConfigurationId: offer.customerConfigurationId,
+      expectedCurrentAssertionId: state.position.onHand.assertionId,
+      positionRef: state.position.positionRef,
+      reason: why,
+    }).pipe(Effect.mapError(stockGrantFailure));
+    const quantity = yield* Schema.decodeEffect(InventorySourceAssertionProposalSchema.fields.quantity)({
+      amount: target,
+      unitRef: state.stockItem.unitRef,
+    }).pipe(Effect.mapError(stockImportFailure));
+    save.movement = {
+      assertionId: yield* uuid,
+      grant,
+      grantKey: yield* uuid,
+      input: intent,
+      quantity,
+      result,
+      variantId: refs.variantRef.resourceId,
+    };
+    return yield* importStock(save.movement, persist);
   }
   const delta = Math.round((targetNumber - before) * 1000) / 1000;
   const payload = yield* prepareMovement(offer, state, delta, why);
   save.movement = { delta, input: intent, payload, variantId: refs.variantRef.resourceId };
-  return yield* confirmedStock(offer, refs, save.movement);
+  return yield* confirmedStock(offer, refs, save.movement, persist);
 });
 
 /** What a write-through answers: Inventory's figures when it wrote stock. */
@@ -610,7 +690,7 @@ export const writeThroughSymmyVariant = Effect.fn('SymmyWriteThrough.variant')(f
     return yield* Effect.fail('Chybí identita ukládaného skladového pohybu.');
   }
   const written: SymmyWriteThroughResult = {
-    stock: yield* writeStock(offer, refs, state, change, reason, input.stockSave),
+    stock: yield* writeStock(offer, refs, state, change, reason, input.stockSave, input.persistStock),
   };
   return written;
 });

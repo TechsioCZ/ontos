@@ -235,6 +235,8 @@ export const ERP_EDITOR_COMPANY_CAPABILITIES: readonly string[] = [
   'commerce.inventory.catalog-variant-on-hand-page.read',
   'commerce.inventory.stock-position.receive',
   'commerce.inventory.stock-position.issue',
+  // Resolve an uncertain receipt or issue using its original effect ID and intent.
+  'commerce.inventory.inventory-effect.read-outcome',
 ];
 
 export const CUSTOMER_REGISTER_ROLE_NAME = 'Zákazníci e-shopu';

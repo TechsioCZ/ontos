@@ -38,6 +38,7 @@ import type {
 } from '../../../../../shared/apis/records.ts';
 
 const RELOAD_REQUIRED = 'reload-required';
+const STOCK_CHECKPOINT_FAILED = 'stock-checkpoint-failed';
 const PRODUCT_MODULE = 'demo.merchandise';
 const ProductCacheKey = Schema.fromJsonString(Schema.Array(Schema.String));
 const cacheKey = (parts: readonly string[]): string => Result.getOrThrow(Schema.encodeResult(ProductCacheKey)(parts));
@@ -54,6 +55,7 @@ const FailureReasonSchema = Schema.Literals([
   'not-found',
   'rejected',
   'stock-reconciliation-required',
+  STOCK_CHECKPOINT_FAILED,
   'variant-bulk-price-unsupported',
   'variant-sku-required',
   'category-slug-taken',
@@ -78,7 +80,12 @@ interface CommandCommitted {
 
 export type CommandOutcome =
   | CommandCommitted
-  | { readonly ok: false; readonly proposal?: ActionProposalAccepted; readonly reason: FailureReason };
+  | {
+      readonly ok: false;
+      readonly proposal?: ActionProposalAccepted;
+      readonly reason: FailureReason;
+      readonly revisionRejected?: true;
+    };
 
 type RecordsFailure = Effect.Error<ReturnType<typeof executeRecords>>;
 type CommandFailure = Effect.Error<ReturnType<typeof submitProductCommand>>;
@@ -477,7 +484,12 @@ export const productCommandOutcome = (
       onFailure: (error): CommandOutcome =>
         Schema.is(ActionProposalAcceptedSchema)(error)
           ? { ok: false, proposal: error, reason: 'approval-required' }
-          : { ok: false, reason: commandReason(error) },
+          : {
+              ok: false,
+              reason: commandReason(error),
+              ...(Predicate.isTagged(error, 'RecordStockMovementActionConflictProblem') &&
+                error.code === 'merchandise_revision_conflict' && { revisionRejected: true }),
+            },
       onSuccess: (result): CommandOutcome => {
         const committed = { ok: true, revision: result.revision } satisfies CommandCommitted;
         const withImage = result.image === undefined ? committed : { ...committed, image: result.image };
@@ -543,6 +555,7 @@ export const runCommand = (
 export interface StockProjection extends RecordStockMovementPayload {
   readonly idempotencyKey?: string | undefined;
   readonly next?: RecordStockMovementPayload['command'];
+  readonly revisionRejected?: true;
 }
 
 /** A refreshed balance is input to a new projection only. Retry the saved invocation until its native receipt arrives. */
@@ -552,11 +565,16 @@ export const runStockProjection = (
   expectedRevision: number,
   correction: number,
   onOutcome: (outcome: CommandOutcome) => void,
+  persist: () => boolean,
 ): void => {
-  const key = movement?.payload.effectId;
+  const key = movement && ('grant' in movement ? movement.assertionId : movement.payload.effectId);
   const send = (step: StockProjection): void => {
     if (movement !== undefined) {
       movement.projection = step;
+      if (!persist()) {
+        onOutcome({ ok: false, reason: STOCK_CHECKPOINT_FAILED });
+        return;
+      }
     }
     runCommand(
       step.command,
@@ -565,14 +583,35 @@ export const runStockProjection = (
         if (outcome.ok && step.next !== undefined) {
           send({ command: step.next, expectedRevision: outcome.revision, idempotencyKey: key });
         } else {
+          if (!outcome.ok && outcome.revisionRejected && movement !== undefined) {
+            movement.projection = { ...step, revisionRejected: true };
+            if (!persist()) {
+              onOutcome({ ok: false, reason: STOCK_CHECKPOINT_FAILED });
+              return;
+            }
+          }
           onOutcome(outcome);
         }
       },
       step.idempotencyKey,
     );
   };
+  const previous = movement?.projection;
+  if (previous?.revisionRejected) {
+    if (expectedRevision <= previous.expectedRevision) {
+      onOutcome({ ok: false, reason: 'conflict' });
+      return;
+    }
+    send({
+      command: previous.command,
+      expectedRevision,
+      idempotencyKey: `${key}:${previous.next === undefined ? 'movement' : 'correction'}:${expectedRevision}`,
+      ...(previous.next !== undefined && { next: previous.next }),
+    });
+    return;
+  }
   send(
-    movement?.projection ??
+    previous ??
       (correction === 0
         ? { command, expectedRevision, idempotencyKey: key }
         : {

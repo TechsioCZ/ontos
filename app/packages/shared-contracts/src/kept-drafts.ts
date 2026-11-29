@@ -3,7 +3,8 @@
  * release the open document was built from and the operation gateway could not move the tab to the new one
  * (operation-gateway.ts), so only a reload loads it. Every edit form on screen names its draft with a key; the reload
  * writes the drafts the forms report as unsaved to this tab's session storage, and the new document hands each form
- * its own draft back once.
+ * its own draft back once. Pending owner writes use explicit checkpoints instead: those survive ordinary reloads
+ * without expiring, until the form confirms completion.
  *
  * The registry and the drafts read back live on the document, so the separately bundled remotes of one tab share them.
  */
@@ -17,6 +18,8 @@ import { DateTime, Duration, Option, Schema } from 'effect';
  */
 const leavingKey = Symbol.for('ontos.kept-drafts.leaving');
 const storagePrefix = 'ontos:kept-drafts:';
+const decodeCheckpoints = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
+const encodeCheckpoints = Schema.encodeOption(Schema.fromJsonString(Schema.ObjectKeyword));
 /** A kept entry older than this belongs to an earlier visit of the page, not to the reload that wrote it. */
 const keptForMillis = Duration.toMillis(Duration.minutes(10));
 const now = () => DateTime.toEpochMillis(DateTime.nowUnsafe());
@@ -30,6 +33,7 @@ const encodeEntry = Schema.encodeOption(
 
 type Snapshot = () => object | undefined;
 interface DraftSession {
+  readonly checkpoints: Map<string, Schema.Json> | undefined;
   readonly drafts: Map<string, Schema.Json>;
   readonly forms: Map<string, Snapshot>;
 }
@@ -44,6 +48,25 @@ const sessionStore = (): Storage | undefined => {
 
 /** One entry per page: a reload comes back to the same path. */
 const storageKey = () => `${storagePrefix}${globalThis.location.pathname}`;
+const checkpointKey = () => `${storagePrefix}pending:${globalThis.location.pathname}`;
+
+/** Pending owner writes are not one-shot drafts: keep them until their form confirms completion. */
+const restoreCheckpoints = (): Map<string, Schema.Json> | undefined => {
+  const storage = 'location' in globalThis ? sessionStore() : undefined;
+  if (storage === undefined) {
+    return undefined;
+  }
+  try {
+    const stored = storage.getItem(checkpointKey());
+    if (stored === null) {
+      return new Map();
+    }
+    const decoded = decodeCheckpoints(stored);
+    return Option.isSome(decoded) ? new Map(Object.entries(decoded.value)) : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 /** The drafts the reload into this document kept, read from session storage once per document and removed there. */
 const restorePage = () => {
@@ -67,15 +90,38 @@ const restorePage = () => {
 };
 // The document owns the session, including across separately bundled remotes. Never keep forms across SSR requests.
 const session = (): DraftSession => {
-  const document: (Document & { readonly ontosKeptDrafts?: DraftSession }) | undefined = globalThis.document;
-  if (document?.ontosKeptDrafts !== undefined) {
-    return document.ontosKeptDrafts;
+  const document: (Document & { readonly ontosKeptDrafts?: Map<string, DraftSession> }) | undefined =
+    globalThis.document;
+  const path = 'location' in globalThis ? globalThis.location.pathname : '';
+  const pages = document?.ontosKeptDrafts;
+  const existing = pages?.get(path);
+  if (existing !== undefined) {
+    return existing;
   }
-  const value = { drafts: restorePage(), forms: new Map<string, Snapshot>() };
+  const checkpoints = restoreCheckpoints();
+  const drafts = restorePage();
+  if (checkpoints !== undefined) {
+    for (const [key, draft] of checkpoints) {
+      drafts.set(key, draft);
+    }
+  }
+  const value = { checkpoints, drafts, forms: new Map<string, Snapshot>() };
   if (document !== undefined) {
-    Object.defineProperty(document, 'ontosKeptDrafts', { value });
+    if (pages === undefined) {
+      Object.defineProperty(document, 'ontosKeptDrafts', { value: new Map([[path, value]]) });
+    } else {
+      pages.set(path, value);
+    }
   }
   return value;
+};
+
+const availableDraft = (key: string): Schema.Json | undefined => {
+  const { checkpoints, drafts, forms } = session();
+  if (drafts.has(key)) {
+    return drafts.get(key);
+  }
+  return forms.has(key) ? undefined : checkpoints?.get(key);
 };
 
 /**
@@ -94,8 +140,52 @@ export const keepDraftOnReload = (key: string, snapshot: Snapshot): (() => void)
   };
 };
 
+/**
+ * Checkpoint an exact pending intent before starting its owner write. Unlike ordinary unsaved drafts, it survives
+ * repeated normal reloads without expiring or being consumed by restoration. The explicit form serializer runs now,
+ * not in a later React effect. Omit it only after completion. False means the caller must not start another write.
+ */
+export const persistKeptDraft = (key: string, snapshot?: Snapshot): boolean => {
+  if (!('location' in globalThis)) {
+    return false;
+  }
+  const storage = sessionStore();
+  const { checkpoints, drafts } = session();
+  if (storage === undefined || checkpoints === undefined) {
+    return false;
+  }
+  try {
+    const draft = snapshot?.();
+    const next = new Map<string, Schema.Json | object>(checkpoints);
+    if (draft === undefined) {
+      next.delete(key);
+    } else {
+      next.set(key, draft);
+    }
+    const encoded = encodeCheckpoints(Object.fromEntries(next));
+    if (Option.isNone(encoded)) {
+      return false;
+    }
+    const decoded = decodeCheckpoints(encoded.value);
+    if (Option.isNone(decoded)) {
+      return false;
+    }
+    storage.setItem(checkpointKey(), encoded.value);
+    checkpoints.clear();
+    for (const [name, checkpoint] of Object.entries(decoded.value)) {
+      checkpoints.set(name, checkpoint);
+    }
+    if (draft === undefined) {
+      drafts.delete(key);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** Whether the reload into this document kept a draft named `key` that no form has taken yet. */
-export const hasKeptDraft = (key: string): boolean => session().drafts.has(key);
+export const hasKeptDraft = (key: string): boolean => availableDraft(key) !== undefined;
 
 /**
  * The draft named `key` that the reload into this document kept, until a form on screen registers its own draft
@@ -106,7 +196,7 @@ export const hasKeptDraft = (key: string): boolean => session().drafts.has(key);
 export const keptDraft = <A>(key: string): A | undefined =>
   // SAFETY: The form owns its storage key and reads the snapshot it registered under that key before reload.
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- The entry was written under this key by the same form before the reload.
-  session().drafts.get(key) as A | undefined;
+  availableDraft(key) as A | undefined;
 
 /**
  * "Načíst novou verzi a obnovit úpravy": writes every unsaved draft the forms on screen report to this tab's session

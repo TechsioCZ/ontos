@@ -23,7 +23,7 @@ import {
   useAtomSet,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
-import { keepDraftOnReload, keptDraft } from '@app/shared-contracts';
+import { keepDraftOnReload, keptDraft, persistKeptDraft } from '@app/shared-contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
@@ -32,7 +32,7 @@ import type { LedgerMovement, ProductRecord } from '../../../../../shared/apis/r
 import { QUANTITY_FORMAT } from '../../../../form-number.ts';
 import { loadOlderMovements, runStockProjection } from './products-api.ts';
 import type { SymmyStockSave } from './symmy-write-through.ts';
-import { writeThroughSymmyVariant } from './symmy-write-through.ts';
+import { stockCheckpointFailed, writeThroughSymmyVariant } from './symmy-write-through.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { formatDelta, formatQuantity } from './products-format.ts';
 import { PRODUCT_LIMITS, fieldVerdict, focusFirstInvalid, tooLongMessage } from './product-form-validation.ts';
@@ -48,17 +48,8 @@ const MANUAL_REASONS: readonly ManualReason[] = ManualReasonSchema.literals;
 type MovementCommand = typeof RecordStockMovementPayloadSchema.Type.command;
 const sameMovement = Schema.toEquivalence(RecordStockMovementPayloadSchema.fields.command);
 
-interface MovementSave extends SymmyStockSave {
-  readonly command?: MovementCommand;
-}
-
-const pendingMovement = (save: MovementSave | undefined): MovementCommand | undefined => {
-  if (save?.movement === undefined || save.movement.rejected) {
-    return undefined;
-  }
-  const { projection } = save.movement;
-  return projection?.next ?? projection?.command ?? save.command;
-};
+const pendingMovement = (save: SymmyStockSave | undefined): MovementCommand | undefined =>
+  save?.movement !== undefined && !save.movement.rejected ? save.command : undefined;
 
 /**
  * The stock movement being typed on the product page. Its button records it; Enter in a field does not, so the form
@@ -312,8 +303,8 @@ const MovementFields = ({
   const setVariantField = useAtomSet(movementForm.getFieldAtoms(movementForm.fields.variantId).setValue);
   // A half-filled stock movement comes back after "Načíst novou verzi a obnovit úpravy" like the forms' drafts.
   const keepKey = `merchandise:product-movement:${productId}`;
-  const restored = keptDraft<MovementDraft & { stockSave?: MovementSave }>(keepKey)?.stockSave;
-  const stockSave = useRef<MovementSave>(restored ?? {});
+  const restored = keptDraft<MovementDraft & { stockSave?: SymmyStockSave }>(keepKey)?.stockSave;
+  const stockSave = useRef<SymmyStockSave>(restored ?? {});
   const [pending, setPending] = useState(() => pendingMovement(restored));
   useEffect(
     () =>
@@ -364,29 +355,55 @@ const MovementFields = ({
     setServerError(null);
     setDone(null);
     const expected = Math.max(revision, savedRevision.current);
+    const persist = () => persistKeptDraft(keepKey, () => ({ ...draft, stockSave: stockSave.current }));
     const record = (correction: number, corrected?: number) =>
-      runStockProjection(stockSave.current.movement, movement, expected, correction, (outcome) => {
-        setBusy(false);
-        if (!outcome.ok) {
-          setServerError(failure(outcome.reason, onReload, outcome.proposal));
-          return;
-        }
-        stockSave.current = {};
-        setPending(undefined);
-        savedRevision.current = outcome.revision;
-        setValues(movementValuesOf(EMPTY_MOVEMENT_DRAFT));
-        setSubmitted(false);
-        const recorded = k('messages.movementRecorded');
-        const message =
-          corrected === undefined ? recorded : `${recorded} Stav byl srovnán se skladem v ERP: ${corrected}.`;
-        setDone(message);
-        onCommitted(message);
-      });
+      runStockProjection(
+        stockSave.current.movement,
+        movement,
+        expected,
+        correction,
+        (outcome) => {
+          setBusy(false);
+          if (!outcome.ok) {
+            setServerError(
+              outcome.reason === 'stock-checkpoint-failed'
+                ? stockCheckpointFailed
+                : failure(outcome.reason, onReload, outcome.proposal),
+            );
+            return;
+          }
+          if (stockSave.current.movement !== undefined && !persistKeptDraft(keepKey)) {
+            setServerError(stockCheckpointFailed);
+            return;
+          }
+          stockSave.current = {};
+          setPending(undefined);
+          savedRevision.current = outcome.revision;
+          setValues(movementValuesOf(EMPTY_MOVEMENT_DRAFT));
+          setSubmitted(false);
+          const recorded = k('messages.movementRecorded');
+          const message =
+            corrected === undefined ? recorded : `${recorded} Stav byl srovnán se skladem v ERP: ${corrected}.`;
+          setDone(message);
+          onCommitted(message);
+        },
+        persist,
+      );
+    // A saved projection means Inventory has already confirmed the owner write. Only Merchandise is outstanding.
+    if (stockSave.current.movement?.projection !== undefined) {
+      record(0);
+      return;
+    }
     const target = symmyTarget?.(variant?.id);
     if (target === undefined) {
       if (stockSave.current.movement !== undefined && !stockSave.current.movement.rejected) {
         setBusy(false);
         setServerError('Nejprve dokončete ověření původního skladového pohybu.');
+        return;
+      }
+      if (stockSave.current.movement !== undefined && !persistKeptDraft(keepKey)) {
+        setBusy(false);
+        setServerError(stockCheckpointFailed);
         return;
       }
       stockSave.current = {};
@@ -401,6 +418,7 @@ const MovementFields = ({
     void browserRuntime.runPromise(
       writeThroughSymmyVariant({
         ...target,
+        persistStock: persist,
         reason: movement.note ?? 'Úprava v Produkty',
         stockDelta: movement.delta,
         stockSave: stockSave.current,
@@ -409,7 +427,7 @@ const MovementFields = ({
           onFailure: (message) => {
             setPending(pendingMovement(stockSave.current));
             setBusy(false);
-            setServerError(message);
+            setServerError(stockSave.current.movement?.rejected && !persist() ? stockCheckpointFailed : message);
           },
           onSuccess: ({ stock }) => {
             setPending(pendingMovement(stockSave.current));

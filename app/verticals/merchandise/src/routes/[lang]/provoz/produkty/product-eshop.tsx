@@ -19,10 +19,11 @@ import {
   useAtomSubscribe,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
-import { keepDraftOnReload, keptDraft } from '@app/shared-contracts';
+import { keepDraftOnReload, keptDraft, persistKeptDraft } from '@app/shared-contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
+import { RecordStockMovementPayloadSchema } from '../../../../../shared/actions/record-stock-movement.ts';
 import type { ProductRecord } from '../../../../../shared/apis/records.ts';
 import type { Availability, ProductVariant } from '../../../../../shared/domain/merchandise-model.ts';
 import { VariantIdSchema, grossUnitPriceMinor, isRealVariant } from '../../../../../shared/domain/merchandise-model.ts';
@@ -31,7 +32,7 @@ import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-
 import { productVersionOf, runStockProjection } from './products-api.ts';
 import type { CommandOutcome } from './products-api.ts';
 import type { SymmyStockSave } from './symmy-write-through.ts';
-import { writeThroughSymmyVariant } from './symmy-write-through.ts';
+import { stockCheckpointFailed, writeThroughSymmyVariant } from './symmy-write-through.ts';
 import { fieldVerdict } from './product-form-validation.ts';
 import { formatDelta } from './products-format.ts';
 import { useCommandFailure } from './product-form-labels.ts';
@@ -189,6 +190,7 @@ export interface PanelProps {
   readonly variantDestination?: ProductVariantDestination | undefined;
 }
 
+const sameMovement = Schema.toEquivalence(RecordStockMovementPayloadSchema.fields.command);
 type MovementReason = ManualReason;
 const reasonLabels = {
   ADJUSTMENT: 'Korekce (inventura)',
@@ -294,11 +296,38 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
       return;
     }
     const delta = variantMovementDelta(reason, quantity);
+    const pending =
+      stockSave.current.movement !== undefined && !stockSave.current.movement.rejected
+        ? stockSave.current.command
+        : undefined;
+    // The label is generated, not staff input. Keep its original spelling even if the variant is renamed.
+    const note = pending?.note ?? `Varianta ${variant.name}`;
+    const command = {
+      _tag: 'RecordStockMovement',
+      delta,
+      note,
+      productId: product.id,
+      reason,
+      variantId: variant.id,
+    } as const;
+    if (pending !== undefined && !sameMovement(command, pending)) {
+      setError('Nejprve dokončete ověření původního skladového pohybu.');
+      return;
+    }
+    const persist = () =>
+      persistKeptDraft(keepKey, () => ({
+        stockSave: stockSave.current,
+        values: { quantity: typedQuantity, reason, variantId },
+      }));
     setBusy(true);
     setError(null);
     setDone(null);
     const refused = (outcome: Extract<CommandOutcome, { readonly ok: false }>) => {
       setBusy(false);
+      if (outcome.reason === 'stock-checkpoint-failed') {
+        setError(stockCheckpointFailed);
+        return;
+      }
       setError(
         outcome.reason === 'rejected'
           ? 'Sklad varianty nesmí klesnout pod nulu.'
@@ -308,14 +337,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
     const record = (correction: number, corrected?: number) =>
       runStockProjection(
         stockSave.current.movement,
-        {
-          _tag: 'RecordStockMovement',
-          delta,
-          note: `Varianta ${variant.name}`,
-          productId: product.id,
-          reason,
-          variantId: variant.id,
-        },
+        command,
         revision,
         correction,
         (outcome) => {
@@ -324,6 +346,10 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
             return;
           }
           setBusy(false);
+          if (stockSave.current.movement !== undefined && !persistKeptDraft(keepKey)) {
+            setError(stockCheckpointFailed);
+            return;
+          }
           stockSave.current = {};
           clear();
           const message = `Pohyb zapsán: ${variant.name} ${formatDelta(delta)} ks${
@@ -332,12 +358,22 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
           setDone(message);
           onCommitted(message);
         },
+        persist,
       );
+    if (stockSave.current.movement?.projection !== undefined) {
+      record(0);
+      return;
+    }
     const target = symmyVariantTarget(product, variant.id);
     if (target === undefined) {
       if (stockSave.current.movement !== undefined && !stockSave.current.movement.rejected) {
         setBusy(false);
         setError('Nejprve dokončete ověření původního skladového pohybu.');
+        return;
+      }
+      if (stockSave.current.movement !== undefined && !persistKeptDraft(keepKey)) {
+        setBusy(false);
+        setError(stockCheckpointFailed);
         return;
       }
       stockSave.current = {};
@@ -347,19 +383,19 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
     // A variant from Symmy: the movement is applied to Inventory's CURRENT on-hand first (never to this row's figure,
     // which can lag behind the ERP); when that fails nothing is recorded here. A row that differed from the ERP is first
     // corrected to the ERP figure, so after the save both hold the same on-hand.
-    const pending = stockSave.current.movement;
+    stockSave.current.command = command;
     void browserRuntime.runPromise(
       writeThroughSymmyVariant({
         ...target,
-        // A live rename changes the label, not the Inventory intent whose Merchandise receipt is pending.
-        reason: pending?.projection === undefined ? `Varianta ${variant.name}` : pending.payload.reason.reference,
+        persistStock: persist,
+        reason: note,
         stockDelta: delta,
         stockSave: stockSave.current,
       }).pipe(
         Effect.match({
           onFailure: (message) => {
             setBusy(false);
-            setError(message);
+            setError(stockSave.current.movement?.rejected && !persist() ? stockCheckpointFailed : message);
           },
           onSuccess: ({ stock }) => {
             if (stock === undefined) {

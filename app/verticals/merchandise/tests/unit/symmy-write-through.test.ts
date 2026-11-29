@@ -18,9 +18,9 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { symmyIntegrationApi } from '@app/symmy-integration/api';
 import { Effect, Option, Predicate, Schema } from 'effect';
-import { constVoid } from 'effect/Function';
+import { constFalse, constTrue, constVoid } from 'effect/Function';
 import { act, createElement } from 'react';
-import { reloadKeepingDrafts } from '@app/shared-contracts';
+import { persistKeptDraft, reloadKeepingDrafts } from '@app/shared-contracts';
 import type { RecordStockMovementResultSchema } from '../../shared/actions/record-stock-movement.ts';
 import { browserRuntime } from '../../src/runtime/browser-effect-runtime.ts';
 import { mountInRoute } from '../support/module-ui.ts';
@@ -74,6 +74,7 @@ const reason = 'Oprava podle inventury';
 const input = {
   catalogProductId: productRef.resourceId,
   catalogVariantId: variantRef.resourceId,
+  persistStock: constTrue,
   reason: `  ${reason}  `,
 };
 const instant = '2024-07-15T08:00:00.000Z';
@@ -150,9 +151,12 @@ const approval = HttpServerResponse.schemaJson(ActionProposalAcceptedSchema)(pro
 );
 
 interface OwnerState {
+  acceptedOnHand?: string;
   amount: string;
   assertionId: string;
+  loseOwnerReply: boolean;
   multiple: boolean;
+  onOwnerAttempt?: () => void;
   park: boolean;
   rejectImport: boolean;
   replaceBeforeGrant: boolean;
@@ -166,6 +170,7 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
   const state: OwnerState = {
     amount: '11',
     assertionId: id(82),
+    loseOwnerReply: false,
     multiple: false,
     park: true,
     rejectImport: false,
@@ -175,6 +180,7 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
     wms: false,
   };
   const lookups: string[] = [];
+  const applied = new Set<string>();
   const stockAction = (kind: 'ISSUE' | 'RECEIPT') =>
     Effect.gen(function* receiveStockAction() {
       if (state.park) {
@@ -202,8 +208,13 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
         stockItemRef,
         stockLocationRef: location,
       } as const;
-      if (state.terminal === 'APPLIED') {
+      state.onOwnerAttempt?.();
+      if (state.terminal === 'APPLIED' && !applied.has(payload.effectId)) {
         state.amount = String(Number(state.amount) + (kind === 'RECEIPT' ? 1 : -1) * Number(payload.quantity.amount));
+        applied.add(payload.effectId);
+      }
+      if (state.loseOwnerReply) {
+        return HttpServerResponse.text('truncated receipt');
       }
       return HttpServerResponse.jsonUnsafe({
         effect: { _tag: 'REQUESTED', request },
@@ -400,11 +411,21 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
         if (item === undefined) {
           return yield* Effect.die('Expected an inventory assertion');
         }
+        state.onOwnerAttempt?.();
+        if (state.loseOwnerReply) {
+          state.assertionId = item.assertionId;
+          state.amount = item.quantity.amount;
+          return HttpServerResponse.text('truncated receipt');
+        }
         return HttpServerResponse.jsonUnsafe({
           items: [
             state.rejectImport
               ? { assertionId: item.assertionId, reason: 'Newer ERP revision', status: 'STALE' }
-              : { assertionId: item.assertionId, postEffectOnHand: item.quantity, status: 'ACCEPTED' },
+              : {
+                  assertionId: item.assertionId,
+                  postEffectOnHand: { ...item.quantity, amount: state.acceptedOnHand ?? item.quantity.amount },
+                  status: 'ACCEPTED',
+                },
           ],
           summary: {
             accepted: state.rejectImport ? 0 : 1,
@@ -605,6 +626,40 @@ it.live(
   },
 );
 
+it.live('projects accepted post-effect ERP stock without changing the original assertion or staff delta', () => {
+  const { network, state, writes } = owners();
+  return Effect.gen(function* acceptedPostEffectStock() {
+    yield* pinTestDocument;
+    state.amount = '10';
+    state.acceptedOnHand = '15';
+    expect(yield* writeThroughSymmyVariant({ ...input, stockDelta: 3, stockSave: {} })).toEqual({
+      stock: { after: 15, before: 12 },
+    });
+    expect(writes.at(-1)?.body).toMatchObject({ items: [{ quantity: { amount: '13' } }] });
+  }).pipe(Effect.provide(network));
+});
+
+it.live('does not send a grant, assertion or WMS movement without its durable checkpoint', () => {
+  const { network, state, writes } = owners();
+  return Effect.gen(function* blockedCheckpoint() {
+    yield* pinTestDocument;
+    for (const wms of [false, true]) {
+      state.wms = wms;
+      const edit = { ...input, persistStock: constFalse, stockDelta: 3, stockSave: {} };
+      expect(yield* Effect.flip(writeThroughSymmyVariant(edit))).toContain('nelze uchovat');
+      expect(writes).toEqual([]);
+    }
+    state.wms = false;
+    const save: SymmyStockSave = {};
+    // A full store after a successful grant must still prevent the import.
+    const persistStock = () => save.movement !== undefined && 'grant' in save.movement && !save.movement.assertion;
+    expect(
+      yield* Effect.flip(writeThroughSymmyVariant({ ...input, persistStock, stockDelta: 3, stockSave: save })),
+    ).toContain('nelze uchovat');
+    expect(writes.map(({ path }) => path)).toEqual([grantStock.path]);
+  }).pipe(Effect.provide(network));
+});
+
 it.live('refuses two positions before grant and recomputes from 20 after a concurrent replacement of 11', () => {
   const { network, state, writes } = owners();
   const edit = { ...input, stockDelta: 2.5, stockSave: {} };
@@ -638,7 +693,8 @@ it.live('checks the exact requested effect on retry, accepting only applied and 
       const stockSave: SymmyStockSave = {};
       const edit = { ...input, stockDelta: delta, stockSave };
       expect(yield* Effect.flip(writeThroughSymmyVariant(edit))).toContain('dosud není potvrzen');
-      const effectId = stockSave.movement?.payload.effectId;
+      const effectId =
+        stockSave.movement && 'payload' in stockSave.movement ? stockSave.movement.payload.effectId : undefined;
       expect(writes.at(-1)?.key).toBe(effectId);
       if (delta > 0) {
         state.terminal = 'APPLIED';
@@ -663,7 +719,7 @@ const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'IS
   const attempts: { key: string; payload: typeof RecordStockMovementPayloadSchema.Type }[] = [];
   const samePayload = Schema.toEquivalence(RecordStockMovementPayloadSchema);
   const receipts = new Map<string, { payload: typeof RecordStockMovementPayloadSchema.Type; revision: number }>();
-  const state = { balance: initial, lost: 0, revision: 4 };
+  const state = { balance: initial, loseReplies: true, lost: 0, revision: 4 };
   const route = HttpRouter.add(endpoint.method, endpoint.path, (request) =>
     Effect.gen(function* record() {
       const key = Option.getOrThrow(Option.fromNullOr(request.headers['idempotency-key']));
@@ -678,11 +734,13 @@ const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'IS
       }
       if (committed === undefined || !samePayload(committed.payload, payload)) {
         return HttpServerResponse.jsonUnsafe(
-          recordStockMovementActionProblem.conflict('merchandise_lifecycle_conflict'),
+          recordStockMovementActionProblem.conflict(
+            committed === undefined ? 'merchandise_revision_conflict' : 'action_request_hash_conflict',
+          ),
           { status: 409 },
         );
       }
-      if (payload.command.reason === lose && state.lost < 7) {
+      if (state.loseReplies && payload.command.reason === lose && state.lost < 7) {
         state.lost += 1;
         return HttpServerResponse.jsonUnsafe(
           recordStockMovementActionProblem.unavailable('merchandise_persistence_unavailable'),
@@ -703,9 +761,9 @@ const submitStockForm = (form: 'product' | 'variant') =>
     Option.fromUndefinedOr(buttons(form === 'product' ? 'Zaznamenat pohyb' : 'Zapsat pohyb')[0]),
   ).click();
 
-const selectMovementReason = (value: 'ISSUE' | 'RECEIPT') => {
+const selectMovementReason = (value: 'ISSUE' | 'RECEIPT' | 'ADJUSTMENT', field = 'movementType') => {
   const select = Option.getOrThrow(
-    Option.fromNullOr(document.querySelector<HTMLSelectElement>('select[name="movementType"]')),
+    Option.fromNullOr(document.querySelector<HTMLSelectElement>(`select[name="${field}"]`)),
   );
   select.value = value;
   select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -762,26 +820,49 @@ it.live('keeps the original owner-pending issue retryable at zero stock before M
     yield* networkIdle;
     expect(lookups).toEqual([key, key]);
     expect(writes.map(({ path }) => path)).toEqual([issue.path]);
-  }).pipe(Effect.provide(network), Effect.ensuring(Effect.sync(unmountAll)));
+  }).pipe(
+    Effect.provide(network),
+    Effect.ensuring(
+      Effect.sync(() => {
+        unmountAll();
+        persistKeptDraft(`merchandise:product-movement:${productId}`);
+      }),
+    ),
+  );
 });
 
-for (const [form, initial, lose] of [
-  ['product', 11, 'RECEIPT'],
-  ['variant', 9, 'RECEIPT'],
-  ['product', 9, 'ADJUSTMENT'],
-  ['product', 3, 'ISSUE'],
+for (const [form, initial, lose, fault] of [
+  ['product', 11, 'RECEIPT', 'unknown projection'],
+  ['variant', 9, 'RECEIPT', 'unknown projection'],
+  ['product', 9, 'ADJUSTMENT', 'unknown projection'],
+  ['product', 3, 'ISSUE', 'unknown projection'],
+  ['product', 11, 'RECEIPT', 'lost import reply'],
+  ['variant', 11, 'RECEIPT', 'lost WMS reply'],
+  ['product', 9, 'ADJUSTMENT', 'revision rejected'],
+  ['variant', 11, 'RECEIPT', 'revision rejected'],
 ] as const) {
-  it.live(`${form} stock form retries the committed ${lose} after all seven replies are lost`, () => {
+  it.live(`${form} stock form preserves ${lose} on ${fault}`, () => {
     const ledger = merchandiseLedger(initial, lose);
     const { network, state, writes } = owners(ledger.route);
     const finalBalance = lose === 'ISSUE' ? 0 : 14;
     if (lose === 'ISSUE') {
       state.amount = '3';
     }
-    state.wms = true;
+    state.wms = fault !== 'lost import reply';
+    state.loseOwnerReply = fault === 'lost import reply' || fault === 'lost WMS reply';
+    ledger.state.loseReplies = fault === 'unknown projection';
     state.park = false;
     state.terminal = 'APPLIED';
     const messages: string[] = [];
+    const draftKey = `merchandise:${form === 'product' ? 'product-movement' : 'variant-stock'}:product-1`;
+    const durableDraft = () =>
+      Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(
+        sessionStorage.getItem(`ontos:kept-drafts:pending:${window.location.pathname}`),
+      )[draftKey];
+    const ownerSnapshots: (Schema.Json | undefined)[] = [];
+    state.onOwnerAttempt = () => {
+      ownerSnapshots.push(durableDraft());
+    };
     const element = () => {
       const variant = {
         active: true,
@@ -847,17 +928,70 @@ for (const [form, initial, lose] of [
         field.dispatchEvent(new Event('input', { bubbles: true }));
         field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
       });
+      if (fault === 'revision rejected') {
+        ledger.state.revision += 1;
+      }
       rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       yield* acted(() => submitStockForm(form), settleOnFakeTimers);
       yield* networkIdle;
       yield* passFakeTime('30 seconds', { between: networkIdle });
       rstest.useRealTimers();
+      if (state.loseOwnerReply) {
+        expect(ledger.attempts).toEqual([]);
+        expect(state.amount).toBe('14');
+        const original = Option.getOrThrow(Option.fromUndefinedOr(writes.at(-1)));
+        expect(ownerSnapshots[0]).toMatchObject({
+          stockSave: {
+            command: { delta: 3, productId: 'product-1', reason: 'RECEIPT' },
+            movement: state.wms ? { payload: original.body } : { assertion: original.body, assertionId: original.key },
+          },
+        });
+        // Plain F5: no reloadKeepingDrafts() and no old React ref. The new form must take its stored intent.
+        unmountAll();
+        yield* mountInRoute(element(), { url: '/cs/test' });
+        if (form === 'variant') {
+          yield* acted(() => selectMovementReason('ADJUSTMENT', 'stockReason'));
+          yield* acted(() => submitStockForm(form));
+          expect(document.body.textContent).toContain('Nejprve dokončete ověření původního skladového pohybu.');
+          expect(ledger.attempts).toEqual([]);
+          yield* acted(() => selectMovementReason('RECEIPT', 'stockReason'));
+        }
+        const sent = writes.length;
+        state.loseOwnerReply = false;
+        yield* acted(() => submitStockForm(form));
+        yield* networkIdle;
+        expect(writes.slice(sent).map(({ body, key, path }) => ({ body, key, path }))).toEqual([
+          { body: original.body, key: original.key, path: original.path },
+        ]);
+        expect(ledger.state.balance).toBe(14);
+        expect(ledger.receipts.size).toBe(1);
+        expect(messages).toHaveLength(1);
+        expect(durableDraft()).toBeUndefined();
+        return;
+      }
+      if (fault === 'revision rejected') {
+        expect(ledger.receipts.size).toBe(0);
+        const first = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts[0]));
+        expect(first.payload.expectedRevision).toBe(4);
+        expect(durableDraft()).toMatchObject({ stockSave: { movement: { projection: { revisionRejected: true } } } });
+        const count = ledger.attempts.length;
+        yield* view.rerender(element());
+        yield* acted(() => submitStockForm(form));
+        yield* networkIdle;
+        const retried = ledger.attempts.slice(count);
+        expect(retried).toHaveLength(initial === 9 ? 2 : 1);
+        expect(retried[0]?.payload).toEqual({ ...first.payload, expectedRevision: 5 });
+        expect(retried[0]?.key).not.toBe(first.key);
+        expect(ledger.state.balance).toBe(14);
+        expect(writes.map(({ path }) => path)).toEqual([receipt.path]);
+        expect(messages).toHaveLength(1);
+        return;
+      }
       expect(ledger.state.lost).toBe(7);
       expect(ledger.state.balance).toBe(lose === 'ADJUSTMENT' ? 11 : finalBalance);
       expect(messages).toEqual([]);
       const first = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts.at(-1)));
       // The shell's reload button serializes the form while the committed reply is still missing.
-      const draftKey = `merchandise:${form === 'product' ? 'product-movement' : 'variant-stock'}:product-1`;
       expect(snapshotDraft(draftKey)).toMatchObject({
         stockSave: { movement: { projection: { ...first.payload, idempotencyKey: first.key } } },
       });
@@ -894,6 +1028,7 @@ for (const [form, initial, lose] of [
         Effect.sync(() => {
           rstest.useRealTimers();
           unmountAll();
+          persistKeptDraft(draftKey);
         }),
       ),
     );

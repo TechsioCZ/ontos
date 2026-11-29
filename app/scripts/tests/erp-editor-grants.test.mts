@@ -1,17 +1,37 @@
-import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
+import { NodeServices } from '@effect/platform-node';
 import { Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { AccessScopeIdSchema, LegalEntityIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
+import { buildDeploymentCatalogRelease } from '../../packages/core-runtime/src/access/catalog/release.ts';
+import type { ScopeProjectionIntent } from '../../packages/core-runtime/src/access/compiler/intent.ts';
+import {
+  assignmentObjectId,
+  capabilityObjectId,
+  grantObjectId,
+  installationObjectId,
+  roleBindingObjectId,
+} from '../../packages/core-runtime/src/access/compiler/object-id.ts';
+import { planAccessProjection } from '../../packages/core-runtime/src/access/compiler/plan.ts';
+import {
+  AccessScopeIdSchema,
+  LegalEntityIdSchema,
+  ModuleKeySchema,
+  PrincipalIdSchema,
+  TenantIdSchema,
+} from '../../packages/core-runtime/src/access/ids.ts';
 import { AccessMembershipSchema } from '../../packages/core-runtime/src/access/intent/memberships.ts';
 import { AssignmentSchema, RoleRevisionSchema, RoleSchema } from '../../packages/core-runtime/src/access/model.ts';
+import { readAccessCatalogArtifact } from '../authorization-catalog-artifact.mts';
 import {
   CUSTOMER_REGISTER_TENANT_CAPABILITIES,
   ERP_EDITOR_ADMISSIONS,
   ERP_EDITOR_COMPANY_CAPABILITIES,
   ERP_EDITOR_LOGINS,
+  ERP_EDITOR_ROLE_NAME,
   ERP_EDITOR_TENANT_CAPABILITIES,
+  erpEditorCells,
   planAdmission,
   planRetirement,
   RETIRED_ERP_AUTHORITY,
@@ -60,44 +80,23 @@ const admissionView = (memberships: readonly ReturnType<typeof member>[]) => ({
 const admit = (memberships: readonly ReturnType<typeof member>[], directory?: DirectoryEntry) =>
   planAdmission(admissionView(memberships), ESHOP, AKROS.legalEntityId, directory, ESHOP_EMAIL);
 
-const DeclarationSchema = Schema.Struct({ key: Schema.String, modes: Schema.Array(Schema.String) });
-const CatalogArtifactSchema = Schema.fromJsonString(
-  Schema.Struct({
-    modules: Schema.Array(
-      Schema.Struct({
-        descriptors: Schema.Array(
-          Schema.Struct({
-            accessDeclaration: DeclarationSchema,
-            accessFieldGroups: Schema.optional(Schema.Array(DeclarationSchema)),
-          }),
-        ),
-      }),
-    ),
+const deploymentCatalog = Effect.gen(function* deploymentCatalog() {
+  const modules = yield* readAccessCatalogArtifact(fileURLToPath(new URL('../..', import.meta.url)));
+  return yield* Effect.fromResult(buildDeploymentCatalogRelease({ modules, publishedAt: BEFORE }));
+}).pipe(Effect.provide(NodeServices.layer));
+
+it.effect('every cell the step grants is a run capability this release publishes, so no boot fails on one', () =>
+  Effect.gen(function* publishedRunCells() {
+    const catalog = yield* deploymentCatalog;
+    const granted = yield* erpEditorCells(catalog, [
+      ...ERP_EDITOR_TENANT_CAPABILITIES,
+      ...ERP_EDITOR_COMPANY_CAPABILITIES,
+      ...CUSTOMER_REGISTER_TENANT_CAPABILITIES,
+    ]);
+    const published = new Set(catalog.entries.filter(({ modes }) => modes.includes('run')).map(({ key }) => key));
+    expect(granted.filter(({ capabilityKey }) => !published.has(capabilityKey))).toEqual([]);
   }),
 );
-
-it('every cell the step grants is a run capability this release publishes, so no boot fails on one', () => {
-  const artifact = Schema.decodeUnknownSync(CatalogArtifactSchema)(
-    readFileSync(new URL('../../topology/authorization-catalog.json', import.meta.url), 'utf-8'),
-  );
-  const published = new Set(
-    artifact.modules
-      .flatMap(({ descriptors }) =>
-        descriptors.flatMap(({ accessDeclaration, accessFieldGroups }) => [
-          accessDeclaration,
-          ...(accessFieldGroups ?? []),
-        ]),
-      )
-      .filter(({ modes }) => modes.includes('run'))
-      .map(({ key }) => key),
-  );
-  const granted = [
-    ...ERP_EDITOR_TENANT_CAPABILITIES,
-    ...ERP_EDITOR_COMPANY_CAPABILITIES,
-    ...CUSTOMER_REGISTER_TENANT_CAPABILITIES,
-  ];
-  expect(granted.filter((key) => !published.has(key))).toEqual([]);
-});
 
 it('the AKROS login the stage bootstrap only attaches is admitted to the AKROS seller', () => {
   expect(ERP_EDITOR_ADMISSIONS).toEqual([{ email: ESHOP_EMAIL, ...AKROS }]);
@@ -168,7 +167,7 @@ const role = (n: number, name: string, keys: readonly string[], legalEntityId?: 
     role: Schema.decodeUnknownSync(RoleSchema)(legalEntityId === undefined ? identity : { ...identity, legalEntityId }),
   };
 };
-const assignment = (n: number, roleN: number, principalId: string, status = 'active') =>
+const assignment = (n: number, roleN: number, principalId: string, status = 'active', scopeId = TENANT_SCOPE) =>
   Schema.decodeUnknownSync(AssignmentSchema)({
     assignedAt: BEFORE,
     assignedBy: OWNER,
@@ -176,11 +175,135 @@ const assignment = (n: number, roleN: number, principalId: string, status = 'act
     incarnationId: id(700 + n),
     roleId: id(500 + roleN),
     roleRevisionId: id(600 + roleN),
-    scopeId: TENANT_SCOPE,
+    scopeId,
     status,
     tenantId: AKROS.tenantId,
     validFrom: BEFORE,
   });
+
+it.effect('projects receipt, issue and their exact outcome Read for the ERP editor only in its company', () =>
+  Effect.gen(function* companyStockRecovery() {
+    const catalog = yield* deploymentCatalog;
+    const tenantId = TenantIdSchema.make(AKROS.tenantId);
+    const legalEntityId = LegalEntityIdSchema.make(AKROS.legalEntityId);
+    const otherCompany = LegalEntityIdSchema.make(OTHER_COMPANY);
+    const otherScope = AccessScopeIdSchema.make(id(103));
+    const inventoryModule = ModuleKeySchema.make('commerce.inventory');
+    const tenantCells = yield* erpEditorCells(catalog, ERP_EDITOR_TENANT_CAPABILITIES);
+    const companyCells = yield* erpEditorCells(catalog, ERP_EDITOR_COMPANY_CAPABILITIES);
+    const customerCells = yield* erpEditorCells(catalog, CUSTOMER_REGISTER_TENANT_CAPABILITIES);
+    const tenantRole = role(1, ERP_EDITOR_ROLE_NAME, []).revision;
+    const companyRole = role(2, ERP_EDITOR_ROLE_NAME, [], legalEntityId).revision;
+    const companyAssignment = assignment(2, 2, ESHOP, 'active', COMPANY_SCOPE);
+    const operator = { holder: companyAssignment.holder };
+    const admin = { holder: member(OTHER_PERSON, TENANT_SCOPE, 3).holder };
+    const scope = (record: ScopeProjectionIntent['scope']): ScopeProjectionIntent => ({
+      assignments: [],
+      connections: [],
+      delegations: [],
+      installations: [{ moduleKey: inventoryModule }],
+      roleRevisions: [],
+      scope: record,
+    });
+    const plan = yield* Effect.fromResult(
+      planAccessProjection({
+        tenants: [
+          {
+            catalogEntries: catalog.entries,
+            coverage: 'complete',
+            legalEntities: [
+              {
+                accessAdmins: [PrincipalIdSchema.make(OTHER_PERSON)],
+                legalEntityId,
+                members: [operator, admin],
+                suspended: [],
+              },
+              { accessAdmins: [], legalEntityId: otherCompany, members: [operator], suspended: [] },
+            ],
+            members: [operator, admin],
+            owners: [PrincipalIdSchema.make(OWNER)],
+            principals: [ESHOP, OTHER_PERSON, OWNER].map((principalId) => ({ kind: 'human', principalId })),
+            scopes: [
+              {
+                ...scope({ id: TENANT_SCOPE, scope: { _tag: 'TenantContext', tenantId } }),
+                assignments: [assignment(1, 1, ESHOP)],
+                roleRevisions: [{ ...tenantRole, catalogSnapshotId: catalog.id, cells: tenantCells }],
+              },
+              {
+                ...scope({ id: COMPANY_SCOPE, scope: { _tag: 'LegalEntity', legalEntityId, tenantId } }),
+                assignments: [companyAssignment],
+                roleRevisions: [{ ...companyRole, catalogSnapshotId: catalog.id, cells: companyCells }],
+              },
+              scope({ id: otherScope, scope: { _tag: 'LegalEntity', legalEntityId: otherCompany, tenantId } }),
+            ],
+            suspended: [],
+            tenantId,
+          },
+        ],
+      }),
+    );
+    const relationships = plan.units.flatMap(({ relationships: rows }) => rows);
+    const stockKeys = [
+      'commerce.inventory.catalog-variant-on-hand-page.read',
+      'commerce.inventory.stock-position.receive',
+      'commerce.inventory.stock-position.issue',
+      'commerce.inventory.inventory-effect.read-outcome',
+    ];
+    expect(companyCells.filter(({ capabilityKey }) => capabilityKey.startsWith('commerce.inventory.'))).toEqual(
+      stockKeys.map((capabilityKey) => ({ capabilityKey, mode: 'run', selector: { _tag: 'all' } })),
+    );
+    const binding = roleBindingObjectId(tenantId, COMPANY_SCOPE, companyRole.roleId);
+    const assignmentId = assignmentObjectId(tenantId, COMPANY_SCOPE, companyAssignment.incarnationId);
+    expect(relationships.filter(({ relation, resourceId }) => resourceId === binding && relation === 'member')).toEqual(
+      [
+        expect.objectContaining({
+          subject: { objectId: assignmentId, objectType: 'access_assignment', relation: 'holder' },
+        }),
+      ],
+    );
+    expect(
+      relationships.filter(({ relation, resourceId }) => resourceId === assignmentId && relation === 'holder'),
+    ).toEqual([expect.objectContaining({ subject: { objectId: ESHOP, objectType: 'access_human' } })]);
+    for (const cell of companyCells.filter(({ capabilityKey }) => stockKeys.includes(capabilityKey))) {
+      const capability = capabilityObjectId(tenantId, COMPANY_SCOPE, cell.capabilityKey);
+      const grant = grantObjectId(tenantId, COMPANY_SCOPE, companyRole.roleId, cell);
+      expect(relationships).toContainEqual(
+        expect.objectContaining({
+          relation: 'run_all_grant',
+          resourceId: capability,
+          subject: { objectId: grant, objectType: 'access_grant' },
+        }),
+      );
+      expect(relationships).toContainEqual(
+        expect.objectContaining({
+          relation: 'binding',
+          resourceId: grant,
+          subject: { objectId: binding, objectType: 'access_role_binding' },
+        }),
+      );
+      expect(relationships).toContainEqual(
+        expect.objectContaining({
+          relation: 'installation',
+          resourceId: capability,
+          subject: {
+            objectId: installationObjectId(tenantId, COMPANY_SCOPE, inventoryModule),
+            objectType: 'access_installation',
+          },
+        }),
+      );
+      for (const scopeId of [TENANT_SCOPE, otherScope]) {
+        const outsideCompany = capabilityObjectId(tenantId, scopeId, cell.capabilityKey);
+        expect(relationships.some(({ resourceId }) => resourceId === outsideCompany)).toBe(false);
+      }
+    }
+    expect(customerCells.some(({ capabilityKey }) => stockKeys.includes(capabilityKey))).toBe(false);
+    expect(
+      relationships
+        .filter(({ relation }) => relation === 'owner' || relation === 'access_admin')
+        .map(({ subject }) => subject.objectId),
+    ).toEqual([OWNER, OTHER_PERSON]);
+  }),
+);
 
 const ERP_CELLS = [
   'commerce.catalog.product.update',
