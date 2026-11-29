@@ -3,7 +3,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 import type {
-  SourceProfileExportRequest,
+  SourceProfileExportPartyRequest,
   SourceProfileExportResponse,
   SourceProfileExportContact,
   SourceProfileExportSetRequest,
@@ -40,7 +40,7 @@ const exportSourceCorrelatedProfiles = Effect.fn('SourceProfileExport.exportCorr
   function* exportCorrelatedSet(
     transaction: ExportTransaction,
     scope: OperationalScope,
-    entries: readonly { readonly input: SourceProfileExportRequest; readonly correlated: SourceCorrelatedParty }[],
+    entries: readonly { readonly input: SourceProfileExportPartyRequest; readonly correlated: SourceCorrelatedParty }[],
   ): Effect.fn.Return<readonly SourceProfileExportItem[], PartyPersistenceUnavailableError> {
     if (entries.length === 0) {
       return [];
@@ -175,7 +175,7 @@ const exportSourceCorrelatedProfiles = Effect.fn('SourceProfileExport.exportCorr
 const exportSourceCorrelatedProfile = Effect.fn('SourceProfileExport.exportCorrelated')(function* exportCorrelated(
   transaction: ExportTransaction,
   scope: OperationalScope,
-  input: SourceProfileExportRequest,
+  input: SourceProfileExportPartyRequest,
   correlated: SourceCorrelatedParty,
 ): Effect.fn.Return<SourceProfileExportItem, PartyPersistenceUnavailableError> {
   const [party] = yield* transaction
@@ -288,7 +288,7 @@ const exportSourceCorrelatedProfile = Effect.fn('SourceProfileExport.exportCorre
 export const readSourceProfileExport = Effect.fn('SourceProfileExport.read')(function* readExport(
   transaction: ExportTransaction,
   scope: OperationalScope,
-  input: SourceProfileExportRequest,
+  input: SourceProfileExportPartyRequest,
 ): Effect.fn.Return<SourceProfileExportItem, PartyPersistenceUnavailableError> {
   const correlated = yield* loadSourceCorrelatedParty(transaction, scope, input);
   if (correlated === undefined) {

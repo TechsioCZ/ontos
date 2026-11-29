@@ -88,12 +88,11 @@ it('aggregates every governed read and search API beside readiness', () => {
   expect(Object.keys(partyRegistryApi.groups).toSorted()).toEqual(apiNames);
   const { sourceAdmissionSet, sourceCounterpartyAdmission } = partyRegistryApi.groups;
   expect(Object.keys(sourceAdmissionSet.endpoints)).toEqual(['execute']);
-  expect(sourceAdmissionSet.endpoints.execute).toMatchObject({ method: 'POST', path: '/reads/source-admission-set' });
+  expect(sourceAdmissionSet.endpoints.execute.method).toBe('POST');
+  expect(sourceAdmissionSet.endpoints.execute.path).toBe('/reads/source-admission-set');
   expect(Object.keys(sourceCounterpartyAdmission.endpoints)).toEqual(['execute']);
-  expect(sourceCounterpartyAdmission.endpoints.execute).toMatchObject({
-    method: 'POST',
-    path: '/reads/source-counterparty-admission',
-  });
+  expect(sourceCounterpartyAdmission.endpoints.execute.method).toBe('POST');
+  expect(sourceCounterpartyAdmission.endpoints.execute.path).toBe('/reads/source-counterparty-admission');
   // addHttpApi merges group annotations but retains the original endpoint objects.
   expect(partyRegistryApi.groups.ownerActionApprovals.endpoints).toBe(
     OwnerActionApprovalApi.groups.ownerActionApprovals.endpoints,

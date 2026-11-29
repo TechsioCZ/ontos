@@ -7,24 +7,24 @@ import { SourcePersonAdmissionRequestSchema } from './source-person-admission.ts
 import { PartyRefSchema } from '../resources/party.ts';
 import { PartyContactPointRefSchema } from '../resources/party-contact-point.ts';
 
-export const SourceProfileExportRequestSchema = SourcePersonAdmissionRequestSchema;
-export type SourceProfileExportRequest = typeof SourceProfileExportRequestSchema.Type;
+export const SourceProfileExportPartyRequestSchema = SourcePersonAdmissionRequestSchema;
+export type SourceProfileExportPartyRequest = typeof SourceProfileExportPartyRequestSchema.Type;
 /** The most Parties one export answers: a whole page of source customers. */
 export const SOURCE_PROFILE_EXPORT_SET_MAX = 100;
 /** The profiles of a whole page of source customers in one governed read, each checked as its single export is. */
 export const SourceProfileExportSetRequestSchema = Schema.Struct({
-  parties: Schema.Array(SourceProfileExportRequestSchema).check(
+  parties: Schema.Array(SourceProfileExportPartyRequestSchema).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(SOURCE_PROFILE_EXPORT_SET_MAX),
   ),
 });
 export type SourceProfileExportSetRequest = typeof SourceProfileExportSetRequestSchema.Type;
 /** One Party, or a set of them; the set form answers one result per Party in the request order. */
-export const SourceProfileExportInputSchema = Schema.Union([
-  SourceProfileExportRequestSchema,
+export const SourceProfileExportRequestSchema = Schema.Union([
+  SourceProfileExportPartyRequestSchema,
   SourceProfileExportSetRequestSchema,
 ]);
-export type SourceProfileExportInput = typeof SourceProfileExportInputSchema.Type;
+export type SourceProfileExportRequest = typeof SourceProfileExportRequestSchema.Type;
 export const SourceProfileExportContactSchema = Schema.Struct({
   contactPointRef: PartyContactPointRefSchema,
   type: Schema.Literals(['EMAIL', 'PHONE']),
@@ -100,7 +100,7 @@ export const SourceProfileExportApi = HttpApi.make('SourceProfileExportApi').add
         SourceProfileExportUnavailableProblemSchema,
         SourceProfileExportInternalProblemSchema,
       ],
-      payload: SourceProfileExportInputSchema,
+      payload: SourceProfileExportRequestSchema,
       success: SourceProfileExportResponseSchema,
     }),
   ),

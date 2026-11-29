@@ -6,15 +6,11 @@ import { privacyRuntimeManifest } from '../../vertical.runtime-declaration.ts';
 it('publishes independent single and set POST reads on their existing Privacy paths', () => {
   const { sourceProcessingEligibility, sourceProcessingEligibilitySet } = privacyApi.groups;
   expect(Object.keys(sourceProcessingEligibility.endpoints)).toEqual(['execute']);
-  expect(sourceProcessingEligibility.endpoints.execute).toMatchObject({
-    method: 'POST',
-    path: '/reads/source-processing-eligibility',
-  });
+  expect(sourceProcessingEligibility.endpoints.execute.method).toBe('POST');
+  expect(sourceProcessingEligibility.endpoints.execute.path).toBe('/reads/source-processing-eligibility');
   expect(Object.keys(sourceProcessingEligibilitySet.endpoints)).toEqual(['execute']);
-  expect(sourceProcessingEligibilitySet.endpoints.execute).toMatchObject({
-    method: 'POST',
-    path: '/reads/source-processing-eligibility-set',
-  });
+  expect(sourceProcessingEligibilitySet.endpoints.execute.method).toBe('POST');
+  expect(sourceProcessingEligibilitySet.endpoints.execute.path).toBe('/reads/source-processing-eligibility-set');
 });
 
 it('publishes the set read under its own exact workload carrier', () => {

@@ -24,6 +24,7 @@ const BEFORE = '2'.repeat(40);
 const OLDER = '3'.repeat(40);
 const CANDIDATE_RUN = 44_490_000_000;
 const OLDER_CANDIDATE_RUN = 44_480_000_000;
+const OLDER_CANDIDATE_CREATED = '2026-11-19T00:30:00Z';
 const runUrl = (id: number) => `https://github.com/${REPOSITORY}/actions/runs/${id}`;
 
 const COMPARISON_FILE = 'comparison.json';
@@ -325,7 +326,7 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       // A newer candidate with an unfit record does not hide an older one that compared with the right commit.
       const older = find({
         ...sound(recorded({ BASE_SHA: OLDER })),
-        [DISPATCH_LIST]: { stdout: runs([candidate(OLDER_CANDIDATE_RUN, '2026-11-19T00:30:00Z'), candidate()]) },
+        [DISPATCH_LIST]: { stdout: runs([candidate(OLDER_CANDIDATE_RUN, OLDER_CANDIDATE_CREATED), candidate()]) },
         ...artifactOf(OLDER_CANDIDATE_RUN, 8),
         [artifactZip(8)]: { stdout: recorded() },
       });
@@ -404,12 +405,70 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
       blocked(fullProof(recorded({ HEAD_SHA: OLDER, PLAN_MODE: 'full' })), 'full record for a different commit');
       const earlierFull = requireFull({
         ...fullProof(recorded()),
-        [DISPATCH_LIST]: { stdout: runs([candidate(), candidate(OLDER_CANDIDATE_RUN, '2026-11-19T00:30:00Z')]) },
+        [DISPATCH_LIST]: { stdout: runs([candidate(), candidate(OLDER_CANDIDATE_RUN, OLDER_CANDIDATE_CREATED)]) },
         ...artifactOf(OLDER_CANDIDATE_RUN, 8),
         [artifactZip(8)]: { stdout: recorded({ BASE_SHA: '', PLAN_MODE: 'full' }) },
       });
       expect(earlierFull.status, earlierFull.stderr).toBe(0);
       expect(earlierFull.log).toContain(`Run ${runUrl(OLDER_CANDIDATE_RUN)} passed full workspace gates on ${HEAD}`);
+
+      // An earlier green full run cannot hide a newer failure, cancellation or unfinished candidate on this head.
+      const newerCandidateId = CANDIDATE_RUN + 1;
+      for (const [label, status, conclusion] of [
+        ['a newer failed run', 'completed', 'failure'],
+        ['a newer cancelled run', 'completed', 'cancelled'],
+        ['a newer running run', 'in_progress', null],
+        ['a newer queued run', 'queued', null],
+      ] as const) {
+        const rejected = blocked(
+          {
+            ...fullProof(),
+            [DISPATCH_LIST]: {
+              stdout: runs([
+                candidate(),
+                { ...candidate(newerCandidateId, '2026-11-19T01:30:00Z'), conclusion, status },
+              ]),
+            },
+          },
+          label,
+        );
+        expect(rejected.calls, label).toEqual([GATES_LOOKUP, DISPATCH_LIST]);
+      }
+      blocked(
+        {
+          ...fullProof(),
+          [DISPATCH_LIST]: {
+            stdout: runs([{ ...candidate(newerCandidateId), conclusion: 'failure' }, candidate()]),
+          },
+        },
+        'a newer failed run created in the same second',
+      );
+      const latestNarrowedId = newerCandidateId + 1;
+      blocked(
+        {
+          ...fullProof(),
+          [DISPATCH_LIST]: {
+            stdout: runs([
+              candidate(),
+              { ...candidate(newerCandidateId, '2026-11-19T01:30:00Z'), conclusion: 'failure' },
+              candidate(latestNarrowedId, '2026-11-19T02:00:00Z'),
+            ]),
+          },
+          ...artifactOf(latestNarrowedId, 9),
+          [artifactZip(9)]: { stdout: recorded() },
+        },
+        'a later narrowed success does not supersede an intervening failed full run',
+      );
+      const supersedingFull = requireFull({
+        ...fullProof(),
+        [DISPATCH_LIST]: {
+          stdout: runs([
+            { ...candidate(OLDER_CANDIDATE_RUN, OLDER_CANDIDATE_CREATED), conclusion: 'failure' },
+            candidate(),
+          ]),
+        },
+      });
+      expect(supersedingFull.status, supersedingFull.stderr).toBe(0);
 
       for (const [label, route, response] of [
         ['canonical workflow unreadable', GATES_LOOKUP, { exit: 1 }],

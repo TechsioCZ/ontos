@@ -28,7 +28,6 @@ import type {
   SourceProcessingNotEvaluatedCause,
   SourceProcessingEligibilityResponse,
 } from '@app/privacy-contracts/source-processing-eligibility';
-import type { SourceProcessingEligibilitySetRequest } from '@app/privacy-contracts/source-processing-eligibility-set';
 import type { SourceProcessingContext } from '../../shared/domain/source-processing-context.ts';
 import { AntiResurrectionProtectionSchema, assessAntiResurrection } from '../../shared/domain/anti-resurrection.ts';
 import type { AntiResurrectionProtection } from '../../shared/domain/anti-resurrection.ts';
@@ -1093,21 +1092,4 @@ export const sourceProcessingEligibilityRead = defineRead(
     return yield* runSourceProcessingEligibility(input, context);
   }),
   sourceProcessingEligibilityServices,
-);
-
-export const runSourceProcessingEligibilitySet = Effect.fn('Privacy.sourceProcessingEligibilitySetRead')(
-  function* sourceSetRead(
-    input: SourceProcessingEligibilitySetRequest,
-    context: ReadHandlerContext<SourceProcessingEligibilityServices>,
-  ) {
-    if (context.services.sourceSync === undefined) {
-      return yield* unavailable();
-    }
-    const decisions = yield* Effect.forEach(
-      input.requests,
-      (request) => runSourceProcessingEligibility(request, context).pipe(Effect.map(({ result }) => result)),
-      { concurrency: 1 },
-    );
-    return { evidence: { resultCount: decisions.length }, result: { decisions } };
-  },
 );

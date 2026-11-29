@@ -3,13 +3,13 @@ import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { Effect, Schema } from 'effect';
 import type { ReadHandlerContext } from '@app/core-runtime';
-import type { SourceProfileExportInput } from '../../shared/apis/source-profile-export.ts';
+import type { SourceProfileExportRequest } from '../../shared/apis/source-profile-export.ts';
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import { readSourceProfileExport, readSourceProfileExportSet } from '../services/source-profile-export.service.ts';
 import { withPartyClientSourcePrivacyRequirement } from '../services/party-client-source-privacy.service.ts';
 import { readUnavailable } from './read-outcome.ts';
 import {
-  SourceProfileExportInputSchema,
+  SourceProfileExportRequestSchema,
   SourceProfileExportResponseSchema,
   SourceProfileExportSetRequestSchema,
 } from '../../shared/apis/source-profile-export.ts';
@@ -49,7 +49,7 @@ export const sourceProfileExportRead = defineRead(
       captureMode: 'metadata_only',
       policyKey: 'party.registry.api.source-profile-export.evidence.v1',
     },
-    inputSchema: SourceProfileExportInputSchema,
+    inputSchema: SourceProfileExportRequestSchema,
     legalEntityScope: 'optional',
     owningModuleKey: 'party.registry',
     policies: [],
@@ -60,7 +60,7 @@ export const sourceProfileExportRead = defineRead(
   (
     input,
     context: ReadHandlerContext<{
-      readonly load: (input: SourceProfileExportInput) => ReturnType<typeof readSourceProfileExportSet>;
+      readonly load: (input: SourceProfileExportRequest) => ReturnType<typeof readSourceProfileExportSet>;
     }>,
   ) =>
     context.services.load(input).pipe(
@@ -77,7 +77,7 @@ export const sourceProfileExportRead = defineRead(
     ),
   (transaction, scope) =>
     Effect.succeed({
-      load: (input: SourceProfileExportInput) => {
+      load: (input: SourceProfileExportRequest) => {
         if (!isSetRequest(input)) {
           return readSourceProfileExport(transaction, scope, input);
         }

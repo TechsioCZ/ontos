@@ -48,17 +48,18 @@ unproven() {
 }
 
 candidate_runs() {
-  local repository="$1" workflow_id="$2" head="$3" dispatches
+  local repository="$1" workflow_id="$2" head="$3" selection="$4" dispatches
   dispatches="$(gh api --method GET "repos/$repository/actions/workflows/$workflow_id/runs" \
     -f event=workflow_dispatch -f "head_sha=$head" -f per_page=100)" || return 1
-  jq -rs --arg sha "$head" --argjson workflow "$workflow_id" '
+  jq -rs --arg sha "$head" --argjson workflow "$workflow_id" --arg selection "$selection" '
     if length == 1 and (.[0].workflow_runs | type == "array") then .[0].workflow_runs
     else error("Invalid workflow runs response") end
     | map(select(.workflow_id == $workflow and .event == "workflow_dispatch" and .head_sha == $sha
-      and (.head_branch | strings | test("^candidate/.+"))
-      and .status == "completed" and .conclusion == "success"))
-    | sort_by(.created_at) | reverse | .[] | select((.id | type) == "number" and .id > 0 and (.id | floor) == .id)
-    | [.id, .html_url] | @tsv' <<<"$dispatches"
+      and (.head_branch | strings | test("^candidate/.+"))))
+    | sort_by([.created_at, .id]) | reverse | .[] | select((.id | type) == "number" and .id > 0 and (.id | floor) == .id)
+    | select($selection == "all" or (.status == "completed" and .conclusion == "success"))
+    | if $selection == "all" then [.id, .html_url, .status, .conclusion] else [.id, .html_url] end
+    | @tsv' <<<"$dispatches"
 }
 
 candidate_record() {
@@ -107,7 +108,7 @@ find_proof() {
 
   # Rule 1: successful candidate dispatches of this workflow on this exact commit, newest first.
   local candidates
-  candidates="$(candidate_runs "$repository" "$workflow_id" "$head")" ||
+  candidates="$(candidate_runs "$repository" "$workflow_id" "$head" successful)" ||
     unproven "The candidate runs of $head are unreadable."
   [[ -n "$candidates" ]] || unproven "No successful candidate/* dispatch of this workflow ran on $head."
 
@@ -143,21 +144,24 @@ require_full_proof() {
     full_proof_missing 'The delivery repository or commit is missing or invalid.'
 
   # Look up the non-delivery workflow by its canonical file, not this stage run's workflow or a display name.
-  local workflow workflow_id candidates run_id url record
+  local workflow workflow_id candidates run_id url status conclusion record
   workflow="$(gh api "repos/$repository/actions/workflows/$GATES_WORKFLOW")" ||
     full_proof_missing 'The workspace gates workflow is unreadable.'
   workflow_id="$(jq -ers --arg path ".github/workflows/$GATES_WORKFLOW" 'select(length == 1)
     | .[0] | select(.path == $path) | .id | select(type == "number" and . > 0 and floor == .)' <<<"$workflow")" ||
     full_proof_missing 'The workspace gates workflow is unrecognized.'
-  candidates="$(candidate_runs "$repository" "$workflow_id" "$head")" ||
+  candidates="$(candidate_runs "$repository" "$workflow_id" "$head" all)" ||
     full_proof_missing "The candidate runs of $head are unreadable."
   [[ -n "$candidates" ]] || full_proof_missing "No successful workspace gates candidate dispatch ran on $head."
 
-  # The workspace-gates job verifies that every job selected by this plan actually passed. A successful run plus
-  # its own full record is proof; either one alone could describe a run that did not execute the full suite.
+  # A full success supersedes earlier failures, but cannot hide a newer failed, cancelled or unfinished run.
+  # A later narrowed success does not supersede an intervening failure either. The workspace-gates job verifies
+  # every selected job; success and its own full record are both required to prove the complete suite.
   scratch="$(mktemp -d)"
   trap 'rm -rf "$scratch"' EXIT
-  while IFS=$'\t' read -r run_id url; do
+  while IFS=$'\t' read -r run_id url status conclusion; do
+    [[ "$status" == completed && "$conclusion" == success ]] ||
+      full_proof_missing "Run $url is $status/${conclusion:-none}, newer than any available full success."
     record="$(candidate_record "$repository" "$head" "$run_id" "$url")" || continue
     if jq -es --arg sha "$head" 'length == 1 and (.[0] | .head == $sha and .mode == "full"
       and (."base-ref" | type == "string") and (.base | strings | . == "" or test("^[0-9a-f]{40}$")))' \
