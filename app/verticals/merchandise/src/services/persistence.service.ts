@@ -1982,23 +1982,33 @@ const parentOrderStockChangesFit = (initial: number, pending: PendingOrderStock)
     }
   }
   const { quantum, spacing } = nativeStockGrid(lower);
-  const coarserQuantum = BigDecimal.make(1n, quantum.scale - 1);
-  // Either both endpoints are on the coarser grid, or a finest-place endpoint is
-  // within half a quantum of its float (the nearest decimal of its precision).
-  // In the latter case the other endpoint is at least (spacing - quantum) / 2
-  // away, since it must round into a different float's cell.
-  const minimumStep = BigDecimal.min(
-    coarserQuantum,
-    BigDecimal.multiply(BigDecimal.subtract(BigDecimal.fromNumberUnsafe(spacing), quantum), BigDecimal.make(5n, 1)),
-  );
-  // Each movement and thus each key's net change belongs to the parent grid, and
-  // each movement has the same sign as the outstanding change for its key.
+  // For parent quantum q, a finest-place endpoint is within q/2 of
+  // its float: otherwise a closer decimal on its grid would round to the same float.
+  // It cannot be less than (spacing - q)/2 from a coarser grid point, which would
+  // then round to that float too, with fewer digits. A binade boundary is itself
+  // coarser when spacing > q, so finer endpoints have no asymmetric rounding cells.
+  // Thus endpoint residues mod 10 are 0 or [minimumUnits, 10 - minimumUnits],
+  // and distinct endpoints also differ by at least minimumUnits (two coarser
+  // endpoints differ by at least 10). Strict comparisons against rounded thresholds
+  // cannot overestimate the bound, since spacing is itself exactly representable.
+  const unitsPerQuantity = 10 ** quantum.scale;
+  let minimumUnits = 0;
+  while (spacing > (2 * minimumUnits + 1) / unitsPerQuantity) {
+    minimumUnits += 1;
+  }
+  const minimumStep = BigDecimal.make(BigInt(minimumUnits), quantum.scale);
   return pending.every((entry) => {
     if (entry === null) {
       return true;
     }
     const delta = BigDecimal.normalize(BigDecimal.abs(entry.delta));
-    return delta.scale <= quantum.scale && BigDecimal.isGreaterThanOrEqualTo(delta, minimumStep);
+    if (delta.scale > quantum.scale || BigDecimal.isLessThan(delta, minimumStep)) {
+      return false;
+    }
+    // With endpoint residues in {0, 4, 5, 6} or a subset, no single step has residue 7.
+    // Exactly 7q cannot be split either: all movements for a key have the same
+    // sign and even two require at least 8q. This does not rule out larger nets.
+    return minimumUnits < 4 || delta.scale !== quantum.scale || delta.value !== 7n;
   });
 };
 

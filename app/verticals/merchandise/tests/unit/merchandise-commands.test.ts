@@ -1132,6 +1132,125 @@ it.effect('order edits reject a debit key off the reachable parent grid even whe
   }),
 );
 
+it.effect('order edits reject an impossible seven-micro debit before searching a million-unit sibling', () =>
+  Effect.gen(function* rejectImpossibleMicroDebit() {
+    const sourceC = 34_359_738_367.999992;
+    const { imported, productId, variantIds } = yield* sourceRefundOrder(
+      [1, 1.000007],
+      [0.000007, 999_999.000001, sourceC],
+    );
+    const a = yield* Effect.fromNullishOr(variantIds[0]);
+    const b = yield* Effect.fromNullishOr(variantIds[1]);
+    expect(stockLevelsOf(imported.state.movements, productId)).toEqual({
+      total: 34_360_738_367,
+      variants: new Map([
+        [a, 0.000007],
+        [b, 999_999.000001],
+        [variantIds[2], sourceC],
+      ]),
+    });
+    // Both variants can end at zero and the parent can end exactly on 2^35. Every
+    // prefix must stay at or above it, where no movement partition can debit A.
+    expect(exactStockDelta('34360738367', '34359738368', [-0.000007, -999_998.999993])).toBe(true);
+    const error = yield* apply(
+      imported.state,
+      {
+        _tag: 'EditOrder',
+        id: 'variant-order',
+        lines: [
+          { productId, quantity: 1.000007, variantId: a },
+          { productId, quantity: 1_000_000, variantId: b },
+        ],
+      },
+      'edit-impossible-residue',
+      t1,
+    ).pipe(Effect.flip);
+    expect(error).toMatchObject({ reason: 'Stock change cannot be represented at six decimal places' });
+  }),
+);
+
+for (const [microUnits, aDebit, bDebit] of [
+  [13, 0.000013, 0.000056],
+  [17, 0.000017, 0.000058],
+] as const) {
+  it.effect(`order edits can split a ${microUnits}-micro debit on the same parent grid`, () =>
+    Effect.gen(function* splitMicroDebit() {
+      const sourceC = 34_359_738_368.000015;
+      const { imported, productId, variantIds } = yield* sourceRefundOrder([1, 1], [aDebit, bDebit, sourceC]);
+      const a = yield* Effect.fromNullishOr(variantIds[0]);
+      const b = yield* Effect.fromNullishOr(variantIds[1]);
+      const edited = yield* apply(
+        imported.state,
+        {
+          _tag: 'EditOrder',
+          id: 'variant-order',
+          lines: [
+            { productId, quantity: 1 + aDebit, variantId: a },
+            { productId, quantity: 1 + bDebit, variantId: b },
+          ],
+        },
+        'edit-split-residue',
+        t1,
+      );
+      const aSteps = edited.state.movements
+        .slice(imported.state.movements.length)
+        .filter(({ variantId }) => variantId === a);
+      expect(aSteps.length).toBeGreaterThan(1);
+      expect(
+        exactStockDelta(
+          String(aDebit),
+          '0',
+          aSteps.map(({ delta }) => delta),
+        ),
+      ).toBe(true);
+      expect(stockLevelsOf(edited.state.movements, productId)).toEqual({
+        total: sourceC,
+        variants: new Map([
+          [a, 0],
+          [b, 0],
+          [variantIds[2], sourceC],
+        ]),
+      });
+    }),
+  );
+}
+
+it.effect('order edits consider all pending debits before pruning a seven-micro credit', () =>
+  Effect.gen(function* allowCombinedDebitsIntoFinerBinade() {
+    const sourceC = 34_359_738_367.999985;
+    const { imported, productId, variantIds } = yield* sourceRefundOrder(
+      [0.000007, 1, 1],
+      [0, 0.000015, 0.000015, sourceC],
+    );
+    const a = yield* Effect.fromNullishOr(variantIds[1]);
+    const b = yield* Effect.fromNullishOr(variantIds[2]);
+    // Neither 15-micro debit alone could bring the parent below 2^35.
+    expect(onHand(imported.state, productId)).toBe(34_359_738_368.000015);
+    const edited = yield* apply(
+      imported.state,
+      {
+        _tag: 'EditOrder',
+        id: 'variant-order',
+        lines: [
+          { productId, quantity: 1.000015, variantId: a },
+          { productId, quantity: 1.000015, variantId: b },
+        ],
+      },
+      'edit-mixed-residue',
+      t1,
+    );
+    expect(stockLevelsOf(edited.state.movements, productId)).toEqual({
+      total: 34_359_738_367.999992,
+      variants: new Map([
+        [variantIds[0], 0.000007],
+        [a, 0],
+        [b, 0],
+        [variantIds[3], sourceC],
+      ]),
+    });
+  }),
+);
+
 it.effect('order edits can debit below a binade before issuing a finer credit', () =>
   Effect.gen(function* editIntoFinerParentBalance() {
     const sourceC = 68_719_476_735.998985;
