@@ -1,5 +1,7 @@
 import type { ContentKind } from '@app/content-contracts/content';
 import type { ContentScope } from '@app/content-contracts/scope';
+import { subjectKeyOf } from '@app/content-contracts/subject';
+import type { ProductSubject } from '@app/content-contracts/subject';
 import { and, asc, eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
 
@@ -56,6 +58,7 @@ interface ReadInput {
   readonly expectedContentId?: string;
   readonly language?: string;
   readonly storefront?: StorefrontVerification;
+  readonly subject?: ProductSubject;
   readonly target?: ContentScope;
   readonly useKey?: string;
 }
@@ -180,9 +183,19 @@ export const contentModel = (actions: ContentActions, database: ContentTestDatab
 
   /** The resolution rules over the rows the Actions stored for one use, language and context target. */
   const read = Effect.fn('ContentTest.read')(function* readUse(input: ReadInput) {
-    const { expectedContentId, language = 'cs', storefront, target = { kind: 'TENANT' }, useKey = 'about-us' } = input;
+    const {
+      expectedContentId,
+      language = 'cs',
+      storefront,
+      subject,
+      target = { kind: 'TENANT' },
+      useKey = 'about-us',
+    } = input;
     const variants = yield* variantRows;
-    const rows = (yield* selectionsOf).filter((row) => row.useKey === useKey && row.language === language);
+    const subjectKey = subjectKeyOf(subject);
+    const rows = (yield* selectionsOf).filter(
+      (row) => row.useKey === useKey && row.language === language && row.subjectKey === subjectKey,
+    );
     const determinations = yield* Effect.all(
       rows.map((row) => determinationOf(row, variants)),
       { concurrency: 1 },

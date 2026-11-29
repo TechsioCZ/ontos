@@ -50,7 +50,7 @@ const productSubject = (tenantId: string, resourceId: string) => ({
 });
 
 describe('Content authoring Actions on native PostgreSQL', () => {
-  it.live('keeps two pages of the same name apart, and a rename changes only the renamed one', () =>
+  it.live('1450-S01 keeps two pages of the same name apart, and a rename changes only the renamed one', () =>
     Effect.gen(function* identity() {
       const { actions, contentOf, page } = yield* setup();
       const first = yield* page();
