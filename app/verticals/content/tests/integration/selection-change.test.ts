@@ -211,6 +211,53 @@ describe('selection change on native PostgreSQL', () => {
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live('1459-R3 lets one of a switch and a removal over one state win and keeps another Storefront apart', () =>
+    Effect.gen(function* switchAgainstClear() {
+      const model = yield* newContentModel();
+      const first = yield* model.publishedVariant();
+      const second = yield* model.publishedVariant();
+      const shopSk: ContentScope = { ...shopCz, storefrontAppId: StorefrontApplicationIdSchema.make('shop-sk') };
+      const eligible = storefrontAnswers('ELIGIBLE');
+      const chosenFirst = { choice: 'VARIANT', variantId: first.variantId, verifier: eligible } as const;
+      yield* model.select({ ...chosenFirst, target: shopCz });
+      yield* model.select({ ...chosenFirst, target: shopSk });
+      const published = yield* model.historyOf;
+
+      const outcomes = yield* Effect.all(
+        [
+          Effect.result(
+            model.select({
+              choice: 'VARIANT',
+              expectedVersion: 1,
+              target: shopCz,
+              variantId: second.variantId,
+              verifier: eligible,
+            }),
+          ),
+          Effect.result(model.select({ choice: 'NONE', expectedVersion: 1, target: shopCz, verifier: eligible })),
+        ],
+        { concurrency: 'unbounded' },
+      );
+
+      const [switched] = outcomes;
+      expect(outcomes.filter(Result.isSuccess)).toHaveLength(1);
+      expect(outcomes.filter(Result.isFailure).map(({ failure }) => Schema.is(StaleVersion)(failure))).toEqual([true]);
+      const stored = yield* model.selectionsOf;
+      const of = (storefrontAppId: string) => stored.find((row) => row.storefrontAppId === storefrontAppId);
+      expect(of('shop-cz')).toMatchObject(
+        Result.isSuccess(switched)
+          ? { choice: 'VARIANT', variantId: second.variantId, version: 2 }
+          : { choice: 'NONE', variantId: null, version: 2 },
+      );
+      expect(of('shop-sk')).toMatchObject({ choice: 'VARIANT', variantId: first.variantId, version: 1 });
+      // The history tells the selection changes from the publications, which this race did not touch.
+      expect(yield* model.historyOf).toHaveLength(published.length + 1);
+      const changes = yield* feed(model);
+      expect(changes.filter(({ kind }) => kind === 'PUBLICATION_CHANGED')).toHaveLength(2);
+      expect(changes.filter(({ kind }) => kind === 'SELECTION_CHANGED')).toHaveLength(3);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live('keeps every use, language and exact target apart, and one common variant may serve several', () =>
     Effect.gen(function* keys() {
       const model = yield* newContentModel();

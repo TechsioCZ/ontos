@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 
 import { makeTestTenantRoleAccess } from '../../../../packages/core-runtime/src/testing/tenant-access-roles.ts';
 import { makeContentApiRuntime } from '../../api/index.ts';
+import { CreateVariantResultSchema, SaveRevisionResultSchema } from '../../shared/action-contracts.ts';
 import { publishedPage, staffOperations } from '../support/content-http.fixture.ts';
 import { acceptedBody, mountContent, nativeServices } from '../support/production-http.fixture.ts';
 import type { ContentResponse, ContentTenant } from '../support/production-http.fixture.ts';
@@ -87,6 +88,23 @@ describe('Content permissions over the production HTTP assembly', () => {
         ]);
         const own = yield* publishedPage(content, manager);
         const other = yield* publishedPage(content, manager);
+        // A Slovak variant of the granted Content: the grants on one variant never reach its sibling.
+        const sibling = yield* acceptedBody(
+          CreateVariantResultSchema,
+          yield* post(manager, 'create-variant', {
+            contentId: own.contentId,
+            language: 'sk',
+            scope: { kind: 'TENANT' },
+          }),
+        );
+        const siblingDraft = yield* acceptedBody(
+          SaveRevisionResultSchema,
+          yield* post(manager, 'save-revision', {
+            contentId: own.contentId,
+            document: { blocks: [], title: 'Slovak draft' },
+            variantId: sibling.variantId,
+          }),
+        );
         const selectionScope = 'about-us|||cs|TENANT||';
         yield* insertRestrictedRole(administrator, {
           capabilityKeys: [
@@ -156,6 +174,24 @@ describe('Content permissions over the production HTTP assembly', () => {
           { concurrency: 1 },
         );
         expect(elsewhere.map(statusOf)).toEqual(elsewhere.map(() => 403));
+        const onSibling = {
+          contentId: own.contentId,
+          revisionId: siblingDraft.revisionId,
+          variantId: sibling.variantId,
+        };
+        const refusedOnSibling = yield* Effect.all(
+          [
+            read(reader, 'content-revision-preview', onSibling),
+            post(reader, 'publish-revision', { ...onSibling, expectedPublicationVersion: 0 }),
+            post(reader, 'withdraw-publication', {
+              contentId: own.contentId,
+              expectedPublicationVersion: 0,
+              variantId: sibling.variantId,
+            }),
+          ],
+          { concurrency: 1 },
+        );
+        expect(refusedOnSibling.map(statusOf)).toEqual([403, 403, 403]);
 
         // The granted record never reaches another one's child: each answers exactly like a missing record.
         const missing = yield* read(reader, 'content-revision-preview', {

@@ -1,5 +1,6 @@
 import { Effect, Record, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { randomUUID } from 'node:crypto';
 
 import { makeContentApiRuntime } from '../../api/index.ts';
 import {
@@ -22,9 +23,11 @@ import { tablesHolding } from '../support/stored-text.fixture.ts';
  * note, internal name or signed assertion reaches a table or the console output.
  */
 
-const TITLE = 'Sentinel-title-0b7f';
-const NOTE = 'Sentinel-note-9c1e';
-const NAME = 'Sentinel-name-44ad';
+/** Unique per run, so a row an earlier run left in the database is never counted. */
+const RUN = randomUUID();
+const TITLE = `Sentinel-title-${RUN}`;
+const NOTE = `Sentinel-note-${RUN}`;
+const NAME = `Sentinel-name-${RUN}`;
 
 type Evidence = Effect.Success<ContentTenant['evidence']>;
 

@@ -155,7 +155,8 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     const text = yield* Effect.promise(async () => await response.text());
     // A request the transport itself refuses carries no body.
     const decoded = text === '' ? null : yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(text);
-    return { body: decoded, correlationId, credential: token, status: response.status, text };
+    const contentType = response.headers.get('content-type');
+    return { body: decoded, contentType, correlationId, credential: token, status: response.status, text };
   });
   const post: MountedContent['post'] = (principal, action, body, idempotencyKey = randomUUID()) =>
     send(principal, `/content/actions/${action}`, body, idempotencyKey).pipe(Effect.orDie);
@@ -216,6 +217,7 @@ type LiveFixture = Effect.Success<ReturnType<typeof makeLiveOperationFixture>>;
 
 export interface ContentResponse {
   readonly body: unknown;
+  readonly contentType: string | null;
   readonly correlationId: string;
   /** The signed assertion the request carried: a secret that no table or log may keep. */
   readonly credential: string;
