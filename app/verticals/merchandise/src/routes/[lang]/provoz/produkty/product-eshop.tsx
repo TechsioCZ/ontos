@@ -19,7 +19,13 @@ import {
   useAtomSubscribe,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
-import { claimKeptDraft, keepDraftOnReload, keptDraft, persistKeptDraft } from '@app/shared-contracts';
+import {
+  claimKeptDraft,
+  keepDraftOnReload,
+  keptDraft,
+  observeKeptDraft,
+  persistKeptDraft,
+} from '@app/shared-contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
@@ -246,7 +252,14 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
   const variants = product.variantRecords ?? [];
   const firstVariant = variants[0]?.id;
   const keepKey = `merchandise:variant-stock:${product.id}`;
-  const stockSave = useRef<SymmyStockSave>(keptDraft<{ stockSave: SymmyStockSave }>(keepKey)?.stockSave ?? {});
+  const [submission, setSubmission] = useState(() => ({
+    busy: false,
+    cursor: observeKeptDraft({ key: keepKey, pathname: globalThis.location?.pathname ?? '' }),
+    restored: keptDraft<{ stockSave: SymmyStockSave }>(keepKey)?.stockSave,
+  }));
+  const { busy, cursor, restored } = submission;
+  const setBusy = (next: boolean) => setSubmission((current) => ({ ...current, busy: next }));
+  const stockSave = useRef<SymmyStockSave>(restored ?? {});
   const {
     quantity: typedQuantity,
     reason,
@@ -267,7 +280,6 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
   const setValues = useAtomSet(stockForm.setValues);
   const setReason = useAtomSet(stockReasonField.setValue);
   const setVariantId = useAtomSet(stockVariantField.setValue);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   // A refused quantity is marked on its field until it is typed again.
@@ -314,7 +326,11 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
       setError('Nejprve dokončete ověření původního skladového pohybu.');
       return;
     }
-    const checkpoint = claimKeptDraft({ key: keepKey, pathname: globalThis.location.pathname });
+    const checkpoint = claimKeptDraft(cursor);
+    if (checkpoint === undefined) {
+      setError('Stav skladového pohybu se změnil. Otevřete formulář znovu a zkontrolujte původní pohyb.');
+      return;
+    }
     const persist = () =>
       persistKeptDraft(checkpoint, () => ({
         stockSave: stockSave.current,
@@ -495,6 +511,7 @@ const VariantStockForm = (props: PanelProps) => {
         stockValuesOf(props.product.variantRecords?.[0]?.id)
       }
       form={stockForm}
+      key={props.product.id}
       translateMessage={t}
     >
       <VariantStockFields {...props} />

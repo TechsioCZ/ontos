@@ -1,13 +1,14 @@
 // @rstest-environment happy-dom
-import { Deferred, Effect, Fiber, Option, Predicate } from 'effect';
+import { Deferred, Effect, Fiber, MutableRef, Option, Predicate } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, rstest } from 'effect-rstest';
 
-import type { KeptDraftRef } from '../../src/kept-drafts.ts';
+import type { KeptDraftCursor, KeptDraftRef } from '../../src/kept-drafts.ts';
 import {
   claimKeptDraft,
   hasKeptDraft,
   keepDraftOnReload,
   keptDraft,
+  observeKeptDraft,
   persistKeptDraft,
   reloadKeepingDrafts,
 } from '../../src/kept-drafts.ts';
@@ -44,6 +45,8 @@ const stockAddress = { key: 'stock', pathname: '/products' };
 const variantAddress = { key: 'variant', pathname: '/products' };
 let stockRef: KeptDraftRef;
 let variantRef: KeptDraftRef;
+const claimCurrent = (address: Pick<KeptDraftCursor, 'key' | 'pathname'>): KeptDraftRef =>
+  Option.getOrThrow(Option.fromUndefinedOr(claimKeptDraft(observeKeptDraft(address))));
 
 // Discard only the real document's page cache, as F5 does. The new document claims new submission owners.
 const discardDocumentCache = () => {
@@ -51,8 +54,8 @@ const discardDocumentCache = () => {
   if (Predicate.isMap(registry?.value)) {
     registry.value.clear();
   }
-  stockRef = claimKeptDraft(stockAddress);
-  variantRef = claimKeptDraft(variantAddress);
+  stockRef = claimCurrent(stockAddress);
+  variantRef = claimCurrent(variantAddress);
 };
 const movement = {
   command: { delta: 3, reason: 'RECEIPT' },
@@ -63,6 +66,14 @@ const movement = {
 const stockSnapshot = () => movement;
 interface CyclicSnapshot {
   self?: CyclicSnapshot;
+}
+interface RestoredGrantDraft {
+  stockSave: {
+    movement: {
+      assertion?: { ownerEvidenceRef: string };
+      grantKey: string;
+    };
+  };
 }
 
 beforeEach(() => {
@@ -187,7 +198,7 @@ describe('pending owner-write checkpoints', () => {
     rstest.stubGlobal('location', { pathname: '/other', reload: rstest.fn() });
     expect(hasKeptDraft('stock')).toBe(false);
     expect(
-      persistKeptDraft(claimKeptDraft({ key: 'stock', pathname: '/other' }), () => ({ effectId: 'other-page' })),
+      persistKeptDraft(claimCurrent({ key: 'stock', pathname: '/other' }), () => ({ effectId: 'other-page' })),
     ).toBe(true);
     rstest.stubGlobal('location', { pathname: '/products', reload: rstest.fn() });
     expect(keptDraft('stock')).toEqual(movement);
@@ -199,7 +210,7 @@ describe('pending owner-write checkpoints', () => {
 
   it.effect('keeps a late owner reply and completion bound to the originating page after navigation', () =>
     Effect.gen(function* lateOwnerReply() {
-      const origin = claimKeptDraft({ key: 'stock', pathname: globalThis.location.pathname });
+      const origin = claimCurrent({ key: 'stock', pathname: globalThis.location.pathname });
       expect(persistKeptDraft(origin, stockSnapshot)).toBe(true);
       const unregister = keepDraftOnReload('stock', stockSnapshot);
       const reply = yield* Deferred.make<boolean>();
@@ -217,7 +228,7 @@ describe('pending owner-write checkpoints', () => {
       rstest.stubGlobal('location', { pathname: '/other', reload: rstest.fn() });
       unregister();
       expect(
-        persistKeptDraft(claimKeptDraft({ key: 'stock', pathname: '/other' }), () => ({
+        persistKeptDraft(claimCurrent({ key: 'stock', pathname: '/other' }), () => ({
           effectId: 'destination-effect',
         })),
       ).toBe(true);
@@ -235,10 +246,10 @@ describe('pending owner-write checkpoints', () => {
   it('does not let an original late reply update or clear a newer submission on the same form', () => {
     const original = stockRef;
     expect(persistKeptDraft(original, stockSnapshot)).toBe(true);
-    const replay = claimKeptDraft(stockAddress);
+    const replay = claimCurrent(stockAddress);
     expect(persistKeptDraft(replay, stockSnapshot)).toBe(true);
     expect(persistKeptDraft(replay)).toBe(true);
-    const newer = claimKeptDraft(stockAddress);
+    const newer = claimCurrent(stockAddress);
     expect(persistKeptDraft(newer, () => ({ ...movement, effectId: 'effect-2' }))).toBe(true);
     const before = [...entries];
     expect(persistKeptDraft(original)).toBe(false);
@@ -256,6 +267,67 @@ describe('pending owner-write checkpoints', () => {
     expect(persistKeptDraft(stockRef)).toBe(false);
     discardDocumentCache();
     expect(hasKeptDraft('stock')).toBe(false);
+  });
+
+  it('rejects a stale empty mount after an in-flight save creates its first checkpoint', () => {
+    const original = stockRef;
+    const staleMount = observeKeptDraft(stockAddress);
+    expect(hasKeptDraft('stock')).toBe(false);
+    expect(persistKeptDraft(original, stockSnapshot)).toBe(true);
+    const before = [...entries];
+    expect(claimKeptDraft(staleMount)).toBeUndefined();
+    expect([...entries]).toEqual(before);
+    expect(persistKeptDraft(original, () => ({ ...movement, expectedRevision: 8 }))).toBe(true);
+    expect(keptDraft('stock')).toEqual({ ...movement, expectedRevision: 8 });
+  });
+
+  it('advances only the writer cursor so its own retry can claim without reviving an old callback', () => {
+    const cursor = observeKeptDraft(stockAddress);
+    const first = Option.getOrThrow(Option.fromUndefinedOr(claimKeptDraft(cursor)));
+    expect(persistKeptDraft(first, stockSnapshot)).toBe(true);
+    const second = Option.getOrThrow(Option.fromUndefinedOr(claimKeptDraft(cursor)));
+    expect(persistKeptDraft(first)).toBe(false);
+    expect(persistKeptDraft(second, stockSnapshot)).toBe(true);
+    expect(persistKeptDraft(second)).toBe(true);
+    const next = Option.getOrThrow(Option.fromUndefinedOr(claimKeptDraft(cursor)));
+    expect(persistKeptDraft(next, () => ({ effectId: 'effect-2' }))).toBe(true);
+    expect(persistKeptDraft(second)).toBe(false);
+  });
+
+  it('returns the latest durable snapshot rather than an older unconsumed restoration', () => {
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
+    discardDocumentCache();
+    expect(persistKeptDraft(stockRef, () => ({ ...movement, expectedRevision: 8 }))).toBe(true);
+    expect(keptDraft('stock')).toEqual({ ...movement, expectedRevision: 8 });
+  });
+
+  it('does not claim a pending identity hidden because another form still owns the same key', () => {
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
+    const unregister = keepDraftOnReload('stock', stockSnapshot);
+    expect(keptDraft('stock')).toBeUndefined();
+    const hidden = observeKeptDraft(stockAddress);
+    expect(claimKeptDraft(hidden)).toBeUndefined();
+    unregister();
+    expect(claimKeptDraft(observeKeptDraft(stockAddress))).toBeDefined();
+  });
+
+  it('isolates restored nested movements so a superseded grant reply cannot change the active request body', () => {
+    expect(persistKeptDraft(stockRef, () => ({ stockSave: { movement: { grantKey: 'grant-1' } } }))).toBe(true);
+    const original = Option.getOrThrow(Option.fromUndefinedOr(keptDraft<RestoredGrantDraft>('stock')));
+    const active = Option.getOrThrow(Option.fromUndefinedOr(keptDraft<RestoredGrantDraft>('stock')));
+    const activeRef = claimCurrent(stockAddress);
+    active.stockSave.movement.assertion = { ownerEvidenceRef: 'original-B' };
+    expect(persistKeptDraft(activeRef, () => active)).toBe(true);
+    original.stockSave.movement.assertion = { ownerEvidenceRef: 'late-A' };
+    expect(active.stockSave.movement.assertion).toEqual({ ownerEvidenceRef: 'original-B' });
+    expect(persistKeptDraft(activeRef, () => active)).toBe(true);
+    expect(keptDraft('stock')).toEqual({
+      stockSave: { movement: { assertion: { ownerEvidenceRef: 'original-B' }, grantKey: 'grant-1' } },
+    });
+  });
+
+  it('never claims an address that was not observed by the mounted form', () => {
+    expect(claimKeptDraft({ ...stockAddress, version: MutableRef.make(Symbol('unobserved')) })).toBeUndefined();
   });
 
   it('refuses to promise persistence when session storage is unavailable', () => {

@@ -9,7 +9,7 @@
  * The registry and the drafts read back live on the document, so the separately bundled remotes of one tab share them.
  */
 
-import { DateTime, Duration, Option, Schema } from 'effect';
+import { DateTime, Duration, MutableRef, Option, Schema } from 'effect';
 
 /**
  * Set on `globalThis` right before the reload that keeps the drafts. The unsaved-changes guard of `@app/admin-ui`
@@ -32,17 +32,23 @@ const encodeEntry = Schema.encodeOption(
 );
 
 type Snapshot = () => object | undefined;
-/** Capture before starting an async save; navigation must not move that save's checkpoint. */
-export interface KeptDraftRef {
+/** The exact page and checkpoint observed by one mounted form. */
+export interface KeptDraftCursor {
   readonly key: string;
-  readonly owner: symbol;
   readonly pathname: string;
+  readonly version: MutableRef.MutableRef<symbol>;
+}
+/** One submission's immutable ownership; a later claim cannot grant its old callbacks new rights. */
+export interface KeptDraftRef {
+  readonly cursor: KeptDraftCursor;
+  readonly owner: symbol;
 }
 interface DraftSession {
   readonly checkpoints: Map<string, Schema.Json> | undefined;
   readonly drafts: Map<string, Schema.Json>;
   readonly forms: Map<string, Snapshot>;
   readonly owners: Map<string, symbol>;
+  readonly versions: Map<string, symbol>;
 }
 
 const sessionStore = (): Storage | undefined => {
@@ -112,7 +118,13 @@ const session = (path = currentPath()): DraftSession => {
       drafts.set(key, draft);
     }
   }
-  const value = { checkpoints, drafts, forms: new Map<string, Snapshot>(), owners: new Map<string, symbol>() };
+  const value = {
+    checkpoints,
+    drafts,
+    forms: new Map<string, Snapshot>(),
+    owners: new Map<string, symbol>(),
+    versions: new Map<string, symbol>(),
+  };
   if (document !== undefined) {
     if (pages === undefined) {
       Object.defineProperty(document, 'ontosKeptDrafts', { value: new Map([[path, value]]) });
@@ -125,10 +137,13 @@ const session = (path = currentPath()): DraftSession => {
 
 const availableDraft = (key: string): Schema.Json | undefined => {
   const { checkpoints, drafts, forms } = session();
-  if (drafts.has(key)) {
-    return drafts.get(key);
+  if (forms.has(key)) {
+    return undefined;
   }
-  return forms.has(key) ? undefined : checkpoints?.get(key);
+  if (checkpoints?.has(key) === true) {
+    return checkpoints.get(key);
+  }
+  return drafts.get(key);
 };
 
 /**
@@ -147,11 +162,34 @@ export const keepDraftOnReload = (key: string, snapshot: Snapshot): (() => void)
   };
 };
 
-/** A new submission supersedes older callbacks, including a replay in a remounted form on the same page. */
-export const claimKeptDraft = ({ key, pathname }: Pick<KeptDraftRef, 'key' | 'pathname'>): KeptDraftRef => {
-  const owner = Symbol(key);
-  session(pathname).owners.set(key, owner);
-  return { key, owner, pathname };
+/** Observe once alongside the form's initial pending draft, before another save can change its recovery identity. */
+export const observeKeptDraft = ({
+  key,
+  pathname,
+}: Pick<KeptDraftCursor, 'key' | 'pathname'>): KeptDraftCursor | undefined => {
+  const { checkpoints, forms, versions } = session(pathname);
+  const version = versions.get(key) ?? Symbol(key);
+  versions.set(key, version);
+  // A second mounted form did not receive the active form's pending draft, so it cannot claim that identity.
+  if (forms.has(key) && checkpoints?.has(key) === true) {
+    return undefined;
+  }
+  return { key, pathname, version: MutableRef.make(version) };
+};
+
+/** A stale mounted form must reopen or adopt the current intent, never overwrite it with another native request. */
+export const claimKeptDraft = (cursor: KeptDraftCursor | undefined): KeptDraftRef | undefined => {
+  if (cursor === undefined) {
+    return undefined;
+  }
+  const { owners, versions } = session(cursor.pathname);
+  const observed = MutableRef.get(cursor.version);
+  if (observed !== versions.get(cursor.key)) {
+    return undefined;
+  }
+  const owner = Symbol(cursor.key);
+  owners.set(cursor.key, owner);
+  return { cursor, owner };
 };
 
 /**
@@ -160,12 +198,13 @@ export const claimKeptDraft = ({ key, pathname }: Pick<KeptDraftRef, 'key' | 'pa
  * not in a later React effect. The reference must retain the save's originating pathname, including in async callbacks.
  * Omit the serializer only after completion. False means the caller must not start another write.
  */
-export const persistKeptDraft = ({ key, owner, pathname }: KeptDraftRef, snapshot?: Snapshot): boolean => {
+export const persistKeptDraft = ({ cursor, owner }: KeptDraftRef, snapshot?: Snapshot): boolean => {
+  const { key, pathname } = cursor;
   if (!('location' in globalThis)) {
     return false;
   }
   const storage = sessionStore();
-  const { checkpoints, drafts, owners } = session(pathname);
+  const { checkpoints, drafts, owners, versions } = session(pathname);
   if (storage === undefined || checkpoints === undefined || owners.get(key) !== owner) {
     return false;
   }
@@ -189,6 +228,9 @@ export const persistKeptDraft = ({ key, owner, pathname }: KeptDraftRef, snapsho
       return false;
     }
     storage.setItem(checkpointKey(pathname), encoded.value);
+    const version = Symbol(key);
+    versions.set(key, version);
+    MutableRef.set(cursor.version, version);
     checkpoints.clear();
     for (const [name, checkpoint] of Object.entries(decoded.value)) {
       checkpoints.set(name, checkpoint);
@@ -210,12 +252,13 @@ export const hasKeptDraft = (key: string): boolean => availableDraft(key) !== un
  * The draft named `key` that the reload into this document kept, until a form on screen registers its own draft
  * under `key` (`keepDraftOnReload`): a render React throws away hands it out again, a form opened later does not.
  * It is what the form registered under `key` reported before the reload (JSON data); a form merges it over the
- * version it reads now, as a new release may have added fields.
+ * version it reads now, as a new release may have added fields. Each read owns its JSON copy: an old form's async
+ * callback must not mutate another form's restored native request before the checkpoint ownership check runs.
  */
 export const keptDraft = <A>(key: string): A | undefined =>
   // SAFETY: The form owns its storage key and reads the snapshot it registered under that key before reload.
   // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- The entry was written under this key by the same form before the reload.
-  availableDraft(key) as A | undefined;
+  structuredClone(availableDraft(key)) as A | undefined;
 
 /**
  * "Načíst novou verzi a obnovit úpravy": writes every unsaved draft the forms on screen report to this tab's session

@@ -21,7 +21,7 @@ import { symmyIntegrationApi } from '@app/symmy-integration/api';
 import { Effect, Latch, Option, Predicate, Schema } from 'effect';
 import { constFalse, constTrue, constVoid } from 'effect/Function';
 import { act, createElement } from 'react';
-import { claimKeptDraft, persistKeptDraft, reloadKeepingDrafts } from '@app/shared-contracts';
+import { claimKeptDraft, observeKeptDraft, persistKeptDraft, reloadKeepingDrafts } from '@app/shared-contracts';
 import type { RecordStockMovementResultSchema } from '../../shared/actions/record-stock-movement.ts';
 import { browserRuntime } from '../../src/runtime/browser-effect-runtime.ts';
 import { mountInRoute } from '../support/module-ui.ts';
@@ -129,9 +129,11 @@ const effectOutcome = inventory.inventoryEffectOutcome.endpoints.execute;
 type Post = HttpApiEndpoint.Constraint & { readonly method: 'POST'; readonly path: HttpRouter.PathInput };
 type WireReply<E extends Post> = HttpApiEndpoint.Success<E> extends Schema.toCodecJson<infer S> ? S['Encoded'] : never;
 const answer =
-  <E extends Post>(endpoint: E) =>
+  <E extends Post>(endpoint: E, before: Effect.Effect<void> = Effect.void) =>
   (body: () => WireReply<E>) =>
-    HttpRouter.add(endpoint.method, endpoint.path, () => Effect.succeed(HttpServerResponse.jsonUnsafe(body())));
+    HttpRouter.add(endpoint.method, endpoint.path, () =>
+      before.pipe(Effect.map(() => HttpServerResponse.jsonUnsafe(body()))),
+    );
 
 const temporarilyUnavailable = RevisePriceActionUnavailableProblemSchema.make({
   code: 'price_persistence_unavailable',
@@ -155,6 +157,7 @@ interface OwnerState {
   acceptedOnHand?: string;
   amount: string;
   assertionId: string;
+  grantReply?: Effect.Effect<HttpServerResponse.HttpServerResponse>;
   loseOwnerReply: boolean;
   multiple: boolean;
   onOwnerAttempt?: () => void;
@@ -163,6 +166,7 @@ interface OwnerState {
   rejectImport: boolean;
   replaceBeforeGrant: boolean;
   retryRevision: boolean;
+  stockReadGate?: Effect.Effect<void>;
   terminal: 'APPLIED' | 'REJECTED' | 'REQUESTED';
   wms: boolean;
 }
@@ -183,6 +187,7 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
   };
   const lookups: string[] = [];
   const applied = new Set<string>();
+  const granted = new Set<string>();
   const stockAction = (kind: 'ISSUE' | 'RECEIPT') =>
     Effect.gen(function* receiveStockAction() {
       if (state.park) {
@@ -327,7 +332,10 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
         >);
       }),
     ),
-    answer(inventory.catalogVariantOnHandPage.endpoints.execute)(() => ({
+    answer(
+      inventory.catalogVariantOnHandPage.endpoints.execute,
+      Effect.suspend(() => state.stockReadGate ?? Effect.void),
+    )(() => ({
       backend: state.wms
         ? { backendId: 'ontos-wms', kind: 'ontos_wms' }
         : { backendId: issuer.backendId, kind: issuer.backendKind },
@@ -360,7 +368,10 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
                       sourceObservedAt: instant,
                     },
                     positionRef: ref('commerce.inventory', 'stock-position', 86),
-                    stockLocation: { displayName: 'Druhý sklad', ref: ref('commerce.inventory', 'stock-location', 87) },
+                    stockLocation: {
+                      displayName: 'Druhý sklad',
+                      ref: ref('commerce.inventory', 'stock-location', 87),
+                    },
                   },
                 ]
               : []),
@@ -384,6 +395,14 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
         const payload = yield* HttpServerRequest.schemaBodyJson(GrantStaffStockSourceAuthorityPayloadSchema).pipe(
           Effect.orDie,
         );
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const key = Option.getOrThrow(Option.fromNullOr(request.headers['idempotency-key']));
+        const reply =
+          state.grantReply ??
+          Effect.succeed(HttpServerResponse.jsonUnsafe(stockGrant satisfies WireReply<typeof grantStock>));
+        if (granted.has(key)) {
+          return yield* reply;
+        }
         if (state.replaceBeforeGrant) {
           state.replaceBeforeGrant = false;
           state.amount = '20';
@@ -402,7 +421,8 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
             { status: 422 },
           );
         }
-        return HttpServerResponse.jsonUnsafe(stockGrant satisfies WireReply<typeof grantStock>);
+        granted.add(key);
+        return yield* reply;
       }),
     ),
     write(
@@ -788,9 +808,12 @@ const formKey = (form: StockForm) =>
   `merchandise:${form === 'product' ? 'product-movement' : 'variant-stock'}:product-1`;
 const durableDraft = (key: string) =>
   Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(
-    sessionStorage.getItem(`ontos:kept-drafts:pending:${window.location.pathname}`),
+    sessionStorage.getItem(`ontos:kept-drafts:pending:${window.location.pathname}`) ?? '{}',
   )[key];
-const clearDraft = (key: string) => persistKeptDraft(claimKeptDraft({ key, pathname: window.location.pathname }));
+const clearDraft = (key: string) => {
+  const cursor = observeKeptDraft({ key, pathname: window.location.pathname });
+  return persistKeptDraft(Option.getOrThrow(Option.fromUndefinedOr(claimKeptDraft(cursor))));
+};
 
 const stockFormMount =
   (form: StockForm, { state }: ReturnType<typeof merchandiseLedger>, messages: string[]) =>
@@ -962,6 +985,78 @@ it.live(
 );
 
 for (const form of stockForms.literals) {
+  it.live(`${form}: a form opened during the initial stock read cannot duplicate a later WMS receipt`, () => {
+    const ledger = merchandiseLedger(11, 'RECEIPT');
+    ledger.state.loseReplies = false;
+    const { network, state, writes } = owners(ledger.route);
+    state.wms = true;
+    state.park = false;
+    state.terminal = 'APPLIED';
+    state.loseOwnerReply = true;
+    const key = formKey(form);
+    const messages: string[] = [];
+    const mount = stockFormMount(form, ledger, messages);
+    const submit = () => acted(() => submitStockForm(form));
+    const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
+    return Effect.gen(function* staleMount() {
+      yield* pinTestDocument;
+      const reading = yield* Latch.make();
+      const release = yield* Latch.make();
+      state.stockReadGate = reading.open.pipe(Effect.andThen(release.await));
+      yield* mount();
+      yield* acted(() => typeField(quantity, '3'));
+      yield* submit();
+      yield* reading.await;
+      unmountAll();
+      yield* mount();
+      expect(durableDraft(key)).toBeUndefined();
+      expect(writes).toHaveLength(0);
+      yield* acted(() => typeField(quantity, '3'));
+      yield* release.open;
+      yield* networkIdle;
+      const original = Option.getOrThrow(Option.fromUndefinedOr(writes[0]));
+      expect(original).toMatchObject({
+        body: { effectId: original.key, quantity: { amount: '3' } },
+        path: receipt.path,
+      });
+      const pending = durableDraft(key);
+      expect(pending).toMatchObject({ stockSave: { command: { delta: 3 }, movement: { payload: original.body } } });
+      expect(state.amount).toBe('14');
+      state.loseOwnerReply = false;
+      yield* submit();
+      yield* networkIdle;
+      expect(writes).toEqual([original]);
+      expect(ledger.attempts).toEqual([]);
+      expect(durableDraft(key)).toEqual(pending);
+      expect(messages).toEqual([]);
+      expect(document.body.textContent).toContain('Otevřete formulář znovu');
+      expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe('3');
+      unmountAll();
+      yield* mount();
+      yield* submit();
+      yield* networkIdle;
+      expect(writes.map(({ body, key: ownerKey, path }) => ({ body, key: ownerKey, path }))).toEqual([
+        { body: original.body, key: original.key, path: receipt.path },
+        { body: original.body, key: original.key, path: receipt.path },
+      ]);
+      expect(ledger.attempts).toMatchObject([
+        { key: original.key, payload: { command: { delta: 3, reason: 'RECEIPT' } } },
+      ]);
+      expect(ledger.state.balance).toBe(14);
+      expect(state.amount).toBe('14');
+      expect(messages).toHaveLength(1);
+      expect(durableDraft(key)).toBeUndefined();
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          unmountAll();
+          clearDraft(key);
+        }),
+      ),
+    );
+  });
+
   it.live(`${form}: a late Merchandise receipt cannot clear or continue over the next movement's checkpoint`, () => {
     // Product: late final receipt. Variant: late correction receipt would also start a stale chained command.
     const ledger = merchandiseLedger(form === 'product' ? 11 : 9, 'RECEIPT');
@@ -1043,6 +1138,80 @@ for (const form of stockForms.literals) {
     );
   });
 }
+
+it.live('a late external grant reply cannot change the mounted variant form’s exact assertion replay', () => {
+  const ledger = merchandiseLedger(11, 'RECEIPT');
+  ledger.state.loseReplies = false;
+  const { network, state, writes } = owners(ledger.route);
+  state.loseOwnerReply = true;
+  const messages: string[] = [];
+  const mount = stockFormMount('variant', ledger, messages);
+  const submit = acted(() => submitStockForm('variant'));
+  const key = formKey('variant');
+  return Effect.gen(function* replayWhileGrantHeld() {
+    yield* pinTestDocument;
+    const release = yield* Latch.make();
+    // Both A and B must restore a grant-only checkpoint, not share a newly created form submission.
+    state.grantReply = Effect.succeed(HttpServerResponse.text('truncated grant'));
+    yield* mount();
+    yield* acted(() => typeField('#variant-stock-quantity', '3'));
+    yield* submit;
+    yield* networkIdle;
+    const grant = Option.getOrThrow(Option.fromUndefinedOr(writes[0]));
+    expect(grant.path).toBe(grantStock.path);
+    expect(durableDraft(key)).toMatchObject({ stockSave: { movement: { grant: grant.body, grantKey: grant.key } } });
+    state.grantReply = release.await.pipe(
+      Effect.as(HttpServerResponse.jsonUnsafe(stockGrant satisfies WireReply<typeof grantStock>)),
+    );
+    unmountAll();
+    yield* mount();
+    yield* submit;
+    yield* networkQuietExcept(1);
+    expect(writes[1]).toMatchObject({ body: grant.body, key: grant.key, path: grant.path });
+    delete state.grantReply;
+    unmountAll();
+    yield* mount();
+    yield* submit;
+    yield* networkQuietExcept(1);
+    const assertion = Option.getOrThrow(Option.fromUndefinedOr(writes[3]));
+    expect(assertion).toMatchObject({
+      body: { items: [{ assertionId: assertion.key, quantity: { amount: '14' } }] },
+      path: importStock.path,
+    });
+    expect(writes[2]).toMatchObject({ body: grant.body, key: grant.key, path: grant.path });
+    const pending = durableDraft(key);
+    expect(pending).toMatchObject({
+      stockSave: { movement: { assertion: assertion.body, assertionId: assertion.key } },
+    });
+    expect(state.amount).toBe('14');
+    yield* release.open;
+    yield* networkIdle;
+    expect(writes).toHaveLength(4);
+    expect(ledger.attempts).toEqual([]);
+    expect(durableDraft(key)).toEqual(pending);
+    // Stay mounted: a fresh restore would conceal a late mutation of B's in-memory assertion.
+    state.loseOwnerReply = false;
+    yield* submit;
+    yield* networkIdle;
+    expect(writes.slice(4).map(({ body, key: ownerKey, path }) => ({ body, key: ownerKey, path }))).toEqual([
+      { body: assertion.body, key: assertion.key, path: assertion.path },
+    ]);
+    expect(ledger.attempts).toMatchObject([
+      { key: assertion.key, payload: { command: { delta: 3, reason: 'RECEIPT' } } },
+    ]);
+    expect(ledger.state.balance).toBe(14);
+    expect(messages).toHaveLength(1);
+    expect(durableDraft(key)).toBeUndefined();
+  }).pipe(
+    Effect.provide(network),
+    Effect.ensuring(
+      Effect.sync(() => {
+        unmountAll();
+        clearDraft(key);
+      }),
+    ),
+  );
+});
 
 for (const [form, remaining] of [
   ['product', 0],

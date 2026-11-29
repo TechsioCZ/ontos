@@ -182,10 +182,11 @@ export {
   hasKeptDraft,
   keepDraftOnReload,
   keptDraft,
+  observeKeptDraft,
   persistKeptDraft,
   reloadKeepingDrafts,
 } from './kept-drafts.ts';
-export type { KeptDraftRef } from './kept-drafts.ts';
+export type { KeptDraftCursor, KeptDraftRef } from './kept-drafts.ts';
 export { ReferenceGatewayCredentialsSchema, REFERENCE_GATEWAY_CREDENTIALS_HEADER } from './reference-gateway.ts';
 export type { OperationGateway, OperationGatewayAttempt, OperationGatewayIssuer } from './operation-gateway.ts';
 export {

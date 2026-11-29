@@ -23,7 +23,13 @@ import {
   useAtomSet,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
-import { claimKeptDraft, keepDraftOnReload, keptDraft, persistKeptDraft } from '@app/shared-contracts';
+import {
+  claimKeptDraft,
+  keepDraftOnReload,
+  keptDraft,
+  observeKeptDraft,
+  persistKeptDraft,
+} from '@app/shared-contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
@@ -303,7 +309,13 @@ const MovementFields = ({
   const setVariantField = useAtomSet(movementForm.getFieldAtoms(movementForm.fields.variantId).setValue);
   // A half-filled stock movement comes back after "Načíst novou verzi a obnovit úpravy" like the forms' drafts.
   const keepKey = `merchandise:product-movement:${productId}`;
-  const restored = keptDraft<MovementDraft & { stockSave?: SymmyStockSave }>(keepKey)?.stockSave;
+  const [submission, setSubmission] = useState(() => ({
+    busy: false,
+    cursor: observeKeptDraft({ key: keepKey, pathname: globalThis.location?.pathname ?? '' }),
+    restored: keptDraft<MovementDraft & { stockSave?: SymmyStockSave }>(keepKey)?.stockSave,
+  }));
+  const { busy, cursor, restored } = submission;
+  const setBusy = (next: boolean) => setSubmission((current) => ({ ...current, busy: next }));
   const stockSave = useRef<SymmyStockSave>(restored ?? {});
   const [pending, setPending] = useState(() => pendingMovement(restored));
   useEffect(
@@ -321,7 +333,6 @@ const MovementFields = ({
   const variantMissing = needsVariant && variant === undefined;
   const available = needsVariant ? (variant?.stockOnHand ?? 0) : stockOnHand;
   const [submitted, setSubmitted] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   // Only read when sending, so a ref: the revision the last own command returned.
@@ -351,11 +362,15 @@ const MovementFields = ({
       setServerError('Nejprve dokončete ověření původního skladového pohybu.');
       return;
     }
+    const checkpoint = claimKeptDraft(cursor);
+    if (checkpoint === undefined) {
+      setServerError('Stav skladového pohybu se změnil. Otevřete formulář znovu a zkontrolujte původní pohyb.');
+      return;
+    }
     setBusy(true);
     setServerError(null);
     setDone(null);
     const expected = Math.max(revision, savedRevision.current);
-    const checkpoint = claimKeptDraft({ key: keepKey, pathname: globalThis.location.pathname });
     const persist = () => persistKeptDraft(checkpoint, () => ({ ...draft, stockSave: stockSave.current }));
     const record = (stock?: SymmyStockResult) =>
       runStockProjection(
@@ -556,6 +571,7 @@ export const MovementForm = (props: MovementFormProps) => {
       className="flex flex-col gap-200 border-border-primary border-t pt-200"
       defaultValues={movementValuesOf({ ...EMPTY_MOVEMENT_DRAFT, ...kept })}
       form={movementForm}
+      key={props.productId}
       translateMessage={t}
     >
       <MovementFields {...props} />
