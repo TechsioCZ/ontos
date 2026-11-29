@@ -821,9 +821,12 @@ const decideCall = (keys: readonly string[], appId: string) =>
     .pipe(Effect.map((decision) => ({ codes: decision.reasons.map(({ code }) => code), outcome: decision.outcome })));
 
 describe('catalogue page Price admission', () => {
-  it('declares the storefront workload beside the staff capability, in one required company', () => {
+  it('declares the storefront and Symmy copy workloads beside the staff capability, in one required company', () => {
     const { descriptor } = catalogPagePricesRead;
-    expect(descriptor.accessWorkload?.workloads).toEqual(['commerce.storefront-client']);
+    expect(descriptor.accessWorkload?.workloads).toEqual([
+      'commerce.storefront-client',
+      'commerce.symmy-demo-catalog-copy',
+    ]);
     expect(descriptor.accessDeclaration).toMatchObject({
       key: capability,
       kind: 'read',
@@ -839,25 +842,29 @@ describe('catalogue page Price admission', () => {
     });
   });
 
-  it.effect('admits the storefront service principal bound to commerce.storefront-client in its own company', () =>
-    Effect.gen(function* boundStorefront() {
-      expect(yield* decide({ keys: ['commerce.storefront-client'], kind: 'service' }, callerScope('api_key'))).toEqual({
-        codes: ['allow.workload'],
-        outcome: 'ALLOWED',
-      });
+  it.effect('admits each bound service principal only in its own company', () =>
+    Effect.gen(function* boundService() {
+      for (const key of ['commerce.storefront-client', 'commerce.symmy-demo-catalog-copy']) {
+        const service = { keys: [key], kind: 'service' } satisfies Parameters<typeof gateFor>[0];
+        expect(yield* decide(service, callerScope('api_key'))).toEqual({
+          codes: ['allow.workload'],
+          outcome: 'ALLOWED',
+        });
+        expect(yield* decide(service, callerScope('api_key', otherCompany))).toEqual({
+          codes: ['deny.workload_unbound'],
+          outcome: 'DENIED',
+        });
+      }
     }),
   );
 
-  it.effect('refuses an unbound storefront principal, another workload and another company', () =>
-    Effect.gen(function* unboundStorefront() {
+  it.effect('refuses an unbound service principal or an unrelated workload', () =>
+    Effect.gen(function* unboundService() {
       const refused = { codes: ['deny.workload_unbound'], outcome: 'DENIED' };
       expect(yield* decide({ kind: 'service' }, callerScope('api_key'))).toEqual(refused);
       expect(yield* decide({ keys: ['demo.storefront-client'], kind: 'service' }, callerScope('api_key'))).toEqual(
         refused,
       );
-      expect(
-        yield* decide({ keys: ['commerce.storefront-client'], kind: 'service' }, callerScope('api_key', otherCompany)),
-      ).toEqual(refused);
     }),
   );
 
@@ -869,9 +876,9 @@ describe('catalogue page Price admission', () => {
           outcome: 'ALLOWED',
         });
         expect(yield* decideCall(['commerce.storefront-client'], 'catalog')).toMatchObject({ outcome: 'DENIED' });
-        expect(yield* decideCall(['demo.storefront-client'], 'commerce-customer-context')).toMatchObject({
-          outcome: 'DENIED',
-        });
+        for (const key of ['demo.storefront-client', 'commerce.symmy-demo-catalog-copy']) {
+          expect(yield* decideCall([key], 'commerce-customer-context')).toMatchObject({ outcome: 'DENIED' });
+        }
       }),
   );
 

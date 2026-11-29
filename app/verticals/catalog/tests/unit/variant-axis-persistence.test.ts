@@ -801,7 +801,7 @@ describe('Variant Axis governed write', () => {
     reason: 'Distinguishes the physical forms',
   } satisfies GovernVariantAxesInput;
 
-  it.effect('records an explicitly initialized empty axis basis only for a new Product', () =>
+  it.effect('records an explicitly initialized empty axis basis for a DRAFT or RETIRED Product', () =>
     Effect.gen(function* initializesEmptyBasis() {
       const payload = Schema.decodeUnknownSync(GovernVariantAxesPayloadSchema)({
         axes: [],
@@ -814,43 +814,10 @@ describe('Variant Axis governed write', () => {
         productRef,
         reason: 'The source explicitly declares an axis-free Product',
       });
-      const writes: object[] = [];
-      const persistence = variantAxisPersistenceForScope(
-        // @ts-expect-error Focused Drizzle transaction mock.
-        transactionWith(
-          new Map<AxisTable, readonly object[]>([
-            [products, [{ lifecycleState: 'DRAFT', productId }]],
-            [productVariantAxisEvents, []],
-            [productVariantAxes, []],
-            [productTypeAssignments, []],
-            [productVariants, []],
-          ]),
-          writes,
-        ),
-        scope,
-      );
       if (payload.classification === undefined) {
         return yield* Effect.die('Expected initialization classification');
       }
-      const result = yield* persistence.govern({
-        ...input,
-        axes: [],
-        change: payload.classification,
-        expectedAxisRevision: payload.expectedAxisRevision,
-        reason: payload.reason,
-      });
-      expect(result).toEqual({ axisRevision: 1, changed: true });
-      expect(writes).toContainEqual({
-        insert: productVariantAxisEvents,
-        values: expect.objectContaining({ attributeDefinitionIds: [], axisRevision: 1 }),
-      });
-      return yield* Effect.void;
-    }),
-  );
-
-  it.effect('refuses initialization of a non-DRAFT Product even when its axis basis is empty', () =>
-    Effect.gen(function* initializationRequiresDraft() {
-      for (const lifecycleState of ['ACTIVE', 'RETIRED'] as const) {
+      for (const lifecycleState of ['DRAFT', 'RETIRED']) {
         const writes: object[] = [];
         const persistence = variantAxisPersistenceForScope(
           // @ts-expect-error Focused Drizzle transaction mock.
@@ -866,14 +833,51 @@ describe('Variant Axis governed write', () => {
           ),
           scope,
         );
-        const failure = yield* persistence
-          .govern({
-            ...input,
-            axes: [],
-            change: { ...input.change, kind: 'AXIS_INITIALIZATION' },
-            expectedAxisRevision: 0,
-          })
-          .pipe(Effect.flip);
+        const result = yield* persistence.govern({
+          ...input,
+          axes: [],
+          change: payload.classification,
+          expectedAxisRevision: payload.expectedAxisRevision,
+          reason: payload.reason,
+        });
+        expect(result).toEqual({ axisRevision: 1, changed: true });
+        expect(writes).toContainEqual({
+          insert: productVariantAxisEvents,
+          values: expect.objectContaining({ attributeDefinitionIds: [], axisRevision: 1 }),
+        });
+      }
+      return yield* Effect.void;
+    }),
+  );
+
+  it.effect('refuses empty initialization on an ACTIVE Product and axis additions on a RETIRED Product', () =>
+    Effect.gen(function* rejectsLifecycleChange() {
+      const initialization: GovernVariantAxesInput = {
+        ...input,
+        axes: [],
+        change: { ...input.change, kind: 'AXIS_INITIALIZATION' },
+        expectedAxisRevision: 0,
+      };
+      for (const { lifecycleState, request } of [
+        { lifecycleState: 'ACTIVE', request: initialization },
+        { lifecycleState: 'RETIRED', request: input },
+      ]) {
+        const writes: object[] = [];
+        const persistence = variantAxisPersistenceForScope(
+          // @ts-expect-error Focused Drizzle transaction mock.
+          transactionWith(
+            new Map<AxisTable, readonly object[]>([
+              [products, [{ lifecycleState, productId }]],
+              [productVariantAxisEvents, []],
+              [productVariantAxes, []],
+              [productTypeAssignments, []],
+              [productVariants, []],
+            ]),
+            writes,
+          ),
+          scope,
+        );
+        const failure = yield* persistence.govern(request).pipe(Effect.flip);
         expect(failure).toMatchObject({ conflict: 'INVALID_INPUT' });
         expect(writes).toEqual([]);
       }

@@ -44,6 +44,7 @@ import { decideProductTypeUnnecessaryRecoveryRead } from '../../src/api/decide-p
 import { catalogSourceProductPageRead } from '../../src/api/catalog-source-product-page.read.ts';
 import { catalogSourceProductsRead } from '../../src/api/catalog-source-products.read.ts';
 import { productPageRead } from '../../src/api/product-page.read.ts';
+import { catalogMediaContentRead } from '../../src/api/catalog-media-content.read.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(NodeServices.layer));
 
@@ -92,6 +93,7 @@ describe('Catalog backend declaration and full publication', () => {
       catalogSourceProductPageRead,
       catalogSourceProductsRead,
       productPageRead,
+      catalogMediaContentRead,
     ];
     expect(declaration.reads).toHaveLength(reads.length);
     for (const [index, read] of reads.entries()) {

@@ -256,11 +256,13 @@ describe('Confirm Variant combination Action surface (#440)', () => {
     }),
   );
 
-  it('declares one explicit tenant-scoped permission and idempotency identity', () => {
+  it('keeps tenant-scoped authority and idempotency when staff select a company', () => {
     expect(confirmVariantCombinationAction.descriptor).toMatchObject({
+      accessDeclaration: { key: 'commerce.catalog.variant-combination.confirm', kind: 'action', selectors: [] },
       actionKey: 'commerce.catalog.confirm-variant-combination',
+      entrypoint: { authorization: { kind: 'protected' }, scope: 'tenant' },
       idempotency: 'required',
-      legalEntityScope: 'forbidden',
+      legalEntityScope: 'optional',
     });
   });
 });

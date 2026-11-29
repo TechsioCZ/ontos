@@ -150,7 +150,11 @@ const sourceAssertion = Schema.decodeSync(PriceSourceAssertionInputSchema)({
 });
 
 /** The same boundary Define Price, Revise Price and the bulk Price Action build from this persistence. */
-const assessDefinition = (runtime: PricingTestDatabase, trustedOperationAt: Date) =>
+const assessDefinition = (
+  runtime: PricingTestDatabase,
+  trustedOperationAt: Date,
+  identityKey = payload.exactIdentityKey,
+) =>
   runtime.transaction((transaction: PricingTransaction) =>
     Effect.gen(function* boundaryAssessment() {
       const owner = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
@@ -158,7 +162,7 @@ const assessDefinition = (runtime: PricingTestDatabase, trustedOperationAt: Date
       return yield* makeExternalPriceInputBoundary(persistence).assess({
         actingPrincipalId: principalId,
         effectiveFrom: sourceAssertion.timing.ownerBusinessEffectiveAt,
-        identityKey: payload.exactIdentityKey,
+        identityKey,
         monetaryAmount: { amount: '125.50', currencyCode: 'CZK' },
         sourceAssertion,
         tenantId,
@@ -192,20 +196,41 @@ it.live('an operator grant through the Action lets the external Price boundary a
       const afterGrant = yield* assessDefinition(runtime, DateTime.toDateUtc(yield* DateTime.now));
       expect(afterGrant.outcome).toBe('READY_FOR_CANONICAL_WRITE');
 
-      // A later grant of the same key, authority, mapping and start never replaces the verified one.
-      const repeated = yield* runGrant(runtime, payload).pipe(Effect.flip);
-      expect(repeated).toBeInstanceOf(ExternalPriceSourceAuthorityGrantConflict);
+      // Sharing the rest of the commercial scope does not authorize a different exact Variant key.
+      const { catalogSelection } = payload.exactIdentityKey;
+      const otherKey = {
+        ...payload.exactIdentityKey,
+        catalogSelection: {
+          ...catalogSelection,
+          variantRef: { ...catalogSelection.variantRef, resourceId: 'e8060000-0000-4000-8000-000000000014' },
+        },
+      };
+      const other = yield* assessDefinition(runtime, DateTime.toDateUtc(yield* DateTime.now), otherKey);
+      expect(other).toMatchObject({
+        outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD',
+        reason: 'SOURCE_AUTHORITY_UNRESOLVED',
+      });
+
+      // An identical retry reuses the verified grant; changing its verification reference still conflicts.
+      const repeated = yield* runGrant(runtime, payload);
+      expect(repeated.outcome).toBe('REUSED');
+      const conflict = yield* runGrant(runtime, { ...payload, verificationRef: 'other-verification-1096' }).pipe(
+        Effect.flip,
+      );
+      expect(conflict).toBeInstanceOf(ExternalPriceSourceAuthorityGrantConflict);
 
       // A key of another Selling Legal Entity is refused before anything is stored.
       const foreign = yield* runGrant(runtime, foreignPayload).pipe(Effect.flip);
       expect(foreign).toBeInstanceOf(ExternalPriceSourceAuthorityGrantRejected);
 
-      const rows = yield* admin.execute<{ readonly count: number }>(
-        sql`select count(*)::integer as count from pricing.external_price_source_authority_grants
-          where tenant_id = ${tenantId}::uuid`,
+      const rows = yield* admin.execute<{ readonly count: number; readonly original_verification: boolean }>(
+        sql`select count(*)::integer as count,
+          bool_and(verified_at = ${granted.verifiedAt}::timestamptz and verification_ref = ${payload.verificationRef})
+            as original_verification
+          from pricing.external_price_source_authority_grants where tenant_id = ${tenantId}::uuid`,
         'objects',
       );
-      expect(rows).toEqual([{ count: 1 }]);
+      expect(rows).toEqual([{ count: 1, original_verification: true }]);
     }),
   ),
 );

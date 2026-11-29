@@ -37,6 +37,7 @@ import { governVariantAxesRecoveryRead } from '../../src/api/govern-variant-axes
 import { confirmVariantCombinationRecoveryRead } from '../../src/api/confirm-variant-combination-recovery.read.ts';
 import { setProductUnitTargetDivisibilityRecoveryRead } from '../../src/api/set-product-unit-target-divisibility-recovery.read.ts';
 import { decideProductTypeUnnecessaryRecoveryRead } from '../../src/api/decide-product-type-unnecessary-recovery.read.ts';
+import { catalogMediaContentRead } from '../../src/api/catalog-media-content.read.ts';
 import { catalogSourceProductPageRead } from '../../src/api/catalog-source-product-page.read.ts';
 import { catalogSourceProductsRead } from '../../src/api/catalog-source-products.read.ts';
 import { productPageRead } from '../../src/api/product-page.read.ts';
@@ -119,6 +120,7 @@ const providerBindings = [
     'decideProductTypeUnnecessaryRecovery.execute',
     decideProductTypeUnnecessaryRecoveryRead,
   ],
+  ['catalog-media-content', 'catalogMediaContent.execute', catalogMediaContentRead],
   ['catalog-source-product-page', 'catalogSourceProductPage.execute', catalogSourceProductPageRead],
   ['catalog-source-products', 'catalogSourceProducts.execute', catalogSourceProductsRead],
   ['product-page', 'productPage.execute', productPageRead],

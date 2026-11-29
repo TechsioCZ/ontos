@@ -84,6 +84,7 @@ import { brandCurrentRead } from '../../src/api/brand-current.read.ts';
 import { brandHistoryRead } from '../../src/api/brand-history.read.ts';
 import { colorCurrentRead } from '../../src/api/color-current.read.ts';
 import { colorHistoryRead } from '../../src/api/color-history.read.ts';
+import { catalogMediaContentRead } from '../../src/api/catalog-media-content.read.ts';
 import { catalogMediaCurrentRead } from '../../src/api/catalog-media-current.read.ts';
 import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-current.read.ts';
 import { catalogSourceResolutionRead } from '../../src/api/catalog-source-resolution.read.ts';
@@ -215,6 +216,7 @@ const reads = [
   brandHistoryRead,
   colorCurrentRead,
   colorHistoryRead,
+  catalogMediaContentRead,
   catalogMediaCurrentRead,
   catalogDocumentCurrentRead,
   catalogSourceResolutionRead,
@@ -304,6 +306,12 @@ it('maps every published Action and governed read to one explicit atomic permiss
     // v2: the declaration is the only authority identity; a scope-wide read declares no legacy target.
     expect(read.descriptor.accessDeclaration).toMatchObject({ kind: 'read', selectors: [] });
   }
+
+  expect(catalogMediaContentRead.descriptor).toMatchObject({
+    accessDeclaration: { key: 'commerce.catalog.api-catalog-media-content.read' },
+    accessWorkload: { workloads: ['commerce.storefront-client'] },
+    legalEntityScope: 'required',
+  });
 
   // v2 replaced every legacy read/action permission target with one declaration per operation (Q2):
   // staff catalog capabilities are scope-wide, and the declaration key is the only authority identity.

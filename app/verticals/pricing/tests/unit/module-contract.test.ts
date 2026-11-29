@@ -3,6 +3,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { pricingManifest } from '../../vertical.manifest.ts';
 import { pricingRegistration } from '../../vertical.registration.ts';
+import { externalPriceSourceScopesRead } from '../../src/api/external-price-source-scopes.read.ts';
 
 describe('Pricing module contract', () => {
   it('publishes the headless governed Pricing management surface', () => {
@@ -19,6 +20,7 @@ describe('Pricing module contract', () => {
       'current-supported-currencies',
       'define-price-action',
       'exact-price-resolution',
+      'external-price-source-scopes',
       'owner-action-approvals',
       'price-definition',
       'price-group-source-prices',
@@ -31,6 +33,17 @@ describe('Pricing module contract', () => {
       'revise-price-action',
       'zero-floor-authorization-result-lookup',
     ]);
+    const sourceScopes = pricingManifest.publicSurface.operationContracts?.find(
+      ({ apiKey }) => apiKey === 'external-price-source-scopes',
+    );
+    expect(sourceScopes?.operationKey).toBe('externalPriceSourceScopes.execute');
+    expect(sourceScopes?.registration).toBe(externalPriceSourceScopesRead);
+    expect(externalPriceSourceScopesRead.descriptor).toMatchObject({
+      accessDeclaration: { key: 'commerce.pricing.external-price-source-scopes.read', kind: 'read' },
+      accessWorkload: { workloads: ['commerce.symmy-demo-catalog-copy'] },
+      entrypoint: { authorization: { kind: 'protected' } },
+      legalEntityScope: 'required',
+    });
     expect(pricingManifest.publicSurface.api['owner-action-approvals']).toBe(OwnerActionApprovalApi);
     expect(pricingManifest.publicSurface.resourceTypes.map(({ key }) => key)).toEqual(
       expect.arrayContaining(['commerce.pricing.commercial-fee', 'commerce.pricing.price']),

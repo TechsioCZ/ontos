@@ -333,7 +333,7 @@ it.live('a standing source policy accepts never-seen variants, denies keys outsi
   ),
 );
 
-it.live('an exact-key grant keeps deciding on its own when a standing policy also covers the key', () =>
+it.live('an exact-key grant takes precedence over a standing policy for the same source authority and mapping', () =>
   Effect.scoped(
     Effect.gen(function* exactGrantFirst() {
       const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
@@ -383,12 +383,17 @@ it.live('an exact-key grant keeps deciding on its own when a standing policy als
           expect(yield* authority.store(grant)).toEqual({ outcome: 'STORED' });
         }),
       );
-      const assessment = (selectedKey: PriceIdentityKey, effectiveAt = grant.effectivePeriod.effectiveFrom) =>
+      const assessment = (
+        selectedKey: PriceIdentityKey,
+        effectiveAt = grant.effectivePeriod.effectiveFrom,
+        mapping: typeof productMapping | typeof priceListMapping = productMapping,
+      ) =>
         withAuthority(runtime, scope, (authority) =>
           authority.assess({
             exactIdentityKey: selectedKey,
             sourceAssertion: sourceAssertionFor(selectedKey, {
               effectiveAt,
+              mapping,
               sourceAssertionId: 'f2000000-0000-4000-8000-000000000999',
             }),
             tenantId,
@@ -424,15 +429,24 @@ it.live('an exact-key grant keeps deciding on its own when a standing policy als
       for (const identity of spellings) {
         expect(yield* assessment(identity)).toEqual({ grant, outcome: 'AUTHORITY_GRANTED' });
       }
-      const mismatchedKey = priceKey(world, neverSeenVariant(7));
-      yield* withAuthority(runtime, scope, (authority) =>
-        authority.store({
-          ...grant,
-          exactIdentityKey: mismatchedKey,
-          mapping: priceListMapping,
-        }),
-      );
-      expect(yield* assessment(mismatchedKey)).toEqual({ outcome: 'AUTHORITY_UNRESOLVED', reason: 'AUTHORITY' });
+      const otherMappingKey = priceKey(world, neverSeenVariant(7));
+      const otherMappingGrant = { ...grant, exactIdentityKey: otherMappingKey, mapping: priceListMapping };
+      expect(yield* withAuthority(runtime, scope, (authority) => authority.store(otherMappingGrant))).toEqual({
+        outcome: 'STORED',
+      });
+      // A grant for another mapping neither grants this assertion nor blocks its separately verified policy.
+      expect(yield* assessment(otherMappingKey)).toMatchObject({
+        outcome: 'AUTHORITY_COVERED_BY_POLICY',
+        policy: { mapping: productMapping, verificationRef: 'akros-erp-base-prices' },
+      });
+      expect(yield* assessment(otherMappingKey, grant.effectivePeriod.effectiveFrom, priceListMapping)).toEqual({
+        grant: otherMappingGrant,
+        outcome: 'AUTHORITY_GRANTED',
+      });
+      expect(yield* assessment(otherMappingKey, grant.effectivePeriod.effectiveTo, priceListMapping)).toEqual({
+        outcome: 'AUTHORITY_UNRESOLVED',
+        reason: 'AUTHORITY',
+      });
       const unverifiedKey = priceKey(world, neverSeenVariant(6));
       yield* withAuthority(runtime, scope, (authority) =>
         authority.store({
