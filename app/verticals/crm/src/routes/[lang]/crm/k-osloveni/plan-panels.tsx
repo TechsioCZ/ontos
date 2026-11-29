@@ -263,7 +263,7 @@ export const PlanContactPanel = ({
               ...assignableSalespeople(records).map((person) => ({ label: person.name, value: person.id })),
             ]}
             label={t('crm.ciWorkflow.responsibleSalesperson')}
-            placeholder="Přidělený obchodník klienta"
+            placeholder={t('crm.ciClientsVisits.visits.clientSalesperson')}
           />
         )}
       </FormRoot>

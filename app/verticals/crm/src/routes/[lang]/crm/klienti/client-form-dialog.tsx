@@ -598,7 +598,7 @@ export const ClientFormDialog = (props: ClientFormDialogProps) => {
         <form.kind
           itemGroupClassName="inline-flex w-fit gap-150 rounded-lg border border-border-primary p-100"
           items={kindChoices()}
-          label="Typ klienta"
+          label={t('crm.ciClientsVisits.fields.clientType')}
           size="sm"
         />
         <div className="grid grid-cols-1 gap-150 sm:grid-cols-2">

@@ -695,8 +695,8 @@ const QueueFilters = ({
             { label: 'Všechny moduly', value: '' },
             ...modules.map((module) => ({ label: module.label, value: module.moduleKey })),
           ]}
-          label="Modul"
-          placeholder="Všechny moduly"
+          label={t('shell.agentPlatform.filters.module')}
+          placeholder={t('shell.agentPlatform.filters.allModules')}
         />
       </FormRoot>
     </fieldset>

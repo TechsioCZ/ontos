@@ -253,6 +253,8 @@
       }
     },
     "overview": {
+      "searchLabel": "Property, unit, contract, lease, invoice or task",
+      "includeEndedAndArchived": "Include ended and archived records",
       "todaySummary": "Today's overview",
       "searchPlaceholder": "For example R101, Parková or an inspection…",
       "propertyAgendas": "Property agendas",

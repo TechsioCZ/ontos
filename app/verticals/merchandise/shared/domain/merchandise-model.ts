@@ -32,6 +32,11 @@ export type OpportunityId = typeof OpportunityIdSchema.Type;
 
 export const CatalogCategoryIdSchema = Schema.String.pipe(Schema.brand('MerchandiseCatalogCategoryId'));
 export type CatalogCategoryId = typeof CatalogCategoryIdSchema.Type;
+/** Opaque source-catalog references retained in legacy shop snapshots (not native Catalog ResourceRefs). */
+export const CatalogProductIdReferenceSchema = Schema.String.pipe(Schema.brand('CatalogProductId'));
+export const CatalogVariantIdReferenceSchema = Schema.String.pipe(Schema.brand('CatalogVariantId'));
+/** Historical customer-price attribution, not a live Price Group ResourceRef. */
+export const PriceGroupIdReferenceSchema = Schema.String.pipe(Schema.brand('MerchandisePriceGroupId'));
 export const CatalogSourceIdSchema = Schema.String.pipe(Schema.brand('MerchandiseCatalogSourceId'));
 export const SourceGroupIdSchema = Schema.String.pipe(Schema.brand('MerchandiseSourceGroupId'));
 export const SourceProductIdSchema = Schema.String.pipe(Schema.brand('MerchandiseSourceProductId'));
@@ -134,7 +139,7 @@ export const ProductVariantSchema = Schema.Struct({
   sku: Schema.optionalKey(TextSchema(64)),
   unit: Schema.optionalKey(Schema.String),
   /** Server-owned: the main Catalog variant a Symmy import maps here. A value a client sends is ignored. */
-  catalogVariantId: Schema.optionalKey(Schema.String),
+  catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
 });
 export type ProductVariant = typeof ProductVariantSchema.Type;
 
@@ -301,9 +306,9 @@ export const ProductSchema = Schema.Struct({
   /** The Symmy product code (also the product's SKU). */
   erpCode: Schema.optionalKey(Schema.String),
   /** The main Catalog product this row mirrors. */
-  catalogProductId: Schema.optionalKey(Schema.String),
+  catalogProductId: Schema.optionalKey(CatalogProductIdReferenceSchema),
   /** The main Catalog variant of a product imported with exactly one variant (no merchandise variants). */
-  catalogVariantId: Schema.optionalKey(Schema.String),
+  catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
   /**
    * Server-owned: when staff unlinked this shop product from Symmy ("Odpojit od Symmy"). The Symmy copy does not link
    * it by its SKU again until the ERP changes the source product after this moment, or staff allow the link again.
@@ -358,14 +363,14 @@ export const VariantRecordSchema = Schema.Struct({
   stockOnHand: Schema.Finite,
   unit: Schema.optionalKey(Schema.String),
   /** Storefront reads only: the main Catalog variant a variant linked through Symmy is priced by (customer prices). */
-  catalogVariantId: Schema.optionalKey(Schema.String),
+  catalogVariantId: Schema.optionalKey(CatalogVariantIdReferenceSchema),
 });
 export type VariantRecord = typeof VariantRecordSchema.Type;
 
 export const VariantSummarySchema = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** The smallest first orderable quantity among the variants (minimum rounded up to whole packages); null without any. */
-  firstOrderableQuantity: Schema.NullOr(Schema.Finite),
+  firstOrderableQuantity: Schema.OptionFromNullOr(Schema.Finite),
   minGrossPriceMinor: Schema.OptionFromNullOr(MinorAmountSchema),
   stockOnHand: Schema.Finite,
   units: Schema.Array(Schema.String),
@@ -461,9 +466,9 @@ export type StockMovement = typeof StockMovementSchema.Type;
  * amount and the group. A storefront order line priced with it charges its gross at the line's rate, for every quantity.
  */
 export const CustomerGroupPriceSchema = Schema.Struct({
-  catalogVariantId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  catalogVariantId: CatalogVariantIdReferenceSchema.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   netMinor: MinorAmountSchema,
-  priceGroupId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+  priceGroupId: PriceGroupIdReferenceSchema.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
 });
 export type CustomerGroupPrice = typeof CustomerGroupPriceSchema.Type;
 

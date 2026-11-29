@@ -21,6 +21,8 @@ import { MerchandiseNotImplemented } from '../errors/merchandise-not-implemented
 import {
   AvailabilitySchema,
   CatalogCategoryIdSchema,
+  CatalogProductIdReferenceSchema,
+  CatalogVariantIdReferenceSchema,
   ClientRequestIdSchema,
   CustomerAccountIdSchema,
   CustomerGroupPriceSchema,
@@ -484,7 +486,7 @@ const SourceIdTextSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMax
  * Reachable only through the source-catalog import Action.
  */
 export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('UpsertSourceProduct', {
-  catalogProductId: SourceIdTextSchema.pipe(Schema.brand('CatalogProductId')),
+  catalogProductId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogProductIdReferenceSchema)),
   categoryName: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
   description: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(20_000))),
   erpCode: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
@@ -501,7 +503,7 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
   sourceUpdatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   variants: Schema.Array(
     Schema.Struct({
-      catalogVariantId: SourceIdTextSchema.pipe(Schema.brand('CatalogVariantId')),
+      catalogVariantId: SourceIdTextSchema.pipe(Schema.decodeTo(CatalogVariantIdReferenceSchema)),
       name: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
       priceNetMinor: Schema.optionalKey(Schema.toEncoded(Schema.OptionFromNullOr(MinorAmountSchema))),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),

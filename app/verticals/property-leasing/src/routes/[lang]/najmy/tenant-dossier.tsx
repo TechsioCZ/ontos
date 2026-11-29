@@ -755,7 +755,7 @@ export const TenantDirectory = ({
         >
           <FormReady onReady={setReady} />
           <directoryFilterForm.query label={t('property-leasing.dossier.search')} type="search" />
-          <directoryFilterForm.archived label="Zahrnout archivovanou evidenci" />
+          <directoryFilterForm.archived label={t('property-leasing.dossier.includeArchived')} />
         </FormRoot>
         <div className={dossierFieldsClass}>
           {visible.map((entry) => {

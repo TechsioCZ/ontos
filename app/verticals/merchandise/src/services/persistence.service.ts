@@ -1169,10 +1169,10 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
     { concurrency: 1 },
   );
   const normalized = yield* reconciledVariants(state, repricedSingle, incoming, input);
-  return normalized.map((variant, index) => ({
-    ...variant,
-    catalogVariantId: value.variants[index]?.catalogVariantId ?? '',
-  }));
+  return normalized.map((variant, index) => {
+    const catalogVariantId = value.variants[index]?.catalogVariantId;
+    return catalogVariantId === undefined ? variant : { ...variant, catalogVariantId };
+  });
 });
 
 const sourceProductStart = Effect.fn('Merchandise.sourceProductStart')(function* sourceProductStart(

@@ -65,6 +65,7 @@
       }
     },
     "ciWorkflow": {
+      "decisionReason": "Reason (saved to history)",
       "aiApprovalLog": "AI and approval log",
       "approvedLinks": "Approved links",
       "awaitingPairing": "Awaiting pairing",
@@ -178,6 +179,7 @@
         "saved": "Contact person saved"
       },
       "fields": {
+        "clientType": "Client type",
         "address": "Address",
         "addressPlaceholder": "Street and number, postal code and city",
         "client": "Client",
@@ -205,6 +207,8 @@
         "addNextStepToMyPlan": "Add the next step to my To contact plan",
         "addNextStepToPlan": "Add the next step to the To contact plan",
         "clientPlaceholder": "Search for a client",
+        "contactType": "Contact type",
+        "useClientAssignment": "Use the client’s assigned salesperson",
         "contactOnDate": "Contact on",
         "contactsLast30Days": "Contacts in the last 30 days",
         "correctedRecords": "Corrected records",

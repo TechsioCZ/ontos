@@ -945,6 +945,16 @@
     },
     "agents": {
       "connections": {
+        "filters": {
+          "person": "Person",
+          "allPeople": "Everyone",
+          "agent": "Agent",
+          "allAgents": "All agents",
+          "app": "App",
+          "allApps": "All apps",
+          "status": "Status",
+          "allStatuses": "All statuses"
+        },
         "policy": {
           "read_only": "Read only",
           "approval": "Needs approval",
@@ -1171,6 +1181,9 @@
     },
     "people": {
       "invite": "Invite a person",
+      "affiliation": "Company affiliation",
+      "membershipStatus": "Membership status",
+      "roleChange": "Change",
       "fullName": "Full name",
       "tabs": "People and agents",
       "title": "People and roles",
@@ -1219,6 +1232,14 @@
       }
     },
     "agentPlatform": {
+      "filters": {
+        "agent": "Agent",
+        "allAgents": "All agents",
+        "module": "Module",
+        "allModules": "All modules",
+        "outcome": "Outcome",
+        "allOutcomes": "All outcomes"
+      },
       "approvals": {
         "note": "Decision note (optional)",
         "notePlaceholder": "For example, verified with the salesperson",

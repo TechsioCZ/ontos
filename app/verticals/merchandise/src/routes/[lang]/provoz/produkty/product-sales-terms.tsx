@@ -73,6 +73,7 @@ export const PriceTierRows = <Value,>({
   tiers,
   vatRate,
 }: PriceTierRowsProps<Value>) => {
+  const { t } = useModernI18n();
   /** The input of one text of one row: it shows the row as shown and writes the shown rows with it typed. */
   const part = (key: number, text: TierText, patch: (tier: TierDraft, typed: string) => TierDraft) => ({
     read: (value: Value) => shownOf(value).find((tier) => tier.key === key)?.[text] ?? '',
@@ -104,7 +105,7 @@ export const PriceTierRows = <Value,>({
               disabled={disabled}
               id={`${idPrefix}-tier-min-${tier.key}`}
               inputMode="decimal"
-              label="Od množství"
+              label={t('merchandise.ui.tierMinimumQuantity')}
               name={`${idPrefix}-tier-min-${tier.key}`}
               size="sm"
               {...part(tier.key, 'minimumText', (row, typed) => ({ ...row, minimumText: typed }))}
@@ -114,7 +115,7 @@ export const PriceTierRows = <Value,>({
               disabled={disabled}
               id={`${idPrefix}-tier-net-${tier.key}`}
               inputMode="decimal"
-              label="Cena bez DPH (Kč)"
+              label={t('merchandise.pages.products.fields.priceNet')}
               name={`${idPrefix}-tier-net-${tier.key}`}
               size="sm"
               {...part(tier.key, 'netText', withNet)}
@@ -123,7 +124,7 @@ export const PriceTierRows = <Value,>({
               disabled={disabled}
               id={`${idPrefix}-tier-gross-${tier.key}`}
               inputMode="decimal"
-              label="Cena s DPH (Kč)"
+              label={t('merchandise.pages.products.fields.priceGross')}
               name={`${idPrefix}-tier-gross-${tier.key}`}
               size="sm"
               {...part(tier.key, 'grossText', (row, typed) => ({ ...row, grossText: typed }))}
@@ -319,6 +320,7 @@ const SalesTermsFields = ({
   revision,
   vat,
 }: SalesTermsPanelProps) => {
+  const { t } = useModernI18n();
   const form = Option.getOrElse(useAtomValue(salesTermsDraft), () => salesTermsDraftOf(product));
   const setValues = useAtomSet(salesTermsForm.setValues);
   const setTiers = useAtomSet(salesTiersField.setValue);
@@ -356,14 +358,14 @@ const SalesTermsFields = ({
   });
   return (
     <>
-      <SectionCard title="Prodejní podmínky v e-shopu">
+      <SectionCard title={t('merchandise.ui.storefrontSalesTerms')}>
         <div className="grid grid-cols-1 gap-200 sm:grid-cols-2">
           <salesTermsForm.originalText
             disabled={disabled}
             helpText="Prázdné = žádná. Zobrazí se přeškrtnutá vedle aktuální ceny."
             id="sales-original-price"
             inputMode="decimal"
-            label="Původní cena s DPH (přeškrtnutá)"
+            label={t('merchandise.ui.originalGrossPrice')}
             name="originalPrice"
           />
           {variants ? (
@@ -375,7 +377,7 @@ const SalesTermsFields = ({
               disabled={disabled}
               helpText={`Prázdné = jednotka produktu (${product.unit}).`}
               id="sales-source-unit"
-              label="Jednotka zobrazená v e-shopu"
+              label={t('merchandise.ui.storefrontDisplayUnit')}
               maxLength={40}
               name="sourceUnit"
             />
@@ -392,7 +394,7 @@ const SalesTermsFields = ({
               disabled={disabled}
               id="sales-minimum"
               inputMode="decimal"
-              label="Minimální odběr (zároveň násobek v e-shopu)"
+              label={t('merchandise.ui.minimumOrderMultiple')}
               name="minimumQuantity"
               {...fieldVerdict(minimum === null, 'Zadejte číslo větší než 0')}
             />
@@ -400,7 +402,7 @@ const SalesTermsFields = ({
               disabled={disabled}
               id="sales-package"
               inputMode="decimal"
-              label="Počet v balení"
+              label={t('merchandise.ui.unitsPerPack')}
               name="packageQuantity"
             />
           </div>

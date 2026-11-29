@@ -1,4 +1,5 @@
 // „Na e-shopu: ano/ne“ of a product, from the facts the storefront read itself filters on (staff reads attach them).
+import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Icon } from '@techsio/ui-kit/atoms/icon';
 import { Link } from '@techsio/ui-kit/atoms/link';
@@ -25,6 +26,7 @@ const storefrontExplanation = (status: StorefrontVisibilityStatus) => {
 
 /** List cell: one icon-only link to the product page on the shop, nothing when the page does not open. */
 export const StorefrontStatusCell = ({ product }: { readonly product: ProductRecord }) => {
+  const { t } = useModernI18n();
   const facts = product.storefrontVisibility;
   if (facts === undefined) {
     return null;
@@ -34,13 +36,13 @@ export const StorefrontStatusCell = ({ product }: { readonly product: ProductRec
     <span className="flex justify-center" data-storefront-status={status.visible ? 'visible' : 'hidden'}>
       {status.pageOpens && facts.href !== undefined && (
         <Link
-          aria-label="Otevřít v e-shopu"
+          aria-label={t('merchandise.ui.openInStorefront')}
           className="inline-flex items-center"
           external
           href={facts.href}
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event) => event.stopPropagation()}
-          title="Otevřít v e-shopu"
+          title={t('merchandise.ui.openInStorefront')}
         >
           <Icon aria-hidden="true" icon="icon-[mdi--open-in-new]" size="sm" />
         </Link>

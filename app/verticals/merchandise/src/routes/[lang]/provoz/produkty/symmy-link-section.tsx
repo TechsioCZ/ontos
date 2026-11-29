@@ -1,6 +1,7 @@
 // "Propojení se Symmy" in the "E-shop a obrázky" tab: a shop product the Symmy copy linked by its SKU can be unlinked
 // ("Odpojit od Symmy", after a confirmation), and an unlinked one can be allowed to link again. Both are one staff
 // command (SetSymmyLink) that only the admin sends; the server keeps the unlink until the ERP changes the product.
+import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { useToast } from '@techsio/ui-kit/molecules/toast';
@@ -26,6 +27,7 @@ const isSymmyLinkedShopProduct = (product: Pick<ProductRecord, 'id' | 'importedV
 
 /** Shown for a linked shop product and for one staff unlinked; nothing for any other product. */
 export const SymmyLinkSection = ({ onCommitted, onReload, product, revision }: SymmyLinkSectionProps) => {
+  const { t } = useModernI18n();
   const failure = useCommandFailure();
   const toaster = useToast();
   const [asking, setAsking] = useState(false);
@@ -60,7 +62,7 @@ export const SymmyLinkSection = ({ onCommitted, onReload, product, revision }: S
     );
   };
   return (
-    <SectionCard title="Propojení se Symmy">
+    <SectionCard title={t('merchandise.ui.symmyConnection')}>
       {linked ? (
         <>
           <p className="text-fg-secondary text-sm" data-symmy-link="linked">

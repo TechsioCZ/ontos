@@ -189,8 +189,21 @@ it('encodes root and child category parents without changing their ids or null s
 it('preserves a missing variant minimum and an omitted versus missing storefront order status', () => {
   const summary = { count: 0, firstOrderableQuantity: null, minGrossPriceMinor: null, stockOnHand: 0, units: [] };
   const decoded = Schema.decodeSync(VariantSummarySchema)(summary);
+  expect(decoded.firstOrderableQuantity).toEqual(Option.none());
   expect(decoded.minGrossPriceMinor).toEqual(Option.none());
   expect(Schema.encodeSync(VariantSummarySchema)(decoded)).toEqual(summary);
+  const present = { ...summary, count: 1, firstOrderableQuantity: 4 };
+  const decodedPresent = Schema.decodeSync(VariantSummarySchema)(present);
+  expect(decodedPresent.firstOrderableQuantity).toEqual(Option.some(4));
+  expect(Schema.encodeSync(VariantSummarySchema)(decodedPresent)).toEqual(present);
+  expect(
+    Schema.decodeUnknownOption(VariantSummarySchema)({
+      ...summary,
+      firstOrderableQuantity: Option.getOrUndefined(Option.none<number>()),
+    }),
+  ).toEqual(Option.none());
+  const { firstOrderableQuantity: _omitted, ...omitted } = summary;
+  expect(Schema.decodeUnknownOption(VariantSummarySchema)(omitted)).toEqual(Option.none());
   const wire = Schema.encodeSync(RecordsResponseSchema)(response());
   expect(Object.hasOwn(wire, 'orderStatus')).toBe(false);
   const notFound = Schema.decodeSync(RecordsResponseSchema)({ ...wire, orderStatus: null });

@@ -284,7 +284,7 @@ export const VisitFields = ({
       )}
       <form.kind
         items={visitKinds.map((kind) => ({ label: visitKindMeta[kind].label, value: kind }))}
-        label="Typ kontaktu"
+        label={t('crm.ciClientsVisits.visits.contactType')}
       />
       <div className="grid grid-cols-2 gap-150">
         <form.date
@@ -314,7 +314,7 @@ export const VisitFields = ({
             ...assignableSalespeople(records).map((person) => ({ label: person.name, value: person.id })),
           ]}
           label={t('crm.ciClientsVisits.fields.salesperson')}
-          placeholder="Podle přidělení klienta"
+          placeholder={t('crm.ciClientsVisits.visits.useClientAssignment')}
         />
       )}
       <form.result

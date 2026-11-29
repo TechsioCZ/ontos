@@ -1,5 +1,6 @@
 // Sections of the "Obsah e-shopu" tab for additional categories, homepage order, brand, SEO, documents and related
 // products. They edit the tab's form; its one Uložit sends them with the rest of the content.
+import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { SectionCard } from '@app/admin-ui';
@@ -45,6 +46,7 @@ const moved = <T,>(items: readonly T[], index: number, offset: number): readonly
 };
 
 const AdditionalCategories = ({ canWrite, extras, hasPrimaryCategory }: ContentExtrasSectionsProps) => {
+  const { t } = useModernI18n();
   const setCategories = useUpdateAdditionalCategories();
   const add = (category: CategoryTrail | null) => {
     if (category !== null && !extras.additionalCategories.some((entry) => entry.id === category.id)) {
@@ -79,12 +81,12 @@ const AdditionalCategories = ({ canWrite, extras, hasPrimaryCategory }: ContentE
         <CategorySearchCombobox
           errorMessage="Kategorie se nepodařilo načíst."
           id="content-additional-category"
-          label="Přidat další kategorii"
+          label={t('merchandise.ui.addAnotherCategory')}
           loadingMessage="Načítám kategorie…"
           moreMessage={(shown, total) => `Zobrazeno ${shown} z ${total} kategorií. Upřesněte hledání.`}
           noResultsMessage="Žádná kategorie neodpovídá hledání."
           onSelect={add}
-          placeholder="Hledat kategorii"
+          placeholder={t('merchandise.ui.searchCategories')}
           retryLabel="Zkusit znovu"
           selected={null}
         />
@@ -108,6 +110,7 @@ const relatedLabelOf = (labels: readonly RelatedLabel[], id: string) => {
 };
 
 const RelatedProducts = ({ canWrite, extras, product }: ContentExtrasSectionsProps) => {
+  const { t } = useModernI18n();
   const [answer, setAnswer] = useState<LabelsAnswer | null>(null);
   const stored = answer?.status === 'ready' ? answer.rows : NO_LABELS;
   const [picked, setPicked] = useState<readonly RelatedLabel[]>(NO_LABELS);
@@ -142,7 +145,7 @@ const RelatedProducts = ({ canWrite, extras, product }: ContentExtrasSectionsPro
               <>
                 <Button
                   appearance="ghost"
-                  aria-label="Posunout nahoru"
+                  aria-label={t('merchandise.ui.moveUp')}
                   disabled={index === 0}
                   icon="icon-[mdi--arrow-up]"
                   onClick={() => update(moved(extras.related, index, -1))}
@@ -152,7 +155,7 @@ const RelatedProducts = ({ canWrite, extras, product }: ContentExtrasSectionsPro
                 />
                 <Button
                   appearance="ghost"
-                  aria-label="Posunout dolů"
+                  aria-label={t('merchandise.ui.moveDown')}
                   disabled={index === extras.related.length - 1}
                   icon="icon-[mdi--arrow-down]"
                   onClick={() => update(moved(extras.related, index, 1))}
@@ -178,7 +181,7 @@ const RelatedProducts = ({ canWrite, extras, product }: ContentExtrasSectionsPro
         <ProductSearchCombobox
           errorMessage="Produkty se nepodařilo načíst."
           id="content-related-product"
-          label="Přidat související produkt"
+          label={t('merchandise.ui.addRelatedProduct')}
           loadingMessage="Hledám…"
           noResultsMessage="Žádný produkt neodpovídá hledání."
           onSelect={(choice) => {
@@ -187,7 +190,7 @@ const RelatedProducts = ({ canWrite, extras, product }: ContentExtrasSectionsPro
               update([...extras.related, choice.id]);
             }
           }}
-          placeholder="Název nebo SKU"
+          placeholder={t('merchandise.ui.nameOrSku')}
           retryLabel="Zkusit znovu"
           selected={null}
         />
@@ -197,6 +200,7 @@ const RelatedProducts = ({ canWrite, extras, product }: ContentExtrasSectionsPro
 };
 
 const Documents = ({ canWrite, extras }: ContentExtrasSectionsProps) => {
+  const { t } = useModernI18n();
   const setDocuments = useUpdateContentDocuments();
   let nextKey = 0;
   for (const document of extras.documents) {
@@ -212,14 +216,14 @@ const Documents = ({ canWrite, extras }: ContentExtrasSectionsProps) => {
               <contentFields.documents.label
                 disabled={!canWrite}
                 id={`content-document-label-${document.key}`}
-                label="Název dokumentu"
+                label={t('merchandise.ui.documentName')}
                 name={`content-document-label-${document.key}`}
                 size="sm"
               />
               <contentFields.documents.url
                 disabled={!canWrite}
                 id={`content-document-url-${document.key}`}
-                label="Adresa (https:// nebo /…)"
+                label={t('merchandise.ui.documentUrl')}
                 name={`content-document-url-${document.key}`}
                 size="sm"
                 {...fieldVerdict(documentUrlInvalid(document.url), 'Adresa musí začínat https:// nebo /')}
@@ -259,37 +263,38 @@ const Documents = ({ canWrite, extras }: ContentExtrasSectionsProps) => {
 
 /** Additional categories, homepage order, brand, SEO, documents and related products. */
 export const ContentExtrasSections = (props: ContentExtrasSectionsProps) => {
+  const { t } = useModernI18n();
   const { canWrite, extras, hasCategoryTree, product } = props;
   return (
     <>
       {hasCategoryTree ? <AdditionalCategories {...props} /> : null}
-      <SectionCard title="Úvodní stránka a značka">
+      <SectionCard title={t('merchandise.ui.homepageAndBrand')}>
         <div className="grid grid-cols-1 gap-200 sm:grid-cols-2">
           <contentFields.featuredText
             disabled={!canWrite}
             helpText="Prázdné = produkt není na úvodní stránce. Menší číslo je dřív."
             id="content-featured-position"
             inputMode="decimal"
-            label="Pořadí na úvodní stránce"
+            label={t('merchandise.ui.homepagePosition')}
             name="featuredPosition"
             {...fieldVerdict(featuredInvalid(extras.featuredText), 'Zadejte číslo')}
           />
           <contentFields.brand
             disabled={!canWrite}
             id="content-brand"
-            label="Značka (výrobce)"
+            label={t('merchandise.ui.brandManufacturer')}
             maxLength={120}
             name="brand"
           />
         </div>
       </SectionCard>
-      <SectionCard title="SEO">
+      <SectionCard title={t('merchandise.ui.seo')}>
         <div className="flex flex-col gap-200">
           <contentFields.seoTitle
             disabled={!canWrite}
             helpText={`${extras.seoTitle.trim().length} / 200 znaků. Prázdné = název produktu.`}
             id="content-seo-title"
-            label="SEO titulek"
+            label={t('merchandise.ui.seoTitle')}
             maxLength={200}
             name="seoTitle"
             placeholder={product.name}
@@ -298,7 +303,7 @@ export const ContentExtrasSections = (props: ContentExtrasSectionsProps) => {
             disabled={!canWrite}
             helpText={`${extras.seoDescription.trim().length} / 500 znaků. Prázdné = krátký popis.`}
             id="content-seo-description"
-            label="SEO popis"
+            label={t('merchandise.ui.seoDescription')}
             maxLength={500}
             name="seoDescription"
             placeholder={product.shortDescription ?? ''}

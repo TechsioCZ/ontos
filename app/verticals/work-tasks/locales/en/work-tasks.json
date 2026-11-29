@@ -211,6 +211,7 @@
       "plannedEnd": "Planned end",
       "responsiblePerson": "Responsible person",
       "milestoneTitle": "Milestone name",
+      "milestoneCompleted": "Completed",
       "milestoneDueDate": "Milestone due date",
       "projects": "Projects",
       "noProjects": "No projects yet",

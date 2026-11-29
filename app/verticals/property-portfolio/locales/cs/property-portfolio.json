@@ -255,6 +255,8 @@
       }
     },
     "overview": {
+      "searchLabel": "Nemovitost, jednotka, smlouva, nájem, faktura nebo úkol",
+      "includeEndedAndArchived": "Zahrnout ukončené a archivované",
       "todaySummary": "Přehled dnešního dne",
       "searchPlaceholder": "Například R101, Parková nebo revize…",
       "propertyAgendas": "Agendy nemovitostí",

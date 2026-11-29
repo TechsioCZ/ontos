@@ -182,18 +182,22 @@ export const ActivityPanel = () => {
             { label: 'Všichni agenti', value: '' },
             ...options.agents.map((entry) => ({ label: entry.name, value: entry.principalId })),
           ]}
-          label="Agent"
-          placeholder="Všichni agenti"
+          label={t('shell.agentPlatform.filters.agent')}
+          placeholder={t('shell.agentPlatform.filters.allAgents')}
         />
         <activityFilterForm.moduleKey
           items={[
             { label: 'Všechny moduly', value: '' },
             ...options.modules.map((entry) => ({ label: entry.label, value: entry.moduleKey })),
           ]}
-          label="Modul"
-          placeholder="Všechny moduly"
+          label={t('shell.agentPlatform.filters.module')}
+          placeholder={t('shell.agentPlatform.filters.allModules')}
         />
-        <activityFilterForm.kind items={kindChoices} label="Výsledek" placeholder="Vše" />
+        <activityFilterForm.kind
+          items={kindChoices}
+          label={t('shell.agentPlatform.filters.outcome')}
+          placeholder={t('shell.agentPlatform.filters.allOutcomes')}
+        />
       </FormRoot>
       {state.state === 'pending' && <ModulePageSkeleton />}
       {state.state === 'failed' && (

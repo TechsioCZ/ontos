@@ -3,7 +3,7 @@ import { getVerticalRuntimeEntrypoints } from '@app/core-runtime';
 import { getMFConfig } from '@module-federation/modern-js-v3/config-plugin';
 import { Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { TagControls } from '../../src/components/tag-controls.tsx';
+import { TagCatalogScope, TagControls } from '../../src/components/tag-controls.tsx';
 import { taggingManifest } from '../../vertical.manifest.ts';
 import { taggingRegistration } from '../../vertical.registration.ts';
 
@@ -31,6 +31,8 @@ it.effect('the registered loader and federation expose bind the published artifa
     );
     const artifact = yield* Effect.promise(loader);
     expect(artifact).toHaveProperty('default', TagControls);
+    expect(artifact).not.toHaveProperty('useTagCatalog');
+    expect(artifact).toHaveProperty('TagCatalogScope', TagCatalogScope);
     const config = yield* Effect.promise(() =>
       getMFConfig({ configPath: fileURLToPath(new URL('../../module-federation.config.ts', import.meta.url)) }),
     );

@@ -128,7 +128,7 @@ const InvitePersonForm = ({
             requiredLabel={requiredLabel}
             type="email"
           />
-          <inviteForm.affiliation items={affiliations} label="Zařazení ve firmě" />
+          <inviteForm.affiliation items={affiliations} label={t('shell.people.affiliation')} />
           <p className="text-fg-secondary text-sm">
             Zařazení určuje pouze vztah k firmě, nikoli oprávnění. AI agenta přidejte na kartě AI agenti na této
             stránce.

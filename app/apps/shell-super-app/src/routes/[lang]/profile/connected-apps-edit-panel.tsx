@@ -232,7 +232,11 @@ export const ConnectedAppsEditPanel = ({
         >
           <FormReady onReady={setReady} />
           <section className="grid gap-150">
-            <accessForm.scope disabled={!connection.allModules} items={scopeChoices} label="K čemu bude mít přístup" />
+            <accessForm.scope
+              disabled={!connection.allModules}
+              items={scopeChoices}
+              label={t('shell.connect.access.title')}
+            />
             {draft.allModules ? null : (
               <div className="grid gap-150">
                 {modules.map((module) => (
@@ -257,7 +261,7 @@ export const ConnectedAppsEditPanel = ({
           </section>
 
           <section className="grid gap-150">
-            <accessForm.writePolicy items={policyItems} label="Jak bude zapisovat" />
+            <accessForm.writePolicy items={policyItems} label={t('shell.connect.policy.title')} />
             <ul className="grid gap-100">
               {policies.map((policy) =>
                 policy.description === '' && policy.disabledReason === null ? null : (

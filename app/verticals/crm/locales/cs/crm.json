@@ -65,6 +65,7 @@
       }
     },
     "ciWorkflow": {
+      "decisionReason": "Důvod (uloží se do historie)",
       "aiApprovalLog": "Deník AI a schvalování",
       "approvedLinks": "Schválené vazby",
       "awaitingPairing": "K napárování",
@@ -178,6 +179,7 @@
         "saved": "Kontaktní osoba uložena"
       },
       "fields": {
+        "clientType": "Typ klienta",
         "address": "Adresa",
         "addressPlaceholder": "Ulice a číslo, PSČ Město",
         "client": "Klient",
@@ -205,6 +207,8 @@
         "addNextStepToMyPlan": "Zařadit další krok do mého plánu K oslovení",
         "addNextStepToPlan": "Zařadit další krok do plánu K oslovení",
         "clientPlaceholder": "Vyhledejte klienta",
+        "contactType": "Typ kontaktu",
+        "useClientAssignment": "Podle přidělení klienta",
         "contactOnDate": "Ozvat se dne",
         "contactsLast30Days": "Kontakty za 30 dní",
         "correctedRecords": "Opravené záznamy",

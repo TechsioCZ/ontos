@@ -8,7 +8,8 @@ import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { useToast } from '@techsio/ui-kit/molecules/toast';
 import { SelectTemplate } from '@app/admin-ui/select-template';
 import { PageHeader, StatCard, StatRow, formatNumber, Toaster } from '@app/admin-ui';
-import { BulkTagDialog, TagFilter, useTagCatalog } from '@app/tagging/components/tag-controls';
+import { BulkTagDialog, TagCatalogScope, TagFilter } from '@app/tagging/components/tag-controls';
+import type { TagCatalog } from '@app/tagging/components/tag-controls';
 import {
   BareTextField,
   CheckboxField,
@@ -167,6 +168,7 @@ const symmyFilter = filterOf('symmyOnly');
 interface RecordsPageContentProps {
   readonly context?: ModulePageContext | undefined;
   readonly legalEntityId: string;
+  readonly productTagCatalog: TagCatalog;
 }
 
 /** True from the first render `answered` holds on, so what it shows never disappears again. */
@@ -178,7 +180,7 @@ const useShownOnceAnswered = (answered: boolean) => {
   return shown || answered;
 };
 
-const useProductListPage = ({ context, legalEntityId }: RecordsPageContentProps) => {
+const useProductListPage = ({ context, legalEntityId, productTagCatalog }: RecordsPageContentProps) => {
   const { language, t } = useModernI18n();
   const navigate = useNavigate();
   const toaster = useToast();
@@ -242,7 +244,6 @@ const useProductListPage = ({ context, legalEntityId }: RecordsPageContentProps)
   const productTags = useSubjectTags('product', canWrite ? products.map((product) => product.id) : []);
   const revision = ready?.revision ?? 0;
   const labelItems = labelOptions(choices);
-  const productTagCatalog = useTagCatalog('product', true);
   // The filters beside the search depend on the category choices (tree or labels), the first page (write rights,
   // Symmy products) and the tag catalogue (the tag filter). They appear together once all answered, so none of them
   // shifts another one later, and once shown they stay.
@@ -716,11 +717,16 @@ export const RecordsPage = (props: Partial<ModulePageProps>) => {
       resources={merchandiseI18nResources}
       supportedLanguages={['en', 'cs']}
     >
-      <RecordsPageContent
-        context={props.context}
-        key={`${productScope(props.context) ?? ''}|${location}`}
-        legalEntityId={legalEntityOf(props)}
-      />
+      <TagCatalogScope kind="product">
+        {(productTagCatalog) => (
+          <RecordsPageContent
+            context={props.context}
+            key={`${productScope(props.context) ?? ''}|${location}`}
+            legalEntityId={legalEntityOf(props)}
+            productTagCatalog={productTagCatalog}
+          />
+        )}
+      </TagCatalogScope>
     </FederatedI18nBoundary>
   );
 };

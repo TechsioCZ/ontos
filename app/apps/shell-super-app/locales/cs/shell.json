@@ -951,6 +951,16 @@
     },
     "agents": {
       "connections": {
+        "filters": {
+          "person": "Osoba",
+          "allPeople": "Všichni",
+          "agent": "Agent",
+          "allAgents": "Všichni",
+          "app": "Aplikace",
+          "allApps": "Všechny",
+          "status": "Stav",
+          "allStatuses": "Všechny"
+        },
         "policy": {
           "read_only": "Jen čtení",
           "approval": "Ke schválení",
@@ -1185,6 +1195,9 @@
     },
     "people": {
       "invite": "Pozvat člověka",
+      "affiliation": "Zařazení ve firmě",
+      "membershipStatus": "Stav členství",
+      "roleChange": "Změna",
       "fullName": "Jméno a příjmení",
       "tabs": "Lidé a agenti",
       "title": "Lidé a role",
@@ -1233,6 +1246,14 @@
       }
     },
     "agentPlatform": {
+      "filters": {
+        "agent": "Agent",
+        "allAgents": "Všichni agenti",
+        "module": "Modul",
+        "allModules": "Všechny moduly",
+        "outcome": "Výsledek",
+        "allOutcomes": "Vše"
+      },
       "approvals": {
         "note": "Poznámka k rozhodnutí (nepovinná)",
         "notePlaceholder": "Např. ověřeno s obchodníkem",

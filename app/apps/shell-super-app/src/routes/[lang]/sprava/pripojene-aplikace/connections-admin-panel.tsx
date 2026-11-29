@@ -1,3 +1,4 @@
+import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import {
   AgentAccessClientIdSchema,
@@ -232,6 +233,7 @@ const ConnectionRevokeDialog = ({
   readonly closeRevoke: () => void;
   readonly target: ConnectionSummary | undefined;
 }) => {
+  const { t } = useModernI18n();
   const submitRevoke = useAtomSet(revokeForm.submit);
   const busy = useAtomValue(revokeForm.submit).waiting;
   return (
@@ -267,7 +269,11 @@ const ConnectionRevokeDialog = ({
           key={target.grantId}
           translateMessage={shownAsIs}
         >
-          <revokeForm.reason label="Důvod odpojení" maxLength={CONNECTION_REVOKE_REASON_MAX} rows={3} />
+          <revokeForm.reason
+            label={t('shell.agents.connections.list.reason')}
+            maxLength={CONNECTION_REVOKE_REASON_MAX}
+            rows={3}
+          />
           <FormRootError form={revokeForm} />
         </FormRoot>
       )}
@@ -276,6 +282,7 @@ const ConnectionRevokeDialog = ({
 };
 
 export const ConnectionsAdminPanel = () => {
+  const { t } = useModernI18n();
   const { defaultValues, filter, routeKey, setReady, targetGrantId } = useConnectionFilter();
   const [notice, setNotice] = useState('');
   const [target, setTarget] = useState<ConnectionSummary | undefined>();
@@ -391,29 +398,29 @@ export const ConnectionsAdminPanel = () => {
             { label: 'Všichni', value: '' },
             ...filterOptions.people.map((person) => ({ label: person.displayName, value: person.principalId })),
           ]}
-          label="Osoba"
-          placeholder="Všichni"
+          label={t('shell.agents.connections.filters.person')}
+          placeholder={t('shell.agents.connections.filters.allPeople')}
         />
         <filterForm.actingPrincipalId
           items={[
             { label: 'Všichni', value: '' },
             ...filterOptions.agents.map((agent) => ({ label: agent.displayName, value: agent.principalId })),
           ]}
-          label="Agent"
-          placeholder="Všichni"
+          label={t('shell.agents.connections.filters.agent')}
+          placeholder={t('shell.agents.connections.filters.allAgents')}
         />
         <filterForm.clientId
           items={[
             { label: 'Všechny', value: '' },
             ...filterOptions.clients.map((client) => ({ label: client.name, value: client.clientId })),
           ]}
-          label="Aplikace"
-          placeholder="Všechny"
+          label={t('shell.agents.connections.filters.app')}
+          placeholder={t('shell.agents.connections.filters.allApps')}
         />
         <filterForm.status
           items={[{ label: 'Všechny', value: '' }, ...statusOptions]}
-          label="Stav"
-          placeholder="Všechny"
+          label={t('shell.agents.connections.filters.status')}
+          placeholder={t('shell.agents.connections.filters.allStatuses')}
         />
       </FormRoot>
 

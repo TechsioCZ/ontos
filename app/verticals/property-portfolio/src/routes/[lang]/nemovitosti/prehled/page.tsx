@@ -599,11 +599,11 @@ const OverviewSearch = ({
         translateMessage={(message) => t(message)}
       >
         <overviewSearchForm.query
-          label="Nemovitost, jednotka, smlouva, nájem, faktura nebo úkol"
+          label={t('property-portfolio.overview.searchLabel')}
           placeholder={t('property-portfolio.overview.searchPlaceholder')}
           type="search"
         />
-        <overviewSearchForm.includeClosed label="Zahrnout ukončené a archivované" />
+        <overviewSearchForm.includeClosed label={t('property-portfolio.overview.includeEndedAndArchived')} />
       </FormRoot>
       {hits.map((hit) => (
         <Link className={attentionClass} href={hit.href} key={hit.id} size="current">

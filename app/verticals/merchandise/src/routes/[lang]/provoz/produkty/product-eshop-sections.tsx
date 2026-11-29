@@ -160,6 +160,7 @@ export const RestoreSection = ({
   product,
   revision,
 }: Omit<ArchiveSectionProps, 'onArchived'>) => {
+  const { t } = useModernI18n();
   const failure = useCommandFailure();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -180,7 +181,7 @@ export const RestoreSection = ({
     );
   };
   return (
-    <SectionCard title="Archivovaný produkt">
+    <SectionCard title={t('merchandise.ui.archivedProduct')}>
       <p className="text-fg-secondary text-sm">
         {archive === undefined
           ? 'Produkt je archivovaný.'

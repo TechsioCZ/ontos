@@ -183,12 +183,12 @@ const PeopleEditor = ({
         >
           <p>{person.displayName}</p>
           {kind === 'human' ? (
-            <membershipForm.affiliation items={affiliations} label="Zařazení ve firmě" />
+            <membershipForm.affiliation items={affiliations} label={t('shell.people.affiliation')} />
           ) : (
             <p>AI agent nemá zaměstnanecké ani externí zařazení.</p>
           )}
           {editor.kind === 'membership' ? (
-            <membershipForm.status items={membershipStatuses} label="Stav členství" />
+            <membershipForm.status items={membershipStatuses} label={t('shell.people.membershipStatus')} />
           ) : null}
           <p className="text-fg-secondary text-sm">
             Zařazení ve firmě a stav členství jsou organizační údaje: neurčují práva a jejich změna sama neodebere

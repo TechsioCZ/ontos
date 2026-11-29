@@ -258,6 +258,7 @@
       "communicationSummary": "Communication summary",
       "communicationPlaceholder": "For example, arranging a unit handover date",
       "title": "Contacts and relationship history",
+      "includeArchived": "Include archived records",
       "directoryTitle": "Tenants, prospects and contacts",
       "search": "Search for a counterparty or contact",
       "detailsTitle": "Counterparty details",

@@ -142,6 +142,7 @@ const RolePicker = ({
   readonly person: Person;
   readonly roles: readonly AccessRoleChoice[];
 }) => {
+  const { t } = useModernI18n();
   const roleId = useAtomValue(chosenRoleId);
   const operation = useAtomValue(chosenOperation);
   const setRoleId = useAtomSet(roleIdField.setValue);
@@ -161,8 +162,8 @@ const RolePicker = ({
           label: `${role.name}${operation === 'revoke' && !revocable(role) ? ' (nepřiřazena)' : ''}`,
           value: role.roleId,
         }))}
-        label="Role"
-        placeholder="Vyberte roli"
+        label={t('shell.accessAdmin.people.role')}
+        placeholder={t('shell.accessAdmin.role.chooseRole')}
       />
       {roles.length === 0 ? (
         <StatusText status="warning">V tomto rozsahu není žádná role. Role založíte v části Přístup → Role.</StatusText>
@@ -243,7 +244,7 @@ export const PersonRoleEditor = ({
         >
           <p>{person.displayName}</p>
           <RolePicker access={access} person={person} roles={roles} />
-          <personRoleForm.operation items={operations} label="Změna" />
+          <personRoleForm.operation items={operations} label={t('shell.people.roleChange')} />
           <personRoleForm.reason
             label={t('shell.people.changeReason')}
             maxLength={500}

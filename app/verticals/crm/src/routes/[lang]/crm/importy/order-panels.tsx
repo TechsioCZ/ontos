@@ -155,7 +155,7 @@ const DecisionForm = ({
   readonly id: string;
   readonly intro: ReactNode;
 }) => {
-  const { language } = useModernI18n();
+  const { language, t } = useModernI18n();
   const { reasons } = Option.getOrElse(useAtomValue(form.values), () => noReasons);
   const setValues = useAtomSet(form.setValues);
   const reason = reasons[id] ?? '';
@@ -167,7 +167,7 @@ const DecisionForm = ({
         autoComplete="off"
         entry={id}
         id={id}
-        label="Důvod (uloží se do historie)"
+        label={t('crm.ciWorkflow.decisionReason')}
         maxLength={2000}
         required
         requiredLabel={requiredLabelFor(language)}

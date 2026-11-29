@@ -49,6 +49,7 @@ import { Effect, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
 import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { AssignTagActionForbiddenProblemSchema } from '../../shared/apis/assign-tag-action.ts';
 import { UnassignTagActionForbiddenProblemSchema } from '../../shared/apis/unassign-tag-action.ts';
 import { TagIdSchema } from '../../shared/apis/records.ts';
@@ -65,8 +66,18 @@ import { tagColorClass } from '../tags/tag-colors.ts';
 import { TagI18n } from '../tags/tag-i18n.tsx';
 
 export type { TagCallFailure, TagsStatus } from '../tags/tag-access.ts';
-export { useTagCatalog } from '../tags/tag-catalog.ts';
 export type { TagCatalog } from '../tags/tag-catalog.ts';
+
+export interface TagCatalogScopeProps {
+  readonly children: (catalog: TagCatalog) => ReactNode;
+  readonly kind: SubjectKind;
+}
+
+/** Gives a host page the owner's shared catalog state without publishing its client hook. Adds no DOM. */
+export const TagCatalogScope = ({ children, kind }: TagCatalogScopeProps) => {
+  const catalog = useTagCatalog(kind, true);
+  return <>{children(catalog)}</>;
+};
 
 const bulkModeValues = Schema.Literals(['add', 'remove']);
 type BulkMode = typeof bulkModeValues.Type;

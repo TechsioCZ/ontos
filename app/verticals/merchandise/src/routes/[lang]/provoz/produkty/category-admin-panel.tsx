@@ -65,6 +65,7 @@ const PickerThumbnail = ({ image, productId }: { readonly image: string; readonl
 
 /** Picks an uploaded product photo (a 'media:' gallery ref) and returns its same-origin /obrazky path. */
 const CategoryImagePicker = ({ onPick }: { readonly onPick: (src: string) => void }) => {
+  const { t } = useModernI18n();
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<ProductRecord | null>(null);
   const [state, setState] = useState<ProductRecordState>({ status: 'idle' });
@@ -90,11 +91,11 @@ const CategoryImagePicker = ({ onPick }: { readonly onPick: (src: string) => voi
       <ProductSearchCombobox
         errorMessage="Hledání selhalo."
         id="category-image-product"
-        label="Produkt s nahranými fotkami"
+        label={t('merchandise.ui.productWithPhotos')}
         loadingMessage="Hledám…"
         noResultsMessage="Nic nenalezeno."
         onSelect={select}
-        placeholder="Název nebo kód produktu"
+        placeholder={t('merchandise.ui.productNameOrCode')}
         retryLabel="Zkusit znovu"
         selected={picked}
       />
@@ -109,7 +110,7 @@ const CategoryImagePicker = ({ onPick }: { readonly onPick: (src: string) => voi
             const src = `/obrazky/${encodeURIComponent(state.product.id)}/${ref.slice('media:'.length)}`;
             return (
               <Button
-                aria-label="Použít tuto fotku"
+                aria-label={t('merchandise.ui.usePhoto')}
                 className="h-20 w-20 overflow-hidden rounded border border-border-secondary"
                 composition
                 key={ref}
@@ -360,7 +361,7 @@ const CategoryEditor = ({
       <categoryForm.slug
         helpText="Adresa stránky kategorie v e-shopu (/kategorie/…). Po změně přestane platit stará adresa."
         id="category-slug"
-        label="Adresa (slug)"
+        label={t('merchandise.ui.categorySlug')}
         maxLength={200}
         name="slug"
         {...fieldVerdict(slugError !== undefined, 'Jen malá písmena bez diakritiky, číslice a pomlčky')}
@@ -370,12 +371,12 @@ const CategoryEditor = ({
         errorMessage="Kategorie se nepodařilo načíst."
         helpText={draft.parent === null ? 'Kořen (hlavní kategorie).' : `Pod: ${draft.parent.trail}`}
         id="category-parent"
-        label="Nadřazená kategorie"
+        label={t('merchandise.ui.parentCategory')}
         loadingMessage="Načítám kategorie…"
         moreMessage={(shown, total) => `Zobrazeno ${shown} z ${total} kategorií. Upřesněte hledání.`}
         noResultsMessage="Žádná kategorie neodpovídá hledání."
         onSelect={setParent}
-        placeholder="Hledat nadřazenou kategorii"
+        placeholder={t('merchandise.ui.searchParentCategory')}
         retryLabel="Zkusit znovu"
         selected={
           draft.parent === null
@@ -404,12 +405,17 @@ const CategoryEditor = ({
       <categoryForm.imageSrc
         helpText="Akros zobrazí jen cestu začínající /…, https adresu na www.akros.cz/data/ nebo hostitele z STOREFRONT_IMAGE_HOSTS; jinou adresu vynechá. Tlačítko Vybrat z fotek produktu vloží cestu /obrazky/… k nahrané fotce; funguje, dokud je ten produkt zveřejněný."
         id="category-image-src"
-        label="Obrázek kategorie (adresa)"
+        label={t('merchandise.ui.categoryImageUrl')}
         maxLength={500}
         name="imageSrc"
       />
       <CategoryImagePicker onPick={setImageSrc} />
-      <categoryForm.imageAlt id="category-image-alt" label="Popis obrázku" maxLength={300} name="imageAlt" />
+      <categoryForm.imageAlt
+        id="category-image-alt"
+        label={t('merchandise.ui.imageDescription')}
+        maxLength={300}
+        name="imageAlt"
+      />
       <categoryForm.positionText
         id="category-position"
         inputMode="numeric"
@@ -503,7 +509,7 @@ const useSlugFollowingName = () => {
 };
 
 const CategoryCreateFields = ({ onCancel, onCreated, revision }: CategoryCreateFormProps) => {
-  const { language } = useModernI18n();
+  const { language, t } = useModernI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useSlugFollowingName();
@@ -546,7 +552,7 @@ const CategoryCreateFields = ({ onCancel, onCreated, revision }: CategoryCreateF
       <h3 className="font-semibold text-sm">Nová kategorie</h3>
       <newCategoryForm.name
         id="new-category-name"
-        label="Název"
+        label={t('merchandise.ui.name')}
         maxLength={200}
         name="newCategoryName"
         required
@@ -555,7 +561,7 @@ const CategoryCreateFields = ({ onCancel, onCreated, revision }: CategoryCreateF
       <newCategoryForm.slug
         helpText="Adresa v e-shopu; po vytvoření ji nelze změnit."
         id="new-category-slug"
-        label="Adresa (slug)"
+        label={t('merchandise.ui.categorySlug')}
         maxLength={200}
         name="newCategorySlug"
         {...fieldVerdict(!categorySlugValid(slug), 'Jen malá písmena bez diakritiky, číslice a pomlčky')}
@@ -564,12 +570,12 @@ const CategoryCreateFields = ({ onCancel, onCreated, revision }: CategoryCreateF
         errorMessage="Kategorie se nepodařilo načíst."
         helpText="Prázdné = hlavní kategorie. Po vytvoření nelze změnit."
         id="new-category-parent"
-        label="Nadřazená kategorie"
+        label={t('merchandise.ui.parentCategory')}
         loadingMessage="Načítám kategorie…"
         moreMessage={(shown, total) => `Zobrazeno ${shown} z ${total} kategorií. Upřesněte hledání.`}
         noResultsMessage="Žádná kategorie neodpovídá hledání."
         onSelect={setParent}
-        placeholder="Hledat nadřazenou kategorii"
+        placeholder={t('merchandise.ui.searchParentCategory')}
         retryLabel="Zkusit znovu"
         selected={
           draft.parent === null
@@ -579,14 +585,14 @@ const CategoryCreateFields = ({ onCancel, onCreated, revision }: CategoryCreateF
       />
       <newCategoryForm.heading
         id="new-category-heading"
-        label="Nadpis stránky (prázdné = název)"
+        label={t('merchandise.ui.categoryHeadingOrName')}
         maxLength={300}
         name="newCategoryHeading"
       />
       <newCategoryForm.positionText
         id="new-category-position"
         inputMode="numeric"
-        label="Pořadí mezi sourozenci"
+        label={t('merchandise.ui.siblingOrder')}
         name="newCategoryPosition"
       />
       <newCategoryForm.published name="newCategoryPublished">Zobrazit v navigaci e-shopu</newCategoryForm.published>

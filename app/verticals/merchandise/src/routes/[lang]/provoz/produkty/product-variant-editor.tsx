@@ -1,6 +1,7 @@
 // Per-variant storefront details: parameters (Akros filters), image (any photo of the product's photo library, picked
 // by its thumbnail, or a new upload), labels, unit, order minimum and package, quantity tiers, description, weight and
 // the struck-through price. Its inputs are the fields of the variant's row in the Varianty tab's form.
+import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
@@ -220,6 +221,7 @@ const ParameterRows = ({
   idPrefix,
   onChange,
 }: Pick<VariantDetailEditorProps, 'disabled' | 'draft' | 'idPrefix' | 'onChange'>) => {
+  const { t } = useModernI18n();
   let nextParameterKey = 0;
   for (const parameter of draft.parameters) {
     nextParameterKey = Math.max(nextParameterKey, parameter.key + 1);
@@ -235,7 +237,7 @@ const ParameterRows = ({
           <variantsFields.rows.parameters
             disabled={disabled}
             id={`${idPrefix}-param-label-${parameter.key}`}
-            label="Název parametru"
+            label={t('merchandise.ui.parameterName')}
             name={`${idPrefix}-param-label-${parameter.key}`}
             size="sm"
             {...parameterPart(parameter.key, 'label')}
@@ -243,7 +245,7 @@ const ParameterRows = ({
           <variantsFields.rows.parameters
             disabled={disabled}
             id={`${idPrefix}-param-value-${parameter.key}`}
-            label="Hodnota"
+            label={t('merchandise.ui.value')}
             name={`${idPrefix}-param-value-${parameter.key}`}
             size="sm"
             {...parameterPart(parameter.key, 'value')}
@@ -251,7 +253,7 @@ const ParameterRows = ({
           <variantsFields.rows.parameters
             disabled={disabled}
             id={`${idPrefix}-param-unit-${parameter.key}`}
-            label="Jednotka"
+            label={t('merchandise.ui.unit')}
             name={`${idPrefix}-param-unit-${parameter.key}`}
             size="sm"
             {...parameterPart(parameter.key, 'unit')}
@@ -391,6 +393,7 @@ const VariantTierRows = ({
 
 /** The detail editor of one variant; it renders inside the `Item` of the variant's row in the tab's form. */
 export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
+  const { t } = useModernI18n();
   const { disabled, idPrefix } = props;
   return (
     <div className="flex flex-col gap-200 p-200">
@@ -409,7 +412,7 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           helpText="Zároveň násobek, po kterém se varianta objednává. Prázdné = 1."
           id={`${idPrefix}-minimum`}
           inputMode="decimal"
-          label="Minimální odběr"
+          label={t('merchandise.ui.minimumOrderQuantity')}
           name={`${idPrefix}-minimum`}
           size="sm"
         />
@@ -417,14 +420,14 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           disabled={disabled}
           id={`${idPrefix}-package`}
           inputMode="decimal"
-          label="Počet v balení"
+          label={t('merchandise.ui.unitsPerPack')}
           name={`${idPrefix}-package`}
           size="sm"
         />
         <variantsFields.rows.unit
           disabled={disabled}
           id={`${idPrefix}-unit`}
-          label="Jednotka"
+          label={t('merchandise.pages.products.fields.unit')}
           name={`${idPrefix}-unit`}
           size="sm"
         />
@@ -432,7 +435,7 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           disabled={disabled}
           helpText="Jednotka zobrazená v e-shopu, má přednost před jednotkou."
           id={`${idPrefix}-source-unit`}
-          label="Jednotka v e-shopu"
+          label={t('merchandise.ui.storefrontUnit')}
           name={`${idPrefix}-source-unit`}
           size="sm"
         />
@@ -441,7 +444,7 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           helpText="0 nebo prázdné = neuvádět."
           id={`${idPrefix}-weight`}
           inputMode="numeric"
-          label="Hmotnost (g)"
+          label={t('merchandise.pages.products.fields.weightGrams')}
           name={`${idPrefix}-weight`}
           size="sm"
         />
@@ -450,7 +453,7 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           helpText="Prázdné = žádná."
           id={`${idPrefix}-original-price`}
           inputMode="decimal"
-          label="Původní cena s DPH (přeškrtnutá, Kč)"
+          label={t('merchandise.ui.originalGrossPriceCzk')}
           name={`${idPrefix}-original-price`}
           size="sm"
         />
@@ -458,7 +461,7 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
       <variantsFields.rows.description
         disabled={disabled}
         id={`${idPrefix}-description`}
-        label="Popis varianty"
+        label={t('merchandise.ui.variantDescription')}
         maxLength={2000}
         name={`${idPrefix}-description`}
       />

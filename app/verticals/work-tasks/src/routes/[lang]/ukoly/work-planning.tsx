@@ -383,7 +383,7 @@ export const ProjectEditor = ({
                             label={t('work-tasks.planning.milestoneDueDate')}
                             type="date"
                           />
-                          <projectForm.milestones.completed label="Dokončeno" />
+                          <projectForm.milestones.completed label={t('work-tasks.planning.milestoneCompleted')} />
                           <Button disabled={busy} onClick={remove} severity="secondary" size="sm" type="button">
                             Odebrat milník
                           </Button>
