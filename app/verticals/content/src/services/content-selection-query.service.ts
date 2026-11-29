@@ -16,6 +16,7 @@ import { readSelectionKey } from '../database/selection-key-columns.ts';
 /** Exact matches only; an absent member narrows nothing. */
 export interface SelectionFilter {
   readonly language?: string | undefined;
+  readonly subjectKey?: string | undefined;
   readonly target?: ContentScope | undefined;
   readonly useKey?: string | undefined;
 }
@@ -24,14 +25,19 @@ interface KeyColumns {
   readonly channel: AnyPgColumn;
   readonly language: AnyPgColumn;
   readonly storefrontAppId: AnyPgColumn;
+  readonly subjectKey: AnyPgColumn;
   readonly targetKind: AnyPgColumn;
   readonly useKey: AnyPgColumn;
 }
 
-const matching = (columns: KeyColumns, { language, target, useKey }: SelectionFilter): readonly (SQL | undefined)[] => {
+const matching = (
+  columns: KeyColumns,
+  { language, subjectKey, target, useKey }: SelectionFilter,
+): readonly (SQL | undefined)[] => {
   const named = target === undefined ? undefined : scopeColumns(target);
   return [
     useKey === undefined ? undefined : eq(columns.useKey, useKey),
+    subjectKey === undefined ? undefined : eq(columns.subjectKey, subjectKey),
     language === undefined ? undefined : eq(columns.language, language),
     ...(named === undefined
       ? []

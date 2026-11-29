@@ -9,14 +9,16 @@ import { ContentIdSchema } from '../domain/identity.ts';
 import { ContentLanguageSchema } from '../domain/language.ts';
 import { ContentScopeSchema } from '../domain/scope.ts';
 import { SelectionChoiceSchema } from '../domain/selection.ts';
+import { SubjectKeySchema } from '../domain/subject.ts';
 import { ContentUseSchema, UseKeySchema } from '../domain/use.ts';
 
 /** Determinations, and events, per page of the selection list. */
 export const SELECTION_PAGE_LIMIT = 100;
 
 /**
- * The determinations of the Tenant and their history, both narrowed by the same exact filters. `use` and `target`
- * match exactly: no broader target covers a narrower one.
+ * The determinations of the Tenant and their history, both narrowed by the same exact filters. A use is its `useKey`
+ * and `subjectKey` (empty for a use without a subject). A `target` matches exactly: no broader target covers a
+ * narrower one.
  */
 export const ContentSelectionListRequestSchema = Schema.Struct({
   /** Only events after this change position; absent from the beginning. */
@@ -26,6 +28,7 @@ export const ContentSelectionListRequestSchema = Schema.Struct({
   limit: Schema.optionalKey(
     Schema.Finite.check(Schema.isInt(), Schema.isBetween({ maximum: SELECTION_PAGE_LIMIT, minimum: 1 })),
   ),
+  subjectKey: Schema.optionalKey(SubjectKeySchema),
   target: Schema.optionalKey(ContentScopeSchema),
   useKey: Schema.optionalKey(UseKeySchema),
 });

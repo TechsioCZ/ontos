@@ -1,5 +1,6 @@
 import { ReadHandlerNotFound } from '@app/core-runtime';
 import type { ContentScope } from '@app/content-contracts/scope';
+import { subjectKeyOf } from '@app/content-contracts/subject';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -272,6 +273,7 @@ describe('Content selection list on native PostgreSQL', () => {
           .pipe(Effect.provide(storefrontAnswers('ELIGIBLE')));
       yield* determine(shop('shop-cz'), 'product-marketing');
       yield* determine(shop('shop-sk'), 'product-marketing');
+      yield* model.select({ choice: 'NONE', useKey: 'product-marketing' });
 
       const listed = yield* model.actions.read(contentSelectionListRead, { target: shop('shop-cz') });
 
@@ -288,6 +290,23 @@ describe('Content selection list on native PostgreSQL', () => {
       expect(listed.events.map(({ target, use }) => ({ target, use }))).toEqual([
         { target: shop('shop-cz'), use: { subject, useKey: 'product-marketing' } },
       ]);
+
+      // A use is its key and its subject: the same key without a subject is another use, named by the empty key.
+      const withSubject = yield* model.actions.read(contentSelectionListRead, {
+        subjectKey: subjectKeyOf(subject),
+        useKey: 'product-marketing',
+      });
+      expect(withSubject.selections.map(({ use }) => use)).toEqual([
+        { subject, useKey: 'product-marketing' },
+        { subject, useKey: 'product-marketing' },
+      ]);
+      expect(withSubject.events).toHaveLength(2);
+      const without = yield* model.actions.read(contentSelectionListRead, {
+        subjectKey: '',
+        useKey: 'product-marketing',
+      });
+      expect(without.selections.map(({ use }) => use)).toEqual([{ useKey: 'product-marketing' }]);
+      expect(without.events).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
