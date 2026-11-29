@@ -148,7 +148,7 @@ describe('concurrent drafting and publication on native PostgreSQL', () => {
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('never makes a withdrawal wait for or conflict with drafting', () =>
+  it.live('never lets drafting make an urgent withdrawal conflict', () =>
     Effect.gen(function* drafting() {
       const model = yield* newModel();
       const { page, second } = yield* contested(model);

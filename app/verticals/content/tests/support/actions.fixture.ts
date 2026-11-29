@@ -59,6 +59,8 @@ export interface ContentActions {
     ReadCoreError | DomainErrorSchema['Type'],
     Exclude<Requirements, Layer.Success<LiveFixture['layer']>> | SecureRandom.SecureRandom
   >;
+  /** The next Action runs, but its transaction fails right before commit. */
+  readonly rollBackNextAction: () => void;
   /** Runs one Action as the fixture's manager. A fresh idempotency key unless a retry names one. */
   readonly run: <
     PayloadSchema extends Schema.ConstraintDecoder<unknown>,
@@ -136,6 +138,7 @@ const acquireContentActions = Effect.fn('ContentTest.actions')(function* content
     loseNextAcknowledgement: () => fixture.faultNextTransaction('lost-ack'),
     principalId: fixture.manager.principalId,
     read,
+    rollBackNextAction: () => fixture.faultNextTransaction('rollback'),
     run,
     tenantId: fixture.tenantId,
   };

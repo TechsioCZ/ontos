@@ -199,6 +199,28 @@ describe('publication and withdrawal on native PostgreSQL', () => {
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live('emits no signal and keeps no publication when the Action transaction does not commit', () =>
+    Effect.gen(function* rolledBack() {
+      const model = yield* newModel();
+      const variant = yield* model.variantOf();
+      const [productId, key] = yield* Effect.all([nextId, nextId]);
+      const bound = yield* saveDocument(model, variant, boundDocument(model.tenantId, productId));
+      const before = yield* model.variantRow(variant.variantId);
+
+      model.actions.rollBackNextAction();
+      const failed = yield* Effect.flip(model.publish(variant, bound.revisionId, 0, key));
+
+      expect(failed).toMatchObject({ code: 'action_transaction_failed' });
+      expect(yield* model.variantRow(variant.variantId)).toEqual(before);
+      expect(yield* model.publicationsOf(variant.variantId)).toEqual([]);
+      expect(yield* model.feed).toEqual([]);
+      expect(yield* model.signals).toEqual([]);
+      // The same intent then takes effect once, with both signals at the first positions.
+      expect(yield* model.publish(variant, bound.revisionId, 0, key)).toMatchObject({ changePosition: 1 });
+      expect((yield* model.signals).map(({ topic }) => topic)).toEqual([PUBLICATION_TOPIC, BINDING_TOPIC]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live('answers a revision or variant outside the named chain like a missing one', () =>
     Effect.gen(function* chain() {
       const model = yield* newModel();
