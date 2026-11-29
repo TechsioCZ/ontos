@@ -200,6 +200,69 @@ it.live('applies CATEGORY rules only to a classification Catalog can prove', () 
   ),
 );
 
+/** Everything the ledger holds for one Tenant, as stored. */
+const ledger = (databases: GuestVisibilityDatabases, fixture: GuestVisibilityFixture) =>
+  databases.admin
+    .execute<{ readonly record: string }>(
+      sql`select to_jsonb(evidence)::text as record from assortment.assortment_decision_evidence as evidence
+          where tenant_id = ${fixture.tenantId} order by recorded_at`,
+      'objects',
+    )
+    .pipe(
+      Effect.map((rows) => rows.map(({ record }) => record)),
+      Effect.orDie,
+    );
+
+it.live('records each distinct set of decision facts once, however often it is requested', () =>
+  Effect.scoped(
+    Effect.gen(function* boundedEvidence() {
+      const databases = yield* connections;
+      const fixture = guestVisibilityFixture(databases);
+      const id = productId();
+      const ask = (world: Partial<OwnerWorld> = {}) => detail(fixture, worldOf(ownerWorld(world)), id);
+      yield* fixture.bind({ effect: 'ALLOW' });
+
+      // Repeats, one after another and at once, add nothing and change nothing.
+      yield* ask();
+      const first = yield* ledger(databases, fixture);
+      expect(first).toHaveLength(1);
+      yield* ask();
+      yield* Effect.all([ask(), ask(), ask(), ask()], { concurrency: 'unbounded' });
+      expect(yield* ledger(databases, fixture)).toEqual(first);
+
+      // A changed owner proof is a new record beside the old one.
+      yield* ask({ marketRevision: 2 });
+      const second = yield* ledger(databases, fixture);
+      expect(second).toHaveLength(2);
+      expect(second.slice(0, 1)).toEqual(first);
+      // The original facts again are the original record.
+      yield* ask();
+      expect(yield* ledger(databases, fixture)).toEqual(second);
+
+      // Any policy change is a new fence generation, so a new record, even when the outcome stays.
+      yield* fixture.bind({ channel: 'B2B', effect: 'DENY' });
+      expect(yield* ask()).toMatchObject({ outcome: 'DISCLOSABLE' });
+      const third = yield* ledger(databases, fixture);
+      expect(third).toHaveLength(3);
+      expect(third.slice(0, 2)).toEqual(second);
+
+      // A changed outcome is a new record and no earlier one is reinterpreted.
+      const deny = yield* fixture.bind({ effect: 'DENY', selector: { productId: id } });
+      expect(yield* ask()).toEqual({ outcome: 'NOT_DISCLOSABLE' });
+      yield* deny.end();
+      expect(yield* ask()).toMatchObject({ outcome: 'DISCLOSABLE' });
+      expect((yield* evidenceRows(databases, fixture)).map(({ outcome }) => outcome)).toEqual([
+        'ELIGIBLE',
+        'ELIGIBLE',
+        'ELIGIBLE',
+        'INELIGIBLE',
+        'ELIGIBLE',
+      ]);
+      expect((yield* ledger(databases, fixture)).slice(0, 3)).toEqual(third);
+    }),
+  ),
+);
+
 // Each change lands after the attempt observed that owner and before the attempt revalidates it.
 const ownerChanges = [
   { change: { applicationRevision: 2 }, during: 'classification-observe', field: 'applicationRevision' },

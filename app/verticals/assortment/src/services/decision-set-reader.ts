@@ -237,6 +237,19 @@ export const assertQueryScope = Effect.fn('AssortmentDecisionSetReader.assertQue
   return true;
 });
 
+/** The proof identity of one set: what was asked, every row of the answer, and the Tenant fence generation. */
+export const decisionSetProofRef = Effect.fn('AssortmentDecisionSetReader.decisionSetProofRef')(
+  function* decisionSetProofRef(input: Parameters<typeof decisionSetProofResourceId>[0], tenantId: string) {
+    const resourceId = yield* decisionSetProofResourceId(input).pipe(Effect.mapError(unavailable));
+    return yield* decode(DecisionSetProofRefSchema, {
+      moduleId: assortmentOwnerModule,
+      resourceId,
+      resourceType: 'commerce.assortment.decision-set-proof',
+      tenantId,
+    });
+  },
+);
+
 const proofRefFor = Effect.fn('AssortmentDecisionSetReader.proofRefFor')(function* proofRefFor(
   fenceToken: string,
   query: AssortmentDecisionSetQueryV1,
@@ -245,17 +258,7 @@ const proofRefFor = Effect.fn('AssortmentDecisionSetReader.proofRefFor')(functio
   const encodedQuery = yield* Schema.encodeUnknownEffect(Schema.toCodecJson(AssortmentDecisionSetQueryV1Schema))(
     query,
   ).pipe(Effect.mapError(unavailable));
-  const resourceId = yield* decisionSetProofResourceId({
-    fenceToken,
-    query: encodedQuery,
-    rows: materialRows,
-  }).pipe(Effect.mapError(unavailable));
-  return yield* decode(DecisionSetProofRefSchema, {
-    moduleId: assortmentOwnerModule,
-    resourceId,
-    resourceType: 'commerce.assortment.decision-set-proof',
-    tenantId: query.tenantId,
-  });
+  return yield* decisionSetProofRef({ fenceToken, query: encodedQuery, rows: materialRows }, query.tenantId);
 });
 
 const selectorForKind = (
@@ -796,17 +799,15 @@ export const materializeOrdinaryCandidate = Effect.fn('AssortmentDecisionSetRead
   },
 );
 
-/** The complete ordinary set of one exact query, proved by the locked fence and its materialized rows. */
+/** The complete ordinary set of one exact query, proved by its materialized rows under one proof. */
 export const ordinaryDecisionSet = Effect.fn('AssortmentDecisionSetReader.ordinaryDecisionSet')(
   function* ordinaryDecisionSet(
     query: AssortmentOrdinaryCandidateQueryV1,
-    fenceToken: string,
+    proofRef: typeof DecisionSetProofRefSchema.Type,
     materialized: readonly Effect.Success<ReturnType<typeof materializeOrdinaryCandidate>>[],
   ) {
     const candidates = materialized.map(({ candidate }) => candidate);
     const factCurrentnessRefs = materialized.flatMap(({ factRefs: candidateFactRefs }) => candidateFactRefs);
-    const materialRows = materialized.map(({ materialRow }) => materialRow);
-    const proofRef = yield* proofRefFor(fenceToken, query, materialRows);
     const completeness = yield* decode(AssortmentSetCompletenessEvidenceSchema, {
       ...ASSORTMENT_ORDINARY_CANDIDATE_SET,
       proof: { evidenceRef: proofRef, ownerModuleId: assortmentOwnerModule },
@@ -858,7 +859,12 @@ const readOrdinaryCandidates = Effect.fn('AssortmentDecisionSetReader.readOrdina
     const materialized = yield* Effect.forEach(rows, (row) => materializeOrdinaryCandidate(query, row), {
       concurrency: 1,
     });
-    return yield* ordinaryDecisionSet(query, fenceToken, materialized);
+    const proofRef = yield* proofRefFor(
+      fenceToken,
+      query,
+      materialized.map(({ materialRow }) => materialRow),
+    );
+    return yield* ordinaryDecisionSet(query, proofRef, materialized);
   },
 );
 

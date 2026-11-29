@@ -302,19 +302,55 @@ const recordGuestVisibilityDecisionEvidence = defineScopedRoutine({
   schema: 'assortment',
 });
 
-/** Appends anonymous VISIBILITY evidence through the owner routine, inside the caller's own transaction. */
+const withoutOperationTime = <Context extends { readonly operationTime: DateTime.Utc }>({
+  operationTime: _operationTime,
+  ...rest
+}: Context) => rest;
+
+/**
+ * The identity of everything a decision rests on and states, apart from the instant it was asked at: request, outcome,
+ * candidates and every fact and set proof. Any change among them is another identity.
+ */
+const decisionFactsFingerprint = (request: AssortmentDecisionRequest, decision: AssortmentGovernedDecision) => {
+  const { evidence } = decision;
+  return assortmentMeaningFingerprint({
+    decision:
+      evidence === undefined
+        ? decision
+        : {
+            ...decision,
+            evidence: {
+              ...withoutOperationTime(evidence),
+              trustedContext: withoutOperationTime(evidence.trustedContext),
+            },
+          },
+    request: { ...request, trustedContext: withoutOperationTime(request.trustedContext) },
+  });
+};
+
+/**
+ * Records anonymous VISIBILITY evidence through the owner routine, inside the caller's own transaction. The ledger
+ * holds one record per distinct decision facts: deciding the same facts again answers the existing record, which keeps
+ * the operation time and `recorded_at` of the first such decision. Later repeats are not recorded.
+ */
 export const assortmentGuestVisibilityEvidenceStoreForScope = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
-): AssortmentDecisionEvidenceStore =>
-  assortmentDecisionEvidenceStoreFromInsert(
-    (record) =>
-      transaction.invoke(recordGuestVisibilityDecisionEvidence, [record]).pipe(
-        Effect.map((rows) => Option.fromUndefinedOr(rows[0]?.payload.decisionEvidenceId)),
-        Effect.mapError(unavailable),
-      ),
-    scope,
-  );
+): AssortmentDecisionEvidenceStore => ({
+  persist: (input) =>
+    assortmentDecisionEvidenceStoreFromInsert(
+      (record) =>
+        transaction
+          .invoke(recordGuestVisibilityDecisionEvidence, [
+            { ...record, materialFingerprint: decisionFactsFingerprint(requestOf(input), evidenceOf(input)) },
+          ])
+          .pipe(
+            Effect.map((rows) => Option.fromUndefinedOr(rows[0]?.payload.decisionEvidenceId)),
+            Effect.mapError(unavailable),
+          ),
+      scope,
+    ).persist(input),
+});
 
 export const assortmentDecisionEvaluationForScope = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
   makeAssortmentDecisionEvaluation({

@@ -10,7 +10,12 @@ import type {
   CatalogProductRef,
 } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
-import { assertQueryScope, materializeOrdinaryCandidate, ordinaryDecisionSet } from './decision-set-reader.ts';
+import {
+  assertQueryScope,
+  decisionSetProofRef,
+  materializeOrdinaryCandidate,
+  ordinaryDecisionSet,
+} from './decision-set-reader.ts';
 import type { OrdinaryCandidateRow } from './decision-set-reader.ts';
 
 /** A stored value as the owner routine states it. Nothing about its meaning is assumed before the checks below. */
@@ -147,9 +152,11 @@ const readState = Effect.fn('AssortmentGuestVisibilityCandidates.readState')(fun
 });
 
 /**
- * Every Current SHARED VISIBILITY Candidate of the Seller that applies in this Commercial Scope, under one fence lock
- * and one owner read, with one completeness proof per Product. The whole read fails when any Current Binding of the
- * Seller is stored in a form that cannot be compared with certainty: skipping it could drop a DENY.
+ * Every Current SHARED VISIBILITY Candidate of the Seller that applies in this Commercial Scope, in one owner read.
+ * The applicable Candidates do not depend on the Product, so they are materialized and proved once and every Product
+ * shares that set. Its proof identifies the browse context, the rows and the fence generation, not the operation time:
+ * the same facts have the same proof. The whole read fails when any Current Binding of the Seller is stored in a form
+ * that cannot be compared with certainty: skipping it could drop a DENY.
  */
 export const readAssortmentGuestVisibilityCandidatesV1 = Effect.fn('AssortmentGuestVisibilityCandidates.readV1')(
   function* readV1(transaction: ScopedTransactionExecutor, request: AssortmentGuestVisibilityCandidateRequest) {
@@ -198,11 +205,21 @@ export const readAssortmentGuestVisibilityCandidatesV1 = Effect.fn('AssortmentGu
       (binding) => materializeOrdinaryCandidate(first, candidateRow(binding)),
       { concurrency: 1 },
     );
-    const sets: readonly AssortmentCompleteOrdinaryCandidateSetV1[] = yield* Effect.forEach(
-      queries,
-      (query) => ordinaryDecisionSet(query, generation, materialized),
-      { concurrency: 1 },
+    const { operationTime: _operationTime, ...commercialContext } = trustedContext;
+    const proofRef = yield* decisionSetProofRef(
+      {
+        fenceToken: generation,
+        query: { commercialContext, decisionPurpose: 'VISIBILITY', legalEntityId: first.legalEntityId, subject },
+        rows: materialized.map(({ materialRow }) => materialRow),
+      },
+      first.tenantId,
     );
+    const set = yield* ordinaryDecisionSet(first, proofRef, materialized);
+    const sets: readonly AssortmentCompleteOrdinaryCandidateSetV1[] = queries.map((query) => ({
+      ...set,
+      completeness: { ...set.completeness, scope: { ...set.completeness.scope, target: query.target } },
+      query,
+    }));
     return sets;
   },
 );

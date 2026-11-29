@@ -48,7 +48,7 @@ const resolve = (set: AssortmentCompleteOrdinaryCandidateSetV1) => {
   return resolution.kind === 'RESOLVED' ? resolution.outcome : resolution.kind;
 };
 
-const read = (fixture: GuestVisibilityFixture, ...productIds: string[]) =>
+const readAt = (fixture: GuestVisibilityFixture, at: DateTime.Utc, productIds: readonly string[]) =>
   Effect.gen(function* readCandidates() {
     const subject = yield* Schema.decodeEffect(AssortmentGuestPurchaseContextSchema)({
       guestEvidence: {
@@ -66,10 +66,12 @@ const read = (fixture: GuestVisibilityFixture, ...productIds: string[]) =>
       readAssortmentGuestVisibilityCandidatesV1(transaction, {
         productRefs: productIds.map(fixture.productRef),
         subject,
-        trustedContext: fixture.trustedContext(operationTime),
+        trustedContext: fixture.trustedContext(at),
       }),
     );
   });
+
+const read = (fixture: GuestVisibilityFixture, ...productIds: string[]) => readAt(fixture, operationTime, productIds);
 
 const outcomes = (fixture: GuestVisibilityFixture, ...productIds: string[]) =>
   read(fixture, ...productIds).pipe(Effect.map((sets) => sets.map(resolve)));
@@ -95,8 +97,17 @@ it.live('resolves anonymous visibility from the owner routine under the runtime 
       yield* fixture.bind({ effect: 'ALLOW' });
       yield* fixture.bind({ effect: 'DENY', selector: { productId: denied } });
       expect(yield* outcomes(fixture, allowed, denied)).toEqual(['ELIGIBLE', 'INELIGIBLE']);
+      // The applicable rules do not depend on the Product: they are materialized and proved once for the request.
       const [first, second] = yield* read(fixture, allowed, denied);
-      expect(first?.completeness.evidence.proof).not.toEqual(second?.completeness.evidence.proof);
+      expect(second?.candidates).toBe(first?.candidates);
+      expect(second?.factCurrentness).toBe(first?.factCurrentness);
+      expect(second?.completeness.evidence).toBe(first?.completeness.evidence);
+      expect([first?.completeness.scope.target, second?.completeness.scope.target]).toEqual(
+        [allowed, denied].map((id) => ({ kind: 'PRODUCT', productRef: fixture.productRef(id) })),
+      );
+      // The same facts asked about at another instant are the same set.
+      const [later] = yield* readAt(fixture, DateTime.add(operationTime, { days: 1 }), [allowed]);
+      expect(later?.completeness.evidence.proof).toEqual(first?.completeness.evidence.proof);
 
       const marketNarrowed = randomUUID();
       const storefrontNarrowed = randomUUID();

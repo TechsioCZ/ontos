@@ -542,10 +542,18 @@ export const decisionEvidence = assortmentSchema.table.withRLS(
     outcome: text('outcome').notNull(),
     requestJson: jsonb('request_json').$type<Schema.Json>().notNull(),
     decisionJson: jsonb('decision_json').$type<Schema.Json>().notNull(),
+    /** Identity of the decision facts apart from the operation time; set where equal facts share one record. */
+    materialFingerprint: text('material_fingerprint'),
     recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     scopeIdentity('assortment_decision_evidence_scope_id_uk', table, table.decisionEvidenceId),
+    unique('assortment_decision_evidence_material_uk').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.materialFingerprint,
+    ),
+    check('assortment_decision_evidence_material_ck', sql`${table.materialFingerprint} ~ '^[0-9a-f]{64}$'`),
     index('assortment_decision_evidence_lookup_idx').on(table.tenantId, table.legalEntityId, table.requestFingerprint),
     check('assortment_decision_evidence_fingerprint_ck', sql`${table.requestFingerprint} ~ '^[0-9a-f]{64}$'`),
     check('assortment_decision_evidence_outcome_ck', sql`${table.outcome} in ('ELIGIBLE', 'INELIGIBLE')`),
