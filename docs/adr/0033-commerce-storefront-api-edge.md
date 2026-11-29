@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# ADR-0032: Commerce Storefront API is a stateless channel ingress
+# ADR-0033: Commerce Storefront API is a stateless channel ingress
 
 Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
 [roadmap #253, step 24](https://github.com/TechsioCZ/ontos/issues/253#issuecomment-5661414584):

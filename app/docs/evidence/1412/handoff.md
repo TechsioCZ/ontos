@@ -9,7 +9,7 @@ The record of method, path, actor, Channel, permission, owner operations, fields
 the [route inventory](../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts).
 It holds `GET /storefront/v1/context` and, for a signed-in Retail customer, profile and saved address
 reads and changes. Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md);
-decision: [ADR-0032](../../../../docs/adr/0032-commerce-storefront-api-edge.md).
+decision: [ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md).
 [Route declarations](../../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts) that
 are absent from the inventory are not mounted.
 
@@ -92,7 +92,7 @@ Stated without reproduction detail; the repository is public.
 
 ## Open product-owner questions
 
-Design decisions ([ADR-0032](../../../../docs/adr/0032-commerce-storefront-api-edge.md#open-domain-decisions)):
+Design decisions ([ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)):
 
 1. How is public Product visibility decided without Guest evidence, including for signed-in customers?
 2. How does a Customer Context consent grant authorize a Privacy Action?

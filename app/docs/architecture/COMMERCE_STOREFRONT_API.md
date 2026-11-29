@@ -2,10 +2,10 @@
 
 Mechanics of the `commerce-storefront-api` channel edge. Boundaries are owned by
 [Commerce Application Boundaries](./COMMERCE_APPLICATIONS.md), rationale by
-[ADR-0032](../../../docs/adr/0032-commerce-storefront-api-edge.md).
+[ADR-0033](../../../docs/adr/0033-commerce-storefront-api-edge.md).
 
 **Status: everything here is target design unless marked _Implemented_** (design accepted, open
-domain decisions in ADR-0032). Published routes: `GET /storefront/v1/context`, and for a signed-in
+domain decisions in ADR-0033). Published routes: `GET /storefront/v1/context`, and for a signed-in
 Retail customer the profile, saved address reads and the seven saved address changes under
 `/storefront/v1/retail-profiles/{profileId}`. The versioned record of them is
 `packages/commerce-storefront-api-contracts/src/route-inventory.ts`.

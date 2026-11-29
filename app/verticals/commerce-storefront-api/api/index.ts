@@ -28,7 +28,7 @@ import { retailAddressBookChannelIngressLive } from './ingress/retail-address-bo
 import { retailProfileChannelIngressLive } from './ingress/retail-profile-ingress.ts';
 // </generated-governed-http-handler-imports>
 
-// Readiness only: a public route is published when its owner capability is real (ADR-0032).
+// Readiness only: a public route is published when its owner capability is real (ADR-0033).
 const operationAttributes = (operationContext: OperationContext) => {
   const attributes = {
     'modernjs.operation.id': operationContext.operationId,
