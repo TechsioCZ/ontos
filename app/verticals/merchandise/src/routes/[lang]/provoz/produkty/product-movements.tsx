@@ -37,7 +37,7 @@ import { useEffect, useRef, useState } from 'react';
 import { RecordStockMovementPayloadSchema } from '../../../../../shared/actions/record-stock-movement.ts';
 import type { LedgerMovement, ProductRecord } from '../../../../../shared/apis/records.ts';
 import { QUANTITY_FORMAT } from '../../../../form-number.ts';
-import { loadOlderMovements, runStockProjection } from './products-api.ts';
+import { canReleaseStockSave, loadOlderMovements, runStockProjection } from './products-api.ts';
 import type { SymmyStockResult, SymmyStockSave } from './symmy-write-through.ts';
 import {
   changedStockDraft,
@@ -396,8 +396,16 @@ const MovementFields = ({
         stock?.after,
         (outcome) => {
           setBusy(false);
+          if (canReleaseStockSave(stockSave.current, outcome)) {
+            if (!persistKeptDraft(checkpoint)) {
+              setPending(pendingStockCommand(stockSave.current));
+              setServerError(stockCheckpointFailed);
+              return;
+            }
+            stockSave.current = {};
+          }
+          setPending(pendingStockCommand(stockSave.current));
           if (!outcome.ok) {
-            setPending(pendingStockCommand(stockSave.current));
             setServerError(
               outcome.reason === 'stock-checkpoint-failed'
                 ? stockCheckpointFailed
@@ -405,13 +413,6 @@ const MovementFields = ({
             );
             return;
           }
-          if (!persistKeptDraft(checkpoint)) {
-            setPending(pendingStockCommand(stockSave.current));
-            setServerError(stockCheckpointFailed);
-            return;
-          }
-          stockSave.current = {};
-          setPending(undefined);
           savedRevision.current = outcome.revision;
           // The form atoms are shared. A late receipt must not reset another mount's input.
           if (form?.isConnected === true) {

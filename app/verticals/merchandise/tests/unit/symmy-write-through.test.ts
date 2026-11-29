@@ -669,14 +669,22 @@ it.live('refuses stock arithmetic that cannot preserve the exact six-place owner
   state.terminal = 'APPLIED';
   return Effect.gen(function* unrepresentableStock() {
     yield* pinTestDocument;
-    for (const amount of ['10000000000', '11.0000001']) {
-      state.amount = amount;
-      const outcome = yield* writeThroughSymmyVariant({ ...input, stockDelta: 0.000001, stockSave: {} }).pipe(
-        Effect.match({ onFailure: (message) => message, onSuccess: () => 'unexpected success' }),
-      );
-      expect(outcome).toContain('přesně');
-      expect(writes).toEqual([]);
-      expect(state.amount).toBe(amount);
+    for (const wms of [true, false]) {
+      state.wms = wms;
+      for (const { amount, delta } of [
+        { amount: '10000000000', delta: 0.000001 },
+        { amount: '11.0000001', delta: 0.000001 },
+        { amount: '1000000000.0000001', delta: 0.000001 },
+        { amount: '10000000000.00001', delta: 0.000002 },
+      ]) {
+        state.amount = amount;
+        const outcome = yield* writeThroughSymmyVariant({ ...input, stockDelta: delta, stockSave: {} }).pipe(
+          Effect.match({ onFailure: (message) => message, onSuccess: () => 'unexpected success' }),
+        );
+        expect(outcome).toContain('přesně');
+        expect(writes).toEqual([]);
+        expect(state.amount).toBe(amount);
+      }
     }
   }).pipe(Effect.provide(network));
 });
@@ -935,9 +943,10 @@ const typeField = (selector: string, value: string) => {
   field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
 };
 
+const reloadDraftStorageKey = () => `ontos:kept-drafts:${window.location.pathname}`;
 const snapshotDraft = (key: string) => {
   const reload = rstest.spyOn(window.location, 'reload').mockImplementation(constVoid);
-  const stored = `ontos:kept-drafts:${window.location.pathname}`;
+  const stored = reloadDraftStorageKey();
   try {
     reloadKeepingDrafts();
     const kept = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ drafts: Schema.JsonObject })))(
@@ -1148,6 +1157,135 @@ it.live('a local revision rejection waits for a newer Merchandise revision befor
 });
 
 for (const form of stockForms.literals) {
+  it.live(`${form}: a local issue rejected before the ledger write can be corrected under a new key`, () => {
+    const ledger = merchandiseLedger(form === 'product' ? 3 : 2, 'ISSUE');
+    ledger.state.loseReplies = false;
+    const { network, writes } = owners(ledger.route);
+    const key = formKey(form);
+    const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
+    const messages: string[] = [];
+    const submit = acted(() => submitStockForm(form));
+    return Effect.gen(function* correctLocalIssue() {
+      yield* pinTestDocument;
+      yield* stockFormMount(form, ledger, messages, true)();
+      yield* acted(() => selectMovementReason('ISSUE', form === 'product' ? 'movementType' : 'stockReason'));
+      yield* acted(() => typeField(quantity, '3'));
+      if (form === 'product') {
+        yield* acted(() => typeField('#movement-note', reason));
+        // The page allowed the issue; the ledger now has only two. An unreadable ordinary copy also prevents release.
+        ledger.state.balance = 2;
+        sessionStorage.setItem(reloadDraftStorageKey(), 'unreadable');
+      }
+      yield* submit;
+      yield* networkIdle;
+      const rejected = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts[0]));
+      expect(rejected.payload.command).toMatchObject({ delta: -3, reason: 'ISSUE' });
+      if (form === 'product') {
+        expect(document.body.textContent).toContain('Stav zápisu skladu nelze uchovat');
+        expect(durableDraft(key)).toMatchObject({ stockSave: { projection: { idempotencyKey: rejected.key } } });
+        yield* acted(() => typeField(quantity, '1'));
+        yield* submit;
+        expect(document.body.textContent).toContain('Nejprve dokončete ověření');
+        expect(ledger.attempts).toEqual([rejected]);
+        sessionStorage.removeItem(reloadDraftStorageKey());
+        yield* acted(() => typeField(quantity, '3'));
+        yield* submit;
+        yield* networkIdle;
+        expect(ledger.attempts).toEqual([rejected, rejected]);
+      }
+      expect(durableDraft(key)).toBeUndefined();
+      expect(ledger.state.balance).toBe(2);
+      expect(ledger.receipts.size).toBe(0);
+      expect(messages).toEqual([]);
+      expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe('3');
+      yield* acted(() => typeField(quantity, '1'));
+      expect(snapshotDraft(key)).toMatchObject(
+        form === 'product'
+          ? { note: reason, quantity: 1, reason: 'ISSUE', stockSave: {} }
+          : { stockSave: {}, values: { quantity: { text: '1' }, reason: 'ISSUE', variantId: 'v1' } },
+      );
+      yield* submit;
+      yield* networkIdle;
+      const accepted = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts.at(-1)));
+      expect(accepted.payload).toEqual({ ...rejected.payload, command: { ...rejected.payload.command, delta: -1 } });
+      expect(accepted.key).not.toBe(rejected.key);
+      expect(ledger.state.balance).toBe(1);
+      expect(ledger.receipts.size).toBe(1);
+      expect(writes).toEqual([]);
+      expect(messages).toHaveLength(1);
+      expect(durableDraft(key)).toBeUndefined();
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          unmountAll();
+          sessionStorage.removeItem(reloadDraftStorageKey());
+          clearDraft(key);
+        }),
+      ),
+    );
+  });
+
+  it.live(`${form}: a Merchandise lifecycle rejection cannot release an already applied Inventory issue`, () => {
+    const ledger = merchandiseLedger(4, 'ISSUE');
+    ledger.state.loseReplies = false;
+    const { network, state, writes } = owners(ledger.route);
+    state.amount = '4';
+    state.park = false;
+    state.terminal = 'APPLIED';
+    state.wms = form === 'product';
+    const key = formKey(form);
+    const messages: string[] = [];
+    const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
+    const submit = acted(() => submitStockForm(form));
+    return Effect.gen(function* retainOwnerIssue() {
+      yield* pinTestDocument;
+      yield* stockFormMount(form, ledger, messages)();
+      yield* acted(() => selectMovementReason('ISSUE', form === 'product' ? 'movementType' : 'stockReason'));
+      yield* acted(() => typeField(quantity, '3'));
+      ledger.state.balance = 2;
+      yield* submit;
+      yield* networkIdle;
+      const original = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts[0]));
+      const pending = durableDraft(key);
+      expect(pending).toMatchObject({
+        stockSave: { projection: { ...original.payload, idempotencyKey: original.key } },
+      });
+      expect(original.payload.command).toMatchObject({ delta: -3, reason: 'ISSUE' });
+      if (state.wms) {
+        expect(state.amount).toBe('1');
+      } else {
+        expect(writes.at(-1)).toMatchObject({
+          body: { items: [{ quantity: { amount: '1' } }] },
+          path: importStock.path,
+        });
+      }
+      expect(ledger.receipts.size).toBe(0);
+      yield* acted(() => typeField(quantity, '1'));
+      yield* submit;
+      expect(document.body.textContent).toContain('Nejprve dokončete ověření');
+      expect(durableDraft(key)).toEqual(pending);
+      ledger.state.balance = 4;
+      yield* acted(() => typeField(quantity, '3'));
+      yield* submit;
+      yield* networkIdle;
+      expect(ledger.attempts).toEqual([original, original]);
+      expect(writes.map(({ path }) => path)).toEqual(state.wms ? [issue.path] : [grantStock.path, importStock.path]);
+      expect(ledger.state.balance).toBe(1);
+      expect(ledger.receipts.size).toBe(1);
+      expect(messages).toHaveLength(1);
+      expect(durableDraft(key)).toBeUndefined();
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          unmountAll();
+          clearDraft(key);
+        }),
+      ),
+    );
+  });
+
   it.live(`${form}: a local receipt with a lost reply survives a kept reload without another staff entry`, () => {
     const ledger = merchandiseLedger(11, 'RECEIPT');
     const { network, writes } = owners(ledger.route);

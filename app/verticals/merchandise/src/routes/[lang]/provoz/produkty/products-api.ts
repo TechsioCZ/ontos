@@ -85,7 +85,7 @@ export type CommandOutcome =
       readonly ok: false;
       readonly proposal?: ActionProposalAccepted;
       readonly reason: FailureReason;
-      readonly revisionRejected?: true;
+      readonly stockRejection?: 'merchandise_revision_conflict' | 'merchandise_lifecycle_conflict';
     };
 
 type RecordsFailure = Effect.Error<ReturnType<typeof executeRecords>>;
@@ -489,7 +489,9 @@ export const productCommandOutcome = (
               ok: false,
               reason: commandReason(error),
               ...(Predicate.isTagged(error, 'RecordStockMovementActionConflictProblem') &&
-                error.code === 'merchandise_revision_conflict' && { revisionRejected: true }),
+                (error.code === 'merchandise_revision_conflict' || error.code === 'merchandise_lifecycle_conflict') && {
+                  stockRejection: error.code,
+                }),
             },
       onSuccess: (result): CommandOutcome => {
         const committed = { ok: true, revision: result.revision } satisfies CommandCommitted;
@@ -562,6 +564,10 @@ export interface StockProjection extends RecordStockMovementPayload {
   readonly staffReceiptRevision?: number;
 }
 
+/** A stock lifecycle rejection proves no Merchandise write, but cannot undo an earlier Inventory movement. */
+export const canReleaseStockSave = (save: SymmyStockSave, outcome: CommandOutcome): boolean =>
+  outcome.ok || (save.movement === undefined && outcome.stockRejection === 'merchandise_lifecycle_conflict');
+
 /** A refreshed balance is input to a new projection only. Retry the saved invocation until its native receipt arrives. */
 export const runStockProjection = (
   save: SymmyStockSave,
@@ -590,7 +596,7 @@ export const runStockProjection = (
             ...(step.nextIsAlignment && { staffReceiptRevision: outcome.revision }),
           });
         } else {
-          if (!outcome.ok && outcome.revisionRejected) {
+          if (!outcome.ok && outcome.stockRejection === 'merchandise_revision_conflict') {
             save.projection = { ...step, revisionRejected: true };
             if (!persist()) {
               onOutcome({ ok: false, reason: STOCK_CHECKPOINT_FAILED });

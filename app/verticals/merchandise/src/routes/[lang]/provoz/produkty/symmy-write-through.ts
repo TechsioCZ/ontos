@@ -25,7 +25,7 @@ import { issueGatewayContext, makeOperationGateway, releaseGone } from '@app/sha
 import type { DocumentCompositionRevisionError, GatewayContextClientError } from '@app/shared-contracts';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { symmyIntegrationApi } from '@app/symmy-integration/api';
-import { DateTime, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
+import { BigDecimal, DateTime, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpApi } from 'effect/http-api';
 import type { StockProjection } from './products-api.ts';
 import type { RecordStockMovementPayload } from '../../../../../shared/actions/record-stock-movement.ts';
@@ -365,6 +365,14 @@ const stockIncludingMovement = (after: number, delta: number): SymmyStockResult 
 
 type StockChange = { readonly absolute: string } | { readonly delta: number };
 const impreciseStock = 'Skladové množství nelze přesně vyjádřit v šesti desetinných místech.';
+const exactStockDelta = (before: string, after: string, delta: number): boolean =>
+  Option.all({
+    change: BigDecimal.fromString(String(delta)),
+    initial: BigDecimal.fromString(before),
+    target: BigDecimal.fromString(after),
+  }).pipe(
+    Option.exists(({ change, initial, target }) => BigDecimal.equals(BigDecimal.subtract(target, initial), change)),
+  );
 const stockChange = (
   absolute: string | undefined,
   delta: number | undefined,
@@ -408,8 +416,14 @@ const readStockPosition = Effect.fn('SymmyWriteThrough.readStockPosition')(funct
   let known: number | undefined;
   if (!Predicate.isTagged(position.onHand, 'NOT_ESTABLISHED')) {
     const { amount } = position.onHand.quantity;
+    const decimal = canonical(amount);
     known = Number(amount);
-    if (!hasQuantityPrecision(known) || canonical(String(known)) !== canonical(amount)) {
+    if (
+      decimal === null ||
+      (decimal.split('.')[1]?.length ?? 0) > QUANTITY_DECIMAL_PLACES ||
+      !hasQuantityPrecision(known) ||
+      canonical(String(known)) !== decimal
+    ) {
       return yield* Effect.fail(impreciseStock);
     }
   }
@@ -680,7 +694,8 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
     delete save.movement;
   }
   const { known } = state;
-  if (known === undefined || !Number.isFinite(known)) {
+  const { onHand } = state.position;
+  if (known === undefined || Predicate.isTagged(onHand, 'NOT_ESTABLISHED')) {
     return yield* Effect.fail('Stav skladu v ERP není známý, pohyb nelze zapsat.');
   }
   const before = known;
@@ -694,6 +709,10 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
   const target = canonical(String(targetNumber));
   if (target === null) {
     return yield* Effect.fail('Nový stav skladu nelze vyjádřit jako skladové množství.');
+  }
+  const delta = 'delta' in change ? change.delta : normalizeQuantity(targetNumber - before);
+  if (!exactStockDelta(onHand.quantity.amount, target, delta)) {
+    return yield* Effect.fail(impreciseStock);
   }
   const result: SymmyStockResult = { after: targetNumber, before };
   if (canonical(String(known)) === target) {
@@ -724,7 +743,6 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
     };
     return yield* importStock(save.movement, persist);
   }
-  const delta = 'delta' in change ? change.delta : normalizeQuantity(targetNumber - before);
   const payload = yield* prepareMovement(offer, state, delta, why);
   save.movement = { delta, input: intent, payload, variantId: refs.variantRef.resourceId };
   return yield* confirmedStock(offer, refs, save.movement, persist);

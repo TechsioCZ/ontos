@@ -36,7 +36,7 @@ import type { Availability, ProductVariant } from '../../../../../shared/domain/
 import { VariantIdSchema, grossUnitPriceMinor, isRealVariant } from '../../../../../shared/domain/merchandise-model.ts';
 import { MONEY_FORMAT, QUANTITY_FORMAT, moneyInputText } from '../../../../form-number.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
-import { productVersionOf, runStockProjection } from './products-api.ts';
+import { canReleaseStockSave, productVersionOf, runStockProjection } from './products-api.ts';
 import type { CommandOutcome } from './products-api.ts';
 import type { SymmyStockResult, SymmyStockSave } from './symmy-write-through.ts';
 import {
@@ -362,7 +362,6 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
     setError(null);
     setDone(null);
     const refused = (outcome: Extract<CommandOutcome, { readonly ok: false }>) => {
-      setBusy(false);
       if (outcome.reason === 'stock-checkpoint-failed') {
         setError(stockCheckpointFailed);
         return;
@@ -381,16 +380,18 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
         variant.stockOnHand,
         stock?.after,
         (outcome) => {
+          setBusy(false);
+          if (canReleaseStockSave(stockSave.current, outcome)) {
+            if (!persistKeptDraft(checkpoint)) {
+              setError(stockCheckpointFailed);
+              return;
+            }
+            stockSave.current = {};
+          }
           if (!outcome.ok) {
             refused(outcome);
             return;
           }
-          setBusy(false);
-          if (!persistKeptDraft(checkpoint)) {
-            setError(stockCheckpointFailed);
-            return;
-          }
-          stockSave.current = {};
           // The form atoms are shared. A late receipt must not reset another mount's input.
           if (form?.isConnected === true) {
             clear();
