@@ -31,6 +31,7 @@ const RETAIL_ROUTE_CAPABILITIES = [
   'customer-profile.read',
   'delivery-destination.clear-default',
   'delivery-destination.set-default',
+  'portal-access-subjects.read',
   'saved-address-detail.personal.read',
   'saved-address-list.personal.read',
   'saved-address.add',
@@ -186,13 +187,67 @@ export const revokeRetailPermission = Effect.fn(function* revokeRetailPermission
   return row?.outcome;
 });
 
-/**
- * One Commerce Portal account with its Principal and Auth Binding in the Tenant, its portal capabilities in the
- * company and a bound Retail profile. Sign-in happens later, through the realm's own route.
- */
-export const seedPortalCustomer = Effect.fn(function* seedPortalCustomer(
+/** Revokes the person's ACTIVE binding to the profile through the owner's own routine. */
+export const revokeRetailBinding = Effect.fn(function* revokeRetailBinding(
   accessCase: AccessAdminCase,
   scope: { readonly legalEntityId: string; readonly tenantId: string },
+  profileId: string,
+  customer: { readonly authBindingId: string; readonly principalId: string },
+) {
+  const [row] = yield* ownerRoutine(
+    accessCase,
+    scope,
+    `mutate_retail_portal_binding('${scope.tenantId}', '${scope.legalEntityId}', '${profileId}',
+       '${customer.principalId}', '${customer.authBindingId}', 'storefront-composed', 'ACTIVE', 1, 'REVOKE', now(),
+       'Composed proof', '${randomUUID()}', '${customer.principalId}')`,
+  );
+  return row?.outcome;
+});
+
+/** Opens a reconciliation case over two Retail profiles of the company through the owner's own routine (#327). */
+export const openRetailReconciliation = Effect.fn(function* openRetailReconciliation(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+  profiles: readonly [{ readonly partyId: string; readonly profileId: string }, { readonly profileId: string }],
+  actorPrincipalId: string,
+) {
+  const { legalEntityId, tenantId } = scope;
+  const [first, second] = profiles;
+  const subject = JSON.stringify({
+    kind: 'RETAIL',
+    partyRef: { moduleId: 'party.registry', resourceId: first.partyId, resourceType: 'party.registry.party', tenantId },
+    sellingLegalEntityRef: {
+      moduleId: 'core.identity',
+      resourceId: legalEntityId,
+      resourceType: 'core.identity.legal-entity',
+      tenantId,
+    },
+  });
+  const evidence = JSON.stringify({
+    decisionRef: 'storefront-composed',
+    evidenceKind: 'AUTHORIZED_OPERATOR_DECISION',
+    observedAt: '2026-11-29T00:00:00.000Z',
+    policyVersion: 'v1',
+  });
+  const [row] = yield* ownerRoutine(
+    accessCase,
+    scope,
+    `open_profile_reconciliation('${tenantId}', '${legalEntityId}',
+       array['${first.profileId}', '${second.profileId}']::uuid[], 'storefront-composed-collision',
+       'CREATE_COLLISION', '${subject}'::jsonb, '${evidence}'::jsonb, now(), 'Composed proof', '${randomUUID()}',
+       '${actorPrincipalId}')`,
+  );
+  return row?.outcome;
+});
+
+/**
+ * One Commerce Portal account with its Principal and Auth Binding in the Tenant and the portal capabilities in the
+ * named companies, bound to no profile yet. Sign-in happens later, through the realm's own route.
+ */
+export const seedPortalAccount = Effect.fn(function* seedPortalAccount(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+  companies: readonly string[] = accessCase.companies,
 ) {
   const sql = sqlOf(accessCase);
   const userId = `customer-${randomUUID()}`;
@@ -219,7 +274,7 @@ export const seedPortalCustomer = Effect.fn(function* seedPortalCustomer(
      values ('${authBindingId}', '${scope.tenantId}', '${principalId}', '${PORTAL_NAMESPACE}', 'better-auth', 'user',
              '${userId}', 'active')`,
   );
-  const [first = scope.legalEntityId, ...others] = accessCase.companies;
+  const [first = scope.legalEntityId, ...others] = companies;
   yield* grantTestTenantRoleAccess({
     adminConnectionString: Redacted.make(accessCase.databases.admin.connectionString),
     assignmentScope: 'companies',
@@ -228,6 +283,15 @@ export const seedPortalCustomer = Effect.fn(function* seedPortalCustomer(
     spiceDb: yield* loadSpiceDbConfig().pipe(Effect.orDie),
     tenantId: scope.tenantId,
   });
-  const profile = yield* seedRetailProfile(accessCase, scope, principalId, { authBindingId, principalId });
-  return { ...profile, email, principalId };
+  return { authBindingId, email, principalId };
+});
+
+/** A portal account bound to one Retail profile of the company. */
+export const seedPortalCustomer = Effect.fn(function* seedPortalCustomer(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+) {
+  const account = yield* seedPortalAccount(accessCase, scope);
+  const profile = yield* seedRetailProfile(accessCase, scope, account.principalId, account);
+  return { ...account, ...profile };
 });

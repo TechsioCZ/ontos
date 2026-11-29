@@ -24,6 +24,7 @@ import { channelOutboundTransport } from './ingress/channel-gateway.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
 import { contextChannelIngressLive } from './ingress/context-ingress.ts';
+import { meChannelIngressLive } from './ingress/me-ingress.ts';
 import { retailAddressBookChannelIngressLive } from './ingress/retail-address-book-ingress.ts';
 import { retailProfileChannelIngressLive } from './ingress/retail-profile-ingress.ts';
 // </generated-governed-http-handler-imports>
@@ -83,6 +84,7 @@ const apiHandlersLive = Layer.mergeAll(
   commerceStorefrontApiReadinessLayer,
   // <generated-governed-http-handler-layers>
   contextChannelIngressLive,
+  meChannelIngressLive,
   retailAddressBookChannelIngressLive,
   retailProfileChannelIngressLive,
   // </generated-governed-http-handler-layers>

@@ -1,3 +1,4 @@
+import type { PortalAccessSubjectsView } from '@app/commerce-customer-context-contracts/portal-access-subjects';
 import type {
   PostalAddressView,
   RetailAddressBookProfileViewSchema,
@@ -10,6 +11,7 @@ import type {
   RetailProfileViewRequest,
 } from '@app/commerce-customer-context-contracts/retail-profile';
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
+import type { StorefrontMeReadResponse } from '@app/commerce-storefront-api-contracts/me';
 import type {
   StorefrontAddress,
   StorefrontAddressDefaults,
@@ -86,6 +88,21 @@ export const projectProfile = (
       }),
     ),
     Match.tag('BOUND_PROFILE_RECONCILIATION_REQUIRED', () =>
+      Result.fail<StorefrontProblemCause>({ code: 'PROFILE_RECONCILIATION_REQUIRED' }),
+    ),
+    Match.exhaustive,
+  );
+
+export const projectSubjects = (
+  view: PortalAccessSubjectsView,
+): Result.Result<StorefrontMeReadResponse, StorefrontProblemCause> =>
+  Match.value(view).pipe(
+    Match.tag('SUBJECTS_AVAILABLE', ({ retailProfiles }) =>
+      Result.succeed({
+        retailProfiles: retailProfiles.map(({ profileRef, state }) => ({ profileId: profileRef.resourceId, state })),
+      }),
+    ),
+    Match.tag('SUBJECTS_RECONCILIATION_REQUIRED', () =>
       Result.fail<StorefrontProblemCause>({ code: 'PROFILE_RECONCILIATION_REQUIRED' }),
     ),
     Match.exhaustive,

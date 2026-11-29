@@ -69,7 +69,7 @@ const startRuntime = (environment: Readonly<Record<string, string>>) => {
   );
 };
 
-it.live('serves readiness and publishes only the generated context route', () =>
+it.live('serves readiness and publishes no undeclared or unmounted route', () =>
   Effect.gen(function* commerceStorefrontApiRuntimePublication() {
     const send = yield* startRuntime({ ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits });
     const response = yield* send('/commerce-storefront-api/readiness');
@@ -80,7 +80,7 @@ it.live('serves readiness and publishes only the generated context route', () =>
     expect(readiness.marker.appId).toBe('commerce-storefront-api');
     const unpublished = yield* Effect.all([
       send('/storefront/v1/products'),
-      send('/storefront/v1/me'),
+      send('/storefront/v1/retail-profiles/11111111-1111-4111-8111-111111111111/payment-terms'),
       send('/storefront/v1/context', { method: 'POST' }),
       send('/commerce-storefront-api/starter-commerce-storefront-api'),
     ]);

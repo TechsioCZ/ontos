@@ -72,7 +72,8 @@ export const channelRoutes = {
   'counterparty.address.update': counterpartyChange('update-saved-address'),
   'counterparty.payment-terms.read': counterpartyRead(...paymentTerms),
   'counterparty.profile.read': counterpartyRead(profileRead),
-  'me.read': customerRoute(both, 'customerRead'),
+  /** Retail only: Counterparty subjects have no owner answer yet (#328). */
+  'me.read': customerRoute(retailOnly, 'customerRead'),
   'retail-address-book.add': retailAddressChange('add-saved-address'),
   'retail-address-book.clear-default-billing': retailAddressChange('clear-default-billing-address'),
   'retail-address-book.clear-default-delivery': retailAddressChange('clear-default-delivery-destination'),

@@ -1,5 +1,6 @@
 // <generated-governed-http-api-imports>
 import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/context';
+import { MeChannelApi } from '@app/commerce-storefront-api-contracts/me';
 import { RetailAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/retail-address-book';
 import { RetailProfileChannelApi } from '@app/commerce-storefront-api-contracts/retail-profile';
 // </generated-governed-http-api-imports>
@@ -34,6 +35,7 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(commerceStorefrontApiFoundationApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ContextChannelApi)
+  .addHttpApi(MeChannelApi)
   .addHttpApi(RetailAddressBookChannelApi)
   .addHttpApi(RetailProfileChannelApi)
   // </generated-governed-http-api-additions>

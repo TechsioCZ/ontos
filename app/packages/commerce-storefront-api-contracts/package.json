@@ -16,7 +16,8 @@
     "./route-inventory": "./src/route-inventory.ts",
     "./retail-address": "./src/retail-address.ts",
     "./retail-profile": "./src/retail-profile.ts",
-    "./retail-address-book": "./src/retail-address-book.ts"
+    "./retail-address-book": "./src/retail-address-book.ts",
+    "./me": "./src/me.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

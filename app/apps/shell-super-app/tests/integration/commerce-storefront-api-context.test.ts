@@ -17,7 +17,18 @@ import {
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { betterAuth } from 'better-auth';
-import { Clock, ConfigProvider, Context, Duration, Effect, FileSystem, Layer, Schema } from 'effect';
+import {
+  Array as EffectArray,
+  Clock,
+  ConfigProvider,
+  Context,
+  Duration,
+  Effect,
+  FileSystem,
+  Layer,
+  Order,
+  Schema,
+} from 'effect';
 import { expect, it } from 'effect-rstest';
 import { HttpRouter, HttpServer } from 'effect/http';
 import { ChildProcess } from 'effect/process';
@@ -55,8 +66,11 @@ import {
   PORTAL_TRUSTED_ORIGIN,
   externalIdentityDeployment,
   grantCustomerRuntimePrivileges,
+  openRetailReconciliation,
   portalRealmEnvironment,
+  revokeRetailBinding,
   revokeRetailPermission,
+  seedPortalAccount,
   seedPortalCustomer,
   seedRetailProfile,
   sqlOf,
@@ -72,7 +86,7 @@ import { startNativeHttpServer } from '../support/native-http-server.ts';
  * endpoint, the real edge process, the real Storefront Registry, Customer Context and Market Catalog processes over
  * one isolated case database, with every module-to-module call delegated and relayed through the Shell on loopback.
  * A signed-in customer is a real Commerce Portal session of the Customer Context process, proven again by the Shell
- * before each customer assertion.
+ * before each customer assertion. The storefront learns its profile selectors from `/me` alone.
  */
 
 const edge = 'commerce-storefront-api';
@@ -371,7 +385,7 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
     .pipe(Effect.orDie);
   const tenantB = foreign?.tenant_id ?? '';
   const companyB = foreign?.legal_entity_id ?? '';
-  const [companyA = ''] = accessCase.companies;
+  const [companyA = '', siblingCompany = ''] = accessCase.companies;
   for (const tenant of [tenantA, tenantB]) {
     for (const moduleKey of moduleKeys) {
       yield* sql(
@@ -406,7 +420,7 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
   );
   const otherCompanyProfile = yield* seedRetailProfile(
     accessCase,
-    { legalEntityId: accessCase.companies[1] ?? '', tenantId: tenantA },
+    { legalEntityId: siblingCompany, tenantId: tenantA },
     customer.principalId,
   );
   const customerWorkloads = [storefront, foreignShop].map(({ principalId, tenantId }) => ({ principalId, tenantId }));
@@ -657,6 +671,7 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
   const storefrontCall = (call: {
     readonly bearer: string;
     readonly body?: Schema.JsonObject;
+    readonly channel?: 'B2B';
     readonly cookie?: string;
     readonly idempotencyKey?: string;
     readonly method?: string;
@@ -664,7 +679,7 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
   }) => {
     const headers = new Headers({
       authorization: `Bearer ${call.bearer}`,
-      'ontos-channel': 'B2C',
+      'ontos-channel': call.channel ?? 'B2C',
       'x-correlation-id': 'd24-composed',
     });
     if (call.cookie !== undefined) {
@@ -707,6 +722,7 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
     otherProfile,
     portal,
     processes,
+    siblingCompany,
     signed,
     sql,
     storefront,
@@ -859,10 +875,8 @@ const JsonSchema = Schema.fromJsonString(Schema.Unknown);
 const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
 
 /** Sign-in at the realm's own route; the storefront backend keeps the session cookie it answers. */
-const signIn = Effect.fn(function* signIn(world: World) {
-  const answer = yield* world.portal('sign-in/email', {
-    body: { email: world.customer.email, password: PORTAL_PASSWORD },
-  });
+const signIn = Effect.fn(function* signIn(world: World, email: string = world.customer.email) {
+  const answer = yield* world.portal('sign-in/email', { body: { email, password: PORTAL_PASSWORD } });
   expect(answer.status, answer.text).toBe(200);
   return answer.headers
     .getSetCookie()
@@ -889,6 +903,95 @@ const customerRequests = ({ bearer, cookie, profile, world }: CustomerRequests) 
   change: (path: string, body: Schema.JsonObject, idempotencyKey: string, method = 'POST') =>
     world.storefrontCall({ bearer, body, cookie, idempotencyKey, method, path: `${profile}/${path}` }),
   read: (path: string) => world.storefrontCall({ bearer, cookie, path: `${profile}${path}` }),
+});
+
+const activeProfiles = (...profiles: readonly { readonly profileId: string }[]) => ({
+  retailProfiles: EffectArray.sort(
+    profiles.map(({ profileId }) => profileId),
+    Order.String,
+  ).map((profileId) => ({ profileId, state: 'ACTIVE' })),
+});
+
+/**
+ * The first call of a signed-in storefront: only the customer's own session, no profile selector. The answer follows
+ * the owner's Current bindings and Permissions request by request, and every refusal tells nothing about profiles.
+ */
+const namesTheCustomersProfiles = Effect.fn(function* namesTheCustomersProfiles(world: World) {
+  const { accessCase, tenantA } = world;
+  const scope = { legalEntityId: world.companyA, tenantId: tenantA };
+  const sibling = { legalEntityId: world.siblingCompany, tenantId: tenantA };
+  const bearer = yield* world.accessToken(world.storefront);
+  const mine = (cookie: string) => world.storefrontCall({ bearer, cookie, path: 'me' });
+
+  // Exactly the world customer's own binding: neither the unbound profile nor the sibling company's one.
+  const cookie = yield* signIn(world);
+  const own = yield* mine(cookie);
+  yield* expectJson(world, own, 200, activeProfiles(world.customer));
+  expect(own.text).not.toContain(world.customer.partyId);
+  // The listed selector is what opens the profile routes.
+  const opened = yield* world.storefrontCall({ bearer, cookie, path: `retail-profiles/${world.customer.profileId}` });
+  expect(opened.status, opened.text).toBe(200);
+
+  // Another person of the same company: admitted, but bound to nothing yet.
+  const shopper = yield* seedPortalAccount(accessCase, scope);
+  const shopperCookie = yield* signIn(world, shopper.email);
+  yield* expectJson(world, yield* mine(shopperCookie), 200, { retailProfiles: [] });
+
+  // Several profiles, none chosen for the storefront; a binding in another company belongs to that company's token.
+  const first = yield* seedRetailProfile(accessCase, scope, shopper.principalId, shopper);
+  const second = yield* seedRetailProfile(accessCase, scope, shopper.principalId, shopper);
+  yield* seedRetailProfile(accessCase, sibling, shopper.principalId, shopper);
+  const several = yield* mine(shopperCookie);
+  yield* expectJson(world, several, 200, activeProfiles(first, second));
+  for (const hidden of [first.partyId, second.partyId, world.customer.profileId]) {
+    expect(several.text).not.toContain(hidden);
+  }
+  yield* expectJson(world, yield* mine(cookie), 200, activeProfiles(world.customer));
+
+  // A revoked Permission or binding removes its profile from the next answer of the unchanged session.
+  yield* revokeRetailPermission(accessCase, {
+    actorPrincipalId: shopper.principalId,
+    bindingId: first.bindingId,
+    legalEntityId: world.companyA,
+    permissionCode: 'retail.profile.read',
+    tenantId: tenantA,
+  });
+  yield* expectJson(world, yield* mine(shopperCookie), 200, activeProfiles(second));
+  expect(yield* revokeRetailBinding(accessCase, scope, second.profileId, shopper)).toBe('BINDING_REVOKED');
+  yield* expectJson(world, yield* mine(shopperCookie), 200, { retailProfiles: [] });
+
+  // While two of the person's profiles await reconciliation, no profile is offered in their place.
+  const third = yield* seedRetailProfile(accessCase, scope, shopper.principalId, shopper);
+  const fourth = yield* seedRetailProfile(accessCase, scope, shopper.principalId, shopper);
+  yield* expectJson(world, yield* mine(shopperCookie), 200, activeProfiles(third, fourth));
+  expect(yield* openRetailReconciliation(accessCase, scope, [third, fourth], shopper.principalId)).toBe(
+    'RECONCILIATION_OPENED',
+  );
+  const ambiguous = yield* mine(shopperCookie);
+  yield* expectProblem(world, ambiguous, 409, 'PROFILE_RECONCILIATION_REQUIRED');
+  expect(ambiguous.text).not.toContain(third.profileId);
+  expect(ambiguous.text).not.toContain(fourth.profileId);
+
+  // No access to the token's company and no Principal in the token's Tenant answer alike.
+  const outsider = yield* seedPortalAccount(accessCase, sibling, [world.siblingCompany]);
+  yield* seedRetailProfile(accessCase, sibling, outsider.principalId, outsider);
+  const otherSeller = yield* mine(yield* signIn(world, outsider.email));
+  yield* expectProblem(world, otherSeller, 403, 'PROFILE_ACCESS_DENIED');
+  const otherTenant = yield* world.storefrontCall({
+    bearer: yield* world.accessToken(world.foreignShop),
+    cookie,
+    path: 'me',
+  });
+  yield* expectProblem(world, otherTenant, 403, 'PROFILE_ACCESS_DENIED');
+  expect(otherTenant.text).toBe(otherSeller.text);
+
+  yield* expectProblem(world, yield* world.storefrontCall({ bearer, path: 'me' }), 401, 'CUSTOMER_SESSION_REQUIRED');
+  yield* expectProblem(world, yield* mine('commerce-portal.session_token=forged'), 401, 'CUSTOMER_SESSION_INVALID');
+  const b2b = yield* world.storefrontCall({ bearer, channel: 'B2B', cookie, path: 'me' });
+  yield* expectProblem(world, b2b, 403, 'STOREFRONT_CHANNEL_FORBIDDEN');
+  const signedOut = yield* world.portal('sign-out', { body: {}, cookie: shopperCookie });
+  expect(signedOut.status, signedOut.text).toBe(200);
+  yield* expectProblem(world, yield* mine(shopperCookie), 401, 'CUSTOMER_SESSION_INVALID');
 });
 
 /** token -> sign in -> profile -> address list -> add, with the replay and changed-payload answers. */
@@ -1143,6 +1246,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
             Effect.gen(function* composedStorefrontContext() {
               const world = yield* makeWorld(accessCase);
               yield* answersContext(world);
+              yield* namesTheCustomersProfiles(world);
               const session = yield* servesSignedInCustomer(world);
               yield* changesTheAddressBook(world, session);
               yield* refusesTheCustomerElsewhere(world, session);

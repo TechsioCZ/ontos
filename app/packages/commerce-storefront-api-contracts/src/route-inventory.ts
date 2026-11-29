@@ -50,7 +50,7 @@ const customerRequestHeaders = [
 const CUSTOMER_CONTEXT = 'commerce.customer-context';
 const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
 
-/** One Retail read of the signed-in customer about a profile it is bound to. */
+/** One Retail read of the signed-in customer. */
 const retailRead = <const RouteKey extends string, const Path extends StorefrontRouteInventoryEntry['path']>(entry: {
   readonly errorCodes: readonly StorefrontProblemCode[];
   readonly path: Path;
@@ -160,6 +160,17 @@ export const storefrontRouteInventory = {
       responseFields: ['channel', 'choices', 'market', 'status'],
       routeKey: 'context.read',
     },
+    retailRead({
+      errorCodes: [...customerReadCodes, 'PROFILE_RECONCILIATION_REQUIRED'],
+      path: '/storefront/v1/me',
+      permission: `${CUSTOMER_CONTEXT}.portal-access-subjects.read; a profile is listed only with the customer’s own Active binding and Retail grant retail.profile.read on it`,
+      purpose:
+        'The Retail profiles the signed-in customer may currently use in the Selling Legal Entity of the token. An empty list is a customer admitted to the company with no such profile; no Party or binding fact is published.',
+      read: 'portal-access-subjects',
+      requestFields: [],
+      responseFields: ['retailProfiles'],
+      routeKey: 'me.read',
+    }),
     retailRead({
       errorCodes: [...customerReadCodes, 'PROFILE_RECONCILIATION_REQUIRED'],
       path: '/storefront/v1/retail-profiles/:profileId',

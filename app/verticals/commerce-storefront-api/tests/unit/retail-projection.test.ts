@@ -9,6 +9,7 @@ import {
   projectAddress,
   projectDefaults,
   projectProfile,
+  projectSubjects,
   retailAddressBookProfile,
   retailProfileRequest,
   savedAddressRef,
@@ -112,6 +113,43 @@ describe('Retail customer answers', () => {
       }),
     );
     expect(projectProfile(profileId, { _tag: 'BOUND_PROFILE_RECONCILIATION_REQUIRED' })).toStrictEqual(
+      Result.fail({ code: 'PROFILE_RECONCILIATION_REQUIRED' }),
+    );
+  });
+});
+
+const ownedProfile = (resourceId: string, state: 'ACTIVE' | 'SUSPENDED') => ({
+  profileRef: {
+    moduleId: 'commerce.customer-context' as const,
+    resourceId,
+    resourceType: 'commerce.customer-context.retail-customer-profile' as const,
+    tenantId: scope.tenantId,
+  },
+  state,
+});
+
+describe('The signed-in customer’s own profiles', () => {
+  it('publishes the profile selector and state only, for none, one or several profiles', () => {
+    expect(projectSubjects({ _tag: 'SUBJECTS_AVAILABLE', retailProfiles: [] })).toStrictEqual(
+      Result.succeed({ retailProfiles: [] }),
+    );
+    expect(
+      projectSubjects({
+        _tag: 'SUBJECTS_AVAILABLE',
+        retailProfiles: [ownedProfile(profileId, 'ACTIVE'), ownedProfile(addressId, 'SUSPENDED')],
+      }),
+    ).toStrictEqual(
+      Result.succeed({
+        retailProfiles: [
+          { profileId, state: 'ACTIVE' },
+          { profileId: addressId, state: 'SUSPENDED' },
+        ],
+      }),
+    );
+  });
+
+  it('refuses an ambiguous subject instead of offering any profile', () => {
+    expect(projectSubjects({ _tag: 'SUBJECTS_RECONCILIATION_REQUIRED' })).toStrictEqual(
       Result.fail({ code: 'PROFILE_RECONCILIATION_REQUIRED' }),
     );
   });
