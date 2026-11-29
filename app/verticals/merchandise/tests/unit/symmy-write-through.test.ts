@@ -704,7 +704,7 @@ it.live('checks the exact requested effect on retry, accepting only applied and 
       } else {
         state.terminal = 'REJECTED';
         expect(yield* Effect.flip(writeThroughSymmyVariant(edit))).toContain('INSUFFICIENT_ON_HAND');
-        expect(yield* Effect.flip(writeThroughSymmyVariant(edit))).toContain('INSUFFICIENT_ON_HAND');
+        expect(stockSave.movement?.rejected).toBe(true);
       }
       expect(lookups.slice(-2)).toEqual([effectId, effectId]);
     }
@@ -713,7 +713,7 @@ it.live('checks the exact requested effect on retry, accepting only applied and 
 });
 
 /** The native Action commits once per key and replays its receipt only for the exact same payload, revision included. */
-const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'ISSUE') => {
+const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'ISSUE', afterCorrection = constVoid) => {
   const endpoint =
     RecordStockMovementActionApi.prefix('/merchandise-api').groups.recordStockMovementAction.endpoints.execute;
   const attempts: { key: string; payload: typeof RecordStockMovementPayloadSchema.Type }[] = [];
@@ -731,6 +731,9 @@ const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'IS
         state.revision += 1;
         committed = { payload, revision: state.revision };
         receipts.set(key, committed);
+        if (payload.command.reason === 'ADJUSTMENT') {
+          afterCorrection();
+        }
       }
       if (committed === undefined || !samePayload(committed.payload, payload)) {
         return HttpServerResponse.jsonUnsafe(
@@ -769,6 +772,13 @@ const selectMovementReason = (value: 'ISSUE' | 'RECEIPT' | 'ADJUSTMENT', field =
   select.dispatchEvent(new Event('change', { bubbles: true }));
 };
 
+const typeField = (selector: string, value: string) => {
+  const field = Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>(selector)));
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+};
+
 const snapshotDraft = (key: string) => {
   const reload = rstest.spyOn(window.location, 'reload').mockImplementation(constVoid);
   const stored = `ontos:kept-drafts:${window.location.pathname}`;
@@ -785,51 +795,83 @@ const snapshotDraft = (key: string) => {
   }
 };
 
-it.live('keeps the original owner-pending issue retryable at zero stock before Merchandise has a projection', () => {
-  const { lookups, network, state, writes } = owners();
-  state.park = false;
-  state.wms = true;
-  const productId = Schema.decodeSync(ProductRecordSchema.fields.id)('product-1');
-  const element = (stockOnHand: number) =>
-    createElement(MovementForm, {
-      onCommitted: constVoid,
-      onReload: constVoid,
-      productId,
-      revision: 4,
-      stockOnHand,
-      symmyTarget: () => input,
-    });
-  return Effect.gen(function* retryOwner() {
-    yield* pinTestDocument;
-    const view = yield* mountInRoute(element(1), { url: '/cs/test' });
-    yield* acted(() => selectMovementReason('ISSUE'));
-    yield* acted(() => submitStockForm('product'));
-    yield* networkIdle;
-    const key = Option.getOrThrow(Option.fromUndefinedOr(writes[0]?.key));
-    expect(lookups).toEqual([key]);
-    yield* view.rerender(element(0));
-    yield* acted(() => selectMovementReason('RECEIPT'));
-    yield* acted(() => submitStockForm('product'));
-    expect(document.body.textContent).toContain('Nejprve dokončete ověření původního skladového pohybu.');
-    expect(snapshotDraft(`merchandise:product-movement:${productId}`)).toMatchObject({
-      reason: 'RECEIPT',
-      stockSave: { command: { delta: -1, productId, reason: 'ISSUE' }, movement: { lookup: { effectId: key } } },
-    });
-    yield* acted(() => selectMovementReason('ISSUE'));
-    yield* acted(() => submitStockForm('product'));
-    yield* networkIdle;
-    expect(lookups).toEqual([key, key]);
-    expect(writes.map(({ path }) => path)).toEqual([issue.path]);
-  }).pipe(
-    Effect.provide(network),
-    Effect.ensuring(
-      Effect.sync(() => {
-        unmountAll();
-        persistKeptDraft({ key: `merchandise:product-movement:${productId}`, pathname: window.location.pathname });
-      }),
-    ),
-  );
-});
+it.live(
+  'keeps a pending WMS issue at zero, then submits the same issue once under a fresh ID after rejection and replenishment',
+  () => {
+    const ledger = merchandiseLedger(1, 'ISSUE');
+    ledger.state.loseReplies = false;
+    const { lookups, network, state, writes } = owners(ledger.route);
+    state.park = false;
+    state.wms = true;
+    const productId = Schema.decodeSync(ProductRecordSchema.fields.id)('product-1');
+    const element = (stockOnHand: number) =>
+      createElement(MovementForm, {
+        onCommitted: constVoid,
+        onReload: constVoid,
+        productId,
+        revision: 4,
+        stockOnHand,
+        symmyTarget: () => input,
+      });
+    return Effect.gen(function* retryOwner() {
+      yield* pinTestDocument;
+      const view = yield* mountInRoute(element(1), { url: '/cs/test' });
+      yield* acted(() => typeField('#movement-note', reason));
+      yield* acted(() => selectMovementReason('ISSUE'));
+      yield* acted(() => submitStockForm('product'));
+      yield* networkIdle;
+      const key = Option.getOrThrow(Option.fromUndefinedOr(writes[0]?.key));
+      expect(lookups).toEqual([key]);
+      yield* view.rerender(element(0));
+      yield* acted(() => selectMovementReason('RECEIPT'));
+      yield* acted(() => submitStockForm('product'));
+      expect(document.body.textContent).toContain('Nejprve dokončete ověření původního skladového pohybu.');
+      expect(snapshotDraft(`merchandise:product-movement:${productId}`)).toMatchObject({
+        reason: 'RECEIPT',
+        stockSave: { command: { delta: -1, productId, reason: 'ISSUE' }, movement: { lookup: { effectId: key } } },
+      });
+      yield* acted(() => selectMovementReason('ISSUE'));
+      yield* acted(() => submitStockForm('product'));
+      yield* networkIdle;
+      expect(lookups).toEqual([key, key]);
+      expect(writes.map(({ path }) => path)).toEqual([issue.path]);
+      state.terminal = 'REJECTED';
+      yield* acted(() => submitStockForm('product'));
+      yield* networkIdle;
+      expect(document.body.textContent).toContain('INSUFFICIENT_ON_HAND');
+      expect(ledger.attempts).toEqual([]);
+      unmountAll();
+      state.terminal = 'APPLIED';
+      state.amount = '5';
+      ledger.state.balance = 5;
+      yield* mountInRoute(element(5), { url: '/cs/test' });
+      yield* acted(() => submitStockForm('product'));
+      yield* networkIdle;
+      expect(writes.map(({ path }) => path)).toEqual([issue.path, issue.path]);
+      const fresh = writes[1]?.key;
+      expect(fresh).toEqual(expect.any(String));
+      expect(fresh).not.toBe(key);
+      expect(lookups).toEqual([key, key, key, fresh]);
+      expect(writes[1]?.body).toEqual({
+        ...Schema.decodeUnknownSync(Schema.JsonObject)(writes[0]?.body),
+        effectId: fresh,
+      });
+      expect(ledger.attempts).toMatchObject([
+        { key: fresh, payload: { command: { delta: -1, note: reason, reason: 'ISSUE' } } },
+      ]);
+      expect(ledger.state.balance).toBe(4);
+      expect(state.amount).toBe('4');
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          unmountAll();
+          persistKeptDraft({ key: `merchandise:product-movement:${productId}`, pathname: window.location.pathname });
+        }),
+      ),
+    );
+  },
+);
 
 for (const [form, initial, lose, fault] of [
   ['product', 11, 'RECEIPT', 'unknown projection'],
@@ -840,15 +882,24 @@ for (const [form, initial, lose, fault] of [
   ['variant', 11, 'RECEIPT', 'lost WMS reply'],
   ['product', 9, 'ADJUSTMENT', 'revision rejected'],
   ['variant', 11, 'RECEIPT', 'revision rejected'],
+  ['product', 8, 'ADJUSTMENT', 'sync before correction'],
+  ['variant', 8, 'ADJUSTMENT', 'another completed movement'],
+  ['product', 8, 'RECEIPT', 'conflict after correction'],
 ] as const) {
   it.live(`${form} stock form preserves ${lose} on ${fault}`, () => {
-    const ledger = merchandiseLedger(initial, lose);
+    const ledger = merchandiseLedger(initial, lose, () => {
+      if (fault === 'conflict after correction' && ledger.state.revision === 5) {
+        // The first correction committed at 5. An upsert lands before its chained staff receipt.
+        ledger.state.revision += 1;
+        ledger.state.balance = 12;
+      }
+    });
     const { network, state, writes } = owners(ledger.route);
     const finalBalance = lose === 'ISSUE' ? 0 : 14;
     if (lose === 'ISSUE') {
       state.amount = '3';
     }
-    state.wms = fault !== 'lost import reply';
+    state.wms = fault !== 'lost import reply' && fault !== 'another completed movement';
     state.loseOwnerReply = fault === 'lost import reply' || fault === 'lost WMS reply';
     ledger.state.loseReplies = fault === 'unknown projection';
     state.park = false;
@@ -862,7 +913,21 @@ for (const [form, initial, lose, fault] of [
     const ownerSnapshots: (Schema.Json | undefined)[] = [];
     state.onOwnerAttempt = () => {
       ownerSnapshots.push(durableDraft());
+      if (fault === 'revision rejected') {
+        ledger.state.revision += 1;
+      }
+      if (fault === 'sync before correction' || fault === 'another completed movement') {
+        ledger.state.revision += 1;
+        ledger.state.balance = fault === 'sync before correction' ? 10 : 14;
+      }
     };
+    const conflict =
+      fault === 'sync before correction' ||
+      fault === 'another completed movement' ||
+      fault === 'conflict after correction';
+    if (conflict) {
+      state.amount = '10';
+    }
     const element = () => {
       const variant = {
         active: true,
@@ -912,25 +977,11 @@ for (const [form, initial, lose, fault] of [
     };
     return Effect.gen(function* retryForm() {
       yield* pinTestDocument;
-      const view = yield* mountInRoute(element(), { url: '/cs/test' });
+      yield* mountInRoute(element(), { url: '/cs/test' });
       if (lose === 'ISSUE') {
         yield* acted(() => selectMovementReason('ISSUE'));
       }
-      yield* acted(() => {
-        const field = Option.getOrThrow(
-          Option.fromNullOr(
-            document.querySelector<HTMLInputElement>(
-              form === 'product' ? '#movement-quantity' : '#variant-stock-quantity',
-            ),
-          ),
-        );
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, '3');
-        field.dispatchEvent(new Event('input', { bubbles: true }));
-        field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-      });
-      if (fault === 'revision rejected') {
-        ledger.state.revision += 1;
-      }
+      yield* acted(() => typeField(form === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '3'));
       rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       yield* acted(() => submitStockForm(form), settleOnFakeTimers);
       yield* networkIdle;
@@ -969,22 +1020,52 @@ for (const [form, initial, lose, fault] of [
         expect(durableDraft()).toBeUndefined();
         return;
       }
-      if (fault === 'revision rejected') {
-        expect(ledger.receipts.size).toBe(0);
-        const first = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts[0]));
-        expect(first.payload.expectedRevision).toBe(4);
-        expect(durableDraft()).toMatchObject({ stockSave: { movement: { projection: { revisionRejected: true } } } });
+      if (conflict || fault === 'revision rejected') {
+        expect(ledger.attempts[0]?.payload).toMatchObject({
+          command: initial === 11 ? { delta: 3, reason: 'RECEIPT' } : { delta: 2, reason: 'ADJUSTMENT' },
+          expectedRevision: 4,
+        });
+        expect(ledger.receipts.size).toBe(fault === 'conflict after correction' ? 1 : 0);
+        const rejected = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts.at(-1)));
+        expect(durableDraft()).toMatchObject({
+          stockSave: { movement: { projection: { ...rejected.payload, revisionRejected: true } } },
+        });
         const count = ledger.attempts.length;
-        yield* view.rerender(element());
+        unmountAll();
+        yield* mountInRoute(element(), { url: '/cs/test' });
+        if (fault === 'another completed movement') {
+          // B's receipt and projection include A's accepted +3 and B's +1. A's old assertion receipt still says 13.
+          state.amount = '14';
+        }
+        state.multiple = true;
+        yield* acted(() => submitStockForm(form));
+        yield* networkIdle;
+        expect(document.body.textContent).toContain('více skladových pozic');
+        expect(ledger.attempts).toHaveLength(count);
+        state.multiple = false;
+        const revisionBeforeRetry = ledger.state.revision;
+        const balanceBeforeRetry = ledger.state.balance;
         yield* acted(() => submitStockForm(form));
         yield* networkIdle;
         const retried = ledger.attempts.slice(count);
-        expect(retried).toHaveLength(initial === 9 ? 2 : 1);
-        expect(retried[0]?.payload).toEqual({ ...first.payload, expectedRevision: 5 });
-        expect(retried[0]?.key).not.toBe(first.key);
-        expect(ledger.state.balance).toBe(14);
-        expect(writes.map(({ path }) => path)).toEqual([receipt.path]);
+        const correction = Number(state.amount) - 3 - balanceBeforeRetry;
+        const staffCommand = { delta: 3, reason: 'RECEIPT' };
+        expect(retried.map(({ payload }) => payload)).toMatchObject(
+          correction === 0
+            ? [{ command: staffCommand, expectedRevision: revisionBeforeRetry }]
+            : [
+                { command: { delta: correction, reason: 'ADJUSTMENT' }, expectedRevision: revisionBeforeRetry },
+                { command: staffCommand, expectedRevision: revisionBeforeRetry + 1 },
+              ],
+        );
+        const keys = ledger.attempts.map(({ key }) => key);
+        expect(new Set(keys).size).toBe(keys.length);
+        expect(ledger.state.balance).toBe(Number(state.amount));
+        expect(writes.map(({ path }) => path)).toEqual(
+          state.wms ? [receipt.path] : [grantStock.path, importStock.path],
+        );
         expect(messages).toHaveLength(1);
+        expect(durableDraft()).toBeUndefined();
         return;
       }
       expect(ledger.state.lost, document.body.textContent ?? '').toBe(7);
@@ -996,8 +1077,11 @@ for (const [form, initial, lose, fault] of [
         stockSave: { movement: { projection: { ...first.payload, idempotencyKey: first.key } } },
       });
       const count = ledger.attempts.length;
-      // The detail invalidation returns the balance and revision AFTER our committed movement.
-      yield* view.rerender(element());
+      // The detail invalidation returns the balance and revision AFTER our committed movement. Even if Inventory
+      // can no longer give one balance, an unknown Merchandise receipt must replay without trying to rebase.
+      state.multiple = true;
+      unmountAll();
+      yield* mountInRoute(element(), { url: '/cs/test' });
       yield* Effect.promise(() =>
         act(async () => {
           submitStockForm(form);

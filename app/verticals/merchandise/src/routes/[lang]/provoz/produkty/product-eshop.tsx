@@ -361,7 +361,8 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
         },
         persist,
       );
-    if (stockSave.current.movement?.projection !== undefined) {
+    const projection = stockSave.current.movement?.projection;
+    if (projection !== undefined && !projection.revisionRejected) {
       record(0);
       return;
     }

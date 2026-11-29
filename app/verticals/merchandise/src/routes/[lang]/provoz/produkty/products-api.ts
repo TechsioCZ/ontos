@@ -555,6 +555,7 @@ export const runCommand = (
 export interface StockProjection extends RecordStockMovementPayload {
   readonly idempotencyKey?: string | undefined;
   readonly next?: RecordStockMovementPayload['command'];
+  readonly nextIdempotencyKey?: string;
   readonly revisionRejected?: true;
 }
 
@@ -581,7 +582,11 @@ export const runStockProjection = (
       step.expectedRevision,
       (outcome) => {
         if (outcome.ok && step.next !== undefined) {
-          send({ command: step.next, expectedRevision: outcome.revision, idempotencyKey: key });
+          send({
+            command: step.next,
+            expectedRevision: outcome.revision,
+            idempotencyKey: step.nextIdempotencyKey ?? key,
+          });
         } else {
           if (!outcome.ok && outcome.revisionRejected && movement !== undefined) {
             movement.projection = { ...step, revisionRejected: true };
@@ -597,29 +602,26 @@ export const runStockProjection = (
     );
   };
   const previous = movement?.projection;
-  if (previous?.revisionRejected) {
-    if (expectedRevision <= previous.expectedRevision) {
-      onOutcome({ ok: false, reason: 'conflict' });
-      return;
-    }
-    send({
-      command: previous.command,
-      expectedRevision,
-      idempotencyKey: `${key}:${previous.next === undefined ? 'movement' : 'correction'}:${expectedRevision}`,
-      ...(previous.next !== undefined && { next: previous.next }),
-    });
+  if (previous !== undefined && !previous.revisionRejected) {
+    send(previous);
     return;
   }
+  if (previous !== undefined && expectedRevision <= previous.expectedRevision) {
+    onOutcome({ ok: false, reason: 'conflict' });
+    return;
+  }
+  // A definite revision rejection didn't commit. Use the newly read balances and give the whole new chain fresh keys.
+  const attemptKey = previous === undefined ? key : `${key}:movement:${expectedRevision}`;
   send(
-    previous ??
-      (correction === 0
-        ? { command, expectedRevision, idempotencyKey: key }
-        : {
-            command: { ...command, delta: correction, note: 'Srovnání se stavem skladu v ERP', reason: 'ADJUSTMENT' },
-            expectedRevision,
-            idempotencyKey: key === undefined ? undefined : `${key}:correction`,
-            next: command,
-          }),
+    correction === 0
+      ? { command, expectedRevision, idempotencyKey: attemptKey }
+      : {
+          command: { ...command, delta: correction, note: 'Srovnání se stavem skladu v ERP', reason: 'ADJUSTMENT' },
+          expectedRevision,
+          idempotencyKey: attemptKey === undefined ? undefined : `${attemptKey}:correction`,
+          next: command,
+          ...(previous !== undefined && attemptKey !== undefined && { nextIdempotencyKey: attemptKey }),
+        },
   );
 };
 

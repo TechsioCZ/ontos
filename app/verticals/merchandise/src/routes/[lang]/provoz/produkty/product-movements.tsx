@@ -390,8 +390,9 @@ const MovementFields = ({
         },
         persist,
       );
-    // A saved projection means Inventory has already confirmed the owner write. Only Merchandise is outstanding.
-    if (stockSave.current.movement?.projection !== undefined) {
+    // An unknown Merchandise result must replay exactly, even if a refresh shows different balances.
+    const projection = stockSave.current.movement?.projection;
+    if (projection !== undefined && !projection.revisionRejected) {
       record(0);
       return;
     }

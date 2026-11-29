@@ -342,6 +342,11 @@ export interface SymmyStockResult {
   readonly before: number;
 }
 
+const stockIncludingMovement = (after: number, delta: number): SymmyStockResult => ({
+  after,
+  before: Math.round((after - delta) * 1000) / 1000,
+});
+
 type StockChange = { readonly absolute: string } | { readonly delta: number };
 const readStockPosition = Effect.fn('SymmyWriteThrough.readStockPosition')(function* readStock(
   offer: Offer,
@@ -458,7 +463,7 @@ const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* importS
   // not our proposed absolute quantity, while retaining the staff movement as the second step of any correction.
   const after = Number(observed.amount);
   const delta = movement.result.after - movement.result.before;
-  return { after, before: Math.round((after - delta) * 1000) / 1000 };
+  return stockIncludingMovement(after, delta);
 });
 const prepareMovement = Effect.fn('SymmyWriteThrough.prepareMovement')(function* prepareMovement(
   offer: Offer,
@@ -524,7 +529,7 @@ const confirmMovement = Effect.fn('SymmyWriteThrough.confirmMovement')(function*
   ) {
     return yield* Effect.fail(`${label}: sklad nepotvrdil tento pohyb.`);
   }
-  if (Predicate.isTagged(resolution.effect, 'REJECTED')) {
+  if (result.currentState === 'REJECTED' && Predicate.isTagged(resolution.effect, 'REJECTED')) {
     movement.rejected = true;
     return yield* Effect.fail(`${label} sklad odmítl (${resolution.effect.reason}).`);
   }
@@ -554,15 +559,16 @@ const confirmedStock = Effect.fn('SymmyWriteThrough.confirmedStock')(function* c
   ) {
     return yield* Effect.fail('Sklad potvrdil pohyb, ale aktuální stav pozice není znám.');
   }
-  return { after: confirmed.known, before: Math.round((confirmed.known - movement.delta) * 1000) / 1000 };
+  return stockIncludingMovement(confirmed.known, movement.delta);
 });
 
-const sameStockPosition = (
+const sameStockIntent = (
   movement: PhysicalMovement | ExternalMovement,
   state: StockPosition,
   offer: Offer,
   refs: Refs,
   intent: string | number,
+  reason: string,
 ) => {
   const source = 'grant' in movement ? movement.grant : movement.payload;
   return (
@@ -570,8 +576,31 @@ const sameStockPosition = (
     movement.input === intent &&
     source.positionRef.resourceId === state.position.positionRef.resourceId &&
     source.positionRef.tenantId === state.position.positionRef.tenantId &&
-    source.customerConfigurationId === offer.customerConfigurationId
+    source.customerConfigurationId === offer.customerConfigurationId &&
+    ('grant' in movement
+      ? state.backend === 'external_business_system' && movement.grant.reason === reason
+      : state.backend === 'ontos_wms' && movement.payload.reason.reference === reason)
   );
+};
+
+/** Inventory already applied this movement. Read its current position; never replay a write to obtain that figure. */
+const stockForRejectedProjection = (
+  movement: PhysicalMovement | ExternalMovement,
+  state: StockPosition,
+  change: StockChange,
+) => {
+  const external = 'grant' in movement;
+  const { onHand } = state.position;
+  const { unitRef } = external ? movement.quantity : movement.payload.quantity;
+  return movement.projection?.revisionRejected &&
+    'delta' in change &&
+    state.known !== undefined &&
+    Number.isFinite(state.known) &&
+    Predicate.isTagged(onHand, external ? 'SOURCE_REPORTED' : 'OWNER_RECORDED') &&
+    unitRef.resourceId === onHand.quantity.unitRef.resourceId &&
+    unitRef.tenantId === onHand.quantity.unitRef.tenantId
+    ? Effect.succeed(stockIncludingMovement(state.known, change.delta))
+    : Effect.fail('Sklad nepotvrdil aktuální stav původní pozice.');
 };
 
 const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
@@ -587,17 +616,16 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
   const why = reason.slice(0, 300).trim();
   if (save.movement !== undefined) {
     const { movement } = save;
-    if (sameStockPosition(movement, state, offer, refs, intent)) {
-      if ('grant' in movement) {
-        if (!movement.rejected && state.backend === 'external_business_system' && movement.grant.reason === why) {
-          return yield* importStock(movement, persist);
-        }
-      } else if (state.backend === 'ontos_wms' && movement.payload.reason.reference === why) {
-        return yield* confirmedStock(offer, refs, movement, persist);
-      }
-    }
     if (!movement.rejected) {
-      return yield* Effect.fail('Nejprve dokončete ověření původního skladového pohybu.');
+      if (!sameStockIntent(movement, state, offer, refs, intent, why)) {
+        return yield* Effect.fail('Nejprve dokončete ověření původního skladového pohybu.');
+      }
+      if (movement.projection !== undefined) {
+        return yield* stockForRejectedProjection(movement, state, change);
+      }
+      return yield* 'grant' in movement
+        ? importStock(movement, persist)
+        : confirmedStock(offer, refs, movement, persist);
     }
     delete save.movement;
   }
