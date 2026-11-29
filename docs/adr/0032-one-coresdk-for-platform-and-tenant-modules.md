@@ -216,7 +216,7 @@ under Open points.
       identity, recovery owner, provider binding, and uncertainty. The upgrade must not issue the
       monetary operation again. This is a bounded Module-owned handover, not a general workflow
       migration engine. If the proof does not hold for an outstanding operation, the upgrade waits.
-      Tenant Module failures follow decision 16.
+      Tenant Module build failures follow decision 16.
     - The trusted build records the ordered migration identities and content hashes, the CoreSDK
       and shared-foundation versions, and the provided and required contracts. The record covers
       requests, successes, typed errors, operation effect kinds, recovery reads, Published Events,
@@ -375,8 +375,9 @@ under Open points.
       author-supplied owner string is not authority. The earlier synthetic scale fixtures are not
       evidence that these real-schema and runtime proofs pass.
     - Before claiming production Workers support, the adapter loads two independently emitted
-      builds of a real backend expose with their matching browser artifacts from one admitted
-      composition. The proof checks shared dependency identity within each runtime and rejects
+      builds of a real backend expose with their matching browser artifacts across two admitted
+      composition revisions in one SDK cohort. The proof checks shared dependency identity within
+      each runtime and rejects
       wrong dependency cohorts and artifact digests before execution. It keeps a durable retry
       pinned to its original build while the other serves new work, then proves that retirement
       prevents further execution. The same proof must pass on the hosted adapter. A hand-written
