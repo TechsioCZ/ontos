@@ -96,6 +96,12 @@ describe('nothing is submitted without a usable configuration and message (#1613
 
   const invalid: readonly [string, Partial<EmailDeliveryMessage>, string, string][] = [
     ['an empty recipient', { to: ' ' }, 'to', 'empty'],
+    [
+      'a recipient with a header break',
+      { to: 'person@example.test\r\nBcc: other@example.test' },
+      'to',
+      'control_character',
+    ],
     ['an empty subject', { subject: ' ' }, 'subject', 'empty'],
     ['an empty text', { text: Redacted.make('') }, 'text', 'empty'],
     ['a control character in the HTML', { html: Redacted.make('<p>\u0000</p>') }, 'html', 'control_character'],

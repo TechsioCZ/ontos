@@ -13,10 +13,14 @@ Communications is not composed with it. Nothing here is evidence of provider del
 `@app/email-delivery` (`packages/email-delivery`) is the one mailer D22 builds on. Do not add a second
 one beside it.
 
-| Public entry | Content                                                                                                      |
-| ------------ | ------------------------------------------------------------------------------------------------------------ |
-| `./server`   | `EmailDeliveryService.send`, `EmailDeliveryMessage`, `EmailDeliveryReceipt` and the four tagged errors       |
-| `./resend`   | `ResendEmailDeliveryLive`, `ResendEmailDeliveryConfig`, the environment parser and its `Layer`, the endpoint |
+| Public entry | Content                                                                                                                                                                      |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `./server`   | `EmailDeliveryService.send`, `EmailDeliveryMessage`, `EmailDeliveryReceipt` and the four tagged errors                                                                       |
+| `./resend`   | `ResendEmailDeliveryLive`, `ResendEmailDeliveryConfig`, the endpoint, the environment parser, its `Layer`, key schema and types, and `ResendEmailDeliveryConfigurationError` |
+
+A message carries one recipient (`to`), `subject`, `text`, optional `html` and an optional
+`idempotencyKey`. The sender is configuration. There is no reply-to, header, tag, metadata or
+attachment field.
 
 Four things that must stay apart:
 
@@ -27,8 +31,9 @@ Four things that must stay apart:
 | Stored intent and attempt | Communications (D21) | Message Intent, Delivery Attempt, provider observations: the only business history               |
 | Next attempt              | Communications (D21) | Recovery decides it from proven non-acceptance or proven non-submission. Never from an error tag |
 
-The last two rows hold for Communications messages only. The Auth direct sender stores no attempt, and an existing Auth
-flow sends again after an unknown outcome ([open gap](#open-the-enrollment-continuation-sends-the-verification-e-mail-again)).
+The last two rows hold for Communications messages only. The Auth direct sender stores no attempt, and
+an existing Auth flow sends again after an unknown outcome
+([open gap](#open-the-enrollment-continuation-sends-the-verification-e-mail-again)).
 
 A second `send` with the same message is a second provider request. An idempotency key is forwarded
 when the caller supplies one and is not a send approval.
@@ -50,18 +55,25 @@ when the caller supplies one and is not a send approval.
 
 The last row is too wide: it includes HTTP 408 and 409, which do not prove a refusal. See the gaps.
 
-A redirect is never followed: a fetch based client would post the message a second time after a 307 or 308. The
-adapter controls the request it makes, not a wrapper around the injected `HttpClient`: a composition that adds its own
-retry or redirect following to that client repeats the request.
+A redirect is never followed: after a 307 or 308 a fetch based client would post the message a second
+time. The adapter controls the request it makes, not a wrapper around the injected `HttpClient`: a
+composition that adds its own retry or redirect following to that client repeats the request.
 
 Proof: `packages/email-delivery/tests/unit`, and for redirects through the real fetch client
 `scripts/tests/email-delivery-redirect.test.mts`.
 
 ### Who uses it
 
-- Commerce Portal Auth sends its three messages directly
-  (`verticals/commerce-customer-context/api/portal-auth/provider/transactional-email.ts`), without an
-  idempotency key and without Communications.
+- Commerce Portal Auth, the one live user, sends its three messages over one of two routes per
+  deployment
+  (`verticals/commerce-customer-context/src/portal-auth/communications/email-route.ts`):
+  - `DIRECT`, the default: Auth sends them itself
+    (`api/portal-auth/provider/transactional-email.ts`), without an idempotency key and without
+    Communications.
+  - `COMMUNICATIONS`, when the realm is configured and the relay credential is named (`zerops.yaml`
+    passes that credential): Auth hands them to Communications, which submits nothing today
+    (`api/portal-auth/provider/communications-email-delivery.ts`). The route follows the credential
+    (#1681).
 - Communications imports the package for types only. Its production handoff is
   `unavailableMessageHandoffLayer`, which answers `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`
   (`verticals/communications/src/composition/owner-ports.ts`).
@@ -235,8 +247,9 @@ to #1655, and recovery to #1656 to #1660.
 The demo turns every `EmailDeliveryUnavailable` into `RETRY` (`deliveryOutcomeOf`,
 `src/dispatcher/plan.ts`) and its ledger sends again for up to 24 hours. Its Cloudflare REST transport
 reports a 5xx that way, so a message accepted before the error could be sent twice. **That rule is not
-adopted.** Neither the transport nor an adapter decides a next attempt; for a Communications message, Communications
-does (#1403). **The property does not hold for every live send path**: see the open gap below.
+adopted.** Neither the transport nor an adapter decides a next attempt; for a Communications message,
+Communications does (#1403). **The property does not hold for every live send path**: see the open gap
+below.
 
 | Communications handoff outcome                            | What it proves                | Next submission                                                       |
 | --------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------- |
@@ -324,19 +337,23 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 
 ## Gaps and their owners
 
-| Gap                                                                                                           | Issue                         |
-| ------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| The adapter's input is private to Communications and carries no content or call authority                     | #1617                         |
-| No adapter translates transport answers into `MessageHandoffOutcome`; production composes the unavailable one | #1619, #1649                  |
-| The enrollment continuation sends the verification e-mail again after an unknown outcome                      | Product owner decision, #1605 |
-| Content, original address and Auth link or code are not released to a transport                               | #1618, #1631 to #1636         |
-| No process calls the observation ingest as the adapter workload, and no credential is set for it              | #1622                         |
-| One process-wide key, sender and endpoint; no tenant or account binding                                       | #1638                         |
-| No provider, account or environment is stored with the attempt before the call                                | #1641, #1656                  |
-| No attempt-scoped idempotency key and no stored digest of what was sent                                       | #1643                         |
-| 408 and 409 are answered as a proven rejection                                                                | #1649                         |
-| Resend ids may be 256 free characters; `ProviderRef` allows 200 restricted ones                               | #1650                         |
-| No provider callbacks, signature checks or event correlation                                                  | #1651 to #1655                |
-| No reconciliation of an unknown outcome                                                                       | #1657 to #1660                |
-| The neutral message has no attachment field                                                                   | #1666 to #1669 (#1668 later)  |
-| No end-to-end proof with a real adapter, and no live provider evidence                                        | #1678 to #1682                |
+| Gap                                                                                                                                                                         | Issue                         |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| The adapter's input is private to Communications and carries no content or call authority                                                                                   | #1617                         |
+| No adapter translates transport answers into `MessageHandoffOutcome`; production composes the unavailable one                                                               | #1619, #1649                  |
+| The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                    | Product owner decision, #1605 |
+| Content and the Auth link or code are not released; the original address reaches only the handoff port, which has no transport                                              | #1618, #1631 to #1636         |
+| No process calls the observation ingest as the adapter workload, and no credential is set for it                                                                            | #1622                         |
+| One process-wide key, sender and endpoint; no tenant or account binding                                                                                                     | #1638                         |
+| A missing sender is reported as the configuration reason `api_key`                                                                                                          | #1638                         |
+| A key or API key with a character outside Latin-1 passes the checks, makes no request and reads as an unknown outcome                                                       | #1643, #1649                  |
+| No provider, account or environment is stored with the attempt before the call                                                                                              | #1641, #1656                  |
+| No attempt-scoped idempotency key and no stored digest of what was sent                                                                                                     | #1643                         |
+| The Auth route follows the presence of the relay credential: no pinned route, no guard against a second send                                                                | #1681                         |
+| 408 and 409 are answered as a proven rejection                                                                                                                              | #1649                         |
+| Resend ids may be 256 free characters; `ProviderRef` allows 200 restricted ones                                                                                             | #1650                         |
+| No provider callbacks, signature checks or event correlation                                                                                                                | #1651 to #1655                |
+| Nothing obtains evidence about an unknown outcome (no provider lookup or callback), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none | #1622, #1651, #1657 to #1660  |
+| The neutral message has no tag or metadata field to correlate a provider event                                                                                              | #1643, #1652                  |
+| The neutral message has no attachment field                                                                                                                                 | #1666 to #1669 (#1668 later)  |
+| No end-to-end proof with a real adapter, and no live provider evidence                                                                                                      | #1678 to #1682                |
