@@ -1,0 +1,179 @@
+import { TrustedPrincipalContextSchema, findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
+import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import type { SQL } from 'drizzle-orm';
+import { Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { Reactivity } from 'effect/reactivity';
+
+import {
+  contentRevisions,
+  contentVariants,
+  contents,
+  externalHostEvents,
+  externalHosts,
+  publicationEvents,
+  selectionEvents,
+  useSelections,
+} from '../../src/database/schema.ts';
+import { recordContentChange } from '../../src/services/content-change-feed.service.ts';
+
+export const nativeServices = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
+export const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
+
+export const principalId = '00000000-0000-4000-8000-0000000000c1';
+
+type PostgresFailureInput = Parameters<typeof findPostgresFailure>[0];
+export const sqlStateOf = (failure: PostgresFailureInput) =>
+  Option.match(findPostgresFailure(failure), { onNone: () => 'none', onSome: ({ code }) => code });
+
+type RawTransaction = Parameters<
+  Parameters<Effect.Success<ReturnType<typeof makeCoreDatabase>>['executor']['transaction']>[0]
+>[0];
+
+/** What the raw statements of these tests return: nothing, or the id of each touched row. */
+interface ReturnedRow {
+  readonly id?: string;
+  readonly [column: string]: string | undefined;
+}
+
+const scopeFor = (tenantId: string) =>
+  Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+    authContextRef: 'job:content-persistence-tests:run:1',
+    authMethod: 'system',
+    principalId,
+    tenantId,
+  }).pipe(
+    Effect.map((principal) => ({ ...principal, correlationId: 'content-persistence-tests' })),
+    Effect.orDie,
+  );
+
+/**
+ * The Content tables as the runtime role sees them: one connection pool as `ontos_runtime`, every program in one Core
+ * transaction with the Tenant installed by Core's own scoped-transaction installer, so row-level security and the
+ * executor are the production ones. `owner` is the administrator connection that owns the tables.
+ */
+export const makeContentDatabase = Effect.fn('ContentTest.database')(function* contentDatabase() {
+  const connections = yield* loadDatabaseConnectionPair();
+  const runtime = yield* makeCoreDatabase(connections.runtime);
+  const owner = yield* makeCoreDatabase(connections.admin);
+  const inTenant = <Value, Failure, Requirements>(
+    tenantId: string,
+    program: (
+      transaction: ScopedTransactionExecutor,
+      raw: RawTransaction,
+    ) => Effect.Effect<Value, Failure, Requirements>,
+  ) =>
+    runtime.executor.transaction(
+      Effect.fn('ContentTest.inTenant')(function* inTenantTransaction(raw) {
+        const scoped = yield* installOperationalScope(raw, yield* scopeFor(tenantId));
+        return yield* program(scoped, raw);
+      }),
+    );
+  /** One statement as the runtime role inside the Tenant scope. */
+  const runtimeStatement = (tenantId: string, statement: SQL) =>
+    inTenant(tenantId, (_scoped, raw) => raw.execute<ReturnedRow>(statement, 'objects'));
+  /** One statement as the runtime role with no Tenant scope installed. */
+  const unscopedStatement = (statement: SQL) =>
+    runtime.executor.transaction((raw) => raw.execute<ReturnedRow>(statement, 'objects'));
+  const ownerStatement = (statement: SQL) => owner.executor.execute<ReturnedRow>(statement, 'objects');
+  return { inTenant, ownerStatement, runtimeStatement, unscopedStatement };
+});
+
+export type ContentTestDatabase = Effect.Success<ReturnType<typeof makeContentDatabase>>;
+
+/** One row of every business table of one Tenant, written through the runtime role. */
+export const seedTenant = Effect.fn('ContentTest.seedTenant')(function* seed(database: ContentTestDatabase) {
+  const tenantId = yield* nextId;
+  const host = 'example.com';
+  const ids = {
+    contentId: yield* nextId,
+    otherRevisionId: yield* nextId,
+    otherVariantId: yield* nextId,
+    revisionId: yield* nextId,
+    tenantId,
+    variantId: yield* nextId,
+  };
+  yield* database.inTenant(tenantId, (transaction) =>
+    Effect.gen(function* write() {
+      yield* transaction.insert(contents).values({
+        createdByPrincipalId: principalId,
+        id: ids.contentId,
+        internalName: 'About us',
+        kind: 'PAGE',
+        tenantId,
+      });
+      yield* transaction.insert(contentVariants).values([
+        { contentId: ids.contentId, id: ids.variantId, language: 'cs', scopeKind: 'TENANT', tenantId },
+        { contentId: ids.contentId, id: ids.otherVariantId, language: 'en', scopeKind: 'TENANT', tenantId },
+      ]);
+      yield* transaction.insert(contentRevisions).values([
+        {
+          authorPrincipalId: principalId,
+          document: { title: 'O nás' },
+          id: ids.revisionId,
+          sequence: 1,
+          tenantId,
+          variantId: ids.variantId,
+        },
+        {
+          authorPrincipalId: principalId,
+          document: { title: 'About us' },
+          id: ids.otherRevisionId,
+          sequence: 1,
+          tenantId,
+          variantId: ids.otherVariantId,
+        },
+      ]);
+      const published = yield* recordContentChange(transaction, {
+        contentId: ids.contentId,
+        kind: 'PUBLICATION_CHANGED',
+        revisionId: ids.revisionId,
+        variantId: ids.variantId,
+      });
+      yield* transaction.insert(publicationEvents).values({
+        changePosition: published,
+        kind: 'PUBLISHED',
+        principalId,
+        revisionId: ids.revisionId,
+        tenantId,
+        variantId: ids.variantId,
+      });
+      yield* transaction.insert(useSelections).values({
+        choice: 'VARIANT',
+        language: 'cs',
+        targetKind: 'TENANT',
+        tenantId,
+        useKey: 'about-us',
+        variantId: ids.variantId,
+      });
+      const selected = yield* recordContentChange(transaction, {
+        contentId: ids.contentId,
+        kind: 'SELECTION_CHANGED',
+        language: 'cs',
+        target: { kind: 'TENANT' },
+        useKey: 'about-us',
+        variantId: ids.variantId,
+      });
+      yield* transaction.insert(selectionEvents).values({
+        changePosition: selected,
+        language: 'cs',
+        newChoice: 'VARIANT',
+        newVariantId: ids.variantId,
+        previousChoice: 'UNSET',
+        principalId,
+        targetKind: 'TENANT',
+        tenantId,
+        useKey: 'about-us',
+      });
+      yield* transaction.insert(externalHosts).values({ allowed: true, host, tenantId });
+      const allowed = yield* recordContentChange(transaction, { host, kind: 'EXTERNAL_DOMAIN_CHANGED' });
+      yield* transaction
+        .insert(externalHostEvents)
+        .values({ allowed: true, changePosition: allowed, host, principalId, tenantId });
+    }),
+  );
+  return ids;
+});
