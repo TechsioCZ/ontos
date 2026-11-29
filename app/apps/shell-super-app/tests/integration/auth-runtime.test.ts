@@ -1303,6 +1303,7 @@ it.live(
       homeComponents: [],
       integrationComponents: [],
       navigation: [],
+      search: true,
       state: 'available',
       unavailableDeployments: [],
     });
@@ -2184,6 +2185,7 @@ it.live(
       homeComponents: [],
       integrationComponents: [],
       navigation: [],
+      search: true,
       state: 'available',
       unavailableDeployments: [],
     });
@@ -2401,6 +2403,7 @@ it.live(
       homeComponents: [],
       integrationComponents: [],
       navigation: [],
+      search: true,
       state: 'available',
       unavailableDeployments: [],
     });

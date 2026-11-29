@@ -53,6 +53,7 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import {
+  readVerifiedGatewayActor,
   readVerifiedGatewayPrivacyDispatch,
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -702,17 +703,27 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
           principalId: holder.principalId,
           tenantId,
         });
-        expect(
-          Exit.isFailure(
-            yield* Effect.exit(
-              issuerService.issue({
-                audience: 'symmy-integration',
-                compositionRevision: snapshot.composition.revision,
-                principal,
-              }),
-            ),
-          ),
-        ).toBe(true);
+        // Staff sessions may hold the Symmy audience, but that does not confer delegated Privacy authority.
+        const staffAssertion = yield* issuerService.issue({
+          audience: 'symmy-integration',
+          compositionRevision: snapshot.composition.revision,
+          principal,
+        });
+        const staffPrincipal = yield* receive(staffAssertion.token, 'symmy-integration');
+        expect(staffPrincipal.principalId).toBe(holder.principalId);
+        expect(staffPrincipal.authMethod).toBe('session');
+        expect(readVerifiedGatewayActor(staffPrincipal)).toBeUndefined();
+        expect(readVerifiedGatewayPrivacyDispatch(staffPrincipal)).toBeUndefined();
+        const staffScope = yield* scopes
+          .resolve({
+            audience: 'symmy-integration',
+            correlationId: 'native-symmy-staff-authority',
+            legalEntityScope: 'optional',
+            principal: staffPrincipal,
+          })
+          .pipe(Effect.provideService(AuthenticationNamespaceRegistry, namespaceRegistry));
+        expect(staffScope.tenantId).toBe(tenantId);
+        expect(staffScope.legalEntityId).toBe(legalEntityId);
         const assertion = yield* issuerService.issue({
           audience: 'privacy',
           compositionRevision: snapshot.composition.revision,
@@ -755,13 +766,13 @@ it.live('keeps native Privacy governance company authority separate from Symmy T
           carrier: { accessDeclaration: retentionDeclaration, entrypoint: retentionEntrypoint, schemaVersion: '1' },
           legalEntityScope: 'optional',
           now,
-          scope,
+          scope: staffScope,
         });
         const receipt = yield* gate.list({
           carrier: { accessDeclaration: receiptDeclaration, entrypoint: receiptEntrypoint, schemaVersion: '1' },
           legalEntityScope: 'optional',
           now,
-          scope,
+          scope: staffScope,
         });
         expect(retention.outcome).toBe(holder.name === 'authorized' ? 'ALLOWED' : 'DENIED');
         expect(receipt.decision.outcome, JSON.stringify(receipt.decision.reasons)).toBe(

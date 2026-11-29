@@ -205,7 +205,8 @@ const readProviderSession = (
           returnHeaders: true,
         }),
     });
-    if (result === null) {
+    // With returnHeaders, Better Auth keeps the envelope even when the cookie no longer has a session.
+    if (result.response === null) {
       return Option.none<ProviderSession>();
     }
     const response = Schema.decodeUnknownSync(ProviderSessionResponseSchema)(result.response);

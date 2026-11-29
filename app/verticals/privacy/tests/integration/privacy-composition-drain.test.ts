@@ -39,7 +39,7 @@ import type {
   LegacyCompletionMessageEvidence,
   LegacyCompletionOwnerVerifier,
 } from '@app/core-runtime/legacy-completion-publication';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import { runApplicationCompositionMigration } from '../../../../scripts/application-composition-authority-publication.mts';
 import {
   encodeModuleCredentialHandover,
@@ -1096,10 +1096,35 @@ const observeLockInterleaving =
     };
   };
 
-const isSuccessfulNativeQuiescence = Schema.is(Schema.Tuple([Schema.Struct({ blocked: Schema.Literal(false) })]));
+const holdNativeDispatchTableGate = (pool: Pool) =>
+  Effect.acquireRelease(
+    Effect.tryPromise(async () => {
+      const client = await pool.connect();
+      try {
+        await client.query('begin');
+        await client.query('lock table privacy.privacy_measure_dispatches in share mode');
+        return client;
+      } catch (error) {
+        client.release(true);
+        throw error;
+      }
+    }),
+    (client) =>
+      Effect.promise(async () => {
+        try {
+          await client.query('rollback');
+        } finally {
+          client.release();
+        }
+      }),
+  );
 
-// Test-only scheduling seam AFTER the real native quiescence query, not a fabricated
-// quiescence result. The publisher and Privacy lease still execute their production SQL.
+const isPreDrainWriterWindow = Schema.is(
+  Schema.Struct({ durableWorkAdmission: Schema.Literal('closed'), phase: Schema.Literal('active') }),
+);
+
+// Park at the first cutover verification, after the matcher observation and before the enter-draining fence.
+// The native drain does not ask for global quiescence until sealing, when public writes are already refused.
 const runObservedOperatorPublication = Effect.fn('PrivacyCompletionTest.nativeOperatorPublication')(
   function* runObservedOperatorPublication(
     executor: Effect.Success<typeof testCoreDatabase>,
@@ -1109,28 +1134,28 @@ const runObservedOperatorPublication = Effect.fn('PrivacyCompletionTest.nativeOp
     onLease: Effect.Effect<void>,
   ) {
     let interleaved = false;
-    const execute = (...args: Parameters<typeof executor.execute>) => {
-      const [query] = args;
-      const text = Schema.is(Schema.String)(query) ? query : new PgDialect().sqlToQuery(query.getSQL()).sql;
-      return executor.execute(...args).pipe(
-        Effect.tap((observation) => {
-          if (interleaved || !text.includes('from pg_stat_activity') || !isSuccessfulNativeQuiescence(observation)) {
-            return Effect.void;
-          }
-          interleaved = true;
-          return afterObservation;
-        }),
+    const observeBeforeFence = Effect.gen(function* observeBeforeFenceEffect() {
+      if (interleaved) {
+        return;
+      }
+      const [authority] = yield* executor.execute(
+        sql`select phase, durable_work_admission as "durableWorkAdmission"
+          from core.application_composition_authority where authority_key = 'active'`,
+        'objects',
       );
-    };
-    // Inherit the real native executor (prototype and session); only execute is observed.
-    const observed: typeof executor = Object.create(executor, { execute: { value: execute } });
+      if (!isPreDrainWriterWindow(authority)) {
+        yield* failure('Expected active authority with durable admission closed before the writer interleaving');
+      }
+      interleaved = true;
+      yield* afterObservation;
+    });
     const owner: LegacyCompletionOwnerVerifier = {
       ...privacyLegacyCompletionOwner,
       withLease: (use) => privacyLegacyCompletionOwner.withLease((lease) => onLease.pipe(Effect.andThen(use(lease)))),
     };
     const conclusions: string[] = [];
-    yield* runApplicationCompositionMigration(Effect.void, Effect.void).pipe(
-      Effect.provideService(CoreDatabase, { executor: observed }),
+    yield* runApplicationCompositionMigration(Effect.void, observeBeforeFence).pipe(
+      Effect.provideService(CoreDatabase, { executor }),
       Effect.provideService(LegacyCompletionPublication, {
         owners: [owner],
         retainEvidence: (observation) =>
@@ -2235,11 +2260,18 @@ it.effect('diagnoses public writer termination without exposing public result or
   }),
 );
 
-it.effect('signals publisher interleaving only after a successful native quiescence observation', () =>
+it.effect('signals publisher interleaving only after durable admission closes while writes can still enter', () =>
   Effect.sync(() => {
-    expect(isSuccessfulNativeQuiescence([{ blocked: false }])).toBe(true);
-    for (const observation of [[{ blocked: true }], [], [{ blocked: false }, { blocked: true }], [{}], false]) {
-      expect(isSuccessfulNativeQuiescence(observation)).toBe(false);
+    expect(isPreDrainWriterWindow({ durableWorkAdmission: 'closed', phase: 'active' })).toBe(true);
+    for (const observation of [
+      { durableWorkAdmission: 'open', phase: 'active' },
+      { durableWorkAdmission: 'closed', phase: 'draining' },
+      { durableWorkAdmission: 'closed', phase: 'sealed' },
+      { durableWorkAdmission: 'closed', phase: 'migrated' },
+      {},
+      undefined,
+    ]) {
+      expect(isPreDrainWriterWindow(observation)).toBe(false);
     }
   }),
 );
@@ -2688,7 +2720,7 @@ it.layer(nativeFixtureServices, { concurrent: true, excludeTestServices: true, t
     );
 
     suite.effect(
-      'finishes a real public Privacy writer admitted between native quiescence and the publisher authority lock without reversing lock order',
+      'finishes a real public Privacy writer admitted before the enter-draining authority lock without reversing lock order',
       () =>
         Effect.scoped(
           Effect.gen(function* publicWriterPublicationOrder() {
@@ -2707,33 +2739,12 @@ it.layer(nativeFixtureServices, { concurrent: true, excludeTestServices: true, t
               ),
               (value) => Effect.promise(() => value.end()),
             );
-            const gate = yield* Effect.acquireRelease(
-              Effect.tryPromise(async () => {
-                const client = await pool.connect();
-                try {
-                  await client.query('begin');
-                  await client.query('lock table privacy.privacy_measure_dispatches in share mode');
-                  return client;
-                } catch (error) {
-                  client.release(true);
-                  throw error;
-                }
-              }),
-              (client) =>
-                Effect.promise(async () => {
-                  try {
-                    await client.query('rollback');
-                  } finally {
-                    client.release();
-                  }
-                }),
-            );
             const observed = yield* Deferred.make<boolean>();
             const proceed = yield* Deferred.make<boolean>();
             let leases = 0;
             const dispatchResult = () => Effect.result(f.dispatch(f.suffix, f.handoff, credential));
             const writer = yield* Deferred.make<Effect.Success<ReturnType<typeof dispatchResult>>>();
-            // The seam only parks after successful native quiescence. PostgreSQL/HTTP use real clocks.
+            // PostgreSQL and HTTP use real clocks throughout the interleaving.
             const lockObservation = observeLockInterleaving(pool, writer, () => leases);
             const waitForNativeLock = Effect.fn('PrivacyCompletionTest.waitForNativeLock')(function* waitForNativeLock(
               poll: Effect.Effect<boolean, PrivacyCompletionTestFailure>,
@@ -2761,8 +2772,18 @@ it.layer(nativeFixtureServices, { concurrent: true, excludeTestServices: true, t
                   leases += 1;
                 }),
               )
-              .pipe(Deferred.into(published), Effect.forkChild);
-            yield* Deferred.await(observed).pipe(Effect.timeout('40 seconds'));
+              .pipe(Deferred.into(published), Effect.forkScoped);
+            yield* Deferred.await(observed).pipe(
+              Effect.raceFirst(
+                Deferred.await(published).pipe(Effect.andThen(failure('Publication never reached the writer window'))),
+              ),
+              Effect.timeout('40 seconds'),
+            );
+            // Acquire after forking the scoped publisher so LIFO cleanup releases the table gate first.
+            // Publisher cancellation restores authority under the exclusive lock the writer may still hold.
+            const gate = yield* holdNativeDispatchTableGate(pool);
+            const authorityKey = `authority.locktype='advisory' and authority.objsubid=1
+              and ((authority.classid::bigint << 32) | authority.objid::bigint)=hashtextextended('ontos.application-composition-authority', 0)`;
             yield* dispatchResult().pipe(Deferred.into(writer), Effect.forkChild);
             yield* lockInterleavingReached(
               'writer-row-exclusive-with-shared-authority',
@@ -2771,18 +2792,20 @@ it.layer(nativeFixtureServices, { concurrent: true, excludeTestServices: true, t
                 where writer.database=(select oid from pg_database where datname=current_database())
                   and writer.relation='privacy.privacy_measure_dispatches'::regclass
                   and writer.mode='RowExclusiveLock' and not writer.granted
-                  and authority.locktype='advisory' and authority.mode='ShareLock' and authority.granted
+                  and authority.database=writer.database and ${authorityKey}
+                  and authority.mode='ShareLock' and authority.granted
               ) as waiting`,
             );
             yield* Deferred.succeed(proceed, true);
-            // The writer really holds Core's shared authority lock and is waiting to insert.
-            // Publication must wait for that authority BEFORE obtaining any owner SHARE lease.
+            // The writer holds shared Core authority and is waiting to insert. Publication must wait
+            // for the same authority key BEFORE obtaining any owner SHARE lease.
             yield* lockInterleavingReached(
               'publisher-exclusive-authority-before-owner-leases',
               `select exists(
-            select 1 from pg_locks where database=(select oid from pg_database where datname=current_database())
-              and locktype='advisory' and mode='ExclusiveLock' and not granted
-          ) as waiting`,
+                select 1 from pg_locks authority
+                where authority.database=(select oid from pg_database where datname=current_database())
+                  and ${authorityKey} and authority.mode='ExclusiveLock' and not authority.granted
+              ) as waiting`,
             );
             expect(leases).toBe(0);
             yield* Effect.tryPromise(() => gate.query('commit'));
