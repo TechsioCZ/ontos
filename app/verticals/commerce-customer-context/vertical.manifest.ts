@@ -155,6 +155,8 @@ import { PaymentTermPolicyCurrentApi } from './shared/apis/payment-term-policy-c
 import { paymentTermPolicyResourceDescriptor } from './shared/resources/payment-term-policy.ts';
 import { PaymentTermsResolutionApi } from './shared/apis/payment-terms-resolution.ts';
 import { paymentTermsResolutionRead } from './src/api/payment-terms-resolution.read.ts';
+import { PortalAccessSubjectsApi } from './shared/apis/portal-access-subjects.ts';
+import { portalAccessSubjectsRead } from './src/api/portal-access-subjects.read.ts';
 import { PortalAuthIssuanceSourceApi } from '@app/portal-auth-contracts/portal-auth-issuance-source';
 import { portalAuthIssuanceSourceRead } from './src/api/portal-auth-issuance-source.read.ts';
 import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purchase-proposal-basis.action.ts';
@@ -456,6 +458,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'payment-term-affected-use-assessment': PaymentTermAffectedUseAssessmentApi,
       'payment-term-policy-current': PaymentTermPolicyCurrentApi,
       'payment-terms-resolution': PaymentTermsResolutionApi,
+      'portal-access-subjects': PortalAccessSubjectsApi,
       'portal-auth-issuance-source': PortalAuthIssuanceSourceApi,
       'pricing-purchase-context-verification': PricingPurchaseContextVerificationApi,
       'privacy-measure-execution': PrivacyMeasureExecutionApi,
@@ -659,6 +662,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'payment-terms-resolution',
         operationKey: 'paymentTermsResolution.execute',
         registration: paymentTermsResolutionRead,
+      },
+      {
+        apiKey: 'portal-access-subjects',
+        operationKey: 'portalAccessSubjects.execute',
+        registration: portalAccessSubjectsRead,
       },
       {
         apiKey: 'portal-auth-issuance-source',

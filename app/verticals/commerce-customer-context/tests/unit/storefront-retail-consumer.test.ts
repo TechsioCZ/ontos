@@ -1,4 +1,9 @@
 import {
+  PortalAccessSubjectsReadApi,
+  PortalAccessSubjectsViewRequestSchema,
+  PortalAccessSubjectsViewSchema,
+} from '@app/commerce-customer-context-contracts/portal-access-subjects';
+import {
   COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID,
   COMMERCE_PORTAL_COOKIE_PREFIX,
   PortalSessionApi,
@@ -34,6 +39,10 @@ import { SetDefaultBillingAddressPayloadSchema } from '../../shared/actions/set-
 import { SetDefaultDeliveryDestinationPayloadSchema } from '../../shared/actions/set-default-delivery-destination.ts';
 import { UpdateSavedAddressPayloadSchema } from '../../shared/actions/update-saved-address.ts';
 import { CustomerProfileReadRequestSchema } from '../../shared/apis/customer-profile-read.ts';
+import {
+  PortalAccessSubjectsRequestSchema,
+  PortalAccessSubjectsResponseSchema,
+} from '../../shared/apis/portal-access-subjects.ts';
 import { SavedAddressDefaultsRequestSchema } from '../../shared/apis/saved-address-defaults.ts';
 import { SavedAddressDetailRequestSchema } from '../../shared/apis/saved-address-detail.ts';
 import { SavedAddressListRequestSchema } from '../../shared/apis/saved-address-list.ts';
@@ -92,6 +101,7 @@ const acceptedByOwner = <View, Owner>(
   );
 
 const viewGroups = {
+  ...PortalAccessSubjectsReadApi.groups,
   ...RetailProfileReadApi.groups,
   ...SavedAddressReadApi.groups,
   ...SavedAddressActionViewApi.groups,
@@ -113,7 +123,7 @@ const problemsOf = (errors: ReadonlySet<Schema.Top>): readonly string[] =>
   );
 
 it('publishes every view on the owner path and declares every problem the owner endpoint declares', () => {
-  expect(groupNames).toHaveLength(11);
+  expect(groupNames).toHaveLength(12);
   for (const name of groupNames) {
     const view = viewGroups[name].endpoints.execute;
     const owner = commerceCustomerContextApi.groups[name].endpoints.execute;
@@ -128,6 +138,7 @@ it.effect('sends each owner only requests it accepts', () =>
     const change = { expectedRevision: 1, profile, reason, savedAddressRef };
     const select = { expectedDefaultsRevision: 0, profile, reason, savedAddressRef };
     const clear = { expectedDefaultsRevision: 1, profile, reason };
+    yield* acceptedByOwner(PortalAccessSubjectsViewRequestSchema, PortalAccessSubjectsRequestSchema, {});
     yield* acceptedByOwner(RetailProfileViewRequestSchema, CustomerProfileReadRequestSchema, profileRead);
     yield* acceptedByOwner(SavedAddressListViewRequestSchema, SavedAddressListRequestSchema, { profile });
     yield* acceptedByOwner(SavedAddressDetailViewRequestSchema, SavedAddressDetailRequestSchema, {
@@ -193,5 +204,21 @@ it.effect('keeps owner references and diagnostics out of the profile view', () =
       ),
     );
     expect(JSON.stringify(view)).not.toContain('party');
+  }),
+);
+
+it.effect('reads every subject answer of the owner as the same answer', () =>
+  Effect.gen(function* ownerSubjectAnswers() {
+    for (const answer of [
+      { _tag: 'SUBJECTS_AVAILABLE', retailProfiles: [{ profileRef: profile.profileRef, state: 'SUSPENDED' }] },
+      { _tag: 'SUBJECTS_RECONCILIATION_REQUIRED' },
+    ]) {
+      const owned = yield* Schema.decodeUnknownEffect(PortalAccessSubjectsResponseSchema)(answer, {
+        onExcessProperty: 'error',
+      });
+      expect(
+        yield* Schema.decodeUnknownEffect(PortalAccessSubjectsViewSchema)(owned, { onExcessProperty: 'error' }),
+      ).toStrictEqual(answer);
+    }
   }),
 );

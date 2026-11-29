@@ -7,6 +7,7 @@
   "exports": {
     "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
     "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",
+    "./portal-access-subjects": "./src/portal-access-subjects.ts",
     "./portal-session": "./src/portal-session.ts",
     "./portal-session/client": "./src/portal-session-client.ts",
     "./retail-address-book": "./src/retail-address-book.ts",

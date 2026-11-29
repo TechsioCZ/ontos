@@ -102,6 +102,7 @@ const grantedRoutines = [
   'inspect_price_group_profile',
   'list_access_grants',
   'list_due_portal_enrollment_attempts',
+  'list_retail_portal_principal_profiles',
   'list_saved_addresses',
   'load_commerce_quantity_rule_assignments',
   'load_commerce_quantity_rule_state',

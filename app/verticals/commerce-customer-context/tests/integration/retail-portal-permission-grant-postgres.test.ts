@@ -34,6 +34,7 @@ import {
   testDatabaseClients,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { GrantRetailPortalPermissionPayloadSchema } from '../../shared/actions/grant-retail-portal-permission.ts';
+import { PortalAccessSubjectsRequestSchema } from '../../shared/apis/portal-access-subjects.ts';
 import { RetailAccessDecisionRequestSchema } from '../../shared/apis/retail-access-decision.ts';
 import { RetailConsentBindingRequestSchema } from '../../shared/apis/retail-consent-binding.ts';
 import { RetailPortalPermissionStatesRequestSchema } from '../../shared/apis/retail-portal-permission-states.ts';
@@ -55,6 +56,7 @@ import {
 import { profileCounterpartyRoleEligibilityResolverFactoryLive } from '../../src/profile-counterparty-role-eligibility.ts';
 import { grantRetailPortalPermissionAction } from '../../src/actions/grant-retail-portal-permission.action.ts';
 import { revokeRetailPortalPermissionAction } from '../../src/actions/revoke-retail-portal-permission.action.ts';
+import { portalAccessSubjectsRead } from '../../src/api/portal-access-subjects.read.ts';
 import { retailAccessDecisionRead } from '../../src/api/retail-access-decision.read.ts';
 import { retailConsentBindingRead } from '../../src/api/retail-consent-binding.read.ts';
 import { retailPortalPermissionStatesRead } from '../../src/api/retail-portal-permission-states.read.ts';
@@ -94,7 +96,7 @@ const scopedRoutine = <const Parameters extends Parameters_>(name: string, param
 type Parameters_ = readonly {
   readonly nullable?: true;
   readonly source: 'input';
-  readonly type: 'integer' | 'text' | 'timestamptz' | 'uuid';
+  readonly type: 'integer' | 'jsonb' | 'text' | 'timestamptz' | 'uuid' | 'uuid[]';
 }[];
 
 const text = { source: 'input', type: 'text' } as const;
@@ -130,6 +132,17 @@ const mutatePermission = scopedRoutine('mutate_retail_portal_permission', [
   { ...integer, nullable: true },
   text,
   text,
+  text,
+  uuid,
+  uuid,
+] as const);
+const openReconciliation = scopedRoutine('open_profile_reconciliation', [
+  { source: 'input', type: 'uuid[]' },
+  text,
+  text,
+  { source: 'input', type: 'jsonb' },
+  { source: 'input', type: 'jsonb' },
+  at,
   text,
   uuid,
   uuid,
@@ -211,6 +224,8 @@ it.live(
               Effect.gen(function* removeOwnerRows() {
                 yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
                 for (const table of [
+                  'profile_reconciliation_case_members',
+                  'profile_reconciliation_cases',
                   'retail_portal_permission_grant_transitions',
                   'retail_portal_profile_binding_history',
                   'retail_portal_profile_bindings',
@@ -377,6 +392,31 @@ it.live(
               transport: { correlationId: randomUUID() },
             })
             .pipe(Effect.provideContext(context));
+        /** Which profiles one person may act for, as its channel asks before it knows any profile. */
+        const subjectsOf = (principal: typeof customer | typeof administrator) =>
+          reads
+            .runRead({
+              input: Schema.decodeUnknownSync(PortalAccessSubjectsRequestSchema)({}),
+              principal,
+              registration: portalAccessSubjectsRead,
+              transport: { correlationId: randomUUID() },
+            })
+            .pipe(Effect.provideContext(context));
+        const listed = (...profiles: readonly Bound[]) => ({
+          _tag: 'SUBJECTS_AVAILABLE',
+          retailProfiles: EffectArray.sort(
+            profiles.map(({ profileRef }) => profileRef.resourceId),
+            Order.String,
+          ).map((resourceId) => ({
+            profileRef: {
+              moduleId: 'commerce.customer-context',
+              resourceId,
+              resourceType: 'commerce.customer-context.retail-customer-profile',
+              tenantId,
+            },
+            state: 'ACTIVE',
+          })),
+        });
         const legacyAuthorizationState = (bound: Bound) =>
           owner((invoker) =>
             invoker.invoke(legacyReadBinding, [bound.bindingRef.resourceId, customer.principalId]),
@@ -426,9 +466,13 @@ it.live(
             'objects',
           );
 
+        // A person without any binding is answered an empty list, never somebody else's profile.
+        expect(yield* subjectsOf(customer)).toStrictEqual(listed());
         const first = yield* createBinding();
         const second = yield* createBinding();
         const baseline = sorted(RETAIL_PORTAL_SELF_SERVICE_BASELINE);
+        expect(yield* subjectsOf(customer)).toStrictEqual(listed(first, second));
+        expect(yield* subjectsOf(administrator)).toStrictEqual(listed());
 
         // The enrollment bootstrap is the reviewed catalog revision expanded into explicit atomic grants.
         const bootstrap = yield* ledger(first);
@@ -534,6 +578,7 @@ it.live(
         const beforeBindingRevocation = yield* ledger(first);
         expect(yield* transitionBinding(first, 'REVOKE', 1)).toBe('BINDING_REVOKED');
         expect(yield* allowedCodes(first)).toStrictEqual([]);
+        expect(yield* subjectsOf(customer)).toStrictEqual(listed(second));
         expect(yield* ledger(first)).toStrictEqual(beforeBindingRevocation);
         expect(
           yield* Effect.flip(mutate('grant', first, PROFILE, { bindingRevision: 2, grantRevision: null })),
@@ -542,6 +587,7 @@ it.live(
         // Recovery restores neither the revoked grant nor, blindly, the baseline.
         expect(yield* transitionBinding(first, 'RECOVER', 2)).toBe('BINDING_RECOVERED');
         expect(yield* allowedCodes(first)).toStrictEqual([]);
+        expect(yield* subjectsOf(customer)).toStrictEqual(listed(second));
         expect(yield* ledger(first)).toStrictEqual(beforeBindingRevocation);
         expect(yield* legacyAuthorizationState(first)).toBeUndefined();
         expect(sorted(yield* allowedCodes(second))).toStrictEqual(baseline);
@@ -556,6 +602,7 @@ it.live(
         // The intended set after recovery is granted explicitly, one code at a time.
         yield* mutate('grant', first, PROFILE, { bindingRevision: 3, grantRevision: null });
         expect(yield* allowedCodes(first)).toStrictEqual([PROFILE]);
+        expect(yield* subjectsOf(customer)).toStrictEqual(listed(first, second));
 
         const audited = (yield* ledger(first)).filter(({ binding_revision }) => binding_revision === 3);
         expect(audited).toMatchObject([
@@ -573,6 +620,8 @@ it.live(
         const fourth = yield* createBinding();
         yield* mutate('revoke', fourth, PROFILE, { grantRevision: 1 });
         expect(yield* Effect.flip(bindingRead(fourth))).toMatchObject({ code: 'read_permission_denied' });
+        // Only a profile the person may currently read is offered.
+        expect(yield* subjectsOf(customer)).toStrictEqual(listed(first, second, third));
         const established = yield* consentBinding(fourth);
         expect(established).toStrictEqual({
           bindingRef: fourth.bindingRef,
@@ -659,6 +708,44 @@ it.live(
           ),
         );
         expect(Exit.isFailure(rewrite)).toBe(true);
+
+        // While one of the person's profiles is ambiguous under reconciliation, none is offered in its place (#327).
+        const [opened] = yield* owner((invoker) =>
+          invoker.invoke(openReconciliation, [
+            [second.profileRef.resourceId, third.profileRef.resourceId],
+            'portal-subjects-collision',
+            'CREATE_COLLISION',
+            {
+              kind: 'RETAIL',
+              partyRef: second.partyRef,
+              sellingLegalEntityRef: {
+                moduleId: 'core.identity',
+                resourceId: legalEntityId,
+                resourceType: 'core.identity.legal-entity',
+                tenantId,
+              },
+            },
+            {
+              decisionRef: 'portal-subjects-decision',
+              evidenceKind: 'AUTHORIZED_OPERATOR_DECISION',
+              observedAt: EFFECTIVE_AT,
+              policyVersion: 'v1',
+            },
+            EFFECTIVE_AT,
+            'PostgreSQL portal subject proof',
+            randomUUID(),
+            administrator.principalId,
+          ]),
+        );
+        expect(opened?.outcome).toBe('RECONCILIATION_OPENED');
+        expect(
+          Match.value(yield* subjectsOf(customer)).pipe(
+            Match.tag('SUBJECTS_AVAILABLE', ({ retailProfiles }) => retailProfiles),
+            Match.tag('SUBJECTS_RECONCILIATION_REQUIRED', () => null),
+            Match.exhaustive,
+          ),
+        ).toBeNull();
+        expect(yield* subjectsOf(administrator)).toStrictEqual(listed());
       }),
     ).pipe(Effect.provide(NodeCrypto.layer)),
   300_000,

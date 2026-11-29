@@ -38,14 +38,30 @@ describe('Counterparty Permission catalog conformance (#328)', () => {
   });
 });
 
+/**
+ * Entrypoints that name no record and so publish no owner fact: their owner query applies the code to each row it
+ * answers (proven on PostgreSQL by `retail-portal-permission-grant-postgres.test.ts`).
+ */
+const ROW_ENFORCED_RETAIL_ENTRYPOINTS = [
+  { code: 'retail.profile.read', entrypoint: 'commerce.customer-context.api.portal-access-subjects' },
+] as const;
+
 describe('Retail Portal Permission catalog conformance (#332)', () => {
   const published = [...publishedOwnerFacts('RETAIL', scope, 'storefront-one')];
 
   it('lists exactly the entrypoints that require each code', () => {
     for (const { code, protectedEntrypoints } of RETAIL_PORTAL_PERMISSION_CATALOG) {
-      const enforced = published.flatMap(([entrypoint, facts]) =>
-        facts['retailPermission'] === code ? [entrypoint] : [],
+      const rowEnforced: readonly string[] = ROW_ENFORCED_RETAIL_ENTRYPOINTS.flatMap((enforcement) =>
+        enforcement.code === code ? [enforcement.entrypoint] : [],
       );
+      expect(
+        rowEnforced.filter((entrypoint) => !registeredEntrypoints.has(entrypoint)),
+        code,
+      ).toEqual([]);
+      const enforced = [
+        ...rowEnforced,
+        ...published.flatMap(([entrypoint, facts]) => (facts['retailPermission'] === code ? [entrypoint] : [])),
+      ];
       expect(new Set<string>(protectedEntrypoints), code).toEqual(new Set(enforced));
       expect(protectedEntrypoints, code).toHaveLength(enforced.length);
     }

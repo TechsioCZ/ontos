@@ -13,7 +13,8 @@ const MODULE_KEY = 'commerce.customer-context';
 
 /**
  * A Retail customer bound to its Retail Customer Profile: every entrypoint whose owner facts name the
- * bound profile and a Retail Portal Permission.
+ * bound profile and a Retail Portal Permission, and the person's own subject list, whose owner query
+ * applies the same binding and Permission to each profile it answers.
  */
 export const RETAIL_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
   capabilities: [
@@ -32,6 +33,7 @@ export const RETAIL_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
     'commerce.customer-context.invoice-recipient.resolve',
     'commerce.customer-context.market-subject-restrictions.read',
     'commerce.customer-context.payment-terms.resolve',
+    'commerce.customer-context.portal-access-subjects.read',
     'commerce.customer-context.purchase-currency.resolve',
     'commerce.customer-context.repeat-order-preparation.read',
     'commerce.customer-context.retail-access.check',

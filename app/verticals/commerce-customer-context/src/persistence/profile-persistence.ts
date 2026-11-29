@@ -85,6 +85,8 @@ import type {
   ProfileReconciliationReadRequest,
   ProfileReconciliationReadResponse,
 } from '../../shared/apis/profile-reconciliation-read.ts';
+import type { PortalAccessSubjectsResponse } from '../../shared/apis/portal-access-subjects.ts';
+import type { PortalAccessSubjectsServices } from '../api/portal-access-subjects.read.ts';
 import type {
   RetailAccessDecisionRequest,
   RetailAccessDecisionResponse,
@@ -104,6 +106,7 @@ import type {
 } from '../../shared/apis/retail-principal-resolution.ts';
 import type { MarketSubjectRestrictionsCurrentRequest } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import {
+  CommerceCustomerProfileStateSchema,
   CommerceCustomerProfileSubjectSchema,
   ReconciliationOwnerSchema,
   ReconciliationOwnerOutcomeSchema,
@@ -112,6 +115,7 @@ import {
   RetailPortalBindingStateSchema,
   RetailPortalPermissionCodeSchema,
 } from '../../shared/domain/profile-contracts.ts';
+import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
 import type {
   GuestPartyResolutionOutcome,
   ProfileLifecycleOperation,
@@ -373,6 +377,14 @@ const PrincipalPayloadSchema = Schema.Struct({
   profileId: Schema.String,
   revision: IntegerSchema,
 });
+const PrincipalProfilesPayloadSchema = Schema.Struct({
+  profiles: Schema.Array(
+    Schema.Struct({
+      profileId: RetailCustomerProfileRefSchema.fields.resourceId,
+      state: CommerceCustomerProfileStateSchema,
+    }),
+  ),
+});
 const ProfileReconciliationRequiredPayloadSchema = Schema.Struct({
   caseId: Schema.String,
   observedAt: Schema.String,
@@ -562,6 +574,12 @@ const lockBindingRoutine = routine('lock_retail_portal_binding', 'profile.lock-b
   { source: 'input', type: 'uuid' },
   { source: 'input', type: 'uuid' },
 ] as const);
+/** The Principal's own ACTIVE bindings that hold `retail.profile.read`, or the reconciliation refusal (#327). */
+const listPrincipalProfilesRoutine = routine(
+  'list_retail_portal_principal_profiles',
+  'profile.list-principal-profiles',
+  [...scopeParameters, { source: 'input', type: 'uuid' }] as const,
+);
 /** The SELECT-only half of `ensure_retail_profile`; it never creates the profile it looks for. */
 const readRetailProfileByPartyRoutine = routine('read_retail_profile_by_party', 'profile.read-retail-by-party', [
   ...scopeParameters,
@@ -2602,6 +2620,7 @@ const readServices = (
   readonly customerProfileTradingGate: CustomerProfileTradingGateServices;
   readonly guestAttributionStatus: GuestAttributionStatusServices;
   readonly marketSubjectRestrictionsCurrent: MarketSubjectRestrictionsCurrentServices;
+  readonly portalAccessSubjects: PortalAccessSubjectsServices;
   readonly profileReconciliationRead: ProfileReconciliationReadServices;
   readonly retailAccessDecision: RetailAccessDecisionServices;
   readonly retailConsentBinding: RetailConsentBindingServices;
@@ -2995,6 +3014,35 @@ const readServices = (
         ),
     },
     marketSubjectRestrictionsCurrent: { readRestrictionProfile },
+    portalAccessSubjects: {
+      readSubjects: () =>
+        transaction.invoke(listPrincipalProfilesRoutine, [scope.principalId]).pipe(
+          Effect.mapError(readUnavailableFromRoutineFailure),
+          Effect.flatMap(([row]): Effect.Effect<PortalAccessSubjectsResponse, ReadHandlerUnavailable> => {
+            if (row?.outcome === 'PRINCIPAL_PROFILES_RECONCILIATION_REQUIRED') {
+              return Effect.succeed({ _tag: 'SUBJECTS_RECONCILIATION_REQUIRED' });
+            }
+            if (
+              row?.outcome !== 'PRINCIPAL_PROFILES_AVAILABLE' ||
+              !Schema.is(PrincipalProfilesPayloadSchema)(row.payload)
+            ) {
+              return Effect.fail(readUnavailable('The Retail Portal profiles of the Principal cannot be verified'));
+            }
+            return Effect.succeed({
+              _tag: 'SUBJECTS_AVAILABLE',
+              retailProfiles: row.payload.profiles.map(({ profileId, state }) => ({
+                profileRef: {
+                  moduleId: 'commerce.customer-context',
+                  resourceId: profileId,
+                  resourceType: 'commerce.customer-context.retail-customer-profile',
+                  tenantId: scope.tenantId,
+                },
+                state,
+              })),
+            });
+          }),
+        ),
+    },
     profileReconciliationRead: {
       readCase: (
         input,
@@ -3503,6 +3551,7 @@ export interface ProfilePersistenceServices {
   readonly guestAttributionStatus: GuestAttributionStatusServices;
   readonly marketSubjectRestrictionsCurrent: MarketSubjectRestrictionsCurrentServices;
   readonly openProfileReconciliation: OpenProfileReconciliationServices;
+  readonly portalAccessSubjects: PortalAccessSubjectsServices;
   readonly profileReconciliationRead: ProfileReconciliationReadServices;
   readonly reactivateCustomerProfile: ReactivateCustomerProfileServices;
   readonly recoverRetailPortalProfileBinding: RecoverRetailPortalProfileBindingServices;
@@ -3534,6 +3583,7 @@ export const profilePersistenceServicesForTransaction = (
     guestAttributionStatus: reads.guestAttributionStatus,
     marketSubjectRestrictionsCurrent: reads.marketSubjectRestrictionsCurrent,
     openProfileReconciliation: reconciliation.open,
+    portalAccessSubjects: reads.portalAccessSubjects,
     profileReconciliationRead: reads.profileReconciliationRead,
     reactivateCustomerProfile: lifecycleServices(transaction, scope, 'REACTIVATE', dependencies),
     recoverRetailPortalProfileBinding: bindingServices(transaction, scope, 'RECOVER', dependencies.portalAccess),

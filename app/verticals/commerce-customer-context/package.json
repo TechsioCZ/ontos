@@ -70,6 +70,8 @@
     "./api/order-commitment-approval-evidence/client": "./src/api/order-commitment-approval-evidence-client.ts",
     "./api/order-service-approval-evidence": "./shared/apis/order-service-approval-evidence.ts",
     "./api/order-service-approval-evidence/client": "./src/api/order-service-approval-evidence-client.ts",
+    "./api/portal-access-subjects": "./shared/apis/portal-access-subjects.ts",
+    "./api/portal-access-subjects/client": "./src/api/portal-access-subjects-client.ts",
     "./api/pricing-purchase-context-verification": "./shared/apis/pricing-purchase-context-verification.ts",
     "./api/pricing-purchase-context-verification/client": "./src/api/pricing-purchase-context-verification-client.ts",
     "./api/purchase-proposal-basis": "./shared/apis/purchase-proposal-basis.ts",

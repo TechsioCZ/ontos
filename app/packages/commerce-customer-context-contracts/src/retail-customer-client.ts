@@ -5,6 +5,7 @@
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import type { Redacted } from 'effect';
 
+import { PortalAccessSubjectsReadApi } from './portal-access-subjects.ts';
 import { SavedAddressActionViewApi } from './retail-address-changes.ts';
 import { SavedAddressReadApi } from './retail-address-book.ts';
 import { RetailProfileReadApi } from './retail-profile.ts';
@@ -23,6 +24,12 @@ const clientConfiguration = ({ credential, requestCorrelation }: RetailCustomerC
 });
 
 const transport = ({ baseUrl, compositionRevision }: RetailCustomerClientRequest) => ({ baseUrl, compositionRevision });
+
+export const portalAccessSubjectsClient = (request: RetailCustomerClientRequest) =>
+  makeGovernedEffectBffClient(
+    { api: PortalAccessSubjectsReadApi, ...clientConfiguration(request) },
+    transport(request),
+  );
 
 export const retailProfileClient = (request: RetailCustomerClientRequest) =>
   makeGovernedEffectBffClient({ api: RetailProfileReadApi, ...clientConfiguration(request) }, transport(request));

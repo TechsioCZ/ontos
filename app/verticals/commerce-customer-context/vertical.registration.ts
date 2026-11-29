@@ -94,6 +94,7 @@ import { organizationCustomerProfileIcoMigrationRead } from './src/api/organizat
 import { organizationCustomerProfileIcoRead } from './src/api/organization-customer-profile-ico.read.ts';
 import { paymentTermAffectedUseAssessmentRead } from './src/api/payment-term-affected-use-assessment.read.ts';
 import { paymentTermsResolutionRead } from './src/api/payment-terms-resolution.read.ts';
+import { portalAccessSubjectsRead } from './src/api/portal-access-subjects.read.ts';
 import { portalAuthIssuanceSourceRead } from './src/api/portal-auth-issuance-source.read.ts';
 import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purchase-proposal-basis.action.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
@@ -307,6 +308,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
         import('@app/customer-payment-term-contracts/payment-term-affected-use-assessment/client'),
       'payment-term-policy-current': () => import('./src/api/payment-term-policy-current-client.ts'),
       'payment-terms-resolution': () => import('./src/api/payment-terms-resolution-client.ts'),
+      'portal-access-subjects': () => import('./src/api/portal-access-subjects-client.ts'),
       'portal-auth-issuance-source': () => import('@app/portal-auth-contracts/portal-auth-issuance-source/client'),
       'pricing-purchase-context-verification': () =>
         import('./src/api/pricing-purchase-context-verification-client.ts'),
@@ -418,6 +420,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     organizationCustomerProfileIcoRead,
     paymentTermAffectedUseAssessmentRead,
     paymentTermsResolutionRead,
+    portalAccessSubjectsRead,
     portalAuthIssuanceSourceRead,
     pricingPurchaseContextVerificationRead,
     purchaseCurrencyResolutionRead,

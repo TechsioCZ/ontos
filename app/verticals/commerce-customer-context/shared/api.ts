@@ -105,6 +105,7 @@ import { OrganizationCustomerProfileIcoMigrationApi } from './apis/organization-
 import { PaymentTermAffectedUseAssessmentApi } from '@app/customer-payment-term-contracts/payment-term-affected-use-assessment';
 import { PaymentTermPolicyCurrentApi } from './apis/payment-term-policy-current.ts';
 import { PaymentTermsResolutionApi } from './apis/payment-terms-resolution.ts';
+import { PortalAccessSubjectsApi } from './apis/portal-access-subjects.ts';
 import { PortalAuthIssuanceSourceApi } from '@app/portal-auth-contracts/portal-auth-issuance-source';
 import { PreparePurchaseProposalBasisActionApi } from './apis/prepare-purchase-proposal-basis-action.ts';
 import { PricingPurchaseContextVerificationApi } from './apis/pricing-purchase-context-verification.ts';
@@ -298,6 +299,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof PaymentTermAffectedUseAssessmentApi
   | typeof PaymentTermPolicyCurrentApi
   | typeof PaymentTermsResolutionApi
+  | typeof PortalAccessSubjectsApi
   | typeof PortalAuthIssuanceSourceApi
   | typeof PreparePurchaseProposalBasisActionApi
   | typeof PricingPurchaseContextVerificationApi
@@ -460,6 +462,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(PaymentTermAffectedUseAssessmentApi)
   .addHttpApi(PaymentTermPolicyCurrentApi)
   .addHttpApi(PaymentTermsResolutionApi)
+  .addHttpApi(PortalAccessSubjectsApi)
   .addHttpApi(PortalAuthIssuanceSourceApi)
   .addHttpApi(PreparePurchaseProposalBasisActionApi)
   .addHttpApi(PricingPurchaseContextVerificationApi)
