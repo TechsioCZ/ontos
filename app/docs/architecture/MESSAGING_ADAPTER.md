@@ -22,10 +22,13 @@ Four things that must stay apart:
 
 | Thing                     | Owner                | What it says                                                                                     |
 | ------------------------- | -------------------- | ------------------------------------------------------------------------------------------------ |
-| One submission            | the transport        | One `send` makes at most one provider request. No retry, no queue, no memory of earlier calls    |
+| One submission            | the transport        | One `send` makes at most one provider request. No retry, redirect, queue or memory of calls      |
 | Submission receipt        | provider, relayed    | `{ accepted: true, id }`: the provider took the API submission. Not delivery, not a read         |
 | Stored intent and attempt | Communications (D21) | Message Intent, Delivery Attempt, provider observations: the only business history               |
 | Next attempt              | Communications (D21) | Recovery decides it from proven non-acceptance or proven non-submission. Never from an error tag |
+
+The last two rows hold for Communications messages only. The Auth direct sender stores no attempt, and an existing Auth
+flow sends again after an unknown outcome ([open gap](#open-the-enrollment-continuation-sends-the-verification-e-mail-again)).
 
 A second `send` with the same message is a second provider request. An idempotency key is forwarded
 when the caller supplies one and is not a send approval.
@@ -41,12 +44,18 @@ when the caller supplies one and is not a send approval.
 | Connection or transport failure                               | `EmailDeliveryAcceptanceIndeterminate` `transport`        | possibly     |
 | No complete answer within the timeout (10 seconds by default) | `EmailDeliveryAcceptanceIndeterminate` `timeout`          | possibly     |
 | 5xx                                                           | `EmailDeliveryUnavailable` `provider_unavailable`         | yes          |
+| A redirect, or any other status between 2xx and 4xx           | `EmailDeliveryAcceptanceIndeterminate` `response_invalid` | yes          |
 | 429                                                           | `EmailDeliveryRejected` `rate_limited`                    | yes          |
-| Any other status below 500                                    | `EmailDeliveryRejected` `provider_rejected`               | yes          |
+| Any other 4xx                                                 | `EmailDeliveryRejected` `provider_rejected`               | yes          |
 
 The last row is too wide: it includes HTTP 408 and 409, which do not prove a refusal. See the gaps.
 
-Proof: `packages/email-delivery/tests/unit`.
+A redirect is never followed: a fetch based client would post the message a second time after a 307 or 308. The
+adapter controls the request it makes, not a wrapper around the injected `HttpClient`: a composition that adds its own
+retry or redirect following to that client repeats the request.
+
+Proof: `packages/email-delivery/tests/unit`, and for redirects through the real fetch client
+`scripts/tests/email-delivery-redirect.test.mts`.
 
 ### Who uses it
 
@@ -155,9 +164,10 @@ to #1655, and recovery to #1656 to #1660.
 The demo turns every `EmailDeliveryUnavailable` into `RETRY` (`deliveryOutcomeOf`,
 `src/dispatcher/plan.ts`) and its ledger sends again for up to 24 hours. Its Cloudflare REST transport
 reports a 5xx that way, so a message accepted before the error could be sent twice. **That rule is not
-adopted.** Neither the transport nor the adapter decides a next attempt; Communications does (#1403).
+adopted.** Neither the transport nor an adapter decides a next attempt; for a Communications message, Communications
+does (#1403). **The property does not hold for every live send path**: see the open gap below.
 
-| Handoff outcome                                           | What it proves                | Next submission                                                       |
+| Communications handoff outcome                            | What it proves                | Next submission                                                       |
 | --------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------- |
 | `NOT_ATTEMPTED` `NO_ADAPTER_CONFIGURED`                   | Nothing was submitted         | The same intent may continue when it is evaluated again               |
 | `UNAVAILABLE` `configuration`                             | No request was made           | The same. An adapter may answer this only before any request          |
@@ -172,22 +182,32 @@ and neither an idempotency key, an SMTP `Message-ID` nor another provider change
 
 Proof, with doubles for the provider (none of it is provider evidence):
 
-- Transport: a received submission followed by 5xx, a dropped, cut, unreadable or missing answer is
-  one request and never a refusal or `configuration`
-  (`packages/email-delivery/tests/unit/unknown-outcome.test.ts`).
+- Transport: a received submission followed by 5xx or a redirect, a dropped, cut, unreadable or
+  missing answer is one request and never a refusal or `configuration`
+  (`packages/email-delivery/tests/unit/unknown-outcome.test.ts`,
+  `scripts/tests/email-delivery-redirect.test.mts`).
 - Communications, under Core's own claim, retry, dead letter and redrive:
   `verticals/communications/tests/integration/unknown-outcome-redelivery.test.ts`. Also
   `technical-retry.test.ts`, `late-provider-answer.test.ts`, `reconciliation.test.ts` and, for an
   Explicit Resend, `tests/unit/resend-admission.test.ts`.
-- Auth direct sender: one `send` per message for every unknown outcome
-  (`verticals/commerce-customer-context/tests/unit/portal-auth-transactional-email.test.ts`).
+- Auth direct sender, narrowly: one invocation of a callback is one `send`, and an unknown outcome
+  reaches the caller
+  (`verticals/commerce-customer-context/tests/unit/portal-auth-transactional-email.test.ts`). It
+  proves nothing about how often a callback is invoked.
 
 What is not proven or not closed:
 
 - No adapter joins the two halves, so no test runs from a provider answer to the stored attempt.
-- **408, 409 and 3xx read as proven refusal today (#1649).** A 409 can mean that a request with the
+- **408 and 409 read as proven refusal today (#1649).** A 409 can mean that a request with the
   same key already exists. No automatic retry follows (`provider_rejected` halts), but the history
   shows a failure, and an Explicit Resend of a type that allows one would be admitted.
+- Communications continues an intent whose attempts provably submitted nothing without any approved
+  recovery rule (existing D21 behaviour,
+  `verticals/communications/src/domain/recovery/retry-eligibility.ts`). The #1616
+  specification names such a rule as a condition of every automatic Technical Retry. Not changed
+  here.
+- The Auth route follows the presence of the relay credential, so a deployment that loses it goes back
+  to the direct sender (#1681).
 - Observation ingest and the retry begin take different advisory locks, so evidence of acceptance can
   commit while a retry after a proven non-acceptance is being begun (#1656).
 - An unknown outcome stays unknown. No transport can look an outcome up, and a redelivery after a lost
@@ -196,20 +216,56 @@ What is not proven or not closed:
   unresolvable case belong to #1605 (#1656 to #1660).
 - End-to-end acceptance and live provider evidence belong to #1612 (#1678 to #1682). Not run.
 
+### Open: the enrollment continuation sends the verification e-mail again
+
+**Not closed.** The existing Commerce Portal Auth enrollment continuation sends the verification e-mail
+again after an unknown outcome, so one account creation can reach the provider more than once. This is
+Auth behaviour that D22 did not change. Changing it needs the product owner's decision. Paths are under
+`verticals/commerce-customer-context/`.
+
+1. Account creation commits the user row and then sends
+   (`api/portal-auth/provider/account-create.ts`). Any failed send, a 5xx, timeout or lost answer
+   included, ends the request as unavailable and no outcome is recorded.
+2. After the 30 second lease, the sweeper of the API host
+   (`src/workers/enrollment-continuation-sweeper.ts`) or a read of the Attempt
+   (`api/portal-auth/enrollment/http.ts`) resumes the Attempt.
+3. The resume reconciles `provider.account.create`
+   (`src/enrollment/continuation/enrollment-continuation.ts`,
+   `src/enrollment/orchestration/owner-effect-registry.ts` and
+   `owner-transition-composition.ts`), and
+   `src/portal-auth/persistence/portal-auth-account-creation-reconciliation.ts` calls the provider's
+   `sendVerificationEmail`. It does not read what the first send did. While the account is still
+   unverified, Better Auth sends: a second provider request, without an idempotency key.
+
+- A provider that accepted the first message and answered 500 gets a second one. So does a host that
+  stopped after an accepted send and before the outcome was recorded.
+- A failed second send leaves the operation `INDETERMINATE` and due again. The sweeper stops after 8
+  sweeps of one Attempt revision (`SWEEP_BUDGET`); that budget does not limit resumes by a read.
+- The behaviour is locked by `tests/integration/enrollment-journeys-http.test.ts`, "reissues
+  verification through continuation before reconciling a committed account as successful": the first
+  answer is 503 and the continuation makes the second request.
+- On the direct route a repeated creation of the same owner invocation also sends again
+  (`directVerificationReplayLayer`), locked by
+  `tests/integration/enrollment-account-creation-correlation.test.ts`, "legacy direct delivery".
+- On the Communications route, read from the code and not covered by a test: the reconciliation does
+  not ask `CommercePortalAuthVerificationReplay`, so the callback finds no reservation and commits a
+  new issuance with a new Communication Request, although the earlier one may be unknown.
+
 ## Gaps and their owners
 
-| Gap                                                                                                           | Issue                        |
-| ------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| The adapter's input is private to Communications and carries no content or call authority                     | #1617                        |
-| No adapter translates transport answers into `MessageHandoffOutcome`; production composes the unavailable one | #1619, #1649                 |
-| Content, original address and Auth link or code are not released to a transport                               | #1618, #1631 to #1636        |
-| No process calls the observation ingest as the adapter workload, and no credential is set for it              | #1622                        |
-| One process-wide key, sender and endpoint; no tenant or account binding; the package sets no redirect policy  | #1638                        |
-| No provider, account or environment is stored with the attempt before the call                                | #1641, #1656                 |
-| No attempt-scoped idempotency key and no stored digest of what was sent                                       | #1643                        |
-| 408, 409 (and 3xx when redirects are not followed) are answered as a proven rejection                         | #1649                        |
-| Resend ids may be 256 free characters; `ProviderRef` allows 200 restricted ones                               | #1650                        |
-| No provider callbacks, signature checks or event correlation                                                  | #1651 to #1655               |
-| No reconciliation of an unknown outcome                                                                       | #1657 to #1660               |
-| The neutral message has no attachment field                                                                   | #1666 to #1669 (#1668 later) |
-| No end-to-end proof with a real adapter, and no live provider evidence                                        | #1678 to #1682               |
+| Gap                                                                                                           | Issue                         |
+| ------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| The adapter's input is private to Communications and carries no content or call authority                     | #1617                         |
+| No adapter translates transport answers into `MessageHandoffOutcome`; production composes the unavailable one | #1619, #1649                  |
+| The enrollment continuation sends the verification e-mail again after an unknown outcome                      | Product owner decision, #1605 |
+| Content, original address and Auth link or code are not released to a transport                               | #1618, #1631 to #1636         |
+| No process calls the observation ingest as the adapter workload, and no credential is set for it              | #1622                         |
+| One process-wide key, sender and endpoint; no tenant or account binding                                       | #1638                         |
+| No provider, account or environment is stored with the attempt before the call                                | #1641, #1656                  |
+| No attempt-scoped idempotency key and no stored digest of what was sent                                       | #1643                         |
+| 408 and 409 are answered as a proven rejection                                                                | #1649                         |
+| Resend ids may be 256 free characters; `ProviderRef` allows 200 restricted ones                               | #1650                         |
+| No provider callbacks, signature checks or event correlation                                                  | #1651 to #1655                |
+| No reconciliation of an unknown outcome                                                                       | #1657 to #1660                |
+| The neutral message has no attachment field                                                                   | #1666 to #1669 (#1668 later)  |
+| No end-to-end proof with a real adapter, and no live provider evidence                                        | #1678 to #1682                |
