@@ -1,6 +1,6 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
@@ -13,6 +13,13 @@ import { Reactivity } from 'effect/reactivity';
 import { expect } from 'effect-rstest';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 
+import { PrincipalIdSchema, TenantIdSchema } from '../../../../packages/core-runtime/src/access/ids.ts';
+import { AccessWorkloadBindingStoreLive } from '../../../../packages/core-runtime/src/access/workloads/binding-store.ts';
+import {
+  AccessWorkloadBindingIdSchema,
+  AccessWorkloadBindingStore,
+} from '../../../../packages/core-runtime/src/access/workloads/store.ts';
+import { WorkloadKeySchema } from '../../../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { loadSpiceDbConfig } from '../../../../packages/core-runtime/src/permissions/config.ts';
 import type { makeContentApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -161,12 +168,47 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     reader: tenant.reader,
     tenantId: tenant.tenantId,
   });
+  /** The Content module state of one Tenant, as an operator sets it. */
+  const setModuleState = (tenantId: string, state: string) =>
+    administrator`update core.tenant_module_states set state = ${state}
+      where tenant_id = ${tenantId} and module_key = 'commerce.content'`.pipe(Effect.asVoid, Effect.orDie);
+  /** Turns an existing Principal into a machine one holding the Core binding for one registered workload. */
+  const makeWorkload = Effect.fnUntraced(
+    function* makeWorkload(principal: LiveFixture['manager'], workloadKey: string) {
+      const { principalId, tenantId } = principal;
+      yield* administrator`update core.principals set kind = 'service'
+      where tenant_id = ${tenantId} and principal_id = ${principalId}`;
+      const bindings = Context.get(
+        yield* Layer.build(AccessWorkloadBindingStoreLive).pipe(Effect.provideService(CoreDatabase, core)),
+        AccessWorkloadBindingStore,
+      );
+      yield* bindings.registerBindings(
+        { ...principal, correlationId: 'content-workload-binding' },
+        {
+          bindings: [
+            {
+              bindingId: AccessWorkloadBindingIdSchema.make(randomUUID()),
+              createdAt: yield* DateTime.nowAsDate,
+              incarnation: AccessWorkloadBindingIdSchema.make(randomUUID()),
+              principalId: PrincipalIdSchema.make(principalId),
+              tenantId: TenantIdSchema.make(tenantId),
+              workloadKey: WorkloadKeySchema.make(workloadKey),
+            },
+          ],
+        },
+      );
+    },
+    Effect.scoped,
+    Effect.orDie,
+  );
   return {
     administrator,
     anotherTenant: newTenant.pipe(Effect.map(withEvidence), Effect.orDie),
     fixture: withEvidence(fixture),
+    makeWorkload,
     post,
     read,
+    setModuleState,
   };
 });
 
@@ -191,6 +233,7 @@ export interface MountedContent {
   readonly administrator: PgClient.PgClient;
   readonly anotherTenant: Effect.Effect<ContentTenant, never, Layer.Success<typeof nativeServices> | Scope.Scope>;
   readonly fixture: ContentTenant;
+  readonly makeWorkload: (principal: ContentTenant['manager'], workloadKey: string) => Effect.Effect<void>;
   /** One Action; a fresh idempotency key unless one, or none (`null`), is named. */
   readonly post: (
     principal: Principal,
@@ -200,6 +243,7 @@ export interface MountedContent {
   ) => Effect.Effect<ContentResponse>;
   /** One governed read; a read carries no idempotency key. */
   readonly read: (principal: Principal, name: string, body: Schema.Json) => Effect.Effect<ContentResponse>;
+  readonly setModuleState: (tenantId: string, state: string) => Effect.Effect<void>;
 }
 
 export const mountContent = (

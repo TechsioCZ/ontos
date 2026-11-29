@@ -1,20 +1,12 @@
 import { ContentHistoryResponseSchema } from '@app/content-contracts/content-history';
 import { ContentRevisionPreviewResponseSchema } from '@app/content-contracts/content-revision-preview';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
-import { PgClient } from '@effect/sql-pg';
-import { Context, Effect, Layer } from 'effect';
-import type { Redacted, Schema } from 'effect';
-import { Reactivity } from 'effect/reactivity';
+import { Effect } from 'effect';
+import type { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
-import { RecordKeySchema, TenantIdSchema } from '../../../../packages/core-runtime/src/access/ids.ts';
 import { makeTestTenantRoleAccess } from '../../../../packages/core-runtime/src/testing/tenant-access-roles.ts';
-import {
-  insertAssignment,
-  insertRoleWithCells,
-  tenantScopeIdOf,
-} from '../../../../packages/core-runtime/tests/support/access-scenarios/scenario.ts';
 import { makeContentApiRuntime } from '../../api/index.ts';
 import {
   CreateContentResultSchema,
@@ -24,6 +16,7 @@ import {
   WithdrawPublicationResultSchema,
 } from '../../shared/action-contracts.ts';
 import { acceptedBody, mountContent, nativeServices } from '../support/production-http.fixture.ts';
+import { insertRestrictedRole } from '../support/roles.fixture.ts';
 
 /*
  * Publication, preview and history permissions over the module's production HTTP assembly with real SpiceDB
@@ -39,50 +32,6 @@ const EDIT_KEYS = [
 const PUBLICATION_KEYS = ['commerce.content.publication.publish', 'commerce.content.publication.withdraw'] as const;
 const PREVIEW_KEY = 'commerce.content.revision.preview';
 const HISTORY_KEY = 'commerce.content.history.read';
-
-/**
- * A role granting the preview of the named variants only, written as the access-admin API stores a restricted one; the
- * next role change of the Tenant projects it into SpiceDB.
- */
-const insertTargetedPreviewRole = Effect.fn('ContentTest.targetedPreview')(function* targetedPreview(input: {
-  readonly adminConnectionString: Redacted.Redacted;
-  readonly principalId: string;
-  readonly tenantId: string;
-  readonly variantIds: readonly [string, ...string[]];
-}) {
-  const admin = Context.get(
-    yield* Layer.build(PgClient.layer({ url: input.adminConnectionString }).pipe(Layer.provide(Reactivity.layer))),
-    PgClient.PgClient,
-  );
-  const tenantId = TenantIdSchema.make(input.tenantId);
-  const scopeId = yield* tenantScopeIdOf(admin, tenantId);
-  const [catalog] = yield* admin<{ readonly catalog_snapshot_id: string }>`
-    select catalog_snapshot_id from core.access_role_revisions where tenant_id = ${input.tenantId} limit 1`;
-  const [roleId, roleRevisionId, incarnationId] = [randomUUID(), randomUUID(), randomUUID()];
-  yield* insertRoleWithCells(admin, tenantId, {
-    capabilityKeys: [PREVIEW_KEY],
-    catalogSnapshotId: catalog?.catalog_snapshot_id ?? '',
-    createdBy: input.principalId,
-    roleId,
-    roleRevisionId,
-    scopeId,
-    selector: {
-      _tag: 'targets',
-      recordKeys: [
-        RecordKeySchema.make(input.variantIds[0]),
-        ...input.variantIds.slice(1).map((variantId) => RecordKeySchema.make(variantId)),
-      ],
-    },
-  });
-  yield* insertAssignment(admin, tenantId, {
-    assignedBy: input.principalId,
-    incarnationId,
-    principalId: input.principalId,
-    roleId,
-    roleRevisionId,
-    scopeId,
-  });
-});
 
 describe('Content publication over the production HTTP assembly', () => {
   it.live(
@@ -165,7 +114,7 @@ describe('Content publication over the production HTTP assembly', () => {
     '1451-R8 shows a preview and the history only to a currently authorised reader, bound to the exact record',
     () =>
       Effect.gen(function* reads() {
-        const { fixture, post, read } = yield* mountContent(makeContentApiRuntime);
+        const { administrator, fixture, post, read } = yield* mountContent(makeContentApiRuntime);
         const { manager, reader, tenantId } = fixture;
         const target = yield* environmentTestAccessTarget;
         yield* grantTestTenantRoleAccess({
@@ -270,11 +219,11 @@ describe('Content publication over the production HTTP assembly', () => {
         expect((yield* history({ contentId })).status).toBe(403);
 
         // A preview permission for one variant opens that variant only, and never another's revision through it.
-        yield* insertTargetedPreviewRole({
-          adminConnectionString: target.adminConnectionString,
+        yield* insertRestrictedRole(administrator, {
+          capabilityKeys: [PREVIEW_KEY],
           principalId: manager.principalId,
+          recordKeys: [czech.variantId],
           tenantId,
-          variantIds: [czech.variantId],
         });
         yield* grantTestTenantRoleAccess({
           ...target,
