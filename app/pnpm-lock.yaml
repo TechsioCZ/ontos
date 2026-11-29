@@ -717,18 +717,18 @@ importers:
         specifier: workspace:*
         version: link:../shared-contracts
       effect:
-        specifier: 4.0.7
-        version: 4.0.7
+        specifier: 4.1.4
+        version: 4.1.4
     devDependencies:
       '@rstest/core':
-        specifier: 0.12.6
-        version: 0.12.6(core-js@3.50.0)(happy-dom@20.8.3)
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4)
       '@types/node':
-        specifier: 20.19.43
-        version: 20.19.43
+        specifier: ^26.6.6
+        version: 26.6.6
       effect-rstest:
         specifier: 1.0.0
-        version: 1.0.0(@rstest/core@0.12.6(core-js@3.50.0)(happy-dom@20.8.3))(effect@4.0.7)
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4))(effect@4.1.4)
 
   packages/catalog-selection-contracts:
     dependencies:
@@ -786,20 +786,20 @@ importers:
         version: link:../shared-contracts
       '@modern-js/bff-effect':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-bff-effect@3.11.3-ultramodern.1(@bleedingdev/mf-runtime-tools@2.9.3)(@effect/opentelemetry@4.0.7(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.9.1)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.223.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-node@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-web@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.7))(@types/react@19.3.0)(core-js@3.50.0)(effect@4.0.7)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.0.0(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
+        version: '@bleedingdev/modern-js-bff-effect@3.11.3-ultramodern.17(@effect/opentelemetry@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4))(@types/react@19.3.0)(core-js@3.51.0)(effect@4.1.4)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       effect:
-        specifier: 4.0.7
-        version: 4.0.7
+        specifier: 4.1.4
+        version: 4.1.4
     devDependencies:
       '@rstest/core':
-        specifier: 0.12.6
-        version: 0.12.6(core-js@3.50.0)(happy-dom@20.8.3)
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4)
       '@types/node':
-        specifier: 20.19.43
-        version: 20.19.43
+        specifier: ^26.6.6
+        version: 26.6.6
       effect-rstest:
         specifier: 1.0.0
-        version: 1.0.0(@rstest/core@0.12.6(core-js@3.50.0)(happy-dom@20.8.3))(effect@4.0.7)
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4))(effect@4.1.4)
 
   packages/commerce-order-contracts:
     dependencies:
@@ -822,18 +822,18 @@ importers:
         specifier: workspace:*
         version: link:../shared-contracts
       effect:
-        specifier: 4.0.7
-        version: 4.0.7
+        specifier: 4.1.4
+        version: 4.1.4
     devDependencies:
       '@rstest/core':
-        specifier: 0.12.6
-        version: 0.12.6(core-js@3.50.0)(happy-dom@20.8.3)
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4)
       '@types/node':
-        specifier: 20.19.43
-        version: 20.19.43
+        specifier: ^26.6.6
+        version: 26.6.6
       effect-rstest:
         specifier: 1.0.0
-        version: 1.0.0(@rstest/core@0.12.6(core-js@3.50.0)(happy-dom@20.8.3))(effect@4.0.7)
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4))(effect@4.1.4)
 
   packages/communications-contracts:
     dependencies:
@@ -2098,57 +2098,57 @@ importers:
         specifier: workspace:*
         version: link:../../packages/storefront-registry-contracts
       '@effect/opentelemetry':
-        specifier: 4.0.7
-        version: 4.0.7(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.9.1)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.223.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-node@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-web@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.7)
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4)
       '@effect/platform-node':
-        specifier: 4.0.7
-        version: 4.0.7(effect@4.0.7)(redis@6.3.0(@opentelemetry/api@1.9.1))
+        specifier: 4.1.4
+        version: 4.1.4(effect@4.1.4)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-backend-federation-contracts@3.11.3-ultramodern.1'
+        version: '@bleedingdev/modern-js-backend-federation-contracts@3.11.3-ultramodern.17'
       '@modern-js/bff-effect':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-bff-effect@3.11.3-ultramodern.1(@bleedingdev/mf-runtime-tools@2.9.3)(@effect/opentelemetry@4.0.7(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.9.1)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.223.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-node@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-web@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.7))(@types/react@19.3.0)(core-js@3.50.0)(effect@4.0.7)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.0.0(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
+        version: '@bleedingdev/modern-js-bff-effect@3.11.3-ultramodern.17(@effect/opentelemetry@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4))(@types/react@19.3.0)(core-js@3.51.0)(effect@4.1.4)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/plugin-bff':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-plugin-bff@3.11.3-ultramodern.1(patch_hash=4408b8b4a2005248f2418da5a5a4dbdae327012d44bda1404c763d83319fa531)(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.1(patch_hash=055ed232a0b29bdb46cae3b30639d7d4a7de2550d9f41461ce89a253ea90c475)(5eb618b32626f1148a0c26edd78c9512))(@swc/helpers@0.5.24)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
+        version: '@bleedingdev/modern-js-plugin-bff@3.11.3-ultramodern.17(6c54197bcc37e9dd3ddf916ebe3d8839)'
       '@modern-js/plugin-bff-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-plugin-bff-extensions@3.11.3-ultramodern.1(@bleedingdev/mf-runtime-tools@2.9.3)(@effect/opentelemetry@4.0.7(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.9.1)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.223.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-node@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-web@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.7))(@swc/helpers@0.5.24)(@types/react@19.3.0)(core-js@3.50.0)(effect@4.0.7)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.0.0(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
+        version: '@bleedingdev/modern-js-plugin-bff-extensions@3.11.3-ultramodern.17(@effect/opentelemetry@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4))(@swc/helpers@0.5.24)(@types/react@19.3.0)(core-js@3.51.0)(effect@4.1.4)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.1.0(react@19.3.1))(react-router@8.5.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@module-federation/runtime':
-        specifier: npm:@bleedingdev/mf-runtime@2.9.3
-        version: '@bleedingdev/mf-runtime@2.9.3'
+        specifier: npm:@bleedingdev/mf-runtime@2.9.5
+        version: '@bleedingdev/mf-runtime@2.9.5'
       effect:
-        specifier: 4.0.7
-        version: 4.0.7
+        specifier: 4.1.4
+        version: 4.1.4
     devDependencies:
       '@modern-js/app-tools':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.1(patch_hash=055ed232a0b29bdb46cae3b30639d7d4a7de2550d9f41461ce89a253ea90c475)(5eb618b32626f1148a0c26edd78c9512)'
+        version: '@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.17(b838d0fa12003a6151661e3b14c432a8)'
       '@modern-js/app-tools-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.1(patch_hash=486a95ad0c9bde29018b6f097fc2c90a9eaf553dd91d3ed1ae8ed8b0eea78685)(6d9d79651e25fec204cf74e5412c861b)'
+        version: '@bleedingdev/modern-js-app-tools-extensions@3.11.3-ultramodern.17(b9931529faa721016f0776ba25c47e34)'
       '@modern-js/plugin-bff-build-extensions':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.1(@bleedingdev/modern-js-app-tools@3.11.3-ultramodern.1(patch_hash=055ed232a0b29bdb46cae3b30639d7d4a7de2550d9f41461ce89a253ea90c475)(5eb618b32626f1148a0c26edd78c9512))(@effect/opentelemetry@4.0.7(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.9.1)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.223.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-node@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-web@2.12.0(@opentelemetry/api@1.9.1))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.0.7))(@swc/helpers@0.5.24)(@types/react@19.3.0)(core-js@3.50.0)(effect@4.0.7)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.0.0(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
+        version: '@bleedingdev/modern-js-plugin-bff-build-extensions@3.11.3-ultramodern.17(11577bb6e95bdced5c39ccc17273acf6)'
       '@modern-js/ultramodern-app-tools':
         specifier: catalog:ultramodern
-        version: '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.1(6789644e6df694a14f599cd9fa385f9d)'
+        version: '@bleedingdev/modern-js-ultramodern-app-tools@3.11.3-ultramodern.17(1b01738292c79c8640325675f7c93766)'
       '@rstest/core':
-        specifier: 0.12.6
-        version: 0.12.6(core-js@3.50.0)(happy-dom@20.8.3)
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4)
       '@types/node':
-        specifier: ^26.4.1
-        version: 26.6.4
+        specifier: ^26.6.6
+        version: 26.6.6
       effect-rstest:
         specifier: 1.0.0
-        version: 1.0.0(@rstest/core@0.12.6(core-js@3.50.0)(happy-dom@20.8.3))(effect@4.0.7)
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4))(effect@4.1.4)
       typescript:
         specifier: 7.0.2
         version: 7.0.2
       wrangler:
         specifier: 4.137.0
-        version: 4.137.0(@cloudflare/workers-types@5.20260923.1)(@types/node@26.6.4)
+        version: 4.137.0(@cloudflare/workers-types@5.20260923.1)(@types/node@26.6.6)
 
   verticals/communications:
     dependencies:
