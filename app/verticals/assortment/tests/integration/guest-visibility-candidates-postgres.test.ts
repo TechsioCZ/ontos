@@ -1,0 +1,159 @@
+import { randomUUID } from 'node:crypto';
+
+import { DateTime, Effect, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import {
+  AssortmentOrdinaryResolutionInputSchema,
+  resolveAssortmentOrdinary,
+} from '../../shared/domain/ordinary-resolution.ts';
+import { AssortmentGuestPurchaseContextSchema } from '../../shared/domain/decision-contracts.ts';
+import type { AssortmentCompleteOrdinaryCandidateSetV1 } from '../../shared/domain/decision-set-query.ts';
+import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-visibility-candidates.ts';
+import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import type { GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import {
+  makeTestDatabaseFromClient,
+  testDatabaseClients,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+
+const operationTime = DateTime.makeUnsafe('2030-01-01T00:00:00.000Z');
+
+const databases = Effect.gen(function* guestVisibilityDatabases() {
+  const clients = yield* testDatabaseClients;
+  const [admin, runtime] = yield* Effect.all(
+    [
+      makeTestDatabaseFromClient(clients.admin, coreRelations),
+      makeTestDatabaseFromClient(clients.runtime, coreRelations),
+    ],
+    { concurrency: 1 },
+  );
+  return { admin, runtime };
+});
+
+const resolve = (set: AssortmentCompleteOrdinaryCandidateSetV1) => {
+  const resolution = resolveAssortmentOrdinary(
+    Schema.decodeUnknownSync(Schema.toType(AssortmentOrdinaryResolutionInputSchema))({
+      candidates: set.candidates,
+      completeness: set.completeness,
+      decisionPurpose: 'VISIBILITY',
+      factCurrentness: set.factCurrentness,
+      subject: set.query.subject,
+      target: set.query.target,
+      tenantId: set.query.tenantId,
+      trustedContext: set.query.trustedContext,
+    }),
+  );
+  return resolution.kind === 'RESOLVED' ? resolution.outcome : resolution.kind;
+};
+
+const read = (fixture: GuestVisibilityFixture, ...productIds: string[]) =>
+  Effect.gen(function* readCandidates() {
+    const subject = yield* Schema.decodeEffect(AssortmentGuestPurchaseContextSchema)({
+      guestEvidence: {
+        evidenceRef: {
+          moduleId: 'commerce.assortment',
+          resourceId: `v1-${'0'.repeat(64)}`,
+          resourceType: 'commerce.assortment.guest-browse-context',
+          tenantId: fixture.tenantId,
+        },
+        ownerModuleId: 'commerce.assortment',
+      },
+      kind: 'GUEST_PURCHASE_CONTEXT',
+    });
+    return yield* fixture.asRuntime((transaction) =>
+      readAssortmentGuestVisibilityCandidatesV1(transaction, {
+        productRefs: productIds.map(fixture.productRef),
+        subject,
+        trustedContext: fixture.trustedContext(operationTime),
+      }),
+    );
+  });
+
+const outcomes = (fixture: GuestVisibilityFixture, ...productIds: string[]) =>
+  read(fixture, ...productIds).pipe(Effect.map((sets) => sets.map(resolve)));
+
+it.live('resolves anonymous visibility from the owner routine under the runtime role', () =>
+  Effect.scoped(
+    Effect.gen(function* resolveGuestVisibility() {
+      const fixture = guestVisibilityFixture(yield* databases);
+      const allowed = randomUUID();
+      const denied = randomUUID();
+
+      // A Tenant without any Assortment fact has no fence, so nothing about its set can be proved.
+      expect(yield* Effect.flip(read(fixture, allowed))).toMatchObject({
+        code: 'assortment_policy_persistence_unavailable',
+      });
+
+      // DENY rules that do not apply in this exact Commercial Scope are seen and left out.
+      yield* fixture.bind({ channel: 'B2B', effect: 'DENY' });
+      yield* fixture.bind({ effect: 'DENY', market: randomUUID() });
+      yield* fixture.bind({ effect: 'DENY', storefront: randomUUID() });
+      expect(yield* outcomes(fixture, allowed)).toEqual(['MISSING_CONFIGURATION']);
+
+      yield* fixture.bind({ effect: 'ALLOW' });
+      yield* fixture.bind({ effect: 'DENY', selector: { productId: denied } });
+      expect(yield* outcomes(fixture, allowed, denied)).toEqual(['ELIGIBLE', 'INELIGIBLE']);
+      const [first, second] = yield* read(fixture, allowed, denied);
+      expect(first?.completeness.evidence.proof).not.toEqual(second?.completeness.evidence.proof);
+
+      const marketNarrowed = randomUUID();
+      const storefrontNarrowed = randomUUID();
+      yield* fixture.bind({ effect: 'ALLOW', selector: { productId: marketNarrowed } });
+      const marketDeny = yield* fixture.bind({
+        effect: 'DENY',
+        market: fixture.marketId,
+        selector: { productId: marketNarrowed },
+      });
+      yield* fixture.bind({ effect: 'ALLOW', selector: { productId: storefrontNarrowed } });
+      yield* fixture.bind({
+        effect: 'DENY',
+        selector: { productId: storefrontNarrowed },
+        storefront: fixture.storefrontApplicationId,
+      });
+      expect(yield* outcomes(fixture, marketNarrowed, storefrontNarrowed)).toEqual(['INELIGIBLE', 'INELIGIBLE']);
+      yield* marketDeny.end();
+      expect(yield* outcomes(fixture, marketNarrowed)).toEqual(['ELIGIBLE']);
+
+      const conflicted = randomUUID();
+      yield* fixture.bind({ effect: 'ALLOW', selector: { productId: conflicted } });
+      yield* fixture.bind({ effect: 'DENY', selector: { productId: conflicted } });
+      expect(yield* outcomes(fixture, conflicted, allowed)).toEqual(['CONFIGURATION_CONFLICT', 'ELIGIBLE']);
+    }),
+  ),
+);
+
+it.live('fails the whole read for any stored scope or selector it cannot compare with certainty', () =>
+  Effect.scoped(
+    Effect.gen(function* refuseUnrecognisedSpellings() {
+      const product = randomUUID();
+      const connections = yield* databases;
+      yield* Effect.forEach(
+        [
+          // Each is a DENY that exact matching would silently drop, leaving the broad ALLOW to win.
+          { effect: 'DENY', market: 'cz-market' },
+          { effect: 'DENY', storefront: 'guest-shop' },
+          { channel: 'b2c', effect: 'DENY' },
+          { channel: 'retail', effect: 'DENY' },
+          { effect: 'DENY', selector: { productId: product, resourceType: 'catalog.product' } },
+          { effect: 'DENY', selector: { productId: product.toUpperCase() } },
+          { effect: 'DENY', selector: { productId: 'SKU-1' } },
+          // Even one that could not apply here: its meaning is unknown.
+          { effect: 'ALLOW', market: 'cz-market' },
+        ] as const,
+        (unrecognised) =>
+          Effect.gen(function* refuseOne() {
+            const fixture = guestVisibilityFixture(connections);
+            yield* fixture.bind({ effect: 'ALLOW' });
+            expect(yield* outcomes(fixture, product)).toEqual(['ELIGIBLE']);
+            yield* fixture.bind(unrecognised);
+            expect(yield* Effect.flip(read(fixture, product))).toMatchObject({
+              reason: 'Assortment visibility configuration is not in the canonical scope form',
+            });
+          }),
+        { concurrency: 1, discard: true },
+      );
+    }),
+  ),
+);

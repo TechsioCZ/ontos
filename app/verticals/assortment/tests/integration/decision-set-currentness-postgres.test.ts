@@ -500,16 +500,6 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
     );
     const resolve = (set: Effect.Success<ReturnType<typeof readAt>>) => {
       const setQuery = set.query;
-      // This test translates only the Assortment owner's equivalent v1 predicate vocabulary.
-      // Candidates, fact proofs, exact query scope and the actual PostgreSQL set proof are retained.
-      const completeness = {
-        ...set.completeness,
-        evidence: {
-          ...set.completeness.evidence,
-          predicate: 'all current Candidate-producing bindings and immutable revisions for this exact decision',
-          scope: 'commerce.assortment.ordinary-candidates',
-        },
-      };
       const membershipProof = {
         evidenceRef: scenarioRef(
           'commerce.customer-context',
@@ -547,7 +537,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       return resolveAssortmentOrdinary(
         Schema.decodeUnknownSync(Schema.toType(AssortmentOrdinaryResolutionInputSchema))({
           candidates: set.candidates,
-          completeness,
+          completeness: set.completeness,
           decisionPurpose: setQuery.decisionPurpose,
           factCurrentness: set.factCurrentness,
           memberships,
