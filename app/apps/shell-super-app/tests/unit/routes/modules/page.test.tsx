@@ -150,6 +150,9 @@ const exactPageCases: ExactPageCase[] = [
 const FailingRemoteFixture = (): never => {
   throw new Error('1296_PRIVATE_RENDER_SENTINEL');
 };
+const MissingChunkRemoteFixture = (): never => {
+  throw new Error('Loading chunk 42 failed');
+};
 const ExactListComponent = () => <div>exact exposed list component</div>;
 const ExactDetailComponent = () => <div>exact exposed detail component</div>;
 const StaleRemoteComponent = () => <div>stale previous remote</div>;
@@ -491,6 +494,59 @@ it.live('keeps a failed equivalent target contained and resets only for the newl
       `${remoteName}/contacts.core.page-customers`,
       `${remoteName}/contacts.core.page-customer-detail`,
     ]);
+  }),
+);
+
+it.live('reloads for a missing chunk and offers manual recovery if the next chunk failure is guarded', () =>
+  Effect.gen(function* recoversFromChunkFailureOnce() {
+    const nextModel = {
+      ...resolvedModel,
+      target: targetFixture('contacts.core.page-customer-detail', 'contacts.core.page.customer-detail'),
+    };
+    const missingChunk = Effect.succeed({ default: MissingChunkRemoteFixture });
+    const fx = yield* federation({
+      scripted: answering({
+        [exposeRequest(nextModel.target)]: missingChunk,
+        [exposeRequest(resolvedModel.target)]: missingChunk,
+      }),
+    });
+    const reload = rstest.spyOn(globalThis.location, 'reload').mockImplementation(constVoid);
+    try {
+      const { show } = yield* renderModulePage(resolvedModel);
+      yield* sdkSettled(fx, resolvedModel.target);
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      yield* show(nextModel);
+      yield* sdkSettled(fx, nextModel.target);
+      yield* Effect.promise(() => screen.findByRole('button', { name: 'shell.moduleTarget.reload_page' }));
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      reload.mockRestore();
+      globalThis.sessionStorage.removeItem('ontos:stale-build-reload-at');
+    }
+  }),
+);
+
+it.live('does not reload over an active draft when a remote render fails on a missing chunk', () =>
+  Effect.gen(function* keepsDraftOnChunkFailure() {
+    yield* federation({
+      scripted: answering({
+        [exposeRequest(resolvedModel.target)]: Effect.succeed({ default: MissingChunkRemoteFixture }),
+      }),
+    });
+    const reload = rstest.spyOn(globalThis.location, 'reload').mockImplementation(constVoid);
+    const draft = document.createElement('input');
+    document.body.append(draft);
+    try {
+      draft.focus();
+      yield* renderModulePage(resolvedModel);
+      yield* Effect.promise(() => screen.findByRole('button', { name: 'shell.moduleTarget.reload_page' }));
+      expect(document.activeElement).toBe(draft);
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      draft.remove();
+      reload.mockRestore();
+    }
   }),
 );
 

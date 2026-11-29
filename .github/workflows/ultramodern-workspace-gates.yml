@@ -904,7 +904,7 @@ jobs:
   # - browser-integration migrates its own database and reads no build output, so it starts right after planning.
   # The rows of scripts/ci-matrices.json name every task once; their lanes are balanced by measured seconds.
   node-topology-proof:
-    name: ${{ matrix.name }}
+    name: Node topology proof
     permissions:
       actions: read
       contents: read
@@ -1371,7 +1371,7 @@ jobs:
   # so it never expands an empty matrix. It migrates, verifies, exports and uploads this run's database, and
   # ends; the owner rows need it.
   service-integration:
-    name: ${{ matrix.name }}
+    name: Prepare integration database
     needs: [ci-plan]
     if: ${{ !cancelled() && needs.ci-plan.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['service-integration'] == 'success' }}
     runs-on: ubuntu-24.04
@@ -1386,7 +1386,7 @@ jobs:
   # The authenticated browser checks migrate their own database and need no other job, so they start with
   # the run. An affected plan that leaves the Shell alone selects none.
   browser-integration:
-    name: ${{ matrix.name }}
+    name: Browser integration
     needs: [ci-plan]
     if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.ci-plan.outputs.integrationBrowser != '[]' }}
     runs-on: ubuntu-24.04
@@ -1402,7 +1402,7 @@ jobs:
   # start only once every build shard and the database producer uploaded. `gh run download` reads the
   # archive of this run by its id, which needs `actions: read`.
   owner-integration:
-    name: ${{ matrix.name }}
+    name: Owner integration
     needs: [ci-plan, node-artifact-build, service-integration]
     if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.node-artifact-build.result == 'success' && needs.service-integration.result == 'success' && needs.ci-plan.outputs.integrationOwners != '[]' }}
     permissions:

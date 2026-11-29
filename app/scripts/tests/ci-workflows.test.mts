@@ -290,7 +290,11 @@ const GatedJobsSchema = Schema.Struct({
   env: Schema.Record(Schema.String, Schema.String),
   jobs: Schema.Record(
     Schema.String,
-    Schema.Struct({ if: Schema.optional(Schema.String), needs: Schema.optional(Schema.Array(Schema.String)) }),
+    Schema.Struct({
+      if: Schema.optional(Schema.String),
+      name: Schema.optional(Schema.String),
+      needs: Schema.optional(Schema.Array(Schema.String)),
+    }),
   ),
 });
 
@@ -361,6 +365,14 @@ it('leaves no proof, never a failed job, when the candidate proof checkout or lo
   expect((checkout?.['timeout-minutes'] ?? Infinity) + (find?.['timeout-minutes'] ?? Infinity)).toBeLessThan(
     proof['timeout-minutes'],
   );
+});
+
+it('names skipped integration groups without an unavailable matrix expression', () => {
+  const { jobs } = Schema.decodeUnknownSync(GatedJobsSchema)(readGateWorkflow());
+  expect(jobs[SERVICE_INTEGRATION_JOB]?.name).toBe('Prepare integration database');
+  expect(jobs[NODE_TOPOLOGY_PROOF_JOB]?.name).toBe('Node topology proof');
+  expect(jobs[BROWSER_INTEGRATION_JOB]?.name).toBe('Browser integration');
+  expect(jobs[OWNER_INTEGRATION_JOB]?.name).toBe('Owner integration');
 });
 
 it('starts each integration row job once its producers finished and only when the plan lists rows for it', () => {
