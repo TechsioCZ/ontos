@@ -36,9 +36,14 @@ const sharedReadImports = `import {
 } from './src/api/source-processing-eligibility.read.ts';`;
 const withSlotImport = (slot: string, entry: string) => backend.replace(slot, `${slot}\n${entry}`);
 
-it('accepts the actual Privacy declaration with formatter-merged owner Read imports', () => {
+it('accepts the actual Privacy declaration with independently governed owner Reads', () => {
   const privacyBackend = readOwner('privacy/vertical.runtime-declaration.ts');
-  expect(privacyBackend).toContain(sharedReadImports);
+  expect(privacyBackend).toContain(
+    "import { sourceProcessingEligibilityRead } from './src/api/source-processing-eligibility.read.ts';",
+  );
+  expect(privacyBackend).toContain(
+    "import { sourceProcessingEligibilitySetRead } from './src/api/source-processing-eligibility-set.read.ts';",
+  );
   expect(
     validRuntimeDeclarationViews(
       privacyBackend,

@@ -650,6 +650,7 @@ it.effect('keeps unknown marker outcomes unknown unless another attempt proves m
     for (const outcome of [
       { conclusion: null, status: 'completed' },
       { status: 'completed' },
+      { status: 'queued' },
       { conclusion: 'unrecognized', status: 'completed' },
       { conclusion: null, status: 'unrecognized' },
       { conclusion: 'failure', status: 'unrecognized' },
@@ -676,6 +677,7 @@ it.live('recovers every service for unknown markers on Markdown-only changes, bu
       { conclusion: 'skipped', full: false, status: 'completed' },
       { conclusion: 'failure', full: false, status: 'completed' },
       { conclusion: null, full: false, status: 'queued' },
+      { full: true, status: 'queued' },
     ]) {
       const history = yield* readHistory({
         [COMPARE]: JSON.stringify({ files: [{ filename: 'README.md', status: 'modified' }], status: 'ahead' }),

@@ -456,7 +456,7 @@ const withVariants = (variants: readonly (readonly [string, number, number | und
 
 it.layer(network, { excludeTestServices: true })('the price including VAT on the product editor', (suite) => {
   suite.effect(
-    'shows the stored gross, even when it is not net plus VAT, and keeps it when only the classification changes',
+    'shows the stored gross and explains that saving a new classification recalculates it from the net price',
     () =>
       Effect.gen(function* storedGross() {
         // As on stage: net 1000, stored gross 1211 (one haléř off net plus 21 %).
@@ -464,13 +464,15 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
         yield* Effect.promise(mount);
         expect(fieldById('detail-price-gross').value.replaceAll('\u00A0', ' ')).toBe('12,11 Kč');
         yield* Effect.promise(() => pickVat(CZ_VAT_REDUCED));
-        // The server keeps the stored gross on a classification change: the field says the same and why.
         expect(fieldById('detail-price-gross').value.replaceAll('\u00A0', ' ')).toBe('12,11 Kč');
-        expect(text()).toContain('Cena s DPH zůstává stejná, změní se jen podíl DPH v ní.');
+        expect(text()).toContain('Po uložení se cena s DPH přepočítá z ceny bez DPH podle nově zvolené sazby.');
+        expect(text()).not.toContain('Cena s DPH zůstává stejná');
+        expect(text()).not.toContain('Uložená cena s DPH se změnou sazby DPH nemění');
+        expect(text()).not.toContain('uložená cena s DPH se tím nemění');
       }),
   );
 
-  suite.effect('without a stored gross a classification change says nothing about the VAT share', () =>
+  suite.effect('without a stored gross a classification change still shows no stored price', () =>
     Effect.gen(function* noStoredGross() {
       const { grossPriceMinor: _none, ...withoutGross } = productInput;
       void _none;
@@ -478,7 +480,8 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
       yield* Effect.promise(mount);
       expect(fieldById('detail-price-gross').value).toBe('není nastaveno');
       yield* Effect.promise(() => pickVat(CZ_VAT_REDUCED));
-      expect(text()).not.toContain('změní se jen podíl DPH');
+      expect(fieldById('detail-price-gross').value).toBe('není nastaveno');
+      expect(text()).not.toContain('Zde vidíte dosud uloženou cenu s DPH.');
     }),
   );
 

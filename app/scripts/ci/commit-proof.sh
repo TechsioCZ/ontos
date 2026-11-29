@@ -52,10 +52,16 @@ candidate_runs() {
   dispatches="$(gh api --method GET "repos/$repository/actions/workflows/$workflow_id/runs" \
     -f event=workflow_dispatch -f "head_sha=$head" -f per_page=100)" || return 1
   jq -rs --arg sha "$head" --argjson workflow "$workflow_id" --arg selection "$selection" '
+    def ordered_run:
+      try ((.id | type == "number") and .id > 0 and .id <= 9007199254740991 and (.id | floor) == .id
+        and (.created_at | type == "string")
+        and (.created_at as $created | ($created | fromdateiso8601 | todateiso8601) == $created)) catch false;
     if length == 1 and (.[0].workflow_runs | type == "array") then .[0].workflow_runs
     else error("Invalid workflow runs response") end
     | map(select(.workflow_id == $workflow and .event == "workflow_dispatch" and .head_sha == $sha
       and (.head_branch | strings | test("^candidate/.+"))))
+    | if $selection == "all" and any(.[]; ordered_run | not)
+      then error("Invalid candidate run identity or chronology") else . end
     | sort_by([.created_at, .id]) | reverse | .[] | select((.id | type) == "number" and .id > 0 and (.id | floor) == .id)
     | select($selection == "all" or (.status == "completed" and .conclusion == "success"))
     | if $selection == "all" then [.id, .html_url, .status, .conclusion] else [.id, .html_url] end

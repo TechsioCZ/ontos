@@ -155,9 +155,9 @@ mutated() {
   jq -s --arg marker "$marker" '[.[].steps[] |
     select(.name == $marker)] |
     if any(.[]; .conclusion == "success" or .status == "in_progress") then true
-    elif all(.[];
+    elif all(.[]; has("conclusion") and (
       (.status == "queued" and .conclusion == null) or
-      (.status == "completed" and (.conclusion | IN("action_required", "cancelled", "failure", "neutral", "skipped", "stale", "timed_out"))))
+      (.status == "completed" and (.conclusion | IN("action_required", "cancelled", "failure", "neutral", "skipped", "stale", "timed_out")))))
       then false
     else null end' "$collected"
 }

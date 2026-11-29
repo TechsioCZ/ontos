@@ -25,6 +25,7 @@ const OLDER = '3'.repeat(40);
 const CANDIDATE_RUN = 44_490_000_000;
 const OLDER_CANDIDATE_RUN = 44_480_000_000;
 const OLDER_CANDIDATE_CREATED = '2026-11-19T00:30:00Z';
+const NEWER_CANDIDATE_CREATED = '2026-11-19T01:30:00Z';
 const runUrl = (id: number) => `https://github.com/${REPOSITORY}/actions/runs/${id}`;
 
 const COMPARISON_FILE = 'comparison.json';
@@ -426,7 +427,7 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
             [DISPATCH_LIST]: {
               stdout: runs([
                 candidate(),
-                { ...candidate(newerCandidateId, '2026-11-19T01:30:00Z'), conclusion, status },
+                { ...candidate(newerCandidateId, NEWER_CANDIDATE_CREATED), conclusion, status },
               ]),
             },
           },
@@ -443,6 +444,32 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
         },
         'a newer failed run created in the same second',
       );
+      for (const [label, fields, omittedField] of [
+        ['missing run id', {}, 'id'],
+        ['zero run id', { id: 0 }, null],
+        ['fractional run id', { id: 1.5 }, null],
+        ['string run id', { id: 'unreadable' }, null],
+        ['missing run creation time', {}, 'created_at'],
+        ['null run creation time', { created_at: null }, null],
+        ['unreadable run creation time', { created_at: 'unreadable' }, null],
+        ['noncanonical run creation time', { created_at: '2026-1-19T01:30:00Z' }, null],
+        ['invalid calendar run creation time', { created_at: '2026-02-30T01:30:00Z' }, null],
+      ] as const) {
+        const incomplete = Object.fromEntries(
+          Object.entries({
+            ...candidate(newerCandidateId, NEWER_CANDIDATE_CREATED),
+            conclusion: 'failure',
+            html_url: runUrl(newerCandidateId),
+            ...fields,
+          }).filter(([key]) => key !== omittedField),
+        );
+        const response = JSON.stringify({
+          workflow_runs: [{ ...candidate(), html_url: runUrl(CANDIDATE_RUN) }, incomplete],
+        });
+        const rejected = blocked({ ...fullProof(), [DISPATCH_LIST]: { stdout: response } }, label);
+        expect(rejected.calls, label).toEqual([GATES_LOOKUP, DISPATCH_LIST]);
+        expect(find({ ...sound(), [DISPATCH_LIST]: { stdout: response } }).proven, label).toBe('true');
+      }
       const latestNarrowedId = newerCandidateId + 1;
       blocked(
         {
@@ -450,7 +477,7 @@ it.live('requires exact-commit candidate proof to skip gates, and full CI proof 
           [DISPATCH_LIST]: {
             stdout: runs([
               candidate(),
-              { ...candidate(newerCandidateId, '2026-11-19T01:30:00Z'), conclusion: 'failure' },
+              { ...candidate(newerCandidateId, NEWER_CANDIDATE_CREATED), conclusion: 'failure' },
               candidate(latestNarrowedId, '2026-11-19T02:00:00Z'),
             ]),
           },

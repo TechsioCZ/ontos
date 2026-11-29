@@ -423,10 +423,9 @@ const DetailFields = ({ canWrite, draft: recordDraft, onSave, product, setDraft,
   );
   const gross = detailGrossOf(product, priceMinor, detailVat.appliedRate);
   const grossText = gross.minor === null ? taxLabels.notSet : formatMoney(gross.minor);
-  // Only a stored gross stays the same on a classification change; with none ("not set") there is no share to keep.
   const grossNote =
-    gross.kind !== 'preview' && gross.minor !== null && taxClassificationCode !== product.taxClassificationCode
-      ? k('detail.vatShareOnly')
+    gross.kind === 'stored' && gross.minor !== null && taxClassificationCode !== product.taxClassificationCode
+      ? k('detail.reclassifiedGross')
       : undefined;
 
   return (
