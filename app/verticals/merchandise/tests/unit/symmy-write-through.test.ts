@@ -190,6 +190,7 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
   };
   const lookups: string[] = [];
   const applied = new Set<string>();
+  const importOutcomes = new Map<string, WireReply<typeof importStock>>();
   const granted = new Set<string>();
   const stockAction = (kind: 'ISSUE' | 'RECEIPT') =>
     Effect.gen(function* receiveStockAction() {
@@ -438,12 +439,13 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
           return yield* Effect.die('Expected an inventory assertion');
         }
         state.onOwnerAttempt?.();
-        if (state.loseOwnerReply) {
-          state.assertionId = item.assertionId;
-          state.amount = item.quantity.amount;
-          return HttpServerResponse.text('truncated receipt');
+        const previous = importOutcomes.get(item.assertionId);
+        if (previous !== undefined) {
+          return state.loseOwnerReply
+            ? HttpServerResponse.text('truncated receipt')
+            : HttpServerResponse.jsonUnsafe(previous);
         }
-        return HttpServerResponse.jsonUnsafe({
+        const outcome = {
           items: [
             state.rejectImport
               ? { assertionId: item.assertionId, reason: 'Newer ERP revision', status: 'STALE' }
@@ -461,7 +463,15 @@ const owners = (...applications: Parameters<typeof browserNetwork>[number][]) =>
             rejected: 0,
             stale: state.rejectImport ? 1 : 0,
           },
-        } satisfies WireReply<typeof importStock>);
+        } satisfies WireReply<typeof importStock>;
+        importOutcomes.set(item.assertionId, outcome);
+        if (!state.rejectImport) {
+          state.assertionId = item.assertionId;
+          state.amount = state.acceptedOnHand ?? item.quantity.amount;
+        }
+        return state.loseOwnerReply
+          ? HttpServerResponse.text('truncated receipt')
+          : HttpServerResponse.jsonUnsafe(outcome);
       }),
     ),
     write(receipt, stockAction('RECEIPT')),
@@ -638,7 +648,7 @@ it.live(
       expect(writes.at(-1)?.body).toMatchObject({
         customerConfigurationId,
         positionRef,
-        quantity: { amount: '4', unitRef },
+        quantity: { amount: '6.5', unitRef },
         reason: { code: 'STAFF_ISSUE', reference: reason },
         stockItemRef,
       });
@@ -2144,6 +2154,119 @@ for (const [form, remaining] of [
       );
     },
   );
+}
+
+it.live(
+  'an accepted external import with an unreadable current position retains its exact assertion for recovery',
+  () => {
+    const { network, state, writes } = owners();
+    state.amount = '10';
+    state.onOwnerAttempt = () => {
+      state.multiple = true;
+    };
+    const save: SymmyStockSave = {};
+    return Effect.gen(function* recoverCurrentPosition() {
+      yield* pinTestDocument;
+      const failure = yield* Effect.flip(
+        writeThroughSymmyVariant({ ...input, merchandiseOnHand: 10, stockDelta: 3, stockSave: save }),
+      );
+      expect(failure).toContain('více');
+      expect(state.amount).toBe('13');
+      const original = Option.getOrThrow(Option.fromUndefinedOr(writes.at(-1)));
+      expect(save).toMatchObject({ movement: { assertion: original.body, assertionId: original.key } });
+      expect(save.projection).toBeUndefined();
+      delete state.onOwnerAttempt;
+      state.multiple = false;
+      state.amount = '14';
+      state.assertionId = id(95);
+      const sent = writes.length;
+      expect(
+        yield* writeThroughSymmyVariant({ ...input, merchandiseOnHand: 10, stockDelta: 3, stockSave: save }),
+      ).toEqual({
+        stock: { after: 14, before: 11 },
+      });
+      expect(writes.slice(sent).map(({ body, key, path }) => ({ body, key, path }))).toEqual([
+        { body: original.body, key: original.key, path: original.path },
+      ]);
+      expect(state.amount).toBe('14');
+      expect(state.assertionId).toBe(id(95));
+    }).pipe(Effect.provide(network));
+  },
+);
+
+for (const first of ['product', 'variant'] as const) {
+  it.live(`${first}: replayed external acceptance preserves a later receipt projected by another form`, () => {
+    const second = first === 'product' ? 'variant' : 'product';
+    const ledger = merchandiseLedger(10, 'RECEIPT');
+    ledger.state.loseReplies = false;
+    const { network, state, writes } = owners(ledger.route);
+    state.amount = '10';
+    state.park = false;
+    state.loseOwnerReply = true;
+    const messages: string[] = [];
+    const firstKey = formKey(first);
+    const secondKey = formKey(second);
+    const mountFirst = stockFormMount(first, ledger, messages);
+    const mountSecond = stockFormMount(second, ledger, messages);
+    return Effect.gen(function* replayAfterAnotherReceipt() {
+      yield* pinTestDocument;
+      yield* mountFirst();
+      yield* acted(() => typeField(first === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '3'));
+      rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      yield* acted(() => submitStockForm(first), settleOnFakeTimers);
+      yield* networkIdle;
+      yield* passFakeTime('30 seconds', { between: networkIdle });
+      rstest.useRealTimers();
+      expect(state.amount).toBe('13');
+      expect(ledger.attempts).toEqual([]);
+      const original = Option.getOrThrow(Option.fromUndefinedOr(writes.find(({ path }) => path === importStock.path)));
+      expect(durableDraft(firstKey)).toMatchObject({
+        stockSave: { movement: { assertion: original.body, assertionId: original.key } },
+      });
+      state.loseOwnerReply = false;
+      unmountAll();
+      yield* mountSecond();
+      yield* acted(() => typeField(second === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '1'));
+      yield* acted(() => submitStockForm(second));
+      yield* networkIdle;
+      expect(state.amount).toBe('14');
+      expect(ledger.state.balance).toBe(14);
+      expect(ledger.receipts.size).toBe(2);
+      const laterAssertion = state.assertionId;
+      unmountAll();
+      yield* mountFirst();
+      const sent = writes.length;
+      yield* acted(() => submitStockForm(first));
+      yield* networkIdle;
+      expect(writes.slice(sent).map(({ body, key, path }) => ({ body, key, path }))).toEqual([
+        { body: original.body, key: original.key, path: original.path },
+      ]);
+      expect(state.assertionId).toBe(laterAssertion);
+      expect(state.amount).toBe('14');
+      expect(ledger.state.balance).toBe(14);
+      expect(ledger.attempts.slice(-2)).toMatchObject([
+        { payload: { command: { delta: -3, reason: 'ADJUSTMENT' } } },
+        { payload: { command: { delta: 3, reason: 'RECEIPT' } } },
+      ]);
+      expect(
+        ledger.attempts.filter(({ payload }) => payload.command.reason === 'RECEIPT' && payload.command.delta === 3),
+      ).toHaveLength(1);
+      expect(ledger.receipts.size).toBe(4);
+      expect(messages).toHaveLength(2);
+      expect(durableDraft(firstKey)).toBeUndefined();
+      expect(durableDraft(secondKey)).toBeUndefined();
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          rstest.useRealTimers();
+          unmountAll();
+          clearDraft(firstKey);
+          clearDraft(secondKey);
+        }),
+      ),
+    );
+  });
 }
 
 for (const [form, initial, lose, fault] of [

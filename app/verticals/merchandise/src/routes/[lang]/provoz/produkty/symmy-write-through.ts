@@ -489,7 +489,32 @@ const prepareAssertion = Effect.fn('SymmyWriteThrough.prepareAssertion')(functio
   }).pipe(Effect.mapError(stockImportFailure));
 });
 
+/** Only the current bound position is a projection target; a prior receipt is proof of commitment, not balance. */
+const stockForCurrentPosition = (
+  movement: PhysicalMovement | ExternalMovement,
+  state: StockPosition,
+  change: StockChange,
+) => {
+  const external = 'grant' in movement;
+  const { onHand } = state.position;
+  const originalPosition = external ? movement.grant.positionRef : movement.payload.positionRef;
+  const { unitRef } = external ? movement.quantity : movement.payload.quantity;
+  return 'delta' in change &&
+    state.backend === (external ? 'external_business_system' : 'ontos_wms') &&
+    state.position.positionRef.resourceId === originalPosition.resourceId &&
+    state.position.positionRef.tenantId === originalPosition.tenantId &&
+    state.known !== undefined &&
+    Number.isFinite(state.known) &&
+    Predicate.isTagged(onHand, external ? 'SOURCE_REPORTED' : 'OWNER_RECORDED') &&
+    unitRef.resourceId === onHand.quantity.unitRef.resourceId &&
+    unitRef.tenantId === onHand.quantity.unitRef.tenantId
+    ? Effect.succeed(stockIncludingMovement(state.known, change.delta))
+    : Effect.fail('Sklad nepotvrdil aktuální stav původní pozice.');
+};
+
 const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* importStock(
+  offer: Offer,
+  refs: Refs,
   movement: ExternalMovement,
   persist: () => boolean,
 ) {
@@ -518,11 +543,10 @@ const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* importS
   ) {
     return yield* Effect.fail('Sklad potvrdil stav v jiné měrné jednotce.');
   }
-  // The accepted assertion can include physical effects that landed after qualification. Project the owner's balance,
-  // not our proposed absolute quantity, while retaining the original staff movement in the ledger.
-  const after = Number(observed.amount);
-  const delta = movement.result.after - movement.result.before;
-  return stockIncludingMovement(after, delta);
+  // Replays return the original accepted outcome. It proves this assertion committed, not the current balance.
+  const current = yield* readStockPosition(offer, refs);
+  const delta = normalizeQuantity(movement.result.after - movement.result.before);
+  return yield* stockForCurrentPosition(movement, current, { delta });
 });
 const prepareMovement = Effect.fn('SymmyWriteThrough.prepareMovement')(function* prepareMovement(
   offer: Offer,
@@ -642,25 +666,6 @@ const sameStockIntent = (
   );
 };
 
-/** Inventory already applied this movement. Read its current position; never replay a write to obtain that figure. */
-const stockForRejectedProjection = (
-  movement: PhysicalMovement | ExternalMovement,
-  state: StockPosition,
-  change: StockChange,
-) => {
-  const external = 'grant' in movement;
-  const { onHand } = state.position;
-  const { unitRef } = external ? movement.quantity : movement.payload.quantity;
-  return 'delta' in change &&
-    state.known !== undefined &&
-    Number.isFinite(state.known) &&
-    Predicate.isTagged(onHand, external ? 'SOURCE_REPORTED' : 'OWNER_RECORDED') &&
-    unitRef.resourceId === onHand.quantity.unitRef.resourceId &&
-    unitRef.tenantId === onHand.quantity.unitRef.tenantId
-    ? Effect.succeed(stockIncludingMovement(state.known, change.delta))
-    : Effect.fail('Sklad nepotvrdil aktuální stav původní pozice.');
-};
-
 const planStock = Effect.fn('SymmyWriteThrough.planStock')(function* planStock(
   state: StockPosition,
   change: StockChange,
@@ -714,10 +719,12 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
     }
     if (save.projection !== undefined) {
       return yield* save.projection.revisionRejected
-        ? stockForRejectedProjection(movement, state, change)
+        ? stockForCurrentPosition(movement, state, change)
         : Effect.fail('Nejprve dokončete ověření původního skladového pohybu.');
     }
-    return yield* 'grant' in movement ? importStock(movement, persist) : confirmedStock(offer, refs, movement, persist);
+    return yield* 'grant' in movement
+      ? importStock(offer, refs, movement, persist)
+      : confirmedStock(offer, refs, movement, persist);
   }
   delete save.movement;
   const { delta, result, target } = plan;
@@ -747,7 +754,7 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
       result,
       variantId: refs.variantRef.resourceId,
     };
-    return yield* importStock(save.movement, persist);
+    return yield* importStock(offer, refs, save.movement, persist);
   }
   const payload = yield* prepareMovement(offer, state, delta, why);
   save.movement = { delta, input: intent, payload, variantId: refs.variantRef.resourceId };
