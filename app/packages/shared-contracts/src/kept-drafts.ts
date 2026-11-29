@@ -52,6 +52,11 @@ interface DraftSession {
   readonly owners: Map<string, symbol>;
   readonly versions: Map<string, symbol>;
 }
+type DraftDocument = Document & { readonly ontosKeptDrafts?: Map<string, DraftSession> };
+const leavingDocument = () => {
+  const scope: typeof globalThis & { readonly [leavingKey]?: boolean } = globalThis;
+  return scope[leavingKey] === true;
+};
 
 const sessionStore = (): Storage | undefined => {
   try {
@@ -106,8 +111,7 @@ const restorePage = (path: string) => {
 };
 // The document owns the session, including across separately bundled remotes. Never keep forms across SSR requests.
 const session = (path = currentPath()): DraftSession => {
-  const document: (Document & { readonly ontosKeptDrafts?: Map<string, DraftSession> }) | undefined =
-    globalThis.document;
+  const document: DraftDocument | undefined = globalThis.document;
   const pages = document?.ontosKeptDrafts;
   const existing = pages?.get(path);
   if (existing !== undefined) {
@@ -182,7 +186,9 @@ export const observeKeptDraft = ({
 
 /** Pure validation for every output path, including reload serializers. It never transfers submission ownership. */
 export const isKeptDraftCurrent = (cursor: KeptDraftCursor | undefined): boolean =>
-  cursor !== undefined && MutableRef.get(cursor.version) === session(cursor.pathname).versions.get(cursor.key);
+  cursor !== undefined &&
+  !leavingDocument() &&
+  MutableRef.get(cursor.version) === session(cursor.pathname).versions.get(cursor.key);
 
 /** A stale mounted form must reopen or adopt the current intent, never overwrite it with another native request. */
 export const claimKeptDraft = (cursor: KeptDraftCursor | undefined): KeptDraftRef | undefined => {
@@ -203,7 +209,7 @@ export const claimKeptDraft = (cursor: KeptDraftCursor | undefined): KeptDraftRe
  */
 export const persistKeptDraft = ({ cursor, owner }: KeptDraftRef, snapshot?: Snapshot): boolean => {
   const { key, pathname } = cursor;
-  if (!('location' in globalThis)) {
+  if (!('location' in globalThis) || leavingDocument()) {
     return false;
   }
   const storage = sessionStore();
@@ -227,7 +233,7 @@ export const persistKeptDraft = ({ cursor, owner }: KeptDraftRef, snapshot?: Sna
     if (Option.isNone(decoded)) {
       return false;
     }
-    if (owners.get(key) !== owner) {
+    if (owners.get(key) !== owner || leavingDocument()) {
       return false;
     }
     storage.setItem(checkpointKey(pathname), encoded.value);
@@ -285,6 +291,13 @@ export const reloadKeepingDrafts = (): void => {
     const encoded = encodeEntry({ at: now(), drafts: Object.fromEntries(drafts) });
     if (storage !== undefined && Option.isSome(encoded)) {
       storage.setItem(storageKey(currentPath()), encoded.value);
+      // Once handoff is durable, old callbacks cannot advance or clear the recovery entry while navigation waits.
+      const document: DraftDocument | undefined = globalThis.document;
+      if (document?.ontosKeptDrafts !== undefined) {
+        for (const page of document.ontosKeptDrafts.values()) {
+          page.owners.clear();
+        }
+      }
       // The reload the user chose keeps the drafts, so the forms' "leave page?" question is not asked.
       Reflect.set(globalThis, leavingKey, true);
     }

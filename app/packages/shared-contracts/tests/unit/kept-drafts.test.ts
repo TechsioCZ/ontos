@@ -56,6 +56,7 @@ const discardDocumentCache = () => {
   if (Predicate.isMap(registry?.value)) {
     registry.value.clear();
   }
+  Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
   stockRef = claimCurrent(stockAddress);
   variantRef = claimCurrent(variantAddress);
 };
@@ -356,6 +357,52 @@ describe('pending owner-write checkpoints', () => {
     expect([...entries]).toEqual(before);
     discardDocumentCache();
     expect(hasKeptDraft('stock')).toBe(false);
+  });
+
+  it('revokes the old document after a durable reload snapshot so late completion cannot clear recovery', () => {
+    const original = stockRef;
+    expect(persistKeptDraft(original, stockSnapshot)).toBe(true);
+    keepDraftOnReload('stock', stockSnapshot);
+    reloadKeepingDrafts();
+    expect(reloadPage).toHaveBeenCalledOnce();
+    const handoff = [...entries];
+    expect(isKeptDraftCurrent(original.cursor)).toBe(false);
+    expect(claimKeptDraft(observeKeptDraft(stockAddress))).toBeUndefined();
+    expect(persistKeptDraft(original)).toBe(false);
+    expect(persistKeptDraft(original, () => ({ effectId: 'late-update' }))).toBe(false);
+    expect([...entries]).toEqual(handoff);
+    // Even a cancelled navigation must not restore the old submission's ownership.
+    Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
+    expect(persistKeptDraft(original)).toBe(false);
+    discardDocumentCache();
+    expect(keptDraft('stock')).toEqual(movement);
+    expect(persistKeptDraft(stockRef)).toBe(true);
+    discardDocumentCache();
+    expect(hasKeptDraft('stock')).toBe(false);
+  });
+
+  it('revokes pending owners on other cached pages before the document reloads', () => {
+    const other = claimCurrent({ key: 'other', pathname: '/other' });
+    expect(persistKeptDraft(other, stockSnapshot)).toBe(true);
+    reloadKeepingDrafts();
+    const handoff = [...entries];
+    expect(persistKeptDraft(other)).toBe(false);
+    expect([...entries]).toEqual(handoff);
+    rstest.stubGlobal('location', { pathname: '/other', reload: rstest.fn() });
+    discardDocumentCache();
+    expect(keptDraft('other')).toEqual(movement);
+  });
+
+  it('does not let a read-only preflight start its first owner write after reload handoff', () => {
+    const reading = stockRef;
+    keepDraftOnReload('stock', () => ({ quantity: '3' }));
+    reloadKeepingDrafts();
+    const handoff = [...entries];
+    expect(persistKeptDraft(reading, stockSnapshot)).toBe(false);
+    expect([...entries]).toEqual(handoff);
+    discardDocumentCache();
+    expect(keptDraft('stock')).toEqual({ quantity: '3' });
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
   });
 
   it('refuses to promise persistence when session storage is unavailable', () => {

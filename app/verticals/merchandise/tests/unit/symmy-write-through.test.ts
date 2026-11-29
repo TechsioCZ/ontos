@@ -1068,6 +1068,89 @@ for (const form of stockForms.literals) {
     );
   });
 
+  it.live(`${form}: a kept reload hands an applied WMS receipt to the next document before the reply arrives`, () => {
+    const ledger = merchandiseLedger(11, 'RECEIPT');
+    ledger.state.loseReplies = false;
+    const { network, state, writes } = owners(ledger.route);
+    state.wms = true;
+    state.park = false;
+    state.terminal = 'APPLIED';
+    const key = formKey(form);
+    const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
+    const messages: string[] = [];
+    const mount = stockFormMount(form, ledger, messages);
+    const submit = acted(() => submitStockForm(form));
+    return Effect.gen(function* reloadBeforeReply() {
+      yield* pinTestDocument;
+      const waiting = yield* Latch.make();
+      const release = yield* Latch.make();
+      state.ownerReplyGate = waiting.open.pipe(Effect.andThen(release.await));
+      yield* mount();
+      yield* acted(() => typeField(quantity, '3'));
+      yield* submit;
+      yield* waiting.await;
+      const original = Option.getOrThrow(Option.fromUndefinedOr(writes[0]));
+      expect(original.key).toEqual(expect.any(String));
+      expect(original).toMatchObject({
+        body: { effectId: original.key, quantity: { amount: '3' } },
+        path: receipt.path,
+      });
+      expect(state.amount).toBe('14');
+      const pending = durableDraft(key);
+      expect(pending).toMatchObject({ stockSave: { command: { delta: 3 }, movement: { payload: original.body } } });
+      const stored = `ontos:kept-drafts:${window.location.pathname}`;
+      const reload = rstest.spyOn(window.location, 'reload').mockImplementation(constVoid);
+      try {
+        yield* acted(reloadKeepingDrafts);
+        expect(reload).toHaveBeenCalledTimes(1);
+        const snapshot = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ drafts: Schema.JsonObject })))(
+          sessionStorage.getItem(stored),
+        );
+        expect(snapshot.drafts[key]).toEqual(pending);
+        // Navigation is delayed: the original form is still mounted when its successful WMS reply arrives.
+        yield* release.open;
+        yield* networkIdle;
+        expect(durableDraft(key)).toEqual(pending);
+        expect(ledger.attempts).toEqual([]);
+        expect(ledger.state.balance).toBe(11);
+        expect(messages).toEqual([]);
+        unmountAll();
+        // A fresh document shares sessionStorage, but not the leaving flag or any cached draft or submission owner.
+        const pages = Object.getOwnPropertyDescriptor(document, 'ontosKeptDrafts');
+        Option.getOrThrow(Option.liftPredicate(Predicate.isMap)(pages?.value)).clear();
+        Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
+        yield* mount();
+        expect(sessionStorage.getItem(stored)).toBeNull();
+        expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe('3');
+        yield* submit;
+        yield* networkIdle;
+        const wire = { body: original.body, key: original.key, path: receipt.path };
+        expect(writes.map(({ body, key: ownerKey, path }) => ({ body, key: ownerKey, path }))).toEqual([wire, wire]);
+        expect(ledger.attempts).toMatchObject([
+          { key: original.key, payload: { command: { delta: 3, reason: 'RECEIPT' } } },
+        ]);
+        expect(ledger.receipts.size).toBe(1);
+        expect(ledger.state.balance).toBe(14);
+        expect(state.amount).toBe('14');
+        expect(messages).toHaveLength(1);
+        expect(durableDraft(key)).toBeUndefined();
+      } finally {
+        reload.mockRestore();
+        yield* release.open;
+        Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
+        sessionStorage.removeItem(stored);
+      }
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          unmountAll();
+          clearDraft(key);
+        }),
+      ),
+    );
+  });
+
   for (const checkpoint of ['rejected', 'pending'] as const) {
     it.live(`${form}: keeping drafts refuses a stale ${checkpoint} receipt after another form completes it`, () => {
       const ledger = merchandiseLedger(11, 'RECEIPT');
