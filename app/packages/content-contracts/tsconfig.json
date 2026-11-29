@@ -27,9 +27,6 @@
       "path": "../core-runtime"
     },
     {
-      "path": "../shared-contracts"
-    },
-    {
       "path": "../storefront-registry-contracts"
     }
   ]

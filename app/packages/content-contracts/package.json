@@ -34,7 +34,6 @@
   "dependencies": {
     "@app/catalog-selection-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
-    "@app/shared-contracts": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",
     "effect": "4.1.4"
   },

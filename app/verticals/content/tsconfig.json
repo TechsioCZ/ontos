@@ -25,9 +25,6 @@
   ],
   "references": [
     {
-      "path": "../../packages/catalog-selection-contracts"
-    },
-    {
       "path": "../../packages/content-contracts"
     },
     {

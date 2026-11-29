@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ContentInternalNameSchema, ContentKindSchema } from '../../src/domain/content.ts';
@@ -160,7 +160,7 @@ describe('use and subject', () => {
       expect(subjectKeyOf(Schema.decodeUnknownSync(ContentUseSchema)({ useKey: 'home' }).subject)).toBe('');
       expect(yield* subjectOfKey(tenantId, '')).toEqual(Option.none());
       for (const key of ['commerce.catalog.brand|x', `commerce.catalog.product|${resourceId}|x`, 'x']) {
-        expect((yield* Effect.result(subjectOfKey(tenantId, key)))._tag, key).toBe('Failure');
+        expect(Result.isFailure(yield* Effect.result(subjectOfKey(tenantId, key))), key).toBe(true);
       }
     }),
   );

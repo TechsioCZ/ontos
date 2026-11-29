@@ -23,8 +23,9 @@ const exportTargets: Readonly<Record<string, string>> = packageJson.exports;
 
 /**
  * `scaffold:module-api` publishes a Read into this package only when its name is claimed here, and the entrypoint
- * check refuses a claim without a contract. So a read's name and its two exports are added right before generating it;
- * an unclaimed name would silently be written into the deployment's private `shared/`.
+ * check refuses a claim without a contract. So a read's name, its two exports and the `@app/shared-contracts`
+ * dependency are added right before generating it; an unclaimed name would silently be written into the deployment's
+ * private `shared/`.
  */
 describe('Content contract ownership', () => {
   it('belongs to the commerce.content deployment', () => {
@@ -37,6 +38,8 @@ describe('Content contract ownership', () => {
 
   it('claims only planned reads, each with its contract and client export', () => {
     const claimed: readonly string[] = packageJson.ontosContractOwner.moduleApis;
+    const dependencies: Readonly<Record<string, string>> = packageJson.dependencies;
+    expect(claimed.length === 0 || dependencies['@app/shared-contracts'] === 'workspace:*').toBe(true);
     for (const name of claimed) {
       expect(PLANNED_READS).toContain(name);
       expect(exportTargets[`./${name}`]).toBe(`./src/apis/${name}.ts`);
