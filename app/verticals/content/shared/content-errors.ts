@@ -97,9 +97,6 @@ const unavailableFields = {
     'content_read_unavailable',
     'storefront_context_unavailable',
   ]),
-  /** The violated constraint and SQLSTATE only: a driver error prints the statement's parameters. */
-  constraint: Schema.optionalKey(Schema.String),
-  sqlState: Schema.optionalKey(Schema.String),
 };
 const unavailableContract = Schema.TaggedStruct('ContentUnavailable', unavailableFields);
 /** Something needed cannot be answered now; retrying may succeed. */

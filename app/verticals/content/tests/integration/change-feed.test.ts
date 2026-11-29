@@ -1,11 +1,11 @@
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { asc, eq } from 'drizzle-orm';
-import { Deferred, Duration, Effect, Fiber, Schema } from 'effect';
+import { Deferred, Duration, Effect, Fiber, Logger, References, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
 import { contentChanges } from '../../src/database/schema.ts';
-import { ContentUnavailable } from '../../shared/content-errors.ts';
+import { ContentDomainErrorSchema, ContentUnavailable } from '../../shared/content-errors.ts';
 import { recordContentChange } from '../../src/services/content-change-feed.service.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
 import { makeContentDatabase, nativeServices, nextId, seedTenant } from '../support/persistence.fixture.ts';
@@ -162,14 +162,30 @@ describe('Content change positions on native PostgreSQL', () => {
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('fails with a tagged error that keeps neither the statement nor its parameters', () =>
+  it.live('fails with an error that carries no database detail and no parameter, and logs where it failed', () =>
     Effect.gen(function* sanitized() {
       const database = yield* makeContentDatabase();
       const tenant = yield* nextId;
-      const failure = yield* Effect.flip(record(database, tenant, 'SENTINEL-not-a-canonical-host'));
+      const logged: unknown[] = [];
+      const failure = yield* Effect.flip(record(database, tenant, 'SENTINEL-not-a-canonical-host')).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make(({ fiber, message }) => {
+              logged.push({ annotations: fiber.getRef(References.CurrentLogAnnotations), message });
+            }),
+          ]),
+        ),
+      );
       expect(Schema.is(ContentUnavailable)(failure)).toBe(true);
-      expect(failure).toMatchObject({ constraint: 'content_change_host_ck', sqlState: '23514' });
-      expect(inspect(failure, { depth: 10, showHidden: true })).not.toContain('SENTINEL');
+      // the whole retryable problem body
+      const encode = Schema.encodeUnknownEffect(ContentDomainErrorSchema);
+      expect(yield* encode(failure)).toStrictEqual(
+        yield* encode(new ContentUnavailable({ code: 'content_persistence_unavailable' })),
+      );
+      expect(logged).toMatchObject([{ annotations: { constraint: 'content_change_host_ck', sqlState: '23514' } }]);
+      const options = { depth: 10, showHidden: true };
+      expect(inspect([failure, logged], options)).not.toContain('SENTINEL');
+      expect(inspect(failure, options)).not.toMatch(/content_change_host_ck|23514/u);
       expect(yield* feedOf(database, tenant)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

@@ -5,7 +5,7 @@ import { sql } from 'drizzle-orm';
 import { Effect } from 'effect';
 
 import { ContentUnavailable } from '../../shared/content-errors.ts';
-import { contentPersistenceUnavailable } from '../database/persistence-failure.ts';
+import { withContentPersistenceFailure } from '../database/persistence-failure.ts';
 import { changePositions, contentChanges } from '../database/schema.ts';
 
 /** One feed-visible fact: ids and keys only. Revision text, notes and URLs never enter the feed. */
@@ -66,4 +66,4 @@ export const recordContentChange = Effect.fn('ContentChangeFeed.record')(functio
   }
   yield* transaction.insert(contentChanges).values({ ...columnsOf(change), position: counter.position, tenantId });
   return counter.position;
-}, Effect.mapError(contentPersistenceUnavailable));
+}, withContentPersistenceFailure);
