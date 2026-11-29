@@ -244,7 +244,7 @@ describe('Commerce Market public contracts', () => {
     ).toThrow();
     expect(eligibleMarketTuplesRead.descriptor.legalEntityScope).toBe('optional');
     expect(resolveCommerceMarketRead.descriptor.legalEntityScope).toBe('optional');
-    // The Storefront API edge reaches both only through Customer Context, as the storefront workload it relays.
+    // The Storefront API edge reaches these only through Customer Context or Assortment, as the workload it relays.
     expect(eligibleMarketTuplesRead.descriptor.accessActor).toEqual({
       callers: ['commerce-customer-context'],
       reason: expect.any(String),
@@ -252,7 +252,7 @@ describe('Commerce Market public contracts', () => {
       subjectWorkloads: ['commerce.storefront-client'],
     });
     expect(resolveCommerceMarketRead.descriptor.accessActor).toEqual({
-      callers: ['commerce-customer-context'],
+      callers: ['assortment', 'commerce-customer-context'],
       reason: expect.any(String),
       subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],

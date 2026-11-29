@@ -306,6 +306,22 @@ describe('Commerce Market governed resolution reads', () => {
     }),
   );
 
+  it.effect('refuses a relayed workload subject that carries no trusted Storefront', () =>
+    Effect.gen(function* relayedWithoutStorefront() {
+      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+        channel: 'B2C',
+        effectiveAt: at,
+        sellingLegalEntityRestriction: sellerRef,
+        storefrontRef,
+      });
+      const { trustedStorefrontId: _trustedStorefrontId, ...withoutStorefront } = scope;
+      const error = yield* Effect.flip(
+        resolve(input, { persistence: available, scope: { ...withoutStorefront, authMethod: 'api_key' } }),
+      );
+      expect(Schema.is(ReadPermissionDenied)(error)).toBe(true);
+    }),
+  );
+
   it.effect('uses owner restrictions instead of treating trusted principal seller scope as authority', () =>
     Effect.gen(function* ownerRestrictedSeller() {
       const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
