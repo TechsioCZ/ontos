@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { Array as EffectArray, Effect, Order, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { parseSync, Visitor } from 'oxc-parser';
 
 import {
   privacyDispatchConsumerOfWorker,
@@ -19,6 +20,7 @@ const COMMUNICATIONS_PACKAGE = '@app/communications';
 const COMMUNICATIONS_CONTRACTS_PACKAGE = '@app/communications-contracts';
 const COMMUNICATIONS_APP_ID = 'communications';
 const EMAIL_DELIVERY_PACKAGE = '@app/email-delivery';
+const COMMUNICATIONS_DIRECTORY = 'verticals/communications';
 
 const ManifestSchema = Schema.Struct({
   dependencies: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -151,11 +153,11 @@ it('lets no other workspace package depend on the private Communications deploym
   const workspace = WORKSPACE_PARENTS.flatMap((parent) => workspaceDirectories(parent));
   const dependents = workspace.filter(
     (directory) =>
-      directory !== 'verticals/communications' && declaredDependencies(directory).has(COMMUNICATIONS_PACKAGE),
+      directory !== COMMUNICATIONS_DIRECTORY && declaredDependencies(directory).has(COMMUNICATIONS_PACKAGE),
   );
   // The deployment package is private to its owner: every other package reaches Communications through its contracts package.
   expect(dependents).toEqual([]);
-  for (const directory of workspace.filter((candidate) => candidate !== 'verticals/communications')) {
+  for (const directory of workspace.filter((candidate) => candidate !== COMMUNICATIONS_DIRECTORY)) {
     const nonTestSources = importsOf(directory, COMMUNICATIONS_PACKAGE).filter((file) => !file.includes('/tests/'));
     expect([directory, nonTestSources]).toEqual([directory, []]);
   }
@@ -260,6 +262,111 @@ it('keeps the Communications contracts schema-only and independent of the deploy
   expect(dependencies.has('@app/privacy')).toBe(false);
   expect(importsOf('packages/communications-contracts/src', COMMUNICATIONS_PACKAGE)).toEqual([]);
   expect(importsOf('packages/communications-contracts/src', '@app/privacy')).toEqual([]);
+});
+
+/**
+ * [#1615] Who may depend on the email transport. A new dependent is how a module would start sending its own e-mail from its
+ * own business data, past Communications, so it is reviewed here. Commerce Portal Auth sends through the package;
+ * Communications names its types only, until a Messaging Adapter is composed.
+ */
+const EMAIL_TRANSPORT_DIRECTORY = 'packages/email-delivery';
+const REVIEWED_EMAIL_DEPENDENTS = [REVIEWED_SOURCE_WORKER_DEPENDENT, COMMUNICATIONS_DIRECTORY] as const;
+const emailDependentsOf = (declared: readonly (readonly [string, ReadonlySet<string>])[]) =>
+  EffectArray.sort(
+    declared.filter(([, dependencies]) => dependencies.has(EMAIL_DELIVERY_PACKAGE)).map(([directory]) => directory),
+    Order.String,
+  );
+const EMAIL_SOURCE_PATH = 'email-delivery/src/';
+
+/** Whether a source loads or re-exports the transport, by its package name or by a path into it. A comment is neither. */
+const reachesEmailTransport = (file: string, source: string): boolean => {
+  const { module } = parseSync(file, source);
+  return [
+    ...module.staticImports.map(({ moduleRequest }) => moduleRequest.value),
+    ...module.staticExports.flatMap(({ entries }) =>
+      entries.flatMap(({ moduleRequest }) => (moduleRequest === null ? [] : [moduleRequest.value])),
+    ),
+    ...module.dynamicImports.map(({ moduleRequest }) => source.slice(moduleRequest.start, moduleRequest.end)),
+  ].some((specifier) => specifier.includes(EMAIL_DELIVERY_PACKAGE) || specifier.includes(EMAIL_SOURCE_PATH));
+};
+
+/** How often a source loads the email transport at run time: by anything but `import type` or `export type`. */
+const runtimeEmailLoadsOf = (file: string, source: string): number => {
+  const { module, program } = parseSync(file, source);
+  let loads = module.dynamicImports.filter(({ moduleRequest }) =>
+    source.slice(moduleRequest.start, moduleRequest.end).includes(EMAIL_DELIVERY_PACKAGE),
+  ).length;
+  const count = (specifier: string | undefined, kind: string | undefined) => {
+    if (specifier?.startsWith(EMAIL_DELIVERY_PACKAGE) === true && kind !== 'type') {
+      loads += 1;
+    }
+  };
+  new Visitor({
+    ExportAllDeclaration: (node) => count(node.source.value, node.exportKind),
+    ExportNamedDeclaration: (node) => count(node.source?.value, node.exportKind),
+    ImportDeclaration: (node) => count(node.source.value, node.importKind),
+  }).visit(program);
+  return loads;
+};
+
+it('lets only Commerce Portal Auth and Communications depend on the email transport', () => {
+  const declared = ['.', ...WORKSPACE_PARENTS.flatMap((parent) => workspaceDirectories(parent))].map(
+    (directory) => [directory, declaredDependencies(directory)] as const,
+  );
+  expect(emailDependentsOf(declared)).toEqual([...REVIEWED_EMAIL_DEPENDENTS]);
+  // the negative case: a module that starts to depend on the transport is reported
+  const added = ['verticals/fictional-sender', new Set([EMAIL_DELIVERY_PACKAGE])] as const;
+  expect(emailDependentsOf([...declared, added])).toEqual([...REVIEWED_EMAIL_DEPENDENTS, added[0]]);
+});
+
+it('lets no other workspace package or script reach the email transport by name or by path', () => {
+  const allowed = new Set<string>([...REVIEWED_EMAIL_DEPENDENTS, EMAIL_TRANSPORT_DIRECTORY]);
+  const others = [...WORKSPACE_PARENTS.flatMap((parent) => workspaceDirectories(parent)), 'scripts'].filter(
+    (directory) => !allowed.has(directory),
+  );
+  for (const directory of others) {
+    // the repository's own tooling tests read and exercise the transport; they are not a runtime
+    const files = sourceFiles(directory).filter((file) => !file.startsWith('scripts/tests/'));
+    const reaching = files.filter((file) =>
+      reachesEmailTransport(file, readFileSync(path.join(appRoot, file), 'utf-8')),
+    );
+    expect([directory, reaching]).toEqual([directory, []]);
+  }
+});
+
+it.each([
+  ["import { EmailDeliveryService } from '@app/email-delivery/server';", true],
+  ["import { ResendEmailDeliveryLive } from '../../../packages/email-delivery/src/resend.ts';", true],
+  ["export * from '@app/email-delivery/resend';", true],
+  ['export const load = () => import(`@app/email-delivery/resend`);', true],
+  ['/** The reasons of the provider seam (`@app/email-delivery`). */\nexport const reason = 1;', false],
+])('sees the email transport reached by %s: %s', (source, reached) => {
+  expect(reachesEmailTransport('source.ts', source)).toBe(reached);
+});
+
+it('lets production Communications sources name the email transport in types only', () => {
+  const production = importsOf(COMMUNICATIONS_DIRECTORY, EMAIL_DELIVERY_PACKAGE).filter(
+    (file) => !file.includes('/tests/'),
+  );
+  // the control: the scan does see the type imports that exist
+  expect(production.length).toBeGreaterThan(0);
+  for (const file of production) {
+    const source = readFileSync(path.join(appRoot, file), 'utf-8');
+    expect([file, runtimeEmailLoadsOf(file, source)]).toEqual([file, 0]);
+  }
+});
+
+it.each([
+  ["import { EmailDeliveryService } from '@app/email-delivery/server';", 1],
+  ["import { type EmailDeliveryRejected } from '@app/email-delivery/server';", 1],
+  ["import '@app/email-delivery/resend';", 1],
+  ["export { ResendEmailDeliveryLive } from '@app/email-delivery/resend';", 1],
+  ["export * from '@app/email-delivery/server';", 1],
+  ["export const load = () => import('@app/email-delivery/resend');", 1],
+  ["import type { EmailDeliveryRejected } from '@app/email-delivery/server';", 0],
+  ["export type { EmailDeliveryError } from '@app/email-delivery/server';", 0],
+])('counts the run time loads of the email transport in %s', (source, loads) => {
+  expect(runtimeEmailLoadsOf('source.ts', source)).toBe(loads);
 });
 
 const ReviewedTopologySchema = Schema.Struct({
