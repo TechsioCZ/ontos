@@ -1,7 +1,15 @@
 // @rstest-environment happy-dom
 // The real create form, module copy, router guard and generated clients run against the owner's HTTP contracts.
 import { requiredLabelFor, saveLabelsFor } from '@app/admin-ui';
-import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import {
+  acted,
+  buttons,
+  passFakeTime,
+  settleOnFakeTimers,
+  text,
+  unmountAll,
+  waitUntil,
+} from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
   networkIdle,
@@ -12,7 +20,7 @@ import {
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import type { AnyRouter } from '@modern-js/plugin-tanstack/runtime';
 import { Effect, Layer, Option, Schema } from 'effect';
-import { afterEach, beforeEach, expect, it } from 'effect-rstest';
+import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { createProjectActionSchemaErrorLive } from '../../api/create-project-action-problems.ts';
 import { CreateProjectResultSchema } from '../../shared/actions/create-project.ts';
 import type { CreateProjectPayloadSchema } from '../../shared/actions/create-project.ts';
@@ -168,8 +176,18 @@ it.live('an uncertain create locks the inputs, and Uložit retries the same draf
     answer = Effect.fail(uncertain);
     const { router } = yield* mount();
     yield* fill;
-    yield* acted(() => buttonNamed(labels.save).click());
+    // The form sees the indeterminate 503 only after the gateway exhausts its six recovery rounds.
+    rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      yield* acted(() => buttonNamed(labels.save).click(), settleOnFakeTimers);
+      yield* networkIdle;
+      yield* passFakeTime('30 seconds', { between: networkIdle });
+    } finally {
+      rstest.useRealTimers();
+    }
     yield* waitUntil(() => document.querySelector('[data-save-state="error"]') !== null);
+    expect(commands).toHaveLength(7);
+    expect(text()).toContain(copy('projects.pages.createProject.uncertain'));
     expect(field('#project-name').disabled).toBe(true);
     expect(field('#project-prefix').disabled).toBe(true);
     expect(buttonNamed(copy('projects.pages.createProject.findOwners')).disabled).toBe(true);
@@ -177,10 +195,8 @@ it.live('an uncertain create locks the inputs, and Uložit retries the same draf
     yield* acted(() => buttonNamed(labels.save).click());
     yield* waitUntil(() => text().includes(labels.saved));
     yield* networkIdle;
-    expect(commands).toHaveLength(2);
-    expect(commands[1]?.payload).toEqual(commands[0]?.payload);
     expect(commands[0]?.key).toEqual(expect.any(String));
-    expect(commands[1]?.key).toEqual(commands[0]?.key);
+    expect(commands).toEqual(Array.from({ length: 8 }, () => commands[0]));
     yield* expectAllowed(router, '/cs/other');
   }).pipe(Effect.provide(network)),
 );
