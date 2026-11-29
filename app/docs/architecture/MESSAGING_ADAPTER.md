@@ -135,26 +135,59 @@ An assessment, not an adoption. Only Resend, the initial adapter of ADR-0022, is
 Cloudflare variants stay candidates until a deployment with a concrete need is approved; a candidate
 is not mandatory and is not forbidden. Nothing below adds an export, a dependency or a fallback.
 
-Read from `987b04163` under `app/packages/email-delivery/` (`src/smtp.ts`, `src/cloudflare.ts`,
-`src/cloudflare-api.ts`, `tests/unit/`). The claims describe that code, not the providers' feature
-lists. The demo tests were read, not run. The demo pins an older Effect version, so any reuse is a
-reviewed port.
+The code claims were read from `987b04163` under `app/packages/email-delivery/` (`src/` and
+`tests/unit/`) and describe that code, not the providers' feature lists. The demo tests were read, not
+run. The demo pins an older Effect version, so any reuse is a reviewed port. Statements about providers
+and runtimes cite their documentation, read 2026-11-29; none of them was tried.
 
-| Capability in the code | Resend (current)                                | SMTP                                                                                                                      | Cloudflare Workers binding                     | Cloudflare REST                                                   |
-| ---------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ----------------------------------------------------------------- |
-| Verdict                | Use                                             | Candidate, needs changes                                                                                                  | Candidate, needs changes                       | Candidate, needs changes                                          |
-| Acceptance             | 2xx with `id`                                   | `250` after `DATA`                                                                                                        | Result with a non-blank `messageId`            | 2xx with the recipient in `delivered` or `queued`                 |
-| Provider id            | 1 to 256 characters                             | Own `Message-ID`, `<64 hex>@<sender domain>`                                                                              | Any non-blank string, no length limit          | 1 to 256 characters                                               |
-| Idempotency            | Key sent as header                              | Key only seeds the `Message-ID`. No deduplication                                                                         | Key ignored                                    | Key ignored                                                       |
-| Attachments            | None                                            | None                                                                                                                      | None                                           | None                                                              |
-| Outcome lookup         | None                                            | None                                                                                                                      | None                                           | None                                                              |
-| `Rejected`             | Any non-2xx below 500                           | Any unexpected reply that is not 4xx, including a failed `AUTH`                                                           | Never                                          | Any non-2xx below 500, and a bounced or suppressed recipient      |
-| `Unavailable`          | 5xx                                             | Transport loss or timeout before the body is written, any 4xx reply (also after `DATA`), unusable setup (`configuration`) | Missing binding or sender (`configuration`)    | 5xx; missing or malformed credentials or sender (`configuration`) |
-| `Indeterminate`        | Transport, timeout, unreadable 2xx              | Transport loss or timeout after the message body was written                                                              | Every thrown error, timeout, unreadable result | Transport, timeout, unreadable 2xx, recipient not listed          |
-| Runtime                | Injected `HttpClient`                           | Node only (`node:net`, `node:tls`). Implicit TLS only, no `STARTTLS`                                                      | Cloudflare Workers only                        | Global `fetch` with its default redirect following                |
-| Timeout                | 10 seconds per submission                       | 10 seconds per reply, not per submission                                                                                  | 10 seconds, the call itself is not cancelled   | 10 seconds, request aborted                                       |
-| Configuration          | API key and sender required, endpoint defaulted | Silent defaults to `127.0.0.1:1025` and a demo sender, without TLS                                                        | Binding and sender                             | Account id, token and sender                                      |
-| Tests in the demo      | `resend.test.ts`                                | `smtp.test.ts`, `smtp-config.test.ts`                                                                                     | `cloudflare.test.ts`                           | `cloudflare-api.test.ts`                                          |
+| Capability in the code  | Resend (current)                                | SMTP                                                                                                                                             | Cloudflare Workers binding                                            | Cloudflare REST                                                                    |
+| ----------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Verdict                 | Use                                             | Candidate, needs changes                                                                                                                         | Candidate, needs changes                                              | Candidate, needs changes                                                           |
+| Acceptance              | 2xx with `id`                                   | `250` after `DATA`                                                                                                                               | Result with a non-blank `messageId`                                   | 2xx with the recipient in `delivered` or `queued`                                  |
+| Provider id             | 1 to 256 characters                             | Own `Message-ID`, `{64 hex}@{sender domain}`                                                                                                     | Any non-blank string, no length limit                                 | 1 to 256 characters                                                                |
+| Idempotency             | Key sent as header                              | Key only seeds the `Message-ID`. No deduplication                                                                                                | Key ignored                                                           | Key ignored                                                                        |
+| Attachments in the code | None                                            | None                                                                                                                                             | None                                                                  | None                                                                               |
+| Outcome lookup          | None                                            | None                                                                                                                                             | None                                                                  | None                                                                               |
+| `Rejected`              | 429 and any other 4xx                           | Any unexpected reply that is not 4xx, at every step from the greeting on, a failed `AUTH` included                                               | Never                                                                 | Any non-2xx below 500, and a 2xx that lists the recipient as bounced or suppressed |
+| `Unavailable`           | 5xx; unusable setup (`configuration`)           | Transport loss, a refused connection or a timeout before the body is written; any 4xx reply, also after `DATA`; unusable setup (`configuration`) | Missing binding or sender (`configuration`)                           | 5xx; missing or malformed credentials or sender (`configuration`)                  |
+| `Indeterminate`         | Transport, timeout, unreadable 2xx, redirect    | Transport loss or timeout after the message body was written                                                                                     | Every thrown error, timeout, unreadable result                        | Transport, timeout, unreadable 2xx, recipient not listed                           |
+| Runtime                 | Injected `HttpClient`, redirects not followed   | Uses `node:net` and `node:tls`; the demo wires it on Node only; not tried on Workers                                                             | Cloudflare Workers only                                               | Global `fetch` with its default redirect following                                 |
+| Transport security      | `https` endpoint only                           | **Plaintext to any host** unless `SMTP_SECURE=true`. Implicit TLS only, no `STARTTLS`                                                            | Platform binding                                                      | Fixed `https` origin                                                               |
+| Timeout                 | 10 seconds per submission                       | 10 seconds per reply, not per submission                                                                                                         | 10 seconds, the call itself is not cancelled                          | 10 seconds; the request is aborted only while it waits for the response headers    |
+| Configuration           | API key and sender required, endpoint defaulted | Silent defaults to `127.0.0.1:1025`, a demo sender and no TLS                                                                                    | Binding and sender                                                    | Account id, token and sender                                                       |
+| Tests in the demo       | `resend.test.ts`                                | `smtp.test.ts`, `smtp-config.test.ts`: no `AUTH` success or failure, no TLS connection                                                           | `cloudflare.test.ts`: no error code case; imports the demo dispatcher | `cloudflare-api.test.ts`: no redirect case                                         |
+
+Key places: SMTP chooses TLS or plaintext in `smtp.ts:96-99` (default at `:298-299`), maps replies in
+`:139-142` and refuses only credentials over plaintext (`:210`). The binding hides every thrown error
+in `cloudflare.ts:41-47`. REST classifies in `cloudflare-api.ts:147-165` and aborts in `:193`.
+
+What a later decision has to know beyond the code:
+
+- **Cloudflare ids.** The REST documentation shows `message_id` as `<...@example.com>`
+  ([REST API](https://developers.cloudflare.com/email-service/api/send-emails/rest-api/),
+  [API reference](https://developers.cloudflare.com/api/resources/email_sending/methods/send/)).
+  `ProviderRef` must start with a letter or digit and allows only `A-Za-z0-9._:-`, so an accepted
+  submission with such an id cannot be recorded as accepted without a mapping (#1650). The demo tests
+  use ids like `cf-123`, which hide this. The binding documents `messageId` only as a unique email id
+  ([Workers API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/)); the
+  REST page says both APIs return the message ID of the sent email, so the same problem is likely and
+  not proven.
+- **Cloudflare binding refusals.** The documented binding throws errors with a `code`, such as
+  `E_VALIDATION_ERROR`, `E_SENDER_NOT_VERIFIED`, `E_RATE_LIMIT_EXCEEDED` or `E_RECIPIENT_SUPPRESSED`
+  ([Workers API](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/)). The
+  demo code never reads it, so it reports no refusal. That is a limit of this code, not of the
+  binding. Which codes prove non-acceptance is not established.
+- **Runtime.** Workers offers client
+  [`node:net`](https://developers.cloudflare.com/workers/runtime-apis/nodejs/net/) and
+  [`node:tls`](https://developers.cloudflare.com/workers/runtime-apis/nodejs/tls/) with
+  `nodejs_compat` (default from compatibility date 2026-08-04), so the imports alone do not make SMTP
+  Node only. Its [TCP sockets](https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/)
+  block port 25 by default and refuse `localhost` and private addresses, which includes the demo's
+  default host.
+- **Deployment.** A demo comment (`cloudflare-api.ts:241-244`) says its Node stage host uses REST
+  because the platform blocks outbound SMTP over implicit TLS on port 465. The SMTP candidate has no
+  other TLS mode. Not verified here.
+- **Attachments.** Both Cloudflare APIs document them; the neutral message has no field for them.
 
 Before any candidate is adopted:
 
@@ -162,15 +195,35 @@ Before any candidate is adopted:
   unknown; a candidate must never present it as safe to retry. Take configuration from server
   composition without defaults (#1638), and take nothing from `src/dispatcher/` or `src/transport*.ts`
   (#1615).
-- **SMTP:** a stable `Message-ID` proves neither non-acceptance nor deduplication. Its id does not fit
-  `ProviderRef` (#1650), its failed `AUTH` must not read as a refused message, and its time limit must
-  bound the whole submission.
-- **Cloudflare binding:** cannot prove a refusal, and a timed-out call may still complete.
-- **Cloudflare REST:** the same refusal range problem as Resend (#1649); redirects must be controlled.
+- **SMTP:**
+  - Require TLS. As written, recipient, subject and body, Auth links and codes included, cross the
+    network in clear text to any configured host without credentials.
+  - A stable `Message-ID` proves neither non-acceptance nor deduplication, and the id does not fit
+    `ProviderRef` (#1650).
+  - A 5xx at the greeting, `EHLO`, `AUTH` or `MAIL FROM` must not read as a refused message.
+  - A refused connection submitted nothing but answers `provider_unavailable`, which D21 reads as
+    unknown. With no lookup, such an intent could never be resolved.
+  - The time limit must bound the whole submission.
+  - The subject is written as one base64 encoded word. A long subject exceeds the 75 characters of
+    an encoded word ([RFC 2047](https://www.rfc-editor.org/rfc/rfc2047#section-2)) and can exceed
+    the 1000 octet line limit
+    ([RFC 5321, 4.5.3.1.6](https://www.rfc-editor.org/rfc/rfc5321#section-4.5.3.1.6)).
+  - A reply code without text is legal
+    ([RFC 5321, 4.2](https://www.rfc-editor.org/rfc/rfc5321#section-4.2)) but ignored (`smtp.ts:107`),
+    so such an acceptance ends as `timeout`.
+- **Cloudflare binding:** review the error codes one by one before any counts as a refusal; a
+  timed-out call may still complete.
+- **Cloudflare REST:**
+  - The same refusal range problem as Resend (#1649).
+  - A bounced recipient must not map to proven non-acceptance. The answer carries a message id, and
+    D21 records a bounce as `DELIVERY_FAILED`, a failure after acceptance (#1649, #1653). A
+    suppressed recipient is documented as dropped, which is a different case.
+  - Redirects must not be followed, and the abort must also cover reading the response body.
 
-Resend's own documentation (read 2026-11-29) says an idempotency key is kept for 24 hours, the same
-key and payload return the first response, another payload answers 409
-`invalid_idempotent_request`, and a request still in progress answers 409
+Resend's own documentation
+([idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys), read 2026-11-29) says
+an idempotency key is kept for 24 hours, the same key and payload return the first response, another
+payload answers 409 `invalid_idempotent_request`, and a request still in progress answers 409
 `concurrent_idempotent_requests`. It does not state the key's scope. The code proves only that the
 header is sent.
 
