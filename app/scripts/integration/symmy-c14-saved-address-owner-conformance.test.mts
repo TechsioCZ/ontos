@@ -10,7 +10,7 @@ import {
 } from '@app/privacy/testing/source-processing-native';
 import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
 import { expect, it } from 'effect-rstest';
-import { Array as EffectArray, Duration, Effect, Order, Redacted, Schema } from 'effect';
+import { Array as EffectArray, Effect, Order, Redacted, Schema } from 'effect';
 import { HttpClient } from 'effect/http';
 import {
   customerFixtureServices as services,
@@ -346,11 +346,13 @@ it.live(
           ...allPrivacyContexts.filter(belongsTo(createdOccurrences)),
         ];
         yield* restartPrivacy(fixture, privacyContexts);
-        const worker = yield* startProductWorker(
-          fixture.workerArtifact,
-          { ...fixture.environment, ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_PUBLIC_ADDRESS_WORKER' },
-          fixture.moduleKey,
-        );
+        const startWorker = () =>
+          startProductWorker(
+            fixture.workerArtifact,
+            { ...fixture.environment, ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_PUBLIC_ADDRESS_WORKER' },
+            fixture.moduleKey,
+          );
+        const worker = yield* startWorker();
 
         // Scenario 1: the customer exists, the same customer is sent with a new address and a contact.
         const existing = yield* submitFor(existingKey, customer([billingAddress], [billingContact]));
@@ -425,40 +427,46 @@ it.live(
         expect(yield* ownerCounts(fixture)).toEqual([{ parties: 2, profiles: 2 }]);
         expect(yield* savedAddresses(fixture)).toEqual([streetOf(billingStreet), streetOf(deliveryStreet)]);
 
-        // Scenario 2: the customer does not exist. It is created, its profile is created, then its address is saved.
-        // The profile does not exist when Privacy is seeded, so the address waits (its effect is retried) until the
-        // profile the job created is governed, exactly as a real data source governance step would do between.
+        // Scenario 2: the job creates the customer and profile, then saves the address with explicit authority.
+        yield* worker.child.kill();
+        yield* worker.child.exitCode;
         yield* restartPrivacy(fixture, createdPrivacyContexts);
         const created = yield* submitFor(createdKey, customersBody(person(createdRecord, 'Fresh', [billingAddress])));
-        const createdProfile = yield* observeUntil(
-          admin`select effect_id,owner_receipt,state from symmy_integration.job_effects
-            where job_id=${created.jobId} and effect_key='retail-profile'`.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(profileEffectSchema))),
-          ),
-          (rows) => rows.length === 1 && rows.every(({ state }) => state === 'settled'),
-        ).pipe(Effect.tapError(() => dumpDiagnostics(fixture, worker)));
-        const [profileEffect] = createdProfile;
-        if (profileEffect === undefined) {
-          return yield* unavailable('The new customer profile effect is required');
-        }
-        const governed = yield* governCreatedProfile(
-          fixture,
-          profileEffect,
-          customerItemSource(sourceIdentity, createdKey, 'address-0-0', addressRecordId(createdRecord, billingAddress)),
+        const { createdWorker, profileId } = yield* admin.withTransaction(
+          Effect.gen(function* governBeforeAddressClaim() {
+            // Hold only the dependent row before starting the worker. The profile can commit normally, while
+            // the address cannot reach Privacy before the test installs policy for that exact new profile.
+            const locked = yield* admin`select state from symmy_integration.job_effects where tenant_id=${tenantId}
+              and job_id=${created.jobId} and effect_key='address-add' for update`;
+            expect(locked).toEqual([{ state: 'planned' }]);
+            const activeWorker = yield* startWorker();
+            const [profileEffect] = yield* observeUntil(
+              admin`select effect_id,owner_receipt,state from symmy_integration.job_effects
+                where tenant_id=${tenantId} and job_id=${created.jobId} and effect_key='retail-profile'`.pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(profileEffectSchema))),
+              ),
+              (rows) => rows.length === 1 && rows.every(({ state }) => state === 'settled'),
+            ).pipe(Effect.tapError(() => dumpDiagnostics(fixture, activeWorker)));
+            if (profileEffect === undefined) {
+              return yield* unavailable('The new customer profile effect is required');
+            }
+            const governed = yield* governCreatedProfile(
+              fixture,
+              profileEffect,
+              customerItemSource(
+                sourceIdentity,
+                createdKey,
+                'address-0-0',
+                addressRecordId(createdRecord, billingAddress),
+              ),
+            );
+            yield* restartPrivacy(fixture, [...createdPrivacyContexts, ...governed.contexts]);
+            return { createdWorker: activeWorker, profileId: governed.profileId };
+          }),
         );
-        yield* restartPrivacy(fixture, [...createdPrivacyContexts, ...governed.contexts]);
-        // The address effect was refused while Privacy did not know the profile and is retried by the worker.
-        for (let attempt = 0; attempt < 240; attempt += 1) {
-          const rows = yield* effectRows(fixture, created.jobId);
-          if (rows.length === 3 && rows.every(({ state }) => state === 'settled')) {
-            break;
-          }
-          yield* Effect.sleep(Duration.millis(500));
-        }
-        const createdRows = yield* effectRows(fixture, created.jobId);
-        expect(createdRows.map(({ state }) => state)).toEqual(['settled', 'settled', 'settled']);
+        yield* settle(fixture, createdWorker, created.jobId, 3);
         const createdStatus = yield* jobStatus(fixture, created.jobId);
-        expect(createdStatus.status).toBe('completed_all');
+        expect(createdStatus.status, JSON.stringify(createdStatus.items)).toBe('completed_all');
         expect(createdStatus.items.map(({ outcome }) => outcome)).toEqual(['accepted']);
         expect(yield* ownerCounts(fixture)).toEqual([{ parties: 3, profiles: 3 }]);
         expect(yield* savedAddresses(fixture)).toEqual([
@@ -469,10 +477,10 @@ it.live(
         const [onNewProfile] = yield* admin<{
           count: number;
         }>`select count(*)::integer as count from commerce_customer_context.saved_addresses
-          where tenant_id=${tenantId} and customer_profile_id=${governed.profileId}`;
+          where tenant_id=${tenantId} and customer_profile_id=${profileId}`;
         expect(onNewProfile).toEqual({ count: 1 });
-        yield* worker.child.kill();
-        yield* worker.child.exitCode;
+        yield* createdWorker.child.kill();
+        yield* createdWorker.child.exitCode;
         return yield* Effect.void;
       }),
     ).pipe(Effect.provide(services)),

@@ -571,14 +571,18 @@ it.live(
             principalId: human.principalId,
             tenantId,
           });
+          // Staff may obtain an ordinary Symmy bearer for route administration. It carries no governance authority.
+          const staff = yield* issuerService.issue({
+            audience: 'symmy-integration',
+            compositionRevision: snapshot.composition.revision,
+            principal,
+          });
+          const staffPrincipal = yield* receive(staff.token, 'symmy-integration');
+          expect(readVerifiedGatewayOrganizationGovernanceRead(staffPrincipal)).toBeUndefined();
           expect(
             Exit.isFailure(
               yield* Effect.exit(
-                issuerService.issue({
-                  audience: 'symmy-integration',
-                  compositionRevision: snapshot.composition.revision,
-                  principal,
-                }),
+                issue({ _tag: 'OrganizationGovernanceRead', requestHash, sourceAssertion: staff.token }),
               ),
             ),
           ).toBe(true);

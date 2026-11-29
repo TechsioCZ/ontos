@@ -13,7 +13,11 @@ import {
   OrganizationCustomerProfileIcoForbiddenProblemSchema,
   OrganizationCustomerProfileIcoUnavailableProblemSchema,
 } from '@app/commerce-customer-context/api/organization-customer-profile-ico';
-import { SourceProfileExportResponseSchema } from '@app/party-registry/apis/source-profile-export';
+import {
+  SourceProfileExportRequestSchema,
+  SourceProfileExportResponseSchema,
+} from '@app/party-registry/apis/source-profile-export';
+import type { SourceProfileExportResponse } from '@app/party-registry/apis/source-profile-export';
 import {
   OrganizationBusinessNameExportResponseSchema,
   OrganizationBusinessNameExportForbiddenProblemSchema,
@@ -319,7 +323,7 @@ const organizationNameReply = (value: OrganizationBusinessNameExportResponse = o
 interface FixtureOwnerReplies {
   readonly ico?: Response;
   readonly name?: Response;
-  readonly party?: Response;
+  readonly party?: Extract<SourceProfileExportResponse, { readonly outcome: 'AVAILABLE' }>;
 }
 const organizationCurrentIco = Schema.decodeUnknownSync(
   OrganizationCustomerProfileIcoResponseSchema.members[1].fields.current,
@@ -354,7 +358,7 @@ const organizationIcoReply = (
   );
 const companyPage = (item: typeof CustomerProfileSourceItemSchema.Type = company) =>
   Schema.decodeUnknownSync(CustomerProfileSourceResponseSchema)({ _tag: 'PAGE', items: [item], nextCursor: null });
-const partyExport = Schema.decodeUnknownSync(SourceProfileExportResponseSchema)({
+const partyExport = Schema.decodeUnknownSync(SourceProfileExportResponseSchema.members[1])({
   businessName: null,
   contactPoints: [],
   firstName: 'Petr',
@@ -630,16 +634,19 @@ const fixture = (
     }
     if (pathname.endsWith('/reads/source-profile-export')) {
       const replies = Schema.is(Schema.instanceOf(Response))(icoResponse) ? undefined : icoResponse;
-      if (replies?.party !== undefined) {
-        return Promise.resolve(replies.party.clone());
-      }
-      return Promise.resolve(
-        Response.json(
-          mode === 'party_unavailable'
-            ? { outcome: 'NOT_AVAILABLE' }
-            : Schema.encodeSync(SourceProfileExportResponseSchema)(partyExport),
-        ),
-      );
+      const result: SourceProfileExportResponse =
+        mode === 'party_unavailable' ? { outcome: 'NOT_AVAILABLE' } : (replies?.party ?? partyExport);
+      return request
+        .clone()
+        .json()
+        .then(Schema.decodeUnknownSync(SourceProfileExportRequestSchema, { onExcessProperty: 'error' }))
+        .then((asked) =>
+          Response.json(
+            Schema.encodeSync(SourceProfileExportResponseSchema)(
+              'parties' in asked ? { items: asked.parties.map(() => result), outcome: 'SET' } : result,
+            ),
+          ),
+        );
     }
     const icoReply = fixtureIcoReply(pathname, icoResponse);
     if (icoReply !== undefined) {
@@ -729,6 +736,7 @@ const projectCustomerParts = (
     Effect.map((result) => ({
       customer: result.customers[0],
       owners: current.requests.map((request) => new URL(request.url).pathname.split('/').at(-1)),
+      requests: current.requests,
     })),
   );
 };
@@ -1805,17 +1813,18 @@ describe('Symmy source-qualified public owner read projections', () => {
           ...unclassified,
           sourceProcessingMode: 'SOURCE_SYNC',
         });
-        const organization = Schema.decodeUnknownSync(SourceProfileExportResponseSchema)({
+        const organization = Schema.decodeUnknownSync(SourceProfileExportResponseSchema.members[1])({
           ...partyExport,
           businessName: 'Synced Organization',
           firstName: null,
           lastName: null,
           partyType: 'ORGANIZATION',
         });
-        const all = yield* projectCustomerParts(undefined, scope, companyPage(sourceSync), {
-          party: Response.json(Schema.encodeSync(SourceProfileExportResponseSchema)(organization)),
-        });
+        const all = yield* projectCustomerParts(undefined, scope, companyPage(sourceSync), { party: organization });
         expect(all.owners).toEqual(['customer-profile-source-page', 'source-profile-export']);
+        expect(yield* bodyOf(all.requests[1])).toEqual({
+          parties: [{ partyRef: sourceSync.partyRef, sourceReference: sourceSync.partySourceReference }],
+        });
         expect(all.customer?.party).toEqual(organization);
         expect(all.customer).not.toHaveProperty('ico');
         expect(all.customer).not.toHaveProperty('business_name');

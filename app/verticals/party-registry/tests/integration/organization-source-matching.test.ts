@@ -222,8 +222,14 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 payload: { candidate: correlatedCandidate },
               });
               recording = false;
-              expect(replay).toEqual({ ...created, replayed: true });
-              expect(recoveredCreate).toMatchObject({ outcome: 'COMMITTED', operation: 'CREATE', result: created });
+              // Identifier attachments drive events for the original write, not replay or receipt recovery.
+              const { addedOfficialIdentifierRefs, ...createdOutcome } = created;
+              expect(addedOfficialIdentifierRefs).toEqual([]);
+              expect(replay).toEqual({ ...createdOutcome, replayed: true });
+              expect(recoveredCreate).toMatchObject({ outcome: 'COMMITTED', operation: 'CREATE' });
+              if (recoveredCreate.outcome === 'COMMITTED') {
+                expect(recoveredCreate.result).toEqual(createdOutcome);
+              }
               expect(matched.outcome).toBe('MATCHED');
               expect(matched.candidateParties).toEqual([created.partyRef]);
               expect(matched.evidenceExplanation).toEqual([]);

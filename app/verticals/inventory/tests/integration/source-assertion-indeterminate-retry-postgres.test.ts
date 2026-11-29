@@ -400,11 +400,21 @@ it.live(
                 ],
               }),
             ).toBe('allowed');
-            // A Company scope is not this Tenant-global ingest authority.
+            // Staff may have a Company selected; that context does not replace the exact Tenant Position facts.
             expect(
               yield* importSourceAssertionOwnerAuthorizationOverlay.authorize(transaction, {
                 ...input,
                 scope: { ...scope, legalEntityId: fixture.legalEntityId },
+              }),
+            ).toBe('allowed');
+            expect(
+              yield* importSourceAssertionOwnerAuthorizationOverlay.authorize(transaction, {
+                ...input,
+                scope: {
+                  ...scope,
+                  legalEntityId: fixture.legalEntityId,
+                  trustedStorefrontId: 'source-retry-storefront',
+                },
               }),
             ).toBe('unavailable');
             // Facts of another Tenant are refused, never re-read as the trusted Tenant.

@@ -44,6 +44,7 @@ import {
   customerProfileSourceRoutes,
   customerProfiles,
 } from '../../src/database/schema.ts';
+import { ProfilePersistenceDependencyFailure } from '../../src/persistence/profile-persistence.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 
@@ -68,6 +69,8 @@ const partyReferenceKey = (reference: CustomerProfilePartySourceReference) =>
     reference.recordId,
     reference.occurrenceId,
   ]);
+const unavailablePartyOwner = () =>
+  new ProfilePersistenceDependencyFailure({ reason: 'Fixture Party owner is unreachable' });
 
 it.live(
   'atomically recovers source Profile effects and pages only current authorized source bindings',
@@ -142,11 +145,10 @@ it.live(
             counterparty: (scope, requestedCounterparty, _source, reference, operationRequirementKey) =>
               Effect.sync(() => {
                 observedPartyRequirements.add(operationRequirementKey);
-                return partyUnavailable ||
-                  scope.tenantId !== fixture.tenantId ||
+                return scope.tenantId !== fixture.tenantId ||
                   requestedCounterparty !== counterpartyId ||
                   admittedPartyReferences.get(partyReferenceKey(reference)) !== partyId
-                  ? { outcome: 'INDETERMINATE' as const }
+                  ? { outcome: 'INELIGIBLE' as const }
                   : {
                       currentAdmission: {
                         counterpartyRef: {
@@ -185,12 +187,11 @@ it.live(
                       roleResourceId: customerRoleId,
                       roleResourceRevision: '2026-11-07T00:00:00.000Z',
                     };
-              }),
+              }).pipe(Effect.filterOrFail(() => !partyUnavailable, unavailablePartyOwner)),
             retail: (scope, ref, _source, reference, operationRequirementKey) =>
               Effect.sync(() => {
                 observedPartyRequirements.add(operationRequirementKey);
-                return partyUnavailable ||
-                  scope.tenantId !== fixture.tenantId ||
+                return scope.tenantId !== fixture.tenantId ||
                   admittedPartyReferences.get(partyReferenceKey(reference)) !== ref.resourceId
                   ? { outcome: 'INVALID_OR_INSUFFICIENT_EVIDENCE' as const }
                   : {
@@ -211,7 +212,7 @@ it.live(
                       partyResourceId: ref.resourceId,
                       partyResourceRevision: 'internal-party-revision-1',
                     };
-              }),
+              }).pipe(Effect.filterOrFail(() => !partyUnavailable, unavailablePartyOwner)),
           }),
           Layer.succeed(PartyRegistryRetailPartyResolverFactory, {
             make:
@@ -641,6 +642,11 @@ it.live(
           code: 'read_permission_denied',
         });
         privacyDenied = false;
+        // A definitive negative Party decision omits its rows; an unavailable Party owner must fail the page.
+        const originalPartyKey = partyReferenceKey(partySourceReference);
+        admittedPartyReferences.delete(originalPartyKey);
+        expect(yield* readPage({ ...authority, limit: 10, offset: 0 })).toEqual({ count: 3, items: [] });
+        admittedPartyReferences.set(originalPartyKey, partyId);
         partyUnavailable = true;
         expect(yield* Effect.flip(read({ ...authority, cursor: null, limit: 10, mode: 'LIST' }))).toMatchObject({
           code: 'read_handler_unavailable',
