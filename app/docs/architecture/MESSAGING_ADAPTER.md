@@ -55,9 +55,9 @@ when the caller supplies one and is not a send approval.
 
 The last row is too wide: it includes HTTP 408 and 409, which do not prove a refusal. See the gaps.
 
-A redirect is never followed: after a 307 or 308 a fetch based client would post the message a second
-time. The adapter controls the request it makes, not a wrapper around the injected `HttpClient`: a
-composition that adds its own retry or redirect following to that client repeats the request.
+A fetch based client never follows a redirect: after a 307 or 308 it would post the message a second
+time. The adapter controls the request it makes, not another `HttpClient` implementation or a wrapper
+around the injected one: a client that retries or follows redirects itself repeats the request.
 
 Proof: `packages/email-delivery/tests/unit`, and for redirects through the real fetch client
 `scripts/tests/email-delivery-redirect.test.mts`.
@@ -220,7 +220,7 @@ Before any candidate is adopted:
     an encoded word ([RFC 2047](https://www.rfc-editor.org/rfc/rfc2047#section-2)) and can exceed
     the 1000 octet line limit
     ([RFC 5321, 4.5.3.1.6](https://www.rfc-editor.org/rfc/rfc5321#section-4.5.3.1.6)).
-  - A reply code without text is legal
+  - A reply code with no space or text after it is legal
     ([RFC 5321, 4.2](https://www.rfc-editor.org/rfc/rfc5321#section-4.2)) but ignored (`smtp.ts:107`),
     so such an acceptance ends as `timeout`.
 - **Cloudflare binding:** review the error codes one by one before any counts as a refusal; a
@@ -346,7 +346,7 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 | No process calls the observation ingest as the adapter workload, and no credential is set for it                                                                            | #1622                         |
 | One process-wide key, sender and endpoint; no tenant or account binding                                                                                                     | #1638                         |
 | A missing sender is reported as the configuration reason `api_key`                                                                                                          | #1638                         |
-| A key or API key with a character outside Latin-1 passes the checks, makes no request and reads as an unknown outcome                                                       | #1643, #1649                  |
+| A key or API key with a character outside Latin-1 passes the checks. On Node no request is made and the outcome reads as unknown; on Workers the request is sent            | #1643, #1649                  |
 | No provider, account or environment is stored with the attempt before the call                                                                                              | #1641, #1656                  |
 | No attempt-scoped idempotency key and no stored digest of what was sent                                                                                                     | #1643                         |
 | The Auth route follows the presence of the relay credential: no pinned route, no guard against a second send                                                                | #1681                         |
