@@ -90,6 +90,7 @@ import { externalTargetResolutionRead } from '../../src/api/external-target-reso
 import { selectionEvidenceRead } from '../../src/api/selection-evidence.read.ts';
 import { assortmentSelectionAssessmentV1Read } from '../../src/api/assortment-selection-assessment-v1.read.ts';
 import { assortmentSetCompositionV1Read } from '../../src/api/assortment-set-composition-v1.read.ts';
+import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
 import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
 import { createProductRecoveryRead } from '../../src/api/create-product-recovery.read.ts';
 import { effectiveAttributeValuesCurrentRead } from '../../src/api/effective-attribute-values-current.read.ts';
@@ -223,6 +224,7 @@ const reads = [
   selectionEvidenceRead,
   assortmentSelectionAssessmentV1Read,
   assortmentSetCompositionV1Read,
+  assortmentProductClassificationBatchV1Read,
   assortmentProductClassificationV1Read,
   createProductRecoveryRead,
   effectiveAttributeValuesCurrentRead,

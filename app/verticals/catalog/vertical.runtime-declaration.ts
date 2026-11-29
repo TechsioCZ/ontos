@@ -29,6 +29,8 @@ import { assignCatalogMediaAction } from './src/actions/assign-catalog-media.act
 import { AssignCatalogMediaRecoveryApi } from './shared/apis/assign-catalog-media-recovery.ts';
 import { assignSkuAction } from './src/actions/assign-sku.action.ts';
 import { AssignSkuRecoveryApi } from './shared/apis/assign-sku-recovery.ts';
+import { AssortmentProductClassificationBatchV1Api } from './shared/apis/assortment-product-classification-batch-v1.ts';
+import { assortmentProductClassificationBatchV1Read } from './src/api/assortment-product-classification-batch-v1.read.ts';
 import { AssortmentProductClassificationV1Api } from './shared/apis/assortment-product-classification-v1.ts';
 import { assortmentProductClassificationV1Read } from './src/api/assortment-product-classification-v1.read.ts';
 import { AssortmentSelectionAssessmentV1Api } from './shared/apis/assortment-selection-assessment-v1.ts';
@@ -390,6 +392,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'assert-size-equivalence-recovery': AssertSizeEquivalenceRecoveryApi,
       'assign-catalog-media-recovery': AssignCatalogMediaRecoveryApi,
       'assign-sku-recovery': AssignSkuRecoveryApi,
+      'assortment-product-classification-batch-v1': AssortmentProductClassificationBatchV1Api,
       'assortment-product-classification-v1': AssortmentProductClassificationV1Api,
       'assortment-selection-assessment-v1': AssortmentSelectionAssessmentV1Api,
       'assortment-set-composition-v1': AssortmentSetCompositionV1Api,
@@ -532,6 +535,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'add-product-category-assignment-recovery',
         operationKey: 'addProductCategoryAssignmentRecovery.execute',
         registration: addProductCategoryAssignmentRecoveryRead,
+      },
+      {
+        apiKey: 'assortment-product-classification-batch-v1',
+        operationKey: 'assortmentProductClassificationBatchV1.execute',
+        registration: assortmentProductClassificationBatchV1Read,
       },
       {
         apiKey: 'assortment-product-classification-v1',
@@ -802,6 +810,7 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
   reads: [
     // <generated-module-registration-reads>
     addProductCategoryAssignmentRecoveryRead,
+    assortmentProductClassificationBatchV1Read,
     assortmentProductClassificationV1Read,
     bindInitialVariantSourceRecoveryRead,
     catalogDocumentCurrentRead,
