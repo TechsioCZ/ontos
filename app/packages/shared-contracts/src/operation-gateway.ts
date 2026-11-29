@@ -102,13 +102,13 @@ const currentReleaseRevision = Effect.gen(function* readCurrentReleaseRevision()
     Effect.sync(() => new AbortController()),
     (current) => Effect.sync(() => current.abort()),
   );
-  const response = yield* Effect.tryPromise( async () =>
+  const response = yield* Effect.tryPromise((): PromiseLike<Response> =>
     fetchPage(globalThis.location.href, {
       headers: { accept: 'text/html', 'cache-control': 'no-cache' },
       signal: controller.signal,
     }),
   );
-  return response.status === 200 ? yield* Effect.tryPromise( async () => response.text()) : '';
+  return response.status === 200 ? yield* Effect.tryPromise((): PromiseLike<string> => response.text()) : '';
 }).pipe(
   Effect.scoped,
   Effect.map((html) => {
