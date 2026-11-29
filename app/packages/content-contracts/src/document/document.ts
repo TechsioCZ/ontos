@@ -1,0 +1,88 @@
+import { Option, Schema } from 'effect';
+
+import { boundedText } from '../domain/text.ts';
+import { attributionFields } from './attribution.ts';
+import { SubjectsSchema } from './block-base.ts';
+import { ContentBlockSchema, SourceSchema } from './block.ts';
+import { LegalContextSchema } from './legal.ts';
+import { publisherFields, seoEntryFields, seoFields } from './seo.ts';
+import { blockTargets, sourceTargets } from './traversal.ts';
+
+export const DOCUMENT_MAX_BYTES = 512 * 1024;
+const MAXIMUM_LINKS = 200;
+const MAXIMUM_BLOCK_REFERENCES = 20;
+const MAXIMUM_CONTENT_TARGETS = 50;
+
+export const SeoSchema = Schema.Struct(
+  seoFields(
+    Schema.Struct({ ...seoEntryFields, subjects: Schema.optionalKey(SubjectsSchema) }),
+    Schema.Struct({ ...publisherFields, subjects: Schema.optionalKey(SubjectsSchema) }),
+  ),
+);
+export type Seo = typeof SeoSchema.Type;
+
+export const AttributionSchema = Schema.Struct({
+  ...attributionFields(SourceSchema),
+  subjects: Schema.optionalKey(SubjectsSchema),
+});
+export type Attribution = typeof AttributionSchema.Type;
+
+const DocumentStructSchema = Schema.Struct({
+  attribution: Schema.optionalKey(AttributionSchema),
+  blocks: Schema.Array(ContentBlockSchema).check(Schema.isMaxLength(400)),
+  legal: Schema.optionalKey(LegalContextSchema),
+  seo: Schema.optionalKey(SeoSchema),
+  title: boundedText(300),
+  titleSubjects: Schema.optionalKey(SubjectsSchema),
+});
+type DocumentStruct = typeof DocumentStructSchema.Type;
+
+const encodeJson = Schema.encodeOption(Schema.fromJsonString(Schema.Unknown));
+const utf8 = new TextEncoder();
+
+const hasUniqueBlockIds = ({ blocks }: DocumentStruct): boolean =>
+  new Set(blocks.map((block) => block.blockId)).size === blocks.length;
+
+const hasResolvableDataBlocks = ({ blocks }: DocumentStruct): boolean => {
+  const blockIds = new Set(blocks.map((block) => block.blockId));
+  return blocks.every(
+    (block) =>
+      block.type !== 'mediaPlacement' ||
+      block.dataBlockId === undefined ||
+      (block.dataBlockId !== block.blockId && blockIds.has(block.dataBlockId)),
+  );
+};
+
+const hasBoundedLinks = ({ attribution, blocks }: DocumentStruct): boolean => {
+  const targets = [...blocks.flatMap(blockTargets), ...(attribution?.sources ?? []).flatMap(sourceTargets)];
+  const contentTargets = targets.flatMap((target) =>
+    target.type === 'content' ? [`${target.contentRef.resourceId}|${target.useKey}`] : [],
+  );
+  return targets.length <= MAXIMUM_LINKS && new Set(contentTargets).size <= MAXIMUM_CONTENT_TARGETS;
+};
+
+const fitsStorage = (document: DocumentStruct): boolean =>
+  Option.exists(encodeJson(document), (json) => utf8.encode(json).length <= DOCUMENT_MAX_BYTES);
+
+/**
+ * The whole text of one revision. It is plain data: no part of it is HTML, Markdown or script. Decode it closed
+ * (`onExcessProperty: 'error'`), as Core decodes an Action payload.
+ */
+export const ContentDocumentSchema = DocumentStructSchema.check(
+  Schema.makeFilter((document) => hasUniqueBlockIds(document) || 'Block ids must be unique'),
+  Schema.makeFilter(
+    (document) => hasResolvableDataBlocks(document) || 'A data block must be another block of this revision',
+  ),
+  Schema.makeFilter(
+    (document) =>
+      hasBoundedLinks(document) ||
+      `A document holds at most ${MAXIMUM_LINKS} links to at most ${MAXIMUM_CONTENT_TARGETS} Content targets`,
+  ),
+  Schema.makeFilter(
+    ({ blocks }) =>
+      blocks.filter((block) => block.type === 'blockReference').length <= MAXIMUM_BLOCK_REFERENCES ||
+      `A document holds at most ${MAXIMUM_BLOCK_REFERENCES} block references`,
+  ),
+  Schema.makeFilter((document) => fitsStorage(document) || 'The document is too large'),
+);
+export type ContentDocument = typeof ContentDocumentSchema.Type;

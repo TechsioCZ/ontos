@@ -1,0 +1,42 @@
+import { Match } from 'effect';
+
+import { subjectKeyOf } from '../domain/subject.ts';
+import type { ProductSubject } from '../domain/subject.ts';
+import type { ComparisonRow, ContentBlock } from './block.ts';
+import type { Attribution } from './document.ts';
+import type { ContentLinkTarget } from './inline.ts';
+import { blockOwnTargets, rowTargets, sourceTargets } from './traversal.ts';
+
+/** A typed link to a product is as much a statement about it as a declared subject. */
+const targetSubjects: (target: ContentLinkTarget) => readonly ProductSubject[] = Match.type<ContentLinkTarget>().pipe(
+  Match.discriminatorsExhaustive('type')({
+    content: () => [],
+    external: () => [],
+    product: ({ productRef }) => [productRef],
+    productCategory: ({ productCategoryRef }) => [productCategoryRef],
+    variant: ({ variantRef }) => [variantRef],
+  }),
+);
+
+const unitSubjects = (
+  declared: readonly ProductSubject[],
+  targets: readonly ContentLinkTarget[],
+): readonly ProductSubject[] => [
+  ...new Map(
+    [...declared, ...targets.flatMap(targetSubjects)].map((subject) => [subjectKeyOf(subject), subject]),
+  ).values(),
+];
+
+/**
+ * The products a consumer must be allowed to show before showing the block. Content reads them from typed positions
+ * only, never from the words.
+ */
+export const blockSubjects = (block: ContentBlock): readonly ProductSubject[] =>
+  unitSubjects(block.subjects ?? [], blockOwnTargets(block));
+
+/** A table row can be withheld on its own, so its products are not the table's. */
+export const tableRowSubjects = (row: ComparisonRow): readonly ProductSubject[] =>
+  unitSubjects(row.subject === undefined ? [] : [row.subject], rowTargets(row));
+
+export const attributionSubjects = (attribution: Attribution | undefined): readonly ProductSubject[] =>
+  unitSubjects(attribution?.subjects ?? [], (attribution?.sources ?? []).flatMap(sourceTargets));

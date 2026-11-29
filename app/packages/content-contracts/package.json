@@ -4,12 +4,38 @@
   "private": true,
   "description": "Content-owned public contracts that consumers of published Content import.",
   "type": "module",
-  "exports": {},
+  "exports": {
+    "./content": "./src/domain/content.ts",
+    "./document": "./src/document/document.ts",
+    "./document/block": "./src/document/block.ts",
+    "./document/inline": "./src/document/inline.ts",
+    "./document/kind-rules": "./src/document/kind-rules.ts",
+    "./document/subjects": "./src/document/subjects.ts",
+    "./document/traversal": "./src/document/traversal.ts",
+    "./external-url": "./src/domain/external-url.ts",
+    "./identity": "./src/domain/identity.ts",
+    "./language": "./src/domain/language.ts",
+    "./published-content": "./src/public/published-content.ts",
+    "./resolution": "./src/domain/resolution.ts",
+    "./resources/content": "./src/resources/content.ts",
+    "./resources/content-revision": "./src/resources/content-revision.ts",
+    "./resources/content-variant": "./src/resources/content-variant.ts",
+    "./scope": "./src/domain/scope.ts",
+    "./selection": "./src/domain/selection.ts",
+    "./subject": "./src/domain/subject.ts",
+    "./tenant-references": "./src/domain/tenant-references.ts",
+    "./text": "./src/domain/text.ts",
+    "./use": "./src/domain/use.ts"
+  },
   "scripts": {
     "test:unit": "rstest --project unit",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
+    "@app/catalog-selection-contracts": "workspace:*",
+    "@app/core-runtime": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
+    "@app/storefront-registry-contracts": "workspace:*",
     "effect": "4.1.4"
   },
   "devDependencies": {
@@ -19,19 +45,7 @@
   },
   "ontosContractOwner": {
     "appId": "content",
-    "moduleApis": [
-      "content-management-list",
-      "content-management-detail",
-      "content-history",
-      "content-revision-preview",
-      "content-selection-list",
-      "content-external-domains",
-      "published-content",
-      "published-content-set",
-      "content-changes",
-      "published-wording",
-      "content-media-current"
-    ],
+    "moduleApis": [],
     "moduleId": "commerce.content",
     "packageName": "@app/content"
   },

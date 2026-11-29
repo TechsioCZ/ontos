@@ -18,5 +18,19 @@
     "tests",
     "package.json",
     "*.config.ts"
+  ],
+  "references": [
+    {
+      "path": "../catalog-selection-contracts"
+    },
+    {
+      "path": "../core-runtime"
+    },
+    {
+      "path": "../shared-contracts"
+    },
+    {
+      "path": "../storefront-registry-contracts"
+    }
   ]
 }

@@ -3,6 +3,9 @@
 // @ontos-module-id commerce.content
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
+import { contentResourceDescriptor } from './shared/resources/content.ts';
+import { contentRevisionResourceDescriptor } from './shared/resources/content-revision.ts';
+import { contentVariantResourceDescriptor } from './shared/resources/content-variant.ts';
 // </generated-module-manifest-imports>
 
 export const contentManifest = defineOntosModuleManifest({
@@ -43,6 +46,9 @@ export const contentManifest = defineOntosModuleManifest({
     ],
     resourceTypes: [
       // <generated-module-manifest-resources>
+      contentResourceDescriptor,
+      contentRevisionResourceDescriptor,
+      contentVariantResourceDescriptor,
       // </generated-module-manifest-resources>
     ],
     search: [

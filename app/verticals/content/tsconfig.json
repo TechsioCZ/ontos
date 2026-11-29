@@ -25,6 +25,12 @@
   ],
   "references": [
     {
+      "path": "../../packages/catalog-selection-contracts"
+    },
+    {
+      "path": "../../packages/content-contracts"
+    },
+    {
       "path": "../../packages/core-runtime"
     },
     {
@@ -32,6 +38,9 @@
     },
     {
       "path": "../../packages/shared-contracts"
+    },
+    {
+      "path": "../../packages/storefront-registry-contracts"
     }
   ]
 }
