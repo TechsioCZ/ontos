@@ -428,6 +428,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
     void browserRuntime.runPromise(
       writeThroughSymmyVariant({
         ...target,
+        merchandiseOnHand: variant.stockOnHand,
         persistStock: persist,
         reason: note,
         stockDelta: delta,

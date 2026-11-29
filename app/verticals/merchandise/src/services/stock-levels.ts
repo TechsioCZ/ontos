@@ -1,4 +1,4 @@
-import { firstOrderableQuantity, normalizeQuantity } from '../../shared/domain/order-quantity.ts';
+import { applyStockDelta, firstOrderableQuantity, normalizeQuantity } from '../../shared/domain/order-quantity.ts';
 import { shownGrossOf } from '../../shared/domain/unit-price.ts';
 // Stock levels and the derived product/variant record (availability, gross price, stock value). Pure; the
 // store keeps the levels as columns, in-memory callers derive them from the movement ledger.
@@ -29,9 +29,9 @@ export const stockLevelsOf = (movements: readonly StockMovement[], productId: st
     if (movement.productId !== productId) {
       continue;
     }
-    total = normalizeQuantity(total + movement.delta);
+    total = applyStockDelta(total, movement.delta);
     if (movement.variantId !== undefined) {
-      variants.set(movement.variantId, normalizeQuantity((variants.get(movement.variantId) ?? 0) + movement.delta));
+      variants.set(movement.variantId, applyStockDelta(variants.get(movement.variantId) ?? 0, movement.delta));
     }
   }
   return { total, variants };
@@ -50,7 +50,7 @@ export const stockOnHandOf = (movements: readonly StockMovement[], productId: Pr
   let onHand = 0;
   for (const movement of movements) {
     if (movement.productId === productId) {
-      onHand = normalizeQuantity(onHand + movement.delta);
+      onHand = applyStockDelta(onHand, movement.delta);
     }
   }
   return onHand;
@@ -61,7 +61,7 @@ export const variantStockOf = (movements: readonly StockMovement[], productId: P
   let onHand = 0;
   for (const movement of movements) {
     if (movement.productId === productId && movement.variantId === variantId) {
-      onHand = normalizeQuantity(onHand + movement.delta);
+      onHand = applyStockDelta(onHand, movement.delta);
     }
   }
   return onHand;

@@ -27,7 +27,7 @@ import { useKeptDetail } from '../../../../runtime/kept-detail.ts';
 import type { DetailRead } from '../../../../runtime/kept-detail.ts';
 import type { RecordStockMovementPayload } from '../../../../../shared/actions/record-stock-movement.ts';
 import type { SymmyStockSave } from './symmy-write-through.ts';
-import { normalizeQuantity } from '../../../../../shared/domain/order-quantity.ts';
+import { applyStockDelta, stockAlignment } from '../../../../../shared/domain/order-quantity.ts';
 import type { MerchandiseCommand } from '../../../../../shared/actions/apply-command.ts';
 import { ProductIdSchema } from '../../../../../shared/domain/merchandise-model.ts';
 import type { ProductId, ProductRecord } from '../../../../../shared/domain/merchandise-model.ts';
@@ -40,6 +40,7 @@ import type {
 
 const RELOAD_REQUIRED = 'reload-required';
 const STOCK_CHECKPOINT_FAILED = 'stock-checkpoint-failed';
+const STOCK_RECONCILIATION_REQUIRED = 'stock-reconciliation-required';
 const PRODUCT_MODULE = 'demo.merchandise';
 const ProductCacheKey = Schema.fromJsonString(Schema.Array(Schema.String));
 const cacheKey = (parts: readonly string[]): string => Result.getOrThrow(Schema.encodeResult(ProductCacheKey)(parts));
@@ -55,7 +56,7 @@ const FailureReasonSchema = Schema.Literals([
   'invalid',
   'not-found',
   'rejected',
-  'stock-reconciliation-required',
+  STOCK_RECONCILIATION_REQUIRED,
   STOCK_CHECKPOINT_FAILED,
   'variant-bulk-price-unsupported',
   'variant-sku-required',
@@ -148,7 +149,7 @@ const commandReason = (error: CommandFailure): FailureReason =>
           return 'variant-bulk-price-unsupported';
         }
         if (problem.code === 'merchandise_stock_reconciliation_required') {
-          return 'stock-reconciliation-required';
+          return STOCK_RECONCILIATION_REQUIRED;
         }
         return problem.code === 'merchandise_lifecycle_conflict' ? 'rejected' : 'conflict';
       },
@@ -628,7 +629,13 @@ export const runStockProjection = (
   const staff = { command, expectedRevision, idempotencyKey: attemptKey };
   const staffReceiptRevision = previous?.staffReceiptRevision;
   const outstandingStaffDelta = staffReceiptRevision === undefined ? command.delta : 0;
-  const delta = ownerOnHand === undefined ? 0 : normalizeQuantity(ownerOnHand - onHand - outstandingStaffDelta);
+  const target = ownerOnHand ?? applyStockDelta(onHand, outstandingStaffDelta);
+  const plan = stockAlignment(onHand, target, outstandingStaffDelta);
+  if (Option.isNone(plan) || (ownerOnHand === undefined && plan.value.delta !== 0)) {
+    onOutcome({ ok: false, reason: STOCK_RECONCILIATION_REQUIRED });
+    return;
+  }
+  const { delta, staffFirst } = plan.value;
   if (delta === 0) {
     if (staffReceiptRevision === undefined) {
       send(staff);
@@ -644,7 +651,7 @@ export const runStockProjection = (
   };
   if (staffReceiptRevision !== undefined) {
     send({ ...alignment, staffReceiptRevision });
-  } else if (normalizeQuantity(onHand + delta) < 0) {
+  } else if (staffFirst) {
     // A later issue consumed the receipt. Deducting the alignment first would overdraw Merchandise.
     send({
       ...staff,

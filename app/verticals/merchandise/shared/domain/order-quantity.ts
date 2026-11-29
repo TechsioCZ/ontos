@@ -1,3 +1,5 @@
+import { BigDecimal, Option } from 'effect';
+
 /** Quantities are stored and compared to six decimal places, independently of money rounding. */
 export const QUANTITY_DECIMAL_PLACES = 6;
 export const MAX_QUANTITY = 1_000_000;
@@ -8,11 +10,51 @@ export const normalizeQuantity = (quantity: number): number => {
   const scaled = Math.round(quantity * quantityScale);
   return scaled === 0 ? 0 : scaled / quantityScale;
 };
+/** Fold one posted movement into a native Merchandise ledger balance. */
+export const applyStockDelta = (onHand: number, delta: number): number => normalizeQuantity(onHand + delta);
 export const hasQuantityPrecision = (quantity: number): boolean =>
   Number.isFinite(quantity) &&
   Math.abs(quantity - normalizeQuantity(quantity)) <= Number.EPSILON * Math.max(1, Math.abs(quantity));
 export const isStockQuantity = (quantity: number): boolean =>
   hasQuantityPrecision(quantity) && Math.abs(quantity) >= MIN_STOCK_QUANTITY && Math.abs(quantity) <= MAX_QUANTITY;
+/** Confirm that the ledger entries account for the entire change, without binary floating-point addition. */
+export const exactStockDelta = (before: string, after: string, deltas: readonly number[]): boolean =>
+  Option.all({
+    changes: Option.all(deltas.map((delta) => BigDecimal.fromString(String(delta)))),
+    initial: BigDecimal.fromString(before),
+    target: BigDecimal.fromString(after),
+  }).pipe(
+    Option.exists(({ changes, initial, target }) =>
+      BigDecimal.equals(BigDecimal.subtract(target, initial), BigDecimal.sumAll(changes)),
+    ),
+  );
+/** Find the single alignment entry, then verify that the native ledger can fold the entries in legal order. */
+export const stockAlignment = (onHand: number, target: number, staffDelta: number) =>
+  Option.all({
+    after: BigDecimal.fromString(String(target)),
+    before: BigDecimal.fromString(String(onHand)),
+    staff: BigDecimal.fromString(String(staffDelta)),
+  }).pipe(
+    Option.flatMap(({ after, before, staff }) => {
+      const exact = BigDecimal.subtract(BigDecimal.subtract(after, before), staff);
+      const delta = BigDecimal.toNumberUnsafe(exact);
+      if (
+        (delta !== 0 && !isStockQuantity(delta)) ||
+        (staffDelta !== 0 && !isStockQuantity(staffDelta)) ||
+        !exactStockDelta(String(onHand), String(target), [delta, staffDelta])
+      ) {
+        return Option.none();
+      }
+      const staffFirst = delta !== 0 && applyStockDelta(onHand, delta) < 0;
+      const first = staffFirst ? staffDelta : delta;
+      const last = staffFirst ? delta : staffDelta;
+      const intermediate = first === 0 ? onHand : applyStockDelta(onHand, first);
+      const final = last === 0 ? intermediate : applyStockDelta(intermediate, last);
+      return intermediate >= 0 && final === target && exactStockDelta(String(onHand), String(intermediate), [first])
+        ? Option.some({ delta, staffFirst })
+        : Option.none();
+    }),
+  );
 export const isQuantityMultipleOf = (quantity: number, step: number): boolean =>
   normalizeQuantity(quantity - Math.round(quantity / step) * step) === 0;
 

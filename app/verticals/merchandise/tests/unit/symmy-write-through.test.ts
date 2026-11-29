@@ -24,8 +24,10 @@ import { act, createElement } from 'react';
 import { claimKeptDraft, observeKeptDraft, persistKeptDraft, reloadKeepingDrafts } from '@app/shared-contracts';
 import type { RecordStockMovementResultSchema } from '../../shared/actions/record-stock-movement.ts';
 import { browserRuntime } from '../../src/runtime/browser-effect-runtime.ts';
-import { mountInRoute } from '../support/module-ui.ts';
+import { moduleText, mountInRoute } from '../support/module-ui.ts';
 import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
+import { applyStockDelta } from '../../shared/domain/order-quantity.ts';
+import { runStockProjection } from '../../src/routes/[lang]/provoz/produkty/products-api.ts';
 import { MovementForm } from '../../src/routes/[lang]/provoz/produkty/product-movements.tsx';
 import { VariantsPanel } from '../../src/routes/[lang]/provoz/produkty/product-eshop.tsx';
 import {
@@ -75,6 +77,7 @@ const reason = 'Oprava podle inventury';
 const input = {
   catalogProductId: productRef.resourceId,
   catalogVariantId: variantRef.resourceId,
+  merchandiseOnHand: 11,
   persistStock: constTrue,
   reason: `  ${reason}  `,
 };
@@ -678,12 +681,39 @@ it.live('refuses stock arithmetic that cannot preserve the exact six-place owner
         { amount: '10000000000.00001', delta: 0.000002 },
       ]) {
         state.amount = amount;
-        const outcome = yield* writeThroughSymmyVariant({ ...input, stockDelta: delta, stockSave: {} }).pipe(
-          Effect.match({ onFailure: (message) => message, onSuccess: () => 'unexpected success' }),
-        );
+        const outcome = yield* writeThroughSymmyVariant({
+          ...input,
+          merchandiseOnHand: Number(amount),
+          stockDelta: delta,
+          stockSave: {},
+        }).pipe(Effect.match({ onFailure: (message) => message, onSuccess: () => 'unexpected success' }));
         expect(outcome).toContain('přesně');
         expect(writes).toEqual([]);
         expect(state.amount).toBe(amount);
+      }
+    }
+  }).pipe(Effect.provide(network));
+});
+
+it.live('refuses a known unprojectable stock gap before granting authority or revising a combined price', () => {
+  const { network, state, writes } = owners();
+  return Effect.gen(function* combinedPriceAndStock() {
+    yield* pinTestDocument;
+    for (const wms of [false, true]) {
+      state.wms = wms;
+      for (const [owner, merchandiseOnHand] of [
+        ['1000001', 0],
+        ['10000000000.000051', 10_000_000_000.00001],
+      ] as const) {
+        state.amount = owner;
+        const stockSave: SymmyStockSave = {};
+        expect(
+          yield* Effect.flip(
+            writeThroughSymmyVariant({ ...input, merchandiseOnHand, priceNet: '7.33', stockDelta: 1, stockSave }),
+          ),
+        ).toContain('nelze vyrovnat jedním pohybem');
+        expect(stockSave).toEqual({});
+        expect(writes).toEqual([]);
       }
     }
   }).pipe(Effect.provide(network));
@@ -801,16 +831,19 @@ const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'IS
     firstReply: Effect.void,
     loseReplies: true,
     lost: 0,
+    requests: 0,
     revision: 4,
   };
   const route = HttpRouter.add(endpoint.method, endpoint.path, (request) =>
     Effect.gen(function* record() {
+      state.requests += 1;
       const key = Option.getOrThrow(Option.fromNullOr(request.headers['idempotency-key']));
       const payload = yield* HttpServerRequest.schemaBodyJson(RecordStockMovementPayloadSchema).pipe(Effect.orDie);
       attempts.push({ key, payload });
       let committed = receipts.get(key);
       if (committed === undefined && payload.expectedRevision === state.revision) {
-        if (state.balance + payload.command.delta < 0) {
+        const balance = applyStockDelta(state.balance, payload.command.delta);
+        if (balance < 0) {
           return HttpServerResponse.jsonUnsafe(
             recordStockMovementActionProblem.conflict('merchandise_lifecycle_conflict'),
             {
@@ -818,7 +851,7 @@ const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'IS
             },
           );
         }
-        state.balance += payload.command.delta;
+        state.balance = balance;
         state.revision += 1;
         committed = { payload, revision: state.revision };
         receipts.set(key, committed);
@@ -1156,7 +1189,205 @@ it.live('a local revision rejection waits for a newer Merchandise revision befor
   );
 });
 
+it.live('aligns exactly ten micro-units before a fractional WMS issue at the 2^32 boundary', () => {
+  const ledger = merchandiseLedger(4_294_967_296.00001, 'ISSUE');
+  ledger.state.loseReplies = false;
+  const { network, state, writes } = owners(ledger.route);
+  state.wms = true;
+  state.park = false;
+  state.terminal = 'APPLIED';
+  state.amount = '4294967296';
+  const messages: string[] = [];
+  return Effect.gen(function* exactIssue() {
+    yield* pinTestDocument;
+    yield* stockFormMount('product', ledger, messages)();
+    yield* acted(() => selectMovementReason('ISSUE'));
+    yield* acted(() => typeField('#movement-quantity', '0,1'));
+    yield* acted(() => submitStockForm('product'));
+    yield* networkIdle;
+    expect(writes.map(({ path }) => path)).toEqual([issue.path]);
+    expect(ledger.attempts).toMatchObject([
+      { payload: { command: { delta: -0.00001, reason: 'ADJUSTMENT' } } },
+      { payload: { command: { delta: -0.1, reason: 'ISSUE' } } },
+    ]);
+    expect(ledger.state.balance).toBe(4_294_967_295.9);
+    expect(state.amount).toBe(String(ledger.state.balance));
+    expect(messages).toHaveLength(1);
+    expect(durableDraft(formKey('product'))).toBeUndefined();
+  }).pipe(
+    Effect.provide(network),
+    Effect.ensuring(
+      Effect.sync(() => {
+        unmountAll();
+        clearDraft(formKey('product'));
+      }),
+    ),
+  );
+});
+
+it.live(
+  'does not checkpoint or post imprecise alignment or local arithmetic, even when the computed correction is zero',
+  () => {
+    const before = 10_000_000_000.00001;
+    const ledger = merchandiseLedger(before, 'RECEIPT');
+    const { network } = owners(ledger.route);
+    return Effect.gen(function* exactProjection() {
+      yield* pinTestDocument;
+      for (const [delta, after] of [
+        [1, 10_000_000_001.000051],
+        [0.000042, 10_000_000_000.000051],
+        [0.000002, undefined],
+      ] as const) {
+        const save: SymmyStockSave = {};
+        const outcome = rstest.fn(constVoid);
+        const persist = rstest.fn(constTrue);
+        runStockProjection(
+          save,
+          {
+            _tag: 'RecordStockMovement',
+            delta,
+            productId: Schema.decodeSync(ProductRecordSchema.fields.id)('product-1'),
+            reason: 'RECEIPT',
+          },
+          4,
+          before,
+          after,
+          outcome,
+          persist,
+        );
+        expect(outcome).toHaveBeenCalledWith({ ok: false, reason: 'stock-reconciliation-required' });
+        expect(persist).not.toHaveBeenCalled();
+        expect(save).toEqual({});
+      }
+      expect(ledger.state.requests).toBe(0);
+    }).pipe(Effect.provide(network));
+  },
+);
+
+it.live(
+  'retains the applied WMS receipt without a projection when a concurrent receipt pushes alignment over the limit',
+  () => {
+    const ledger = merchandiseLedger(0, 'RECEIPT');
+    ledger.state.loseReplies = false;
+    const { lookups, network, state, writes } = owners(ledger.route);
+    state.wms = true;
+    state.park = false;
+    state.terminal = 'APPLIED';
+    state.amount = '1000000';
+    state.onOwnerAttempt = () => {
+      state.amount = '1000001';
+    };
+    const key = formKey('product');
+    const messages: string[] = [];
+    const mount = stockFormMount('product', ledger, messages);
+    const submit = acted(() => submitStockForm('product'));
+    return Effect.gen(function* reconcileAppliedReceipt() {
+      yield* pinTestDocument;
+      yield* mount();
+      yield* submit;
+      yield* networkIdle;
+      const effectId = Option.getOrThrow(Option.fromUndefinedOr(writes[0]?.key));
+      expect(state.amount).toBe('1000002');
+      expect(lookups).toEqual([effectId]);
+      expect(document.body.textContent).toContain(
+        moduleText('cs')('merchandise.pages.products.messages.stockReconciliationRequired'),
+      );
+      expect(messages).toEqual([]);
+      expect(ledger.state.requests).toBe(0);
+      const pending = durableDraft(key);
+      expect(pending).toMatchObject({
+        stockSave: {
+          command: { delta: 1, reason: 'RECEIPT' },
+          movement: { lookup: { effectId }, payload: { effectId } },
+        },
+      });
+      expect(pending).not.toHaveProperty('stockSave.projection');
+
+      // A sync includes the concurrent unit. Only the original staff receipt is still outstanding.
+      unmountAll();
+      ledger.state.balance = 1;
+      ledger.state.revision += 1;
+      yield* mount();
+      yield* submit;
+      yield* networkIdle;
+      expect(writes.map(({ path }) => path)).toEqual([receipt.path]);
+      expect(lookups).toEqual([effectId, effectId]);
+      expect(ledger.attempts).toMatchObject([
+        {
+          key: `${effectId}:correction`,
+          payload: { command: { delta: 1_000_000, reason: 'ADJUSTMENT' }, expectedRevision: 5 },
+        },
+        { key: effectId, payload: { command: { delta: 1, reason: 'RECEIPT' }, expectedRevision: 6 } },
+      ]);
+      expect(ledger.state.balance).toBe(1_000_002);
+      expect(messages).toHaveLength(1);
+      expect(durableDraft(key)).toBeUndefined();
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          unmountAll();
+          clearDraft(key);
+        }),
+      ),
+    );
+  },
+);
+
 for (const form of stockForms.literals) {
+  it.live(
+    `${form}: refuses a known gap above the movement limit and projects exactly the limit before the staff receipt`,
+    () => {
+      const ledger = merchandiseLedger(0, 'RECEIPT');
+      ledger.state.loseReplies = false;
+      const { network, state, writes } = owners(ledger.route);
+      state.wms = form === 'product';
+      state.park = false;
+      state.terminal = 'APPLIED';
+      state.amount = '1000001';
+      const key = formKey(form);
+      const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
+      const messages: string[] = [];
+      const submit = acted(() => submitStockForm(form));
+      return Effect.gen(function* alignmentBoundary() {
+        yield* pinTestDocument;
+        yield* stockFormMount(form, ledger, messages)();
+        yield* acted(() => typeField(quantity, '1'));
+        yield* submit;
+        yield* networkIdle;
+        expect(document.body.textContent).toContain('nelze vyrovnat jedním pohybem');
+        expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe('1');
+        expect(writes).toEqual([]);
+        expect(ledger.state.requests).toBe(0);
+        expect(messages).toEqual([]);
+        expect(state.amount).toBe('1000001');
+
+        state.amount = '1000000';
+        yield* submit;
+        yield* networkIdle;
+        expect(writes.map(({ path }) => path)).toEqual(
+          state.wms ? [receipt.path] : [grantStock.path, importStock.path],
+        );
+        expect(ledger.attempts).toMatchObject([
+          { payload: { command: { delta: 1_000_000, reason: 'ADJUSTMENT' }, expectedRevision: 4 } },
+          { payload: { command: { delta: 1, reason: 'RECEIPT' }, expectedRevision: 5 } },
+        ]);
+        expect(ledger.receipts.size).toBe(2);
+        expect(ledger.state.balance).toBe(1_000_001);
+        expect(messages).toHaveLength(1);
+        expect(durableDraft(key)).toBeUndefined();
+      }).pipe(
+        Effect.provide(network),
+        Effect.ensuring(
+          Effect.sync(() => {
+            unmountAll();
+            clearDraft(key);
+          }),
+        ),
+      );
+    },
+  );
+
   it.live(`${form}: a local issue rejected before the ledger write can be corrected under a new key`, () => {
     const ledger = merchandiseLedger(form === 'product' ? 3 : 2, 'ISSUE');
     ledger.state.loseReplies = false;

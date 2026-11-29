@@ -455,6 +455,7 @@ const MovementFields = ({
     void browserRuntime.runPromise(
       writeThroughSymmyVariant({
         ...target,
+        merchandiseOnHand: available,
         persistStock: persist,
         reason: movement.note ?? 'Úprava v Produkty',
         stockDelta: movement.delta,
