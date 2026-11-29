@@ -59,7 +59,7 @@ export interface SymmyStockSave {
 export const checkpointedStockCommand = (save: SymmyStockSave | undefined) =>
   save?.movement === undefined ? save?.projection?.command : save.command;
 export const pendingStockCommand = (save: SymmyStockSave | undefined) =>
-  save?.movement?.rejected ? undefined : checkpointedStockCommand(save);
+  save?.movement?.rejected === true ? undefined : checkpointedStockCommand(save);
 
 export const changedStockDraft =
   'Nové údaje nelze obnovit spolu s původním pohybem. Otevřete formulář znovu až po poznamenání nových údajů, nebo vraťte původní údaje.';
@@ -719,7 +719,7 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
       return yield* Effect.fail('Nejprve dokončete ověření původního skladového pohybu.');
     }
     if (save.projection !== undefined) {
-      return yield* save.projection.revisionRejected
+      return yield* save.projection.revisionRejected === true
         ? stockForCurrentPosition(movement, state, change)
         : Effect.fail('Nejprve dokončete ověření původního skladového pohybu.');
     }
@@ -794,7 +794,7 @@ export const writeThroughSymmyVariant = Effect.fn('SymmyWriteThrough.variant')(f
   const { movement } = input.stockSave;
   // A persisted owner intent may already be included in the balance. Resume it rather than planning a new write.
   const plan =
-    movement !== undefined && !movement.rejected
+    movement !== undefined && movement.rejected !== true
       ? { movement }
       : yield* planStock(state, change.value, input.merchandiseOnHand, input.merchandiseTotalOnHand);
   yield* savePrice;

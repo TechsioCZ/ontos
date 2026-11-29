@@ -612,7 +612,7 @@ export const runStockProjection = (
     );
   };
   const previous = save.projection;
-  if (previous !== undefined && !previous.revisionRejected) {
+  if (previous !== undefined && previous.revisionRejected !== true) {
     send(previous);
     return;
   }

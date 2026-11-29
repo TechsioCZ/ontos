@@ -1215,6 +1215,8 @@ it('keeps the tight Core Runtime suite in its original isolated package group', 
   const other = MATRICES.unit.find(({ name }) => name === 'Unit and Component Tests (every other package)');
   const commands = other?.commands.trim().split('\n') ?? [];
   expect(commands).toHaveLength(2);
+  // A failed package must not cancel the remaining unit suites and hide their diagnostics.
+  expect(commands[0]).toMatch(/^pnpm -r --no-bail --no-sort --if-present /u);
   for (const command of commands) {
     for (const directory of ['packages/core-runtime', 'verticals/merchandise', 'verticals/party-registry']) {
       expect(command).toContain(`--filter '!./${directory}'`);
@@ -1283,7 +1285,9 @@ it('runs the root unit and component tests of every workspace package in exactly
     if (unit === undefined || !unit.endsWith(' run test:unit')) {
       return [];
     }
-    const filters = unit.replace(/^pnpm -r --no-sort --if-present /u, '').replace(/ run test:unit$/u, '');
+    const filters = unit
+      .replace(/^pnpm -r (?:--no-bail )?--no-sort --if-present /u, '')
+      .replace(/ run test:unit$/u, '');
     // Each shard runs test:component over the same packages, after test:unit, and nothing else.
     expect(component).toBe(`pnpm -r --no-sort --if-present ${filters} run test:component`);
     expect(rest).toEqual([]);

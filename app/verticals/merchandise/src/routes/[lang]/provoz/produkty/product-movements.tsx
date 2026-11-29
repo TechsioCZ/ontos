@@ -432,13 +432,16 @@ const MovementFields = ({
       );
     // An unknown Merchandise result must replay exactly, even if a refresh shows different balances.
     const { projection } = stockSave.current;
-    if (projection !== undefined && (!projection.revisionRejected || stockSave.current.movement === undefined)) {
+    if (
+      projection !== undefined &&
+      (projection.revisionRejected !== true || stockSave.current.movement === undefined)
+    ) {
       record();
       return;
     }
     const target = symmyTarget?.(variant?.id);
     if (target === undefined) {
-      if (stockSave.current.movement !== undefined && !stockSave.current.movement.rejected) {
+      if (stockSave.current.movement !== undefined && stockSave.current.movement.rejected !== true) {
         setBusy(false);
         setServerError('Nejprve dokončete ověření původního skladového pohybu.');
         return;
@@ -467,7 +470,9 @@ const MovementFields = ({
           onFailure: (message) => {
             setPending(pendingStockCommand(stockSave.current));
             setBusy(false);
-            setServerError(stockSave.current.movement?.rejected && !persist() ? stockCheckpointFailed : message);
+            setServerError(
+              stockSave.current.movement?.rejected === true && !persist() ? stockCheckpointFailed : message,
+            );
           },
           onSuccess: ({ stock }) => {
             setPending(pendingStockCommand(stockSave.current));

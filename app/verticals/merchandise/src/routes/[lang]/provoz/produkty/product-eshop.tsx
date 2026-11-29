@@ -406,13 +406,16 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
         persist,
       );
     const { projection } = stockSave.current;
-    if (projection !== undefined && (!projection.revisionRejected || stockSave.current.movement === undefined)) {
+    if (
+      projection !== undefined &&
+      (projection.revisionRejected !== true || stockSave.current.movement === undefined)
+    ) {
       record();
       return;
     }
     const target = symmyVariantTarget(product, variant.id);
     if (target === undefined) {
-      if (stockSave.current.movement !== undefined && !stockSave.current.movement.rejected) {
+      if (stockSave.current.movement !== undefined && stockSave.current.movement.rejected !== true) {
         setBusy(false);
         setError('Nejprve dokončete ověření původního skladového pohybu.');
         return;
@@ -439,7 +442,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
         Effect.match({
           onFailure: (message) => {
             setBusy(false);
-            setError(stockSave.current.movement?.rejected && !persist() ? stockCheckpointFailed : message);
+            setError(stockSave.current.movement?.rejected === true && !persist() ? stockCheckpointFailed : message);
           },
           onSuccess: ({ stock }) => {
             if (stock === undefined) {
