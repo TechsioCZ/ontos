@@ -267,11 +267,13 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
     reason,
     variantId,
   } = Option.getOrElse(useAtomValue(stockForm.values), () => stockValuesOf(firstVariant));
+  const quantityText = typedQuantity.text;
+  const typed = variantId !== firstVariant || reason !== 'RECEIPT' || quantityText !== '10';
   const [error, setError] = useState<string | null>(null);
   useEffect(
     () =>
       keepDraftOnReload(keepKey, () => {
-        const hasDraft = stockSave.current.movement !== undefined;
+        const hasDraft = typed || stockSave.current.movement !== undefined;
         if (hasDraft && !isKeptDraftCurrent(cursor)) {
           setError(staleMovement);
           return false;
@@ -280,7 +282,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
           ? { stockSave: stockSave.current, values: { quantity: typedQuantity, reason, variantId } }
           : undefined;
       }),
-    [cursor, keepKey, reason, typedQuantity, variantId],
+    [cursor, keepKey, reason, stockSave, typed, typedQuantity, variantId],
   );
   const setValues = useAtomSet(stockForm.setValues);
   const setReason = useAtomSet(stockReasonField.setValue);
@@ -289,13 +291,11 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
   // A refused quantity is marked on its field until it is typed again.
   const [quantityRefused, setQuantityRefused] = useState(false);
   useAtomSubscribe(stockQuantityText, () => setQuantityRefused(false), { immediate: false });
-  const quantityText = typedQuantity.text;
   const clear = () => {
     setValues(stockValuesOf(firstVariant));
     setQuantityRefused(false);
   };
   // The movement keeps its own button; leaving with a half-filled one asks before the input is lost.
-  const typed = variantId !== firstVariant || reason !== 'RECEIPT' || quantityText !== '10';
   const { dialog } = useCommandInputGuard(typed, clear);
   const variant = variants.find((entry) => entry.id === variantId);
   const quantity = Number(quantityText.replaceAll(/\s/gu, '').replace(',', '.'));

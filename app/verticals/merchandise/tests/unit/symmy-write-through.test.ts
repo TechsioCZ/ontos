@@ -1011,7 +1011,7 @@ for (const form of stockForms.literals) {
       yield* mount();
       expect(durableDraft(key)).toBeUndefined();
       expect(writes).toHaveLength(0);
-      yield* acted(() => typeField(quantity, '3'));
+      yield* acted(() => typeField(quantity, '7'));
       yield* release.open;
       yield* networkIdle;
       const original = Option.getOrThrow(Option.fromUndefinedOr(writes[0]));
@@ -1030,7 +1030,17 @@ for (const form of stockForms.literals) {
       expect(durableDraft(key)).toEqual(pending);
       expect(messages).toEqual([]);
       expect(document.body.textContent).toContain('Otevřete formulář znovu');
-      expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe('3');
+      expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe('7');
+      const reload = rstest.spyOn(window.location, 'reload').mockImplementation(constVoid);
+      try {
+        yield* acted(reloadKeepingDrafts);
+        expect(reload).not.toHaveBeenCalled();
+        expect(sessionStorage.getItem(`ontos:kept-drafts:${window.location.pathname}`)).toBeNull();
+        expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe('7');
+        expect(durableDraft(key)).toEqual(pending);
+      } finally {
+        reload.mockRestore();
+      }
       unmountAll();
       yield* mount();
       yield* submit();
