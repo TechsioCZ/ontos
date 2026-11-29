@@ -1826,7 +1826,10 @@ const decimalOrderCredits = function* decimalOrderCredits(delta: BigDecimal.BigD
   }
 };
 
-const partialOrderCredits = function* partialOrderCredits(levels: StockLevels, { delta, target }: OrderStockChange) {
+const preferredOrderCredits = function* preferredOrderCredits(
+  levels: StockLevels,
+  { delta, target }: OrderStockChange,
+) {
   yield* decimalOrderCredits(delta);
   // The exact gap at large magnitudes need not be a decimal chunk. Project the cuts onto each native balance.
   const balances = [zeroQuantity, quantityDecimal(levels.total)];
@@ -1846,6 +1849,58 @@ const partialOrderCredits = function* partialOrderCredits(levels: StockLevels, {
   }
 };
 
+const nativeStockGrid = (lower: BigDecimal.BigDecimal) => {
+  const native = BigDecimal.toNumberUnsafe(lower);
+  // Below this binade the six-place storage grid is already coarser than float spacing.
+  if (native < 2 ** 32) {
+    return { quantum: BigDecimal.make(1n, QUANTITY_DECIMAL_PLACES), spacing: 0 };
+  }
+  // Check the binade against the exact lower bound: converting to Number or taking log2 can round up.
+  const binade = 2 ** Math.min(52, Math.floor(Math.log2(native)));
+  const floor = BigDecimal.isLessThan(lower, BigDecimal.fromNumberUnsafe(binade)) ? binade / 2 : binade;
+  const spacing = floor * Number.EPSILON;
+  // A rounding cell contains a point on any grid no coarser than its float spacing.
+  // Its shortest round-trip decimal needs no finer places. The narrower cell at a
+  // binade boundary is safe too: the boundary itself is an exact integer here.
+  let scale = 0;
+  while (scale < QUANTITY_DECIMAL_PLACES && 10 ** -scale > spacing) {
+    scale += 1;
+  }
+  return { quantum: BigDecimal.make(1n, scale), spacing };
+};
+
+const nextPositiveFloat = (value: number, bits: DataView) => {
+  bits.setFloat64(0, value);
+  bits.setBigUint64(0, bits.getBigUint64(0) + 1n);
+  return bits.getFloat64(0);
+};
+
+const nativeOrderCredits = function* nativeOrderCredits(levels: StockLevels, { delta, target }: OrderStockChange) {
+  // Every exact credit must appear as a gap on the coarsest of these balances.
+  const variant = target.variantId === undefined ? 0 : (levels.variants.get(target.variantId) ?? 0);
+  const balance = Math.max(0, levels.total, variant);
+  const initial = quantityDecimal(balance);
+  const { quantum } = nativeStockGrid(initial);
+  const bits = new DataView(new ArrayBuffer(8));
+  let current = balance;
+  let endpoint = initial;
+  while (true) {
+    // No canonical endpoint can lie between two grid points. If the next grid
+    // point rounds back to this float, advance directly to its IEEE-754 successor.
+    const next = BigDecimal.toNumberUnsafe(BigDecimal.sum(endpoint, quantum));
+    current = next > current ? next : nextPositiveFloat(current, bits);
+    if (!Number.isFinite(current)) {
+      return;
+    }
+    endpoint = quantityDecimal(current);
+    const credit = BigDecimal.subtract(endpoint, initial);
+    if (!BigDecimal.isLessThan(credit, delta)) {
+      return;
+    }
+    yield credit;
+  }
+};
+
 type PendingOrderStock = readonly (OrderStockChange | null)[];
 
 const orderStockPrefixes = function* orderStockPrefixes(levels: StockLevels, pending: PendingOrderStock) {
@@ -1853,28 +1908,47 @@ const orderStockPrefixes = function* orderStockPrefixes(levels: StockLevels, pen
   for (const [index, entry] of pending.entries()) {
     if (entry !== null) {
       const candidate = feasibleOrderStockStep(levels, entry.target, entry.delta);
-      if (candidate !== null) {
-        yield { ...candidate, pending: pending.with(index, null) };
-      }
+      yield candidate === null ? null : { ...candidate, pending: pending.with(index, null) };
     }
   }
-  for (const [index, entry] of pending.entries()) {
-    if (entry === null || !BigDecimal.isPositive(entry.delta)) {
-      continue;
-    }
-    const { delta, target } = entry;
-    const seen = new Set<string>();
-    for (const credit of partialOrderCredits(levels, entry)) {
+  const splits = pending.flatMap((entry, index) =>
+    entry === null || !BigDecimal.isPositive(entry.delta)
+      ? []
+      : [{ entry, index, native: nativeOrderCredits(levels, entry), seen: new Set<string>() }],
+  );
+  const split = ({ entry: { delta, target }, index }: (typeof splits)[number], credit: BigDecimal.BigDecimal) => {
+    const candidate = feasibleOrderStockStep(levels, target, credit);
+    return candidate === null
+      ? null
+      : { ...candidate, pending: pending.with(index, { delta: BigDecimal.subtract(delta, credit), target }) };
+  };
+  // Prioritize decimal cuts for all variants before exploring their remaining native endpoints.
+  for (const source of splits) {
+    for (const credit of preferredOrderCredits(levels, source.entry)) {
       const key = BigDecimal.format(credit);
-      if (!BigDecimal.isPositive(credit) || !BigDecimal.isLessThan(credit, delta) || seen.has(key)) {
+      if (
+        !BigDecimal.isPositive(credit) ||
+        !BigDecimal.isLessThan(credit, source.entry.delta) ||
+        source.seen.has(key)
+      ) {
+        yield null;
         continue;
       }
-      seen.add(key);
-      const candidate = feasibleOrderStockStep(levels, target, credit);
-      if (candidate !== null) {
-        yield { ...candidate, pending: pending.with(index, { delta: BigDecimal.subtract(delta, credit), target }) };
+      source.seen.add(key);
+      yield split(source, credit);
+    }
+  }
+  let active = splits;
+  while (active.length > 0) {
+    const remaining: typeof splits = [];
+    for (const source of active) {
+      const next = source.native.next();
+      if (next.done !== true) {
+        remaining.push(source);
+        yield source.seen.has(BigDecimal.format(next.value)) ? null : split(source, next.value);
       }
     }
+    active = remaining;
   }
 };
 
@@ -1884,8 +1958,80 @@ const orderStockFrame = (levels: StockLevels, pending: PendingOrderStock) => ({
   prefixes: orderStockPrefixes(levels, pending),
 });
 
+const parentOrderStockChangesFit = (initial: number, pending: PendingOrderStock) => {
+  // Every prefix is at least the starting balance minus all debits, even for a mixed edit.
+  let lower = quantityDecimal(initial);
+  for (const entry of pending) {
+    if (entry !== null && BigDecimal.isNegative(entry.delta)) {
+      lower = BigDecimal.sum(lower, entry.delta);
+    }
+  }
+  const { quantum, spacing } = nativeStockGrid(lower);
+  const coarserQuantum = BigDecimal.make(1n, quantum.scale - 1);
+  // Either both endpoints are on the coarser grid, or a finest-place endpoint is
+  // within half a quantum of its float (the nearest decimal of its precision).
+  // In the latter case the other endpoint is at least (spacing - quantum) / 2
+  // away, since it must round into a different float's cell.
+  const minimumStep = BigDecimal.min(
+    coarserQuantum,
+    BigDecimal.multiply(BigDecimal.subtract(BigDecimal.fromNumberUnsafe(spacing), quantum), BigDecimal.make(5n, 1)),
+  );
+  // Each movement and thus each key's net change belongs to the parent grid, and
+  // each movement has the same sign as the outstanding change for its key.
+  return pending.every((entry) => {
+    if (entry === null) {
+      return true;
+    }
+    const delta = BigDecimal.normalize(BigDecimal.abs(entry.delta));
+    return delta.scale <= quantum.scale && BigDecimal.isGreaterThanOrEqualTo(delta, minimumStep);
+  });
+};
+
+const searchProductStockChanges = function* searchProductStockChanges(
+  initial: StockLevels,
+  changes: readonly OrderStockChange[],
+) {
+  const failed = new Set<string>();
+  const stack = [orderStockFrame(initial, changes)];
+  const plan: OrderStockStep[] = [];
+  let attempts = 0;
+  let current = stack.at(-1);
+  while (current !== undefined) {
+    // Yield control after a batch, including when none of its candidate endpoints fit.
+    attempts += 1;
+    if (attempts % 256 === 0) {
+      yield;
+    }
+    const candidate = current.prefixes.next();
+    if (candidate.done === true) {
+      failed.add(current.key);
+      stack.pop();
+      plan.pop();
+    } else if (candidate.value !== null) {
+      const { next, pending, step } = candidate.value;
+      if (pending.every((entry) => entry === null)) {
+        return [...plan, step];
+      }
+      const child = orderStockFrame(next, pending);
+      if (!failed.has(child.key)) {
+        if (parentOrderStockChangesFit(next.total, pending)) {
+          plan.push(step);
+          stack.push(child);
+        } else {
+          failed.add(child.key);
+        }
+      }
+    }
+    current = stack.at(-1);
+  }
+  return null;
+};
+
 /** Search only within a product: its variants share a parent prefix, but other products do not. */
-const planProductStockChanges = (initial: StockLevels, changes: readonly OrderStockChange[]) => {
+const planProductStockChanges = Effect.fn('Merchandise.planProductStockChanges')(function* planProductStockChanges(
+  initial: StockLevels,
+  changes: readonly OrderStockChange[],
+) {
   const productId = changes[0]?.target.productId;
   const total = orderStockBalanceAfter(initial.total, BigDecimal.sumAll(changes.map(({ delta }) => delta)));
   if (productId === undefined || Option.isNone(total)) {
@@ -1926,32 +2072,21 @@ const planProductStockChanges = (initial: StockLevels, changes: readonly OrderSt
     return aggregate;
   }
 
-  const failed = new Set<string>();
-  const stack = [orderStockFrame(initial, changes)];
-  const plan: OrderStockStep[] = [];
-  let current = stack.at(-1);
-  while (current !== undefined) {
-    const candidate = current.prefixes.next();
-    if (candidate.done === true) {
-      failed.add(current.key);
-      stack.pop();
-      plan.pop();
-    } else {
-      const { next, pending, step } = candidate.value;
-      if (pending.every((entry) => entry === null)) {
-        const complete = [...plan, step];
-        return verifies(complete) ? complete : null;
-      }
-      const child = orderStockFrame(next, pending);
-      if (!failed.has(child.key)) {
-        plan.push(step);
-        stack.push(child);
-      }
-    }
-    current = stack.at(-1);
+  if (!parentOrderStockChangesFit(initial.total, changes)) {
+    return null;
   }
-  return null;
-};
+
+  const search = searchProductStockChanges(initial, changes);
+  let result = search.next();
+  yield* Effect.whileLoop({
+    body: () => Effect.yieldNow.pipe(Effect.map(() => search.next())),
+    step: (batch) => {
+      result = batch;
+    },
+    while: () => result.done !== true,
+  });
+  return result.done === true && result.value !== null && verifies(result.value) ? result.value : null;
+});
 
 /** Plan the whole exact refund (or edit), then stamp only the selected native writes. */
 const orderStockMovements = Effect.fn('Merchandise.orderStockMovements')(function* orderStockMovements(
@@ -1972,20 +2107,23 @@ const orderStockMovements = Effect.fn('Merchandise.orderStockMovements')(functio
     entries.push({ delta, target });
     products.set(target.productId, entries);
   }
-  const plan: OrderStockStep[] = [];
-  for (const [productId, entries] of products) {
-    const steps = planProductStockChanges(stockLevelsOf(state.movements, productId), entries);
-    if (steps === null) {
-      return yield* stockChangeUnrepresentable();
-    }
-    plan.push(...steps);
-  }
+  const perProduct = yield* Effect.forEach(
+    products,
+    Effect.fn('Merchandise.planOrderStockForProduct')(function* planOrderStockForProduct([productId, entries]) {
+      const steps = yield* planProductStockChanges(stockLevelsOf(state.movements, productId), entries);
+      if (steps === null) {
+        return yield* stockChangeUnrepresentable();
+      }
+      return steps;
+    }),
+    { concurrency: 1 },
+  );
   const fields: Mutable<Pick<StockMovement, 'note'>> = {};
   if (note !== undefined) {
     fields.note = note;
   }
   return yield* Effect.forEach(
-    plan,
+    perProduct.flat(),
     Effect.fn('Merchandise.stampOrderStockMovement')(function* stampOrderStockMovement(
       step: OrderStockStep,
       index: number,

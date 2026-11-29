@@ -9,6 +9,7 @@ import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { ProductIdSchema, StockMovementSchema } from '../../shared/domain/merchandise-model.ts';
 import type { OrderStatus } from '../../shared/domain/merchandise-model.ts';
+import { exactStockDelta } from '../../shared/domain/order-quantity.ts';
 import { orderTotals } from '../../shared/domain/order-totals.ts';
 import { evolveMerchandiseState, percentChangedPriceMinor } from '../../src/services/persistence.service.ts';
 import { computeProductRecords, stockLevelsOf, stockOnHandOf } from '../../src/services/stock-levels.ts';
@@ -891,6 +892,131 @@ const sourceStock = (stock: readonly number[], sourceUpdatedAt = t0): CommandInp
     stockOnHand,
   })),
 });
+
+const sourceRefundOrder = Effect.fn('Test.sourceRefundOrder')(function* sourceRefundOrder(
+  owed: readonly number[],
+  importedStock: readonly number[],
+) {
+  const opened = yield* apply(empty, sourceStock([...owed, 0]), 'import-product');
+  const product = yield* Effect.fromNullishOr(opened.state.products[0]);
+  const productId = product.id;
+  const variants = yield* Effect.fromNullishOr(product.variants);
+  const lines = variants.flatMap(({ id: variantId }, index) => {
+    const quantity = owed[index];
+    return quantity === undefined || quantity === 0 ? [] : [{ productId, quantity, variantId }];
+  });
+  const order = yield* apply(
+    opened.state,
+    { _tag: 'CreateOrder', id: 'variant-order', lines, partyId: 'party-1' },
+    'variant-order',
+  );
+  expect(onHand(order.state, productId)).toBe(0);
+  const imported = yield* apply(order.state, sourceStock(importedStock, t1), 'import-stock', t1);
+  return { imported, productId, variantIds: variants.map(({ id }) => id) };
+});
+
+for (const [otherCredit, final] of [
+  [0.009999, 68_719_476_736.01],
+  [999_999.999999, 68_720_476_736],
+] as const) {
+  it.effect(`cancellation rejects an off-grid variant credit alongside ${otherCredit}`, () =>
+    Effect.gen(function* rejectOffGridCredit() {
+      const opening = 68_719_476_736;
+      const owed = [0.000001, otherCredit];
+      const { imported, productId } = yield* sourceRefundOrder(owed, [0, 0, opening]);
+      expect(onHand(imported.state, productId)).toBe(opening);
+      expect(exactStockDelta(String(opening), String(final), owed)).toBe(true);
+      const error = yield* setOrderStatus(imported.state, 'variant-order', 'CANCELLED', 'cancel-order').pipe(
+        Effect.flip,
+      );
+      expect(error).toMatchObject({ reason: 'Stock change cannot be represented at six decimal places' });
+    }),
+  );
+}
+
+it.effect('cancellation rejects credits smaller than any exact parent step even on the six-place grid', () =>
+  Effect.gen(function* rejectTinyCredits() {
+    const opening = 17_179_869_184;
+    const owed = [...Array.from({ length: 10 }, () => 1), 0.000001, 0.000001, 0.000001, 0.000001];
+    const { imported, productId } = yield* sourceRefundOrder(owed, [...owed.map(() => 0), opening]);
+    expect(onHand(imported.state, productId)).toBe(opening);
+    expect(exactStockDelta(String(opening), String(17_179_869_194.000004), owed)).toBe(true);
+    const error = yield* setOrderStatus(imported.state, 'variant-order', 'CANCELLED', 'cancel-order').pipe(Effect.flip);
+    expect(error).toMatchObject({ reason: 'Stock change cannot be represented at six decimal places' });
+  }),
+);
+
+it.effect('cancellation still splits credits on the coarser parent grid', () =>
+  Effect.gen(function* splitOnParentGrid() {
+    const opening = 68_719_476_736;
+    const { imported, productId, variantIds } = yield* sourceRefundOrder([0.00001, 0.00004], [0, 0, opening]);
+    const [a, b, c] = variantIds;
+    const cancelled = yield* setOrderStatus(imported.state, 'variant-order', 'CANCELLED', 'cancel-order');
+    expect(cancelled.state.movements.slice(imported.state.movements.length).map(({ delta }) => delta)).toEqual([
+      0.00002, 0.00001, 0.00002,
+    ]);
+    expect(stockLevelsOf(cancelled.state.movements, productId)).toEqual({
+      total: 68_719_476_736.00005,
+      variants: new Map([
+        [a, 0.00001],
+        [b, 0.00004],
+        [c, opening],
+      ]),
+    });
+  }),
+);
+
+it.effect('order edits can debit below a binade before issuing a finer credit', () =>
+  Effect.gen(function* editIntoFinerParentBalance() {
+    const sourceC = 68_719_476_735.998985;
+    const debit = 0.001015;
+    const { imported, productId, variantIds } = yield* sourceRefundOrder([0.000005, 0], [0, debit, sourceC]);
+    const [a, b] = variantIds;
+    const bId = yield* Effect.fromNullishOr(b);
+    expect(onHand(imported.state, productId)).toBe(68_719_476_736);
+    const edited = yield* apply(
+      imported.state,
+      { _tag: 'EditOrder', id: 'variant-order', lines: [{ productId, quantity: debit, variantId: bId }] },
+      'edit-variant',
+      t1,
+    );
+    expect(
+      edited.state.movements.slice(imported.state.movements.length).map(({ delta, variantId }) => [variantId, delta]),
+    ).toEqual([
+      [b, -debit],
+      [a, 0.000005],
+    ]);
+    expect(onHand(edited.state, productId)).toBe(68_719_476_735.99899);
+  }),
+);
+
+it.effect('cancellation finds an exact partial credit between the preferred decimal cuts', () =>
+  Effect.gen(function* findNativeEndpoint() {
+    const { imported, productId, variantIds } = yield* sourceRefundOrder(
+      [0.00002, 0.00029],
+      [34_359_738_368.0011, 68_719_476_736.00145, 34_359_738_367.99891],
+    );
+    const [a, b, c] = variantIds;
+    const cancelled = yield* setOrderStatus(imported.state, 'variant-order', 'CANCELLED', 'cancel-order');
+    expect(
+      cancelled.state.movements
+        .slice(imported.state.movements.length)
+        .map(({ delta, variantId }) => [variantId, delta]),
+    ).toEqual([
+      [b, 0.00014],
+      [a, 0.00002],
+      [b, 0.00015],
+    ]);
+    expect(stockLevelsOf(cancelled.state.movements, productId)).toEqual({
+      total: 137_438_953_472.00177,
+      variants: new Map([
+        [a, 34_359_738_368.00112],
+        [b, 68_719_476_736.00174],
+        [c, 34_359_738_367.99891],
+      ]),
+    });
+  }),
+);
 
 it.effect('cancellation backtracks when the first eligible partial credit strands other variants', () =>
   Effect.gen(function* backtrackVariantRefund() {
