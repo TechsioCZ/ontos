@@ -73,17 +73,24 @@ Proof: `packages/email-delivery/tests/unit`, and for redirects through the real 
 The demo commit `987b04163cb2d7f3feaac2ff2dd5d01e9295c85a` is evidence only. It is not an ancestor of
 this code, and nothing here changes or removes its behaviour. Paths are under `app/`.
 
-| Demo part                                                                                                    | What it is                                                                             | Decision        |
-| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- | --------------- |
-| `packages/email-delivery/src/{smtp,cloudflare,cloudflare-api}.ts`                                            | Provider transport                                                                     | Candidates only |
-| `.../src/{transport,transport.node,transport.workerd,transport-runtime}.ts`                                  | Demo provider selection: test-capture routing by recipient, defaults, company settings | Not adopted     |
-| `.../src/dispatcher/{sources,person-invitation}.ts`                                                          | SQL over other owners' tables                                                          | Not adopted     |
-| `.../src/dispatcher/{plan,templates,senders,recipients}.ts`                                                  | Business planning: which message, to whom, from whom, with what content                | Not adopted     |
-| `.../src/dispatcher/dispatch.ts`                                                                             | Its own send decision and scheduling                                                   | Not adopted     |
-| `.../src/dispatcher/{ledger,scope}.ts`                                                                       | A second send history with its own `RETRY` backoff and window                          | Not adopted     |
-| `.../src/dispatcher/contract.ts`                                                                             | Demo vocabulary, `DEMO_TENANT_ID` and hard-coded company ids                           | Not adopted     |
-| `.../src/{receipt-api,receipt-client}.ts`, `apps/shell-super-app/api/email/`                                 | A second Read of what was sent                                                         | Not adopted     |
-| `scripts/demo/email-dispatcher/` and the five `demo_email` migrations under `packages/core-runtime/drizzle/` | Demo runner and ledger schema inside Core                                              | Not adopted     |
+| Demo part                                                                                                                                                                                                     | What it is                                                                                              | Decision        |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------- |
+| `packages/email-delivery/src/{resend,server}.ts` and the four error modules                                                                                                                                   | The neutral seam and Resend, identical to the files at the D22 base                                     | Adopted         |
+| `.../src/{smtp,cloudflare,cloudflare-api}.ts`, `cloudflare-workers.d.ts`                                                                                                                                      | Provider transport                                                                                      | Candidates only |
+| `.../src/{transport,transport.node,transport.workerd,transport-runtime}.ts`                                                                                                                                   | Demo provider selection: test-capture routing by recipient, defaults, company settings                  | Not adopted     |
+| `verticals/commerce-customer-context/api/portal-auth/provider/platform-email-delivery.ts`, composed in that `api/index.ts`                                                                                    | Moves the Auth direct sender onto that selection, with the default sender `OntOS <oznameni@ontos.demo>` | Not adopted     |
+| `.../src/dispatcher/{sources,person-invitation}.ts`                                                                                                                                                           | SQL over other owners' tables                                                                           | Not adopted     |
+| `.../src/dispatcher/{plan,templates,senders,recipients}.ts`                                                                                                                                                   | Business planning: which message, to whom, from whom, with what content                                 | Not adopted     |
+| `.../src/dispatcher/dispatch.ts`                                                                                                                                                                              | Its own batch and send decision                                                                         | Not adopted     |
+| `.../src/dispatcher/{ledger,scope}.ts`                                                                                                                                                                        | A second send history with its own `RETRY` backoff and window, and its database scope                   | Not adopted     |
+| `.../src/dispatcher/contract.ts`                                                                                                                                                                              | Demo vocabulary, `DEMO_TENANT_ID` and hard-coded company ids                                            | Not adopted     |
+| `apps/shell-super-app/api/email/`, wired in `api/index.ts` and `api/shell-transport.ts`                                                                                                                       | `POST /email/dispatch` (bearer secret), which runs a send batch, and a second Read of what was sent     | Not adopted     |
+| `scripts/email-dispatch-trigger.mts`, started by `scripts/zerops/outbox-host-startup.mts`, configured by `app-host.mts`                                                                                       | The send scheduler: calls that endpoint every 10 seconds                                                | Not adopted     |
+| `scripts/demo/email-dispatcher/`, started by `scripts/demo/up.sh`                                                                                                                                             | Local send loop, every 2 seconds by default                                                             | Not adopted     |
+| `.../src/{receipt-api,receipt-client}.ts`                                                                                                                                                                     | The public contract and client of that second Read                                                      | Not adopted     |
+| Receipt views in `verticals/{merchandise,finance-billing,facility-operations}`; the order e-mails route of `akros-storefront`                                                                                 | Consumers of that Read                                                                                  | Not adopted     |
+| `packages/core-runtime/src/db/email-schema.ts`, the five `demo_email` migrations, the `demo_email` entries in `scripts/postgres/runtime-role-bootstrap.mts` and `scripts/application-migration-inventory.mts` | The send ledger schema inside Core                                                                      | Not adopted     |
+| `demo_email.pending_deliveries()` (final form in migration `20261116002959_email-delivery-company-key`)                                                                                                       | A `SECURITY DEFINER` function that reads other owners' tables across tenants and decides what is due    | Not adopted     |
 
 ### Owner inputs the demo took without a public contract
 
@@ -91,13 +98,13 @@ Communications approves three message types today, all of Commerce Portal Auth. 
 inputs has an approved message type or a published source contract, and D22 does not add one. A
 missing or unavailable owner contract stops the message; it is never replaced by a private read.
 
-| Demo message       | Private data it read                                                               | What its owner would have to publish first                                                   |
-| ------------------ | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Order status       | `demo_merchandise.orders`                                                          | An Order occurrence and recipient Read (D34, not activated)                                  |
-| Rent reminder      | `finance_billing.finance_states`, `core.legal_entities`                            | A Billing occurrence and recipient Read (not activated)                                      |
-| Agenda notice      | `facility_operations.agenda_states`, `core.principal_auth_bindings`, `auth."user"` | The agenda owner's occurrence and recipient Read                                             |
-| Storefront inquiry | `work_tasks.work_states`                                                           | The inquiry owner's occurrence and a configured staff inbox                                  |
-| Staff invitation   | `core.person_invitations`, `auth."user"`, `auth.verification` (reads the token)    | A Core or staff Auth release contract. This is not the Commerce invitation of #1661 to #1665 |
+| Demo message       | Private data it read                                                                                      | What its owner would have to publish first                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Order status       | `demo_merchandise.orders`                                                                                 | An Order occurrence and recipient Read (D34, not activated)                                  |
+| Rent reminder      | `finance_billing.finance_states`, `core.legal_entities`                                                   | A Billing occurrence and recipient Read (not activated)                                      |
+| Agenda notice      | `facility_operations.agenda_states`, `core.principal_auth_bindings`, `auth."user"`, `core.legal_entities` | The agenda owner's occurrence and recipient Read                                             |
+| Storefront inquiry | `work_tasks.work_states`                                                                                  | The inquiry owner's occurrence and a configured staff inbox                                  |
+| Staff invitation   | `core.person_invitations`, `auth."user"`, `auth.verification` (reads the token), `core.legal_entities`    | A Core or staff Auth release contract. This is not the Commerce invitation of #1661 to #1665 |
 
 Provider evidence belongs to exactly one Delivery Attempt (`tenantId`, `intentId`, `attemptId` in
 `MessageHandoffResult` and `ProviderObservationInput`). Technical correlation data that a later D22
@@ -105,11 +112,22 @@ issue stores supports that history; it is not a second history and never approve
 
 ### Boundary guard
 
-`scripts/tests/email-delivery-transport-boundary.test.mts` (`pnpm test:scripts`, CI Repository
-Tooling gate) pins the package's dependencies, exports, source modules and every imported name. It
-fails on a database or queue client, an owner package, a new module such as a planner or ledger, a
-persistence or queue capability of Effect, and a computed load. It does not judge logic written
-inside a reviewed module; review does.
+Two script tests (`pnpm test:scripts`, CI Repository Tooling gate):
+
+- `scripts/tests/email-delivery-transport-boundary.test.mts` pins the package: its manifest
+  (dependencies, exports, scripts, no `bin`), its top level entries, its source modules, every
+  imported name with the members taken from it, and the runtime globals the modules name. A database
+  or queue client, an owner package, a planner or ledger module, `Effect.retry` or a forked loop,
+  `fetch`, a timer, a `Map` or a computed load fails it.
+- `scripts/tests/communications-core-absence.test.mts` pins who depends on the package (Commerce
+  Customer Context and Communications), that no other workspace package or script loads it by name or
+  path, and that production Communications sources import its types only. A real adapter has to change
+  this on purpose.
+
+The limits: both read names, not behaviour. They do not see logic built from reviewed names (a loop,
+a recursion, a second request through the injected client's own methods, state in a plain object), a
+send built on another mail library or a bare HTTP call anywhere else, or a database function in a
+migration. Review judges those.
 
 ## SMTP and Cloudflare transports from the demo (#1614)
 
