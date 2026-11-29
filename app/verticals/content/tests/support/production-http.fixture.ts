@@ -4,6 +4,7 @@ import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import type { Scope } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
 import { Reactivity } from 'effect/reactivity';
@@ -51,7 +52,7 @@ const serveComposition = Effect.fnUntraced(function* serveComposition(document: 
 });
 
 /** The production assembly over this environment's database and SpiceDB, trusting the test gateway key. */
-export const mountContent = Effect.fnUntraced(function* mountContent(makeRuntime: typeof makeContentApiRuntime) {
+const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentApiRuntime) {
   const { document, revision } = yield* publishComposition();
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
@@ -133,21 +134,42 @@ export const mountContent = Effect.fnUntraced(function* mountContent(makeRuntime
         await runtime.handler(new Request(`${ORIGIN}${path}`, { body: encodeJson(body), headers, method: 'POST' })),
     );
     const text = yield* Effect.promise(async () => await response.text());
-    const decoded = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(text);
+    // A request the transport itself refuses carries no body.
+    const decoded = text === '' ? null : yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(text);
     return { body: decoded, status: response.status, text };
   });
-  const post = (
-    principal: Principal,
-    action: string,
-    body: Schema.Json,
-    idempotencyKey: string | null = randomUUID(),
-  ) => send(principal, `/content/actions/${action}`, body, idempotencyKey);
-  /** One governed read; a read carries no idempotency key. */
-  const read = (principal: Principal, name: string, body: Schema.Json) => send(principal, `/reads/${name}`, body, null);
+  const post: MountedContent['post'] = (principal, action, body, idempotencyKey = randomUUID()) =>
+    send(principal, `/content/actions/${action}`, body, idempotencyKey).pipe(Effect.orDie);
+  const read: MountedContent['read'] = (principal, name, body) =>
+    send(principal, `/reads/${name}`, body, null).pipe(Effect.orDie);
   return { fixture, post, read };
 });
 
-export type MountedContent = Effect.Success<ReturnType<typeof mountContent>>;
+type LiveFixture = Effect.Success<ReturnType<typeof makeLiveOperationFixture>>;
+
+export interface ContentResponse {
+  readonly body: unknown;
+  readonly status: number;
+  readonly text: string;
+}
+
+export interface MountedContent {
+  readonly fixture: Pick<LiveFixture, 'legalEntityId' | 'manager' | 'reader' | 'tenantId'>;
+  /** One Action; a fresh idempotency key unless one, or none (`null`), is named. */
+  readonly post: (
+    principal: Principal,
+    action: string,
+    body: Schema.Json,
+    idempotencyKey?: string | null,
+  ) => Effect.Effect<ContentResponse>;
+  /** One governed read; a read carries no idempotency key. */
+  readonly read: (principal: Principal, name: string, body: Schema.Json) => Effect.Effect<ContentResponse>;
+}
+
+export const mountContent = (
+  makeRuntime: typeof makeContentApiRuntime,
+): Effect.Effect<MountedContent, never, Layer.Success<typeof nativeServices> | Scope.Scope> =>
+  mount(makeRuntime).pipe(Effect.orDie);
 
 /** The decoded body of a response the test expects to have succeeded. */
 export const acceptedBody = <Result extends Schema.ConstraintDecoder<unknown>>(

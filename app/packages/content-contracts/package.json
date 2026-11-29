@@ -6,6 +6,10 @@
   "type": "module",
   "exports": {
     "./content": "./src/domain/content.ts",
+    "./content-history": "./src/apis/content-history.ts",
+    "./content-history/client": "./src/api/content-history-client.ts",
+    "./content-revision-preview": "./src/apis/content-revision-preview.ts",
+    "./content-revision-preview/client": "./src/api/content-revision-preview-client.ts",
     "./document": "./src/document/document.ts",
     "./document/block": "./src/document/block.ts",
     "./document/inline": "./src/document/inline.ts",
@@ -34,6 +38,7 @@
   "dependencies": {
     "@app/catalog-selection-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
+    "@app/shared-contracts": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",
     "effect": "4.1.4"
   },
@@ -44,7 +49,7 @@
   },
   "ontosContractOwner": {
     "appId": "content",
-    "moduleApis": [],
+    "moduleApis": ["content-history", "content-revision-preview"],
     "moduleId": "commerce.content",
     "packageName": "@app/content"
   },

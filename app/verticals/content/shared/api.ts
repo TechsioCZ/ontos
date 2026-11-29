@@ -9,6 +9,8 @@ import { identity } from 'effect';
 
 // <generated-governed-http-api-imports>
 import { ChangeSelectionActionApi } from './apis/change-selection-action.ts';
+import { ContentHistoryApi } from '@app/content-contracts/content-history';
+import { ContentRevisionPreviewApi } from '@app/content-contracts/content-revision-preview';
 import { CreateContentActionApi } from './apis/create-content-action.ts';
 import { CreateVariantActionApi } from './apis/create-variant-action.ts';
 import { PublishRevisionActionApi } from './apis/publish-revision-action.ts';
@@ -41,6 +43,8 @@ export const contentApi = HttpApi.make('ContentApi')
   .addHttpApi(contentFoundationApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ChangeSelectionActionApi)
+  .addHttpApi(ContentHistoryApi)
+  .addHttpApi(ContentRevisionPreviewApi)
   .addHttpApi(CreateContentActionApi)
   .addHttpApi(CreateVariantActionApi)
   .addHttpApi(PublishRevisionActionApi)

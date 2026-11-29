@@ -10,13 +10,15 @@ import { auditsWithOutcome, makeContentActions } from '../support/actions.fixtur
 import type { DraftTarget } from '../support/model.fixture.ts';
 import { contentModel, draftPayload } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices, nextId, principalId } from '../support/persistence.fixture.ts';
-import { BINDING_TOPIC, PUBLICATION_TOPIC, publicationModel } from '../support/publication.fixture.ts';
-import type { PublicationModel } from '../support/publication.fixture.ts';
+import { BINDING_TOPIC, PUBLICATION_TOPIC, publicationReads } from '../support/publication.fixture.ts';
 
 /** The Content of one new Tenant, as the Actions store it. */
 const newModel = Effect.fnUntraced(function* newModel() {
-  return publicationModel(contentModel(yield* makeContentActions(), yield* makeContentDatabase()));
+  const model = contentModel(yield* makeContentActions(), yield* makeContentDatabase());
+  return { ...model, ...publicationReads(model) };
 });
+
+type PublicationModel = Effect.Success<ReturnType<typeof newModel>>;
 
 type Document = typeof saveRevisionAction.descriptor.payloadSchema.Encoded.document;
 

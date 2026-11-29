@@ -34,6 +34,8 @@ import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLiv
 
 // <generated-governed-http-handler-imports>
 import { changeSelectionActionApiLive } from './change-selection-action-server.ts';
+import { contentHistoryReadApiLive } from './content-history-read-server.ts';
+import { contentRevisionPreviewReadApiLive } from './content-revision-preview-read-server.ts';
 import { createContentActionApiLive } from './create-content-action-server.ts';
 import { createVariantActionApiLive } from './create-variant-action-server.ts';
 import { publishRevisionActionApiLive } from './publish-revision-action-server.ts';
@@ -150,6 +152,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   contentReadinessLayer,
   // <generated-governed-http-handler-layers>
   changeSelectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  contentHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  contentRevisionPreviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   createContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createVariantActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   publishRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

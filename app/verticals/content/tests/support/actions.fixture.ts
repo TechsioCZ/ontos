@@ -1,5 +1,11 @@
-import { ActionRuntime, loadDatabaseConnectionPair } from '@app/core-runtime';
-import type { ActionCoreError, ActionRegistration, DomainEventContractMap } from '@app/core-runtime';
+import { ActionRuntime, ReadRuntime, loadDatabaseConnectionPair } from '@app/core-runtime';
+import type {
+  ActionCoreError,
+  ActionRegistration,
+  DomainEventContractMap,
+  ReadCoreError,
+  ReadRegistration,
+} from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
@@ -24,8 +30,35 @@ type LiveFixture = Effect.Success<ReturnType<typeof makeLiveOperationFixture>>;
 export interface ContentActions {
   /** The Core audit, invocation, event and outbox rows of this Tenant, read as the administrator. */
   readonly evidence: ReturnType<LiveFixture['evidence']>;
+  /** The next Action commits, but its caller learns nothing about the outcome. */
+  readonly loseNextAcknowledgement: () => void;
   /** The Principal every Action and read of this fixture runs as. */
   readonly principalId: string;
+  /** Runs one governed read as the fixture's manager, through Core's read runtime. */
+  readonly read: <
+    InputSchema extends Schema.ConstraintDecoder<unknown>,
+    ResultSchema extends Schema.ConstraintDecoder<unknown>,
+    Owner extends string,
+    Services,
+    HandlerError,
+    Requirements,
+    DomainErrorSchema extends Schema.ConstraintDecoder<{ readonly _tag: string }>,
+  >(
+    registration: ReadRegistration<
+      InputSchema,
+      ResultSchema,
+      Owner,
+      Services,
+      HandlerError,
+      Requirements,
+      DomainErrorSchema
+    >,
+    input: InputSchema['Encoded'],
+  ) => Effect.Effect<
+    ResultSchema['Type'],
+    ReadCoreError | DomainErrorSchema['Type'],
+    Exclude<Requirements, Layer.Success<LiveFixture['layer']>> | SecureRandom.SecureRandom
+  >;
   /** Runs one Action as the fixture's manager. A fresh idempotency key unless a retry names one. */
   readonly run: <
     PayloadSchema extends Schema.ConstraintDecoder<unknown>,
@@ -88,9 +121,21 @@ const acquireContentActions = Effect.fn('ContentTest.actions')(function* content
         transport: { correlationId: 'content-action-tests', idempotencyKey: key },
       });
     }).pipe(Effect.provide(fixture.layer));
+  const read: ContentActions['read'] = (registration, input) =>
+    Effect.gen(function* runContentRead() {
+      const runtime = yield* ReadRuntime;
+      return yield* runtime.runRead({
+        input,
+        principal: fixture.manager,
+        registration,
+        transport: { correlationId: 'content-read-tests', targetModuleKey: 'commerce.content' },
+      });
+    }).pipe(Effect.provide(fixture.layer));
   const actions: ContentActions = {
     evidence: fixture.evidence(admin.executor),
+    loseNextAcknowledgement: () => fixture.faultNextTransaction('lost-ack'),
     principalId: fixture.manager.principalId,
+    read,
     run,
     tenantId: fixture.tenantId,
   };

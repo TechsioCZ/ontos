@@ -5,13 +5,15 @@ import { inspect } from 'node:util';
 import { makeContentActions } from '../support/actions.fixture.ts';
 import { contentModel } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
-import { publicationModel } from '../support/publication.fixture.ts';
-import type { PublicationModel } from '../support/publication.fixture.ts';
+import { publicationReads } from '../support/publication.fixture.ts';
 
 /** The Content of one new Tenant, as the Actions store it. */
 const newModel = Effect.fnUntraced(function* newModel() {
-  return publicationModel(contentModel(yield* makeContentActions(), yield* makeContentDatabase()));
+  const model = contentModel(yield* makeContentActions(), yield* makeContentDatabase());
+  return { ...model, ...publicationReads(model) };
 });
+
+type PublicationModel = Effect.Success<ReturnType<typeof newModel>>;
 
 /*
  * The #1451 scenarios over what the Content Actions store, decided by the resolution rules every later read uses.

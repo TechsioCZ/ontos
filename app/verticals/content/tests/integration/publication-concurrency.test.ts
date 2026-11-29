@@ -5,13 +5,15 @@ import { StaleRevision, StaleVersion } from '../../shared/content-errors.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
 import { contentModel } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices, nextId } from '../support/persistence.fixture.ts';
-import { publicationModel } from '../support/publication.fixture.ts';
-import type { PublicationModel } from '../support/publication.fixture.ts';
+import { publicationReads } from '../support/publication.fixture.ts';
 
 /** The Content of one new Tenant, as the Actions store it. */
 const newModel = Effect.fnUntraced(function* newModel() {
-  return publicationModel(contentModel(yield* makeContentActions(), yield* makeContentDatabase()));
+  const model = contentModel(yield* makeContentActions(), yield* makeContentDatabase());
+  return { ...model, ...publicationReads(model) };
 });
+
+type PublicationModel = Effect.Success<ReturnType<typeof newModel>>;
 
 /*
  * Real concurrent Actions on native PostgreSQL: every contender runs its own transaction under the runtime role. The

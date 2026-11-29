@@ -4,7 +4,11 @@
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { changeSelectionAction } from './src/actions/change-selection.action.ts';
+import { ContentHistoryApi } from '@app/content-contracts/content-history';
+import { contentHistoryRead } from './src/api/content-history.read.ts';
 import { contentResourceDescriptor } from './shared/resources/content.ts';
+import { ContentRevisionPreviewApi } from '@app/content-contracts/content-revision-preview';
+import { contentRevisionPreviewRead } from './src/api/content-revision-preview.read.ts';
 import { contentRevisionResourceDescriptor } from './shared/resources/content-revision.ts';
 import { contentVariantResourceDescriptor } from './shared/resources/content-variant.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
@@ -43,6 +47,8 @@ export const contentManifest = defineOntosModuleManifest({
     ],
     api: {
       // <generated-module-manifest-apis>
+      'content-history': ContentHistoryApi,
+      'content-revision-preview': ContentRevisionPreviewApi,
       // </generated-module-manifest-apis>
     },
     components: {
@@ -52,6 +58,12 @@ export const contentManifest = defineOntosModuleManifest({
     events: [],
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      { apiKey: 'content-history', operationKey: 'contentHistory.execute', registration: contentHistoryRead },
+      {
+        apiKey: 'content-revision-preview',
+        operationKey: 'contentRevisionPreview.execute',
+        registration: contentRevisionPreviewRead,
+      },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [

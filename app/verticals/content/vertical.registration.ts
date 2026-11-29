@@ -5,6 +5,8 @@ import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { contentManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
 import { changeSelectionAction } from './src/actions/change-selection.action.ts';
+import { contentHistoryRead } from './src/api/content-history.read.ts';
+import { contentRevisionPreviewRead } from './src/api/content-revision-preview.read.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
 import { publishRevisionAction } from './src/actions/publish-revision.action.ts';
@@ -28,6 +30,8 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'content-history': () => import('@app/content-contracts/content-history/client'),
+      'content-revision-preview': () => import('@app/content-contracts/content-revision-preview/client'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -54,6 +58,8 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    contentHistoryRead,
+    contentRevisionPreviewRead,
     // </generated-module-registration-reads>
   ],
 });

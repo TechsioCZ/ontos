@@ -1,9 +1,20 @@
+import { ContentHistoryResponseSchema } from '@app/content-contracts/content-history';
+import { ContentRevisionPreviewResponseSchema } from '@app/content-contracts/content-revision-preview';
 import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
-import { Effect } from 'effect';
+import { PgClient } from '@effect/sql-pg';
+import { Context, Effect, Layer } from 'effect';
+import type { Redacted, Schema } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
+import { RecordKeySchema, TenantIdSchema } from '../../../../packages/core-runtime/src/access/ids.ts';
 import { makeTestTenantRoleAccess } from '../../../../packages/core-runtime/src/testing/tenant-access-roles.ts';
+import {
+  insertAssignment,
+  insertRoleWithCells,
+  tenantScopeIdOf,
+} from '../../../../packages/core-runtime/tests/support/access-scenarios/scenario.ts';
 import { makeContentApiRuntime } from '../../api/index.ts';
 import {
   CreateContentResultSchema,
@@ -15,8 +26,9 @@ import {
 import { acceptedBody, mountContent, nativeServices } from '../support/production-http.fixture.ts';
 
 /*
- * Publication permissions over the module's production HTTP assembly with real SpiceDB decisions: edit and publish
- * are granted and revoked separately, and one Principal may hold both without any second approver.
+ * Publication, preview and history permissions over the module's production HTTP assembly with real SpiceDB
+ * decisions. Each permission is granted and ended separately; one Principal may hold edit and publish without any
+ * second approver.
  */
 
 const EDIT_KEYS = [
@@ -25,6 +37,52 @@ const EDIT_KEYS = [
   'commerce.content.revision.save',
 ] as const;
 const PUBLICATION_KEYS = ['commerce.content.publication.publish', 'commerce.content.publication.withdraw'] as const;
+const PREVIEW_KEY = 'commerce.content.revision.preview';
+const HISTORY_KEY = 'commerce.content.history.read';
+
+/**
+ * A role granting the preview of the named variants only, written as the access-admin API stores a restricted one; the
+ * next role change of the Tenant projects it into SpiceDB.
+ */
+const insertTargetedPreviewRole = Effect.fn('ContentTest.targetedPreview')(function* targetedPreview(input: {
+  readonly adminConnectionString: Redacted.Redacted;
+  readonly principalId: string;
+  readonly tenantId: string;
+  readonly variantIds: readonly [string, ...string[]];
+}) {
+  const admin = Context.get(
+    yield* Layer.build(PgClient.layer({ url: input.adminConnectionString }).pipe(Layer.provide(Reactivity.layer))),
+    PgClient.PgClient,
+  );
+  const tenantId = TenantIdSchema.make(input.tenantId);
+  const scopeId = yield* tenantScopeIdOf(admin, tenantId);
+  const [catalog] = yield* admin<{ readonly catalog_snapshot_id: string }>`
+    select catalog_snapshot_id from core.access_role_revisions where tenant_id = ${input.tenantId} limit 1`;
+  const [roleId, roleRevisionId, incarnationId] = [randomUUID(), randomUUID(), randomUUID()];
+  yield* insertRoleWithCells(admin, tenantId, {
+    capabilityKeys: [PREVIEW_KEY],
+    catalogSnapshotId: catalog?.catalog_snapshot_id ?? '',
+    createdBy: input.principalId,
+    roleId,
+    roleRevisionId,
+    scopeId,
+    selector: {
+      _tag: 'targets',
+      recordKeys: [
+        RecordKeySchema.make(input.variantIds[0]),
+        ...input.variantIds.slice(1).map((variantId) => RecordKeySchema.make(variantId)),
+      ],
+    },
+  });
+  yield* insertAssignment(admin, tenantId, {
+    assignedBy: input.principalId,
+    incarnationId,
+    principalId: input.principalId,
+    roleId,
+    roleRevisionId,
+    scopeId,
+  });
+});
 
 describe('Content publication over the production HTTP assembly', () => {
   it.live(
@@ -99,6 +157,134 @@ describe('Content publication over the production HTTP assembly', () => {
         ]);
         const foreign = yield* post(manager, 'publish-revision', { ...publication, revisionId: randomUUID() });
         expect(foreign.status, foreign.text).toBe(404);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '1451-R8 shows a preview and the history only to a currently authorised reader, bound to the exact record',
+    () =>
+      Effect.gen(function* reads() {
+        const { fixture, post, read } = yield* mountContent(makeContentApiRuntime);
+        const { manager, reader, tenantId } = fixture;
+        const target = yield* environmentTestAccessTarget;
+        yield* grantTestTenantRoleAccess({
+          ...target,
+          holders: [{ capabilityKeys: [...EDIT_KEYS, ...PUBLICATION_KEYS], principalId: manager.principalId }],
+          legalEntityIds: [fixture.legalEntityId],
+          tenantId,
+        });
+        const roles = yield* makeTestTenantRoleAccess({
+          ...target,
+          legalEntityIds: [fixture.legalEntityId],
+          principalId: manager.principalId,
+          tenantId,
+        });
+
+        /** A new variant of a Content with one saved draft carrying a private note. */
+        const draft = Effect.fn('ContentTest.draft')(function* draft(contentId: string, language: string) {
+          const { variantId } = yield* acceptedBody(
+            CreateVariantResultSchema,
+            yield* post(manager, 'create-variant', { contentId, language, scope: { kind: 'TENANT' } }),
+          );
+          const { revisionId } = yield* acceptedBody(
+            SaveRevisionResultSchema,
+            yield* post(manager, 'save-revision', {
+              contentId,
+              document: { blocks: [], title: `Koncept ${language}` },
+              editorialNote: `Poznámka ${language}`,
+              variantId,
+            }),
+          );
+          return { contentId, revisionId, variantId };
+        });
+        const newContent = Effect.gen(function* newContent() {
+          const created = yield* post(manager, 'create-content', { internalName: 'Page', kind: 'PAGE' });
+          return (yield* acceptedBody(CreateContentResultSchema, created)).contentId;
+        });
+        const contentId = yield* newContent;
+        const czech = yield* draft(contentId, 'cs');
+        const german = yield* draft(contentId, 'de');
+        const elsewhere = yield* draft(yield* newContent, 'cs');
+
+        const preview = (input: Schema.Json) => read(manager, 'content-revision-preview', input);
+        const history = (input: Schema.Json) => read(manager, 'content-history', input);
+        const statusAndNoText = (response: Effect.Success<ReturnType<typeof preview>>) => {
+          expect(response.text).not.toContain('Koncept');
+          expect(response.text).not.toContain('Poznámka');
+          return response.status;
+        };
+
+        // Editing and publishing grant neither read, and a missing record is refused like an existing one.
+        const missing = { contentId, revisionId: randomUUID(), variantId: randomUUID() };
+        expect(
+          (yield* Effect.all([preview(czech), preview(missing), history({ contentId })], { concurrency: 1 })).map(
+            statusAndNoText,
+          ),
+        ).toEqual([403, 403, 403]);
+
+        const previewer = yield* roles.capabilityRole([PREVIEW_KEY]);
+        yield* previewer.grant();
+        const shown = yield* acceptedBody(ContentRevisionPreviewResponseSchema, yield* preview(czech));
+        expect(shown).toMatchObject({
+          publication: { state: 'NEVER_PUBLISHED', version: 0 },
+          revision: { document: { title: 'Koncept cs' }, editorialNote: 'Poznámka cs' },
+          status: 'PREVIEW',
+        });
+        const outsideTheChain = yield* Effect.forEach(
+          [
+            { ...czech, revisionId: german.revisionId },
+            { ...czech, revisionId: elsewhere.revisionId },
+            { ...czech, contentId: elsewhere.contentId },
+            missing,
+          ],
+          preview,
+          { concurrency: 1 },
+        );
+        expect(outsideTheChain.map(statusAndNoText)).toEqual([404, 404, 404, 404]);
+        expect((yield* preview({ ...czech, latest: true })).status).toBe(400);
+        expect(statusAndNoText(yield* read(reader, 'content-revision-preview', czech))).toBe(403);
+
+        // The identical request is refused as soon as the permission is ended.
+        yield* previewer.revoke();
+        expect(statusAndNoText(yield* preview(czech))).toBe(403);
+
+        const historian = yield* roles.capabilityRole([HISTORY_KEY]);
+        yield* historian.grant();
+        yield* acceptedBody(
+          PublishRevisionResultSchema,
+          yield* post(manager, 'publish-revision', { ...czech, expectedPublicationVersion: 0 }),
+        );
+        const listed = yield* history({ contentId });
+        expect(statusAndNoText(listed)).toBe(200);
+        expect((yield* acceptedBody(ContentHistoryResponseSchema, listed)).events).toEqual([
+          expect.objectContaining({
+            kind: 'PUBLISHED',
+            principalId: manager.principalId,
+            revisionId: czech.revisionId,
+            type: 'PUBLICATION',
+          }),
+        ]);
+        expect((yield* history({ contentId: randomUUID() })).status).toBe(404);
+        yield* historian.revoke();
+        expect((yield* history({ contentId })).status).toBe(403);
+
+        // A preview permission for one variant opens that variant only, and never another's revision through it.
+        yield* insertTargetedPreviewRole({
+          adminConnectionString: target.adminConnectionString,
+          principalId: manager.principalId,
+          tenantId,
+          variantIds: [czech.variantId],
+        });
+        yield* grantTestTenantRoleAccess({
+          ...target,
+          holders: [{ capabilityKeys: ['commerce.content.content.create'], principalId: reader.principalId }],
+          legalEntityIds: [fixture.legalEntityId],
+          tenantId,
+        });
+        expect((yield* preview(czech)).status).toBe(200);
+        expect(statusAndNoText(yield* preview(german))).toBe(403);
+        expect(statusAndNoText(yield* preview({ ...czech, revisionId: german.revisionId }))).toBe(404);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

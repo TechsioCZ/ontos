@@ -805,6 +805,9 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../core-runtime
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../shared-contracts
       '@app/storefront-registry-contracts':
         specifier: workspace:*
         version: link:../storefront-registry-contracts
