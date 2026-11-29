@@ -77,16 +77,18 @@ export const stockAlignment = (onHand: number, target: number, staffDelta: numbe
       ) {
         return Option.none();
       }
-      const staffFirst = delta !== 0 && applyStockDelta(onHand, delta) < 0;
-      const first = staffFirst ? staffDelta : delta;
-      const last = staffFirst ? delta : staffDelta;
-      const selected = exactStockStep(onHand, first).pipe(Option.flatMap((balance) => exactStockStep(balance, last)));
-      const aggregate = exactStockStep(aggregateOnHand, first).pipe(
-        Option.flatMap((balance) => exactStockStep(balance, last)),
-      );
-      return Option.exists(selected, (final) => final === target) && Option.isSome(aggregate)
-        ? Option.some({ delta, staffFirst })
-        : Option.none();
+      for (const staffFirst of [false, true]) {
+        const first = staffFirst ? staffDelta : delta;
+        const last = staffFirst ? delta : staffDelta;
+        const selected = exactStockStep(onHand, first).pipe(Option.flatMap((balance) => exactStockStep(balance, last)));
+        const aggregate = exactStockStep(aggregateOnHand, first).pipe(
+          Option.flatMap((balance) => exactStockStep(balance, last)),
+        );
+        if (Option.exists(selected, (final) => final === target) && Option.isSome(aggregate)) {
+          return Option.some({ delta, staffFirst });
+        }
+      }
+      return Option.none();
     }),
   );
 export const isQuantityMultipleOf = (quantity: number, step: number): boolean =>

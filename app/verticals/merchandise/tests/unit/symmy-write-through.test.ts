@@ -1304,6 +1304,44 @@ for (const form of ['product', 'variant'] as const) {
     );
   });
 
+  it.live(`${form}: posts staff first when only that order preserves the parent precision`, () => {
+    const ledger = merchandiseLedger(1, 'RECEIPT');
+    ledger.state.balance = 10_000_000_000.00001;
+    ledger.state.loseReplies = false;
+    const { network, state, writes } = owners(ledger.route);
+    state.amount = '1.000002';
+    state.park = false;
+    state.wms = form === 'product';
+    state.terminal = 'APPLIED';
+    const messages: string[] = [];
+    return Effect.gen(function* precisionPostingOrder() {
+      yield* pinTestDocument;
+      yield* stockFormMount(form, ledger, messages, false, true)();
+      yield* acted(() => typeField(form === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '0,000001'));
+      yield* acted(() => submitStockForm(form));
+      yield* networkIdle;
+      expect(writes.map(({ path }) => path)).toEqual(state.wms ? [receipt.path] : [grantStock.path, importStock.path]);
+      expect(ledger.attempts).toMatchObject([
+        { payload: { command: { delta: 0.000001, reason: 'RECEIPT', variantId: 'v1' } } },
+        { payload: { command: { delta: 0.000002, reason: 'ADJUSTMENT', variantId: 'v1' } } },
+      ]);
+      expect(ledger.receipts.size).toBe(2);
+      expect(ledger.state.variantBalance).toBe(1.000003);
+      expect(state.amount).toBe('1.000003');
+      expect(ledger.state.balance).toBe(10_000_000_000.000013);
+      expect(messages).toHaveLength(1);
+      expect(durableDraft(formKey(form))).toBeUndefined();
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          unmountAll();
+          clearDraft(formKey(form));
+        }),
+      ),
+    );
+  });
+
   for (const local of [false, true]) {
     it.live(
       `${form} (${local ? 'local' : 'Symmy'}): refuses an unrepresentable parent before any write and accepts an edited receipt`,
