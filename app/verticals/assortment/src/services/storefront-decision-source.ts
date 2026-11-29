@@ -1,3 +1,4 @@
+import { StorefrontVisibilityProductIdSchema } from '@app/assortment-storefront-contracts/storefront-visibility';
 import type { StorefrontVisibilityProductId } from '@app/assortment-storefront-contracts/storefront-visibility';
 import { assortmentProductClassificationBatchV1Operation } from '@app/catalog/api/assortment-product-classification-batch-v1';
 import type { AssortmentClassificationBatchObservationV1 } from '@app/catalog/api/assortment-product-classification-batch-v1';
@@ -50,6 +51,9 @@ import {
 
 /** One attempt, then one bounded retry when a material proof changed (#694). */
 const MAXIMUM_ATTEMPTS = 2;
+
+/** A target that names no Product, for observing the applicable rules of a request that asks about none. */
+const NO_PRODUCT_ID = StorefrontVisibilityProductIdSchema.make('00000000-0000-0000-0000-000000000000');
 
 /** Owner services over one scoped transaction. */
 export interface StorefrontVisibilityServices {
@@ -608,12 +612,21 @@ const evaluateOnce = Effect.fn('StorefrontVisibility.evaluateOnce')(function* ev
     return Option.some(established.failure);
   }
   const owners = established.success;
-  const references = yield* attemptReferences(storefront, operationTime, owners, productIds);
+  // The applicable rules do not depend on the Product, so a page without one is held to the same configuration.
+  const observedIds = productIds.length === 0 ? [NO_PRODUCT_ID] : productIds;
+  const references = yield* attemptReferences(storefront, operationTime, owners, observedIds);
   const observed = yield* observeCandidates(context, owners, references);
   const [firstSet] = observed.sets;
   // No applicable rule at all is Assortment Missing Configuration, whatever the Product: the request fails whole.
   if (firstSet === undefined || firstSet.candidates.length === 0) {
     return yield* unavailable('No Current Assortment visibility configuration applies in this context');
+  }
+  if (productIds.length === 0) {
+    return Option.some<StorefrontVisibilityAnswer>({
+      disclosableProductIds: [],
+      kind: 'EVALUATED',
+      marketId: owners.marketResourceId,
+    });
   }
   const categoryMaterial = firstSet.candidates.some(({ selector }) => selector.kind === 'CATEGORY');
   const classified = yield* classify(context, operationTime, productIds);

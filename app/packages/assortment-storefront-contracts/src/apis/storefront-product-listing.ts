@@ -14,8 +14,8 @@ import {
 
 export const StorefrontProductListingRequestSchema = Schema.Struct({
   marketId: Schema.optionalKey(StorefrontVisibilityMarketIdSchema),
+  /** Empty asks only whether the request itself can be answered: its Market and visibility configuration. */
   productIds: Schema.Array(StorefrontVisibilityProductIdSchema).check(
-    Schema.isMinLength(1),
     Schema.isMaxLength(STOREFRONT_VISIBILITY_PRODUCT_MAXIMUM),
     Schema.makeFilter((ids) => (new Set(ids).size === ids.length ? undefined : 'Products must be unique')),
   ),

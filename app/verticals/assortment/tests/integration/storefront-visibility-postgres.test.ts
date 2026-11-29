@@ -100,8 +100,16 @@ it.live('discloses only finally revalidated ELIGIBLE Products and records detail
       yield* fixture.bind({ effect: 'ALLOW', market: randomUUID() });
       expect(yield* refusalOf(listing(fixture, options, all))).toBe('UNAVAILABLE');
       expect(yield* refusalOf(detail(fixture, options, shown))).toBe('UNAVAILABLE');
+      expect(yield* refusalOf(listing(fixture, options, []))).toBe('UNAVAILABLE');
 
       yield* fixture.bind({ effect: 'ALLOW' });
+      // A page without a Product is answered for the same Market, once the request itself is verified.
+      expect(yield* listing(fixture, options, [])).toEqual({
+        channel: 'B2C',
+        disclosableProductIds: [],
+        marketId: fixture.marketId,
+        outcome: 'EVALUATED',
+      });
       yield* fixture.bind({ effect: 'DENY', selector: { productId: denied } });
       yield* fixture.bind({ effect: 'DENY', market: fixture.marketId, selector: { productId: marketDenied } });
       yield* fixture.bind({
@@ -304,9 +312,10 @@ it.live('refuses every request whose requester, owners or configuration cannot b
       expect(yield* detail(fixture, worldOf(ownerWorld({ marketOutcome: 'MARKET_SELECTION_REQUIRED' })), id)).toEqual({
         outcome: 'MARKET_SELECTION_REQUIRED',
       });
-      expect(yield* listing(fixture, worldOf(ownerWorld({ marketOutcome: 'MARKET_NOT_ACTIVE' })), [id])).toEqual({
-        outcome: 'MARKET_UNAVAILABLE',
-      });
+      const closedMarket = worldOf(ownerWorld({ marketOutcome: 'MARKET_NOT_ACTIVE' }));
+      for (const page of [[id], []]) {
+        expect(yield* listing(fixture, closedMarket, page)).toEqual({ outcome: 'MARKET_UNAVAILABLE' });
+      }
 
       // A relayed person or customer, or a request without a verified Storefront, is never a Guest.
       const context = visibilityContext(fixture, worldOf(ownerWorld()));
