@@ -4,6 +4,8 @@ import type { PricingOwnerMaterialEvidenceFenceGateway } from '../../src/integra
 import { executeQuantityPreparationWithAuthorization } from '@app/catalog/api/quantity-preparation-client';
 import { currentPricingDecisionRead } from '../../src/api/current-pricing-decision.read.ts';
 import { sql } from 'drizzle-orm';
+import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
+import { isSqlError } from 'effect/sql/SqlError';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { pricingRegistration } from '../../vertical.registration.ts';
 import { CurrentPricingDecisionSubjectAuthority } from '../../src/services/current-pricing-decision-subject-authority.service.ts';
@@ -49,13 +51,15 @@ import {
   DatabaseConfig,
   ReadRuntime,
   makeReadRuntimeLive,
+  decodeDatabaseDriverFailure,
+  findPostgresFailure,
   OntosModuleDeploymentContractSchema,
   TenantModuleStateServiceLive,
   TrustedPrincipalContextSchema,
   makeContextPermissionRelationshipMutationLive,
   parseDatabaseConfig,
 } from '@app/core-runtime';
-import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OperationalScope, ReadEvidencePersistenceError, ScopedTransactionExecutor } from '@app/core-runtime';
 import {
   ModuleEntrypointGatewayLive,
   ModuleStateGateLive,
@@ -93,6 +97,7 @@ import { SetSupportedCurrenciesV2PayloadSchema } from '@app/pricing-contracts/do
 import { QuantityTierIdentityKeySchema } from '@app/pricing-contracts/domain/quantity-tier';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import {
+  Cause,
   Clock,
   ConfigProvider,
   Context,
@@ -110,7 +115,7 @@ import {
   Stream,
 } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Cause, Scope, Exit } from 'effect';
+import type { Scope, Exit } from 'effect';
 import { ChildProcess } from 'effect/process';
 import type { ChildProcessSpawner } from 'effect/process';
 import {
@@ -1807,6 +1812,57 @@ export interface PublicPricingReadHarness {
 
 const hasMessage = Schema.is(Schema.Struct({ message: Schema.String }));
 const hasReason = Schema.is(Schema.Struct({ reason: Schema.String }));
+const isDrizzleQueryError = Schema.is(EffectDrizzleQueryError);
+const POSTGRES_SQLSTATE = /^[0-9A-Z]{5}$/u;
+const POSTGRES_IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/u;
+
+/** Read evidence wraps the native INSERT failure; never print its query, parameters or driver message. */
+const readEvidenceFailureMetadata = (failure: ReadEvidencePersistenceError) => {
+  const postgres = Option.getOrUndefined(findPostgresFailure(failure, ({ code }) => POSTGRES_SQLSTATE.test(code)));
+  const driver = Option.getOrUndefined(decodeDatabaseDriverFailure(failure));
+  const original: unknown = failure.cause;
+  const queryCause = isDrizzleQueryError(original) ? original.cause : original;
+  const errors = Cause.isCause(queryCause)
+    ? queryCause.reasons.flatMap((reason) => {
+        if (Cause.isFailReason(reason)) {return [reason.error];}
+        if (Cause.isDieReason(reason)) {return [reason.defect];}
+        return [];
+      })
+    : [queryCause];
+  return {
+    constraint:
+      postgres?.constraint !== undefined && POSTGRES_IDENTIFIER.test(postgres.constraint)
+        ? postgres.constraint
+        : undefined,
+    socketCode: driver?.kind === 'socket' ? driver.code : undefined,
+    sqlReason: errors.find(isSqlError)?.reason._tag,
+    sqlState: postgres?.code,
+    timedOut: original === 'Read evidence persistence timed out',
+  };
+};
+
+const reportReadEvidenceFailure = (
+  failure: ReadEvidencePersistenceError,
+  observation: {
+    readonly attempts: readonly HarnessWholeAttemptObservation[];
+    readonly fences: readonly HarnessFenceObservation[];
+    readonly readOrdinal: number;
+    readonly startedAt: bigint;
+  },
+) =>
+  Clock.monotonicTimeNanos.pipe(
+    Effect.flatMap((failedAt) =>
+      Effect.logError('Registered Pricing Read evidence persistence failed', {
+        ...readEvidenceFailureMetadata(failure),
+        attemptKinds: observation.attempts.map(({ kind }) => kind),
+        elapsedMs: Math.round(Number(failedAt - observation.startedAt) / 1_000_000),
+        marketFenceCalls: observation.fences
+          .filter(({ owner }) => owner === 'market')
+          .map(({ failure: fenceFailure, operation }) => ({ operation, rejected: fenceFailure !== undefined })),
+        readOrdinal: observation.readOrdinal,
+      }),
+    ),
+  );
 
 /** Narrows every owner/runtime failure to this harness's one nameable, tagged failure. */
 const confine = <Success, Failure extends { readonly _tag: string }, Requirements>(
@@ -2676,10 +2732,16 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
       Effect.provideContext(Context.merge(callerShell, readContext)),
     );
 
+    let registeredReadCount = 0;
     /** One call through the registered public Read; nothing below the Read boundary is substituted by this method. */
     const runRegisteredRead = Effect.fn('PublicPricingReadHarness.runRegisteredRead')(function* runRegisteredRead(
       request: typeof CurrentPricingDecisionRequestSchema.Type,
     ) {
+      registeredReadCount += 1;
+      const readOrdinal = registeredReadCount;
+      const startedAt = yield* Clock.monotonicTimeNanos;
+      const attemptsBefore = wholeAttempts.length;
+      const fencesBefore = fenceCalls.length;
       return yield* runtime
         .runRead({
           input: request,
@@ -2695,6 +2757,14 @@ const startHarnessEffect = (options: PublicPricingReadHarnessOptions) =>
             makeActiveApplicationCompositionService(Effect.succeed(composition)),
           ),
           Effect.provideContext(Context.merge(callerShell, readContext)),
+          Effect.tapErrorTag('ReadEvidencePersistenceError', (readFailure) =>
+            reportReadEvidenceFailure(readFailure, {
+              attempts: wholeAttempts.slice(attemptsBefore),
+              fences: fenceCalls.slice(fencesBefore),
+              readOrdinal,
+              startedAt,
+            }),
+          ),
         );
     });
 
