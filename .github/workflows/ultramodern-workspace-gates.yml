@@ -641,7 +641,7 @@ jobs:
   # Unit rows that execute public contract fixtures over this run's built outputs wait for the build shards only,
   # never for the Node proof.
   workspace-unit-artifacts:
-    name: ${{ matrix.name }}
+    name: Artifact-dependent unit tests
     needs: [ci-plan, node-artifact-build]
     if: ${{ !cancelled() && needs.ci-plan.result == 'success' && needs.node-artifact-build.result == 'success' && fromJSON(needs.ci-plan.outputs.expected)['workspace-unit-artifacts'] == 'success' }}
     runs-on: ubuntu-24.04

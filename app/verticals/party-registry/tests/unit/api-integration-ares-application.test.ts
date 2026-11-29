@@ -877,7 +877,7 @@ it.layer(
       }).pipe(
         Effect.flip,
         Effect.provideService(FetchHttpClient.Fetch, (url) => {
-          expect(url).toBe(globalThis.location.href);
+          expect(url.toString()).toBe(globalThis.location.href);
           releaseChecks += 1;
           // An unavailable Shell cannot confirm a replacement revision.
           return Promise.resolve(new Response(null, { status: 503 }));

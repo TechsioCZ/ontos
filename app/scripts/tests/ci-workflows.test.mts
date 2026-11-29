@@ -369,6 +369,7 @@ it('leaves no proof, never a failed job, when the candidate proof checkout or lo
 
 it('names skipped integration groups without an unavailable matrix expression', () => {
   const { jobs } = Schema.decodeUnknownSync(GatedJobsSchema)(readGateWorkflow());
+  expect(jobs['workspace-unit-artifacts']?.name).toBe('Artifact-dependent unit tests');
   expect(jobs[SERVICE_INTEGRATION_JOB]?.name).toBe('Prepare integration database');
   expect(jobs[NODE_TOPOLOGY_PROOF_JOB]?.name).toBe('Node topology proof');
   expect(jobs[BROWSER_INTEGRATION_JOB]?.name).toBe('Browser integration');

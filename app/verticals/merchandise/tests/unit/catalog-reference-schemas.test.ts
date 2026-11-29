@@ -1,5 +1,5 @@
 import { expect, it } from 'effect-rstest';
-import { Schema } from 'effect';
+import { Option, Schema } from 'effect';
 import { ApplyUpsertSourceProductCommandSchema } from '../../shared/actions/apply-command.ts';
 import {
   CatalogProductIdReferenceSchema,
@@ -64,9 +64,9 @@ it('preserves historical customer-group attribution and its existing nonempty 20
   expect(groupId).toBe('historic-group-1');
   expect(Schema.encodeSync(CustomerGroupPriceSchema)(decoded)).toEqual(wire);
   for (const field of ['catalogVariantId', 'priceGroupId'] as const) {
-    expect(Schema.decodeUnknownOption(CustomerGroupPriceSchema)({ ...wire, [field]: '' })._tag).toBe('None');
-    expect(Schema.decodeUnknownOption(CustomerGroupPriceSchema)({ ...wire, [field]: 'x'.repeat(201) })._tag).toBe(
-      'None',
-    );
+    expect(Option.isNone(Schema.decodeUnknownOption(CustomerGroupPriceSchema)({ ...wire, [field]: '' }))).toBe(true);
+    expect(
+      Option.isNone(Schema.decodeUnknownOption(CustomerGroupPriceSchema)({ ...wire, [field]: 'x'.repeat(201) })),
+    ).toBe(true);
   }
 });

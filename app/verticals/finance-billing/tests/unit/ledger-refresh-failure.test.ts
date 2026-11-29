@@ -16,8 +16,8 @@ import {
   InvoiceSchema,
   RecordsApi,
   RecordsForbiddenProblemSchema,
+  RecordsInternalProblemSchema,
   RecordsResponseSchema,
-  RecordsUnavailableProblemSchema,
 } from '../../shared/apis/records.ts';
 import type { RecordsRequest, RecordsResponse } from '../../shared/apis/records.ts';
 import { FinanceInvoiceTable } from '../../src/routes/[lang]/finance/invoices-table.tsx';
@@ -57,12 +57,12 @@ const emptyLedger = Schema.decodeSync(RecordsResponseSchema)({
   state: { financialPlanEntries: [], invoices: [] },
 }) satisfies RecordsResponse;
 
-const unavailable = RecordsUnavailableProblemSchema.make({
-  detail: 'Ledger unavailable',
-  retryable: true,
-  status: 503,
-  title: 'Unavailable',
-  type: 'urn:ontos:test:records-unavailable',
+// A terminal read failure maps to unavailable without waiting for the gateway's retryable 503 recovery.
+const ledgerReadFailed = RecordsInternalProblemSchema.make({
+  detail: 'Ledger read failed',
+  status: 500,
+  title: 'Internal Server Error',
+  type: 'urn:ontos:test:records-internal',
 });
 const forbidden = RecordsForbiddenProblemSchema.make({
   detail: 'Ledger access denied',
@@ -162,10 +162,7 @@ const currentLedger = () => {
 };
 
 let query = '';
-let answer: Effect.Effect<
-  RecordsResponse,
-  typeof RecordsUnavailableProblemSchema.Type | typeof RecordsForbiddenProblemSchema.Type
-> = Effect.succeed(emptyLedger);
+let answer: Effect.Effect<RecordsResponse, typeof ledgerReadFailed | typeof forbidden> = Effect.succeed(emptyLedger);
 const reads: RecordsRequest[] = [];
 const OwnerRecordsApi = RecordsApi.prefix('/finance-billing-api');
 const network = browserNetwork(
@@ -290,13 +287,13 @@ it.layer(network, { excludeTestServices: true })('finance ledger after a success
   );
 
   suite.effect('never reports successful emptiness when the refresh is unavailable', () =>
-    Effect.gen(function* transientFailure() {
+    Effect.gen(function* failedRefresh() {
       yield* pinTestDocument;
       yield* preload('ledger-refresh-unavailable');
       const healthy = yield* renderLedger();
       expect(messageOf(healthy.vm.feedback, healthy.html).showsSuccessfulEmpty).toBe(true);
 
-      answer = Effect.fail(unavailable);
+      answer = Effect.fail(ledgerReadFailed);
       yield* acted(() => healthy.vm.reload());
       const { html, vm } = yield* settleRefresh('unavailable refresh');
 
@@ -352,7 +349,7 @@ it.layer(network, { excludeTestServices: true })('finance ledger after a success
       const healthy = yield* renderLedger();
       expect(healthy.vm.invoiceDetail).toEqual({ invoice, state: 'ready' });
 
-      answer = Effect.fail(unavailable);
+      answer = Effect.fail(ledgerReadFailed);
       yield* acted(() => healthy.vm.reload());
       const { vm } = yield* settleRefresh('unavailable detail refresh');
 

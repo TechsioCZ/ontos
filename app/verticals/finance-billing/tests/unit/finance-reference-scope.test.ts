@@ -4,7 +4,7 @@ import {
   ProductRecordSchema,
   RecordsApi as MerchandiseRecordsApi,
   RecordsResponseSchema as MerchandiseRecordsResponseSchema,
-  RecordsUnavailableProblemSchema as MerchandiseUnavailableProblemSchema,
+  RecordsInternalProblemSchema as MerchandiseInternalProblemSchema,
 } from '@app/merchandise/apis/records';
 import type { RecordsRequest as MerchandiseRecordsRequest } from '@app/merchandise/apis/records';
 import {
@@ -28,7 +28,7 @@ import { createElement } from 'react';
 import {
   CustomerListApi,
   CustomerListItemSchema,
-  CustomerListUnavailableProblemSchema,
+  CustomerListInternalProblemSchema,
 } from '../../../party-registry/shared/apis/customer-list.ts';
 import type { CustomerListRequest, CustomerListResponse } from '../../../party-registry/shared/apis/customer-list.ts';
 import { RecordsApi } from '../../shared/apis/records.ts';
@@ -132,11 +132,11 @@ const opportunities = Schema.decodeUnknownSync(OpportunityRecordsResponseSchema)
 const customerReads: CustomerListRequest[] = [];
 const productReads: MerchandiseRecordsRequest[] = [];
 const sessionReads: string[] = [];
-let customersAnswer: Effect.Effect<CustomerListResponse, typeof CustomerListUnavailableProblemSchema.Type> =
+let customersAnswer: Effect.Effect<CustomerListResponse, typeof CustomerListInternalProblemSchema.Type> =
   Effect.succeed({ items: [] });
 let productsAnswer: Effect.Effect<
   typeof MerchandiseRecordsResponseSchema.Type,
-  typeof MerchandiseUnavailableProblemSchema.Type
+  typeof MerchandiseInternalProblemSchema.Type
 > = Effect.succeed(catalog([]));
 let sessionAnswer: Effect.Effect<HttpServerResponse.HttpServerResponse> = Effect.never;
 const sessionResponse = (displayName: string, email: string) =>
@@ -272,14 +272,13 @@ it.layer(network, { excludeTestServices: true })('finance reference caches per v
         legalEntityId: 'b0000000-0000-4000-8000-000000000021',
       });
       customersAnswer = Effect.succeed({ items: [customer(partyC, 'Gama a.s.')] });
+      // Exercise settled reference failures, not the gateway's deploy recovery for retryable 503s.
       productsAnswer = Effect.fail(
-        yield* Schema.decodeUnknownEffect(MerchandiseUnavailableProblemSchema)({
-          _tag: 'RecordsUnavailableProblem',
-          detail: 'catalog unavailable',
-          retryable: true,
-          status: 503,
-          title: 'Catalog unavailable',
-          type: 'https://ontos.dev/problems/records-unavailable',
+        MerchandiseInternalProblemSchema.make({
+          detail: 'Catalog read failed',
+          status: 500,
+          title: 'Internal Server Error',
+          type: 'https://ontos.dev/problems/records-internal',
         }),
       );
       const catalogFailed = yield* renderReferences(catalogScope);
@@ -294,13 +293,11 @@ it.layer(network, { excludeTestServices: true })('finance reference caches per v
         legalEntityId: 'b0000000-0000-4000-8000-000000000022',
       });
       customersAnswer = Effect.fail(
-        yield* Schema.decodeUnknownEffect(CustomerListUnavailableProblemSchema)({
-          _tag: 'CustomerListUnavailableProblem',
-          detail: 'customers unavailable',
-          retryable: true,
-          status: 503,
-          title: 'Customers unavailable',
-          type: 'https://ontos.dev/problems/customer-list-unavailable',
+        CustomerListInternalProblemSchema.make({
+          detail: 'Customer list read failed',
+          status: 500,
+          title: 'Internal Server Error',
+          type: 'https://ontos.dev/problems/customer-list-internal',
         }),
       );
       productsAnswer = Effect.succeed(catalog([]));
