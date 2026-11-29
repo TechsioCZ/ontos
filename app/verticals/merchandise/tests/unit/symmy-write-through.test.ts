@@ -662,6 +662,32 @@ it.live('projects accepted post-effect ERP stock without changing the original a
   }).pipe(Effect.provide(network));
 });
 
+it.live('preserves a four-place WMS issue and rejects excess precision before writing stock or price', () => {
+  const { network, state, writes } = owners();
+  state.wms = true;
+  state.park = false;
+  state.terminal = 'APPLIED';
+  return Effect.gen(function* fractionalIssue() {
+    yield* pinTestDocument;
+    for (const change of [{ stockDelta: -0.0000001 }, { stockOnHand: '11.0000001' }]) {
+      expect(
+        yield* Effect.flip(writeThroughSymmyVariant({ ...input, ...change, priceNet: '7.33', stockSave: {} })),
+      ).toContain('šest desetinných míst');
+    }
+    expect(writes).toEqual([]);
+    expect(yield* writeThroughSymmyVariant({ ...input, stockDelta: -0.0001, stockSave: {} })).toEqual({
+      stock: { after: 10.9999, before: 11 },
+    });
+    expect(yield* writeThroughSymmyVariant({ ...input, stockOnHand: '0', stockSave: {} })).toEqual({
+      stock: { after: 0, before: 10.9999 },
+    });
+    expect(writes).toMatchObject([
+      { body: { quantity: { amount: '0.0001' } }, path: issue.path },
+      { body: { quantity: { amount: '10.9999' } }, path: issue.path },
+    ]);
+  }).pipe(Effect.provide(network));
+});
+
 it.live('does not send a grant, assertion or WMS movement without its durable checkpoint', () => {
   const { network, state, writes } = owners();
   return Effect.gen(function* blockedCheckpoint() {
@@ -816,7 +842,7 @@ const clearDraft = (key: string) => {
 };
 
 const stockFormMount =
-  (form: StockForm, { state }: ReturnType<typeof merchandiseLedger>, messages: string[]) =>
+  (form: StockForm, { state }: ReturnType<typeof merchandiseLedger>, messages: string[], local = false) =>
   () => {
     const { balance } = state;
     const variant = {
@@ -838,7 +864,7 @@ const stockFormMount =
       createdAt: instant,
       currentPriceMinor: 10,
       id: 'product-1',
-      importedVia: 'symmy',
+      ...(!local && { importedVia: 'symmy' }),
       lowStock: false,
       lowStockThreshold: 0,
       name: 'Káva',
@@ -864,7 +890,7 @@ const stockFormMount =
             ...props,
             productId: product.id,
             stockOnHand: product.stockOnHand,
-            symmyTarget: () => input,
+            ...(!local && { symmyTarget: () => input }),
           })
         : createElement(VariantsPanel, { ...props, canWrite: true, product, vat: { rates: [], regime: 'VAT_PAYER' } });
     return mountInRoute(element, { url: '/cs/test' });
@@ -937,8 +963,17 @@ it.live(
       yield* acted(() => selectMovementReason('RECEIPT'));
       yield* acted(() => submitStockForm('product'));
       expect(document.body.textContent).toContain('Nejprve dokončete ověření původního skladového pohybu.');
-      expect(snapshotDraft(`merchandise:product-movement:${productId}`)).toMatchObject({
-        reason: 'RECEIPT',
+      const reload = rstest.spyOn(window.location, 'reload').mockImplementation(constVoid);
+      try {
+        yield* acted(reloadKeepingDrafts);
+        expect(reload).not.toHaveBeenCalled();
+        expect(document.querySelector<HTMLSelectElement>('select[name="movementType"]')?.value).toBe('RECEIPT');
+        expect(document.body.textContent).toContain('Nové údaje nelze obnovit');
+      } finally {
+        reload.mockRestore();
+      }
+      expect(durableDraft(`merchandise:product-movement:${productId}`)).toMatchObject({
+        reason: 'ISSUE',
         stockSave: { command: { delta: -1, productId, reason: 'ISSUE' }, movement: { lookup: { effectId: key } } },
       });
       yield* acted(() => selectMovementReason('ISSUE'));
@@ -984,7 +1019,215 @@ it.live(
   },
 );
 
+it.live(
+  'a six-place receipt handed off during the stock read posts to WMS and Merchandise only in the new form',
+  () => {
+    const ledger = merchandiseLedger(11, 'RECEIPT');
+    ledger.state.loseReplies = false;
+    const { network, state, writes } = owners(ledger.route);
+    state.wms = true;
+    state.park = false;
+    state.terminal = 'APPLIED';
+    const key = formKey('product');
+    const messages: string[] = [];
+    const mount = stockFormMount('product', ledger, messages);
+    const submit = acted(() => submitStockForm('product'));
+    return Effect.gen(function* fractionalHandoff() {
+      yield* pinTestDocument;
+      const reading = yield* Latch.make();
+      const release = yield* Latch.make();
+      state.stockReadGate = reading.open.pipe(Effect.andThen(release.await));
+      yield* mount();
+      yield* acted(() => typeField('#movement-quantity', '0,000001'));
+      yield* submit;
+      yield* reading.await;
+      const reload = rstest.spyOn(window.location, 'reload').mockImplementation(constVoid);
+      const stored = `ontos:kept-drafts:${window.location.pathname}`;
+      try {
+        yield* acted(reloadKeepingDrafts);
+        expect(reload).toHaveBeenCalledTimes(1);
+        yield* release.open;
+        yield* networkIdle;
+        expect(writes).toEqual([]);
+        expect(ledger.attempts).toEqual([]);
+        unmountAll();
+        const pages = Object.getOwnPropertyDescriptor(document, 'ontosKeptDrafts');
+        Option.getOrThrow(Option.liftPredicate(Predicate.isMap)(pages?.value)).clear();
+        Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
+        yield* mount();
+        yield* submit;
+        yield* networkIdle;
+        expect(writes).toMatchObject([{ body: { quantity: { amount: '0.000001' } }, path: receipt.path }]);
+        expect(ledger.attempts).toMatchObject([
+          { key: writes[0]?.key, payload: { command: { delta: 0.000001, reason: 'RECEIPT' } } },
+        ]);
+        expect(ledger.state.balance).toBe(11.000001);
+        expect(state.amount).toBe('11.000001');
+        expect(messages).toHaveLength(1);
+        expect(durableDraft(key)).toBeUndefined();
+      } finally {
+        yield* release.open;
+        reload.mockRestore();
+        sessionStorage.removeItem(stored);
+        Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
+      }
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          unmountAll();
+          clearDraft(key);
+        }),
+      ),
+    );
+  },
+);
+
+it.live('a local revision rejection waits for a newer Merchandise revision before issuing a fresh key', () => {
+  const ledger = merchandiseLedger(11, 'RECEIPT');
+  ledger.state.loseReplies = false;
+  const { network, writes } = owners(ledger.route);
+  const key = formKey('product');
+  const messages: string[] = [];
+  const mount = stockFormMount('product', ledger, messages, true);
+  const submit = acted(() => submitStockForm('product'));
+  return Effect.gen(function* rebaseLocal() {
+    yield* pinTestDocument;
+    yield* mount();
+    yield* acted(() => typeField('#movement-quantity', '3'));
+    ledger.state.revision += 1;
+    yield* submit;
+    yield* networkIdle;
+    const rejected = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts[0]));
+    expect(durableDraft(key)).toMatchObject({
+      stockSave: { projection: { ...rejected.payload, idempotencyKey: rejected.key, revisionRejected: true } },
+    });
+    yield* submit;
+    yield* networkIdle;
+    expect(ledger.attempts).toEqual([rejected]);
+    unmountAll();
+    yield* mount();
+    yield* submit;
+    yield* networkIdle;
+    const accepted = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts[1]));
+    expect(accepted.payload).toEqual({ command: rejected.payload.command, expectedRevision: 5 });
+    expect(accepted.key).not.toBe(rejected.key);
+    expect(ledger.state.balance).toBe(14);
+    expect(ledger.receipts.size).toBe(1);
+    expect(messages).toHaveLength(1);
+    expect(writes).toEqual([]);
+    expect(durableDraft(key)).toBeUndefined();
+  }).pipe(
+    Effect.provide(network),
+    Effect.ensuring(
+      Effect.sync(() => {
+        unmountAll();
+        clearDraft(key);
+      }),
+    ),
+  );
+});
+
 for (const form of stockForms.literals) {
+  it.live(`${form}: a local receipt with a lost reply survives a kept reload without another staff entry`, () => {
+    const ledger = merchandiseLedger(11, 'RECEIPT');
+    const { network, writes } = owners(ledger.route);
+    const key = formKey(form);
+    const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
+    const messages: string[] = [];
+    const mount = stockFormMount(form, ledger, messages, true);
+    const submit = acted(() => submitStockForm(form));
+    return Effect.gen(function* retryLocalReceipt() {
+      yield* pinTestDocument;
+      yield* mount();
+      yield* acted(() => typeField(quantity, '3'));
+      if (form === 'product') {
+        yield* acted(() => typeField('#movement-note', reason));
+      }
+      const atCommit: (Schema.Json | undefined)[] = [];
+      ledger.state.afterStaffReceipt = () => {
+        atCommit.push(durableDraft(key));
+      };
+      rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      yield* acted(() => submitStockForm(form), settleOnFakeTimers);
+      yield* passFakeTime('30 seconds', { between: networkIdle });
+      rstest.useRealTimers();
+      const first = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts[0]));
+      expect(first).toMatchObject({
+        key: expect.any(String),
+        payload: {
+          command: {
+            delta: 3,
+            note: form === 'product' ? reason : 'Varianta Káva',
+            reason: 'RECEIPT',
+            ...(form === 'variant' && { variantId: 'v1' }),
+          },
+          expectedRevision: 4,
+        },
+      });
+      const pending = durableDraft(key);
+      expect(atCommit).toEqual([pending]);
+      expect(pending).toMatchObject({ stockSave: { projection: { ...first.payload, idempotencyKey: first.key } } });
+      expect(ledger.state.lost).toBe(7);
+      expect(ledger.state.balance).toBe(14);
+      expect(messages).toEqual([]);
+      const stored = `ontos:kept-drafts:${window.location.pathname}`;
+      const reload = rstest.spyOn(window.location, 'reload').mockImplementation(constVoid);
+      try {
+        yield* acted(() => typeField(quantity, '7'));
+        yield* submit;
+        expect(document.body.textContent).toContain('Nejprve dokončete ověření');
+        yield* acted(reloadKeepingDrafts);
+        expect(reload).not.toHaveBeenCalled();
+        expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe('7');
+        expect(document.body.textContent).toContain('Nové údaje nelze obnovit');
+        expect(sessionStorage.getItem(stored)).toBeNull();
+        expect(durableDraft(key)).toEqual(pending);
+        yield* acted(() => typeField(quantity, '3'));
+        yield* acted(reloadKeepingDrafts);
+        expect(reload).toHaveBeenCalledTimes(1);
+        const readCopy = () =>
+          Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ drafts: Schema.JsonObject })))(
+            sessionStorage.getItem(stored),
+          ).drafts[key];
+        expect(readCopy()).toEqual(pending);
+        unmountAll();
+        if (form === 'product') {
+          // New document. The variant case instead remounts in the old document after navigation was canceled.
+          const pages = Object.getOwnPropertyDescriptor(document, 'ontosKeptDrafts');
+          Option.getOrThrow(Option.liftPredicate(Predicate.isMap)(pages?.value)).clear();
+          Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
+        }
+        yield* mount();
+        expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe('3');
+        yield* submit;
+        yield* networkIdle;
+        expect(ledger.attempts).toEqual(Array.from({ length: 8 }, () => first));
+        expect(ledger.receipts.size).toBe(1);
+        expect(ledger.state.balance).toBe(14);
+        expect(writes).toEqual([]);
+        expect(messages).toHaveLength(1);
+        expect(durableDraft(key)).toBeUndefined();
+        if (form === 'variant') {
+          expect(readCopy()).toBeUndefined();
+        }
+      } finally {
+        reload.mockRestore();
+        Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
+        sessionStorage.removeItem(stored);
+      }
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          rstest.useRealTimers();
+          unmountAll();
+          clearDraft(key);
+        }),
+      ),
+    );
+  });
+
   it.live(`${form}: a form opened during the initial stock read cannot duplicate a later WMS receipt`, () => {
     const ledger = merchandiseLedger(11, 'RECEIPT');
     ledger.state.loseReplies = false;
@@ -1277,7 +1520,7 @@ for (const form of stockForms.literals) {
       yield* networkQuietExcept(1);
       const first = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts[0]));
       expect(durableDraft(key)).toMatchObject({
-        stockSave: { movement: { projection: { ...first.payload, idempotencyKey: first.key } } },
+        stockSave: { projection: { ...first.payload, idempotencyKey: first.key } },
       });
       unmountAll();
       yield* mount();
@@ -1445,7 +1688,7 @@ for (const [form, remaining] of [
         yield* networkIdle;
         expect(ledger.receipts.size).toBe(0);
         expect(durableDraft(key)).toMatchObject({
-          stockSave: { movement: { projection: { expectedRevision: 4, revisionRejected: true } } },
+          stockSave: { projection: { expectedRevision: 4, revisionRejected: true } },
         });
         // Another issue consumed all or most of the accepted +3 before A's retry.
         ledger.state.balance = remaining;
@@ -1464,13 +1707,11 @@ for (const [form, remaining] of [
         const alignment = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts[2]));
         expect(durableDraft(key)).toMatchObject({
           stockSave: {
-            movement: {
-              projection: {
-                ...alignment.payload,
-                idempotencyKey: alignment.key,
-                staffReceiptRevision: 6,
-                ...(form === 'variant' && { revisionRejected: true }),
-              },
+            projection: {
+              ...alignment.payload,
+              idempotencyKey: alignment.key,
+              staffReceiptRevision: 6,
+              ...(form === 'variant' && { revisionRejected: true }),
             },
           },
         });
@@ -1623,7 +1864,7 @@ for (const [form, initial, lose, fault] of [
         expect(ledger.receipts.size).toBe(fault === 'conflict after correction' ? 1 : 0);
         const rejected = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts.at(-1)));
         expect(checkpoint()).toMatchObject({
-          stockSave: { movement: { projection: { ...rejected.payload, revisionRejected: true } } },
+          stockSave: { projection: { ...rejected.payload, revisionRejected: true } },
         });
         const count = ledger.attempts.length;
         unmountAll();
@@ -1669,7 +1910,7 @@ for (const [form, initial, lose, fault] of [
       const first = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts.at(-1)));
       // The shell's reload button serializes the form while the committed reply is still missing.
       expect(snapshotDraft(draftKey)).toMatchObject({
-        stockSave: { movement: { projection: { ...first.payload, idempotencyKey: first.key } } },
+        stockSave: { projection: { ...first.payload, idempotencyKey: first.key } },
       });
       const count = ledger.attempts.length;
       // The detail invalidation returns the balance and revision AFTER our committed movement. Even if Inventory

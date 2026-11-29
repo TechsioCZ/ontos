@@ -29,6 +29,12 @@ import { DateTime, Effect, Match, Option, Predicate, Redacted, Schema } from 'ef
 import { HttpApi } from 'effect/http-api';
 import type { StockProjection } from './products-api.ts';
 import type { RecordStockMovementPayload } from '../../../../../shared/actions/record-stock-movement.ts';
+import {
+  hasQuantityPrecision,
+  isStockQuantity,
+  normalizeQuantity,
+  QUANTITY_DECIMAL_PLACES,
+} from '../../../../../shared/domain/order-quantity.ts';
 import { newUuid as uuid } from './browser-crypto.ts';
 
 interface VariantEdit {
@@ -44,11 +50,20 @@ interface VariantEdit {
 export interface SymmyStockSave {
   command?: RecordStockMovementPayload['command'];
   movement?: PhysicalMovement | ExternalMovement;
+  /** The exact Merchandise request, also for products without an Inventory owner. */
+  projection?: StockProjection;
 }
+
+export const checkpointedStockCommand = (save: SymmyStockSave | undefined) =>
+  save?.movement === undefined ? save?.projection?.command : save.command;
+export const pendingStockCommand = (save: SymmyStockSave | undefined) =>
+  save?.movement?.rejected ? undefined : checkpointedStockCommand(save);
+
+export const changedStockDraft =
+  'Nové údaje nelze obnovit spolu s původním pohybem. Otevřete formulář znovu až po poznamenání nových údajů, nebo vraťte původní údaje.';
 
 interface MovementIdentity {
   readonly input: string | number;
-  projection?: StockProjection;
   rejected?: true;
   readonly variantId: string;
 }
@@ -345,10 +360,34 @@ export interface SymmyStockResult {
 
 const stockIncludingMovement = (after: number, delta: number): SymmyStockResult => ({
   after,
-  before: Math.round((after - delta) * 1000) / 1000,
+  before: normalizeQuantity(after - delta),
 });
 
 type StockChange = { readonly absolute: string } | { readonly delta: number };
+const stockChange = (
+  absolute: string | undefined,
+  delta: number | undefined,
+): Effect.Effect<Option.Option<StockChange>, string> => {
+  const invalidQuantity = 'Skladové množství není platné. Lze zadat nejvýše šest desetinných míst.';
+  if (delta !== undefined) {
+    if (absolute !== undefined) {
+      return Effect.fail('Sklad lze zapsat jen jako nový stav, nebo jako pohyb.');
+    }
+    return isStockQuantity(delta) ? Effect.succeed(Option.some({ delta })) : Effect.fail(invalidQuantity);
+  }
+  if (absolute === undefined) {
+    return Effect.succeed(Option.none());
+  }
+  const stock = canonical(absolute);
+  if (
+    stock === null ||
+    !hasQuantityPrecision(Number(stock)) ||
+    (stock.split('.')[1]?.length ?? 0) > QUANTITY_DECIMAL_PLACES
+  ) {
+    return Effect.fail(invalidQuantity);
+  }
+  return Effect.succeed(Option.some({ absolute: stock }));
+};
 const readStockPosition = Effect.fn('SymmyWriteThrough.readStockPosition')(function* readStock(
   offer: Offer,
   refs: Refs,
@@ -593,8 +632,7 @@ const stockForRejectedProjection = (
   const external = 'grant' in movement;
   const { onHand } = state.position;
   const { unitRef } = external ? movement.quantity : movement.payload.quantity;
-  return movement.projection?.revisionRejected &&
-    'delta' in change &&
+  return 'delta' in change &&
     state.known !== undefined &&
     Number.isFinite(state.known) &&
     Predicate.isTagged(onHand, external ? 'SOURCE_REPORTED' : 'OWNER_RECORDED') &&
@@ -621,8 +659,10 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
       if (!sameStockIntent(movement, state, offer, refs, intent, why)) {
         return yield* Effect.fail('Nejprve dokončete ověření původního skladového pohybu.');
       }
-      if (movement.projection !== undefined) {
-        return yield* stockForRejectedProjection(movement, state, change);
+      if (save.projection !== undefined) {
+        return yield* save.projection.revisionRejected
+          ? stockForRejectedProjection(movement, state, change)
+          : Effect.fail('Nejprve dokončete ověření původního skladového pohybu.');
       }
       return yield* 'grant' in movement
         ? importStock(movement, persist)
@@ -635,7 +675,7 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
     return yield* Effect.fail('Stav skladu v ERP není známý, pohyb nelze zapsat.');
   }
   const before = known;
-  const targetNumber = 'delta' in change ? Math.round((before + change.delta) * 1000) / 1000 : Number(change.absolute);
+  const targetNumber = 'delta' in change ? normalizeQuantity(before + change.delta) : Number(change.absolute);
   if (targetNumber < 0) {
     return yield* Effect.fail(`Na skladě v ERP je jen ${before}, pohyb by stav snížil pod nulu.`);
   }
@@ -672,7 +712,7 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
     };
     return yield* importStock(save.movement, persist);
   }
-  const delta = Math.round((targetNumber - before) * 1000) / 1000;
+  const delta = normalizeQuantity(targetNumber - before);
   const payload = yield* prepareMovement(offer, state, delta, why);
   save.movement = { delta, input: intent, payload, variantId: refs.variantRef.resourceId };
   return yield* confirmedStock(offer, refs, save.movement, persist);
@@ -689,37 +729,27 @@ export const writeThroughSymmyVariant = Effect.fn('SymmyWriteThrough.variant')(f
   input: SymmyWriteThroughInput,
 ) {
   const price = input.priceNet === undefined ? undefined : canonical(input.priceNet);
-  const stock = input.stockOnHand === undefined ? undefined : canonical(input.stockOnHand);
-  const { stockDelta } = input;
-  if (price === null || stock === null || (stockDelta !== undefined && !Number.isFinite(stockDelta))) {
-    return yield* Effect.fail('Cena i sklad musí být nezáporná čísla.');
+  if (price === null) {
+    return yield* Effect.fail('Cena musí být nezáporné číslo.');
   }
-  if (stock !== undefined && stockDelta !== undefined) {
-    return yield* Effect.fail('Sklad lze zapsat jen jako nový stav, nebo jako pohyb.');
-  }
-  let change: StockChange | undefined;
-  if (stock !== undefined) {
-    change = { absolute: stock };
-  } else if (stockDelta !== undefined) {
-    change = { delta: stockDelta };
-  }
-  if (price === undefined && change === undefined) {
+  const change = yield* stockChange(input.stockOnHand, input.stockDelta);
+  if (price === undefined && Option.isNone(change)) {
     return noStock;
   }
   const reason = input.reason.trim() === '' ? 'Úprava ceny a skladu v Produktech' : input.reason.trim();
   const [offer, refs] = yield* Effect.all([readOffer, findCatalogRefs(input)], { concurrency: 2 });
-  const state = change === undefined ? undefined : yield* readStockPosition(offer, refs);
+  const state = Option.isNone(change) ? undefined : yield* readStockPosition(offer, refs);
   if (price !== undefined) {
     yield* writePrice(offer, refs, price, reason);
   }
-  if (change === undefined || state === undefined) {
+  if (Option.isNone(change) || state === undefined) {
     return noStock;
   }
   if (input.stockSave === undefined) {
     return yield* Effect.fail('Chybí identita ukládaného skladového pohybu.');
   }
   const written: SymmyWriteThroughResult = {
-    stock: yield* writeStock(offer, refs, state, change, reason, input.stockSave, input.persistStock),
+    stock: yield* writeStock(offer, refs, state, change.value, reason, input.stockSave, input.persistStock),
   };
   return written;
 });

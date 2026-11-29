@@ -31,6 +31,16 @@ const encodeEntry = Schema.encodeOption(
   Schema.fromJsonString(Schema.Struct({ at: Schema.Number, drafts: Schema.ObjectKeyword })),
 );
 
+const withoutReloadDraft = (stored: string, key: string) => {
+  const entry = decodeEntry(stored);
+  if (Option.isNone(entry)) {
+    return Option.none<string>();
+  }
+  const drafts = new Map(Object.entries(entry.value.drafts));
+  drafts.delete(key);
+  return encodeEntry({ at: entry.value.at, drafts: Object.fromEntries(drafts) });
+};
+
 type Snapshot = () => object | undefined;
 /** False refuses the reload; undefined means this form has nothing unsaved. */
 type ReloadSnapshot = () => ReturnType<Snapshot> | false;
@@ -186,9 +196,7 @@ export const observeKeptDraft = ({
 
 /** Pure validation for every output path, including reload serializers. It never transfers submission ownership. */
 export const isKeptDraftCurrent = (cursor: KeptDraftCursor | undefined): boolean =>
-  cursor !== undefined &&
-  !leavingDocument() &&
-  MutableRef.get(cursor.version) === session(cursor.pathname).versions.get(cursor.key);
+  cursor !== undefined && MutableRef.get(cursor.version) === session(cursor.pathname).versions.get(cursor.key);
 
 /** A stale mounted form must reopen or adopt the current intent, never overwrite it with another native request. */
 export const claimKeptDraft = (cursor: KeptDraftCursor | undefined): KeptDraftRef | undefined => {
@@ -198,6 +206,8 @@ export const claimKeptDraft = (cursor: KeptDraftCursor | undefined): KeptDraftRe
   const { owners } = session(cursor.pathname);
   const owner = Symbol(cursor.key);
   owners.set(cursor.key, owner);
+  // An explicit fresh submission resumes a surviving document, never its revoked callbacks.
+  Reflect.deleteProperty(globalThis, leavingKey);
   return { cursor, owner };
 };
 
@@ -235,6 +245,17 @@ export const persistKeptDraft = ({ cursor, owner }: KeptDraftRef, snapshot?: Sna
     }
     if (owners.get(key) !== owner || leavingDocument()) {
       return false;
+    }
+    if (draft === undefined) {
+      const stored = storage.getItem(storageKey(pathname));
+      if (stored !== null) {
+        const remaining = withoutReloadDraft(stored, key);
+        if (Option.isNone(remaining)) {
+          return false;
+        }
+        // Complete every copy of this logical draft, preserving other forms and the original retention timestamp.
+        storage.setItem(storageKey(pathname), remaining.value);
+      }
     }
     storage.setItem(checkpointKey(pathname), encoded.value);
     const version = Symbol(key);

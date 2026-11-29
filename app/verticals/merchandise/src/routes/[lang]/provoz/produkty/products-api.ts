@@ -554,9 +554,8 @@ export const runCommand = (
 
 /** The exact pending Merchandise invocation and its continuation, in ledger-valid order. */
 export interface StockProjection extends RecordStockMovementPayload {
-  readonly idempotencyKey?: string | undefined;
-  readonly next?: RecordStockMovementPayload['command'];
-  readonly nextIdempotencyKey?: string | undefined;
+  readonly idempotencyKey: string;
+  readonly next?: Pick<StockProjection, 'command' | 'idempotencyKey'>;
   readonly nextIsAlignment?: true;
   readonly revisionRejected?: true;
   /** Native receipt of the original staff entry; only balance alignment may be planned from here. */
@@ -565,7 +564,7 @@ export interface StockProjection extends RecordStockMovementPayload {
 
 /** A refreshed balance is input to a new projection only. Retry the saved invocation until its native receipt arrives. */
 export const runStockProjection = (
-  movement: SymmyStockSave['movement'],
+  save: SymmyStockSave,
   command: RecordStockMovementPayload['command'],
   expectedRevision: number,
   onHand: number,
@@ -573,14 +572,11 @@ export const runStockProjection = (
   onOutcome: (outcome: CommandOutcome) => void,
   persist: () => boolean,
 ): void => {
-  const key = movement && ('grant' in movement ? movement.assertionId : movement.payload.effectId);
   const send = (step: StockProjection): void => {
-    if (movement !== undefined) {
-      movement.projection = step;
-      if (!persist()) {
-        onOutcome({ ok: false, reason: STOCK_CHECKPOINT_FAILED });
-        return;
-      }
+    save.projection = step;
+    if (!persist()) {
+      onOutcome({ ok: false, reason: STOCK_CHECKPOINT_FAILED });
+      return;
     }
     runCommand(
       step.command,
@@ -588,14 +584,14 @@ export const runStockProjection = (
       (outcome) => {
         if (outcome.ok && step.next !== undefined) {
           send({
-            command: step.next,
+            command: step.next.command,
             expectedRevision: outcome.revision,
-            idempotencyKey: step.nextIdempotencyKey ?? key,
+            idempotencyKey: step.next.idempotencyKey,
             ...(step.nextIsAlignment && { staffReceiptRevision: outcome.revision }),
           });
         } else {
-          if (!outcome.ok && outcome.revisionRejected && movement !== undefined) {
-            movement.projection = { ...step, revisionRejected: true };
+          if (!outcome.ok && outcome.revisionRejected) {
+            save.projection = { ...step, revisionRejected: true };
             if (!persist()) {
               onOutcome({ ok: false, reason: STOCK_CHECKPOINT_FAILED });
               return;
@@ -607,7 +603,7 @@ export const runStockProjection = (
       step.idempotencyKey,
     );
   };
-  const previous = movement?.projection;
+  const previous = save.projection;
   if (previous !== undefined && !previous.revisionRejected) {
     send(previous);
     return;
@@ -617,7 +613,12 @@ export const runStockProjection = (
     return;
   }
   // A definite revision rejection didn't commit. Use the newly read balances and give the whole new chain fresh keys.
-  const attemptKey = previous === undefined ? key : `${key}:movement:${expectedRevision}`;
+  const { movement } = save;
+  const ownerKey = movement && ('grant' in movement ? movement.assertionId : movement.payload.effectId);
+  const attemptKey =
+    previous !== undefined && ownerKey !== undefined
+      ? `${ownerKey}:movement:${expectedRevision}`
+      : (ownerKey ?? browserRuntime.runSync(newId));
   const staff = { command, expectedRevision, idempotencyKey: attemptKey };
   const staffReceiptRevision = previous?.staffReceiptRevision;
   const outstandingStaffDelta = staffReceiptRevision === undefined ? command.delta : 0;
@@ -633,15 +634,19 @@ export const runStockProjection = (
   const alignment: StockProjection = {
     command: { ...command, delta, note: 'Srovnání se stavem skladu v ERP', reason: 'ADJUSTMENT' },
     expectedRevision,
-    idempotencyKey: attemptKey === undefined ? undefined : `${attemptKey}:correction`,
+    idempotencyKey: `${attemptKey}:correction`,
   };
   if (staffReceiptRevision !== undefined) {
     send({ ...alignment, staffReceiptRevision });
   } else if (normalizeQuantity(onHand + delta) < 0) {
     // A later issue consumed the receipt. Deducting the alignment first would overdraw Merchandise.
-    send({ ...staff, next: alignment.command, nextIdempotencyKey: alignment.idempotencyKey, nextIsAlignment: true });
+    send({
+      ...staff,
+      next: { command: alignment.command, idempotencyKey: alignment.idempotencyKey },
+      nextIsAlignment: true,
+    });
   } else {
-    send({ ...alignment, next: command, nextIdempotencyKey: attemptKey });
+    send({ ...alignment, next: { command, idempotencyKey: attemptKey } });
   }
 };
 

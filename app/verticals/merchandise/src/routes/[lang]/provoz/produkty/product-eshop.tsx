@@ -39,7 +39,13 @@ import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-
 import { productVersionOf, runStockProjection } from './products-api.ts';
 import type { CommandOutcome } from './products-api.ts';
 import type { SymmyStockResult, SymmyStockSave } from './symmy-write-through.ts';
-import { stockCheckpointFailed, writeThroughSymmyVariant } from './symmy-write-through.ts';
+import {
+  changedStockDraft,
+  checkpointedStockCommand,
+  pendingStockCommand,
+  stockCheckpointFailed,
+  writeThroughSymmyVariant,
+} from './symmy-write-through.ts';
 import { fieldVerdict } from './product-form-validation.ts';
 import { formatDelta } from './products-format.ts';
 import { useCommandFailure } from './product-form-labels.ts';
@@ -248,6 +254,22 @@ const stockQuantityText = stockForm.values.pipe(
 const stockReasonField = stockForm.getFieldAtoms(stockForm.fields.reason);
 const stockVariantField = stockForm.getFieldAtoms(stockForm.fields.variantId);
 
+const variantMovementCommand = (
+  productId: ProductRecord['id'],
+  variant: NonNullable<ProductRecord['variantRecords']>[number],
+  reason: MovementReason,
+  quantity: number,
+  originalNote: string | undefined,
+) => ({
+  _tag: 'RecordStockMovement' as const,
+  delta: variantMovementDelta(reason, quantity),
+  // The label is generated, not staff input. Preserve it if the variant has since been renamed.
+  note: originalNote ?? `Varianta ${variant.name}`,
+  productId,
+  reason,
+  variantId: variant.id,
+});
+
 const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelProps) => {
   const { t } = useModernI18n();
   const failure = useCommandFailure();
@@ -270,19 +292,29 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
   const quantityText = typedQuantity.text;
   const typed = variantId !== firstVariant || reason !== 'RECEIPT' || quantityText !== '10';
   const [error, setError] = useState<string | null>(null);
+  const variant = variants.find((entry) => entry.id === variantId);
+  const quantity = Number(quantityText.replaceAll(/\s/gu, '').replace(',', '.'));
   useEffect(
     () =>
       keepDraftOnReload(keepKey, () => {
-        const hasDraft = typed || stockSave.current.movement !== undefined;
+        const saved = stockSave.current;
+        const hasDraft = typed || saved.movement !== undefined || saved.projection !== undefined;
         if (hasDraft && !isKeptDraftCurrent(cursor)) {
           setError(staleMovement);
           return false;
         }
-        return hasDraft
-          ? { stockSave: stockSave.current, values: { quantity: typedQuantity, reason, variantId } }
-          : undefined;
+        const original = checkpointedStockCommand(saved);
+        if (
+          original !== undefined &&
+          (variant === undefined ||
+            !sameMovement(original, variantMovementCommand(product.id, variant, reason, quantity, original.note)))
+        ) {
+          setError(changedStockDraft);
+          return false;
+        }
+        return hasDraft ? { stockSave: saved, values: { quantity: typedQuantity, reason, variantId } } : undefined;
       }),
-    [cursor, keepKey, reason, stockSave, typed, typedQuantity, variantId],
+    [cursor, keepKey, product.id, quantity, reason, typed, typedQuantity, variant, variantId],
   );
   const setValues = useAtomSet(stockForm.setValues);
   const setReason = useAtomSet(stockReasonField.setValue);
@@ -297,8 +329,6 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
   };
   // The movement keeps its own button; leaving with a half-filled one asks before the input is lost.
   const { dialog } = useCommandInputGuard(typed, clear);
-  const variant = variants.find((entry) => entry.id === variantId);
-  const quantity = Number(quantityText.replaceAll(/\s/gu, '').replace(',', '.'));
   const quantityValid = isStockQuantity(quantity) && (reason === 'ADJUSTMENT' || quantity > 0);
   const quantityError = t(
     reason === 'ADJUSTMENT'
@@ -311,21 +341,9 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
       setQuantityRefused(!quantityValid);
       return;
     }
-    const delta = variantMovementDelta(reason, quantity);
-    const pending =
-      stockSave.current.movement !== undefined && !stockSave.current.movement.rejected
-        ? stockSave.current.command
-        : undefined;
-    // The label is generated, not staff input. Keep its original spelling even if the variant is renamed.
-    const note = pending?.note ?? `Varianta ${variant.name}`;
-    const command = {
-      _tag: 'RecordStockMovement',
-      delta,
-      note,
-      productId: product.id,
-      reason,
-      variantId: variant.id,
-    } as const;
+    const pending = pendingStockCommand(stockSave.current);
+    const command = variantMovementCommand(product.id, variant, reason, quantity, pending?.note);
+    const { delta, note } = command;
     if (pending !== undefined && !sameMovement(command, pending)) {
       setError('Nejprve dokončete ověření původního skladového pohybu.');
       return;
@@ -357,7 +375,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
     };
     const record = (stock?: SymmyStockResult) =>
       runStockProjection(
-        stockSave.current.movement,
+        stockSave.current,
         command,
         revision,
         variant.stockOnHand,
@@ -368,7 +386,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
             return;
           }
           setBusy(false);
-          if (stockSave.current.movement !== undefined && !persistKeptDraft(checkpoint)) {
+          if (!persistKeptDraft(checkpoint)) {
             setError(stockCheckpointFailed);
             return;
           }
@@ -385,8 +403,8 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
         },
         persist,
       );
-    const projection = stockSave.current.movement?.projection;
-    if (projection !== undefined && !projection.revisionRejected) {
+    const { projection } = stockSave.current;
+    if (projection !== undefined && (!projection.revisionRejected || stockSave.current.movement === undefined)) {
       record();
       return;
     }
@@ -397,11 +415,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
         setError('Nejprve dokončete ověření původního skladového pohybu.');
         return;
       }
-      if (stockSave.current.movement !== undefined && !persistKeptDraft(checkpoint)) {
-        setBusy(false);
-        setError(stockCheckpointFailed);
-        return;
-      }
+      // The new Merchandise checkpoint replaces any definitively rejected owner movement atomically.
       stockSave.current = {};
       record();
       return;

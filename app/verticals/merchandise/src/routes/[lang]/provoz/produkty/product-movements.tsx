@@ -39,7 +39,13 @@ import type { LedgerMovement, ProductRecord } from '../../../../../shared/apis/r
 import { QUANTITY_FORMAT } from '../../../../form-number.ts';
 import { loadOlderMovements, runStockProjection } from './products-api.ts';
 import type { SymmyStockResult, SymmyStockSave } from './symmy-write-through.ts';
-import { stockCheckpointFailed, writeThroughSymmyVariant } from './symmy-write-through.ts';
+import {
+  changedStockDraft,
+  checkpointedStockCommand,
+  pendingStockCommand,
+  stockCheckpointFailed,
+  writeThroughSymmyVariant,
+} from './symmy-write-through.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { formatDelta, formatQuantity } from './products-format.ts';
 import { PRODUCT_LIMITS, fieldVerdict, focusFirstInvalid, tooLongMessage } from './product-form-validation.ts';
@@ -56,9 +62,6 @@ type MovementCommand = typeof RecordStockMovementPayloadSchema.Type.command;
 const sameMovement = Schema.toEquivalence(RecordStockMovementPayloadSchema.fields.command);
 
 const staleMovement = 'Stav skladového pohybu se změnil. Otevřete formulář znovu a zkontrolujte původní pohyb.';
-
-const pendingMovement = (save: SymmyStockSave | undefined): MovementCommand | undefined =>
-  save?.movement !== undefined && !save.movement.rejected ? save.command : undefined;
 
 /**
  * The stock movement being typed on the product page. Its button records it; Enter in a field does not, so the form
@@ -320,23 +323,29 @@ const MovementFields = ({
   const { busy, cursor, restored } = submission;
   const setBusy = (next: boolean) => setSubmission((current) => ({ ...current, busy: next }));
   const stockSave = useRef<SymmyStockSave>(restored ?? {});
-  const [pending, setPending] = useState(() => pendingMovement(restored));
+  const [pending, setPending] = useState(() => pendingStockCommand(restored));
   const [serverError, setServerError] = useState<string | null>(null);
+  const { note, quantity, reason, variantId } = draft;
+  const variant = variants.find((entry) => entry.id === variantId);
   useEffect(
     () =>
       keepDraftOnReload(keepKey, () => {
-        const hasDraft = isMovementDraftDirty(draft) || stockSave.current.movement !== undefined;
+        const saved = stockSave.current;
+        const hasDraft = isMovementDraftDirty(draft) || saved.movement !== undefined || saved.projection !== undefined;
         if (hasDraft && !isKeptDraftCurrent(cursor)) {
           setServerError(staleMovement);
           return false;
         }
-        return hasDraft ? { ...draft, stockSave: stockSave.current } : undefined;
+        const original = checkpointedStockCommand(saved);
+        if (original !== undefined && !sameMovement(original, movementCommand(productId, draft, variant))) {
+          setServerError(changedStockDraft);
+          return false;
+        }
+        return hasDraft ? { ...draft, stockSave: saved } : undefined;
       }),
-    [cursor, draft, keepKey],
+    [cursor, draft, keepKey, productId, variant],
   );
-  const { note, quantity, reason, variantId } = draft;
   const needsVariant = variants.length > 0;
-  const variant = variants.find((entry) => entry.id === variantId);
   const variantMissing = needsVariant && variant === undefined;
   const available = needsVariant ? (variant?.stockOnHand ?? 0) : stockOnHand;
   const [submitted, setSubmitted] = useState(false);
@@ -380,7 +389,7 @@ const MovementFields = ({
     const persist = () => persistKeptDraft(checkpoint, () => ({ ...draft, stockSave: stockSave.current }));
     const record = (stock?: SymmyStockResult) =>
       runStockProjection(
-        stockSave.current.movement,
+        stockSave.current,
         movement,
         expected,
         available,
@@ -388,6 +397,7 @@ const MovementFields = ({
         (outcome) => {
           setBusy(false);
           if (!outcome.ok) {
+            setPending(pendingStockCommand(stockSave.current));
             setServerError(
               outcome.reason === 'stock-checkpoint-failed'
                 ? stockCheckpointFailed
@@ -395,7 +405,8 @@ const MovementFields = ({
             );
             return;
           }
-          if (stockSave.current.movement !== undefined && !persistKeptDraft(checkpoint)) {
+          if (!persistKeptDraft(checkpoint)) {
+            setPending(pendingStockCommand(stockSave.current));
             setServerError(stockCheckpointFailed);
             return;
           }
@@ -418,8 +429,8 @@ const MovementFields = ({
         persist,
       );
     // An unknown Merchandise result must replay exactly, even if a refresh shows different balances.
-    const projection = stockSave.current.movement?.projection;
-    if (projection !== undefined && !projection.revisionRejected) {
+    const { projection } = stockSave.current;
+    if (projection !== undefined && (!projection.revisionRejected || stockSave.current.movement === undefined)) {
       record();
       return;
     }
@@ -430,11 +441,7 @@ const MovementFields = ({
         setServerError('Nejprve dokončete ověření původního skladového pohybu.');
         return;
       }
-      if (stockSave.current.movement !== undefined && !persistKeptDraft(checkpoint)) {
-        setBusy(false);
-        setServerError(stockCheckpointFailed);
-        return;
-      }
+      // The new Merchandise checkpoint replaces any definitively rejected owner movement atomically.
       stockSave.current = {};
       record();
       return;
@@ -454,12 +461,12 @@ const MovementFields = ({
       }).pipe(
         Effect.match({
           onFailure: (message) => {
-            setPending(pendingMovement(stockSave.current));
+            setPending(pendingStockCommand(stockSave.current));
             setBusy(false);
             setServerError(stockSave.current.movement?.rejected && !persist() ? stockCheckpointFailed : message);
           },
           onSuccess: ({ stock }) => {
-            setPending(pendingMovement(stockSave.current));
+            setPending(pendingStockCommand(stockSave.current));
             if (stock === undefined) {
               setBusy(false);
               setServerError('Sklad nepotvrdil stav pozice.');

@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-import { Deferred, Effect, Fiber, MutableRef, Option, Predicate } from 'effect';
+import { Deferred, Effect, Fiber, MutableRef, Option, Predicate, Schema } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, rstest } from 'effect-rstest';
 
 import type { KeptDraftCursor, KeptDraftRef } from '../../src/kept-drafts.ts';
@@ -366,14 +366,11 @@ describe('pending owner-write checkpoints', () => {
     reloadKeepingDrafts();
     expect(reloadPage).toHaveBeenCalledOnce();
     const handoff = [...entries];
-    expect(isKeptDraftCurrent(original.cursor)).toBe(false);
+    expect(isKeptDraftCurrent(original.cursor)).toBe(true);
     expect(claimKeptDraft(observeKeptDraft(stockAddress))).toBeUndefined();
     expect(persistKeptDraft(original)).toBe(false);
     expect(persistKeptDraft(original, () => ({ effectId: 'late-update' }))).toBe(false);
     expect([...entries]).toEqual(handoff);
-    // Even a cancelled navigation must not restore the old submission's ownership.
-    Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
-    expect(persistKeptDraft(original)).toBe(false);
     discardDocumentCache();
     expect(keptDraft('stock')).toEqual(movement);
     expect(persistKeptDraft(stockRef)).toBe(true);
@@ -403,6 +400,37 @@ describe('pending owner-write checkpoints', () => {
     discardDocumentCache();
     expect(keptDraft('stock')).toEqual({ quantity: '3' });
     expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
+  });
+
+  it('resumes a cancelled reload with a fresh owner and completes every obsolete copy of that draft', () => {
+    const original = stockRef;
+    expect(persistKeptDraft(original, stockSnapshot)).toBe(true);
+    const unregister = keepDraftOnReload('stock', stockSnapshot);
+    keepDraftOnReload('description', () => ({ text: 'Unique unsaved text' }));
+    reloadKeepingDrafts();
+    const entryKey = 'ontos:kept-drafts:/products';
+    const decode = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ at: Schema.Number, drafts: Schema.JsonObject })),
+    );
+    const before = decode(entries.get(entryKey));
+    unregister();
+    const resumed = claimCurrent(stockAddress);
+    expect(persistKeptDraft(original)).toBe(false);
+    expect(persistKeptDraft(resumed)).toBe(true);
+    const after = decode(entries.get(entryKey));
+    expect(after.at).toBe(before.at);
+    expect(after.drafts).toEqual({ description: { text: 'Unique unsaved text' } });
+    discardDocumentCache();
+    expect(hasKeptDraft('stock')).toBe(false);
+    expect(keptDraft('description')).toEqual({ text: 'Unique unsaved text' });
+  });
+
+  it('retains durable recovery if an obsolete reload copy cannot be safely decoded for completion', () => {
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
+    entries.set('ontos:kept-drafts:/products', '{unreadable');
+    expect(persistKeptDraft(stockRef)).toBe(false);
+    expect(entries.get('ontos:kept-drafts:/products')).toBe('{unreadable');
+    expect(keptDraft('stock')).toEqual(movement);
   });
 
   it('refuses to promise persistence when session storage is unavailable', () => {
