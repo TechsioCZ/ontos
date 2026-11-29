@@ -1,0 +1,127 @@
+import type { PublicationState } from '@app/content-contracts/content';
+import type { UnresolvedReason } from '@app/content-contracts/resolution';
+import type { ContentScope } from '@app/content-contracts/scope';
+import { Schema } from 'effect';
+
+import { isSameScope } from './scope-rules.ts';
+
+/** What Storefront's owner says about a storefront context now. */
+export const StorefrontVerificationSchema = Schema.Literals(['ELIGIBLE', 'NOT_ELIGIBLE', 'OWNER_UNAVAILABLE']);
+export type StorefrontVerification = typeof StorefrontVerificationSchema.Type;
+
+/** Where a variant's publication stands. Only a published one has a Current revision. */
+export type VariantPublication =
+  | { readonly state: Exclude<PublicationState, 'PUBLISHED'> }
+  | { readonly revisionId: string; readonly state: 'PUBLISHED' };
+
+interface SelectedVariant {
+  readonly contentId: string;
+  readonly variantId: string;
+}
+
+/** A stored selection row of one `(use, language)`. `UNSET` records a removed determination, so it is none. */
+export type Determination =
+  | {
+      readonly choice: 'VARIANT';
+      readonly target: ContentScope;
+      readonly variant: SelectedVariant & { readonly publication: VariantPublication };
+    }
+  | { readonly choice: 'NONE' | 'UNSET'; readonly target: ContentScope };
+
+export interface ResolutionInput {
+  readonly determinations: readonly Determination[];
+  /** The Content the caller expects to read, with every variant the Tenant holds of it; absent when there is none. */
+  readonly expected?: {
+    readonly content:
+      | {
+          readonly variants: readonly {
+            readonly language: string;
+            readonly publicationState: PublicationState;
+          }[];
+        }
+      | undefined;
+    readonly contentId: string;
+  };
+  readonly language: string;
+  /** The owner's answer for a storefront target. Without one a storefront context is unverified. */
+  readonly storefront?: StorefrontVerification;
+  /** The context's exact target. No other target answers it. */
+  readonly target: ContentScope;
+}
+
+export type Resolution =
+  | (SelectedVariant & { readonly outcome: 'PUBLISHED'; readonly revisionId: string })
+  | (SelectedVariant & { readonly outcome: 'SELECTED_NOT_PUBLISHED' | 'SELECTED_WITHDRAWN' })
+  | { readonly outcome: Exclude<UnresolvedReason, 'SELECTED_NOT_PUBLISHED' | 'SELECTED_WITHDRAWN'> };
+
+type Standing = Exclude<Determination, { readonly choice: 'UNSET' }>;
+
+const answerOf = (determination: Determination): string =>
+  determination.choice === 'VARIANT' ? determination.variant.variantId : '';
+
+const storefrontRefusal = ({ storefront = 'OWNER_UNAVAILABLE', target }: ResolutionInput): Resolution | undefined => {
+  if (target.kind !== 'STOREFRONT' || storefront === 'ELIGIBLE') {
+    return undefined;
+  }
+  return { outcome: storefront === 'OWNER_UNAVAILABLE' ? 'OWNER_UNAVAILABLE' : 'NOT_FOUND' };
+};
+
+/**
+ * Why nothing was determined. Only publications that happened count towards a missing language, so unpublished drafts
+ * are never revealed.
+ */
+const undetermined = ({ expected, language }: ResolutionInput): Resolution => {
+  const publishedLanguages = (expected?.content?.variants ?? []).flatMap((variant) =>
+    variant.publicationState === 'NEVER_PUBLISHED' ? [] : [variant.language],
+  );
+  return {
+    outcome:
+      publishedLanguages.length > 0 && !publishedLanguages.includes(language) ? 'LANGUAGE_MISSING' : 'NO_SELECTION',
+  };
+};
+
+const determined = (determination: Standing, expectedContentId: string | undefined): Resolution => {
+  if (determination.choice !== 'VARIANT') {
+    return { outcome: 'NO_SELECTION' };
+  }
+  const { contentId, publication, variantId } = determination.variant;
+  if (expectedContentId !== undefined && expectedContentId !== contentId) {
+    return { outcome: 'NO_SELECTION' };
+  }
+  if (publication.state === 'PUBLISHED') {
+    return { contentId, outcome: 'PUBLISHED', revisionId: publication.revisionId, variantId };
+  }
+  return {
+    contentId,
+    outcome: publication.state === 'WITHDRAWN' ? 'SELECTED_WITHDRAWN' : 'SELECTED_NOT_PUBLISHED',
+    variantId,
+  };
+};
+
+/**
+ * The only decision of what a use shows. It has no precedence, specificity, recency or language fallback: an unusable
+ * selected variant yields its reason and nothing else. Authorization is decided before anything reaches it, and the
+ * caller passes the rows of one `(use, language)`.
+ */
+export const resolveUse = (input: ResolutionInput): Resolution => {
+  const refusal = storefrontRefusal(input);
+  if (refusal !== undefined) {
+    return refusal;
+  }
+  if (input.expected !== undefined && input.expected.content === undefined) {
+    return { outcome: 'NOT_FOUND' };
+  }
+  const standing = input.determinations.filter(
+    (determination): determination is Standing =>
+      determination.choice !== 'UNSET' && isSameScope(determination.target, input.target),
+  );
+  const [first] = standing;
+  if (first === undefined) {
+    return undetermined(input);
+  }
+  // Storage allows one determination per exact target; disagreeing ones are never ranked.
+  if (standing.some((determination) => answerOf(determination) !== answerOf(first))) {
+    return { outcome: 'CONFIGURATION_CONFLICT' };
+  }
+  return determined(first, input.expected?.contentId);
+};
