@@ -1,12 +1,12 @@
 // The deploy of VAT classifications on a live storefront, end to end on PostgreSQL. The fixture was written by the code
 // before classifications (stage-shaped: 21/12/10 %, stored gross not net × rate, tiers, variants, a EUR market): its raw
-// rows, the storefront `records` responses before and after one storefront order, and that order.
+// rows, the storefront `records` responses before and after checkout, and the orders. The captured responses include
+// only these later response additions: mega-menu category fields, the public Symmy count and first orderable quantity.
 //
-// 1. The migration runs on those rows with Tax not installed. Storefront reads answer byte for byte what they answered
-//    before, without asking Tax, and the same storefront order is placed with the same lines and totals.
-// 2. Tax gets installed and seeded; staff reads sync the company by themselves (the first one starts the refresh in
-//    the background, the next one materialises it). Storefront reads still answer the same bytes, except that BOOK-IT
-//    (stored at 10 %, now reduced) shows 12 %; no price changes.
+// 1. The migration runs on those rows with Tax not installed. Storefront reads match the fixture exactly without
+//    asking Tax, and the same storefront orders are placed with the same lines and totals.
+// 2. Tax gets installed and seeded; the first staff read syncs the company. Storefront reads still match the fixture
+//    except that BOOK-IT (stored at 10 %, now reduced) shows 12 %; no price changes.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 

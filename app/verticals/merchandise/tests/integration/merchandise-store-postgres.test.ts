@@ -1084,9 +1084,9 @@ it.live(
         expect(yield* listedIds(fixture, {})).not.toContain('p1');
         expect(yield* listedIds(fixture, { archived: true })).toEqual(['p1', 'p4']);
         expect(yield* listedIds(fixture, { productId: 'p1' })).toEqual(['p1']);
-        // The storefront never shows it, even when a read asks for archived products.
+        // The archive flag is staff-only: the storefront still lists its other visible products.
         expect(yield* storefrontCard(fixture, 'p1')).toEqual([]);
-        expect(yield* listedIds(fixture, { archived: true }, true)).toEqual([]);
+        expect(yield* listedIds(fixture, { archived: true }, true)).toEqual(['p2', 'p3']);
         expect(yield* listedIds(fixture, { productId: 'p1' }, true)).toEqual([]);
 
         // A retried archive writes nothing.
@@ -1150,7 +1150,7 @@ it.live('ArchiveProduct against a stale revision rolls back and leaves the produ
 );
 
 it.live('DeleteCategory removes an empty category for good and refuses one a subcategory or live product holds', () =>
-  withMerchandise(catalogState, (fixture) =>
+  withMerchandise(storedCatalog, (fixture) =>
     Effect.gen(function* deleteCategoryPersistence() {
       const refused = (id: string) =>
         runCommand(fixture, { _tag: 'DeleteCategory', id }).pipe(

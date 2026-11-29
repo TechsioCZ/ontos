@@ -14,8 +14,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -65,6 +68,7 @@
           "stockValueMinor": 12292000,
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
             "stockOnHand": 14,
             "units": [
@@ -111,6 +115,7 @@
           "stockValueMinor": 123720,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -151,6 +156,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -193,6 +199,7 @@
           "stockValueMinor": 350,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -228,6 +235,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -273,6 +281,7 @@
           "stockValueMinor": 232236,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -306,6 +315,7 @@
           "stockValueMinor": 392000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -346,6 +356,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -386,6 +397,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -426,6 +438,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -459,6 +472,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
             "stockOnHand": 0,
             "units": [
@@ -496,8 +510,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -549,6 +566,7 @@
           "stockValueMinor": 392000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -591,6 +609,7 @@
           "stockValueMinor": 232236,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -679,6 +698,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -715,8 +735,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -768,6 +791,7 @@
           "stockValueMinor": 392000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -791,8 +815,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -842,6 +869,7 @@
           "stockValueMinor": 123720,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -865,8 +893,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -983,6 +1014,7 @@
           ],
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
             "stockOnHand": 14,
             "units": [
@@ -1008,8 +1040,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -1096,6 +1131,7 @@
           ],
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
             "stockOnHand": 0,
             "units": [
@@ -1121,8 +1157,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -1186,6 +1225,7 @@
           "stockValueMinor": 232236,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1209,8 +1249,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -1264,6 +1307,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1304,6 +1348,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -1332,6 +1377,7 @@
       "canManageCatalog": false,
       "canManageMarkets": false,
       "canWrite": false,
+      "symmyProductCount": 0,
       "totalProducts": 11,
       "canResetDemo": false,
       "indicators": {
@@ -1366,6 +1412,7 @@
           "variantCount": 5,
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
             "stockOnHand": 14,
             "units": [
@@ -1395,6 +1442,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1439,6 +1487,7 @@
           "variantCount": 1,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -1469,6 +1518,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1500,6 +1550,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1541,6 +1592,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1570,6 +1622,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1606,6 +1659,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1642,6 +1696,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1678,6 +1733,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1707,6 +1763,7 @@
           "variantCount": 2,
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
             "stockOnHand": 0,
             "units": [
@@ -1730,8 +1787,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -1781,6 +1841,7 @@
           "stockValueMinor": 12292000,
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 42500,
             "stockOnHand": 14,
             "units": [
@@ -1827,6 +1888,7 @@
           "stockValueMinor": 123720,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1867,6 +1929,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 0,
             "stockOnHand": 5,
             "units": [
@@ -1909,6 +1972,7 @@
           "stockValueMinor": 350,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1944,6 +2008,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -1989,6 +2054,7 @@
           "stockValueMinor": 232236,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2022,6 +2088,7 @@
           "stockValueMinor": 392000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2062,6 +2129,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2102,6 +2170,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2135,6 +2204,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 480,
             "stockOnHand": 0,
             "units": [
@@ -2178,8 +2248,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -2231,6 +2304,7 @@
           "stockValueMinor": 392000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2260,8 +2334,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -2320,6 +2397,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2355,6 +2433,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2387,6 +2466,7 @@
           "stockValueMinor": 350,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2427,6 +2507,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -2477,6 +2558,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2517,6 +2599,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2550,6 +2633,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
             "stockOnHand": 0,
             "units": [
@@ -2606,6 +2690,7 @@
           "stockValueMinor": 232236,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2637,6 +2722,7 @@
           "stockValueMinor": 123720,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2670,6 +2756,7 @@
           "stockValueMinor": 392000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2701,6 +2788,7 @@
           "stockValueMinor": 12292000,
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
             "stockOnHand": 14,
             "units": [
@@ -2742,8 +2830,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -2793,6 +2884,7 @@
           "stockValueMinor": 123720,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2833,6 +2925,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -2888,6 +2981,7 @@
           "stockValueMinor": 232236,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2921,6 +3015,7 @@
           "stockValueMinor": 392000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -2961,6 +3056,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3001,6 +3097,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3034,6 +3131,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
             "stockOnHand": 0,
             "units": [
@@ -3071,8 +3169,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -3146,6 +3247,7 @@
           },
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -3182,8 +3284,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -3236,6 +3341,7 @@
           },
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
             "stockOnHand": 14,
             "units": [
@@ -3279,8 +3385,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -3330,6 +3439,7 @@
           "stockValueMinor": 13170000,
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
             "stockOnHand": 15,
             "units": [
@@ -3376,6 +3486,7 @@
           "stockValueMinor": 164960,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3416,6 +3527,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -3458,6 +3570,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3493,6 +3606,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3538,6 +3652,7 @@
           "stockValueMinor": 258040,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3571,6 +3686,7 @@
           "stockValueMinor": 490000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3611,6 +3727,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3651,6 +3768,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3691,6 +3809,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3724,6 +3843,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
             "stockOnHand": 0,
             "units": [
@@ -3761,8 +3881,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -3814,6 +3937,7 @@
           "stockValueMinor": 490000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3856,6 +3980,7 @@
           "stockValueMinor": 258040,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -3944,6 +4069,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -3980,8 +4106,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -4033,6 +4162,7 @@
           "stockValueMinor": 490000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4056,8 +4186,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -4107,6 +4240,7 @@
           "stockValueMinor": 164960,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4130,8 +4264,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -4248,6 +4385,7 @@
           ],
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
             "stockOnHand": 15,
             "units": [
@@ -4273,8 +4411,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -4361,6 +4502,7 @@
           ],
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
             "stockOnHand": 0,
             "units": [
@@ -4386,8 +4528,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -4451,6 +4596,7 @@
           "stockValueMinor": 258040,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4474,8 +4620,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -4529,6 +4678,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4569,6 +4719,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -4597,6 +4748,7 @@
       "canManageCatalog": false,
       "canManageMarkets": false,
       "canWrite": false,
+      "symmyProductCount": 0,
       "totalProducts": 11,
       "canResetDemo": false,
       "indicators": {
@@ -4631,6 +4783,7 @@
           "variantCount": 5,
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
             "stockOnHand": 15,
             "units": [
@@ -4660,6 +4813,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4704,6 +4858,7 @@
           "variantCount": 1,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -4734,6 +4889,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4765,6 +4921,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4806,6 +4963,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4835,6 +4993,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4871,6 +5030,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4907,6 +5067,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4943,6 +5104,7 @@
           "variantCount": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -4972,6 +5134,7 @@
           "variantCount": 2,
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
             "stockOnHand": 0,
             "units": [
@@ -4995,8 +5158,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -5046,6 +5212,7 @@
           "stockValueMinor": 13170000,
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 42500,
             "stockOnHand": 15,
             "units": [
@@ -5092,6 +5259,7 @@
           "stockValueMinor": 164960,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5132,6 +5300,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 0,
             "stockOnHand": 5,
             "units": [
@@ -5174,6 +5343,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5209,6 +5379,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5254,6 +5425,7 @@
           "stockValueMinor": 258040,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5287,6 +5459,7 @@
           "stockValueMinor": 490000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5327,6 +5500,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5367,6 +5541,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5400,6 +5575,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 480,
             "stockOnHand": 0,
             "units": [
@@ -5443,8 +5619,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -5496,6 +5675,7 @@
           "stockValueMinor": 490000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5525,8 +5705,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -5585,6 +5768,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5620,6 +5804,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5652,6 +5837,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5692,6 +5878,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -5742,6 +5929,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5782,6 +5970,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5815,6 +6004,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
             "stockOnHand": 0,
             "units": [
@@ -5871,6 +6061,7 @@
           "stockValueMinor": 258040,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5902,6 +6093,7 @@
           "stockValueMinor": 164960,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5935,6 +6127,7 @@
           "stockValueMinor": 490000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -5966,6 +6159,7 @@
           "stockValueMinor": 13170000,
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
             "stockOnHand": 15,
             "units": [
@@ -6007,8 +6201,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -6058,6 +6255,7 @@
           "stockValueMinor": 164960,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -6098,6 +6296,7 @@
           "stockValueMinor": 500,
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -6153,6 +6352,7 @@
           "stockValueMinor": 258040,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -6186,6 +6386,7 @@
           "stockValueMinor": 490000,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -6226,6 +6427,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -6266,6 +6468,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 0,
+            "firstOrderableQuantity": null,
             "minGrossPriceMinor": null,
             "stockOnHand": 0,
             "units": []
@@ -6299,6 +6502,7 @@
           "stockValueMinor": 0,
           "variantSummary": {
             "count": 2,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 12099,
             "stockOnHand": 0,
             "units": [
@@ -6336,8 +6540,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -6411,6 +6618,7 @@
           },
           "variantSummary": {
             "count": 1,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 121,
             "stockOnHand": 5,
             "units": [
@@ -6447,8 +6655,11 @@
           "slug": "srouby"
         },
         {
+          "description": "",
           "hasChildren": false,
           "id": "c",
+          "imageAlt": "Metrické",
+          "imageSrc": "",
           "name": "Metrické",
           "parentId": "r",
           "position": 1,
@@ -6501,6 +6712,7 @@
           },
           "variantSummary": {
             "count": 5,
+            "firstOrderableQuantity": 1,
             "minGrossPriceMinor": 1062380,
             "stockOnHand": 15,
             "units": [

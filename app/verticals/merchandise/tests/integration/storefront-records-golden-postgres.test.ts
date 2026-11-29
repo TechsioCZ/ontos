@@ -1,7 +1,7 @@
 // The storefront `records` responses must not change when products name a VAT classification instead of a rate:
-// the storefront apps read `vatRate` and the gross prices. The golden file was produced by the code before
-// classifications (the same fixtures, read through the same governed read) and is compared field by field, gross
-// prices included, after the per-run identities (actor, revision) are removed.
+// the storefront apps read `vatRate` and the gross prices. The golden keeps the pre-classification responses plus
+// the category presentation fields for the mega menu and the legacy list's zero public Symmy count. It is compared
+// field by field, gross prices included, after the per-run identities (actor, revision) are removed.
 import { readFileSync } from 'node:fs';
 
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';

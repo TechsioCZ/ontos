@@ -1201,7 +1201,18 @@ it.live('never reads another company’s rows', () =>
         ...catalogState,
         movements: [{ ...catalogState.movements[0], delta: 2 }],
         orders: [],
-        products: catalogState.products.slice(0, 2),
+        products: catalogState.products.slice(0, 2).map((product) =>
+          product.id === 'p1'
+            ? {
+                ...product,
+                variants: (product.variants ?? []).map((variant) => ({
+                  ...variant,
+                  minimumQuantity: 3,
+                  packageQuantity: 2,
+                })),
+              }
+            : product,
+        ),
       },
       (other) =>
         Effect.gen(function* catalogReadCase18() {
@@ -1213,12 +1224,14 @@ it.live('never reads another company’s rows', () =>
           // Same product and variant ids in both companies: each summary aggregates only its own variant rows.
           expect(yield* catalogVariantSummary(fixture)).toEqual({
             count: 1,
+            firstOrderableQuantity: Option.some(1),
             minGrossPriceMinor: Option.some(121),
             stockOnHand: 5,
             units: ['ks'],
           });
           expect(yield* catalogVariantSummary(other)).toEqual({
             count: 1,
+            firstOrderableQuantity: Option.some(4),
             minGrossPriceMinor: Option.some(121),
             stockOnHand: 2,
             units: ['ks'],
@@ -1267,11 +1280,14 @@ it.live('staff reads page, filter and sort in SQL and indicators cover the whole
       expect(yield* productMovements(db, scope, 'p2')).toEqual({ hasOlder: false, movements: [] });
 
       expect(yield* indicators(db, scope)).toEqual({
-        lowStockCount: 3,
-        openOrderValueMinor: 100,
-        orderCount: 1,
-        productCount: 4,
-        stockValueMinor: 500,
+        indicators: {
+          lowStockCount: 3,
+          openOrderValueMinor: 100,
+          orderCount: 1,
+          productCount: 4,
+          stockValueMinor: 500,
+        },
+        symmyProductCount: 0,
       });
     }),
   ),

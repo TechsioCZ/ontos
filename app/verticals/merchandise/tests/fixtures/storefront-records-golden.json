@@ -13,8 +13,11 @@
         "slug": "srouby"
       },
       {
+        "description": "",
         "hasChildren": false,
         "id": "c",
+        "imageAlt": "Metrické",
+        "imageSrc": "",
         "name": "Metrické",
         "parentId": "r",
         "position": 1,
@@ -128,8 +131,11 @@
         "slug": "srouby"
       },
       {
+        "description": "",
         "hasChildren": false,
         "id": "c",
+        "imageAlt": "Metrické",
+        "imageSrc": "",
         "name": "Metrické",
         "parentId": "r",
         "position": 1,
@@ -242,8 +248,11 @@
         "slug": "srouby"
       },
       {
+        "description": "",
         "hasChildren": false,
         "id": "c",
+        "imageAlt": "Metrické",
+        "imageSrc": "",
         "name": "Metrické",
         "parentId": "r",
         "position": 1,
@@ -724,8 +733,11 @@
         "slug": "srouby"
       },
       {
+        "description": "",
         "hasChildren": false,
         "id": "c",
+        "imageAlt": "Metrické",
+        "imageSrc": "",
         "name": "Metrické",
         "parentId": "r",
         "position": 1,
@@ -813,8 +825,11 @@
         "slug": "srouby"
       },
       {
+        "description": "",
         "hasChildren": false,
         "id": "c",
+        "imageAlt": "Metrické",
+        "imageSrc": "",
         "name": "Metrické",
         "parentId": "r",
         "position": 1,
@@ -938,6 +953,7 @@
     "canManageCatalog": false,
     "canManageMarkets": false,
     "canWrite": false,
+    "symmyProductCount": 0,
     "totalProducts": 8,
     "canResetDemo": false,
     "indicators": {
@@ -1259,8 +1275,11 @@
         "slug": "srouby"
       },
       {
+        "description": "",
         "hasChildren": false,
         "id": "c",
+        "imageAlt": "Metrické",
+        "imageSrc": "",
         "name": "Metrické",
         "parentId": "r",
         "position": 1,
@@ -1639,8 +1658,11 @@
         "slug": "srouby"
       },
       {
+        "description": "",
         "hasChildren": false,
         "id": "c",
+        "imageAlt": "Metrické",
+        "imageSrc": "",
         "name": "Metrické",
         "parentId": "r",
         "position": 1,
@@ -1909,8 +1931,11 @@
         "slug": "srouby"
       },
       {
+        "description": "",
         "hasChildren": false,
         "id": "c",
+        "imageAlt": "Metrické",
+        "imageSrc": "",
         "name": "Metrické",
         "parentId": "r",
         "position": 1,

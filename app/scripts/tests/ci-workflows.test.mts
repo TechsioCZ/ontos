@@ -1237,6 +1237,12 @@ it('restores same-run Node metadata only for unit rows that execute public contr
     'Unit and Component Tests (Catalog, Commerce Customer Context, and Inventory)',
     'Unit and Component Tests (Pricing, Market Catalog, Privacy, and Symmy)',
   ]);
+  for (const row of job.strategy.matrix.include) {
+    const [unitCommand] = row.commands.split('\n');
+    if (unitCommand?.startsWith('pnpm -r ')) {
+      expect(unitCommand).toMatch(/^pnpm -r --no-bail /u);
+    }
+  }
   const download = job.steps.findIndex(
     ({ name }) => name === 'Download the same-run Node artifacts for unit contract fixtures',
   );
