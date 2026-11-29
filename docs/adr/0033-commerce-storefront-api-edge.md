@@ -47,17 +47,24 @@ of deployment or generator for an external channel.
 - **Missing owners stay missing.** A route is published when its owner capability is real. The edge
   does not compute, cache or substitute owner facts, and it holds no authorization cache.
 
+## Settled by the product owner
+
+- **Anonymous visibility.** A public B2C Product read needs no customer account or session. The
+  verified storefront is enough: Assortment issues its own Guest browse context from owner-verified
+  facts and decides visibility. The edge still creates and forwards no Guest evidence.
+- **Count and page semantics.** A visibility-filtered list promises no total and no completeness.
+  Pages may be short or empty while the cursor continues, which weakly reveals that something was
+  filtered. The owner's cursor leaves the edge only sealed.
+
 ## Open domain decisions
 
 The routes that depend on these stay unmounted, or keep the stated limitation, until the owner
 decides.
 
-1. **Anonymous visibility without Guest evidence.** Assortment requires Guest evidence and nothing
-   issues it. This includes showing the public set to a signed-in customer.
+1. **Customer-specific visibility.** A public route refuses a presented customer session; whether and
+   how a signed-in customer browses is not decided.
 2. **Customer consent grant across modules.** A portal role holds only its own module's
    capabilities, while the grant is Customer Context's and the Action is Privacy's.
-3. **Count and page semantics.** Filtering Catalog pages gives no total over the authorized set,
-   allows short pages and weakly reveals that something was filtered.
 
 ## Consequences
 

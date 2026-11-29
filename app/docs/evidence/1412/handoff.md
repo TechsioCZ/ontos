@@ -7,8 +7,9 @@ deployed or ready for production exposure.
 
 The record of method, path, actor, Channel, permission, owner operations, fields and public errors is
 the [route inventory](../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts).
-It holds `GET /storefront/v1/context` and, for a signed-in Retail customer, `GET /storefront/v1/me`
-and profile and saved address reads and changes. Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md);
+It holds `GET /storefront/v1/context`, the anonymous `GET /storefront/v1/products` and
+`/products/{productId}`, and for a signed-in Retail customer `GET /storefront/v1/me` and profile and
+saved address reads and changes. Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md);
 decision: [ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md).
 [Route declarations](../../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts) that
 are absent from the inventory are not mounted.
@@ -20,8 +21,14 @@ are absent from the inventory are not mounted.
 - Get a token from the Shell token endpoint with OAuth2 client credentials. It names one Selling
   Legal Entity and expires in 300 s without a refresh token; a storefront with several sellers holds
   one per seller. Honour `Retry-After`.
-- Send `Ontos-Channel`. Send `Ontos-Customer-Session` only on customer routes; the public route
-  refuses a presented session. Sign-in and sign-out go to the Commerce Portal Auth realm, not the edge.
+- Send `Ontos-Channel`. Send `Ontos-Customer-Session` only on customer routes; public routes refuse
+  a presented session. Sign-in and sign-out go to the Commerce Portal Auth realm, not the edge.
+- Browse Products without any customer session
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)): `B2C`
+  only, `locale` required, no price, availability or content. The list states no total; a page may be
+  short or empty and still carry `nextCursor`, so follow the cursor rather than counting items. A
+  cursor lives 30 minutes and belongs to its exact request context; on `REQUEST_INVALID` for a cursor
+  start again from the first page. A listed Product may later answer 404. Show nothing on a 503.
 - Start a Retail flow with `GET /storefront/v1/me`: it lists the `profileId` and `state` of each
   profile the signed-in customer may currently read in the token's company. Handle none, one and
   several; no default is chosen. Do not keep the list as authority: each later route is decided again.
@@ -41,7 +48,8 @@ are absent from the inventory are not mounted.
 
 | Scope                                  | Blocked on                                                                                                  | Who decides or delivers             |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Public Product list and detail         | Anonymous visibility without Guest evidence; count and page semantics; the design's cursor precondition     | PO, Assortment, Catalog             |
+| Publishing Assortment rules by staff   | The runtime database role has no privilege on Assortment policy tables, so its rule Actions cannot write    | Assortment                          |
+| Signed-in customer browsing            | Customer-specific visibility is undecided; public routes refuse a session                                   | PO, Assortment                      |
 | Price, Guest Quotation                 | Pricing adoption, Purchasing Context and Guest evidence authority                                           | #895                                |
 | Availability                           | Protected owner read                                                                                        | #874                                |
 | Content and media                      | Published owner contract is not consumed                                                                    | #1460/#1462                         |
@@ -61,21 +69,28 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
 
 1. Rebase, pass CI, and run the runbook's pre-deployment query: Principals with the storefront
    workload become token-only. Follow its rollback step before ever rolling Shell back.
-2. Apply the five new Customer Context migrations (Permission grants with backfill, reconciliation,
-   the customer's profile list). A not yet replaced deployment refuses a Binding with a narrowed
+2. Apply the six new Customer Context migrations (Permission grants with backfill, reconciliation,
+   the customer's profile list and its index) and the four new Assortment migrations (guest browse
+   context, candidate read, decision evidence write). A not yet replaced deployment refuses a Binding with a narrowed
    Permission set during rollout. In a Tenant that already has the Retail portal role, adopt its new
    capabilities
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-signed-in-customer-routes)).
 3. Provision the new `commerce-storefront-api` service, its module credential and its entry in the
-   gateway module bindings (updated every release).
+   gateway module bindings (updated every release). Product routes also need Assortment's module
+   credential and binding: Assortment calls three owners while it answers.
 4. Set on Shell `ONTOS_STOREFRONT_CLIENT_BINDINGS` and `ONTOS_STOREFRONT_TOKEN_LIMITS`; on the edge
-   `ONTOS_STOREFRONT_ROUTE_LIMITS`, with an entry for **every declared** route, mounted or not.
+   `ONTOS_STOREFRONT_ROUTE_LIMITS`, with an entry for **every declared** route, mounted or not, and
+   the new secret `ONTOS_STOREFRONT_CURSOR_KEY`. New route keys (`products.list`, `products.detail`)
+   must be in the value before or with the release: a missing key stops every route.
 5. For customer routes also set the Commerce Portal realm (`COMMERCE_PORTAL_AUTH_*`),
    `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` and `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`.
    `zerops.yaml` supplies neither the realm values nor the external identity deployment.
 6. Per Tenant: register the service Principal, its two workload bindings and key; activate
    `commerce.storefront-api`; register the application, Channels and Market association; give
-   administrators the Retail grant and revoke permissions where needed.
+   administrators the Retail grant and revoke permissions where needed. Product browsing also needs
+   `commerce.storefront-registry`, `commerce.market-catalog`, `commerce.catalog` and
+   `commerce.assortment` active, and visibility rules, which have no supported publishing path yet
+   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#anonymous-product-routes)).
 7. Provide request-rate and concurrency limiting in front of the edge, verify the trusted proxy hop
    count, and replace placeholder limits with measured values.
 
@@ -99,11 +114,13 @@ Stated without reproduction detail; the repository is public.
 
 ## Open product-owner questions
 
-Design decisions ([ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)):
+Design decisions ([ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)).
+Anonymous visibility and the count and page semantics are settled there.
 
-1. How is public Product visibility decided without Guest evidence, including for signed-in customers?
+1. Should a signed-in customer browse Products, and with which visibility?
 2. How does a Customer Context consent grant authorize a Privacy Action?
-3. What count and page semantics may a visibility-filtered list promise?
+3. A selling company without an applicable visibility rule gets 503 on both Product routes, also for
+   an empty Catalog, not an empty list. Accept as the public behaviour?
 
 Wording and error contract:
 

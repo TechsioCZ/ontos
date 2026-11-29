@@ -5,9 +5,10 @@ Mechanics of the `commerce-storefront-api` channel edge. Boundaries are owned by
 [ADR-0033](../../../docs/adr/0033-commerce-storefront-api-edge.md).
 
 **Status: everything here is target design unless marked _Implemented_** (design accepted, open
-domain decisions in ADR-0033). Published routes: `GET /storefront/v1/context`, and for a signed-in
-Retail customer [`GET /storefront/v1/me`](#signed-in-customers-profiles) and the profile, saved
-address reads and the seven saved address changes under
+domain decisions in ADR-0033). Published routes: `GET /storefront/v1/context`, the anonymous
+[`GET /storefront/v1/products` and `/products/{productId}`](#anonymous-product-list-and-detail), and
+for a signed-in Retail customer [`GET /storefront/v1/me`](#signed-in-customers-profiles) and the
+profile, saved address reads and the seven saved address changes under
 `/storefront/v1/retail-profiles/{profileId}`. The versioned record of them is
 `packages/commerce-storefront-api-contracts/src/route-inventory.ts`.
 Shell's side of [Storefront Client identity](#storefront-client-identity) is _Implemented_.
@@ -75,9 +76,10 @@ needs the generated module-API seam (`scripts/check-module-entrypoint-boundaries
 produces owner Reads. A generated readiness-only API is exempt (_Implemented_, including for a
 hyphenated slug).
 `scaffold:channel-ingress --vertical <vertical> --route-group <slug> --channels <B2C[,B2B]>`
-(_Implemented_: without `--endpoints` one public read, `GET /storefront/v1/<slug>`; with
+(_Implemented_: without an endpoint list one public read, `GET /storefront/v1/<slug>`; with
 `--endpoints <name=METHOD:path[,..]>` customer reads (all `GET`) or customer changes (all `POST` and
-`PUT`) behind the session handoff, one access class per group) produces:
+`PUT`) behind the session handoff, one access class per group; with
+`--public-endpoints <name=GET:path[,..]>` public reads with path and query selectors) produces:
 
 - once per vertical, the gateway adapter `api/ingress/channel-gateway.ts`: limits, token
   verification, module gate, application admission, session handoff, owner credentials, problem
@@ -287,7 +289,10 @@ people only. Every owner-to-owner hop needs its own declaration.
 | `commerce.market-catalog.api.eligible-market-tuples`              | unchanged                      | `identity`    | _Implemented_             |
 | `commerce.market-catalog.api.resolve-commerce-market`             | unchanged                      | `rights`      | _Implemented_             |
 | `payment.term-catalog.api.current-payment-terms`                  | add `commerce-storefront-api`  | `identity`    | no Storefront input       |
-| new public Catalog and Assortment reads                           | `commerce-storefront-api`      | `rights`      | required if they take one |
+| `commerce.assortment.api.storefront-product-listing`              | `commerce-storefront-api`      | `rights`      | takes no Storefront input |
+| `commerce.assortment.api.storefront-product-visibility`           | `commerce-storefront-api`      | `rights`      | takes no Storefront input |
+| `commerce.catalog.api.customer-product-page`                      | `commerce-storefront-api`      | `rights`      | takes no Storefront input |
+| `commerce.catalog.api.customer-product-detail`                    | `commerce-storefront-api`      | `rights`      | takes no Storefront input |
 
 All gain `subjectWorkloads: ['commerce.storefront-client']`. Wherever input names a Storefront, the
 owner must require `storefrontAppId` to equal the trusted Storefront for this subject. The Current
@@ -397,19 +402,55 @@ Guest session. The edge creates, accepts and forwards no Guest session, cookie o
 creates no Guest Principal. Owner-protected anonymous operations stay unpublished until an
 evidence owner exists.
 
-Public product routes answer the public visibility context. A request with a valid customer session
-receives the same public result, stated as `visibilityContext: "PUBLIC"`; customer-specific
-Assortment is not published in v1.
+Public product routes answer the public visibility context, stated as `visibilityContext: "PUBLIC"`.
+Like every public route they refuse a presented customer session; customer-specific Assortment is not
+published in v1.
 
-No product route may be published without an Assortment visibility read; the Catalog Product list
-and detail state no visibility. The Catalog list owner's `nextCursor` is the last candidate id it
-examined, which may be a Product it omitted, so it discloses omitted ids. Before any product route
-is published, the edge must seal that cursor (encrypted and bound to Tenant, storefront and locale)
-and never pass it through.
+### Anonymous Product list and detail
+
+_Implemented_ (`api/ingress/products-ingress.ts`, `B2C` only, route keys `products.list` and
+`products.detail`). Both answer with the storefront token alone: no Account, login, Guest session or
+cookie, and none is created. Responses carry allowlisted identity, `name`, `description`, locale,
+notices and, on detail, the identifiers of the recorded active Variants. They carry no price,
+availability or content. A missing translation is the `PRODUCT_TRANSLATION_MISSING` notice; no other
+language is substituted.
+
+| Query      | Route | Meaning                                                            |
+| ---------- | ----- | ------------------------------------------------------------------ |
+| `locale`   | both  | required, matched exactly against stored Product texts             |
+| `marketId` | both  | optional Market selector; Assortment and Market Catalog decide it  |
+| `limit`    | list  | 1 to 50 examined candidates, default 24; not a promised item count |
+| `cursor`   | list  | `nextCursor` of the previous page of the same request context      |
+
+- **List**: one Catalog page of candidates (`customer-product-page`: active, Catalog-ready Products
+  only), then one Assortment listing answer for them; only the ids Assortment names are projected.
+  Assortment is asked even when Catalog's page is empty, so a refused Market or missing visibility
+  configuration never depends on the page's content.
+- **Detail**: Assortment first (`storefront-product-visibility`), Catalog only for a disclosable
+  Product. A hidden, absent, draft or retired Product answers the same 404
+  `PRODUCT_NOT_FOUND_OR_VISIBLE`.
+- **No total and no completeness.** The list states `listing: "NOT_EXHAUSTIVE"` on every page. A page
+  may be short or empty and still carry `nextCursor`, which weakly reveals that candidates were
+  filtered, never which or why.
+- **Cursor.** Catalog's cursor is the last candidate it examined, which may be a Product the visitor
+  may not see. The edge never passes it through: it is sealed with AES-256-GCM under
+  `ONTOS_STOREFRONT_CURSOR_KEY`, bound to Tenant, storefront, Selling Legal Entity, Channel, locale
+  and the stated `marketId`, and expires after 30 minutes. It also keeps the Market the traversal was
+  decided for. A tampered, foreign, expired or no longer matching cursor is 400 `REQUEST_INVALID`; the
+  storefront starts again from the first page. The edge keeps no state.
+- **Failure.** Visibility that Assortment cannot verify, including no applicable rule at all and
+  Assortment being unavailable, is 503 `ASSORTMENT_VERIFICATION_UNAVAILABLE`; unreadable Catalog facts
+  or an unusable cursor key are 503 `PRODUCT_DATA_UNAVAILABLE`. A refused Market selector is 422
+  `MARKET_UNAVAILABLE_FOR_SELECTION`, and several eligible Markets without a selector 409
+  `MARKET_SELECTION_REQUIRED`. No failure carries Product data.
+- **Credentials.** Assortment is called with the token's company and Storefront (`subject` scope).
+  Catalog's customer reads forbid a Legal Entity, so the edge asks Shell for a `tenant`-scoped
+  assertion of the same storefront workload. Assortment's own calls to Storefront Registry, Market
+  Catalog and Catalog are delegated again under Assortment's module credential.
 
 ### Anonymous Assortment visibility
 
-_Implemented_ in the owners; no product route is published yet. Assortment answers two reads for a
+_Implemented_ in the owners. Assortment answers two reads for a
 verified storefront credential only (never a relayed person or customer session), under the token's
 company: `commerce.assortment.api.storefront-product-listing` (up to 50 Product ids of one page) and
 `commerce.assortment.api.storefront-product-visibility` (one Product). Both take only Product ids and
@@ -420,7 +461,8 @@ revalidation of all of those, with one bounded retry.
 
 - The listing answers the disclosable ids. It states no total, omitted id, count or reason, records no
   Decision Evidence, and is not a complete set of the visible Products (#701). A page may be short or
-  empty while the caller's cursor continues.
+  empty while the caller's cursor continues. An empty list of ids asks only whether the Market and
+  the visibility configuration can answer the request.
 - The detail read answers `NOT_DISCLOSABLE` alike for a hidden, undecidable and absent Product, and
   records Decision Evidence for an ELIGIBLE or INELIGIBLE outcome.
 - Anything that concerns the whole request fails it as unavailable: an owner outage, no applicable
@@ -432,7 +474,9 @@ revalidation of all of those, with one bounded retry.
   references of type `commerce.catalog.product` or `commerce.catalog.product-category`. One Binding in
   another form fails every anonymous request for that company; Assortment logs its id.
 - The runtime role holds no privilege on Assortment policy tables; these reads use scoped owner
-  routines.
+  routines. **Open gap**: for the same reason staff cannot currently create Assortment rules through
+  Assortment's Actions, so a deployment has no supported way to publish the ALLOW rules anonymous
+  browsing needs.
 
 ## Required owner registrations
 

@@ -73,10 +73,39 @@ references; `pnpm env:local:ensure` writes local defaults.
   A missing or incomplete value answers every route 503. `maxOwnerAttempts` is at least the route's
   declared owner calls. Set numbers from measurement; `pnpm env:local:ensure` writes local ones.
 
+  A release that adds routes needs their keys in this value **before or with** the release, here
+  `products.list` and `products.detail`. A missing key stops every route, not only the new ones.
+
+- `ONTOS_STOREFRONT_CURSOR_KEY`: secret, 32 random bytes in base64 (`openssl rand -base64 32`), no
+  default. It seals the anonymous Product list cursor. Set it before or with the release; without a
+  usable value the Product list answers 503 and the other routes work. In Zerops it is a `migrator`
+  secret that only the edge references. All instances need the same value. Replacing it only
+  invalidates cursors already issued (at most 30 minutes old).
+
 - `DATABASE_URL`: used only for the module-state gate.
 - `ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL`: the Commerce Customer Context API base
   (`…/commerce-customer-context-api`) where the edge asks which customer session a presented cookie
   proves. Never taken from a request. Zerops generates it; without it every customer route answers 503.
+
+## Anonymous Product routes
+
+`GET /storefront/v1/products` and `/products/{productId}` need, besides the edge values above:
+
+1. **Assortment's module binding.** Assortment calls Storefront Registry, Market Catalog and Catalog
+   while it answers. It needs its module credential (`ONTOS_GATEWAY_MODULE_API_KEY`, in Zerops
+   `ONTOS_GATEWAY_MODULE_API_KEY_ASSORTMENT`) and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`, updated
+   with every release like the edge's.
+2. **Module activation** for the Tenant: `commerce.storefront-api`, `commerce.storefront-registry`,
+   `commerce.market-catalog`, `commerce.catalog` and `commerce.assortment`.
+3. **Storefront workload.** The storefront Principal's `commerce.storefront-client` binding is what
+   Assortment and Catalog admit; no grant or membership is needed.
+4. **Data.** A Current B2C application, an eligible Market associated with it, Catalog-ready Products
+   and, for the selling company, canonical Assortment visibility rules with at least one ALLOW.
+   Without an applicable rule both routes answer 503.
+
+   **Open gap.** Assortment rules cannot currently be created through Assortment's Actions: the runtime
+   database role has no privilege on its policy tables. Until that is repaired, a deployment has no
+   supported way to publish these rules.
 
 ## Deployment configuration (signed-in customer routes)
 
@@ -194,7 +223,8 @@ Roll back only then. After rolling forward again, issue new keys.
    response carries the secret once. Confirm `cleanupPending: false`.
 4. Add the entry to `ONTOS_STOREFRONT_CLIENT_BINDINGS` and deploy Shell.
 5. Activate the module `commerce.storefront-api` for the Tenant and register the application and
-   its Channels in Storefront Registry.
+   its Channels in Storefront Registry. For Product browsing also complete
+   [the anonymous Product routes](#anonymous-product-routes).
 6. For customer (protected) operations, also complete
    [the signed-in customer configuration](#deployment-configuration-signed-in-customer-routes).
 
