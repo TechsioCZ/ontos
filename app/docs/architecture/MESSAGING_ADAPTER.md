@@ -150,6 +150,50 @@ header is sent.
 Attachments belong to #1666 to #1669, correlation to #1641, #1650 and #1652, observations to #1651
 to #1655, and recovery to #1656 to #1660.
 
+## No new submission after an unclear answer (#1616)
+
+The demo turns every `EmailDeliveryUnavailable` into `RETRY` (`deliveryOutcomeOf`,
+`src/dispatcher/plan.ts`) and its ledger sends again for up to 24 hours. Its Cloudflare REST transport
+reports a 5xx that way, so a message accepted before the error could be sent twice. **That rule is not
+adopted.** Neither the transport nor the adapter decides a next attempt; Communications does (#1403).
+
+| Handoff outcome                                           | What it proves                | Next submission                                                       |
+| --------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------- |
+| `NOT_ATTEMPTED` `NO_ADAPTER_CONFIGURED`                   | Nothing was submitted         | The same intent may continue when it is evaluated again               |
+| `UNAVAILABLE` `configuration`                             | No request was made           | The same. An adapter may answer this only before any request          |
+| `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`               | The provider was not asked    | Halted                                                                |
+| `REJECTED`                                                | The provider refused          | Only `rate_limited` under an approved recovery rule; otherwise halted |
+| `UNAVAILABLE` `provider_unavailable`, any `INDETERMINATE` | Nothing about acceptance      | None until a reconciliation proves non-acceptance                     |
+| No stored answer (attempt still `PREPARED`)               | Nothing about acceptance      | The same                                                              |
+| `ACCEPTED`                                                | The provider took the message | Never                                                                 |
+
+A Core redelivery and an operator redrive run the same evaluation again. They are not a send approval,
+and neither an idempotency key, an SMTP `Message-ID` nor another provider changes that.
+
+Proof, with doubles for the provider (none of it is provider evidence):
+
+- Transport: a received submission followed by 5xx, a dropped, cut, unreadable or missing answer is
+  one request and never a refusal or `configuration`
+  (`packages/email-delivery/tests/unit/unknown-outcome.test.ts`).
+- Communications, under Core's own claim, retry, dead letter and redrive:
+  `verticals/communications/tests/integration/unknown-outcome-redelivery.test.ts`. Also
+  `technical-retry.test.ts`, `late-provider-answer.test.ts`, `reconciliation.test.ts` and, for an
+  Explicit Resend, `tests/unit/resend-admission.test.ts`.
+- Auth direct sender: one `send` per message for every unknown outcome
+  (`verticals/commerce-customer-context/tests/unit/portal-auth-transactional-email.test.ts`).
+
+What is not proven or not closed:
+
+- No adapter joins the two halves, so no test runs from a provider answer to the stored attempt.
+- **408, 409 and 3xx read as proven refusal today (#1649).** A 409 can mean that a request with the
+  same key already exists. No automatic retry follows (`provider_rejected` halts), but the history
+  shows a failure, and an Explicit Resend of a type that allows one would be admitted.
+- An unknown outcome stays unknown. No transport can look an outcome up, and a redelivery after a lost
+  answer completes without calling anything. Obtaining the evidence, an acceptance lost between the
+  call and its record, a stalled caller that calls after its lease, recovery limits and the
+  unresolvable case belong to #1605 (#1656 to #1660).
+- End-to-end acceptance and live provider evidence belong to #1612 (#1678 to #1682). Not run.
+
 ## Gaps and their owners
 
 | Gap                                                                                                           | Issue                        |
