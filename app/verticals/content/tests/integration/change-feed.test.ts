@@ -1,10 +1,12 @@
+import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { asc, eq } from 'drizzle-orm';
 import { Deferred, Duration, Effect, Fiber, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
 import { contentChanges } from '../../src/database/schema.ts';
-import { ContentChangeFeedUnavailable, recordContentChange } from '../../src/services/content-change-feed.service.ts';
+import { ContentUnavailable } from '../../shared/content-errors.ts';
+import { recordContentChange } from '../../src/services/content-change-feed.service.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
 import { makeContentDatabase, nativeServices, nextId, seedTenant } from '../support/persistence.fixture.ts';
 
@@ -121,7 +123,11 @@ describe('Content change positions on native PostgreSQL', () => {
           language: 'cs',
           previousVariantId: own.variantId,
           subjectKey: 'commerce.catalog.product|p-1',
-          target: { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'main-shop' },
+          target: {
+            channel: 'B2C',
+            kind: 'STOREFRONT',
+            storefrontAppId: StorefrontApplicationIdSchema.make('main-shop'),
+          },
           useKey: 'product-marketing',
         }),
       );
@@ -161,7 +167,7 @@ describe('Content change positions on native PostgreSQL', () => {
       const database = yield* makeContentDatabase();
       const tenant = yield* nextId;
       const failure = yield* Effect.flip(record(database, tenant, 'SENTINEL-not-a-canonical-host'));
-      expect(Schema.is(ContentChangeFeedUnavailable)(failure)).toBe(true);
+      expect(Schema.is(ContentUnavailable)(failure)).toBe(true);
       expect(failure).toMatchObject({ constraint: 'content_change_host_ck', sqlState: '23514' });
       expect(inspect(failure, { depth: 10, showHidden: true })).not.toContain('SENTINEL');
       expect(yield* feedOf(database, tenant)).toEqual([]);
