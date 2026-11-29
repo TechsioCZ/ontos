@@ -92,7 +92,10 @@ import { makeDrizzleStockItemRepository } from '../../src/persistence/stock-item
 import { stockLocationPersistenceForScope } from '../../src/persistence/stock-location-repository.ts';
 import { inventoryRegistration } from '../../vertical.registration.ts';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
-import { sourceImportCompositionFixture } from '../support/source-import-composition.fixture.ts';
+import {
+  sourceImportCompositionFixture,
+  sourceImportGatewayFixture,
+} from '../support/source-import-composition.fixture.ts';
 
 const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -110,8 +113,8 @@ const CATALOG_RETIRED_SELECTION_MEANING_ID = 'catalog-variant:fixture-sku-retire
  * The state an External Business System stock import needs is established only through the governed
  * Inventory Actions an operator invokes; no owner row is inserted by the test. The final import is the exact
  * owner operation the Symmy stock route enrolls: one ABSOLUTE_PHYSICAL_ON_HAND assertion ordered by the
- * source revision, issued by the selected external backend. Every step, the import and its receipt read included,
- * runs under an operator's staff token, not under a registered workload.
+ * source revision, issued by the selected external backend. The setup and receipt read use a staff token;
+ * the import uses the fixture's signed source workload assertion.
  */
 it.live('operator Actions set up one external-backend Stock Position whose source stock import is accepted', () =>
   Effect.gen(function* externalBackendStockSetup() {
@@ -173,6 +176,15 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
       ).toString('base64url');
       const content = `${header}.${payload}`;
       return `Bearer ${content}.${sign(null, Buffer.from(content), keyPair.privateKey).toString('base64url')}`;
+    });
+    const source = yield* sourceImportGatewayFixture({
+      admin: connections.admin,
+      composition,
+      kid,
+      originalPrincipalId: fixture.manager.principalId,
+      signingKey: keyPair.privateKey,
+      tenantId,
+      tokenIssuer,
     });
     // Inventory's production default is still unconfigured. This test substitutes only redemption storage.
     const redeemed = new Set<string>();
@@ -558,15 +570,15 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
       receivedAt: observedAt,
       sourceReference: 'erp-stock:snapshot:1',
     });
-    // The import commits but its acknowledgement is lost: the operator holds only the invocation id the public
-    // commit-indeterminate problem names.
+    // The import commits but its acknowledgement is lost: only the invocation id in the public
+    // commit-indeterminate problem is available to the operator.
     fixture.faultNextTransaction('lost-ack');
     const lostImport = yield* run(
       requireExecutionResult(
         ImportSourceAssertionResultSchema,
         executeImportSourceAssertionWithAuthorization(
           { authorizationTargetRef: stockPosition.ref, items: [proposal] },
-          yield* authorization(),
+          yield* source.authorization(),
           yield* nextId,
           yield* options(),
         ),
@@ -576,12 +588,8 @@ it.live('operator Actions set up one external-backend Stock Position whose sourc
     expect(lostImport).toMatchObject({ resolution: 'RESOLVE_COMMIT', retryCommand: false, status: 503 });
 
     // 7. The operator recovers the accepted row, with its ERP provenance, through Inventory's public receipt read
-    // by that invocation id, without an administrative lookup. This proves operator recovery only: the staff
-    // token carries no registered recovery, so the read's signed-recovery check
-    // (src/api/inventory-source-import-receipt.read.ts) is skipped. Registered-workload recovery of this receipt
-    // is not covered by any database-backed test: tests/unit/inventory-source-import-receipt.test.ts checks only
-    // the signed-claim match, and apps/shell-super-app/tests/integration/registered-workload-gateway-native.test.ts
-    // covers registered recovery for other owners' operations, not for this read.
+    // by that invocation id, without an administrative lookup. This exercises the operator receipt,
+    // not a registered workload's independent recovery assertion.
     const receipt = yield* run(
       executeInventorySourceImportReceiptWithAuthorization(
         {

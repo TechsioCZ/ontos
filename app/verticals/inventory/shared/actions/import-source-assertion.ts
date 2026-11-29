@@ -4,7 +4,10 @@ import {
   InventorySourceImportOutcomeSchema,
   InventorySourceImportUnavailable,
 } from '../domain/inventory-source-import-outcome.ts';
-import { InventorySourceAssertionProposalSchema } from '../domain/inventory-source-assertion.ts';
+import {
+  InventorySourceAssertionIdSchema,
+  InventorySourceAssertionProposalSchema,
+} from '../domain/inventory-source-assertion.ts';
 import { StockPositionRefSchema } from '../resources/stock-position.ts';
 
 const sameRef = (left: typeof StockPositionRefSchema.Type, right: typeof StockPositionRefSchema.Type) =>
@@ -15,8 +18,16 @@ const sameRef = (left: typeof StockPositionRefSchema.Type, right: typeof StockPo
 
 export const ImportSourceAssertionPayloadSchema = Schema.Struct({
   authorizationTargetRef: StockPositionRefSchema,
+  /** Required for staff edits; only an independently verified source workload can omit the accepted base. */
+  expectedCurrentAssertionId: Schema.optionalKey(InventorySourceAssertionIdSchema),
   items: Schema.Array(InventorySourceAssertionProposalSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
 }).check(
+  Schema.makeFilter(
+    ({ expectedCurrentAssertionId, items }) =>
+      expectedCurrentAssertionId === undefined ||
+      items.length === 1 ||
+      'A replacement must name exactly one observation',
+  ),
   Schema.makeFilter(({ authorizationTargetRef, items }) =>
     items.every(({ positionRef }) => sameRef(positionRef, authorizationTargetRef))
       ? undefined
@@ -67,6 +78,7 @@ export class InventorySourceImportRequestRejected extends Schema.TaggedError<Inv
     reason: Schema.Literals([
       'Every Inventory Source Assertion must belong to the trusted Tenant',
       'Every Inventory Source Assertion must match the exact authorization target Position',
+      'A stock edit must name the accepted assertion it replaces',
     ]),
   },
 ) {}

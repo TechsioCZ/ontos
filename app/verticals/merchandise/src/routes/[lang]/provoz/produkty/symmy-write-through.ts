@@ -5,6 +5,9 @@ import { executeCatalogVariantOnHandPage } from '@app/inventory/api/catalog-vari
 import { GrantStaffStockSourceAuthorityPayloadSchema } from '@app/inventory/api/grant-staff-stock-source-authority';
 import { executeGrantStaffStockSourceAuthority } from '@app/inventory/api/grant-staff-stock-source-authority-action-client';
 import { executeImportSourceAssertion } from '@app/inventory/api/import-source-assertion-action-client';
+import { InventoryEffectOutcomeRequestSchema } from '@app/inventory/api/inventory-effect-outcome';
+import type { InventoryEffectOutcomeRequest } from '@app/inventory/api/inventory-effect-outcome';
+import { executeInventoryEffectOutcome } from '@app/inventory/api/inventory-effect-outcome-client';
 import { executeStockIssue } from '@app/inventory/api/stock-issue-action-client';
 import { executeStockReceipt } from '@app/inventory/api/stock-receipt-action-client';
 import { CustomerConfigurationIdSchema } from '@app/inventory/launch-scope';
@@ -24,20 +27,42 @@ import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtim
 import { symmyIntegrationApi } from '@app/symmy-integration/api';
 import { DateTime, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpApi } from 'effect/http-api';
+import type { StockProjection } from './products-api.ts';
 import { newUuid as uuid } from './browser-crypto.ts';
 
-export interface SymmyWriteThroughInput {
+interface VariantEdit {
   readonly catalogProductId: string;
   readonly catalogVariantId: string;
   /** The new base price without VAT as a decimal text (e.g. `7.33`); omitted when unchanged. */
   readonly priceNet?: string;
   /** The staff member's reason, kept in the owners' audit. */
   readonly reason: string;
-  /** A signed change applied to Inventory's current on-hand, never to the potentially older merchandise figure. */
-  readonly stockDelta?: number;
-  /** The new absolute on-hand as a decimal text (e.g. `37`); exclusive with stockDelta. */
-  readonly stockOnHand?: string;
 }
+
+/** One stock submission, kept by the form until Merchandise commits. Only owner evidence confirms it. */
+export interface SymmyStockSave {
+  movement?: {
+    readonly delta: number;
+    readonly input: string | number;
+    lookup?: InventoryEffectOutcomeRequest;
+    readonly payload: Parameters<typeof executeStockIssue>[0];
+    projection?: StockProjection;
+    rejected?: true;
+    readonly variantId: string;
+  };
+}
+
+export type SymmyWriteThroughInput = VariantEdit &
+  (
+    | { stockDelta?: never; stockOnHand?: never; stockSave?: never }
+    | {
+        /** A signed change applied to Inventory's current on-hand, never to the potentially older merchandise figure. */
+        readonly stockDelta?: number;
+        /** The new absolute on-hand as a decimal text (e.g. `37`); exclusive with stockDelta. */
+        readonly stockOnHand?: string;
+        readonly stockSave: SymmyStockSave;
+      }
+  );
 
 const staffSource = 'ontos-staff-erp-editor';
 const staffAuthority = { sourceAuthorityRef: staffSource, sourceAuthorityVersion: '1' } as const;
@@ -312,10 +337,14 @@ const readStockPosition = Effect.fn('SymmyWriteThrough.readStockPosition')(funct
   if (answer === undefined || (answer.outcome !== 'ON_HAND' && answer.outcome !== 'ON_HAND_UNKNOWN')) {
     return yield* Effect.fail(`Varianta nemá skladovou pozici (${answer?.outcome ?? 'bez odpovědi'})`);
   }
+  const [position, ...otherPositions] = answer.positions;
+  if (otherPositions.length > 0) {
+    return yield* Effect.fail('Varianta má více skladových pozic. Bez výběru skladu nelze stav změnit.');
+  }
   return {
     backend: page.backend.kind,
-    known: answer.outcome === 'ON_HAND' ? Number(answer.total.amount) : undefined,
-    position: answer.positions[0],
+    known: Predicate.isTagged(position.onHand, 'NOT_ESTABLISHED') ? undefined : Number(position.onHand.quantity.amount),
+    position,
     stockItem: answer.stockItem,
   };
 });
@@ -326,14 +355,23 @@ const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* writeEx
   target: string,
   why: string,
 ) {
+  if (!Predicate.isTagged(position.onHand, 'SOURCE_REPORTED')) {
+    return yield* Effect.fail('Stav skladu v ERP není doložen aktuálním hlášením.');
+  }
+  const expectedCurrentAssertionId = position.onHand.assertionId;
   const [grantKey, grantId] = yield* Effect.all([uuid, uuid], { concurrency: 1 });
   const grant = yield* Schema.decodeEffect(GrantStaffStockSourceAuthorityPayloadSchema)({
     customerConfigurationId: offer.customerConfigurationId,
+    expectedCurrentAssertionId,
     positionRef: position.positionRef,
     reason: why,
   }).pipe(
     Effect.flatMap((payload) => executeGrantStaffStockSourceAuthority(payload, grantId, { idempotencyKey: grantKey })),
-    Effect.mapError(stepFailure('Oprávnění zdroje skladu')),
+    Effect.mapError((problem) =>
+      'code' in problem && problem.code === 'staff_stock_source_authority_rejected'
+        ? 'Sklad odmítl změnu této pozice. Načtěte aktuální stav a zkuste to znovu.'
+        : stepFailure('Oprávnění zdroje skladu')(problem),
+    ),
   );
   if (!('issuer' in grant)) {
     return yield* Effect.fail('Oprávnění zdroje skladu čeká na schválení');
@@ -346,6 +384,7 @@ const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* writeEx
   const [assertionId, evidence, importKey, importId] = yield* Effect.all([uuid, uuid, uuid, uuid], { concurrency: 1 });
   const imported = yield* Schema.decodeEffect(ImportSourceAssertionPayloadSchema)({
     authorizationTargetRef: position.positionRef,
+    expectedCurrentAssertionId,
     items: [
       {
         assertionId,
@@ -382,21 +421,15 @@ const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* writeEx
   }
   return yield* Effect.void;
 });
-const moveStock = Effect.fn('SymmyWriteThrough.moveStock')(function* writeMovement(
+const prepareMovement = Effect.fn('SymmyWriteThrough.prepareMovement')(function* prepareMovement(
   offer: Offer,
   { position, stockItem }: StockPosition,
-  target: string,
-  change: StockChange,
+  delta: number,
   why: string,
 ) {
-  const current = Predicate.isTagged(position.onHand, 'NOT_ESTABLISHED') ? 0 : Number(position.onHand.quantity.amount);
-  const delta = 'delta' in change ? change.delta : Number(target) - current;
-  if (delta === 0) {
-    return yield* Effect.void;
-  }
   const label = delta > 0 ? 'Příjem na sklad' : 'Výdej ze skladu';
-  const amount = canonical(String(Math.abs(Math.round(delta * 1000) / 1000))) ?? '0';
-  const [effectId, key, id] = yield* Effect.all([uuid, uuid, uuid], { concurrency: 1 });
+  const amount = String(Math.abs(delta));
+  const effectId = yield* uuid;
   const payload = {
     customerConfigurationId: offer.customerConfigurationId,
     effectId: yield* Schema.decodeEffect(SourceCoverageEvidenceSchema.fields.effectId)(effectId).pipe(
@@ -410,41 +443,130 @@ const moveStock = Effect.fn('SymmyWriteThrough.moveStock')(function* writeMoveme
     reason: { code: delta > 0 ? 'STAFF_RECEIPT' : 'STAFF_ISSUE', reference: why },
     stockItemRef: stockItem.stockItemRef,
   };
-  const done = yield* delta > 0
-    ? executeStockReceipt(payload, id, { idempotencyKey: key }).pipe(Effect.mapError(stepFailure(label)))
-    : executeStockIssue(payload, id, { idempotencyKey: key }).pipe(Effect.mapError(stepFailure(label)));
-  if ('proposalId' in done) {
-    return yield* Effect.fail(`${label} čeká na schválení`);
+  return payload;
+});
+
+const confirmMovement = Effect.fn('SymmyWriteThrough.confirmMovement')(function* confirmMovement(
+  movement: NonNullable<SymmyStockSave['movement']>,
+) {
+  const { delta, payload } = movement;
+  const { effectId } = payload;
+  const label = delta > 0 ? 'Příjem na sklad' : 'Výdej ze skladu';
+  if (movement.lookup === undefined) {
+    const submit = delta > 0 ? executeStockReceipt : executeStockIssue;
+    const done = yield* submit(payload, effectId, { idempotencyKey: effectId }).pipe(
+      Effect.mapError(stepFailure(label)),
+    );
+    if ('proposalId' in done) {
+      return yield* Effect.fail(`${label} čeká na schválení`);
+    }
+    const { request } = done.effect;
+    if (request.effectId !== effectId) {
+      return yield* Effect.fail(`${label}: sklad vrátil jiný pohyb.`);
+    }
+    movement.lookup = yield* Schema.decodeEffect(InventoryEffectOutcomeRequestSchema)({
+      effectId,
+      intent: { _tag: delta > 0 ? 'PHYSICAL_RECEIPT' : 'PHYSICAL_ISSUE', request },
+    }).pipe(Effect.mapError(stepFailure(label)));
+  }
+  const result = yield* executeInventoryEffectOutcome(movement.lookup, yield* uuid).pipe(
+    Effect.mapError(stepFailure(label)),
+  );
+  if (result.effectId !== movement.lookup.effectId || !Predicate.isTagged(result, 'RESOLVED')) {
+    return yield* Effect.fail(`${label} dosud není potvrzen. Zkuste znovu ověřit tento pohyb.`);
+  }
+  const { resolution } = result;
+  if (
+    (!Predicate.isTagged(resolution, 'PHYSICAL_RECEIPT') && !Predicate.isTagged(resolution, 'PHYSICAL_ISSUE')) ||
+    resolution.effect.request.effectId !== effectId
+  ) {
+    return yield* Effect.fail(`${label}: sklad nepotvrdil tento pohyb.`);
+  }
+  if (Predicate.isTagged(resolution.effect, 'REJECTED')) {
+    movement.rejected = true;
+    return yield* Effect.fail(`${label} sklad odmítl (${resolution.effect.reason}).`);
+  }
+  if (
+    result.currentState !== 'SUCCEEDED' ||
+    !Predicate.isTagged(resolution.effect, 'APPLIED') ||
+    resolution.effect.evidence.effectId !== effectId
+  ) {
+    return yield* Effect.fail(`${label}: provedení pohybu není potvrzeno.`);
   }
   return yield* Effect.void;
+});
+
+const confirmedStock = Effect.fn('SymmyWriteThrough.confirmedStock')(function* confirmedStock(
+  offer: Offer,
+  refs: Refs,
+  movement: NonNullable<SymmyStockSave['movement']>,
+) {
+  yield* confirmMovement(movement);
+  const confirmed = yield* readStockPosition(offer, refs);
+  if (
+    confirmed.backend !== 'ontos_wms' ||
+    confirmed.position.positionRef.resourceId !== movement.payload.positionRef.resourceId ||
+    confirmed.position.positionRef.tenantId !== movement.payload.positionRef.tenantId ||
+    confirmed.known === undefined
+  ) {
+    return yield* Effect.fail('Sklad potvrdil pohyb, ale aktuální stav pozice není znám.');
+  }
+  return { after: confirmed.known, before: Math.round((confirmed.known - movement.delta) * 1000) / 1000 };
 });
 
 const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
   offer: Offer,
   refs: Refs,
+  state: StockPosition,
   change: StockChange,
   reason: string,
+  save: SymmyStockSave,
 ) {
-  const state = yield* readStockPosition(offer, refs);
+  const intent = 'delta' in change ? change.delta : change.absolute;
+  const why = reason.slice(0, 300).trim();
+  if (save.movement !== undefined) {
+    const { movement } = save;
+    if (
+      movement.variantId === refs.variantRef.resourceId &&
+      movement.input === intent &&
+      movement.payload.reason.reference === why &&
+      state.backend === 'ontos_wms' &&
+      movement.payload.positionRef.resourceId === state.position.positionRef.resourceId &&
+      movement.payload.positionRef.tenantId === state.position.positionRef.tenantId &&
+      movement.payload.customerConfigurationId === offer.customerConfigurationId
+    ) {
+      return yield* confirmedStock(offer, refs, movement);
+    }
+    if (!movement.rejected) {
+      return yield* Effect.fail('Nejprve dokončete ověření původního skladového pohybu.');
+    }
+    delete save.movement;
+  }
   const { known } = state;
-  if ('delta' in change && (known === undefined || !Number.isFinite(known))) {
+  if (known === undefined || !Number.isFinite(known)) {
     return yield* Effect.fail('Stav skladu v ERP není známý, pohyb nelze zapsat.');
   }
-  const before = known ?? 0;
+  const before = known;
   const targetNumber = 'delta' in change ? Math.round((before + change.delta) * 1000) / 1000 : Number(change.absolute);
   if (targetNumber < 0) {
     return yield* Effect.fail(`Na skladě v ERP je jen ${before}, pohyb by stav snížil pod nulu.`);
   }
-  const target = canonical(String(targetNumber)) ?? '0';
+  const target = canonical(String(targetNumber));
+  if (target === null) {
+    return yield* Effect.fail('Nový stav skladu nelze vyjádřit jako skladové množství.');
+  }
   const result: SymmyStockResult = { after: targetNumber, before };
-  if (known !== undefined && canonical(String(known)) === target) {
+  if (canonical(String(known)) === target) {
     return result;
   }
-  const why = reason.slice(0, 300).trim();
-  yield* state.backend === 'external_business_system'
-    ? importStock(offer, state, target, why)
-    : moveStock(offer, state, target, change, why);
-  return result;
+  if (state.backend === 'external_business_system') {
+    yield* importStock(offer, state, target, why);
+    return result;
+  }
+  const delta = Math.round((targetNumber - before) * 1000) / 1000;
+  const payload = yield* prepareMovement(offer, state, delta, why);
+  save.movement = { delta, input: intent, payload, variantId: refs.variantRef.resourceId };
+  return yield* confirmedStock(offer, refs, save.movement);
 });
 
 /** What a write-through answers: Inventory's figures when it wrote stock. */
@@ -477,12 +599,18 @@ export const writeThroughSymmyVariant = Effect.fn('SymmyWriteThrough.variant')(f
   }
   const reason = input.reason.trim() === '' ? 'Úprava ceny a skladu v Produktech' : input.reason.trim();
   const [offer, refs] = yield* Effect.all([readOffer, findCatalogRefs(input)], { concurrency: 2 });
+  const state = change === undefined ? undefined : yield* readStockPosition(offer, refs);
   if (price !== undefined) {
     yield* writePrice(offer, refs, price, reason);
   }
-  if (change === undefined) {
+  if (change === undefined || state === undefined) {
     return noStock;
   }
-  const written: SymmyWriteThroughResult = { stock: yield* writeStock(offer, refs, change, reason) };
+  if (input.stockSave === undefined) {
+    return yield* Effect.fail('Chybí identita ukládaného skladového pohybu.');
+  }
+  const written: SymmyWriteThroughResult = {
+    stock: yield* writeStock(offer, refs, state, change, reason, input.stockSave),
+  };
   return written;
 });

@@ -17,7 +17,10 @@ import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/module
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
-import { sourceImportCompositionFixture } from '../support/source-import-composition.fixture.ts';
+import {
+  sourceImportCompositionFixture,
+  sourceImportGatewayFixture,
+} from '../support/source-import-composition.fixture.ts';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
@@ -459,6 +462,15 @@ it.live(
         const content = `${header}.${payload}`;
         return `Bearer ${content}.${sign(null, Buffer.from(content), keyPair.privateKey).toString('base64url')}`;
       });
+      const source = yield* sourceImportGatewayFixture({
+        admin: connections.admin,
+        composition,
+        kid,
+        originalPrincipalId: fixture.manager.principalId,
+        signingKey: keyPair.privateKey,
+        tenantId,
+        tokenIssuer,
+      });
       // Inventory's production default is still unconfigured. This test substitutes only redemption storage.
       const redeemed = new Set<string>();
       const redemption = Layer.succeed(GatewayAssertionRedemptionService, {
@@ -524,7 +536,7 @@ it.live(
           ImportSourceAssertionResultSchema,
           executeImportSourceAssertionWithAuthorization(
             { authorizationTargetRef: items[0]?.positionRef ?? positionRef, items },
-            yield* authorization(),
+            yield* source.authorization(),
             yield* nextId,
             {
               baseUrl: 'https://inventory.ontos.test',
@@ -706,7 +718,7 @@ it.live(
       );
       assert(originalInvocation !== undefined);
       expect(originalInvocation.requestHash).toBe(
-        computeActionRequestHash({ ...requestIdentity, principal: fixture.manager }),
+        computeActionRequestHash({ ...requestIdentity, principal: source.principal }),
       );
 
       expect(evidence.invocations.some((value) => value.traceId === 'inventory-native-trace')).toBe(true);

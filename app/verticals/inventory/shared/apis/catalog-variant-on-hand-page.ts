@@ -7,6 +7,7 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { InventoryBackendIdSchema } from '../domain/inventory-backend-identifiers.ts';
+import { InventorySourceAssertionIdSchema } from '../domain/inventory-source-assertion.ts';
 import { ExactCatalogSelectionMeaningSchema } from '../domain/stock-item.ts';
 import { StockLocationSchema } from '../domain/stock-location.ts';
 import { StockQuantitySchema } from '../domain/stock-position.ts';
@@ -46,6 +47,7 @@ export type CatalogVariantOnHandPageRequest = typeof CatalogVariantOnHandPageReq
  */
 export const CatalogVariantPositionOnHandSchema = Schema.Union([
   Schema.TaggedStruct('SOURCE_REPORTED', {
+    assertionId: InventorySourceAssertionIdSchema,
     quantity: StockQuantitySchema,
     receivedAt: instant,
     sourceObservedAt: instant,

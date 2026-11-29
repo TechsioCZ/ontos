@@ -86,6 +86,7 @@ export const sourceReportedOnHand = (
   Match.value(evaluation).pipe(
     Match.tag('DETERMINATE', ({ postEffectOnHand }) => ({
       _tag: 'SOURCE_REPORTED' as const,
+      assertionId: assertion.assertionId,
       quantity: postEffectOnHand,
       receivedAt: assertion.receivedAt,
       sourceObservedAt: assertion.businessObservedAt,

@@ -25,6 +25,8 @@ import { executeRecords } from '../../../../api/records-consumer.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useKeptDetail } from '../../../../runtime/kept-detail.ts';
 import type { DetailRead } from '../../../../runtime/kept-detail.ts';
+import type { RecordStockMovementPayload } from '../../../../../shared/actions/record-stock-movement.ts';
+import type { SymmyStockSave } from './symmy-write-through.ts';
 import type { MerchandiseCommand } from '../../../../../shared/actions/apply-command.ts';
 import { ProductIdSchema } from '../../../../../shared/domain/merchandise-model.ts';
 import type { ProductId, ProductRecord } from '../../../../../shared/domain/merchandise-model.ts';
@@ -456,8 +458,9 @@ const submitProductCommand = (command: ProductCommand, expectedRevision: number,
 export const productCommandOutcome = (
   command: ProductCommand,
   expectedRevision: number,
+  saveKey?: string,
 ): Effect.Effect<CommandOutcome> =>
-  newId.pipe(
+  (saveKey === undefined ? newId : Effect.succeed(saveKey)).pipe(
     Effect.flatMap((idempotencyKey) =>
       submitProductCommand(command, expectedRevision, idempotencyKey).pipe(
         Effect.ensuring(
@@ -531,8 +534,54 @@ export const runCommand = (
   command: ProductCommand,
   expectedRevision: number,
   onOutcome: (outcome: CommandOutcome) => void,
+  saveKey?: string,
 ): void => {
-  void browserRuntime.runPromise(productCommandOutcome(command, expectedRevision).pipe(Effect.map(onOutcome)));
+  void browserRuntime.runPromise(productCommandOutcome(command, expectedRevision, saveKey).pipe(Effect.map(onOutcome)));
+};
+
+/** The exact pending Merchandise invocation, plus the staff movement to send after a correction receipt. */
+export interface StockProjection extends RecordStockMovementPayload {
+  readonly idempotencyKey?: string | undefined;
+  readonly next?: RecordStockMovementPayload['command'];
+}
+
+/** A refreshed balance is input to a new projection only. Retry the saved invocation until its native receipt arrives. */
+export const runStockProjection = (
+  movement: SymmyStockSave['movement'],
+  command: RecordStockMovementPayload['command'],
+  expectedRevision: number,
+  correction: number,
+  onOutcome: (outcome: CommandOutcome) => void,
+): void => {
+  const key = movement?.payload.effectId;
+  const send = (step: StockProjection): void => {
+    if (movement !== undefined) {
+      movement.projection = step;
+    }
+    runCommand(
+      step.command,
+      step.expectedRevision,
+      (outcome) => {
+        if (outcome.ok && step.next !== undefined) {
+          send({ command: step.next, expectedRevision: outcome.revision, idempotencyKey: key });
+        } else {
+          onOutcome(outcome);
+        }
+      },
+      step.idempotencyKey,
+    );
+  };
+  send(
+    movement?.projection ??
+      (correction === 0
+        ? { command, expectedRevision, idempotencyKey: key }
+        : {
+            command: { ...command, delta: correction, note: 'Srovnání se stavem skladu v ERP', reason: 'ADJUSTMENT' },
+            expectedRevision,
+            idempotencyKey: key === undefined ? undefined : `${key}:correction`,
+            next: command,
+          }),
+  );
 };
 
 /** The detail input for a route id; none for an id no product can have. */

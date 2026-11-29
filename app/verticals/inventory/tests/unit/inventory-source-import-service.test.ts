@@ -1,6 +1,7 @@
-import { Effect, Option, Ref, Schema } from 'effect';
+import { Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { ActionHandlerContext, DataAccessEventInput } from '@app/core-runtime';
 import { getActionOwnerPermissionTargetResolver } from '../../../../packages/core-runtime/src/actions/definition.ts';
 
@@ -22,8 +23,15 @@ import {
   handleImportSourceAssertion,
   importSourceAssertionAction,
 } from '../../src/actions/import-source-assertion.action.ts';
-import { makeInventorySourceImportService } from '../../src/services/inventory-source-import.service.ts';
-import type { InventorySourceImportOperations } from '../../src/services/inventory-source-import.service.ts';
+import { makeInventorySourceImportService as makeImportService } from '../../src/services/inventory-source-import.service.ts';
+import type {
+  InventorySourceImportOperations,
+  InventorySourceImportServiceDependencies,
+} from '../../src/services/inventory-source-import.service.ts';
+
+const makeInventorySourceImportService = (
+  dependencies: Omit<InventorySourceImportServiceDependencies, 'readPositionOnHand'>,
+) => makeImportService({ ...dependencies, readPositionOnHand: () => Effect.succeed('UNKNOWN') });
 
 const compositionRevision = 'a'.repeat(64);
 
@@ -194,6 +202,101 @@ describe('Inventory source import service', () => {
     ).toThrow();
   });
 
+  it('validates replacement cardinality without treating evidence text as caller provenance', () => {
+    const replacement = proposal(21, { sourceReference: 'ontos-staff:edit' });
+    const decode = Schema.decodeUnknownSync(importSourceAssertionAction.descriptor.payloadSchema);
+    expect(decode({ authorizationTargetRef: positionRef, items: [replacement] }).items).toEqual([replacement]);
+    expect(() =>
+      decode({
+        authorizationTargetRef: positionRef,
+        expectedCurrentAssertionId: proposal(20).assertionId,
+        items: [replacement, proposal(22)],
+      }),
+    ).toThrow();
+  });
+
+  it.effect('checks the exact base under the Position lock even if the replacement has newer ordering evidence', () =>
+    Effect.gen(function* fencedEdit() {
+      const first = proposal(11);
+      const intervening = proposal(20);
+      const replacement = proposal(21, { quantity: { amount: '13.5', unitRef } });
+      const { ledger } = yield* makeLedger();
+      const evaluated: string[] = [];
+      const service = makeInventorySourceImportService({
+        configurations: { findCurrent: () => Effect.succeedSome(configuration) },
+        evaluator: {
+          evaluate: ({ proposal: candidate }) => {
+            evaluated.push(candidate.quantity.amount);
+            return Effect.succeed(determinate(candidate));
+          },
+        },
+        ledger,
+      });
+      const submit = (candidate: typeof first, invocation: number, expected?: typeof first.assertionId) => {
+        const payload = { authorizationTargetRef: candidate.positionRef, items: [candidate] };
+        if (expected !== undefined) {
+          Object.assign(payload, { expectedCurrentAssertionId: expected });
+        }
+        return service.importBatch({ actionInvocationId: actionIdFor(invocation), payload });
+      };
+      yield* submit(first, 1);
+      yield* submit(intervening, 2);
+      expect((yield* submit(replacement, 3, first.assertionId)).items).toMatchObject([{ status: 'STALE' }]);
+      const recalculated = proposal(22, { quantity: { amount: '22.5', unitRef } });
+      expect((yield* submit(recalculated, 4, intervening.assertionId)).items).toMatchObject([
+        { postEffectOnHand: { amount: '22.5' }, status: 'ACCEPTED' },
+      ]);
+      expect(evaluated).toEqual(['11', '20', '22.5']);
+    }),
+  );
+
+  it.effect('does not append a staff replacement when a conflict leaves its exact base accepted', () =>
+    Effect.gen(function* conflictedEdit() {
+      const first = proposal(1);
+      const replacement = proposal(2);
+      const { entries, ledger } = yield* makeLedger([
+        {
+          actionInvocationId: actionIdFor(1),
+          itemIndex: 0,
+          outcome: { assertionId: first.assertionId, postEffectOnHand: first.quantity, status: 'ACCEPTED' },
+          proposal: first,
+        },
+      ]);
+      const operations: string[] = [];
+      const service = makeImportService({
+        configurations: { findCurrent: () => Effect.succeedSome(configuration) },
+        evaluator: { evaluate: () => Effect.die(new Error('must not evaluate a conflicted edit')) },
+        finalizeOutcome: () => Effect.die(new Error('must not change the source conflict')),
+        ledger: {
+          ...ledger,
+          lockAndReadAcceptedHistory: (candidate) =>
+            ledger
+              .lockAndReadAcceptedHistory(candidate)
+              .pipe(Effect.tap(() => Effect.sync(() => operations.push('lock')))),
+        },
+        readPositionOnHand: (ref) =>
+          Effect.sync(() => {
+            expect(ref).toEqual(positionRef);
+            operations.push('read');
+            return 'INDETERMINATE';
+          }),
+      });
+      const request = {
+        actionInvocationId: actionIdFor(2),
+        payload: {
+          authorizationTargetRef: positionRef,
+          expectedCurrentAssertionId: first.assertionId,
+          items: [replacement],
+        },
+      };
+      const result = yield* service.importBatch(request);
+      expect(result.items).toMatchObject([{ reason: expect.stringContaining('indeterminate'), status: 'STALE' }]);
+      expect(yield* service.importBatch(request)).toEqual(result);
+      expect(operations).toEqual(['lock', 'read']);
+      expect((yield* Ref.get(entries)).map(({ outcome }) => outcome.status)).toEqual(['ACCEPTED', 'STALE']);
+    }),
+  );
+
   it('exposes one idempotent tenant Action whose typed result preserves per-item cardinality', () => {
     expect(importSourceAssertionAction.descriptor).toMatchObject({
       actionKey: 'commerce.inventory.import-source-assertion',
@@ -262,7 +365,7 @@ describe('Inventory source import service', () => {
           {
             authBindingId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
             authContextRef: 'test:inventory-source-import-handler',
-            authMethod: 'api_key',
+            authMethod: 'session',
             correlationId: 'inventory-source-import-handler',
             principalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
             tenantId,
@@ -271,11 +374,61 @@ describe('Inventory source import service', () => {
         ),
         services: { importBatch: () => Effect.succeed(expected) },
       };
-
-      const result = yield* handleImportSourceAssertion(
-        { authorizationTargetRef: first.positionRef, items: [first, retry] },
-        context,
+      const command = { authorizationTargetRef: first.positionRef, items: [first, retry] };
+      const workload = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
+        admissionInvocationId: uuidFor(101),
+        bindingIncarnation: uuidFor(102),
+        declarationKey: 'commerce.inventory.source-assertion.import',
+        entrypointKey: 'commerce.inventory.import-source-assertion',
+        jobKey: 'integration.symmy.execute-symmy-job',
+        legalEntityScope: 'optional',
+        originalOwnerBindingIncarnation: uuidFor(103),
+        originalPrincipalId: uuidFor(104),
+        originalWorkloadBindingIncarnation: uuidFor(105),
+        originalWorkloadKey: 'integration.symmy.source-ingress',
+        runReference: uuidFor(106),
+        schemaVersion: '1',
+        sourceAppId: 'symmy-integration',
+        sourceBuildMarker: 'test-build',
+        sourceMode: 'admission',
+        workloadKey: 'commerce.inventory.source-write',
+      });
+      const machine = {
+        authContextRef: `job:${workload.jobKey}:run:${workload.runReference}`,
+        authMethod: 'system' as const,
+        correlationId: context.scope.correlationId,
+        principalId: uuidFor(107),
+        tenantId,
+      };
+      const redeemed = { assertion: Redacted.make('fixture-signed-assertion'), audience: 'inventory' };
+      const exactScope = trustVerifiedGatewayPrincipalContext(
+        machine,
+        compositionRevision,
+        redeemed,
+        undefined,
+        workload,
       );
+      const wrongAudience = trustVerifiedGatewayPrincipalContext(
+        machine,
+        compositionRevision,
+        { ...redeemed, audience: 'catalog' },
+        undefined,
+        workload,
+      );
+      const fakeWorkload = { ...exactScope, workload };
+      const moduleApiKey = trustVerifiedGatewayPrincipalContext(
+        { ...context.scope, authMethod: 'api_key' },
+        compositionRevision,
+        redeemed,
+        { appId: 'symmy-integration', buildMarker: 'test-build', principalId: uuidFor(108) },
+      );
+      for (const scope of [context.scope, fakeWorkload, moduleApiKey, wrongAudience]) {
+        expect(yield* handleImportSourceAssertion(command, { ...context, scope }).pipe(Effect.flip)).toMatchObject({
+          code: 'inventory_source_import_request_rejected',
+        });
+      }
+      expect(accesses).toEqual([]);
+      const result = yield* handleImportSourceAssertion(command, { ...context, scope: exactScope });
 
       expect(result).toEqual(expected);
       expect(accesses).toEqual([

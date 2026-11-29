@@ -348,6 +348,7 @@ const makeConflictAwareImportHarness = (
             Effect.map((current) => current.filter((entry) => entry.outcome.status === 'ACCEPTED')),
           ),
       },
+      readPositionOnHand: () => Effect.die('independent observations do not check staff currentness'),
     });
     return {
       appendCount: () => appendCount,

@@ -3,7 +3,7 @@
 // @ontos-action-slug grant-staff-stock-source-authority
 import type { ActionHandlerContext, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Predicate, Schema } from 'effect';
 
 import {
   GrantStaffStockSourceAuthorityErrorSchema,
@@ -139,6 +139,12 @@ const staffStockSourceAuthority = (
         latest = candidate;
       }
     }
+    if (
+      latest.assertionId !== payload.expectedCurrentAssertionId ||
+      Predicate.isTagged(position.value.onHand, 'INDETERMINATE')
+    ) {
+      return yield* rejected('The reported stock figure has changed; read the Stock Position again');
+    }
     const orderingEvidence = nextOrdering(accepted);
     if (orderingEvidence === undefined) {
       return yield* rejected('The source ordering evidence of this Stock Position cannot be continued');
@@ -149,6 +155,16 @@ const staffStockSourceAuthority = (
     const coverageEffectIds = yield* Schema.decodeUnknownEffect(Schema.Array(PhysicalStockEffectIdSchema))(
       effectIds,
     ).pipe(Effect.mapError(unavailable));
+    // A newly applied effect was not in the figure the editor saw. Never claim it was included.
+    const included = new Set<typeof PhysicalStockEffectIdSchema.Type>();
+    for (const { effectId, relation } of latest.coverage) {
+      if (relation === 'INCLUDES') {
+        included.add(effectId);
+      }
+    }
+    if (coverageEffectIds.length !== included.size || coverageEffectIds.some((id) => !included.has(id))) {
+      return yield* rejected('The physical effects of the reported stock figure have changed');
+    }
     const result: GrantStaffStockSourceAuthorityResult = {
       coverageEffectIds,
       issuer: latest.issuer,

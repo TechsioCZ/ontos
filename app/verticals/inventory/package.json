@@ -8,6 +8,8 @@
     "./api/client": "./src/api/inventory-client.ts",
     "./api/catalog-variant-on-hand-page": "./shared/apis/catalog-variant-on-hand-page.ts",
     "./api/catalog-variant-on-hand-page-client": "./src/api/catalog-variant-on-hand-page-client.ts",
+    "./api/inventory-effect-outcome": "./shared/apis/inventory-effect-outcome.ts",
+    "./api/inventory-effect-outcome-client": "./src/api/inventory-effect-outcome-client.ts",
     "./api/stock-issue-action-client": "./src/api/stock-issue-action-client.ts",
     "./api/stock-receipt-action-client": "./src/api/stock-receipt-action-client.ts",
     "./api/import-source-assertion-action-client": "./src/api/import-source-assertion-action-client.ts",

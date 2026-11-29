@@ -2,8 +2,9 @@
 // @ontos-action-owner commerce.inventory
 // @ontos-action-slug import-source-assertion
 /* oxlint-disable unicorn/no-array-method-this-argument -- Effect.forEach's curried overload takes concurrency options, not Array#forEach thisArg; expires: 2027-03-31. */
-import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import type { ActionHandlerContext, OperationalScope } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, readVerifiedGatewayScopeAssertion } from '@app/core-runtime';
+import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { Effect, Schema } from 'effect';
 
 import {
@@ -25,7 +26,28 @@ export {
 
 const ACTION_KEY = 'commerce.inventory.import-source-assertion';
 const MODULE_KEY = 'commerce.inventory';
+const DECLARATION_KEY = 'commerce.inventory.source-assertion.import';
+const SOURCE_WORKLOAD = 'commerce.inventory.source-write';
+const SCHEMA_VERSION = '1';
+const LEGAL_ENTITY_SCOPE = 'optional';
 const domainEvents = {} as const;
+
+const isIndependentObservation = (scope: OperationalScope) => {
+  // Shell issues this proof for an enrolled source-to-receiver operation; Core rechecks the
+  // bindings and live source fence. An assertion for another receiver or scope cannot classify an edit.
+  const workload = readVerifiedGatewayWorkload(scope);
+  return (
+    workload !== undefined &&
+    workload.recovery === undefined &&
+    workload.workloadKey === SOURCE_WORKLOAD &&
+    workload.declarationKey === DECLARATION_KEY &&
+    workload.entrypointKey === ACTION_KEY &&
+    workload.schemaVersion === SCHEMA_VERSION &&
+    workload.legalEntityScope === LEGAL_ENTITY_SCOPE &&
+    workload.legalEntityId === scope.legalEntityId &&
+    readVerifiedGatewayScopeAssertion(scope)?.audience === 'inventory'
+  );
+};
 
 const sameRef = (
   left: ImportSourceAssertionPayload['authorizationTargetRef'],
@@ -53,6 +75,12 @@ export const handleImportSourceAssertion = Effect.fn('ImportSourceAssertionActio
     return yield* new InventorySourceImportRequestRejected({
       code: 'inventory_source_import_request_rejected',
       reason: 'Every Inventory Source Assertion must match the exact authorization target Position',
+    });
+  }
+  if (payload.expectedCurrentAssertionId === undefined && !isIndependentObservation(context.scope)) {
+    return yield* new InventorySourceImportRequestRejected({
+      code: 'inventory_source_import_request_rejected',
+      reason: 'A stock edit must name the accepted assertion it replaces',
     });
   }
   const actionInvocationId = yield* Schema.decodeEffect(InventorySourceImportActionInvocationIdSchema)(
@@ -89,7 +117,7 @@ export const handleImportSourceAssertion = Effect.fn('ImportSourceAssertionActio
 export const importSourceAssertionAction = defineAction(
   {
     accessDeclaration: {
-      key: 'commerce.inventory.source-assertion.import',
+      key: DECLARATION_KEY,
       kind: 'action',
       modes: ['run', 'propose', 'approve'],
       placement: { group: 'source-evidence', level: 'manage' },
@@ -110,7 +138,7 @@ export const importSourceAssertionAction = defineAction(
     }),
     accessWorkload: {
       reason: 'Explicitly enrolled source integrations import exact qualified physical stock observations',
-      workloads: ['commerce.inventory.source-write'],
+      workloads: [SOURCE_WORKLOAD],
     },
     actionKey: ACTION_KEY,
     auditProfile: 'standard',
@@ -124,12 +152,12 @@ export const importSourceAssertionAction = defineAction(
       role: 'action',
     }),
     idempotency: 'required',
-    legalEntityScope: 'optional',
+    legalEntityScope: LEGAL_ENTITY_SCOPE,
     owningModuleKey: MODULE_KEY,
     payloadSchema: ImportSourceAssertionPayloadSchema,
     policies: [],
     resultSchema: ImportSourceAssertionResultSchema,
-    schemaVersion: '1',
+    schemaVersion: SCHEMA_VERSION,
   },
   handleImportSourceAssertion,
   (transaction, scope) => Effect.succeed(inventorySourceImportService(transaction, scope)),

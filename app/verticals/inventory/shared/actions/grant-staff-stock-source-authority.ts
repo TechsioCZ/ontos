@@ -1,7 +1,10 @@
 import { Schema } from 'effect';
 
 import { ExternalStockKeySchema, InventoryBackendOriginSchema } from '../domain/external-stock-correlation.ts';
-import { InventorySourceOrderingEvidenceSchema } from '../domain/inventory-source-assertion.ts';
+import {
+  InventorySourceAssertionIdSchema,
+  InventorySourceOrderingEvidenceSchema,
+} from '../domain/inventory-source-assertion.ts';
 import { PhysicalStockEffectIdSchema } from '../domain/physical-stock-effect.ts';
 import { CustomerConfigurationIdSchema } from '../inventory-launch-scope.ts';
 import { StockPositionRefSchema } from '../resources/stock-position.ts';
@@ -18,6 +21,7 @@ export { StaffStockSourceAuthorityUnavailable } from '../domain/staff-stock-sour
  */
 export const GrantStaffStockSourceAuthorityPayloadSchema = Schema.Struct({
   customerConfigurationId: CustomerConfigurationIdSchema,
+  expectedCurrentAssertionId: InventorySourceAssertionIdSchema,
   positionRef: StockPositionRefSchema,
   reason: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300)),
 });

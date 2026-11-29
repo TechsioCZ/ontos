@@ -27,10 +27,11 @@ import { keepDraftOnReload, keptDraft } from '@app/shared-contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
-import type { MerchandiseCommand } from '../../../../../shared/actions/apply-command.ts';
+import { RecordStockMovementPayloadSchema } from '../../../../../shared/actions/record-stock-movement.ts';
 import type { LedgerMovement, ProductRecord } from '../../../../../shared/apis/records.ts';
 import { QUANTITY_FORMAT } from '../../../../form-number.ts';
-import { loadOlderMovements, runCommand } from './products-api.ts';
+import { loadOlderMovements, runStockProjection } from './products-api.ts';
+import type { SymmyStockSave } from './symmy-write-through.ts';
 import { writeThroughSymmyVariant } from './symmy-write-through.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { formatDelta, formatQuantity } from './products-format.ts';
@@ -44,6 +45,20 @@ type VariantRow = NonNullable<ProductRecord['variantRecords']>[number];
 const NO_VARIANTS: readonly VariantRow[] = [];
 const variantLabel = (variant: VariantRow) => `${variant.name} (${variant.sku})`;
 const MANUAL_REASONS: readonly ManualReason[] = ManualReasonSchema.literals;
+type MovementCommand = typeof RecordStockMovementPayloadSchema.Type.command;
+const sameMovement = Schema.toEquivalence(RecordStockMovementPayloadSchema.fields.command);
+
+interface MovementSave extends SymmyStockSave {
+  readonly command?: MovementCommand;
+}
+
+const pendingMovement = (save: MovementSave | undefined): MovementCommand | undefined => {
+  if (save?.movement === undefined || save.movement.rejected) {
+    return undefined;
+  }
+  const { projection } = save.movement;
+  return projection?.next ?? projection?.command ?? save.command;
+};
 
 /**
  * The stock movement being typed on the product page. Its button records it; Enter in a field does not, so the form
@@ -235,15 +250,34 @@ export const MovementsTable = ({
 };
 
 /** Validation message key for a typed quantity, or undefined when the movement can be sent. */
-const quantityErrorKey = (reason: ManualReason, quantity: number, stockOnHand: number): string | undefined => {
+const quantityErrorKey = (
+  reason: ManualReason,
+  quantity: number,
+  stockOnHand: number | undefined,
+): string | undefined => {
   if (!isStockQuantity(quantity)) {
     return reason === 'ADJUSTMENT' ? 'validation.delta' : 'validation.quantity';
   }
   if (reason !== 'ADJUSTMENT' && quantity < 0) {
     return 'validation.quantity';
   }
-  return normalizeQuantity(stockOnHand + signedDelta(reason, quantity)) < 0 ? 'validation.stock' : undefined;
+  return stockOnHand !== undefined && normalizeQuantity(stockOnHand + signedDelta(reason, quantity)) < 0
+    ? 'validation.stock'
+    : undefined;
 };
+
+const movementCommand = (
+  productId: ProductRecord['id'],
+  { note, quantity, reason }: MovementDraft,
+  variant: VariantRow | undefined,
+): MovementCommand => ({
+  _tag: 'RecordStockMovement',
+  delta: signedDelta(reason, quantity),
+  productId,
+  reason,
+  ...(variant !== undefined && { variantId: variant.id }),
+  ...(note.trim() !== '' && { note: note.trim() }),
+});
 
 interface MovementFormProps {
   readonly onCommitted: (message: string) => void;
@@ -278,8 +312,16 @@ const MovementFields = ({
   const setVariantField = useAtomSet(movementForm.getFieldAtoms(movementForm.fields.variantId).setValue);
   // A half-filled stock movement comes back after "Načíst novou verzi a obnovit úpravy" like the forms' drafts.
   const keepKey = `merchandise:product-movement:${productId}`;
+  const restored = keptDraft<MovementDraft & { stockSave?: MovementSave }>(keepKey)?.stockSave;
+  const stockSave = useRef<MovementSave>(restored ?? {});
+  const [pending, setPending] = useState(() => pendingMovement(restored));
   useEffect(
-    () => keepDraftOnReload(keepKey, () => (isMovementDraftDirty(draft) ? draft : undefined)),
+    () =>
+      keepDraftOnReload(keepKey, () =>
+        isMovementDraftDirty(draft) || stockSave.current.movement !== undefined
+          ? { ...draft, stockSave: stockSave.current }
+          : undefined,
+      ),
     [draft, keepKey],
   );
   const { note, quantity, reason, variantId } = draft;
@@ -295,7 +337,10 @@ const MovementFields = ({
   const savedRevision = useRef(revision);
 
   const isAdjustment = reason === 'ADJUSTMENT';
-  const errorKey = quantityErrorKey(reason, quantity, available);
+  const movement = movementCommand(productId, draft, variant);
+  // The refreshed balance may already include this issue. Checking it again would debit it twice in validation.
+  const replay = pending !== undefined && sameMovement(pending, movement);
+  const errorKey = quantityErrorKey(reason, quantity, replay ? undefined : available);
   const noteError = tooLongMessage(k, note, PRODUCT_LIMITS.note);
 
   const submit = () => {
@@ -311,25 +356,23 @@ const MovementFields = ({
       ]);
       return;
     }
+    if (pending !== undefined && !replay) {
+      setServerError('Nejprve dokončete ověření původního skladového pohybu.');
+      return;
+    }
     setBusy(true);
     setServerError(null);
     setDone(null);
-    const trimmed = note.trim();
-    const stockMovement = {
-      _tag: 'RecordStockMovement',
-      delta: signedDelta(reason, quantity),
-      productId,
-      reason,
-    } satisfies MerchandiseCommand;
-    const movement = variant === undefined ? stockMovement : { ...stockMovement, variantId: variant.id };
     const expected = Math.max(revision, savedRevision.current);
-    const record = (at: number, corrected?: number) =>
-      runCommand(trimmed === '' ? movement : { ...movement, note: trimmed }, at, (outcome) => {
+    const record = (correction: number, corrected?: number) =>
+      runStockProjection(stockSave.current.movement, movement, expected, correction, (outcome) => {
         setBusy(false);
         if (!outcome.ok) {
           setServerError(failure(outcome.reason, onReload, outcome.proposal));
           return;
         }
+        stockSave.current = {};
+        setPending(undefined);
         savedRevision.current = outcome.revision;
         setValues(movementValuesOf(EMPTY_MOVEMENT_DRAFT));
         setSubmitted(false);
@@ -341,52 +384,42 @@ const MovementFields = ({
       });
     const target = symmyTarget?.(variant?.id);
     if (target === undefined) {
-      record(expected);
+      if (stockSave.current.movement !== undefined && !stockSave.current.movement.rejected) {
+        setBusy(false);
+        setServerError('Nejprve dokončete ověření původního skladového pohybu.');
+        return;
+      }
+      stockSave.current = {};
+      record(0);
       return;
     }
     // A Symmy product: the movement is applied to Inventory's CURRENT on-hand first (never to this row's figure, which
     // can lag behind the ERP); when that fails, nothing is recorded here. When the row differed from the ERP before the
     // movement, one correction brings it to the ERP figure first, so after the save both hold the same on-hand.
-    const syncThenRecord = (before: number, after: number) => {
-      const correction = normalizeQuantity(before - available);
-      if (correction === 0) {
-        record(expected);
-        return;
-      }
-      const sync = {
-        _tag: 'RecordStockMovement',
-        delta: correction,
-        note: 'Srovnání se stavem skladu v ERP',
-        productId,
-        reason: 'ADJUSTMENT',
-      } satisfies MerchandiseCommand;
-      runCommand(variant === undefined ? sync : { ...sync, variantId: variant.id }, expected, (outcome) => {
-        if (!outcome.ok) {
-          setBusy(false);
-          setServerError(failure(outcome.reason, onReload, outcome.proposal));
-          return;
-        }
-        savedRevision.current = outcome.revision;
-        record(outcome.revision, after);
-      });
-    };
+    // Capture the logical command before the owner write: a reload can happen before its first reply.
+    stockSave.current = { ...stockSave.current, command: movement };
     void browserRuntime.runPromise(
       writeThroughSymmyVariant({
         ...target,
-        reason: trimmed === '' ? 'Úprava v Produkty' : trimmed,
+        reason: movement.note ?? 'Úprava v Produkty',
         stockDelta: movement.delta,
+        stockSave: stockSave.current,
       }).pipe(
         Effect.match({
           onFailure: (message) => {
+            setPending(pendingMovement(stockSave.current));
             setBusy(false);
             setServerError(message);
           },
           onSuccess: ({ stock }) => {
+            setPending(pendingMovement(stockSave.current));
             if (stock === undefined) {
-              record(expected);
+              setBusy(false);
+              setServerError('Sklad nepotvrdil stav pozice.');
               return;
             }
-            syncThenRecord(stock.before, stock.after);
+            const correction = normalizeQuantity(stock.before - available);
+            record(correction, correction === 0 ? undefined : stock.after);
           },
         }),
       ),

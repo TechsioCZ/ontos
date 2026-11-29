@@ -2,16 +2,40 @@
 import { catalogApi } from '@app/catalog/api';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { inventoryApi } from '@app/inventory/api';
+import { GrantStaffStockSourceAuthorityPayloadSchema } from '@app/inventory/api/grant-staff-stock-source-authority';
+import { InventoryEffectOutcomeRequestSchema } from '@app/inventory/api/inventory-effect-outcome';
+import { SourceCoverageEvidenceSchema } from '@app/inventory/source-assertion';
 import { ImportSourceAssertionPayloadSchema } from '@app/inventory/source-import';
 import { pricingApi } from '@app/pricing/api';
 import { RevisePricePayloadSchema } from '@app/pricing-contracts/revise-price';
 import { RevisePriceActionUnavailableProblemSchema } from '@app/pricing-contracts/revise-price/api';
-import { browserNetwork, pinTestDocument, shellGatewayIssuer } from '@app/shared-contracts/testing/http-double';
+import { acted, buttons, passFakeTime, settleOnFakeTimers, unmountAll } from '@app/admin-ui/testing/module-ui';
+import {
+  browserNetwork,
+  networkIdle,
+  pinTestDocument,
+  shellGatewayIssuer,
+} from '@app/shared-contracts/testing/http-double';
 import { symmyIntegrationApi } from '@app/symmy-integration/api';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Predicate, Schema } from 'effect';
+import { constVoid } from 'effect/Function';
+import { act, createElement } from 'react';
+import { reloadKeepingDrafts } from '@app/shared-contracts';
+import type { RecordStockMovementResultSchema } from '../../shared/actions/record-stock-movement.ts';
+import { browserRuntime } from '../../src/runtime/browser-effect-runtime.ts';
+import { mountInRoute } from '../support/module-ui.ts';
+import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
+import { MovementForm } from '../../src/routes/[lang]/provoz/produkty/product-movements.tsx';
+import { VariantsPanel } from '../../src/routes/[lang]/provoz/produkty/product-eshop.tsx';
+import {
+  RecordStockMovementActionApi,
+  RecordStockMovementPayloadSchema,
+} from '../../shared/apis/record-stock-movement-action.ts';
+import { recordStockMovementActionProblem } from '../../api/record-stock-movement-action-problems.ts';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import type { HttpApiEndpoint } from 'effect/http-api';
-import { expect, it } from 'effect-rstest';
+import { expect, it, rstest } from 'effect-rstest';
+import type { SymmyStockSave } from '../../src/routes/[lang]/provoz/produkty/symmy-write-through.ts';
 import { writeThroughSymmyVariant } from '../../src/routes/[lang]/provoz/produkty/symmy-write-through.ts';
 
 const bases = {
@@ -96,7 +120,8 @@ const stockGrant = {
   orderingEvidence: { _tag: 'SOURCE_REVISION', revision: '83' },
   selectedAt: instant,
 } as const;
-const quantity = { amount: '11', unitRef };
+const location = ref('commerce.inventory', 'stock-location', 14);
+const effectOutcome = inventory.inventoryEffectOutcome.endpoints.execute;
 
 // Serve only published method/path pairs. Replies are the endpoint's wire type; the production client decodes them.
 type Post = HttpApiEndpoint.Constraint & { readonly method: 'POST'; readonly path: HttpRouter.PathInput };
@@ -120,9 +145,71 @@ const proposed = Schema.decodeSync(ActionProposalAcceptedSchema)({
   proposalId: id(11),
 });
 
-const owners = () => {
+const approval = HttpServerResponse.schemaJson(ActionProposalAcceptedSchema)(proposed, { status: 202 }).pipe(
+  Effect.orDie,
+);
+
+interface OwnerState {
+  amount: string;
+  assertionId: string;
+  multiple: boolean;
+  park: boolean;
+  rejectImport: boolean;
+  replaceBeforeGrant: boolean;
+  retryRevision: boolean;
+  terminal: 'APPLIED' | 'REJECTED' | 'REQUESTED';
+  wms: boolean;
+}
+
+const owners = (...applications: Parameters<typeof browserNetwork>[number][]) => {
   const writes: { authorization: string | undefined; body: Schema.Json; key: string | undefined; path: string }[] = [];
-  const state = { rejectImport: false, retryRevision: true, wms: false };
+  const state: OwnerState = {
+    amount: '11',
+    assertionId: id(82),
+    multiple: false,
+    park: true,
+    rejectImport: false,
+    replaceBeforeGrant: false,
+    retryRevision: true,
+    terminal: 'REQUESTED',
+    wms: false,
+  };
+  const lookups: string[] = [];
+  const stockAction = (kind: 'ISSUE' | 'RECEIPT') =>
+    Effect.gen(function* receiveStockAction() {
+      if (state.park) {
+        return yield* approval;
+      }
+      const payload = yield* HttpServerRequest.schemaBodyJson(
+        Schema.Struct({
+          effectId: SourceCoverageEvidenceSchema.fields.effectId,
+          quantity: Schema.Struct({ amount: Schema.String }),
+          reason: Schema.Struct({ code: Schema.String, reference: Schema.String }),
+        }),
+      ).pipe(Effect.orDie);
+      const request = {
+        ...payload,
+        actionInvocationId: id(90),
+        backend: 'ontos_wms',
+        backendConfigurationRef: ref('commerce.inventory', 'inventory-backend-configuration', 91),
+        backendId: 'ontos-wms',
+        customerConfigurationId,
+        kind,
+        legalEntityId: id(8),
+        positionRef,
+        quantity: { ...payload.quantity, unitRef },
+        requestedAt: instant,
+        stockItemRef,
+        stockLocationRef: location,
+      } as const;
+      if (state.terminal === 'APPLIED') {
+        state.amount = String(Number(state.amount) + (kind === 'RECEIPT' ? 1 : -1) * Number(payload.quantity.amount));
+      }
+      return HttpServerResponse.jsonUnsafe({
+        effect: { _tag: 'REQUESTED', request },
+        outcome: 'REQUESTED',
+      } satisfies WireReply<typeof issue>);
+    });
   const write = (
     endpoint: Post,
     reply: Effect.Effect<HttpServerResponse.HttpServerResponse, never, HttpServerRequest.HttpServerRequest>,
@@ -139,11 +226,9 @@ const owners = () => {
         return yield* reply;
       }),
     );
-  const approval = HttpServerResponse.schemaJson(ActionProposalAcceptedSchema)(proposed, { status: 202 }).pipe(
-    Effect.orDie,
-  );
   const network = browserNetwork(
-    shellGatewayIssuer(bases).application,
+    shellGatewayIssuer({ ...bases, merchandise: '/merchandise-api' }).application,
+    ...applications,
     answer(catalog)(() => ({
       count: 1,
       items: [
@@ -239,11 +324,32 @@ const owners = () => {
           positions: [
             {
               onHand: state.wms
-                ? { _tag: 'OWNER_RECORDED', observedAt: instant, quantity }
-                : { _tag: 'SOURCE_REPORTED', quantity, receivedAt: instant, sourceObservedAt: instant },
+                ? { _tag: 'OWNER_RECORDED', observedAt: instant, quantity: { amount: state.amount, unitRef } }
+                : {
+                    _tag: 'SOURCE_REPORTED',
+                    assertionId: state.assertionId,
+                    quantity: { amount: state.multiple ? '8' : state.amount, unitRef },
+                    receivedAt: instant,
+                    sourceObservedAt: instant,
+                  },
               positionRef,
-              stockLocation: { displayName: 'Sklad', ref: ref('commerce.inventory', 'stock-location', 14) },
+              stockLocation: { displayName: 'Sklad', ref: location },
             },
+            ...(state.multiple
+              ? [
+                  {
+                    onHand: {
+                      _tag: 'SOURCE_REPORTED' as const,
+                      assertionId: id(85),
+                      quantity: { amount: '3', unitRef },
+                      receivedAt: instant,
+                      sourceObservedAt: instant,
+                    },
+                    positionRef: ref('commerce.inventory', 'stock-position', 86),
+                    stockLocation: { displayName: 'Druhý sklad', ref: ref('commerce.inventory', 'stock-location', 87) },
+                  },
+                ]
+              : []),
           ],
           stockItem: {
             bindingRef: ref('commerce.inventory', 'catalog-to-stock-binding', 15),
@@ -251,14 +357,40 @@ const owners = () => {
             stockItemRef,
             unitRef,
           },
-          total: quantity,
+          total: { amount: state.amount, unitRef },
           variantRef,
         },
       ],
       purpose: 'INFORMATIONAL_DISPLAY',
       sharingEligibility: 'NOT_EVALUATED',
     })),
-    write(grantStock, Effect.succeed(HttpServerResponse.jsonUnsafe(stockGrant satisfies WireReply<typeof grantStock>))),
+    write(
+      grantStock,
+      Effect.gen(function* qualify() {
+        const payload = yield* HttpServerRequest.schemaBodyJson(GrantStaffStockSourceAuthorityPayloadSchema).pipe(
+          Effect.orDie,
+        );
+        if (state.replaceBeforeGrant) {
+          state.replaceBeforeGrant = false;
+          state.amount = '20';
+          state.assertionId = id(83);
+        }
+        if (payload.expectedCurrentAssertionId !== state.assertionId) {
+          return HttpServerResponse.jsonUnsafe(
+            {
+              _tag: 'GrantStaffStockSourceAuthorityActionIneligibleProblem',
+              code: 'staff_stock_source_authority_rejected',
+              detail: 'The request is not eligible for this Action.',
+              status: 422,
+              title: 'Action ineligible',
+              type: 'https://ontos.dev/problems/action-ineligible',
+            },
+            { status: 422 },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(stockGrant satisfies WireReply<typeof grantStock>);
+      }),
+    ),
     write(
       importStock,
       Effect.gen(function* importAssertion() {
@@ -285,10 +417,49 @@ const owners = () => {
         } satisfies WireReply<typeof importStock>);
       }),
     ),
-    write(receipt, approval),
-    write(issue, approval),
+    write(receipt, stockAction('RECEIPT')),
+    write(issue, stockAction('ISSUE')),
+    HttpRouter.add(
+      effectOutcome.method,
+      effectOutcome.path,
+      Effect.gen(function* effectRead() {
+        const { effectId, intent } = yield* HttpServerRequest.schemaBodyJson(InventoryEffectOutcomeRequestSchema).pipe(
+          Effect.orDie,
+        );
+        lookups.push(effectId);
+        if (state.terminal === 'REQUESTED') {
+          return HttpServerResponse.jsonUnsafe({
+            _tag: 'UNRESOLVED',
+            currentState: 'REQUESTED',
+            effectId,
+            intent,
+            nextStep: 'RECOVER_ORIGINAL_EFFECT',
+          } satisfies WireReply<typeof effectOutcome>);
+        }
+        if (!Predicate.isTagged(intent, 'PHYSICAL_RECEIPT') && !Predicate.isTagged(intent, 'PHYSICAL_ISSUE')) {
+          return yield* Effect.die('Expected physical effect');
+        }
+        const request = { ...intent.request, actionInvocationId: id(90), requestedAt: instant };
+        const effect =
+          state.terminal === 'APPLIED'
+            ? {
+                _tag: 'APPLIED' as const,
+                evidence: { ...request, appliedAt: instant, backendEvidenceRef: 'wms:receipt', issuer: 'ontos-wms' },
+                request,
+              }
+            : { _tag: 'REJECTED' as const, reason: 'INSUFFICIENT_ON_HAND' as const, request };
+        return HttpServerResponse.jsonUnsafe({
+          _tag: 'RESOLVED',
+          currentState: state.terminal === 'APPLIED' ? 'SUCCEEDED' : 'REJECTED',
+          effectId,
+          intent,
+          nextStep: state.terminal === 'APPLIED' ? 'CONTINUE' : 'STOP',
+          resolution: { _tag: intent._tag, effect },
+        } satisfies WireReply<typeof effectOutcome>);
+      }),
+    ),
   );
-  return { network, state, writes };
+  return { lookups, network, state, writes };
 };
 
 it.live(
@@ -297,7 +468,7 @@ it.live(
     const { network, state, writes } = owners();
     return Effect.gen(function* exerciseOwners() {
       yield* pinTestDocument;
-      const result = yield* writeThroughSymmyVariant({ ...input, priceNet: '7,330', stockDelta: 2.5 });
+      const result = yield* writeThroughSymmyVariant({ ...input, priceNet: '7,330', stockDelta: 2.5, stockSave: {} });
       expect(result).toEqual({ stock: { after: 13.5, before: 11 } });
       expect(writes.map(({ path }) => path)).toEqual([
         grantPrice.path,
@@ -354,7 +525,12 @@ it.live(
           },
         },
       });
-      expect(qualify?.body).toEqual({ customerConfigurationId, positionRef, reason });
+      expect(qualify?.body).toEqual({
+        customerConfigurationId,
+        expectedCurrentAssertionId: id(82),
+        positionRef,
+        reason,
+      });
       const assertion = Schema.decodeUnknownSync(ImportSourceAssertionPayloadSchema)(imported?.body);
       const [item] = assertion.items;
       if (item === undefined) {
@@ -362,6 +538,7 @@ it.live(
       }
       expect(assertion).toMatchObject({
         authorizationTargetRef: positionRef,
+        expectedCurrentAssertionId: id(82),
         items: [
           {
             businessObservedAt: item.receivedAt,
@@ -388,14 +565,14 @@ it.live(
       });
 
       state.rejectImport = true;
-      expect(yield* Effect.flip(writeThroughSymmyVariant({ ...input, stockOnHand: '9' }))).toBe(
+      expect(yield* Effect.flip(writeThroughSymmyVariant({ ...input, stockOnHand: '9', stockSave: {} }))).toBe(
         'Sklad nepřijal nový stav (STALE)',
       );
       state.wms = true;
-      expect(yield* Effect.flip(writeThroughSymmyVariant({ ...input, stockDelta: 3 }))).toBe(
+      expect(yield* Effect.flip(writeThroughSymmyVariant({ ...input, stockDelta: 3, stockSave: {} }))).toBe(
         'Příjem na sklad čeká na schválení',
       );
-      expect(yield* Effect.flip(writeThroughSymmyVariant({ ...input, stockOnHand: '7' }))).toBe(
+      expect(yield* Effect.flip(writeThroughSymmyVariant({ ...input, stockOnHand: '7', stockSave: {} }))).toBe(
         'Výdej ze skladu čeká na schválení',
       );
       expect(writes.slice(5).map(({ path }) => path)).toEqual([
@@ -427,3 +604,298 @@ it.live(
     }).pipe(Effect.provide(network));
   },
 );
+
+it.live('refuses two positions before grant and recomputes from 20 after a concurrent replacement of 11', () => {
+  const { network, state, writes } = owners();
+  const edit = { ...input, stockDelta: 2.5, stockSave: {} };
+  return Effect.gen(function* exerciseRace() {
+    yield* pinTestDocument;
+    state.multiple = true;
+    expect(yield* Effect.flip(writeThroughSymmyVariant({ ...edit, priceNet: '7.33' }))).toContain(
+      'více skladových pozic',
+    );
+    expect(writes).toHaveLength(0);
+    state.multiple = false;
+    state.replaceBeforeGrant = true;
+    expect(yield* Effect.flip(writeThroughSymmyVariant(edit))).toContain('Načtěte aktuální stav');
+    expect(writes.map(({ path }) => path)).toEqual([grantStock.path]);
+    expect(yield* writeThroughSymmyVariant(edit)).toEqual({ stock: { after: 22.5, before: 20 } });
+    expect(writes.at(-1)?.body).toMatchObject({
+      expectedCurrentAssertionId: id(83),
+      items: [{ quantity: { amount: '22.5' } }],
+    });
+  }).pipe(Effect.provide(network));
+});
+
+it.live('checks the exact requested effect on retry, accepting only applied and surfacing the worker rejection', () => {
+  const { lookups, network, state, writes } = owners();
+  return Effect.gen(function* exerciseEffect() {
+    yield* pinTestDocument;
+    state.wms = true;
+    state.park = false;
+    for (const delta of [2.5, -2.5]) {
+      state.terminal = 'REQUESTED';
+      const stockSave: SymmyStockSave = {};
+      const edit = { ...input, stockDelta: delta, stockSave };
+      expect(yield* Effect.flip(writeThroughSymmyVariant(edit))).toContain('dosud není potvrzen');
+      const effectId = stockSave.movement?.payload.effectId;
+      expect(writes.at(-1)?.key).toBe(effectId);
+      if (delta > 0) {
+        state.terminal = 'APPLIED';
+        // Another receipt also landed. Do not claim the predicted 13.5.
+        state.amount = '21';
+        expect(yield* writeThroughSymmyVariant(edit)).toEqual({ stock: { after: 21, before: 18.5 } });
+      } else {
+        state.terminal = 'REJECTED';
+        expect(yield* Effect.flip(writeThroughSymmyVariant(edit))).toContain('INSUFFICIENT_ON_HAND');
+        expect(yield* Effect.flip(writeThroughSymmyVariant(edit))).toContain('INSUFFICIENT_ON_HAND');
+      }
+      expect(lookups.slice(-2)).toEqual([effectId, effectId]);
+    }
+    expect(writes.map(({ path }) => path)).toEqual([receipt.path, issue.path]);
+  }).pipe(Effect.provide(network));
+});
+
+/** The native Action commits once per key and replays its receipt only for the exact same payload, revision included. */
+const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'ISSUE') => {
+  const endpoint =
+    RecordStockMovementActionApi.prefix('/merchandise-api').groups.recordStockMovementAction.endpoints.execute;
+  const attempts: { key: string; payload: typeof RecordStockMovementPayloadSchema.Type }[] = [];
+  const samePayload = Schema.toEquivalence(RecordStockMovementPayloadSchema);
+  const receipts = new Map<string, { payload: typeof RecordStockMovementPayloadSchema.Type; revision: number }>();
+  const state = { balance: initial, lost: 0, revision: 4 };
+  const route = HttpRouter.add(endpoint.method, endpoint.path, (request) =>
+    Effect.gen(function* record() {
+      const key = Option.getOrThrow(Option.fromNullOr(request.headers['idempotency-key']));
+      const payload = yield* HttpServerRequest.schemaBodyJson(RecordStockMovementPayloadSchema).pipe(Effect.orDie);
+      attempts.push({ key, payload });
+      let committed = receipts.get(key);
+      if (committed === undefined && payload.expectedRevision === state.revision) {
+        state.balance += payload.command.delta;
+        state.revision += 1;
+        committed = { payload, revision: state.revision };
+        receipts.set(key, committed);
+      }
+      if (committed === undefined || !samePayload(committed.payload, payload)) {
+        return HttpServerResponse.jsonUnsafe(
+          recordStockMovementActionProblem.conflict('merchandise_lifecycle_conflict'),
+          { status: 409 },
+        );
+      }
+      if (payload.command.reason === lose && state.lost < 7) {
+        state.lost += 1;
+        return HttpServerResponse.jsonUnsafe(
+          recordStockMovementActionProblem.unavailable('merchandise_persistence_unavailable'),
+          { status: 503 },
+        );
+      }
+      return HttpServerResponse.jsonUnsafe({
+        entityIds: [],
+        revision: committed.revision,
+      } satisfies typeof RecordStockMovementResultSchema.Encoded);
+    }),
+  );
+  return { attempts, receipts, route, state };
+};
+
+const submitStockForm = (form: 'product' | 'variant') =>
+  Option.getOrThrow(
+    Option.fromUndefinedOr(buttons(form === 'product' ? 'Zaznamenat pohyb' : 'Zapsat pohyb')[0]),
+  ).click();
+
+const selectMovementReason = (value: 'ISSUE' | 'RECEIPT') => {
+  const select = Option.getOrThrow(
+    Option.fromNullOr(document.querySelector<HTMLSelectElement>('select[name="movementType"]')),
+  );
+  select.value = value;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+};
+
+const snapshotDraft = (key: string) => {
+  const reload = rstest.spyOn(window.location, 'reload').mockImplementation(constVoid);
+  const stored = `ontos:kept-drafts:${window.location.pathname}`;
+  try {
+    reloadKeepingDrafts();
+    const kept = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ drafts: Schema.JsonObject })))(
+      sessionStorage.getItem(stored),
+    );
+    return kept.drafts[key];
+  } finally {
+    reload.mockRestore();
+    sessionStorage.removeItem(stored);
+    Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
+  }
+};
+
+it.live('keeps the original owner-pending issue retryable at zero stock before Merchandise has a projection', () => {
+  const { lookups, network, state, writes } = owners();
+  state.park = false;
+  state.wms = true;
+  const productId = Schema.decodeSync(ProductRecordSchema.fields.id)('product-1');
+  const element = (stockOnHand: number) =>
+    createElement(MovementForm, {
+      onCommitted: constVoid,
+      onReload: constVoid,
+      productId,
+      revision: 4,
+      stockOnHand,
+      symmyTarget: () => input,
+    });
+  return Effect.gen(function* retryOwner() {
+    yield* pinTestDocument;
+    const view = yield* mountInRoute(element(1), { url: '/cs/test' });
+    yield* acted(() => selectMovementReason('ISSUE'));
+    yield* acted(() => submitStockForm('product'));
+    yield* networkIdle;
+    const key = Option.getOrThrow(Option.fromUndefinedOr(writes[0]?.key));
+    expect(lookups).toEqual([key]);
+    yield* view.rerender(element(0));
+    yield* acted(() => selectMovementReason('RECEIPT'));
+    yield* acted(() => submitStockForm('product'));
+    expect(document.body.textContent).toContain('Nejprve dokončete ověření původního skladového pohybu.');
+    expect(snapshotDraft(`merchandise:product-movement:${productId}`)).toMatchObject({
+      reason: 'RECEIPT',
+      stockSave: { command: { delta: -1, productId, reason: 'ISSUE' }, movement: { lookup: { effectId: key } } },
+    });
+    yield* acted(() => selectMovementReason('ISSUE'));
+    yield* acted(() => submitStockForm('product'));
+    yield* networkIdle;
+    expect(lookups).toEqual([key, key]);
+    expect(writes.map(({ path }) => path)).toEqual([issue.path]);
+  }).pipe(Effect.provide(network), Effect.ensuring(Effect.sync(unmountAll)));
+});
+
+for (const [form, initial, lose] of [
+  ['product', 11, 'RECEIPT'],
+  ['variant', 9, 'RECEIPT'],
+  ['product', 9, 'ADJUSTMENT'],
+  ['product', 3, 'ISSUE'],
+] as const) {
+  it.live(`${form} stock form retries the committed ${lose} after all seven replies are lost`, () => {
+    const ledger = merchandiseLedger(initial, lose);
+    const { network, state, writes } = owners(ledger.route);
+    const finalBalance = lose === 'ISSUE' ? 0 : 14;
+    if (lose === 'ISSUE') {
+      state.amount = '3';
+    }
+    state.wms = true;
+    state.park = false;
+    state.terminal = 'APPLIED';
+    const messages: string[] = [];
+    const element = () => {
+      const variant = {
+        active: true,
+        attributes: '',
+        availability: 'IN_STOCK',
+        catalogVariantId: input.catalogVariantId,
+        id: 'v1',
+        name: ledger.state.lost === 0 ? 'Káva' : 'Zrnková káva',
+        priceHistory: [],
+        priceMinor: 10,
+        sku: 'K-1',
+        stockOnHand: ledger.state.balance,
+      } as const;
+      const product = Schema.decodeSync(ProductRecordSchema)({
+        active: true,
+        catalogProductId: input.catalogProductId,
+        category: 'Káva',
+        createdAt: instant,
+        currentPriceMinor: 10,
+        id: 'product-1',
+        importedVia: 'symmy',
+        lowStock: false,
+        lowStockThreshold: 0,
+        name: 'Káva',
+        priceHistory: [],
+        sku: 'K',
+        stockOnHand: ledger.state.balance,
+        stockValueMinor: 0,
+        unit: 'ks',
+        updatedAt: instant,
+        variantRecords: [variant],
+        variants: [variant],
+      });
+      const props = {
+        onCommitted: (message: string) => messages.push(message),
+        onReload: constVoid,
+        revision: ledger.state.revision,
+      };
+      return form === 'product'
+        ? createElement(MovementForm, {
+            ...props,
+            productId: product.id,
+            stockOnHand: product.stockOnHand,
+            symmyTarget: () => input,
+          })
+        : createElement(VariantsPanel, { ...props, canWrite: true, product, vat: { rates: [], regime: 'VAT_PAYER' } });
+    };
+    return Effect.gen(function* retryForm() {
+      yield* pinTestDocument;
+      const view = yield* mountInRoute(element(), { url: '/cs/test' });
+      if (lose === 'ISSUE') {
+        yield* acted(() => selectMovementReason('ISSUE'));
+      }
+      yield* acted(() => {
+        const field = Option.getOrThrow(
+          Option.fromNullOr(
+            document.querySelector<HTMLInputElement>(
+              form === 'product' ? '#movement-quantity' : '#variant-stock-quantity',
+            ),
+          ),
+        );
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, '3');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+      });
+      rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      yield* acted(() => submitStockForm(form), settleOnFakeTimers);
+      yield* networkIdle;
+      yield* passFakeTime('30 seconds', { between: networkIdle });
+      rstest.useRealTimers();
+      expect(ledger.state.lost).toBe(7);
+      expect(ledger.state.balance).toBe(lose === 'ADJUSTMENT' ? 11 : finalBalance);
+      expect(messages).toEqual([]);
+      const first = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts.at(-1)));
+      // The shell's reload button serializes the form while the committed reply is still missing.
+      const draftKey = `merchandise:${form === 'product' ? 'product-movement' : 'variant-stock'}:product-1`;
+      expect(snapshotDraft(draftKey)).toMatchObject({
+        stockSave: { movement: { projection: { ...first.payload, idempotencyKey: first.key } } },
+      });
+      const count = ledger.attempts.length;
+      // The detail invalidation returns the balance and revision AFTER our committed movement.
+      yield* view.rerender(element());
+      yield* Effect.promise(() =>
+        act(async () => {
+          submitStockForm(form);
+          await browserRuntime.runPromise(networkIdle);
+        }),
+      );
+      if (lose === 'ADJUSTMENT') {
+        expect(ledger.attempts.slice(count)).toEqual([
+          first,
+          {
+            key: writes[0]?.key,
+            payload: {
+              command: { _tag: 'RecordStockMovement', delta: 3, productId: 'product-1', reason: 'RECEIPT' },
+              expectedRevision: 5,
+            },
+          },
+        ]);
+      } else {
+        expect(ledger.attempts.slice(count)).toEqual([first]);
+      }
+      expect(messages).toHaveLength(1);
+      expect(ledger.state.balance).toBe(finalBalance);
+      expect(ledger.receipts.size).toBe(initial === 9 ? 2 : 1);
+      expect(writes.map(({ path }) => path)).toEqual([lose === 'ISSUE' ? issue.path : receipt.path]);
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          rstest.useRealTimers();
+          unmountAll();
+        }),
+      ),
+    );
+  });
+}

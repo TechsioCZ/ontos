@@ -31,10 +31,13 @@ import type {
 import type { InventoryBackendConfiguration } from '../../shared/domain/inventory-backend-configuration.ts';
 import type { InventoryBackendConfigurationPersistenceUnavailable } from '../../shared/domain/inventory-backend-configuration-persistence-unavailable.ts';
 import {
+  compareInventorySourceOrdering,
   inventorySourceAssertionsClaimSameIdentityOrRevision,
   inventorySourceAssertionsHaveSameMaterialContent,
 } from '../../shared/domain/inventory-source-ordering.ts';
 import { PhysicalStockEffectRecordSchema } from '../../shared/domain/physical-stock-effect.ts';
+import type { StockPositionOnHandEvidence } from '../../shared/domain/stock-position.ts';
+import type { StockPositionRef } from '../../shared/resources/stock-position.ts';
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- This generated owner-local service composes the transaction-scoped correlation port; expires: 2027-03-31.
 import { makeExternalStockCorrelationResolver } from '../../shared/domain/external-stock-correlation.ts';
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- This generated owner-local service composes the transaction-scoped assertion evaluator; expires: 2027-03-31.
@@ -81,6 +84,9 @@ export interface InventorySourceImportServiceDependencies {
     readonly proposal: InventorySourceAssertionProposal;
   }) => EffectType.Effect<InventorySourceImportOutcome, InventorySourceImportUnavailable>;
   readonly ledger: InventorySourceImportLedgerPersistence;
+  readonly readPositionOnHand: (
+    positionRef: StockPositionRef,
+  ) => EffectType.Effect<StockPositionOnHandEvidence['_tag'], InventorySourceImportUnavailable>;
 }
 
 const unavailable = (cause?: unknown) => {
@@ -135,6 +141,7 @@ const outcomeForEvaluation = (evaluation: InventorySourceAssertionEvaluation): I
 export const makeInventorySourceImportService = (dependencies: InventorySourceImportServiceDependencies) => {
   const importItem = Effect.fn('InventorySourceImportService.importItem')(function* importItem(input: {
     readonly actionInvocationId: InventorySourceImportActionInvocationId;
+    readonly expectedCurrentAssertionId: ImportSourceAssertionPayload['expectedCurrentAssertionId'];
     readonly itemIndex: number;
     readonly proposal: InventorySourceAssertionProposal;
   }): Effect.fn.Return<InventorySourceImportOutcome, InventorySourceImportUnavailable> {
@@ -143,6 +150,35 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
       return replay.value.outcome;
     }
     const acceptedHistory = yield* dependencies.ledger.lockAndReadAcceptedHistory(input.proposal);
+    if (input.expectedCurrentAssertionId !== undefined) {
+      // The ledger holds this Position's row lock through commit. A conflict can have changed
+      // the Position without advancing accepted history, so the accepted base alone is not enough.
+      const indeterminate = (yield* dependencies.readPositionOnHand(input.proposal.positionRef)) === 'INDETERMINATE';
+      const base = acceptedHistory.find(({ proposal }) => proposal.assertionId === input.expectedCurrentAssertionId);
+      if (
+        indeterminate ||
+        base === undefined ||
+        acceptedHistory.some(
+          ({ proposal }) =>
+            proposal.assertionId !== base.proposal.assertionId &&
+            compareInventorySourceOrdering(base.proposal.orderingEvidence, proposal.orderingEvidence) !== 'NEWER',
+        )
+      ) {
+        const stale = yield* dependencies.ledger.append({
+          actionInvocationId: input.actionInvocationId,
+          itemIndex: input.itemIndex,
+          outcome: {
+            assertionId: input.proposal.assertionId,
+            reason: indeterminate
+              ? 'The Stock Position is indeterminate and must be reconciled before editing'
+              : 'The source figure used for this edit is no longer current',
+            status: 'STALE',
+          },
+          proposal: input.proposal,
+        });
+        return stale.outcome;
+      }
+    }
     const preflight = classifyInventorySourceImport({ acceptedHistory, proposal: input.proposal });
     if (preflight.status !== 'CANDIDATE') {
       const finalized = yield* dependencies.finalizeOutcome === undefined
@@ -220,7 +256,12 @@ export const makeInventorySourceImportService = (dependencies: InventorySourceIm
   }): Effect.fn.Return<ImportSourceAssertionResult, InventorySourceImportUnavailable> {
     const items = yield* Effect.forEach(
       (proposal: InventorySourceAssertionProposal, itemIndex: number) =>
-        importItem({ actionInvocationId: input.actionInvocationId, itemIndex, proposal }),
+        importItem({
+          actionInvocationId: input.actionInvocationId,
+          expectedCurrentAssertionId: input.payload.expectedCurrentAssertionId,
+          itemIndex,
+          proposal,
+        }),
       { concurrency: 1 },
     )(input.payload.items);
     return { items, summary: summarize(items) };
@@ -302,6 +343,17 @@ export const inventorySourceImportService = (transaction: ScopedTransaction, sco
     }),
     correlations,
   });
-  return makeInventorySourceImportService({ configurations, evaluator, finalizeOutcome, ledger });
+  return makeInventorySourceImportService({
+    configurations,
+    evaluator,
+    finalizeOutcome,
+    ledger,
+    readPositionOnHand: (positionRef) =>
+      positions.read(positionRef).pipe(
+        Effect.flatMap(Effect.fromOption),
+        Effect.map(({ onHand }) => onHand._tag),
+        Effect.mapError(unavailable),
+      ),
+  });
 };
 /* oxlint-enable unicorn/no-array-method-this-argument */

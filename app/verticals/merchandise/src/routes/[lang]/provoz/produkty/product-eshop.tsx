@@ -19,6 +19,7 @@ import {
   useAtomSubscribe,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
+import { keepDraftOnReload, keptDraft } from '@app/shared-contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
@@ -27,8 +28,9 @@ import type { Availability, ProductVariant } from '../../../../../shared/domain/
 import { VariantIdSchema, grossUnitPriceMinor, isRealVariant } from '../../../../../shared/domain/merchandise-model.ts';
 import { MONEY_FORMAT, QUANTITY_FORMAT, moneyInputText } from '../../../../form-number.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
-import { productVersionOf, runCommand } from './products-api.ts';
+import { productVersionOf, runStockProjection } from './products-api.ts';
 import type { CommandOutcome } from './products-api.ts';
+import type { SymmyStockSave } from './symmy-write-through.ts';
 import { writeThroughSymmyVariant } from './symmy-write-through.ts';
 import { fieldVerdict } from './product-form-validation.ts';
 import { formatDelta } from './products-format.ts';
@@ -241,11 +243,25 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
   const failure = useCommandFailure();
   const variants = product.variantRecords ?? [];
   const firstVariant = variants[0]?.id;
+  const keepKey = `merchandise:variant-stock:${product.id}`;
+  const stockSave = useRef<SymmyStockSave>(keptDraft<{ stockSave: SymmyStockSave }>(keepKey)?.stockSave ?? {});
   const {
     quantity: typedQuantity,
     reason,
     variantId,
   } = Option.getOrElse(useAtomValue(stockForm.values), () => stockValuesOf(firstVariant));
+  useEffect(
+    () =>
+      keepDraftOnReload(keepKey, () =>
+        stockSave.current.movement === undefined
+          ? undefined
+          : {
+              stockSave: stockSave.current,
+              values: { quantity: typedQuantity, reason, variantId },
+            },
+      ),
+    [keepKey, reason, typedQuantity, variantId],
+  );
   const setValues = useAtomSet(stockForm.setValues);
   const setReason = useAtomSet(stockReasonField.setValue);
   const setVariantId = useAtomSet(stockVariantField.setValue);
@@ -289,8 +305,9 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
           : failure(outcome.reason, onReload, outcome.proposal),
       );
     };
-    const record = (at: number, corrected?: number) =>
-      runCommand(
+    const record = (correction: number, corrected?: number) =>
+      runStockProjection(
+        stockSave.current.movement,
         {
           _tag: 'RecordStockMovement',
           delta,
@@ -299,13 +316,15 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
           reason,
           variantId: variant.id,
         },
-        at,
+        revision,
+        correction,
         (outcome) => {
           if (!outcome.ok) {
             refused(outcome);
             return;
           }
           setBusy(false);
+          stockSave.current = {};
           clear();
           const message = `Pohyb zapsán: ${variant.name} ${formatDelta(delta)} ks${
             corrected === undefined ? '' : `, stav ve skladu ERP je nyní ${corrected} ks`
@@ -316,43 +335,40 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
       );
     const target = symmyVariantTarget(product, variant.id);
     if (target === undefined) {
-      record(revision);
+      if (stockSave.current.movement !== undefined && !stockSave.current.movement.rejected) {
+        setBusy(false);
+        setError('Nejprve dokončete ověření původního skladového pohybu.');
+        return;
+      }
+      stockSave.current = {};
+      record(0);
       return;
     }
     // A variant from Symmy: the movement is applied to Inventory's CURRENT on-hand first (never to this row's figure,
     // which can lag behind the ERP); when that fails nothing is recorded here. A row that differed from the ERP is first
     // corrected to the ERP figure, so after the save both hold the same on-hand.
+    const pending = stockSave.current.movement;
     void browserRuntime.runPromise(
-      writeThroughSymmyVariant({ ...target, reason: `Varianta ${variant.name}`, stockDelta: delta }).pipe(
+      writeThroughSymmyVariant({
+        ...target,
+        // A live rename changes the label, not the Inventory intent whose Merchandise receipt is pending.
+        reason: pending?.projection === undefined ? `Varianta ${variant.name}` : pending.payload.reason.reference,
+        stockDelta: delta,
+        stockSave: stockSave.current,
+      }).pipe(
         Effect.match({
           onFailure: (message) => {
             setBusy(false);
-            setError(`Pohyb nebyl zapsán, sklad v ERP ho nepřijal: ${message}`);
+            setError(message);
           },
           onSuccess: ({ stock }) => {
-            const correction = stock === undefined ? 0 : Math.round((stock.before - variant.stockOnHand) * 1000) / 1000;
-            if (stock === undefined || correction === 0) {
-              record(revision, stock?.after);
+            if (stock === undefined) {
+              setBusy(false);
+              setError('Sklad nepotvrdil stav pozice.');
               return;
             }
-            runCommand(
-              {
-                _tag: 'RecordStockMovement',
-                delta: correction,
-                note: 'Srovnání se stavem skladu v ERP',
-                productId: product.id,
-                reason: 'ADJUSTMENT',
-                variantId: variant.id,
-              },
-              revision,
-              (outcome) => {
-                if (!outcome.ok) {
-                  refused(outcome);
-                  return;
-                }
-                record(outcome.revision, stock.after);
-              },
-            );
+            const correction = Math.round((stock.before - variant.stockOnHand) * 1000) / 1000;
+            record(correction, stock.after);
           },
         }),
       ),
@@ -436,7 +452,10 @@ const VariantStockForm = (props: PanelProps) => {
   }
   return (
     <FormRoot
-      defaultValues={stockValuesOf(props.product.variantRecords?.[0]?.id)}
+      defaultValues={
+        keptDraft<{ values: StockValues }>(`merchandise:variant-stock:${props.product.id}`)?.values ??
+        stockValuesOf(props.product.variantRecords?.[0]?.id)
+      }
       form={stockForm}
       translateMessage={t}
     >

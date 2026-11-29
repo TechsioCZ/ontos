@@ -1,3 +1,5 @@
+import { sign } from 'node:crypto';
+import type { KeyObject } from 'node:crypto';
 import {
   canonicalizeApplicationComposition,
   canonicalOntosPublicApiKey,
@@ -5,15 +7,24 @@ import {
   OntosModuleDeploymentContractSchema,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import {
+  GATEWAY_ASSERTION_TTL_SECONDS,
+  GatewayContextProtectedHeaderSchema,
+  GatewayContextV4ClaimsSchema,
+  WORKLOAD_GATEWAY_ASSERTION_VERSION,
+} from '@app/shared-contracts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Array as EffectArray, Effect, Order, Schema } from 'effect';
+import { sql } from 'drizzle-orm';
+import { Array as EffectArray, Crypto, DateTime, Effect, Order, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import { HttpApi } from 'effect/http-api';
 import { inventoryManifest } from '../../vertical.manifest.ts';
 import { inventoryRegistration } from '../../vertical.registration.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { importSourceAssertionAction } from '../../src/actions/import-source-assertion.action.ts';
 
 class InventorySourceCompositionFixtureUnavailable extends Schema.TaggedError<InventorySourceCompositionFixtureUnavailable>()(
   'InventorySourceCompositionFixtureUnavailable',
@@ -28,6 +39,8 @@ const unavailable = (cause: unknown) =>
     { value: cause },
   );
 const digest = (content: string) => Hex.encode(sha256(utf8ToBytes(content)));
+const encodeSourceHeader = Schema.encodeSync(Schema.fromJsonString(GatewayContextProtectedHeaderSchema));
+const encodeSourceClaims = Schema.encodeSync(Schema.fromJsonString(GatewayContextV4ClaimsSchema));
 
 /** Derive the actual owner descriptors; only hosting placement is an internal test fixture. */
 export const sourceImportCompositionFixture = Effect.gen(function* sourceImportCompositionFixture() {
@@ -125,4 +138,89 @@ export const sourceImportCompositionFixture = Effect.gen(function* sourceImportC
     ...base,
     composition: { ...composition, revision: digest(canonicalizeApplicationComposition(composition)) },
   });
+});
+
+/** A signed source assertion for the Inventory receiver fixture. This is not a test of Shell issuance. */
+export const sourceImportGatewayFixture = Effect.fn('InventorySourceImportTest.gateway')(function* gateway(input: {
+  readonly admin: Parameters<typeof makeCoreDatabase>[0];
+  readonly composition: Effect.Success<typeof sourceImportCompositionFixture>;
+  readonly kid: string;
+  readonly originalPrincipalId: string;
+  readonly signingKey: KeyObject;
+  readonly tenantId: string;
+  readonly tokenIssuer: string;
+}) {
+  const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+  const principalId = yield* nextId;
+  const admissionInvocationId = yield* nextId;
+  const bindingIncarnation = yield* nextId;
+  const originalOwnerBindingIncarnation = yield* nextId;
+  const originalWorkloadBindingIncarnation = yield* nextId;
+  const jobKey = 'integration.symmy.execute-symmy-job';
+  const principal = {
+    authContextRef: `job:${jobKey}:run:${admissionInvocationId}`,
+    authMethod: 'system' as const,
+    principalId,
+    tenantId: input.tenantId,
+  };
+  const database = yield* makeCoreDatabase(input.admin);
+  // These suites model the upstream source using a local signer and the existing fixture gate.
+  // Keep Core's real receiver verification and transaction-time source fence in the execution path.
+  yield* database.executor.transaction((transaction) =>
+    transaction
+      .execute(
+        sql`insert into core.principals (tenant_id, principal_id, display_name, kind, status)
+      values (${input.tenantId}::uuid, ${principalId}::uuid, 'Inventory fixture source executor', 'system', 'active')`,
+        'objects',
+      )
+      .pipe(
+        Effect.andThen(
+          transaction.execute(
+            sql`insert into core.source_execution_fences (tenant_id, admission_invocation_id, state)
+        values (${input.tenantId}::uuid, ${admissionInvocationId}::uuid, 'open')`,
+            'objects',
+          ),
+        ),
+      ),
+  );
+  const { descriptor } = importSourceAssertionAction;
+  const { revision, shell } = input.composition.composition;
+  const now = Math.floor(DateTime.toEpochMillis(input.composition.observedAt) / 1000);
+  const authorization = Effect.fn('InventorySourceImportTest.sourceAuthorization')(function* authorization() {
+    const header = Buffer.from(encodeSourceHeader({ alg: 'EdDSA', kid: input.kid, typ: 'JWT' })).toString('base64url');
+    const claims = yield* Schema.decodeUnknownEffect(GatewayContextV4ClaimsSchema)({
+      aud: 'inventory',
+      compositionRevision: revision,
+      exp: now + GATEWAY_ASSERTION_TTL_SECONDS,
+      iat: now,
+      iss: input.tokenIssuer,
+      jti: yield* nextId,
+      principal,
+      sub: principalId,
+      targetBuildMarker: ultramodernApiMarker.buildMarker,
+      ver: WORKLOAD_GATEWAY_ASSERTION_VERSION,
+      workload: {
+        admissionInvocationId,
+        bindingIncarnation,
+        declarationKey: descriptor.accessDeclaration?.key,
+        entrypointKey: descriptor.actionKey,
+        jobKey,
+        legalEntityScope: descriptor.legalEntityScope,
+        originalOwnerBindingIncarnation,
+        originalPrincipalId: input.originalPrincipalId,
+        originalWorkloadBindingIncarnation,
+        originalWorkloadKey: 'integration.symmy.source-ingress',
+        runReference: admissionInvocationId,
+        schemaVersion: descriptor.schemaVersion,
+        sourceAppId: shell.deployment.appId,
+        sourceBuildMarker: shell.deployment.buildMarker,
+        sourceMode: 'admission',
+        workloadKey: descriptor.accessWorkload?.workloads[0],
+      },
+    });
+    const payload = Buffer.from(encodeSourceClaims(claims)).toString('base64url');
+    const content = `${header}.${payload}`;
+    return `Bearer ${content}.${sign(null, Buffer.from(content), input.signingKey).toString('base64url')}`;
+  });
+  return { authorization, principal };
 });

@@ -268,7 +268,7 @@ const read = (services: CatalogVariantOnHandPageServices, ...variants: readonly 
   readCatalogVariantOnHandPage(request(...variants), services, { tenantId });
 
 describe('Catalog Variant on-hand page', () => {
-  it('declares the staff capability, the registered storefront workload and a required company', () => {
+  it('declares the staff capability, the storefront and Symmy copy workloads, and a required company', () => {
     const { descriptor } = catalogVariantOnHandPageRead;
     expect(descriptor.accessDeclaration).toMatchObject({
       key: 'commerce.inventory.catalog-variant-on-hand-page.read',
@@ -277,7 +277,7 @@ describe('Catalog Variant on-hand page', () => {
       risk: 'routine',
       selectors: [],
     });
-    expect(descriptor.accessWorkload?.workloads).toEqual([storefrontWorkload]);
+    expect(descriptor.accessWorkload?.workloads).toEqual([storefrontWorkload, 'commerce.symmy-demo-catalog-copy']);
     expect(descriptor.legalEntityScope).toBe('required');
   });
 
@@ -316,6 +316,7 @@ describe('Catalog Variant on-hand page', () => {
             {
               onHand: {
                 _tag: 'SOURCE_REPORTED',
+                assertionId: id('c', 1),
                 quantity: { amount: '12', unitRef },
                 receivedAt,
                 sourceObservedAt: observedAt,
@@ -326,6 +327,7 @@ describe('Catalog Variant on-hand page', () => {
             {
               onHand: {
                 _tag: 'SOURCE_REPORTED',
+                assertionId: id('c', 2),
                 quantity: { amount: '3.5', unitRef },
                 receivedAt,
                 sourceObservedAt: observedAt,

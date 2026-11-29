@@ -27,7 +27,7 @@ import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { ConfigProvider, Context, Crypto, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
@@ -39,6 +39,7 @@ import { createStockLocationActionApiLive } from '../../api/create-stock-locatio
 import { establishCatalogToStockBindingActionApiLive } from '../../api/establish-catalog-to-stock-binding-action-server.ts';
 import { establishExternalStockCorrelationActionApiLive } from '../../api/establish-external-stock-correlation-action-server.ts';
 import { establishStockPositionActionApiLive } from '../../api/establish-stock-position-action-server.ts';
+import { grantStaffStockSourceAuthorityActionApiLive } from '../../api/grant-staff-stock-source-authority-action-server.ts';
 import { importSourceAssertionActionApiLive } from '../../api/import-source-assertion-action-server.ts';
 import { registerStockItemActionApiLive } from '../../api/register-stock-item-action-server.ts';
 import { selectInventoryBackendActionApiLive } from '../../api/select-inventory-backend-action-server.ts';
@@ -58,6 +59,7 @@ import {
   EstablishStockPositionPayloadSchema,
   EstablishStockPositionResultSchema,
 } from '../../shared/actions/establish-stock-position.ts';
+import { GrantStaffStockSourceAuthorityResultSchema } from '../../shared/actions/grant-staff-stock-source-authority.ts';
 import { ImportSourceAssertionResultSchema } from '../../shared/actions/import-source-assertion.ts';
 import {
   RegisterStockItemPayloadSchema,
@@ -69,12 +71,16 @@ import {
   CatalogVariantOnHandPageNotFoundProblemSchema,
   CatalogVariantOnHandPageRequestSchema,
 } from '../../shared/apis/catalog-variant-on-hand-page.ts';
-import { InventorySourceAssertionProposalSchema } from '../../shared/domain/inventory-source-assertion.ts';
+import {
+  InventorySourceAssertionProposalSchema,
+  SourceRevisionOrderingEvidenceSchema,
+} from '../../shared/domain/inventory-source-assertion.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { createStockLocationAction } from '../../src/actions/create-stock-location.action.ts';
 import { establishCatalogToStockBindingAction } from '../../src/actions/establish-catalog-to-stock-binding.action.ts';
 import { establishExternalStockCorrelationAction } from '../../src/actions/establish-external-stock-correlation.action.ts';
 import { establishStockPositionAction } from '../../src/actions/establish-stock-position.action.ts';
+import { grantStaffStockSourceAuthorityAction } from '../../src/actions/grant-staff-stock-source-authority.action.ts';
 import { importSourceAssertionAction } from '../../src/actions/import-source-assertion.action.ts';
 import { registerStockItemAction } from '../../src/actions/register-stock-item.action.ts';
 import { selectInventoryBackendAction } from '../../src/actions/select-inventory-backend.action.ts';
@@ -84,13 +90,18 @@ import { executeCreateStockLocationWithAuthorization } from '../../src/api/creat
 import { executeEstablishCatalogToStockBindingWithAuthorization } from '../../src/api/establish-catalog-to-stock-binding-action-client.ts';
 import { executeEstablishExternalStockCorrelationWithAuthorization } from '../../src/api/establish-external-stock-correlation-action-client.ts';
 import { executeEstablishStockPositionWithAuthorization } from '../../src/api/establish-stock-position-action-client.ts';
+import { executeGrantStaffStockSourceAuthorityWithAuthorization } from '../../src/api/grant-staff-stock-source-authority-action-client.ts';
 import { executeImportSourceAssertionWithAuthorization } from '../../src/api/import-source-assertion-action-client.ts';
 import { executeRegisterStockItemWithAuthorization } from '../../src/api/register-stock-item-action-client.ts';
 import { executeSelectInventoryBackendWithAuthorization } from '../../src/api/select-inventory-backend-action-client.ts';
 import { importSourceAssertionOwnerAuthorizationOverlayLive } from '../../src/persistence/import-source-assertion-owner-authorization.ts';
+import { inventorySourceAssertions, inventorySourceImportLedger } from '../../src/database/schema.ts';
 import { inventoryRegistration } from '../../vertical.registration.ts';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
-import { sourceImportCompositionFixture } from '../support/source-import-composition.fixture.ts';
+import {
+  sourceImportCompositionFixture,
+  sourceImportGatewayFixture,
+} from '../support/source-import-composition.fixture.ts';
 
 const nextId = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -136,6 +147,7 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
           createStockLocationAction.descriptor.actionKey,
           establishStockPositionAction.descriptor.actionKey,
           establishExternalStockCorrelationAction.descriptor.actionKey,
+          grantStaffStockSourceAuthorityAction.descriptor.actionKey,
           importSourceAssertionAction.descriptor.actionKey,
         ],
         additionalLegalEntity: 'same-tenant',
@@ -184,6 +196,15 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
       const content = `${header}.${payload}`;
       return `Bearer ${content}.${sign(null, Buffer.from(content), keyPair.privateKey).toString('base64url')}`;
     });
+    const source = yield* sourceImportGatewayFixture({
+      admin: connections.admin,
+      composition,
+      kid,
+      originalPrincipalId: fixture.manager.principalId,
+      signingKey: keyPair.privateKey,
+      tenantId,
+      tokenIssuer,
+    });
     // Inventory's production default is still unconfigured. This test substitutes only redemption storage.
     const redeemed = new Set<string>();
     const redemption = Layer.succeed(GatewayAssertionRedemptionService, {
@@ -203,6 +224,7 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
       .add(inventoryApi.groups.createStockLocationAction)
       .add(inventoryApi.groups.establishStockPositionAction)
       .add(inventoryApi.groups.establishExternalStockCorrelationAction)
+      .add(inventoryApi.groups.grantStaffStockSourceAuthorityAction)
       .add(inventoryApi.groups.importSourceAssertionAction)
       .add(inventoryApi.groups.catalogVariantOnHandPage);
     const handlers = Layer.mergeAll(
@@ -212,6 +234,7 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
       createStockLocationActionApiLive,
       establishStockPositionActionApiLive,
       establishExternalStockCorrelationActionApiLive,
+      grantStaffStockSourceAuthorityActionApiLive,
       importSourceAssertionActionApiLive,
       catalogVariantOnHandPageReadApiLive,
     ).pipe(
@@ -463,10 +486,12 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
     const importFigure = Effect.fn('CatalogVariantOnHandPageTest.importFigure')(function* importFigure(input: {
       readonly amount: string;
       readonly configuration: typeof shop;
+      readonly expectedBase?: typeof InventorySourceAssertionProposalSchema.Type.assertionId;
       readonly itemKey: string;
       readonly locationKey: string;
       readonly position: typeof mainV1;
       readonly revision: string;
+      readonly submittedBy?: 'staff';
     }) {
       const observedAt = DateTime.formatIso(yield* DateTime.now);
       const proposal = yield* Schema.decodeUnknownEffect(InventorySourceAssertionProposalSchema)({
@@ -485,19 +510,22 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
         receivedAt: observedAt,
         sourceReference: `erp-stock:${input.itemKey}:${input.locationKey}:${input.revision}`,
       });
+      const payload = { authorizationTargetRef: input.position.ref, items: [proposal] };
+      if (input.expectedBase !== undefined) {
+        Object.assign(payload, { expectedCurrentAssertionId: input.expectedBase });
+      }
       const imported = yield* run(
         requireExecutionResult(
           ImportSourceAssertionResultSchema,
           executeImportSourceAssertionWithAuthorization(
-            { authorizationTargetRef: input.position.ref, items: [proposal] },
-            yield* authorization(),
+            payload,
+            yield* input.submittedBy === 'staff' ? authorization() : source.authorization(),
             yield* nextId,
             yield* options(),
           ),
         ),
       );
-      expect(imported.items).toMatchObject([{ status: 'ACCEPTED' }]);
-      return observedAt;
+      return { assertionId: proposal.assertionId, items: imported.items, sourceObservedAt: observedAt };
     });
     const firstMain = yield* importFigure({
       amount: '12',
@@ -515,7 +543,7 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
       position: secondV1,
       revision: '1',
     });
-    yield* importFigure({
+    const otherFirst = yield* importFigure({
       amount: '99',
       configuration: otherShop,
       itemKey: 'SKU-1',
@@ -523,6 +551,9 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
       position: otherMainV1,
       revision: '1',
     });
+    for (const { items } of [firstMain, second, otherFirst]) {
+      expect(items).toMatchObject([{ status: 'ACCEPTED' }]);
+    }
 
     // 7. The read, in the operator's company, exactly as the storefront and the staff list send it.
     const readPage = Effect.fn('CatalogVariantOnHandPageTest.readPage')(function* readPage(
@@ -545,8 +576,9 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
       displayName: stockLocation.displayName,
       ref: stockLocation.ref,
     });
-    const reported = (amount: string, sourceObservedAt: string) => ({
+    const reported = (amount: string, { assertionId, sourceObservedAt }: typeof firstMain) => ({
       _tag: 'SOURCE_REPORTED',
+      assertionId,
       quantity: { amount, unitRef },
       receivedAt: sourceObservedAt,
       sourceObservedAt,
@@ -594,6 +626,49 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
       position: mainV1,
       revision: '2',
     });
+    const qualify = Effect.fn('CatalogVariantOnHandPageTest.qualify')(function* qualify(
+      expectedCurrentAssertionId: typeof firstMain.assertionId,
+    ) {
+      return yield* run(
+        requireExecutionResult(
+          GrantStaffStockSourceAuthorityResultSchema,
+          executeGrantStaffStockSourceAuthorityWithAuthorization(
+            {
+              customerConfigurationId: shop.configuration.customerConfigurationId,
+              expectedCurrentAssertionId,
+              positionRef: mainV1.ref,
+              reason: 'Inventura',
+            },
+            yield* authorization(),
+            yield* nextId,
+            yield* options(),
+          ),
+        ),
+      );
+    });
+    expect(yield* Effect.flip(qualify(firstMain.assertionId))).toMatchObject({
+      code: 'staff_stock_source_authority_rejected',
+    });
+    expect(laterMain.items).toMatchObject([{ status: 'ACCEPTED' }]);
+    const grant = yield* qualify(laterMain.assertionId);
+    const orderingEvidence = Schema.decodeUnknownSync(SourceRevisionOrderingEvidenceSchema)(grant.orderingEvidence);
+    expect(orderingEvidence.revision).toBe('3');
+    const edit = {
+      amount: '14.5',
+      configuration: shop,
+      itemKey: grant.itemExternalKey.externalValue,
+      locationKey: grant.locationExternalKey.externalValue,
+      position: mainV1,
+      revision: '3',
+      submittedBy: 'staff' as const,
+    };
+    // This editor can run both Actions but cannot masquerade as the ERP with ordinary ERP evidence refs.
+    expect(yield* importFigure(edit).pipe(Effect.flip)).toMatchObject({
+      code: 'inventory_source_import_request_rejected',
+    });
+    // Even a newer revision cannot apply an edit calculated on the first report.
+    const staleEdit = yield* importFigure({ ...edit, expectedBase: firstMain.assertionId });
+    expect(staleEdit.items).toMatchObject([{ status: 'STALE' }]);
     const refreshed = yield* readPage(shop.customerConfigurationId, [v1]);
     expect(refreshed.items).toMatchObject([
       {
@@ -602,6 +677,63 @@ it.live('a page of Catalog Variants shows the accepted ERP figures of its own Cu
         total: { amount: '13.5', unitRef },
       },
     ]);
+
+    // A contradictory ERP report at the accepted revision changes the Position, not its accepted head.
+    const conflict = yield* importFigure({
+      amount: '200',
+      configuration: shop,
+      itemKey: 'SKU-1',
+      locationKey: 'WH-MAIN',
+      position: mainV1,
+      revision: '2',
+    });
+    expect(conflict.items).toMatchObject([{ reason: 'INVENTORY_SOURCE_CONFLICT', status: 'INDETERMINATE' }]);
+    const afterConflict = yield* importFigure({ ...edit, expectedBase: laterMain.assertionId });
+    expect(afterConflict.items).toMatchObject([{ reason: expect.stringContaining('indeterminate'), status: 'STALE' }]);
+    const conflicted = yield* readPage(shop.customerConfigurationId, [v1]);
+    expect(conflicted.items).toMatchObject([
+      {
+        outcome: 'ON_HAND_UNKNOWN',
+        positions: [{ onHand: { state: 'INDETERMINATE' } }, { onHand: reported('3.5', second) }],
+      },
+    ]);
+    const ledger = yield* fixture
+      .prepareOwner((transaction) =>
+        transaction
+          .select({ assertionId: inventorySourceImportLedger.assertionId, status: inventorySourceImportLedger.status })
+          .from(inventorySourceImportLedger)
+          .where(
+            and(
+              eq(inventorySourceImportLedger.tenantId, tenantId),
+              eq(inventorySourceImportLedger.positionId, mainV1.ref.resourceId),
+            ),
+          ),
+      )
+      .pipe(Effect.provide(ownerRuntimeLayer));
+    expect(ledger).toHaveLength(5);
+    expect(ledger).toEqual(
+      expect.arrayContaining([
+        { assertionId: firstMain.assertionId, status: 'ACCEPTED' },
+        { assertionId: laterMain.assertionId, status: 'ACCEPTED' },
+        { assertionId: staleEdit.assertionId, status: 'STALE' },
+        { assertionId: conflict.assertionId, status: 'INDETERMINATE' },
+        { assertionId: afterConflict.assertionId, status: 'STALE' },
+      ]),
+    );
+    const replacement = yield* fixture
+      .prepareOwner((transaction) =>
+        transaction
+          .select({ assertionId: inventorySourceAssertions.assertionId })
+          .from(inventorySourceAssertions)
+          .where(
+            and(
+              eq(inventorySourceAssertions.tenantId, tenantId),
+              eq(inventorySourceAssertions.assertionId, afterConflict.assertionId),
+            ),
+          ),
+      )
+      .pipe(Effect.provide(ownerRuntimeLayer));
+    expect(replacement).toEqual([]);
 
     // 9. The other shop's figure never appears in this shop, and this shop's never in the other one.
     const other = yield* readPage(otherShop.customerConfigurationId, [v1]);
