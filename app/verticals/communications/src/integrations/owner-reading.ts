@@ -12,8 +12,6 @@ export class OwnerAnswerUnavailable extends Data.TaggedError('OwnerAnswerUnavail
  * restart each start a new one and ask again.
  */
 interface OwnerReading {
-  /** What this reading has already asked; it goes with the reading, so nothing outlives the evaluation. */
-  readonly asked: Ref.Ref<HashMap.HashMap<string, Effect.Effect<unknown, OwnerAnswerUnavailable>>>;
   readonly recipientRef: CommunicationResourceRef;
 }
 
@@ -23,11 +21,21 @@ export const CurrentOwnerReading = Context.Reference<Option.Option<OwnerReading>
   { defaultValue: () => Option.none() },
 );
 
+/** What the reading in progress has already asked; it goes with the reading, so nothing outlives the evaluation. */
+type AskedQuestions = Ref.Ref<HashMap.HashMap<string, Effect.Effect<unknown, OwnerAnswerUnavailable>>>;
+const CurrentAskedQuestions = Context.Reference<Option.Option<AskedQuestions>>(
+  '@app/communications/integrations/owner-reading/CurrentAskedQuestions',
+  { defaultValue: () => Option.none() },
+);
+
 /** Runs a program as one new reading: every execution gets its own, never the one of an earlier run. */
-export const withOwnerReading = ({ recipientRef }: Pick<OwnerReading, 'recipientRef'>) =>
-  Effect.updateService(CurrentOwnerReading, () =>
-    Option.some<OwnerReading>({ asked: Ref.makeUnsafe(HashMap.empty()), recipientRef }),
-  );
+export const withOwnerReading =
+  (reading: OwnerReading) =>
+  <Value, Failure, Requirements>(program: Effect.Effect<Value, Failure, Requirements>) =>
+    program.pipe(
+      Effect.updateService(CurrentOwnerReading, () => Option.some(reading)),
+      Effect.updateService(CurrentAskedQuestions, () => Option.some<AskedQuestions>(Ref.makeUnsafe(HashMap.empty()))),
+    );
 
 /**
  * The reading of one intake decision: of the one recipient its request names. A request that names several has no one
@@ -51,13 +59,13 @@ export const askOncePerReading = Effect.fn('CommunicationsOwnerReading.askOnce')
   question: string,
   ask: Effect.Effect<unknown, OwnerAnswerUnavailable>,
 ) {
-  const reading = yield* CurrentOwnerReading;
-  if (Option.isNone(reading)) {
+  const questions = yield* CurrentAskedQuestions;
+  if (Option.isNone(questions)) {
     return yield* ask;
   }
   const once = yield* Effect.cached(ask);
   // looked up and recorded in one atomic step, so two concurrent askers can never both become the first
-  const answer = yield* Ref.modify(reading.value.asked, (asked) =>
+  const answer = yield* Ref.modify(questions.value, (asked) =>
     Option.match(HashMap.get(asked, question), {
       onNone: () => [once, HashMap.set(asked, question, once)] as const,
       onSome: (known) => [known, asked] as const,
