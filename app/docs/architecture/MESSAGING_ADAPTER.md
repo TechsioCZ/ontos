@@ -102,6 +102,54 @@ fails on a database or queue client, an owner package, a new module such as a pl
 persistence or queue capability of Effect, and a computed load. It does not judge logic written
 inside a reviewed module; review does.
 
+## SMTP and Cloudflare transports from the demo (#1614)
+
+An assessment, not an adoption. Only Resend, the initial adapter of ADR-0022, is used. SMTP and both
+Cloudflare variants stay candidates until a deployment with a concrete need is approved; a candidate
+is not mandatory and is not forbidden. Nothing below adds an export, a dependency or a fallback.
+
+Read from `987b04163` under `app/packages/email-delivery/` (`src/smtp.ts`, `src/cloudflare.ts`,
+`src/cloudflare-api.ts`, `tests/unit/`). The claims describe that code, not the providers' feature
+lists. The demo tests were read, not run. The demo pins an older Effect version, so any reuse is a
+reviewed port.
+
+| Capability in the code | Resend (current)                             | SMTP                                                                 | Cloudflare Workers binding                     | Cloudflare REST                                              |
+| ---------------------- | -------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------ |
+| Verdict                | Use                                          | Candidate, needs changes                                             | Candidate, needs changes                       | Candidate, needs changes                                     |
+| Acceptance             | 2xx with `id`                                | `250` after `DATA`                                                   | Result with a non-blank `messageId`            | 2xx with the recipient in `delivered` or `queued`            |
+| Provider id            | 1 to 256 characters                          | Own `Message-ID`, `<64 hex>@<sender domain>`                         | Any non-blank string, no length limit          | 1 to 256 characters                                          |
+| Idempotency            | Key sent as header                           | Key only seeds the `Message-ID`. No deduplication                    | Key ignored                                    | Key ignored                                                  |
+| Attachments            | None                                         | None                                                                 | None                                           | None                                                         |
+| Outcome lookup         | None                                         | None                                                                 | None                                           | None                                                         |
+| `Rejected`             | Any non-2xx below 500                        | Any unexpected reply that is not 4xx, including a failed `AUTH`      | Never                                          | Any non-2xx below 500, and a bounced or suppressed recipient |
+| `Unavailable`          | 5xx                                          | Any failure before `DATA`, and any 4xx reply, also after `DATA`      | Missing binding or sender (`configuration`)    | 5xx, and bad credentials (`configuration`)                   |
+| `Indeterminate`        | Transport, timeout, unreadable 2xx           | Transport loss or timeout after the message body was written         | Every thrown error, timeout, unreadable result | Transport, timeout, unreadable 2xx, recipient not listed     |
+| Runtime                | Injected `HttpClient`                        | Node only (`node:net`, `node:tls`). Implicit TLS only, no `STARTTLS` | Cloudflare Workers only                        | Global `fetch` with its default redirect following           |
+| Timeout                | 10 seconds per submission                    | 10 seconds per reply, not per submission                             | 10 seconds, the call itself is not cancelled   | 10 seconds, request aborted                                  |
+| Configuration          | Three required or defaulted environment keys | Silent defaults to `127.0.0.1:1025` and a demo sender, without TLS   | Binding and sender                             | Account id, token and sender                                 |
+| Tests in the demo      | `resend.test.ts`                             | `smtp.test.ts`, `smtp-config.test.ts`                                | `cloudflare.test.ts`                           | `cloudflare-api.test.ts`                                     |
+
+Before any candidate is adopted:
+
+- **All:** map answers to the D21 meanings above. `provider_unavailable` there means the effect is
+  unknown; a candidate must never present it as safe to retry. Take configuration from server
+  composition without defaults (#1638), and take nothing from `src/dispatcher/` or `src/transport*.ts`
+  (#1615).
+- **SMTP:** a stable `Message-ID` proves neither non-acceptance nor deduplication. Its id does not fit
+  `ProviderRef` (#1650), its failed `AUTH` must not read as a refused message, and its time limit must
+  bound the whole submission.
+- **Cloudflare binding:** cannot prove a refusal, and a timed-out call may still complete.
+- **Cloudflare REST:** the same refusal range problem as Resend (#1649); redirects must be controlled.
+
+Resend's own documentation (read 2026-11-29) says an idempotency key is kept for 24 hours, the same
+key and payload return the first response, another payload answers 409
+`invalid_idempotent_request`, and a request still in progress answers 409
+`concurrent_idempotent_requests`. It does not state the key's scope. The code proves only that the
+header is sent.
+
+Attachments belong to #1666 to #1669, correlation to #1641, #1650 and #1652, observations to #1651
+to #1655, and recovery to #1656 to #1660.
+
 ## Gaps and their owners
 
 | Gap                                                                                                           | Issue                        |
