@@ -947,7 +947,7 @@ const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product
 
 /** Whether the shop product is linked to this Symmy product (the product or one of its variants). */
 const linkedToSource = (entry: Product, value: CommandOf<'UpsertSourceProduct'>) => {
-  const sourceVariants = new Set(value.variants.map((variant) => variant.catalogVariantId));
+  const sourceVariants: ReadonlySet<string> = new Set(value.variants.map((variant) => variant.catalogVariantId));
   return (
     entry.importedVia === 'symmy' &&
     (entry.catalogProductId === value.catalogProductId ||

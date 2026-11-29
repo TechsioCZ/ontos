@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A push to a branch without a merge queue (the demo trunk) may land a commit that a candidate/* dispatch of this same
-# workflow already proved. Two subcommands, so the record and its reader share one format:
+# workflow already proved. The record and its readers share one format:
 #
 #   record <file>  In a candidate/* dispatch's ci-plan job: what its plan compared with (HEAD_SHA, BASE_REF, BASE_SHA,
 #                  PLAN_MODE) as JSON. The workflow publishes the file as this run's ci-comparison artifact.
@@ -18,13 +18,17 @@
 #        succeeded (its own gates, or a proof by these same rules). Red, unfinished or no run at all: the gates run,
 #        because the next planner would compare with the last green push and re-test the unfixed part.
 #   Every failed lookup is no proof: the gates run, and this step never fails the job.
+#   require-full   Before stage delivery: require a successful candidate dispatch of the canonical workspace gates
+#                  workflow on GITHUB_SHA and its full plan record. A full plan proves the whole commit regardless
+#                  of the base, so no previous push is consulted. Without proof, fail the delivery job.
 #
-# Only jobs of a run can upload artifacts into it, and the run is found by this workflow's id, its event, branch,
-# commit and conclusion, so the record was written by this workflow file at this very commit.
+# Only jobs of a run can upload artifacts into it, and the run is found by workflow id, event, branch, commit and
+# conclusion, so the record was written by the workflow file at this very commit.
 set -euo pipefail
 
 readonly RECORD_ARTIFACT=ci-comparison
 readonly RECORD_FILE=comparison.json
+readonly GATES_WORKFLOW=ultramodern-workspace-gates.yml
 scratch=''
 
 record() {
@@ -41,6 +45,42 @@ unproven() {
   echo "$1 The gates run."
   printf 'proven=false\n' >>"$GITHUB_OUTPUT"
   exit 0
+}
+
+candidate_runs() {
+  local repository="$1" workflow_id="$2" head="$3" dispatches
+  dispatches="$(gh api --method GET "repos/$repository/actions/workflows/$workflow_id/runs" \
+    -f event=workflow_dispatch -f "head_sha=$head" -f per_page=100)" || return 1
+  jq -rs --arg sha "$head" --argjson workflow "$workflow_id" '
+    if length == 1 and (.[0].workflow_runs | type == "array") then .[0].workflow_runs
+    else error("Invalid workflow runs response") end
+    | map(select(.workflow_id == $workflow and .event == "workflow_dispatch" and .head_sha == $sha
+      and (.head_branch | strings | test("^candidate/.+"))
+      and .status == "completed" and .conclusion == "success"))
+    | sort_by(.created_at) | reverse | .[] | select((.id | type) == "number" and .id > 0 and (.id | floor) == .id)
+    | [.id, .html_url] | @tsv' <<<"$dispatches"
+}
+
+candidate_record() {
+  local repository="$1" head="$2" run_id="$3" url="$4" artifacts artifact
+  artifacts="$(gh api --method GET "repos/$repository/actions/runs/$run_id/artifacts" -f "name=$RECORD_ARTIFACT")" || {
+    echo "The artifacts of $url are unreadable; it does not count." >&2
+    return 1
+  }
+  artifact="$(jq -rs --arg name "$RECORD_ARTIFACT" --arg sha "$head" --argjson run "$run_id" '
+    select(length == 1 and (.[0].artifacts | type == "array"))
+    | [.[0].artifacts[] | select(.name == $name and .expired == false and .workflow_run.id == $run
+      and .workflow_run.head_sha == $sha and (.id | type) == "number")]
+    | first | .id // empty' <<<"$artifacts")" || artifact=''
+  if [[ ! "$artifact" =~ ^[1-9][0-9]*$ ]]; then
+    echo "$url left no $RECORD_ARTIFACT record of what it compared with; it does not count." >&2
+    return 1
+  fi
+  if ! gh api "repos/$repository/actions/artifacts/$artifact/zip" >"$scratch/record.zip" ||
+    ! unzip -p "$scratch/record.zip" "$RECORD_FILE"; then
+    echo "The $RECORD_ARTIFACT record of $url is unreadable; it does not count." >&2
+    return 1
+  fi
 }
 
 find_proof() {
@@ -66,36 +106,17 @@ find_proof() {
     unproven "The push starts from $before, whose newest push run on $branch is $verdict, not green."
 
   # Rule 1: successful candidate dispatches of this workflow on this exact commit, newest first.
-  local dispatches candidates
-  dispatches="$(gh api --method GET "repos/$repository/actions/workflows/$workflow_id/runs" \
-    -f event=workflow_dispatch -f "head_sha=$head" -f per_page=100)" ||
-    unproven "The candidate runs of $head are unreadable."
-  candidates="$(jq -r --arg sha "$head" --argjson workflow "$workflow_id" '.workflow_runs
-    | map(select(.workflow_id == $workflow and .event == "workflow_dispatch" and .head_sha == $sha
-      and (.head_branch | startswith("candidate/")) and .status == "completed" and .conclusion == "success"))
-    | sort_by(.created_at) | reverse | .[] | select((.id | type) == "number") | "\(.id) \(.html_url)"' <<<"$dispatches")" ||
+  local candidates
+  candidates="$(candidate_runs "$repository" "$workflow_id" "$head")" ||
     unproven "The candidate runs of $head are unreadable."
   [[ -n "$candidates" ]] || unproven "No successful candidate/* dispatch of this workflow ran on $head."
 
   # Rule 2: the candidate's own record of what it compared with.
-  local run_id url artifacts artifact record
+  local run_id url record
   scratch="$(mktemp -d)"
   trap 'rm -rf "$scratch"' EXIT
-  while read -r run_id url; do
-    artifacts="$(gh api --method GET "repos/$repository/actions/runs/$run_id/artifacts" -f "name=$RECORD_ARTIFACT")" ||
-      { echo "The artifacts of $url are unreadable; it does not count."; continue; }
-    artifact="$(jq -r --arg name "$RECORD_ARTIFACT" --arg sha "$head" --argjson run "$run_id" '[.artifacts[]
-      | select(.name == $name and .expired == false and .workflow_run.id == $run and .workflow_run.head_sha == $sha)]
-      | first | .id // empty' <<<"$artifacts")" || artifact=''
-    if [[ ! "$artifact" =~ ^[0-9]+$ ]]; then
-      echo "$url left no $RECORD_ARTIFACT record of what it compared with; it does not count."
-      continue
-    fi
-    if ! gh api "repos/$repository/actions/artifacts/$artifact/zip" >"$scratch/record.zip" ||
-      ! record="$(unzip -p "$scratch/record.zip" "$RECORD_FILE")"; then
-      echo "The $RECORD_ARTIFACT record of $url is unreadable; it does not count."
-      continue
-    fi
+  while IFS=$'\t' read -r run_id url; do
+    record="$(candidate_record "$repository" "$head" "$run_id" "$url")" || continue
     if jq -e --arg sha "$head" --arg branch "$branch" --arg before "$before" '.head == $sha and ."base-ref" == $branch
       and (.mode == "full" or (.base == $before and (.mode == "affected" or .mode == "scoped")))' <<<"$record" >/dev/null 2>&1; then
       local plan message
@@ -111,11 +132,50 @@ find_proof() {
   unproven "No candidate run of $head compared with $branch at $before."
 }
 
+full_proof_missing() {
+  echo "::error title=Stage delivery blocked::$1 Require a successful full $GATES_WORKFLOW dispatch on candidate/* for the exact delivery commit." >&2
+  exit 1
+}
+
+require_full_proof() {
+  local repository="${GITHUB_REPOSITORY:-}" head="${GITHUB_SHA:-}"
+  [[ -n "$repository" && "$head" =~ ^[0-9a-f]{40}$ && "$head" != "$(printf '0%.0s' {1..40})" ]] ||
+    full_proof_missing 'The delivery repository or commit is missing or invalid.'
+
+  # Look up the non-delivery workflow by its canonical file, not this stage run's workflow or a display name.
+  local workflow workflow_id candidates run_id url record
+  workflow="$(gh api "repos/$repository/actions/workflows/$GATES_WORKFLOW")" ||
+    full_proof_missing 'The workspace gates workflow is unreadable.'
+  workflow_id="$(jq -ers --arg path ".github/workflows/$GATES_WORKFLOW" 'select(length == 1)
+    | .[0] | select(.path == $path) | .id | select(type == "number" and . > 0 and floor == .)' <<<"$workflow")" ||
+    full_proof_missing 'The workspace gates workflow is unrecognized.'
+  candidates="$(candidate_runs "$repository" "$workflow_id" "$head")" ||
+    full_proof_missing "The candidate runs of $head are unreadable."
+  [[ -n "$candidates" ]] || full_proof_missing "No successful workspace gates candidate dispatch ran on $head."
+
+  # The workspace-gates job verifies that every job selected by this plan actually passed. A successful run plus
+  # its own full record is proof; either one alone could describe a run that did not execute the full suite.
+  scratch="$(mktemp -d)"
+  trap 'rm -rf "$scratch"' EXIT
+  while IFS=$'\t' read -r run_id url; do
+    record="$(candidate_record "$repository" "$head" "$run_id" "$url")" || continue
+    if jq -es --arg sha "$head" 'length == 1 and (.[0] | .head == $sha and .mode == "full"
+      and (."base-ref" | type == "string") and (.base | strings | . == "" or test("^[0-9a-f]{40}$")))' \
+      <<<"$record" >/dev/null 2>&1; then
+      echo "Run $url passed full workspace gates on $head."
+      return 0
+    fi
+    echo "$url has no valid full plan record for $head; it does not count." >&2
+  done <<<"$candidates"
+  full_proof_missing "No successful candidate run proved all workspace gates on $head."
+}
+
 case "${1:-}" in
   record) record "${2:-}" ;;
   find) find_proof ;;
+  require-full) require_full_proof ;;
   *)
-    echo 'Usage: commit-proof.sh record <file> | find' >&2
+    echo 'Usage: commit-proof.sh record <file> | find | require-full' >&2
     exit 2
     ;;
 esac

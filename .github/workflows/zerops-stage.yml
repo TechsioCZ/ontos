@@ -10,7 +10,7 @@ name: Zerops Stage Deploy
 # container runs the owner migrations and publishes the Application Composition itself when it starts, and Zerops
 # switches traffic only after /_host/ready answers.
 # `deliver` plans at push time, beside lint selection and the shared three-shard lint. Its optional build matrix
-# also runs beside lint. Only `deliver_app` syncs secrets or pushes, after lint succeeds for this commit.
+# also runs beside lint. Only `deliver_app` syncs secrets or pushes, after lint and full CI prove this commit.
 # Cloudflare stays in front of stage only as DNS, WAF and Access.
 on:
   push:
@@ -43,7 +43,7 @@ defaults:
     shell: bash
 
 # Only deliveries take the zerops-stage queue, never planning, builds or lint. Running builds and lint finish;
-# a newer pending job replaces an older pending one. Every built and lint-proven run may deliver even after
+# a newer pending job replaces an older pending one. Every built and CI-proven run may deliver even after
 # a newer push, unless stage already runs a newer commit. No running delivery is cancelled.
 
 env:
@@ -465,10 +465,10 @@ jobs:
           retention-days: 3
 
   # The only delivery, with earlier units or this run's builds. A plan selecting services and lint success
-  # are required before entering the queue. Red, cancelled or skipped lint blocks every mutation.
-  # A failed lint job can be re-run on its own; the run then delivers with its existing plan.
+  # are required before entering the queue. In the queue, full CI for this exact commit is required before any mutation.
+  # A failed lint job can be re-run on its own; it keeps the existing plan and still requires full CI proof.
   deliver_app:
-    name: Deliver and verify lint-proven stage
+    name: Deliver and verify CI-proven stage
     needs: [deliver, build, lint]
     if: ${{ !cancelled() && needs.deliver.result == 'success' && needs.lint.result == 'success' && needs.deliver.outputs.any == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     concurrency:
@@ -476,7 +476,7 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 95
-    # Downloading this run's unit builds needs `actions: read`.
+    # Reading full CI proof and downloading this run's unit builds needs `actions: read`.
     permissions:
       actions: read
       contents: read
@@ -496,7 +496,13 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # No install before the push: the delivery's steps up to the app upload run bash, curl, jq, tar, zstd and git
+      - name: Require full CI proof for this commit
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash app/scripts/ci/commit-proof.sh require-full
+
+      # No install before the push: the delivery's steps up to the app upload run bash, gh, jq, unzip, curl, tar, zstd and git
       # only, and it sets up the toolchain and the whole workspace itself once the upload is done (toolchain: none).
       - name: Download the unit builds
         if: needs.deliver.outputs.build_units == 'true'

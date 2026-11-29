@@ -1590,7 +1590,22 @@ const validDeclarationImports = (
     parsed.errors.length === 0 &&
     parsed.program.body.every(
       (statement) =>
-        statement.type === 'ImportDeclaration' && accepts(body.slice(statement.start, statement.end).trim()),
+        statement.type === 'ImportDeclaration' &&
+        statement.importKind === 'value' &&
+        statement.phase === null &&
+        // Oxc reports an empty attributes array even for an explicit `with {}` or `assert {}`.
+        /^;?$/u.test(body.slice(statement.source.end, statement.end).trim()) &&
+        statement.specifiers.length > 0 &&
+        statement.specifiers.every(
+          (entry) =>
+            entry.type === 'ImportSpecifier' &&
+            entry.importKind === 'value' &&
+            entry.imported.type === 'Identifier' &&
+            entry.imported.name === entry.local.name &&
+            // Even an `as` alias that preserves the name is not a generated owner binding.
+            entry.imported.start === entry.local.start &&
+            accepts(`import { ${entry.local.name} } from '${statement.source.value}';`),
+        ),
     )
   );
 };

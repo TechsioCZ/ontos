@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,9 +9,9 @@ import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 /*
- * scripts/ci/commit-proof.sh decides whether a push to the demo trunk skips its gates because a candidate/* dispatch
- * of the same workflow already passed on the same commit. Each case below breaks one soundness rule of that decision
- * and must leave the gates running; the GitHub API is a fake gh that answers each recorded call exactly.
+ * scripts/ci/commit-proof.sh reads the same candidate proof for two decisions: whether CI can skip already-proven
+ * work and whether stage delivery can proceed. An unproven commit runs the gates but cannot be deployed. The GitHub
+ * API is a fake gh that answers each recorded call exactly.
  */
 
 const SCRIPT = fileURLToPath(new URL('../ci/commit-proof.sh', import.meta.url));
@@ -26,6 +26,11 @@ const CANDIDATE_RUN = 44_490_000_000;
 const OLDER_CANDIDATE_RUN = 44_480_000_000;
 const runUrl = (id: number) => `https://github.com/${REPOSITORY}/actions/runs/${id}`;
 
+const COMPARISON_FILE = 'comparison.json';
+const GATES_FILE = 'ultramodern-workspace-gates.yml';
+const GATES_LOOKUP = `api repos/${REPOSITORY}/actions/workflows/${GATES_FILE}`;
+const gatesWorkflow = (workflowPath = `.github/workflows/${GATES_FILE}`) =>
+  JSON.stringify({ id: WORKFLOW_ID, path: workflowPath });
 const RUN_LOOKUP = `api repos/${REPOSITORY}/actions/runs/${RUN_ID} --jq .workflow_id`;
 const PREVIOUS_LIST = `api --method GET repos/${REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs -f branch=${BRANCH} -f event=push -f head_sha=${BEFORE} -f per_page=100`;
 const DISPATCH_LIST = `api --method GET repos/${REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs -f event=workflow_dispatch -f head_sha=${HEAD} -f per_page=100`;
@@ -122,12 +127,12 @@ interface Route {
   readonly stdout?: Buffer | string;
 }
 
-it.live('skips the gates of a push only on a sound candidate proof of the same commit', () =>
+it.live('requires exact-commit candidate proof to skip gates, and full CI proof to deliver', () =>
   Effect.sync(() => {
     const directory = mkdtempSync(path.join(os.tmpdir(), 'ontos-ci-commit-proof-'));
     /** The record a candidate plan writes, through the script's own record subcommand. */
     const recorded = (fields: Readonly<Record<string, string>> = {}) => {
-      const file = path.join(directory, 'record', 'comparison.json');
+      const file = path.join(directory, 'record', COMPARISON_FILE);
       rmSync(path.dirname(file), { force: true, recursive: true });
       execFileSync('/bin/bash', [SCRIPT, 'record', file], {
         env: {
@@ -140,7 +145,7 @@ it.live('skips the gates of a push only on a sound candidate proof of the same c
         },
         stdio: 'pipe',
       });
-      return zipOf('comparison.json', readFileSync(file));
+      return zipOf(COMPARISON_FILE, readFileSync(file));
     };
     /** The answers of a sound proof: a green previous head and one candidate run that compared with it. */
     const sound = (record = recorded()) => ({
@@ -150,7 +155,11 @@ it.live('skips the gates of a push only on a sound candidate proof of the same c
       ...artifactOf(CANDIDATE_RUN, 7),
       [artifactZip(7)]: { stdout: record },
     });
-    const find = (routes: Readonly<Record<string, Route>>, environment: Readonly<Record<string, string>> = {}) => {
+    const check = (
+      mode: 'find' | 'require-full',
+      routes: Readonly<Record<string, Route>>,
+      environment: Readonly<Record<string, string>> = {},
+    ) => {
       const bin = path.join(directory, 'bin');
       rmSync(bin, { force: true, recursive: true });
       mkdirSync(bin);
@@ -178,7 +187,7 @@ it.live('skips the gates of a push only on a sound candidate proof of the same c
         ].join('\n'),
       );
       chmodSync(path.join(bin, 'gh'), 0o755);
-      const log = execFileSync('/bin/bash', [SCRIPT, 'find'], {
+      const { error, status, stderr, stdout } = spawnSync('/bin/bash', [SCRIPT, mode], {
         cwd: directory,
         encoding: 'utf-8',
         env: {
@@ -194,14 +203,24 @@ it.live('skips the gates of a push only on a sound candidate proof of the same c
         },
         stdio: 'pipe',
       });
+      if (error !== undefined) {
+        throw error;
+      }
       const outputs = readFileSync(output, 'utf-8');
       return {
         calls: readFileSync(calls, 'utf-8').split('\n').filter(Boolean),
-        log,
+        log: stdout,
         proven: /^proven=(?<proven>\w+)$/mu.exec(outputs)?.groups?.proven,
         run: /^run=(?<run>.+)$/mu.exec(outputs)?.groups?.run,
+        status,
+        stderr,
         summary: readFileSync(summary, 'utf-8'),
       };
+    };
+    const find = (routes: Readonly<Record<string, Route>>, environment?: Readonly<Record<string, string>>) => {
+      const result = check('find', routes, environment);
+      expect(result.status, result.stderr).toBe(0);
+      return result;
     };
     const unproven = (routes: Readonly<Record<string, Route>>, label: string, environment?: Record<string, string>) => {
       const result = find(routes, environment);
@@ -209,6 +228,22 @@ it.live('skips the gates of a push only on a sound candidate proof of the same c
       expect(result.run, label).toBeUndefined();
       expect(result.summary, label).toBe('');
       expect(result.log, label).toContain('The gates run.');
+      return result;
+    };
+    const fullProof = (record = recorded({ BASE_SHA: '', PLAN_MODE: 'full' })) => ({
+      [DISPATCH_LIST]: { stdout: runs([candidate()]) },
+      [GATES_LOOKUP]: { stdout: gatesWorkflow() },
+      ...artifactOf(CANDIDATE_RUN, 7),
+      [artifactZip(7)]: { stdout: record },
+    });
+    // Stage delivery has no preceding-push comparison or CI step outputs available.
+    const requireFull = (routes: Readonly<Record<string, Route>>, environment?: Readonly<Record<string, string>>) =>
+      check('require-full', routes, { BEFORE_SHA: '', GITHUB_OUTPUT: '', ...environment });
+    const blocked = (routes: Readonly<Record<string, Route>>, label: string, environment?: Record<string, string>) => {
+      const result = requireFull(routes, environment);
+      expect(result.status, label).toBe(1);
+      expect(result.stderr, label).toContain('Stage delivery blocked');
+      expect(result.log, label).not.toContain('passed full workspace gates');
       return result;
     };
     try {
@@ -243,6 +278,8 @@ it.live('skips the gates of a push only on a sound candidate proof of the same c
       ] as const) {
         const result = unproven({ ...sound(), [DISPATCH_LIST]: { stdout: runs([run]) } }, label);
         expect(result.calls, label).not.toContain(artifactList(CANDIDATE_RUN));
+        const rejected = blocked({ ...fullProof(), [DISPATCH_LIST]: { stdout: runs([run]) } }, label);
+        expect(rejected.calls, label).toEqual([GATES_LOOKUP, DISPATCH_LIST]);
       }
 
       // Rule 2: a full plan ran every gate whatever it compared with, so a forced-full run, which records no base,
@@ -280,6 +317,8 @@ it.live('skips the gates of a push only on a sound candidate proof of the same c
         ['another artifact', { name: 'ci-changed-paths' }],
       ] as const) {
         unproven({ ...sound(), ...artifactOf(CANDIDATE_RUN, 7, fields) }, label);
+        const rejected = blocked({ ...fullProof(), ...artifactOf(CANDIDATE_RUN, 7, fields) }, label);
+        expect(rejected.calls, label).not.toContain(artifactZip(7));
       }
       unproven({ ...sound(), [artifactZip(7)]: { stdout: zipOf('other.json', Buffer.from('{}')) } }, 'no record file');
       unproven({ ...sound(), [artifactZip(7)]: { stdout: 'not a zip' } }, 'an unreadable archive');
@@ -343,6 +382,70 @@ it.live('skips the gates of a push only on a sound candidate proof of the same c
       ] as const) {
         unproven(routes, label);
       }
+
+      // Delivery resolves the canonical workflow, not the current stage run's workflow. A full plan tests the whole
+      // head regardless of its base; neither the push's before SHA nor an earlier green push is needed.
+      for (const [label, record] of [
+        ['forced full with the default base ref and no base SHA', recorded({ BASE_SHA: '', PLAN_MODE: 'full' })],
+        [
+          'full with a custom base ref and base SHA',
+          recorded({ BASE_REF: 'main', BASE_SHA: OLDER, PLAN_MODE: 'full' }),
+        ],
+      ] as const) {
+        const proof = requireFull(fullProof(record));
+        expect(proof.status, proof.stderr).toBe(0);
+        expect(proof.log, label).toContain(`Run ${runUrl(CANDIDATE_RUN)} passed full workspace gates on ${HEAD}`);
+        expect(proof.calls, label).toEqual([GATES_LOOKUP, DISPATCH_LIST, artifactList(CANDIDATE_RUN), artifactZip(7)]);
+      }
+      // Unlike find, even a narrowed proof against the immediately previous commit cannot release stage.
+      for (const mode of ['affected', 'scoped', 'docs', 'proven', 'unknown']) {
+        blocked(fullProof(recorded({ PLAN_MODE: mode })), `plan mode ${mode}`);
+      }
+      blocked(fullProof(recorded({ HEAD_SHA: OLDER, PLAN_MODE: 'full' })), 'full record for a different commit');
+      const earlierFull = requireFull({
+        ...fullProof(recorded()),
+        [DISPATCH_LIST]: { stdout: runs([candidate(), candidate(OLDER_CANDIDATE_RUN, '2026-11-19T00:30:00Z')]) },
+        ...artifactOf(OLDER_CANDIDATE_RUN, 8),
+        [artifactZip(8)]: { stdout: recorded({ BASE_SHA: '', PLAN_MODE: 'full' }) },
+      });
+      expect(earlierFull.status, earlierFull.stderr).toBe(0);
+      expect(earlierFull.log).toContain(`Run ${runUrl(OLDER_CANDIDATE_RUN)} passed full workspace gates on ${HEAD}`);
+
+      for (const [label, route, response] of [
+        ['canonical workflow unreadable', GATES_LOOKUP, { exit: 1 }],
+        ['wrong workflow path', GATES_LOOKUP, { stdout: gatesWorkflow('.github/workflows/zerops-stage.yml') }],
+        ['malformed workflow metadata', GATES_LOOKUP, { stdout: '{' }],
+        ['unreadable candidate runs', DISPATCH_LIST, { exit: 1 }],
+        ['malformed candidate runs', DISPATCH_LIST, { stdout: '{' }],
+        ['an unknown run', DISPATCH_LIST, { stdout: runs([]) }],
+        ['a queued run', DISPATCH_LIST, { stdout: runs([{ ...candidate(), conclusion: null, status: 'queued' }]) }],
+        ['unreadable artifact lookup', artifactList(CANDIDATE_RUN), { exit: 1 }],
+        ['malformed artifact list', artifactList(CANDIDATE_RUN), { stdout: '{' }],
+        ['no artifact', artifactList(CANDIDATE_RUN), { stdout: '{"artifacts":[]}' }],
+        ['unreadable artifact archive', artifactZip(7), { exit: 1 }],
+        ['not a zip archive', artifactZip(7), { stdout: 'not a zip' }],
+        ['no comparison file', artifactZip(7), { stdout: zipOf('other.json', Buffer.from('{}')) }],
+        ['malformed comparison', artifactZip(7), { stdout: zipOf(COMPARISON_FILE, Buffer.from('{')) }],
+        [
+          'incomplete comparison',
+          artifactZip(7),
+          { stdout: zipOf(COMPARISON_FILE, Buffer.from(JSON.stringify({ head: HEAD, mode: 'full' }))) },
+        ],
+        [
+          'extra comparison document',
+          artifactZip(7),
+          {
+            stdout: zipOf(
+              COMPARISON_FILE,
+              Buffer.from(`{}\n${JSON.stringify({ base: '', 'base-ref': BRANCH, head: HEAD, mode: 'full' })}`),
+            ),
+          },
+        ],
+      ] as const) {
+        blocked({ ...fullProof(), [route]: response }, label);
+      }
+      expect(blocked(fullProof(), 'unset repository', { GITHUB_REPOSITORY: '' }).calls).toEqual([]);
+      expect(blocked(fullProof(), 'invalid SHA', { GITHUB_SHA: '0'.repeat(40) }).calls).toEqual([]);
     } finally {
       rmSync(directory, { force: true, recursive: true });
     }

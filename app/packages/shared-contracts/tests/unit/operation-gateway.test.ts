@@ -140,35 +140,49 @@ it.effect('keeps the original document revision after renewal and refuses replac
 it.effect('rejects issuer admission for a different document before constructing the owner invocation', () =>
   Effect.gen(function* rejectedIssuerReleaseEffect() {
     yield* pinDocumentCompositionRevision(compositionRevision);
-    let attempts = 0;
-    let issued = 0;
-    const gateway = makeOperationGateway(audience, () =>
-      Effect.sync(() => {
-        issued += 1;
-        return {
-          ...approvedTarget,
-          compositionRevision: 'b'.repeat(64),
-          expiresAt: 1_700_000_300,
-          token: 'other-release',
-        };
-      }),
-    );
-    const fiber = yield* gateway
-      .invoke(() => {
-        attempts += 1;
-        return Effect.void;
-      })
-      .pipe(
-        Effect.flip,
-        Effect.provideService(FetchHttpClient.Fetch, () => Promise.resolve(new Response(null, { status: 503 }))),
-        Effect.forkChild,
+    for (const status of [200, 503]) {
+      let attempts = 0;
+      let issued = 0;
+      const signals: AbortSignal[] = [];
+      const gateway = makeOperationGateway(audience, () =>
+        Effect.sync(() => {
+          issued += 1;
+          return {
+            ...approvedTarget,
+            compositionRevision: 'b'.repeat(64),
+            expiresAt: 1_700_000_300,
+            token: 'other-release',
+          };
+        }),
       );
-    yield* TestClock.adjust('5 minutes');
-    const failure = yield* Fiber.join(fiber);
-    expect(failure).toBeInstanceOf(DocumentCompositionRevisionError);
-    expect(failure).toMatchObject({ reason: 'revision-mismatch' });
-    expect(issued).toBe(7);
-    expect(attempts).toBe(0);
+      const fiber = yield* gateway
+        .invoke(() => {
+          attempts += 1;
+          return Effect.void;
+        })
+        .pipe(
+          Effect.flip,
+          Effect.provideService(FetchHttpClient.Fetch, (_url, init) => {
+            const signal = init?.signal;
+            expect(signal?.aborted).toBe(false);
+            if (signal !== undefined && signal !== null) {
+              signals.push(signal);
+            }
+            const html =
+              status === 200 ? `<meta name="ontos-composition-revision" content="${compositionRevision}">` : null;
+            return Promise.resolve(new Response(html, { status }));
+          }),
+          Effect.forkChild,
+        );
+      yield* TestClock.adjust('5 minutes');
+      const failure = yield* Fiber.join(fiber);
+      expect(failure).toBeInstanceOf(DocumentCompositionRevisionError);
+      expect(failure).toMatchObject({ reason: 'revision-mismatch' });
+      expect(issued).toBe(7);
+      expect(attempts).toBe(0);
+      expect(signals).toHaveLength(6);
+      expect(signals.every((signal) => signal.aborted)).toBe(true);
+    }
   }),
 );
 

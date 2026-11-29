@@ -6,8 +6,7 @@ import { expect, it } from 'effect-rstest';
 import { ChildProcess } from 'effect/process';
 import { parse } from 'yaml';
 
-import { DeliveryPlanSchema, MUTATION_MARKER } from '../zerops/delivery-plan.mts';
-import type { Comparison, RunMutation } from '../zerops/delivery-plan.mts';
+import { DeliveryPlanSchema, MUTATION_MARKER, SERVICES } from '../zerops/delivery-plan.mts';
 import { collectToolingProcess } from './tooling-process-fixture.mts';
 
 const app = path.resolve(import.meta.dirname, '../..');
@@ -60,6 +59,19 @@ if [ -f "$FIXTURES/$name.zip" ]; then cat "$FIXTURES/$name.zip"; exit 0; fi
 jq -c "$filter" "$FIXTURES/$name.json"
 `;
 const fixtureName = (route: string) => route.replaceAll(/[^A-Za-z0-9]/gu, '_');
+
+// Enforce Linux's 128 KiB per-argument limit on macOS as well; only the argv path is restricted, not files or stdin.
+const fakeJq = `#!/usr/bin/env bash
+export LC_ALL=C
+for arg in "$@"; do
+  if ((\${#arg} >= 131072)); then echo 'jq argument exceeds 128 KiB' >&2; exit 126; fi
+  if [[ "\${FAIL_HISTORY_WRITE:-}" == true && "$arg" == '{runs:'* ]]; then
+    echo 'cannot serialize history' >&2
+    exit 73
+  fi
+done
+PATH="$REAL_JQ_PATH" exec jq "$@"
+`;
 
 // Hotfix delivery (0fcf2ae30d, 5b13f3af9b): the planning job holds no delivery group, so a newer push plans and
 // builds while an older one still delivers; deliveries take turns in deliver_app, which no newer run cancels.
@@ -191,9 +203,10 @@ it.effect('feeds the verified snapshot into stage lint selection and retains its
 );
 
 /** The API answers, as JSON text by route, and the services of each plan artifact, by its zip route. */
-const readHistory = (
+const runHistory = (
   fixtures: Readonly<Record<string, string>>,
-  zips: Readonly<Record<string, readonly string[]>> = {},
+  zips: Readonly<Record<string, Schema.Json>>,
+  command = `bash ${HISTORY} comparison >"$RUNNER_TEMP/comparison.json"; bash ${HISTORY} complete "$RUNNER_TEMP/comparison.json"`,
 ) =>
   Effect.gen(function* runHistoryReader() {
     const fs = yield* FileSystem.FileSystem;
@@ -204,6 +217,8 @@ const readHistory = (
     yield* fs.makeDirectory(data);
     yield* fs.writeFileString(path.join(bin, 'gh'), fakeGh);
     yield* fs.chmod(path.join(bin, 'gh'), 0o700);
+    yield* fs.writeFileString(path.join(bin, 'jq'), fakeJq);
+    yield* fs.chmod(path.join(bin, 'jq'), 0o700);
     for (const [route, body] of Object.entries(fixtures)) {
       yield* fs.writeFileString(path.join(data, `${fixtureName(route)}.json`), body);
     }
@@ -216,30 +231,30 @@ const readHistory = (
       );
       expect(zipped.status, zipped.stderr).toBe(0);
     }
-    const result = yield* collectToolingProcess(
-      ChildProcess.make(
-        'bash',
-        [
-          '-e',
-          '-c',
-          `bash ${HISTORY} comparison >"$RUNNER_TEMP/comparison.json"; bash ${HISTORY} complete "$RUNNER_TEMP/comparison.json"`,
-        ],
-        {
-          cwd: app,
-          env: {
-            FIXTURES: data,
-            GITHUB_REPOSITORY: 'owner/repo',
-            GITHUB_RUN_NUMBER: '20',
-            GITHUB_SHA: HEAD,
-            PATH: `${bin}:${yield* Config.String('PATH')}`,
-            RUNNER_TEMP: directory,
-          },
+    const originalPath = yield* Config.String('PATH');
+    return yield* collectToolingProcess(
+      ChildProcess.make('bash', ['-e', '-c', command], {
+        cwd: app,
+        env: {
+          FIXTURES: data,
+          GITHUB_REPOSITORY: 'owner/repo',
+          GITHUB_RUN_NUMBER: '20',
+          GITHUB_SHA: HEAD,
+          PATH: `${bin}:${originalPath}`,
+          REAL_JQ_PATH: originalPath,
+          RUNNER_TEMP: directory,
         },
-      ),
+      }),
     );
-    expect(result.status, result.stderr).toBe(0);
-    return Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(result.stdout);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+const readHistory = (fixtures: Readonly<Record<string, string>>, zips: Readonly<Record<string, Schema.Json>> = {}) =>
+  runHistory(fixtures, zips).pipe(
+    Effect.map(({ status, stderr, stdout }) => {
+      expect(status, stderr).toBe(0);
+      return Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(stdout);
+    }),
+  );
 
 const RUNS = 'repos/owner/repo/actions/workflows/zerops-stage.yml/runs?branch=demo%2Fsales-crm&per_page=50';
 const runPage = (runs: readonly ReturnType<typeof run>[], total = runs.length) =>
@@ -302,9 +317,68 @@ it.effect('reads past a full page of newer runs and does not trust a partial or 
     const next = `${RUNS}&page=2`;
     const complete = yield* readHistory({ ...first, [next]: runPage([run(10, 10, 'success')], 51) });
     expect(complete).toMatchObject({ comparison: { base: BASE }, mutations: [] });
-    for (const partial of [first, { ...first, [next]: runPage([], 51) }, { ...first, [next]: greenPage }]) {
+    for (const partial of [
+      first,
+      { ...first, [next]: runPage([], 51) },
+      { ...first, [next]: greenPage },
+      { ...first, [next]: runPage([run(80, 80, 'success')], 51) },
+    ]) {
       expect(yield* readHistory(partial)).toEqual({ comparison: null, mutations: [], runs: null });
     }
+  }),
+);
+
+it.effect('keeps a paginated run history larger than Linux argv intact through both reader phases', () =>
+  Effect.gen(function* largeHistory() {
+    const newer = Array.from({ length: 650 }, (_, index) => run(670 - index, 670 - index, 'failure'));
+    const all = [...newer, run(13, 13, 'failure'), run(10, 10, 'success')];
+    const total = all.length;
+    const pages = Object.fromEntries(
+      Array.from({ length: Math.ceil(total / 50) }, (_, index) => [
+        index === 0 ? RUNS : `${RUNS}&page=${String(index + 1)}`,
+        runPage(all.slice(index * 50, (index + 1) * 50), total),
+      ]),
+    );
+    const history = yield* readHistory({
+      ...pages,
+      [COMPARE]: JSON.stringify({ files: [], status: 'identical' }),
+      [jobsOf(13)]: JSON.stringify(jobs(null)),
+    });
+    expect(history).toMatchObject({
+      comparison: { ancestor: true, base: BASE, changedPaths: [], truncated: false },
+      mutations: [{ mutated: false, runId: 13, services: null }],
+      runs: all.map(({ id }) => ({ id })),
+    });
+    expect(Buffer.byteLength(JSON.stringify(history))).toBeGreaterThan(128 * 1024);
+  }),
+);
+
+it.effect('reports serialization failures instead of succeeding without a history document', () =>
+  Effect.gen(function* failedHistoryWrite() {
+    const green = { [COMPARE]: JSON.stringify({ files: [], status: 'identical' }), [RUNS]: greenPage };
+    const comparisonFixtures: readonly Readonly<Record<string, string>>[] = [
+      {},
+      { [RUNS]: runPage([run(13, 13, 'failure')]) },
+      green,
+    ];
+    for (const fixtures of comparisonFixtures) {
+      const { status, stderr, stdout } = yield* runHistory(
+        fixtures,
+        {},
+        `FAIL_HISTORY_WRITE=true bash ${HISTORY} comparison`,
+      );
+      expect(status).toBe(73);
+      expect(stdout).toBe('');
+      expect(stderr).toContain('cannot serialize history');
+    }
+    const { status, stderr, stdout } = yield* runHistory(
+      green,
+      {},
+      `bash ${HISTORY} comparison >"$RUNNER_TEMP/comparison.json"; FAIL_HISTORY_WRITE=true bash ${HISTORY} complete "$RUNNER_TEMP/comparison.json"`,
+    );
+    expect(status).toBe(73);
+    expect(stdout).toBe('');
+    expect(stderr).toContain('cannot serialize history');
   }),
 );
 
@@ -380,13 +454,8 @@ it.effect('leaves every part it cannot read empty, so the plan deploys every ser
   }),
 );
 
-/** Runs the real planner on this checkout's HEAD with a history whose base is HEAD's parent-free stand-in. */
-interface HistoryFixture {
-  readonly comparison: Comparison | null;
-  readonly mutations: readonly RunMutation[];
-  readonly runs: readonly ReturnType<typeof run>[];
-}
-const planWith = (history: HistoryFixture) =>
+/** Runs the real planner on this checkout's HEAD; its CLI decodes the reader's untrusted history. */
+const planWith = (history: Schema.Json) =>
   Effect.gen(function* realPlanner() {
     const fs = yield* FileSystem.FileSystem;
     const directory = yield* fs.makeTempDirectoryScoped();
@@ -576,17 +645,84 @@ it.effect('retains both names when a renamed configuration makes unchanged files
   }),
 );
 
-it.effect('keeps an unavailable terminal marker outcome unknown unless another attempt proves mutation', () =>
+it.effect('keeps unknown marker outcomes unknown unless another attempt proves mutation', () =>
   Effect.gen(function* unknownMarker() {
-    const unknown = { id: 2, steps: [{ conclusion: null, name: MUTATION_MARKER, status: 'completed' }] };
-    for (const proved of [false, true]) {
-      const allJobs = proved ? [unknown, ...jobs('success').jobs] : [unknown];
+    for (const outcome of [
+      { conclusion: null, status: 'completed' },
+      { status: 'completed' },
+      { conclusion: 'unrecognized', status: 'completed' },
+      { conclusion: null, status: 'unrecognized' },
+      { conclusion: 'failure', status: 'unrecognized' },
+    ]) {
+      const unknown = { id: 2, steps: [{ ...outcome, name: MUTATION_MARKER }] };
+      for (const proved of [false, true]) {
+        const allJobs = proved ? [unknown, ...jobs('success').jobs] : [unknown];
+        const history = yield* readHistory({
+          [COMPARE]: JSON.stringify({ files: [], status: 'identical' }),
+          [jobsOf(13)]: JSON.stringify({ jobs: allJobs, total_count: allJobs.length }),
+          [RUNS]: failedAfterGreen,
+        });
+        expect(history).toMatchObject({ mutations: [{ mutated: proved ? true : null, runId: 13, services: null }] });
+      }
+    }
+  }),
+);
+
+it.live('recovers every service for unknown markers on Markdown-only changes, but not known unstarted markers', () =>
+  Effect.gen(function* markerRecovery() {
+    for (const { conclusion, full, status } of [
+      { conclusion: 'unrecognized', full: true, status: 'completed' },
+      { conclusion: 'failure', full: true, status: 'unrecognized' },
+      { conclusion: 'skipped', full: false, status: 'completed' },
+      { conclusion: 'failure', full: false, status: 'completed' },
+      { conclusion: null, full: false, status: 'queued' },
+    ]) {
       const history = yield* readHistory({
-        [COMPARE]: JSON.stringify({ files: [], status: 'identical' }),
-        [jobsOf(13)]: JSON.stringify({ jobs: allJobs, total_count: allJobs.length }),
+        [COMPARE]: JSON.stringify({ files: [{ filename: 'README.md', status: 'modified' }], status: 'ahead' }),
+        [jobsOf(13)]: JSON.stringify({
+          jobs: [{ id: 1, steps: [{ conclusion, name: MUTATION_MARKER, status }] }],
+          total_count: 1,
+        }),
         [RUNS]: failedAfterGreen,
       });
-      expect(history).toMatchObject({ mutations: [{ mutated: proved ? true : null, runId: 13, services: null }] });
+      expect(history).toMatchObject({ mutations: [{ mutated: full ? null : false, runId: 13, services: null }] });
+      const { outputs, plan } = yield* planWith(history);
+      expect(plan.base).toBe(BASE);
+      expect(plan.changedPaths).toEqual(['README.md']);
+      expect(plan.full).toBe(full);
+      expect(plan.services).toEqual(full ? SERVICES : []);
+      expect(plan.reasons).toEqual(full ? ['whether run 13 changed stage could not be read'] : []);
+      expect(outputs).toContain(`any=${String(full)}\n`);
+    }
+  }),
+);
+
+it.live('recovers every service for empty or malformed mutated plans, but retains a valid service subset', () =>
+  Effect.gen(function* mutatedPlanRecovery() {
+    for (const services of [[], null, {}, 'app', [null], ['app', 'unrecognized'], ['storefront']]) {
+      const full = !Array.isArray(services) || services[0] !== 'storefront';
+      const history = yield* readHistory(
+        {
+          [artifactsOf(13)]: JSON.stringify({ artifacts: [{ id: 77 }] }),
+          [COMPARE]: JSON.stringify({ files: [{ filename: 'README.md', status: 'modified' }], status: 'ahead' }),
+          [jobsOf(13)]: JSON.stringify(jobs('success')),
+          [RUNS]: failedAfterGreen,
+        },
+        { 'repos/owner/repo/actions/artifacts/77/zip': services },
+      );
+      expect(history).toMatchObject({ mutations: [{ mutated: true, runId: 13, services: full ? null : services }] });
+      const { outputs, plan } = yield* planWith(history);
+      expect(plan.base).toBe(BASE);
+      expect(plan.changedPaths).toEqual(['README.md']);
+      expect(plan.full).toBe(full);
+      expect(plan.services).toEqual(full ? SERVICES : ['storefront']);
+      expect(plan.reasons).toEqual([
+        full
+          ? 'run 13 changed stage and its plan could not be read'
+          : 'run 13 changed storefront without being verified',
+      ]);
+      expect(plan.unverifiedRuns).toEqual([13]);
+      expect(outputs).toContain('any=true\n');
     }
   }),
 );

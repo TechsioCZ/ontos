@@ -95,16 +95,22 @@ const revisionMetaPattern = /<meta\b[^>]*\bname="ontos-composition-revision"[^>]
 const revisionContentPattern = /\bcontent="(?<revision>[\da-f]{64})"/u;
 
 /** The release the Shell serves now, read from a fresh render of this page (the document's own pin stays sealed). */
-const currentReleaseRevision = FetchHttpClient.Fetch.pipe(
-  Effect.flatMap((fetchPage) =>
-    Effect.tryPromise(async (signal) => {
-      const response = await fetchPage(globalThis.location.href, {
-        headers: { accept: 'text/html', 'cache-control': 'no-cache' },
-        signal,
-      });
-      return response.status === 200 ? await response.text() : '';
+const currentReleaseRevision = Effect.gen(function* readCurrentReleaseRevision() {
+  const fetchPage = yield* FetchHttpClient.Fetch;
+  // Keep the request cancellable until its body is read, not only until headers arrive.
+  const controller = yield* Effect.acquireRelease(
+    Effect.sync(() => new AbortController()),
+    (current) => Effect.sync(() => current.abort()),
+  );
+  const response = yield* Effect.tryPromise(async () =>
+    await fetchPage(globalThis.location.href, {
+      headers: { accept: 'text/html', 'cache-control': 'no-cache' },
+      signal: controller.signal,
     }),
-  ),
+  );
+  return response.status === 200 ? yield* Effect.tryPromise(async () => await response.text()) : '';
+}).pipe(
+  Effect.scoped,
   Effect.map((html) => {
     const tag = revisionMetaPattern.exec(html)?.[0];
     return tag === undefined ? undefined : revisionContentPattern.exec(tag)?.groups?.['revision'];

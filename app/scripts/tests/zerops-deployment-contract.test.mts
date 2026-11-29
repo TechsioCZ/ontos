@@ -640,14 +640,18 @@ const stageJobs = () =>
           outputs: Schema.Struct({ missing: Schema.String }),
           steps: Schema.Array(DeliveryStepSchema),
         }),
-        deliver_app: Schema.Struct({ steps: Schema.Array(DeliveryStepSchema) }),
+        deliver_app: Schema.Struct({
+          'continue-on-error': Schema.optional(Schema.Boolean),
+          permissions: Schema.Struct({ actions: Schema.Literal('read'), contents: Schema.Literal('read') }),
+          steps: Schema.Array(DeliveryStepSchema),
+        }),
       }),
     }),
   )(parse(readFileSync(stageWorkflowPath, 'utf-8'))).jobs;
 
 // Hotfix delivery (6c6620eafb): no browser install and no warm-up, MCP OAuth or N1 checkout proof; the delivery checks
 // that every public origin answers. The browser and proof assertions went with those steps.
-it('marks the attempt after the plan is retained and before any remote mutation, in the one delivering job', () => {
+it('requires full CI before stage secrets and marks the attempt before any remote mutation', () => {
   const jobs = stageJobs();
   // The planning job only plans (0fcf2ae30d): it syncs no secret, pushes nothing and runs no delivery.
   const { deliver, deliver_app: deliverApp } = jobs;
@@ -659,10 +663,28 @@ it('marks the attempt after the plan is retained and before any remote mutation,
   const plan = deliver.steps.findIndex(({ name }) => name === 'Retain the delivery decision');
   expect(plan).toBeGreaterThan(-1);
   const index = (name: string) => deliverApp.steps.findIndex((step) => step.name === name);
+  const checkout = deliverApp.steps.findIndex(({ uses }) => uses?.startsWith('actions/checkout@') === true);
+  const proof = index('Require full CI proof for this commit');
+  const firstSecret = deliverApp.steps.findIndex((step) => /\bsecrets\./u.test(JSON.stringify(step)));
+  expect(checkout).toBe(0);
+  expect(deliverApp.steps[checkout]?.with?.ref).toBeUndefined();
+  expect(proof).toBe(checkout + 1);
+  expect(deliverApp.steps[proof]).toEqual({
+    env: { GH_TOKEN: `\${{ github.token }}` },
+    name: 'Require full CI proof for this commit',
+    run: 'bash app/scripts/ci/commit-proof.sh require-full',
+  });
+  expect(deliverApp['continue-on-error']).toBeUndefined();
+  expect(firstSecret).toBeGreaterThan(proof);
+  expect(deliverApp.steps[firstSecret]?.id).toBe('head');
+  expect(deliverApp.steps[firstSecret]?.if).toBeUndefined();
   const mark = deliverApp.steps[index(MUTATION_MARKER)];
   const deliverStep = deliverApp.steps.findIndex(({ uses }) => uses === DELIVER_STAGE);
+  expect(index(MUTATION_MARKER)).toBeGreaterThan(firstSecret);
   expect(deliverStep).toBeGreaterThan(index(MUTATION_MARKER));
-  expect(mark?.if).toBe(deliverApp.steps[deliverStep]?.if);
+  // No status function bypasses the implicit success() check after a failed proof.
+  expect(mark?.if).toBe("steps.head.outputs.current == 'true'");
+  expect(deliverApp.steps[deliverStep]?.if).toBe(mark?.if);
   // Nothing before the mark syncs a secret or pushes.
   for (const step of deliverApp.steps.slice(0, index(MUTATION_MARKER))) {
     expect(step.run ?? '', step.name).not.toMatch(/sync-service-secret|stage-push|push-service/u);
