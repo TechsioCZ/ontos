@@ -2,7 +2,7 @@
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { ActionInvocationIdSchema, PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
-import { CoreSearchResourceRefSchema } from '@app/core-runtime';
+import { CoreSearchResourceRefSchema } from '@app/core-runtime/search-contract';
 import {
   PricingQuotationExpiredSchema,
   PricingQuotationIssuedSchema,

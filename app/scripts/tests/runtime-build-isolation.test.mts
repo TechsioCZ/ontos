@@ -47,6 +47,30 @@ for (const owner of uiOwners) {
   );
 }
 
+it.live('bundles the Merchandise product editor Symmy client without Core server code', () =>
+  Effect.gen(function* merchandiseProductEditorBuildIsolation() {
+    const bundle = yield* Effect.promise(() =>
+      build({
+        absWorkingDir: appRoot,
+        bundle: true,
+        entryPoints: ['verticals/merchandise/src/routes/[lang]/provoz/produkty/symmy-write-through.ts'],
+        format: 'esm',
+        logLevel: 'silent',
+        metafile: true,
+        platform: 'browser',
+        write: false,
+      }),
+    );
+    expect(
+      Object.keys(bundle.metafile.inputs).filter((file) =>
+        /(?:@authzed|@grpc|@effect\/sql-pg|@opentelemetry\/sdk-node|core-runtime\/src\/(?:db\/|index\.ts$))/u.test(
+          file,
+        ),
+      ),
+    ).toEqual([]);
+  }),
+);
+
 it.live('bundles the market administration contract for browsers without server authorization or database code', () =>
   Effect.gen(function* marketContractBuildIsolation() {
     const bundle = yield* Effect.promise(() =>

@@ -1,5 +1,7 @@
 import { Result, Schema } from 'effect';
 
+export { CoreSearchResourceRefSchema } from './resource-ref.ts';
+
 // `toLowerCase()` is the root-locale mapping that `toLocaleLowerCase('und')` also uses. The two were verified equal for
 // every Unicode scalar and for randomized multi-character strings (final sigma, dotted I), and the locale-aware call
 // costs about 9x more per value on the search hot path.
