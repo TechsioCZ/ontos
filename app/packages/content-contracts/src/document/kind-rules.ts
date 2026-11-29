@@ -2,28 +2,20 @@ import type { ContentKind } from '../domain/content.ts';
 import type { ContentBlockType } from './block.ts';
 import type { ContentDocument } from './document.ts';
 
-/** The three kinds built from one block of their own. */
-const OWN_BLOCK = new Map<ContentKind, ContentBlockType>([
-  ['BANNER', 'banner'],
-  ['COLLECTION', 'collectionItem'],
-  ['MARKETING_COPY', 'marketing'],
+const SHARED_WITH_OWN_BLOCK: readonly ContentBlockType[] = ['bulletList', 'heading', 'mediaPlacement', 'paragraph'];
+/** The three kinds built from one block of their own, and all each may hold. */
+const OWN_BLOCK_KINDS = new Map<ContentKind, readonly ContentBlockType[]>([
+  ['BANNER', ['banner', ...SHARED_WITH_OWN_BLOCK]],
+  ['COLLECTION', ['collectionItem', ...SHARED_WITH_OWN_BLOCK]],
+  // Marketing copy also states the Tenant's own tests, comparisons and questions about its product.
+  ['MARKETING_COPY', ['marketing', ...SHARED_WITH_OWN_BLOCK, 'comparisonTable', 'questionAnswer', 'testResult']],
 ]);
-const KIND_BOUND_BLOCKS: ReadonlySet<ContentBlockType> = new Set(OWN_BLOCK.values());
-const SHARED_WITH_OWN_BLOCK: ReadonlySet<ContentBlockType> = new Set([
-  'bulletList',
-  'heading',
-  'mediaPlacement',
-  'paragraph',
-]);
+const KIND_BOUND_BLOCKS: ReadonlySet<ContentBlockType> = new Set(['banner', 'collectionItem', 'marketing']);
 
-const allowsBlock = (kind: ContentKind, type: ContentBlockType): boolean => {
-  const own = OWN_BLOCK.get(kind);
-  if (own !== undefined) {
-    return type === own || SHARED_WITH_OWN_BLOCK.has(type);
-  }
+const allowsBlock = (kind: ContentKind, type: ContentBlockType): boolean =>
+  OWN_BLOCK_KINDS.get(kind)?.includes(type) ??
   // A named block never places another one, so a text cannot nest without end.
-  return !KIND_BOUND_BLOCKS.has(type) && !(kind === 'NAMED_BLOCK' && type === 'blockReference');
-};
+  (!KIND_BOUND_BLOCKS.has(type) && !(kind === 'NAMED_BLOCK' && type === 'blockReference'));
 
 export type DocumentKindIssue = { readonly blockId: string; readonly rule: 'block' } | { readonly rule: 'legal' };
 

@@ -37,7 +37,7 @@ describe('kind rules', () => {
     BANNER: ['banner', ...RESTRICTED],
     COLLECTION: ['collectionItem', ...RESTRICTED],
     LEGAL_PAGE: GENERAL,
-    MARKETING_COPY: ['marketing', ...RESTRICTED],
+    MARKETING_COPY: ['marketing', ...RESTRICTED, 'comparisonTable', 'questionAnswer', 'testResult'],
     NAMED_BLOCK: GENERAL.filter((type) => type !== 'blockReference'),
     PAGE: GENERAL,
     SERVICE_PAGE: GENERAL,
