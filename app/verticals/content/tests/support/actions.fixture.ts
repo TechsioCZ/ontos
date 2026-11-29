@@ -13,7 +13,7 @@ import { contentRegistration } from '../../vertical.registration.ts';
 /** The audit evidence rows Content recorded with one outcome. */
 export const auditsWithOutcome = <Audit extends { readonly evidenceJson: unknown }>(
   audits: readonly Audit[],
-  outcome: 'APPLIED' | 'STALE' | 'UNCHANGED',
+  outcome: 'APPLIED' | 'NOT_PUBLISHED' | 'STALE' | 'UNCHANGED',
 ) =>
   audits.filter(
     ({ evidenceJson }) => Predicate.hasProperty(evidenceJson, 'outcome') && evidenceJson.outcome === outcome,
@@ -24,6 +24,8 @@ type LiveFixture = Effect.Success<ReturnType<typeof makeLiveOperationFixture>>;
 export interface ContentActions {
   /** The Core audit, invocation, event and outbox rows of this Tenant, read as the administrator. */
   readonly evidence: ReturnType<LiveFixture['evidence']>;
+  /** The Principal every Action and read of this fixture runs as. */
+  readonly principalId: string;
   /** Runs one Action as the fixture's manager. A fresh idempotency key unless a retry names one. */
   readonly run: <
     PayloadSchema extends Schema.ConstraintDecoder<unknown>,
@@ -86,7 +88,12 @@ const acquireContentActions = Effect.fn('ContentTest.actions')(function* content
         transport: { correlationId: 'content-action-tests', idempotencyKey: key },
       });
     }).pipe(Effect.provide(fixture.layer));
-  const actions: ContentActions = { evidence: fixture.evidence(admin.executor), run, tenantId: fixture.tenantId };
+  const actions: ContentActions = {
+    evidence: fixture.evidence(admin.executor),
+    principalId: fixture.manager.principalId,
+    run,
+    tenantId: fixture.tenantId,
+  };
   return actions;
 });
 

@@ -9,8 +9,10 @@ import { contentRevisionResourceDescriptor } from './shared/resources/content-re
 import { contentVariantResourceDescriptor } from './shared/resources/content-variant.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
+import { publishRevisionAction } from './src/actions/publish-revision.action.ts';
 import { renameContentAction } from './src/actions/rename-content.action.ts';
 import { saveRevisionAction } from './src/actions/save-revision.action.ts';
+import { withdrawPublicationAction } from './src/actions/withdraw-publication.action.ts';
 // </generated-module-manifest-imports>
 
 export const contentManifest = defineOntosModuleManifest({
@@ -33,8 +35,10 @@ export const contentManifest = defineOntosModuleManifest({
       changeSelectionAction,
       createContentAction,
       createVariantAction,
+      publishRevisionAction,
       renameContentAction,
       saveRevisionAction,
+      withdrawPublicationAction,
       // </generated-module-manifest-actions>
     ],
     api: {

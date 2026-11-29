@@ -36,8 +36,10 @@ import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLiv
 import { changeSelectionActionApiLive } from './change-selection-action-server.ts';
 import { createContentActionApiLive } from './create-content-action-server.ts';
 import { createVariantActionApiLive } from './create-variant-action-server.ts';
+import { publishRevisionActionApiLive } from './publish-revision-action-server.ts';
 import { renameContentActionApiLive } from './rename-content-action-server.ts';
 import { saveRevisionActionApiLive } from './save-revision-action-server.ts';
+import { withdrawPublicationActionApiLive } from './withdraw-publication-action-server.ts';
 // </generated-governed-http-handler-imports>
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
@@ -150,8 +152,10 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   changeSelectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createVariantActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  publishRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   renameContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   saveRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  withdrawPublicationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>

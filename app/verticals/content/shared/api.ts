@@ -11,8 +11,10 @@ import { identity } from 'effect';
 import { ChangeSelectionActionApi } from './apis/change-selection-action.ts';
 import { CreateContentActionApi } from './apis/create-content-action.ts';
 import { CreateVariantActionApi } from './apis/create-variant-action.ts';
+import { PublishRevisionActionApi } from './apis/publish-revision-action.ts';
 import { RenameContentActionApi } from './apis/rename-content-action.ts';
 import { SaveRevisionActionApi } from './apis/save-revision-action.ts';
+import { WithdrawPublicationActionApi } from './apis/withdraw-publication-action.ts';
 // </generated-governed-http-api-imports>
 
 export type OperationContext = MicroVerticalOperationContext;
@@ -41,8 +43,10 @@ export const contentApi = HttpApi.make('ContentApi')
   .addHttpApi(ChangeSelectionActionApi)
   .addHttpApi(CreateContentActionApi)
   .addHttpApi(CreateVariantActionApi)
+  .addHttpApi(PublishRevisionActionApi)
   .addHttpApi(RenameContentActionApi)
   .addHttpApi(SaveRevisionActionApi)
+  .addHttpApi(WithdrawPublicationActionApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

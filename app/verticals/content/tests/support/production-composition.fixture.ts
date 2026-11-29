@@ -1,6 +1,7 @@
 import { hash } from 'node:crypto';
 
 import {
+  ApplicationCompositionAuthorityError,
   applicationCompositionContentRevision,
   closeApplicationCompositionDurableAdmission,
   drainApplicationCompositionAuthority,
@@ -13,7 +14,7 @@ import type { ApplicationComposition } from '@app/core-runtime';
 import { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { eq, sql } from 'drizzle-orm';
-import { Context, Effect, FileSystem, Schema } from 'effect';
+import { Context, Duration, Effect, FileSystem, Schedule, Schema } from 'effect';
 
 import { applicationCompositionAuthority, coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import {
@@ -36,7 +37,7 @@ const digest = (value: string) => hash('sha256', value, 'hex');
  * as the Core authority and served. The source-mode runtime always runs as the workspace build marker, while the
  * generator stamps a release marker on a clean tree, so the approved release is pinned to the runtime's own.
  */
-export const publishComposition = Effect.fnUntraced(function* publishComposition() {
+const publishOnce = Effect.fnUntraced(function* publishOnce() {
   const base = yield* makeApplicationCompositionSnapshotFixture([]);
   const filesystem = yield* FileSystem.FileSystem;
   const generated = yield* Schema.decodeUnknownEffect(ContractDocumentSchema)(
@@ -101,3 +102,16 @@ export const publishComposition = Effect.fnUntraced(function* publishComposition
   );
   return { document: served, revision: snapshot.composition.revision };
 });
+
+/**
+ * Sibling HTTP suites publish the same composition at the same time, and the authority never accepts an older
+ * observation than it holds, so a suite that lost that race observes again.
+ */
+export const publishComposition = () =>
+  publishOnce().pipe(
+    Effect.retry({
+      schedule: Schedule.spaced(Duration.millis(100)),
+      times: 20,
+      while: (error) => Schema.is(ApplicationCompositionAuthorityError)(error),
+    }),
+  );

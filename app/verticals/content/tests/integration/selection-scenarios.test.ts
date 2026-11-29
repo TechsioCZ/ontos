@@ -11,8 +11,8 @@ import { makeContentDatabase, nativeServices } from '../support/persistence.fixt
 
 /*
  * The #1450 scenarios over what the Content Actions store, decided by the resolution rules every later read uses.
- * The published read itself does not exist yet, publication is written directly, and the Storefront answer is
- * scripted: none of this is evidence of a working Storefront Registry call.
+ * The published read itself does not exist yet and the Storefront answer is scripted: none of this is evidence of
+ * a working Storefront Registry call.
  */
 
 const channel: ContentScope = { channel: 'B2C', kind: 'CHANNEL' };
@@ -138,7 +138,7 @@ describe('#1450 explicit optional Content', () => {
       const variant = yield* model.variantOf();
       const first = yield* model.save(variant, 'Revize 1');
       const second = yield* model.save(variant, 'Revize 2', first.revisionId);
-      yield* model.setPublication(variant.variantId, { revisionId: second.revisionId, state: 'PUBLISHED' }, 1);
+      yield* model.publish(variant, second.revisionId);
       yield* model.select({ choice: 'VARIANT', variantId: variant.variantId });
       const third = yield* model.save(variant, 'Revize 3', second.revisionId);
 
@@ -157,9 +157,12 @@ describe('#1450 explicit optional Content', () => {
     Effect.gen(function* withdrawn() {
       const model = yield* newContentModel();
       const chosen = yield* model.publishedVariant();
+      const target = { contentId: chosen.contentId, variantId: chosen.variantId };
+      const second = yield* model.save(target, 'Revize 2', chosen.revisionId);
+      yield* model.publish(target, second.revisionId, 1);
       yield* model.publishedVariant({ contentId: chosen.contentId, scope: channel });
       yield* model.select({ choice: 'VARIANT', variantId: chosen.variantId });
-      yield* model.setPublication(chosen.variantId, { state: 'WITHDRAWN' }, 2);
+      yield* model.withdraw(target, 2);
 
       expect(yield* model.read({})).toEqual({
         contentId: chosen.contentId,

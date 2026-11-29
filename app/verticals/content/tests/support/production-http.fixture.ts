@@ -1,0 +1,159 @@
+import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { EXTERNAL_GATEWAY_ASSERTION_VERSION, GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
+import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
+import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { NetAddress } from 'effect/net';
+import { Reactivity } from 'effect/reactivity';
+import { expect } from 'effect-rstest';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+
+import { loadSpiceDbConfig } from '../../../../packages/core-runtime/src/permissions/config.ts';
+import type { makeContentApiRuntime } from '../../api/index.ts';
+import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { publishComposition } from './production-composition.fixture.ts';
+
+const ORIGIN = 'http://content.production-http.test';
+const ISSUER = 'https://shell.content-production-http.test';
+const KEY_ID = 'content-production-http';
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const base64url = (value: string) => Buffer.from(value).toString('base64url');
+export const nativeServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
+
+export interface Principal {
+  readonly authBindingId: string;
+  readonly authContextRef: string;
+  readonly authMethod: string;
+  readonly principalId: string;
+  readonly tenantId: string;
+}
+
+const serveComposition = Effect.fnUntraced(function* serveComposition(document: string) {
+  const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
+  yield* server.serve(
+    HttpServerRequest.HttpServerRequest.use((request) =>
+      Effect.succeed(
+        request.url === '/active'
+          ? HttpServerResponse.text(document, {
+              contentType: 'application/json',
+              headers: { 'cache-control': 'no-store' },
+            })
+          : HttpServerResponse.empty({ status: 404 }),
+      ),
+    ),
+  );
+  if (!NetAddress.isInetAddress(server.address)) {
+    return yield* Effect.die('The composition source must bind one loopback TCP server');
+  }
+  return `http://127.0.0.1:${server.address.port}/active`;
+});
+
+/** The production assembly over this environment's database and SpiceDB, trusting the test gateway key. */
+export const mountContent = Effect.fnUntraced(function* mountContent(makeRuntime: typeof makeContentApiRuntime) {
+  const { document, revision } = yield* publishComposition();
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+  const spiceDb = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
+  const assembled = makeRuntime(
+    ConfigProvider.fromUnknown({
+      DATABASE_URL: connections.runtime.connectionString,
+      ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: yield* serveComposition(document),
+      ONTOS_GATEWAY_ISSUER: ISSUER,
+      ONTOS_GATEWAY_PUBLIC_JWKS: encodeJson({
+        keys: [{ ...publicKey.export({ format: 'jwk' }), alg: 'EdDSA', kid: KEY_ID, use: 'sig' }],
+      }),
+      SPICEDB_CA_CERT: yield* Effect.fromOption(Option.fromUndefinedOr(spiceDb.caCertificate)),
+      SPICEDB_ENDPOINT: spiceDb.endpoint,
+      SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
+    }),
+  );
+  const runtime = yield* Effect.acquireRelease(
+    Effect.sync(() => assembled.createHandler()),
+    (handler) => Effect.promise(async () => await handler.dispose()).pipe(Effect.orDie),
+  );
+
+  const fixture = yield* Effect.acquireRelease(
+    makeLiveOperationFixture({
+      adminConnectionString: Redacted.make(connections.admin.connectionString),
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      compositionRevision: revision,
+      moduleKeys: ['commerce.content'],
+      runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+    }),
+    (value) => value.close().pipe(Effect.orDie),
+  );
+
+  /** A fresh single-use assertion for exactly this principal, then one request under it. */
+  const send = Effect.fnUntraced(function* send(
+    principal: Principal,
+    path: string,
+    body: Schema.Json,
+    idempotencyKey: string | null,
+  ) {
+    const issuedAt = Math.floor((yield* DateTime.nowAsDate).getTime() / 1000);
+    const { authBindingId, authContextRef, authMethod, principalId, tenantId } = principal;
+    const signed = [
+      { alg: 'EdDSA', kid: KEY_ID, typ: 'JWT' },
+      {
+        aud: 'content',
+        compositionRevision: revision,
+        exp: issuedAt + GATEWAY_ASSERTION_TTL_SECONDS,
+        iat: issuedAt,
+        iss: ISSUER,
+        jti: randomUUID(),
+        principal: {
+          authBindingId,
+          authContextRef,
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+          authMethod,
+          principalId,
+          tenantId,
+        },
+        sub: principalId,
+        targetBuildMarker: ultramodernApiMarker.buildMarker,
+        ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
+      },
+    ]
+      .map((part) => base64url(encodeJson(part)))
+      .join('.');
+    const token = `${signed}.${sign(null, Buffer.from(signed), privateKey).toString('base64url')}`;
+    const headers = new Headers({
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      origin: ORIGIN,
+      'x-correlation-id': `content-production-http-${randomUUID()}`,
+    });
+    if (idempotencyKey !== null) {
+      headers.set('idempotency-key', idempotencyKey);
+    }
+    const response = yield* Effect.promise(
+      async () =>
+        await runtime.handler(new Request(`${ORIGIN}${path}`, { body: encodeJson(body), headers, method: 'POST' })),
+    );
+    const text = yield* Effect.promise(async () => await response.text());
+    const decoded = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(text);
+    return { body: decoded, status: response.status, text };
+  });
+  const post = (
+    principal: Principal,
+    action: string,
+    body: Schema.Json,
+    idempotencyKey: string | null = randomUUID(),
+  ) => send(principal, `/content/actions/${action}`, body, idempotencyKey);
+  /** One governed read; a read carries no idempotency key. */
+  const read = (principal: Principal, name: string, body: Schema.Json) => send(principal, `/reads/${name}`, body, null);
+  return { fixture, post, read };
+});
+
+export type MountedContent = Effect.Success<ReturnType<typeof mountContent>>;
+
+/** The decoded body of a response the test expects to have succeeded. */
+export const acceptedBody = <Result extends Schema.ConstraintDecoder<unknown>>(
+  result: Result,
+  response: Effect.Success<ReturnType<MountedContent['post']>>,
+) => {
+  expect(response.status, response.text).toBe(200);
+  return Schema.decodeUnknownEffect(result)(response.body);
+};

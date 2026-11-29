@@ -28,6 +28,16 @@ export {
 export type { RenameContentActionClientOptions } from '../src/api/rename-content-action-client.ts';
 export { executeSaveRevision, executeSaveRevisionWithAuthorization } from '../src/api/save-revision-action-client.ts';
 export type { SaveRevisionActionClientOptions } from '../src/api/save-revision-action-client.ts';
+export {
+  executePublishRevision,
+  executePublishRevisionWithAuthorization,
+} from '../src/api/publish-revision-action-client.ts';
+export type { PublishRevisionActionClientOptions } from '../src/api/publish-revision-action-client.ts';
+export {
+  executeWithdrawPublication,
+  executeWithdrawPublicationWithAuthorization,
+} from '../src/api/withdraw-publication-action-client.ts';
+export type { WithdrawPublicationActionClientOptions } from '../src/api/withdraw-publication-action-client.ts';
 // </generated-action-http-client-exports>
 
 export class ContentApiClient extends Context.Service<ContentApiClient, HttpApiClient.ForApi<typeof contentApi>>()(

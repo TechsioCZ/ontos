@@ -2,13 +2,15 @@ import type { ContentKind } from '@app/content-contracts/content';
 import type { ContentScope } from '@app/content-contracts/scope';
 import { subjectKeyOf } from '@app/content-contracts/subject';
 import type { ProductSubject } from '@app/content-contracts/subject';
-import { and, asc, eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
 
 import { changeSelectionAction } from '../../src/actions/change-selection.action.ts';
 import { createContentAction } from '../../src/actions/create-content.action.ts';
 import { createVariantAction } from '../../src/actions/create-variant.action.ts';
+import { publishRevisionAction } from '../../src/actions/publish-revision.action.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
+import { withdrawPublicationAction } from '../../src/actions/withdraw-publication.action.ts';
 import { contentVariants, selectionEvents, useSelections } from '../../src/database/schema.ts';
 import { scopeOfColumns } from '../../src/database/scope-columns.ts';
 import { resolveUse } from '../../src/domain/resolution.ts';
@@ -42,10 +44,13 @@ export interface DraftTarget {
 
 /** The draft payload over the stated head; the first revision of a variant states none. */
 export const draftPayload = (
-  target: DraftTarget,
+  { contentId, variantId }: DraftTarget,
   document: typeof saveRevisionAction.descriptor.payloadSchema.Encoded.document,
   expectedHeadRevisionId?: string,
-) => (expectedHeadRevisionId === undefined ? { ...target, document } : { ...target, document, expectedHeadRevisionId });
+) =>
+  expectedHeadRevisionId === undefined
+    ? { contentId, document, variantId }
+    : { contentId, document, expectedHeadRevisionId, variantId };
 
 interface VariantOptions {
   readonly contentId?: string;
@@ -117,21 +122,22 @@ export const contentModel = (actions: ContentActions, database: ContentTestDatab
   const save = (target: DraftTarget, title: string, expectedHeadRevisionId?: string) =>
     actions.run(saveRevisionAction, draftPayload(target, { blocks: [], title }, expectedHeadRevisionId));
 
-  /*
-   * Publication is not an Action yet, so its stored result is written directly, as the runtime role and over the
-   * columns publication will write. The database refuses a pointer to another variant's revision.
-   */
-  const setPublication = (variantId: string, publication: VariantPublication, publicationVersion: number) =>
-    database.inTenant(tenantId, (transaction) =>
-      transaction
-        .update(contentVariants)
-        .set({
-          publicationState: publication.state,
-          publicationVersion,
-          publishedRevisionId: publication.state === 'PUBLISHED' ? publication.revisionId : null,
-        })
-        .where(and(eq(contentVariants.tenantId, tenantId), eq(contentVariants.id, variantId))),
+  const publish = (
+    { contentId, variantId }: DraftTarget,
+    revisionId: string,
+    expectedPublicationVersion = 0,
+    idempotencyKey?: string,
+  ) =>
+    actions.run(
+      publishRevisionAction,
+      { contentId, expectedPublicationVersion, revisionId, variantId },
+      idempotencyKey,
     );
+  const withdraw = (
+    { contentId, variantId }: DraftTarget,
+    expectedPublicationVersion: number,
+    idempotencyKey?: string,
+  ) => actions.run(withdrawPublicationAction, { contentId, expectedPublicationVersion, variantId }, idempotencyKey);
 
   /** A variant with one saved and published revision. */
   const publishedVariant = Effect.fn('ContentTest.publishedVariant')(function* newPublished(
@@ -139,7 +145,7 @@ export const contentModel = (actions: ContentActions, database: ContentTestDatab
   ) {
     const variant = yield* variantOf(options);
     const { revisionId } = yield* save(variant, 'Zveřejněný text');
-    yield* setPublication(variant.variantId, { revisionId, state: 'PUBLISHED' }, 1);
+    yield* publish({ contentId: variant.contentId, variantId: variant.variantId }, revisionId);
     return { ...variant, revisionId };
   });
 
@@ -211,13 +217,14 @@ export const contentModel = (actions: ContentActions, database: ContentTestDatab
     actions,
     database,
     historyOf,
+    publish,
     publishedVariant,
     read,
     save,
     select,
     selectionsOf,
-    setPublication,
     tenantId,
     variantOf,
+    withdraw,
   };
 };

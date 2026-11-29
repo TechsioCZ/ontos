@@ -79,3 +79,30 @@ export const ChangeSelectionResultSchema = Schema.Struct({
   changePosition: Schema.optionalKey(ChangePositionSchema),
   version,
 });
+
+/** The exact publication state the caller read; 0 for a variant that was never published. */
+const publicationTarget = {
+  contentId: ContentIdSchema,
+  expectedPublicationVersion: ExpectedVersionSchema,
+  variantId: ContentIdSchema,
+} as const;
+
+export const PublishRevisionPayloadSchema = Schema.Struct({ ...publicationTarget, revisionId: ContentIdSchema });
+export const PublishRevisionResultSchema = Schema.Struct({
+  /** Absent when the revision already was the published one, so nothing was recorded. */
+  changePosition: Schema.optionalKey(ChangePositionSchema),
+  contentId: ContentIdSchema,
+  publicationVersion: version,
+  revisionId: ContentIdSchema,
+  variantId: ContentIdSchema,
+});
+
+export const WithdrawPublicationPayloadSchema = Schema.Struct(publicationTarget);
+export const WithdrawPublicationResultSchema = Schema.Struct({
+  changePosition: ChangePositionSchema,
+  contentId: ContentIdSchema,
+  publicationVersion: version,
+  /** The revision that stopped being published. */
+  revisionId: ContentIdSchema,
+  variantId: ContentIdSchema,
+});

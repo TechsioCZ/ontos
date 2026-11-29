@@ -7,8 +7,10 @@ import { describe, expect, it } from 'effect-rstest';
 import { changeSelectionAction } from '../../src/actions/change-selection.action.ts';
 import { createContentAction } from '../../src/actions/create-content.action.ts';
 import { createVariantAction } from '../../src/actions/create-variant.action.ts';
+import { publishRevisionAction } from '../../src/actions/publish-revision.action.ts';
 import { renameContentAction } from '../../src/actions/rename-content.action.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
+import { withdrawPublicationAction } from '../../src/actions/withdraw-publication.action.ts';
 
 const ACTIONS = [
   createContentAction,
@@ -16,6 +18,8 @@ const ACTIONS = [
   createVariantAction,
   saveRevisionAction,
   changeSelectionAction,
+  publishRevisionAction,
+  withdrawPublicationAction,
 ] as const;
 
 const contentId = '00000000-0000-4000-8000-000000000001';
@@ -35,7 +39,7 @@ const targetOf = <Input>(
   input: Input,
 ) => descriptor.accessTarget?.(input, scope).recordKey;
 
-describe('Content authoring Action declarations', () => {
+describe('Content Action declarations', () => {
   it('gives every entrypoint its own capability key, risk and record selector', () => {
     expect(
       ACTIONS.map(({ descriptor }) => {
@@ -50,6 +54,9 @@ describe('Content authoring Action declarations', () => {
         // A proposal would store the whole command, text included.
         ['commerce.content.revision.save', 'routine', ['all'], ['run']],
         ['commerce.content.selection.change', 'sensitive', ['all'], ['run', 'propose', 'approve']],
+        // Publishing is its own permission; the modes require no second approver for a direct run.
+        ['commerce.content.publication.publish', 'sensitive', ['all'], ['run', 'propose', 'approve']],
+        ['commerce.content.publication.withdraw', 'sensitive', ['all'], ['run', 'propose', 'approve']],
       ].map(([key, risk, selectors, modes]) => ({ idempotency: 'required', key, modes, risk, selectors })),
     );
     expect(new Set(ACTIONS.map(({ descriptor }) => descriptor.entrypoint.entrypointKey)).size).toBe(ACTIONS.length);
@@ -70,6 +77,10 @@ describe('Content authoring Action declarations', () => {
         variantId,
       }),
     ).toBe(variantId);
+
+    const publication = { contentId, expectedPublicationVersion: 0, variantId };
+    expect(targetOf(publishRevisionAction.descriptor, { ...publication, revisionId: contentId })).toBe(variantId);
+    expect(targetOf(withdrawPublicationAction.descriptor, publication)).toBe(variantId);
 
     const selection = {
       language: 'cs',
