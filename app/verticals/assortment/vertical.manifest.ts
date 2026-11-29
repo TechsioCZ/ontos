@@ -42,6 +42,10 @@ import { replaceClosedAssortmentBoundaryAction } from './src/actions/replace-clo
 import { retireRuleAction } from './src/actions/retire-rule.action.ts';
 import { ruleRevisionResourceDescriptor } from './shared/resources/rule-revision.ts';
 import { stableRuleResourceDescriptor } from './shared/resources/stable-rule.ts';
+import { StorefrontProductListingApi } from '@app/assortment-storefront-contracts/storefront-product-listing';
+import { storefrontProductListingRead } from './src/api/storefront-product-listing.read.ts';
+import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contracts/storefront-product-visibility';
+import { storefrontProductVisibilityRead } from './src/api/storefront-product-visibility.read.ts';
 import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
 import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fixture-owner-currentness.ts';
@@ -64,6 +68,56 @@ const _reportContribution = (value: ReportContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellReportContributionSchema)(value));
 const _searchContribution = (value: SearchContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellSearchContributionSchema)(value));
+
+/**
+ * Anonymous visibility relays the storefront's own assertion to each owner: under its Selling Legal Entity where the
+ * owner takes one (which keeps the verified Storefront), and at Tenant scope for Catalog, which forbids it.
+ */
+const storefrontVisibilityRequirements = [storefrontProductListingRead, storefrontProductVisibilityRead].flatMap(
+  (read) => {
+    const { entrypointKey } = read.descriptor.entrypoint;
+    const name = entrypointKey.replace('commerce.assortment.api.', '');
+    const condition = 'commerce.assortment.condition.anonymous-storefront-visibility';
+    return [
+      {
+        callers: [{ kind: 'person' as const, legalEntityScope: 'subject' as const }],
+        condition,
+        entrypointKey,
+        evidence: ['commerce.storefront-registry.storefront-application.read-current'],
+        key: `commerce.assortment.requirement.${name}-application`,
+        provider: {
+          entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
+          moduleId: 'commerce.storefront-registry',
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person' as const, legalEntityScope: 'tenant' as const }],
+        condition,
+        entrypointKey,
+        evidence: ['commerce.catalog.assortment-product-classification-batch-v1.read'],
+        key: `commerce.assortment.requirement.${name}-classification`,
+        provider: {
+          entrypointKey: 'commerce.catalog.api.assortment-product-classification-batch-v1',
+          moduleId: 'commerce.catalog',
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person' as const, legalEntityScope: 'subject' as const }],
+        condition,
+        entrypointKey,
+        evidence: ['commerce.market-catalog.market.resolve'],
+        key: `commerce.assortment.requirement.${name}-market`,
+        provider: {
+          entrypointKey: 'commerce.market-catalog.api.resolve-commerce-market',
+          moduleId: 'commerce.market-catalog',
+          schemaVersion: '1',
+        },
+      },
+    ];
+  },
+);
 
 export const assortmentManifest = defineOntosModuleManifest({
   activation: {
@@ -101,6 +155,8 @@ export const assortmentManifest = defineOntosModuleManifest({
       'decision-explanation': DecisionExplanationApi,
       'import-symmy-rule-action': ImportSymmyRuleActionApi,
       purchase: PurchaseApi,
+      'storefront-product-listing': StorefrontProductListingApi,
+      'storefront-product-visibility': StorefrontProductVisibilityApi,
       visibility: VisibilityApi,
       // </generated-module-manifest-apis>
     },
@@ -129,6 +185,16 @@ export const assortmentManifest = defineOntosModuleManifest({
         apiKey: 'import-symmy-rule-action',
         operationKey: 'importSymmyRuleAction.execute',
         registration: importSymmyRuleAction,
+      },
+      {
+        apiKey: 'storefront-product-listing',
+        operationKey: 'storefrontProductListing.execute',
+        registration: storefrontProductListingRead,
+      },
+      {
+        apiKey: 'storefront-product-visibility',
+        operationKey: 'storefrontProductVisibility.execute',
+        registration: storefrontProductVisibilityRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -180,7 +246,7 @@ export const assortmentManifest = defineOntosModuleManifest({
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
-    operations: assortmentFixtureOwnerRequirements,
+    operations: [...assortmentFixtureOwnerRequirements, ...storefrontVisibilityRequirements],
     schemaVersion: '1',
   },
 });

@@ -552,6 +552,76 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.assortment.storefront-product-listing.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "decisions",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.storefront-product-listing",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.assortment.storefront-product-visibility.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "decisions",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.assortment.api.storefront-product-visibility",
+            "moduleKey": "commerce.assortment",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.assortment.symmy-fixture-rule.import",
             "kind": "action",
             "modes": [
@@ -1056,6 +1126,41 @@
             "moduleKey": "commerce.catalog",
             "role": "api",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.catalog.assortment-product-classification-batch-v1.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "product-category",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.assortment-product-classification-batch-v1",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "assortment"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -12263,6 +12368,7 @@
           },
           "actor": {
             "callers": [
+              "assortment",
               "commerce-customer-context"
             ],
             "subject": "rights",
@@ -14159,6 +14265,7 @@
           },
           "actor": {
             "callers": [
+              "assortment",
               "commerce-customer-context",
               "commerce-market-catalog",
               "commerce-storefront-api"

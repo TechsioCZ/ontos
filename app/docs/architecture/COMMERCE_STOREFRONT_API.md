@@ -59,7 +59,7 @@ consumed contract must live in a package that the owner also imports, not re-exp
 | Customer Context Market bootstrap consumer view | `commerce-customer-context-contracts`            |
 | Customer Context reads, Actions, session read   | `commerce-customer-context-contracts` views      |
 | Customer Product list and detail                | `catalog-customer-product-contracts`             |
-| Public Assortment visibility                    | to be added to a package with the read           |
+| Anonymous Assortment visibility                 | `assortment-storefront-contracts`                |
 | Gateway, external identity, access-token claims | existing `shared-contracts`                      |
 
 Owner base paths come from the gateway answer, never from request data.
@@ -406,6 +406,33 @@ and detail state no visibility. The Catalog list owner's `nextCursor` is the las
 examined, which may be a Product it omitted, so it discloses omitted ids. Before any product route
 is published, the edge must seal that cursor (encrypted and bound to Tenant, storefront and locale)
 and never pass it through.
+
+### Anonymous Assortment visibility
+
+_Implemented_ in the owners; no product route is published yet. Assortment answers two reads for a
+verified storefront credential only (never a relayed person or customer session), under the token's
+company: `commerce.assortment.api.storefront-product-listing` (up to 50 Product ids of one page) and
+`commerce.assortment.api.storefront-product-visibility` (one Product). Both take only Product ids and
+an optional Market selector. Assortment verifies the Current B2C application with Storefront Registry
+and the Market with Market Catalog, issues its own immutable Guest browse context, reads its policy
+under one fence, classifies the Products with Catalog, and publishes only what survives final
+revalidation of all of those, with one bounded retry.
+
+- The listing answers the disclosable ids. It states no total, omitted id, count or reason, records no
+  Decision Evidence, and is not a complete set of the visible Products (#701). A page may be short or
+  empty while the caller's cursor continues.
+- The detail read answers `NOT_DISCLOSABLE` alike for a hidden, undecidable and absent Product, and
+  records Decision Evidence for an ELIGIBLE or INELIGIBLE outcome.
+- Anything that concerns the whole request fails it as unavailable: an owner outage, no applicable
+  SHARED VISIBILITY rule, an unprovable classification while a CATEGORY rule applies, or facts that
+  keep changing.
+- Nothing is visible without an explicit ALLOW rule. Every Current SHARED VISIBILITY Binding of the
+  company must store its scope and selector canonically: Channel `B2C` or `B2B`; Market Catalog Market
+  id and Storefront Registry application id as lower-case UUIDs; selectors as `commerce.catalog`
+  references of type `commerce.catalog.product` or `commerce.catalog.product-category`. One Binding in
+  another form fails every anonymous request for that company; Assortment logs its id.
+- The runtime role holds no privilege on Assortment policy tables; these reads use scoped owner
+  routines.
 
 ## Required owner registrations
 

@@ -7742,6 +7742,12 @@
       "description": "Party Registry-owned schema-only Counterparty ResourceRef value kernel."
     },
     {
+      "id": "assortment-storefront-contracts",
+      "package": "@app/assortment-storefront-contracts",
+      "path": "packages/assortment-storefront-contracts",
+      "description": "Assortment-owned anonymous storefront Product visibility contracts and generated clients."
+    },
+    {
       "id": "catalog-customer-product-contracts",
       "package": "@app/catalog-customer-product-contracts",
       "path": "packages/catalog-customer-product-contracts",

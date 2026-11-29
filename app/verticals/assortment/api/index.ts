@@ -61,6 +61,8 @@ import { purchaseReadApiLive } from './purchase-read-server.ts';
 import { replaceApplicabilityBindingActionApiLive } from './replace-applicability-binding-action-server.ts';
 import { replaceClosedAssortmentBoundaryActionApiLive } from './replace-closed-assortment-boundary-action-server.ts';
 import { retireRuleActionApiLive } from './retire-rule-action-server.ts';
+import { storefrontProductListingReadApiLive } from './storefront-product-listing-read-server.ts';
+import { storefrontProductVisibilityReadApiLive } from './storefront-product-visibility-read-server.ts';
 import { visibilityReadApiLive } from './visibility-read-server.ts';
 // </generated-governed-http-handler-imports>
 
@@ -229,6 +231,8 @@ export const makeAssortmentApiRuntime = (...args: AssortmentApiRuntimeArguments)
     replaceApplicabilityBindingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     replaceClosedAssortmentBoundaryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     retireRuleActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    storefrontProductListingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    storefrontProductVisibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     visibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>
   ).pipe(Layer.provide(Layer.mergeAll(actionPrincipalVerifierLive, gatewayAssertionRedemption)));

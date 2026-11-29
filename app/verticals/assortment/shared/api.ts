@@ -22,6 +22,8 @@ import { PurchaseApi } from './apis/purchase.ts';
 import { ReplaceApplicabilityBindingActionApi } from './apis/replace-applicability-binding-action.ts';
 import { ReplaceClosedAssortmentBoundaryActionApi } from './apis/replace-closed-assortment-boundary-action.ts';
 import { RetireRuleActionApi } from './apis/retire-rule-action.ts';
+import { StorefrontProductListingApi } from '@app/assortment-storefront-contracts/storefront-product-listing';
+import { StorefrontProductVisibilityApi } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import { VisibilityApi } from './apis/visibility.ts';
 // </generated-governed-http-api-imports>
 
@@ -65,6 +67,8 @@ export const assortmentApi = HttpApi.make('AssortmentApi')
   .addHttpApi(ReplaceApplicabilityBindingActionApi)
   .addHttpApi(ReplaceClosedAssortmentBoundaryActionApi)
   .addHttpApi(RetireRuleActionApi)
+  .addHttpApi(StorefrontProductListingApi)
+  .addHttpApi(StorefrontProductVisibilityApi)
   .addHttpApi(VisibilityApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

@@ -216,7 +216,11 @@ it('uses a tenant fence whose database triggers invalidate exact sets atomically
 
 it('reaches anonymous visibility only through scoped owner routines, never raw table privileges', () => {
   const sql = migrations();
-  for (const routine of ['read_guest_visibility_candidates', 'record_guest_browse_context']) {
+  for (const routine of [
+    'read_guest_visibility_candidates',
+    'record_guest_browse_context',
+    'record_guest_visibility_decision_evidence',
+  ]) {
     expect(sql).toContain(`REVOKE ALL ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) FROM PUBLIC`);
     expect(sql).toContain(`GRANT EXECUTE ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) TO "ontos_runtime"`);
   }

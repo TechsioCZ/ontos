@@ -1,0 +1,326 @@
+import { randomUUID } from 'node:crypto';
+
+import { StorefrontVisibilityProductIdSchema } from '@app/assortment-storefront-contracts/storefront-visibility';
+import type { StorefrontVisibilityProductId } from '@app/assortment-storefront-contracts/storefront-visibility';
+import { ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
+import { sql } from 'drizzle-orm';
+import { Effect, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import {
+  makeTestDatabaseFromClient,
+  testDatabaseClients,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import { runStorefrontProductListing } from '../../src/api/storefront-product-listing.read.ts';
+import { runStorefrontProductVisibility } from '../../src/api/storefront-product-visibility.read.ts';
+import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import { ownerWorld, visibilityContext } from '../support/storefront-visibility-owners.ts';
+import type {
+  CatalogProductFact,
+  OwnerWorld,
+  VisibilityContextOptions,
+} from '../support/storefront-visibility-owners.ts';
+
+const connections = Effect.gen(function* storefrontVisibilityDatabases() {
+  const clients = yield* testDatabaseClients;
+  const [admin, runtime] = yield* Effect.all(
+    [
+      makeTestDatabaseFromClient(clients.admin, coreRelations),
+      makeTestDatabaseFromClient(clients.runtime, coreRelations),
+    ],
+    { concurrency: 1 },
+  );
+  return { admin, runtime };
+});
+
+const productId = () => Schema.decodeSync(StorefrontVisibilityProductIdSchema)(randomUUID());
+
+const evidenceRows = (databases: GuestVisibilityDatabases, fixture: GuestVisibilityFixture) =>
+  databases.admin
+    .execute<{ readonly outcome: string; readonly product: string; readonly sets: string }>(
+      sql`select outcome, request_json #>> '{productRef,resourceId}' as product,
+            (select string_agg(item ->> 'scope', ',' order by item ->> 'scope')
+               from jsonb_array_elements(decision_json #> '{evidence,setCompleteness}') as item) as sets
+          from assortment.assortment_decision_evidence
+          where tenant_id = ${fixture.tenantId} order by recorded_at`,
+      'objects',
+    )
+    .pipe(Effect.orDie);
+
+const listing = (
+  fixture: GuestVisibilityFixture,
+  options: VisibilityContextOptions,
+  productIds: readonly StorefrontVisibilityProductId[],
+) =>
+  runStorefrontProductListing({ productIds }, visibilityContext(fixture, options)).pipe(
+    Effect.map(({ result }) => result),
+  );
+
+const detail = (
+  fixture: GuestVisibilityFixture,
+  options: VisibilityContextOptions,
+  id: StorefrontVisibilityProductId,
+) =>
+  runStorefrontProductVisibility({ productId: id }, visibilityContext(fixture, options)).pipe(
+    Effect.map(({ result }) => result),
+  );
+
+const worldOf = (world: OwnerWorld): VisibilityContextOptions => ({ world: () => world });
+
+const refusalOf = <A, E, R>(request: Effect.Effect<A, E, R>) =>
+  request.pipe(
+    Effect.flip,
+    Effect.map((failure) => {
+      if (Schema.is(ReadHandlerUnavailable)(failure)) {
+        return 'UNAVAILABLE';
+      }
+      return Schema.is(ReadPermissionDenied)(failure) ? 'DENIED' : failure;
+    }),
+  );
+
+it.live('discloses only finally revalidated ELIGIBLE Products and records detail outcomes alone', () =>
+  Effect.scoped(
+    Effect.gen(function* disclosure() {
+      const databases = yield* connections;
+      const fixture = guestVisibilityFixture(databases);
+      const [shown, denied, marketDenied, storefrontDenied, conflicted, absent] = [
+        productId(),
+        productId(),
+        productId(),
+        productId(),
+        productId(),
+        productId(),
+      ];
+      const all = [shown, denied, marketDenied, storefrontDenied, conflicted, absent];
+      const options = worldOf(ownerWorld({ products: new Map([[absent, 'ABSENT']]) }));
+
+      // Nothing is visible without an explicit rule: with no applicable one the whole request fails.
+      yield* fixture.bind({ effect: 'ALLOW', market: randomUUID() });
+      expect(yield* refusalOf(listing(fixture, options, all))).toBe('UNAVAILABLE');
+      expect(yield* refusalOf(detail(fixture, options, shown))).toBe('UNAVAILABLE');
+
+      yield* fixture.bind({ effect: 'ALLOW' });
+      yield* fixture.bind({ effect: 'DENY', selector: { productId: denied } });
+      yield* fixture.bind({ effect: 'DENY', market: fixture.marketId, selector: { productId: marketDenied } });
+      yield* fixture.bind({
+        effect: 'DENY',
+        selector: { productId: storefrontDenied },
+        storefront: fixture.storefrontApplicationId,
+      });
+      yield* fixture.bind({ effect: 'ALLOW', selector: { productId: conflicted } });
+      yield* fixture.bind({ effect: 'DENY', selector: { productId: conflicted } });
+
+      expect(yield* listing(fixture, options, all)).toEqual({
+        channel: 'B2C',
+        disclosableProductIds: [shown],
+        marketId: fixture.marketId,
+        outcome: 'EVALUATED',
+      });
+      expect(yield* evidenceRows(databases, fixture)).toEqual([]);
+
+      expect(yield* detail(fixture, options, shown)).toEqual({
+        channel: 'B2C',
+        marketId: fixture.marketId,
+        outcome: 'DISCLOSABLE',
+      });
+      // Hidden by rule, hidden by conflict and absent answer identically.
+      const hidden = yield* Effect.forEach(
+        [denied, marketDenied, storefrontDenied, conflicted, absent],
+        (id) => detail(fixture, options, id),
+        { concurrency: 1 },
+      );
+      for (const answer of hidden) {
+        expect(answer).toEqual({ outcome: 'NOT_DISCLOSABLE' });
+      }
+      expect(yield* evidenceRows(databases, fixture)).toEqual([
+        { outcome: 'ELIGIBLE', product: shown, sets: 'commerce.assortment.ordinary-candidates' },
+        { outcome: 'INELIGIBLE', product: denied, sets: 'commerce.assortment.ordinary-candidates' },
+        { outcome: 'INELIGIBLE', product: marketDenied, sets: 'commerce.assortment.ordinary-candidates' },
+        { outcome: 'INELIGIBLE', product: storefrontDenied, sets: 'commerce.assortment.ordinary-candidates' },
+      ]);
+    }),
+  ),
+);
+
+it.live('applies CATEGORY rules only to a classification Catalog can prove', () =>
+  Effect.scoped(
+    Effect.gen(function* categories() {
+      const databases = yield* connections;
+      const fixture = guestVisibilityFixture(databases);
+      const parent = randomUUID();
+      const child = randomUUID();
+      const [inChild, outside, unclassifiable] = [productId(), productId(), productId()];
+      const world = ownerWorld({
+        categoryParents: new Map([[child, parent]]),
+        products: new Map<string, CatalogProductFact>([
+          [inChild, [child]],
+          [unclassifiable, 'UNCLASSIFIABLE'],
+        ]),
+      });
+      yield* fixture.bind({ effect: 'ALLOW' });
+      const unfenced = worldOf(ownerWorld({ classificationProven: false }));
+      // Without a CATEGORY rule the classification proof is not material; existence still is.
+      expect(yield* detail(fixture, unfenced, outside)).toMatchObject({ outcome: 'DISCLOSABLE' });
+
+      yield* fixture.bind({ effect: 'DENY', selector: { categoryId: parent } });
+      expect(yield* listing(fixture, worldOf(world), [inChild, outside, unclassifiable])).toMatchObject({
+        disclosableProductIds: [outside],
+      });
+      expect(yield* detail(fixture, worldOf(world), inChild)).toEqual({ outcome: 'NOT_DISCLOSABLE' });
+      expect(yield* detail(fixture, worldOf(world), unclassifiable)).toEqual({ outcome: 'NOT_DISCLOSABLE' });
+      expect(yield* refusalOf(listing(fixture, unfenced, [outside]))).toBe('UNAVAILABLE');
+
+      // The narrower Category wins over its ancestor, which needs each referenced Category's own chain.
+      yield* fixture.bind({ effect: 'ALLOW', selector: { categoryId: child } });
+      expect(yield* detail(fixture, worldOf(world), inChild)).toMatchObject({ outcome: 'DISCLOSABLE' });
+      const rows = yield* evidenceRows(databases, fixture);
+      expect(rows.slice(-2)).toEqual([
+        {
+          outcome: 'INELIGIBLE',
+          product: inChild,
+          sets: 'catalog.category-classification,commerce.assortment.ordinary-candidates',
+        },
+        {
+          outcome: 'ELIGIBLE',
+          product: inChild,
+          sets: 'catalog.category-classification,commerce.assortment.ordinary-candidates',
+        },
+      ]);
+    }),
+  ),
+);
+
+// Each change lands after the attempt observed that owner and before the attempt revalidates it.
+const ownerChanges = [
+  { change: { applicationRevision: 2 }, during: 'classification-observe', field: 'applicationRevision' },
+  { change: { marketRevision: 2 }, during: 'classification-observe', field: 'marketRevision' },
+  { change: { categoryRevision: 2 }, during: 'classification-verify', field: 'categoryRevision' },
+] as const;
+
+/** Owner facts that change once, during the first matching call. */
+const changingOnce = ({ change, during }: (typeof ownerChanges)[number]): VisibilityContextOptions => {
+  let current = ownerWorld();
+  return {
+    onCall: (owner, previous) =>
+      Effect.sync(() => {
+        if (owner === during && previous === 0) {
+          current = ownerWorld(change);
+        }
+      }),
+    world: () => current,
+  };
+};
+
+/** An owner fact that changes again under every attempt. */
+const changingAlways = ({ during, field }: (typeof ownerChanges)[number]): VisibilityContextOptions => {
+  let revision = 1;
+  return {
+    onCall: (owner) =>
+      Effect.sync(() => {
+        if (owner === during) {
+          revision += 1;
+        }
+      }),
+    world: () => ownerWorld({ [field]: revision }),
+  };
+};
+
+const retriesOnce = (
+  fixture: GuestVisibilityFixture,
+  id: StorefrontVisibilityProductId,
+  change: (typeof ownerChanges)[number],
+) =>
+  Effect.gen(function* oneChange() {
+    expect(yield* listing(fixture, changingOnce(change), [id])).toMatchObject({ disclosableProductIds: [id] });
+    expect(yield* refusalOf(detail(fixture, changingAlways(change), id))).toBe('UNAVAILABLE');
+  });
+
+it.live('discards an attempt whose proofs changed and publishes nothing it cannot revalidate', () =>
+  Effect.scoped(
+    Effect.gen(function* concurrentChange() {
+      const databases = yield* connections;
+      const id = productId();
+      const base = ownerWorld();
+      const start = () => {
+        const fixture = guestVisibilityFixture(databases);
+        return fixture.bind({ effect: 'ALLOW' }).pipe(Effect.as(fixture));
+      };
+
+      // A DENY nobody saw is committed between the read and the publication: the attempt is discarded.
+      const unseen = yield* start();
+      const insertedDeny: VisibilityContextOptions = {
+        onCall: (owner, previous) =>
+          owner === 'classification-verify' && previous === 0
+            ? unseen.bind({ effect: 'DENY', selector: { productId: id } }).pipe(Effect.asVoid, Effect.orDie)
+            : Effect.void,
+        world: () => base,
+      };
+      expect(yield* detail(unseen, insertedDeny, id)).toEqual({ outcome: 'NOT_DISCLOSABLE' });
+      expect(yield* evidenceRows(databases, unseen)).toMatchObject([{ outcome: 'INELIGIBLE' }]);
+
+      // One changed owner fact costs one retry; a fact that keeps changing ends the request.
+      const fixture = yield* start();
+      yield* Effect.forEach(ownerChanges, (change) => retriesOnce(fixture, id, change), {
+        concurrency: 1,
+        discard: true,
+      });
+      expect(yield* evidenceRows(databases, fixture)).toEqual([]);
+
+      // Policy that changes under every attempt exhausts the bounded retry without evidence.
+      const churning = yield* start();
+      const churn: VisibilityContextOptions = {
+        onCall: (owner) =>
+          owner === 'classification-verify'
+            ? churning.bind({ channel: 'B2B', effect: 'DENY' }).pipe(Effect.asVoid, Effect.orDie)
+            : Effect.void,
+        world: () => base,
+      };
+      expect(yield* refusalOf(detail(churning, churn, id))).toBe('UNAVAILABLE');
+      expect(yield* evidenceRows(databases, churning)).toEqual([]);
+    }),
+  ),
+);
+
+it.live('refuses every request whose requester, owners or configuration cannot be verified', () =>
+  Effect.scoped(
+    Effect.gen(function* refusals() {
+      const databases = yield* connections;
+      const fixture = guestVisibilityFixture(databases);
+      const id = productId();
+      yield* fixture.bind({ effect: 'ALLOW' });
+
+      const outages = yield* Effect.forEach(
+        ['application', 'market', 'classification'] as const,
+        (unavailable) => refusalOf(detail(fixture, worldOf(ownerWorld({ unavailable })), id)),
+        { concurrency: 1 },
+      );
+      expect(outages).toEqual(['UNAVAILABLE', 'UNAVAILABLE', 'UNAVAILABLE']);
+
+      expect(yield* refusalOf(detail(fixture, worldOf(ownerWorld({ applicationChannels: ['B2B'] })), id))).toBe(
+        'DENIED',
+      );
+      expect(yield* detail(fixture, worldOf(ownerWorld({ marketOutcome: 'MARKET_SELECTION_REQUIRED' })), id)).toEqual({
+        outcome: 'MARKET_SELECTION_REQUIRED',
+      });
+      expect(yield* listing(fixture, worldOf(ownerWorld({ marketOutcome: 'MARKET_NOT_ACTIVE' })), [id])).toEqual({
+        outcome: 'MARKET_UNAVAILABLE',
+      });
+
+      // A relayed person or customer, or a request without a verified Storefront, is never a Guest.
+      const context = visibilityContext(fixture, worldOf(ownerWorld()));
+      const { trustedStorefrontId: _trustedStorefrontId, ...withoutStorefront } = context.scope;
+      for (const scope of [{ ...context.scope, authMethod: 'session' as const }, withoutStorefront]) {
+        expect(yield* refusalOf(runStorefrontProductVisibility({ productId: id }, { ...context, scope }))).toBe(
+          'DENIED',
+        );
+      }
+
+      // One stored rule spelled in a way nobody can compare fails everything for the Seller.
+      yield* fixture.bind({ effect: 'DENY', market: 'cz-market' });
+      expect(yield* refusalOf(listing(fixture, worldOf(ownerWorld()), [id]))).toBe('UNAVAILABLE');
+      expect(yield* evidenceRows(databases, fixture)).toEqual([]);
+    }),
+  ),
+);

@@ -1,3 +1,4 @@
+import { defineScopedRoutine } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { Context, DateTime, Effect, Option, Result, Schema } from 'effect';
 import { and, eq } from 'drizzle-orm';
@@ -199,14 +200,11 @@ const persistencePortForTransaction = (
       ),
 });
 
-export const assortmentDecisionEvidenceRepositoryFromPort = (
-  persistence: AssortmentDecisionEvidencePersistencePort,
+/** The append side alone, for a writer whose database access cannot read evidence back. */
+export const assortmentDecisionEvidenceStoreFromInsert = (
+  insert: AssortmentDecisionEvidencePersistencePort['insert'],
   scope: OperationalScope,
-): AssortmentDecisionEvidenceStore & {
-  readonly resolve: (
-    reference: AssortmentOwnerResourceRef,
-  ) => Effect.Effect<AssortmentPersistedDecisionEvidence, AssortmentOwnerFailure>;
-} => ({
+): AssortmentDecisionEvidenceStore => ({
   persist: Effect.fn('assortmentDecisionEvidenceRepositoryForScope.persist')(function* persistDecisionEvidence(input) {
     const request = requestOf(input);
     const decision = evidenceOf(input);
@@ -225,7 +223,7 @@ export const assortmentDecisionEvidenceRepositoryFromPort = (
     const [decisionJson, requestJson] = yield* Effect.all([encodeDecision(decision), encodeRequest(request)], {
       concurrency: 2,
     });
-    const insertedId = yield* persistence.insert({
+    const insertedId = yield* insert({
       decisionJson,
       legalEntityId,
       outcome: decision.outcome,
@@ -240,6 +238,17 @@ export const assortmentDecisionEvidenceRepositoryFromPort = (
       decisionEvidenceReference(scope.tenantId, insertedId.value),
     ).pipe(Effect.mapError(unavailable));
   }),
+});
+
+export const assortmentDecisionEvidenceRepositoryFromPort = (
+  persistence: AssortmentDecisionEvidencePersistencePort,
+  scope: OperationalScope,
+): AssortmentDecisionEvidenceStore & {
+  readonly resolve: (
+    reference: AssortmentOwnerResourceRef,
+  ) => Effect.Effect<AssortmentPersistedDecisionEvidence, AssortmentOwnerFailure>;
+} => ({
+  ...assortmentDecisionEvidenceStoreFromInsert(persistence.insert, scope),
   resolve: Effect.fn('assortmentDecisionEvidenceRepositoryForScope.resolve')(
     function* resolveDecisionEvidence(reference) {
       if (
@@ -273,6 +282,37 @@ export const assortmentDecisionEvidenceRepositoryForScope = (
 ) =>
   assortmentDecisionEvidenceRepositoryFromPort(
     AssortmentDecisionEvidencePersistence.of(persistencePortForTransaction(transaction)),
+    scope,
+  );
+
+const DecisionEvidenceIdSchema = Schema.String.check(Schema.isUUID()).pipe(
+  Schema.brand('AssortmentDecisionEvidenceId'),
+);
+
+const recordGuestVisibilityDecisionEvidence = defineScopedRoutine({
+  name: 'record_guest_visibility_decision_evidence',
+  ownerModuleKey: MODULE_ID,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'jsonb' },
+  ],
+  resultSchema: Schema.Struct({ payload: Schema.Struct({ decisionEvidenceId: DecisionEvidenceIdSchema }) }),
+  routineKey: 'guest-visibility.record-decision-evidence',
+  schema: 'assortment',
+});
+
+/** Appends anonymous VISIBILITY evidence through the owner routine, inside the caller's own transaction. */
+export const assortmentGuestVisibilityEvidenceStoreForScope = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+): AssortmentDecisionEvidenceStore =>
+  assortmentDecisionEvidenceStoreFromInsert(
+    (record) =>
+      transaction.invoke(recordGuestVisibilityDecisionEvidence, [record]).pipe(
+        Effect.map((rows) => Option.fromUndefinedOr(rows[0]?.payload.decisionEvidenceId)),
+        Effect.mapError(unavailable),
+      ),
     scope,
   );
 

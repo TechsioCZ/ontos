@@ -544,6 +544,24 @@
       }
     },
     {
+      "id": "assortment-storefront-contracts",
+      "package": "@app/assortment-storefront-contracts",
+      "path": "packages/assortment-storefront-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/assortment.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#assortment",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#assortment"
+          ]
+        }
+      }
+    },
+    {
       "id": "catalog-customer-product-contracts",
       "package": "@app/catalog-customer-product-contracts",
       "path": "packages/catalog-customer-product-contracts",
