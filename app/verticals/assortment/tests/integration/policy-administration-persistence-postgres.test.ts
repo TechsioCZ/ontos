@@ -38,7 +38,7 @@ const legalEntityId = randomUUID();
 const principalId = randomUUID();
 const channelRef = {
   moduleId: 'commerce.channel',
-  resourceId: 'channel-acceptance',
+  resourceId: 'B2C',
   resourceType: 'commerce.channel.channel',
   tenantId,
 } as const;
@@ -158,8 +158,8 @@ it.live(
             kind: 'PRODUCT',
             productRef: {
               moduleId: 'commerce.catalog',
-              resourceId: 'catalog-product-1',
-              resourceType: 'catalog.product',
+              resourceId: randomUUID(),
+              resourceType: 'commerce.catalog.product',
               tenantId,
             },
           },

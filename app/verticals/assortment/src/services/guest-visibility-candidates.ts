@@ -2,6 +2,11 @@ import { defineScopedRoutine } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
+import {
+  ASSORTMENT_CANONICAL_REFERENCES,
+  isCanonicalAssortmentChannelId,
+  isCanonicalAssortmentOwnerId,
+} from '../../shared/domain/canonical-references.ts';
 import { AssortmentOrdinaryCandidateQueryV1Schema } from '../../shared/domain/decision-set-query.ts';
 import type { AssortmentCompleteOrdinaryCandidateSetV1 } from '../../shared/domain/decision-set-query.ts';
 import type {
@@ -75,14 +80,18 @@ const unavailable = (reason: string, cause?: unknown) => {
 const readUnavailable = (cause?: unknown) =>
   unavailable('The Assortment guest visibility candidate set is temporarily unavailable', cause);
 
-/** Lower-case hyphenated UUID, the only spelling an owner identity is compared in. */
-const canonicalId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-const isCanonicalId = (value: Option.Option<string>) => Option.exists(value, (id) => canonicalId.test(id));
+const isCanonicalId = (value: Option.Option<string>) => Option.exists(value, isCanonicalAssortmentOwnerId);
 const isCanonicalOptionalId = (value: Option.Option<string>) => Option.isNone(value) || isCanonicalId(value);
 
-const hasCatalogTarget = (binding: StoredBinding, resourceType: string): boolean =>
-  Option.exists(binding.selectorOwnerModuleId, (moduleId) => String(moduleId) === 'commerce.catalog') &&
-  Option.exists(binding.selectorResourceType, (type) => String(type) === resourceType) &&
+const hasCatalogTarget = (binding: StoredBinding, space: 'category' | 'product'): boolean =>
+  Option.exists(
+    binding.selectorOwnerModuleId,
+    (moduleId) => String(moduleId) === ASSORTMENT_CANONICAL_REFERENCES[space].moduleId,
+  ) &&
+  Option.exists(
+    binding.selectorResourceType,
+    (type) => String(type) === ASSORTMENT_CANONICAL_REFERENCES[space].resourceType,
+  ) &&
   isCanonicalId(binding.selectorResourceId);
 
 /** A VISIBILITY selector is ALL, or one canonical Catalog Product or Category reference. */
@@ -91,17 +100,18 @@ const hasCanonicalSelector = (binding: StoredBinding): boolean =>
     Match.when('ALL', () =>
       [binding.selectorOwnerModuleId, binding.selectorResourceId, binding.selectorResourceType].every(Option.isNone),
     ),
-    Match.when('CATEGORY', () => hasCatalogTarget(binding, 'commerce.catalog.product-category')),
-    Match.when('PRODUCT', () => hasCatalogTarget(binding, 'commerce.catalog.product')),
+    Match.when('CATEGORY', () => hasCatalogTarget(binding, 'category')),
+    Match.when('PRODUCT', () => hasCatalogTarget(binding, 'product')),
     Match.orElse(() => false),
   );
 
 /**
  * A stored Commercial Scope and Catalog selector can be compared with certainty only in the canonical spelling:
  * Channel `B2C`/`B2B`, Market Catalog and Storefront Registry application UUIDs, Catalog Product and Category refs.
+ * Writes require it; rows written before that are still checked here.
  */
 const isCanonicalBinding = (binding: StoredBinding): boolean =>
-  (String(binding.channelResourceId) === 'B2C' || String(binding.channelResourceId) === 'B2B') &&
+  isCanonicalAssortmentChannelId(binding.channelResourceId) &&
   isCanonicalOptionalId(binding.marketResourceId) &&
   isCanonicalOptionalId(binding.storefrontResourceId) &&
   hasCanonicalSelector(binding);

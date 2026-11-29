@@ -158,7 +158,7 @@ it.live('fails the whole read for any stored scope or selector it cannot compare
             const fixture = guestVisibilityFixture(connections);
             yield* fixture.bind({ effect: 'ALLOW' });
             expect(yield* outcomes(fixture, product)).toEqual(['ELIGIBLE']);
-            yield* fixture.bind(unrecognised);
+            yield* fixture.bind({ ...unrecognised, legacy: true });
             expect(yield* Effect.flip(read(fixture, product))).toMatchObject({
               reason: 'Assortment visibility configuration is not in the canonical scope form',
             });

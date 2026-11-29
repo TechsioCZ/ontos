@@ -206,7 +206,7 @@ describe('commerce.assortment sensitive field groups', () => {
       commercialScope: {
         channelRef: {
           moduleId: 'commerce.channel',
-          resourceId: 'channel-1',
+          resourceId: 'B2C',
           resourceType: 'commerce.channel.channel',
           tenantId: '10000000-0000-4000-8000-000000000001',
         },

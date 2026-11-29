@@ -65,7 +65,7 @@ const scope = {
 const productRef = {
   moduleId: 'commerce.catalog',
   resourceId: randomUUID(),
-  resourceType: 'catalog.product',
+  resourceType: 'commerce.catalog.product',
   tenantId,
 } as const;
 const profileRef = {
@@ -76,7 +76,7 @@ const profileRef = {
 } as const;
 const channelRef = {
   moduleId: 'commerce.channel',
-  resourceId: 'decision-set-channel',
+  resourceId: 'B2C',
   resourceType: 'commerce.channel.channel',
   tenantId,
 } as const;
@@ -347,7 +347,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       resourceType,
       tenantId: scenarioTenantId,
     });
-    const scenarioProduct = scenarioRef('commerce.catalog', 'catalog.product', randomUUID());
+    const scenarioProduct = scenarioRef('commerce.catalog', 'commerce.catalog.product', randomUUID());
     const scenarioProfile = scenarioRef(
       'commerce.customer-context',
       'commerce.customer-context.retail-customer-profile',
@@ -358,7 +358,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       'commerce.customer-context.customer-group',
       randomUUID(),
     );
-    const scenarioChannel = scenarioRef('commerce.channel', 'commerce.channel.channel', randomUUID());
+    const scenarioChannel = scenarioRef('commerce.channel', 'commerce.channel.channel', 'B2C');
     const scenarioSeller = scenarioRef('party.registry', 'party.registry.legal-entity', scenarioLegalEntityId);
     const scenarioCommercialScope = { channelRef: scenarioChannel, sellingLegalEntityRef: scenarioSeller };
     const scenarioSubject = {

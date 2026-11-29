@@ -456,7 +456,7 @@ it.live('refuses every request whose requester, owners or configuration cannot b
       }
 
       // One stored rule spelled in a way nobody can compare fails everything for the Seller.
-      yield* fixture.bind({ effect: 'DENY', market: 'cz-market' });
+      yield* fixture.bind({ effect: 'DENY', legacy: true, market: 'cz-market' });
       expect(yield* refusalOf(listing(fixture, worldOf(ownerWorld()), [id]))).toBe('UNAVAILABLE');
       expect(yield* evidenceRows(databases, fixture)).toEqual([]);
     }),

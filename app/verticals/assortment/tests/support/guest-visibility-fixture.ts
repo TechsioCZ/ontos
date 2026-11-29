@@ -13,6 +13,8 @@ import {
   EndApplicabilityBindingPayloadSchema,
 } from '../../shared/actions/policy-administration.ts';
 import {
+  AssortmentCatalogSelectorSchema,
+  AssortmentCommercialScopeSchema,
   AssortmentTrustedCommerceContextSchema,
   CatalogProductRefSchema,
 } from '../../shared/domain/decision-contracts.ts';
@@ -60,6 +62,8 @@ interface GuestRuleBinding {
   /** Stored Channel id; the canonical spelling is `B2C`. */
   readonly channel?: string;
   readonly effect: 'ALLOW' | 'DENY';
+  /** A row stored before writes validated reference identities, in whatever spelling it was given. */
+  readonly legacy?: boolean;
   readonly market?: string;
   readonly selector?:
     | { readonly categoryId: string }
@@ -142,14 +146,16 @@ export const guestVisibilityFixture = (
 
   /** A Rule with its first Revision and one Current SHARED Binding. */
   const bind = Effect.fn('GuestVisibilityFixture.bind')(function* bind(binding: GuestRuleBinding) {
-    const rule = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+    const selector = Schema.decodeUnknownSync(AssortmentCatalogSelectorSchema)(selectorOf(binding.selector));
+    const decodedRule = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
       effect: binding.effect,
       provenanceRef: 'guest-visibility:rule',
       purpose: 'VISIBILITY',
       reason: fixtureReason,
-      selector: selectorOf(binding.selector),
+      selector: binding.legacy === true ? { kind: 'ALL' } : selector,
       stableCode: `guest.${randomUUID()}`,
     });
+    const rule = binding.legacy === true ? { ...decodedRule, selector } : decodedRule;
     const created = yield* asOwnerWriter((transaction) =>
       assortmentPolicyPersistenceForScope(transaction, scope).createRule({
         ...rule,
@@ -168,14 +174,22 @@ export const guestVisibilityFixture = (
       binding.storefront === undefined
         ? marketScope
         : { ...marketScope, storefrontRef: storefrontRef(binding.storefront) };
-    const input = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+    const decodedInput = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
       audience: { kind: 'SHARED' },
-      commercialScope,
+      commercialScope:
+        binding.legacy === true ? { channelRef: channelRef('B2C'), sellingLegalEntityRef } : commercialScope,
       effectiveFrom: bindingStartedAt,
       provenanceRef: 'guest-visibility:binding',
       reason: fixtureReason,
       ruleRevisionRef: ruleRevisionRef(tenantId, created.initialRuleRevisionId, 1),
     });
+    const input =
+      binding.legacy === true
+        ? {
+            ...decodedInput,
+            commercialScope: Schema.decodeUnknownSync(AssortmentCommercialScopeSchema)(commercialScope),
+          }
+        : decodedInput;
     const bound = yield* asOwnerWriter((transaction) =>
       assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
         ...input,
