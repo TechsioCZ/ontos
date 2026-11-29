@@ -15,6 +15,7 @@ more than one. Stop when the required product meaning is resolved.
 | [Availability](docs/contexts/availability/CONTEXT.md) | Availability decisions/outcomes, promise policy, stock-evidence interpretation, Currentness, informational projections, delivery boundary, or consumer handoff |
 | [Assortment](docs/contexts/assortment/CONTEXT.md) | Assortment purposes/outcomes, selectors, subject targeting, rule lifecycle/resolution, evidence/currentness, administration, migration, or cutover |
 | [Consent + Privacy](docs/contexts/privacy/CONTEXT.md) | personal data, privacy responsibility/applicability, processing purposes, legal basis, notices, Consent, Processing Eligibility, DSR, retention/disposition, Legal Hold, or privacy owner contracts |
+| [Communications](docs/contexts/communications/CONTEXT.md) | D21/D22 transactional communication, owner request/decision, intent and attempt identity, original bindings, protected preparation and release, provider submission/acceptance/evidence, reconciliation, or resend |
 
 Contexts own canonical product semantics and vocabulary, not storage, file layout, transport, or
 other implementation mechanics. Accepted durable architecture lives in
