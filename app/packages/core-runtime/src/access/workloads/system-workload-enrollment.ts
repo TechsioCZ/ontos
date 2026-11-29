@@ -341,10 +341,9 @@ const revokeSystemWorkloadPrincipalBindings = Effect.fn(
  * Revokes the bindings of a system workload's key that system Principals with no recorded workload hold, and names
  * those Principals: the key's own enrollment takes it back from a holder nothing accounts for.
  *
- * Demo line: a Principal enrolled for another workload keeps the key. An executor holds the owner workloads its routes
- * need (the Symmy executor calls Inventory under `commerce.inventory.source-provision`, bound by route enabling), so
- * main's revocation from every Principal not enrolled for the key would stop those calls on an administrator's ENROLL
- * of the owner's workload, and route enabling could not bind it again. See MERGING.md V51 and V52.
+ * A Principal enrolled for another workload keeps the key. A route executor can hold additional owner workloads
+ * bound when routes are enabled. Revoking those bindings when an administrator enrolls the owner's workload would
+ * stop the executor's calls and prevent route enabling from binding the keys again. See MERGING.md V51 and V52.
  */
 const reclaimSystemWorkloadKey = Effect.fn('SystemWorkloadEnrollment.reclaimSystemWorkloadKey')(
   function* reclaimSystemWorkloadKey(transaction: ScopedTransactionExecutor, workloadKey: string) {

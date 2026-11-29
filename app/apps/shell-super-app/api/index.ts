@@ -5724,8 +5724,6 @@ export const makeShellAuthenticationApiRuntime = (
       ),
       Layer.provide(symmyIngressLive),
     ),
-    // Symmy imports reach "Produkty" the moment their owners commit (the change tail held for the process's life).
-    SymmyMerchandiseCopyLive,
     paymentGatewayHandlersLive.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -5735,7 +5733,13 @@ export const makeShellAuthenticationApiRuntime = (
         ),
       ),
     ),
-  ).pipe(Layer.provide(apiServicesLive), Layer.provide(shellSearchNoStoreLayer), Layer.provide(NoServerTimingLive));
+  ).pipe(
+    // The Symmy copy follows owner commits in the server scope, using the same LiveChangeHub as the Shell routes.
+    Layer.provide(SymmyMerchandiseCopyLive),
+    Layer.provide(apiServicesLive),
+    Layer.provide(shellSearchNoStoreLayer),
+    Layer.provide(NoServerTimingLive),
+  );
 
   return assembleEffectBffRuntime({
     api: ShellAuthenticationApi,

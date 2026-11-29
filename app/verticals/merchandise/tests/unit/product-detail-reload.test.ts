@@ -3,9 +3,10 @@
 // controller and save. The real catalog client calls an in-process HTTP register that refuses every command that
 // does not name the product's current version, whatever the company's catalogue revision is. The editor stays mounted
 // while its product reloads, so `product` still shows the version before a save until that reload lands.
-import { acted, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, passFakeTime, settle, settleOnFakeTimers, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
+  networkIdle,
   pinTestDocument,
   serveApi,
   shellGatewayIssuer,
@@ -14,7 +15,7 @@ import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { DateTime, Deferred, Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
-import { afterEach, beforeEach, describe, expect, it } from 'effect-rstest';
+import { afterEach, beforeEach, describe, expect, it, rstest } from 'effect-rstest';
 import { act, createElement, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { manageCatalogActionSchemaErrorLive } from '../../api/manage-catalog-action-problems.ts';
@@ -90,6 +91,7 @@ const unavailable = Schema.decodeSync(ManageCatalogActionUnavailableProblemSchem
  */
 const register = { priceChangesFail: false, revision: 1, version: 0 };
 const commands: (typeof ManageCatalogPayloadSchema.Type)[] = [];
+const refusedPriceKeys: (string | undefined)[] = [];
 let proposed: typeof ActionProposalAcceptedSchema.Type | null = null;
 
 /** Why the register refuses a command, or null when it takes it. */
@@ -112,7 +114,7 @@ const network = browserNetwork(
   serveApi(
     OwnerActionApi,
     HttpApiBuilder.group(OwnerActionApi, 'manageCatalogAction', (group) =>
-      group.handle('execute', ({ payload }) =>
+      group.handle('execute', ({ payload, request }) =>
         // Decoded through the command schema just as at real ingress.
         Schema.decodeEffect(ManageCatalogPayloadSchema)(payload).pipe(
           Effect.orDie,
@@ -131,6 +133,9 @@ const network = browserNetwork(
               }
               const refusal = refusalOf(decoded.command);
               if (refusal !== null) {
+                if (refusal === unavailable) {
+                  refusedPriceKeys.push(request.headers['idempotency-key']);
+                }
                 return Effect.fail(refusal);
               }
               register.revision += 1;
@@ -210,20 +215,41 @@ const type = (patch: Partial<DetailDraft>) =>
   acted(() => edit().record.setDraft((current) => ({ ...current, ...patch })));
 
 /** The Save button: the changed draft is sent now. Resolves once the save has settled. */
-const saveNow = Effect.gen(function* saveAndJoin() {
-  const completed = yield* Deferred.make<boolean>();
-  yield* acted(() => {
-    const { record } = edit();
-    record.save();
-    record.afterSave(() => {
-      Deferred.doneUnsafe(completed, Effect.succeed(true));
-    });
+const save = (outage: boolean) =>
+  Effect.gen(function* saveAndJoin() {
+    if (outage) {
+      rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    }
+    const completed = yield* Deferred.make<boolean>();
+    yield* acted(
+      () => {
+        const { record } = edit();
+        record.save();
+        record.afterSave(() => {
+          Deferred.doneUnsafe(completed, Effect.succeed(true));
+        });
+      },
+      outage ? settleOnFakeTimers : settle,
+    );
+    if (outage) {
+      yield* networkIdle;
+      yield* passFakeTime('30 seconds', { between: networkIdle });
+      expect(refusedPriceKeys).toHaveLength(7);
+      expect(refusedPriceKeys[0]).toBeTruthy();
+      expect(new Set(refusedPriceKeys).size).toBe(1);
+      const priceAttempts = commands.filter(({ command }) => Predicate.isTagged(command, 'ChangePrice'));
+      expect(priceAttempts).toEqual(Array.from({ length: 7 }, () => priceAttempts[0]));
+      rstest.useRealTimers();
+    }
+    yield* Deferred.await(completed);
+    yield* waitUntil(() => !['dirty', 'saving'].includes(edit().record.status));
   });
-  yield* Deferred.await(completed);
-  yield* waitUntil(() => !['dirty', 'saving'].includes(edit().record.status));
-});
+
+const saveNow = save(false);
+const saveDuringOutage = save(true);
 
 beforeEach(() => {
+  refusedPriceKeys.length = 0;
   commands.length = 0;
   proposed = null;
   register.priceChangesFail = false;
@@ -233,6 +259,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  rstest.useRealTimers();
   for (const view of mounted) {
     view.unmount();
   }
@@ -311,9 +338,9 @@ describe('mounted product detail draft while its product reloads', () => {
       const view = yield* mount(productOf({}), 1);
       register.priceChangesFail = true;
       yield* type({ name: 'Etiopie B', priceCzk: 300, priceText: '300' });
-      yield* saveNow;
-      // The name went through and left version 1; the price did not.
-      expect(sent()).toEqual([
+      yield* saveDuringOutage;
+      // The name went through once and left version 1; all seven price attempts named that version.
+      expect(sent().slice(0, 2)).toEqual([
         { named: 0, patch: { name: 'Etiopie B' }, tag: 'UpdateProduct' },
         { named: 1, priceMinor: 30_000, tag: 'ChangePrice' },
       ]);
@@ -328,7 +355,7 @@ describe('mounted product detail draft while its product reloads', () => {
       register.priceChangesFail = false;
       yield* type({ name: 'Etiopie' });
       yield* saveNow;
-      expect(sent().slice(2)).toEqual([
+      expect(sent().slice(1 + refusedPriceKeys.length)).toEqual([
         { named: 1, patch: { name: 'Etiopie' }, tag: 'UpdateProduct' },
         { named: 2, priceMinor: 30_000, tag: 'ChangePrice' },
       ]);
@@ -346,14 +373,16 @@ describe('mounted product detail draft while its product reloads', () => {
       const view = yield* mount(productOf({}), 1);
       register.priceChangesFail = true;
       yield* type({ name: 'Etiopie B', priceCzk: 300, priceText: '300' });
-      yield* saveNow;
+      yield* saveDuringOutage;
       expect(edit().record.status).toBe('error');
       yield* view.reload(productOf({ name: 'Etiopie B', version: 1 }), 2);
 
       // Back to exactly what the form opened with: the register still has the changed name.
       yield* type({ name: 'Etiopie', priceCzk: 258.04, priceText: '258,04' });
       yield* saveNow;
-      expect(sent().slice(2)).toEqual([{ named: 1, patch: { name: 'Etiopie' }, tag: 'UpdateProduct' }]);
+      expect(sent().slice(1 + refusedPriceKeys.length)).toEqual([
+        { named: 1, patch: { name: 'Etiopie' }, tag: 'UpdateProduct' },
+      ]);
       expect(edit().record.status).toBe('saved');
     }).pipe(Effect.provide(network)),
   );
@@ -364,14 +393,14 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* mount(productOf({}), 1);
       register.priceChangesFail = true;
       yield* type({ name: 'Etiopie B', priceCzk: 300, priceText: '300' });
-      yield* saveNow;
+      yield* saveDuringOutage;
       expect(edit().record.status).toBe('error');
 
       // The reload has not landed: the page still shows the old name at revision 1.
       register.priceChangesFail = false;
       yield* saveNow;
       yield* waitUntil(() => edit().record.status === 'saved');
-      expect(sent().slice(2)).toEqual([{ named: 1, priceMinor: 30_000, tag: 'ChangePrice' }]);
+      expect(sent().slice(1 + refusedPriceKeys.length)).toEqual([{ named: 1, priceMinor: 30_000, tag: 'ChangePrice' }]);
     }).pipe(Effect.provide(network)),
   );
 
@@ -381,14 +410,14 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* mount(productOf({}), 1);
       register.priceChangesFail = true;
       yield* type({ priceCzk: 300, priceText: '300' });
-      yield* saveNow;
-      expect(sent()).toEqual([{ named: 0, priceMinor: 30_000, tag: 'ChangePrice' }]);
+      yield* saveDuringOutage;
+      expect(sent()[0]).toEqual({ named: 0, priceMinor: 30_000, tag: 'ChangePrice' });
       expect(edit().record.status).toBe('error');
 
       // Taking the price back leaves nothing to save.
       yield* type({ priceCzk: 258.04, priceText: '258,04' });
       yield* saveNow;
-      expect(sent()).toHaveLength(1);
+      expect(sent()).toHaveLength(7);
       expect(edit().record.status).toBe('idle');
     }).pipe(Effect.provide(network)),
   );

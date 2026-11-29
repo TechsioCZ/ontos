@@ -33,6 +33,8 @@ export const privacyRegistration = defineVerticalRuntimeRegistration({
       'responsibility-assignments': () => import('./src/api/responsibility-assignments-client.ts'),
       'retention-rules': () => import('./src/api/retention-rules-client.ts'),
       'source-processing-eligibility': () => import('@app/privacy-contracts/source-processing-eligibility/client'),
+      'source-processing-eligibility-set': () =>
+        import('@app/privacy-contracts/source-processing-eligibility-set/client'),
       // </generated-module-registration-apis>
     },
     components: {

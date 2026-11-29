@@ -1,9 +1,6 @@
 import type { OperationalScope } from '@app/core-runtime';
 import { Effect } from 'effect';
-import type {
-  SourceAdmissionSetRequest,
-  SourceAdmissionSetResponse,
-} from '../../shared/apis/source-counterparty-admission.ts';
+import type { SourceAdmissionSetRequest, SourceAdmissionSetResponse } from '../../shared/apis/source-admission-set.ts';
 import { makePartyRef, PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import type { PartyPersistenceUnavailableError } from '../../shared/domain/identity-contracts.ts';
 import type { PartyTransaction } from '../db/types.ts';

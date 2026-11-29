@@ -12,6 +12,7 @@ import { demoCatalogRevisionOperation } from '../../verticals/merchandise/shared
 import {
   bootstrapSymmyDemoExchangeAuthority,
   planSymmyDemoExchangeRoutes,
+  SYMMY_DEMO_CATALOG_COPY_WORKLOAD,
   SYMMY_DEMO_EXCHANGE_PRODUCTS_ROUTE,
   SymmyDemoExchangeRouteSchema,
   symmyDemoExchangeConfiguration,
@@ -23,6 +24,11 @@ import { stageWorkloadBindingIds, stageWorkloadCompanyIds } from './register-sta
 
 const demoModuleId = 'demo.merchandise';
 const catalogRevisionEntrypoint = 'demo.merchandise.api.demo-catalog-revision';
+const demoWorkloads = [
+  symmyDemoExchangeOperations.productsBatch.workloadKey,
+  symmyDemoExchangeOperations.adminProducts.workloadKey,
+  SYMMY_DEMO_CATALOG_COPY_WORKLOAD,
+];
 const updateRoute = 'update symmy_integration.job_routes';
 const readRouteId = 'b0000000-0000-4000-8000-000000000001';
 const ownerId = 'b0000000-0000-4000-8000-000000000002';
@@ -210,7 +216,6 @@ const fixture = (
     }
   }
   const statements: string[] = [];
-  const keys = Object.values(symmyDemoExchangeOperations).map(({ workloadKey }) => workloadKey);
   const bindings = new Set<string>();
   const companies = new Set<string>();
   let role = 'stage_admin';
@@ -226,7 +231,7 @@ const fixture = (
         : [];
     }
     if (sql.includes('from core.access_workload_company_bindings')) {
-      const key = keys.find((candidate) => bindingId(candidate) === parameters[1]);
+      const key = demoWorkloads.find((candidate) => bindingId(candidate) === parameters[1]);
       return key !== undefined && companies.has(key)
         ? [
             {
@@ -238,14 +243,14 @@ const fixture = (
         : [];
     }
     if (sql.includes('insert into "core"."access_workload_bindings"')) {
-      const key = keys.find((candidate) => parameters.includes(candidate));
+      const key = demoWorkloads.find((candidate) => parameters.includes(candidate));
       if (key === undefined) {
         throw new Error('The Core writer must bind a declared demo workload');
       }
       bindings.add(key);
     }
     if (sql.includes('insert into "core"."access_workload_company_bindings"')) {
-      const key = keys.find((candidate) => parameters.includes(bindingId(candidate)));
+      const key = demoWorkloads.find((candidate) => parameters.includes(bindingId(candidate)));
       if (key === undefined) {
         throw new Error('The Core writer must register the actual workload binding');
       }
@@ -255,7 +260,7 @@ const fixture = (
       return [{ state: 'Ready' }];
     }
     if (sql.includes('left join "core"."access_workload_company_bindings"')) {
-      return keys
+      return demoWorkloads
         .filter((key) => bindings.has(key))
         .map((key) => ({
           legalEntityId: companies.has(key) ? legalEntityId : null,
@@ -336,10 +341,17 @@ it.effect('applies through Core writers and real route rows; a second apply and 
   Effect.gen(function* bootstrapTwice() {
     const state = fixture();
     const applied = yield* state.run('apply');
-    expect(applied.grants).toHaveLength(2);
+    const { legalEntityId, principalId, tenantId } = symmyDemoExchangeScope;
+    expect(applied.grants).toEqual(
+      demoWorkloads.map((workloadKey) => ({
+        bindingId: stageWorkloadBindingIds(tenantId, principalId, workloadKey).bindingId,
+        legalEntityId,
+        workloadKey,
+      })),
+    );
     expect(applied.routes.map(({ outcome }) => outcome)).toEqual(['replaced', 'replaced']);
-    expect(state.bindings.size).toBe(2);
-    expect(state.companies.size).toBe(2);
+    expect(state.bindings).toEqual(new Set(demoWorkloads));
+    expect(state.companies).toEqual(new Set(demoWorkloads));
     const tokens = state.routes.map(({ changeToken }) => changeToken);
     const repeated = yield* state.run('apply');
     expect(repeated.routes.map(({ outcome }) => outcome)).toEqual(['verified', 'verified']);

@@ -1,7 +1,8 @@
 // @rstest-environment happy-dom
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it } from 'effect-rstest';
-import { Deferred, Effect, Layer, Option, Schema } from 'effect';
+import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
+import { Clock, Deferred, Effect, Layer, Option, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 
 import { moduleChangeEvent, moduleWriteEvent } from '@app/shared-contracts/page-data';
 
@@ -24,6 +25,7 @@ import {
   PartyCommandForbiddenProblemSchema,
   PartyCommandUnavailableProblemSchema,
 } from '../../shared/command-api.ts';
+import { operationGateway } from '../../src/api/action-gateway.ts';
 import type { executeDuplicateCandidateList } from '../../src/api/duplicate-candidate-list-client.ts';
 import type { executeDuplicateCandidateDetail } from '../../src/api/duplicate-candidate-detail-client.ts';
 import type { executePartyDetail } from '../../src/api/party-detail-client.ts';
@@ -192,7 +194,7 @@ type MatchAnswer = Effect.Effect<
   | typeof PartyCommandUnavailableProblemSchema.Type
 >;
 let matchAnswer: MatchAnswer;
-const matchNext: MatchAnswer[] = [];
+
 const matchCalls: (readonly [
   Parameters<typeof resolveDuplicateCandidateMatch>[0],
   { readonly correlationId: string | undefined; readonly idempotencyKey: string | undefined },
@@ -280,7 +282,6 @@ beforeEach(() => {
   identityNext.length = 0;
   contactsNext.length = 0;
   matchCalls.length = 0;
-  matchNext.length = 0;
   createCalls.length = 0;
   createNext.length = 0;
   evidenceCalls.length = 0;
@@ -404,7 +405,7 @@ const network = browserNetwork(
                 idempotencyKey: request.headers['idempotency-key'],
               },
             ]);
-            return yield* matchNext.shift() ?? matchAnswer;
+            return yield* matchAnswer;
           }),
         )
         .handle('unarchiveParty', () => Effect.die('Unexpected unarchiveParty'))
@@ -430,6 +431,29 @@ const network = browserNetwork(
     ).pipe(Layer.provide(partyCommandSchemaErrorLive)),
   ),
 );
+
+/** The page starts its own fibers. Give the real gateway a private clock; React and the HTTP double stay live. */
+const recoveryClock = Effect.gen(function* clockForGateway() {
+  const clock = yield* TestClock.make();
+  const { invoke } = operationGateway;
+  const spy = rstest
+    .spyOn(operationGateway, 'invoke')
+    .mockImplementation((attempt, options) => invoke(attempt, options).pipe(Effect.provideService(Clock.Clock, clock)));
+  yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+  return clock;
+});
+
+const exhaustRecovery = (clock: TestClock.TestClock, attempts: () => number) =>
+  Effect.gen(function* driveGatewayRetries() {
+    // One initial call, then six backoffs. Let each HTTP response reach the gateway before advancing its clock.
+    for (let round = 0; round < 6; round += 1) {
+      yield* waitUntil(() => attempts() === round + 1);
+      yield* networkIdle;
+      yield* clock.adjust(500 + 1500 * round);
+    }
+    yield* waitUntil(() => attempts() === 7);
+    yield* networkIdle;
+  });
 
 const reviewKey = 'party-registry.pages.customers.identityReview';
 
@@ -457,6 +481,7 @@ it.layer(network, { excludeTestServices: true })('customer identity review', (su
     () =>
       Effect.gen(function* panelQueueStates() {
         yield* pinTestDocument;
+        const clock = yield* recoveryClock;
         const pendingQueue = yield* Deferred.make<typeof queue>();
         listNext.push(Deferred.await(pendingQueue));
         const review = yield* renderReview();
@@ -490,14 +515,21 @@ it.layer(network, { excludeTestServices: true })('customer identity review', (su
             title: 'Read failed',
             type: 'urn:test:read-failed',
           });
-          listNext.push(Effect.fail(failure));
+          const before = listCalls.length;
+          listAnswer = Effect.fail(failure);
           // A shown page follows live changes; a failed one offers only an error-state retry.
           if (review.result.current.queue.status === 'ready') {
             liveChange();
           } else {
             fireEvent.click(screen.getByRole('button', { name: copy(`${reviewKey}.retryQueue`) }));
           }
-          yield* Effect.promise(() => waitFor(() => expect(review.result.current.queue.status).toBe('failed')));
+          if (status === 503) {
+            yield* exhaustRecovery(clock, () => listCalls.length - before);
+          }
+          yield* Effect.promise(() =>
+            waitFor(() => expect(review.result.current.queue).toEqual({ failure: key, status: 'failed' })),
+          );
+          expect(listCalls.length - before).toBe(status === 503 ? 7 : 1);
           yield* settle;
           expect(screen.getByText(copy(`${reviewKey}.${key}`))).toBeTruthy();
           expect(screen.queryByText(copy(`${reviewKey}.empty`))).toBeNull();
@@ -567,11 +599,15 @@ it.layer(network, { excludeTestServices: true })('customer identity review', (su
         title: 'Unavailable',
         type: 'urn:test:unavailable',
       });
-      listNext.push(Effect.fail(failure));
+      const clock = yield* recoveryClock;
+      const before = listCalls.length;
+      listAnswer = Effect.fail(failure);
       act(() => review.result.current.loadQueue());
+      yield* exhaustRecovery(clock, () => listCalls.length - before);
       yield* Effect.promise(() =>
         waitFor(() => expect(review.result.current.queue).toEqual({ failure: 'unavailable', status: 'failed' })),
       );
+      listAnswer = Effect.succeed(queue);
       act(() => review.result.current.loadQueue());
       yield* Effect.promise(() =>
         waitFor(() => expect(review.result.current.queue).toEqual({ status: 'ready', value: queue })),
@@ -927,27 +963,47 @@ it.layer(network, { excludeTestServices: true })('customer identity review', (su
         title: 'Unavailable',
         type: 'urn:test:unavailable',
       });
-      matchNext.push(Effect.fail(failure));
-      matchAnswer = Effect.succeed(matched);
-      commitAnswer = Effect.succeed({ _tag: 'PartyCommandCommitResolution', retryCommand: true, state: 'NOT_STARTED' });
+      const clock = yield* recoveryClock;
+      matchAnswer = Effect.fail(failure);
+      const proof = yield* Deferred.make<Effect.Success<CommitAnswer>>();
+      commitAnswer = Deferred.await(proof);
       const review = yield* renderReview();
       yield* opened(review);
       yield* prepare(review);
       act(() => review.result.current.resolve('MATCH_EXISTING'));
+      yield* exhaustRecovery(clock, () => matchCalls.length);
       yield* Effect.promise(() => waitFor(() => expect(review.result.current.uncertain).toBe(true)));
+      expect(matchCalls[0]?.[1].idempotencyKey).toEqual(expect.any(String));
+      expect(resolved).toHaveLength(0);
+      expect(commitCalls).toHaveLength(0);
       act(() => review.result.current.resolve('CREATE_NEW'));
       yield* networkIdle;
       yield* settle;
       expect(createCalls).toHaveLength(0);
+      expect(matchCalls).toHaveLength(7);
+      matchAnswer = Effect.succeed(matched);
       act(() => review.result.current.checkStatus());
+      yield* waitUntil(() => commitCalls.length === 1);
+      yield* networkQuietExcept(1);
+      expect(matchCalls).toHaveLength(7);
+      expect(resolved).toHaveLength(0);
+      yield* Deferred.succeed(proof, {
+        _tag: 'PartyCommandCommitResolution',
+        retryCommand: true,
+        state: 'NOT_STARTED',
+      });
       yield* waitUntil(() => resolved.length === 1);
       yield* waitUntil(() => !review.result.current.busy);
       yield* networkIdle;
-      const calls = matchCalls;
-      expect(calls).toHaveLength(2);
-      expect(calls[0]).toEqual(calls[1]);
+      expect(review.result.current.committed).toBe(true);
+      expect(resolved).toHaveLength(1);
+      expect(matchCalls).toEqual(Array.from({ length: 8 }, () => matchCalls[0]));
+      expect(commitCalls).toHaveLength(1);
       expect(commitCalls[0]).toEqual([
-        { actionKey: 'party.registry.resolve-duplicate-candidate-match', idempotencyKey: calls[0]?.[1].idempotencyKey },
+        {
+          actionKey: 'party.registry.resolve-duplicate-candidate-match',
+          idempotencyKey: matchCalls[0]?.[1].idempotencyKey,
+        },
         expect.any(Object),
       ]);
     }),

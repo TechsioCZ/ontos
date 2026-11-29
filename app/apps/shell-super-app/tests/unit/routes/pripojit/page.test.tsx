@@ -11,7 +11,7 @@ import { ConnectionGrantIdSchema, ConnectOptionsSchema } from '@app/shared-contr
 import type { ConnectDraftRequest } from '@app/shared-contracts/oauth-connections';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 import { afterEach, expect, it, rstest } from 'effect-rstest';
 
 import { shellAuthenticationApiContract } from '../../../../shared/browser-api.ts';
@@ -136,6 +136,6 @@ it.effect('starts from the preselected agent, follows each choice and sends the 
       { access: 'write', moduleId: 'invoices' },
     ]);
     expect(origin.drafts[0]?.writePolicy).toBe('approval');
-    expect(origin.drafts[0]?.actingPrincipalId._tag).toBe('None');
+    expect(origin.drafts[0]?.actingPrincipalId).toEqual(Option.none());
   }),
 );

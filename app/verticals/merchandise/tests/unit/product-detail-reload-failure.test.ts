@@ -3,7 +3,7 @@
 // generated records client running through its HTTP contract. A reload of the product on screen that fails keeps the editor mounted with its
 // unsaved draft and reports the failure; a first read that fails, a denied read, or another product never shows
 // the product read before.
-import { acted, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { acted, passFakeTime, settle, settleOnFakeTimers, waitUntil } from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
   networkIdle,
@@ -13,7 +13,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Option, Schema } from 'effect';
-import { afterEach, beforeEach, expect, it } from 'effect-rstest';
+import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { act, createElement, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -82,6 +82,7 @@ const denied = Schema.decodeSync(RecordsForbiddenProblemSchema)({
   type: 'urn:test:denied',
 });
 
+let unavailableReads = 0;
 let answer: Effect.Effect<RecordsResponse, typeof unavailable | typeof denied> = Effect.succeed(responseOf('Cable'));
 
 const OwnerRecordsApi = RecordsApi.prefix('/merchandise-api');
@@ -104,7 +105,12 @@ const serve = (name: string) => {
   answer = Effect.succeed(responseOf(name));
 };
 const refuse = (problem: typeof unavailable | typeof denied) => {
-  answer = Effect.fail(problem);
+  answer = Effect.suspend(() => {
+    if (problem === unavailable) {
+      unavailableReads += 1;
+    }
+    return Effect.fail(problem);
+  });
 };
 
 /** What the page showed on every render, how often the editor mounted, and the editor's typed draft. */
@@ -135,7 +141,7 @@ const Page = ({ productId }: { readonly productId: string }) => {
 let root: ReturnType<typeof createRoot> | null = null;
 let container: HTMLElement | null = null;
 
-const show = (productId: string) =>
+const show = (productId: string, settled = settle) =>
   acted(() => {
     if (root === null) {
       container = document.createElement('div');
@@ -143,21 +149,26 @@ const show = (productId: string) =>
       root = createRoot(container);
     }
     root.render(createElement(Page, { productId }));
-  });
+  }, settled);
 
 /** The page reads the shown product again, as after a save of another tab or a photo change. */
-const reload = (productId: string) =>
-  Effect.promise(() =>
-    act(async () => {
-      const input = Option.getOrThrow(detailInput(context.legalEntityId, productId, context, 7));
-      await browserRuntime.runPromise(productDetailData.refresh(input).pipe(Effect.ignore));
-      await browserRuntime.runPromise(Effect.yieldNow);
-    }),
-  ).pipe(Effect.andThen(networkIdle));
+const reload = (productId: string, settled = settle) =>
+  acted(() => {
+    const input = Option.getOrThrow(detailInput(context.legalEntityId, productId, context, 7));
+    browserRuntime.runFork(productDetailData.refresh(input).pipe(Effect.ignore));
+  }, settled);
+
+const exhaustOutage = Effect.gen(function* awaitLastAttempt() {
+  yield* networkIdle;
+  yield* passFakeTime('30 seconds', { between: networkIdle });
+  expect(unavailableReads).toBe(7);
+  rstest.useRealTimers();
+});
 
 const text = () => container?.textContent ?? '';
 
 beforeEach(() => {
+  unavailableReads = 0;
   productDetailData.invalidate();
   shown.length = 0;
   mounts = 0;
@@ -165,6 +176,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  rstest.useRealTimers();
   act(() => {
     root?.unmount();
     container?.remove();
@@ -184,7 +196,9 @@ it.live('a failed reload keeps the editor mounted with its draft and reports the
 
     refuse(unavailable);
     shown.length = 0;
-    yield* reload('product-1');
+    rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    yield* reload('product-1', settleOnFakeTimers);
+    yield* exhaustOutage;
     yield* waitUntil(() => shown.at(-1) === 'ready:Cable:unavailable');
     yield* networkIdle;
     expect(shown.filter((state) => !state.startsWith('ready:'))).toEqual([]);
@@ -224,7 +238,9 @@ it.live('a failed read of another product never shows the product read before', 
     yield* networkIdle;
     refuse(unavailable);
     shown.length = 0;
-    yield* show('product-2');
+    rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    yield* show('product-2', settleOnFakeTimers);
+    yield* exhaustOutage;
     yield* waitUntil(() => shown.at(-1) === 'error:unavailable');
     yield* networkIdle;
     expect(shown.some((state) => state.startsWith('ready:'))).toBe(false);

@@ -61,6 +61,8 @@
     "./apis/source-party-search/client": "./src/api/source-party-search-client.ts",
     "./apis/source-profile-export": "./shared/apis/source-profile-export.ts",
     "./apis/source-profile-export/client": "./src/api/source-profile-export-client.ts",
+    "./apis/source-admission-set": "./shared/apis/source-admission-set.ts",
+    "./apis/source-admission-set/client": "./src/api/source-admission-set-client.ts",
     "./apis/source-counterparty-admission": "./shared/apis/source-counterparty-admission.ts",
     "./apis/source-counterparty-admission/client": "./src/api/source-counterparty-admission-client.ts",
     "./apis/organization-ico-facts": "./shared/apis/organization-ico-facts.ts",

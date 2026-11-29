@@ -6,7 +6,13 @@ import "server-only";
 // read the ERP section used), and laid over a copy of the shared catalogue answer, never into it. A guest (no portal
 // session) makes no call. The prices are those of the Price key Symmy imports under (`ONTOS_STOREFRONT_ERP_OFFERS` of
 // this storefront's company); a company without an entry has no group prices.
+import {
+  CatalogPagePriceFoundSchema,
+  CatalogPagePriceIndeterminateSchema,
+  CatalogPagePricedResponseSchema,
+} from "@app/pricing-contracts/catalog-page-prices";
 import { isOperationError, type Operation } from "@ontos/storefront-runtime";
+import { Predicate, Schema } from "effect";
 import { portalCookie, portalRequest, readAccount, requestPortal } from "./account";
 import type { ProductPage } from "./catalog-projection";
 import type {
@@ -74,8 +80,8 @@ const priceScope = (): PriceScope | undefined => {
 };
 
 /** Decimal text of a PRE_TAX amount in the currency's major unit (`4.69`) to minor units (469), as the Symmy copy reads it. */
-const minorOf = (amount: unknown): number | undefined => {
-  const match = typeof amount === "string" ? /^(\d+)(?:\.(\d+))?$/u.exec(amount.trim()) : null;
+const minorOf = (amount: string): number | undefined => {
+  const match = /^(\d+)(?:\.(\d+))?$/u.exec(amount.trim());
   if (match === null) return undefined;
   const minor = Math.round(Number(`${match[1] ?? "0"}.${match[2] ?? "0"}`) * 100);
   return Number.isSafeInteger(minor) && minor > 0 ? minor : undefined;
@@ -88,19 +94,39 @@ const grossOf = (netMinor: number, vatRate: number) =>
 // Every customer of this storefront belongs to its one Tenant: learned from the first admitted account.
 let storefrontTenant: string | undefined;
 
-/** One item of Pricing's `CATALOG_PAGE_PRICED` answer (only the fields read here). */
-interface PagePrice {
-  readonly _tag?: string;
-  readonly reason?: unknown;
-  readonly catalogSelection?: { readonly variantRef?: { readonly resourceId?: unknown } };
-  readonly priceGroupSelector?: {
-    readonly kind?: string;
-    readonly priceGroupRef?: { readonly resourceId?: unknown };
-  };
-  readonly priceRevision?: {
-    readonly monetaryAmount?: { readonly amount?: unknown; readonly currencyCode?: unknown };
-  };
-}
+// Use Pricing's tags, but read only the fields this storefront needs. An unrecognized item must
+// not invalidate the other prices on the page, and an indeterminate item must still fail a charge.
+const isPricedPage = Schema.is(
+  Schema.Struct({
+    _tag: CatalogPagePricedResponseSchema.fields._tag,
+    prices: Schema.Array(Schema.Unknown),
+  }),
+);
+const isIndeterminatePrice = Schema.is(
+  Schema.Struct({
+    _tag: CatalogPagePriceIndeterminateSchema.fields._tag,
+    catalogSelection: Schema.optionalKey(Schema.Unknown),
+    reason: Schema.optionalKey(Schema.Unknown),
+  }),
+);
+const isVariantSelection = Schema.is(
+  Schema.Struct({ variantRef: Schema.Struct({ resourceId: Schema.Unknown }) }),
+);
+const isFoundGroupPrice = Schema.is(
+  Schema.Struct({
+    _tag: CatalogPagePriceFoundSchema.fields._tag,
+    catalogSelection: Schema.Struct({
+      variantRef: Schema.Struct({ resourceId: Schema.String }),
+    }),
+    priceGroupSelector: Schema.Struct({
+      kind: Schema.Literal("PRICE_GROUP"),
+      priceGroupRef: Schema.Struct({ resourceId: Schema.String }),
+    }),
+    priceRevision: Schema.Struct({
+      monetaryAmount: Schema.Struct({ amount: Schema.String, currencyCode: Schema.String }),
+    }),
+  }),
+);
 
 interface CatalogRefs {
   readonly catalogProductId: string;
@@ -205,30 +231,26 @@ const readGroupPrices = async (
         );
         return found;
       }
-      const body = (await response.json()) as { _tag?: unknown; prices?: unknown };
-      if (body._tag !== "CATALOG_PAGE_PRICED" || !Array.isArray(body.prices)) {
-        fail(String(body._tag));
-        return found;
+      const body: unknown = await response.json();
+      if (!isPricedPage(body)) {
+        fail(String(Predicate.hasProperty(body, "_tag") ? body._tag : undefined));
+        return body === null ? new Map() : found;
       }
-      for (const price of body.prices as (PagePrice | null)[]) {
-        if (price?._tag === "PRICING_INDETERMINATE") {
-          fail(
-            `${String(price.reason)} for ${String(price.catalogSelection?.variantRef?.resourceId)}`,
-          );
+      for (const price of body.prices) {
+        if (isIndeterminatePrice(price)) {
+          const selection = price.catalogSelection;
+          const variantId = isVariantSelection(selection)
+            ? selection.variantRef.resourceId
+            : undefined;
+          fail(`${String(price.reason)} for ${String(variantId)}`);
           continue;
         }
-        if (price?._tag !== "PRICE_FOUND" || price.priceGroupSelector?.kind !== "PRICE_GROUP")
-          continue;
-        const catalogVariantId = price.catalogSelection?.variantRef?.resourceId;
-        const priceGroupId = price.priceGroupSelector.priceGroupRef?.resourceId;
-        const netMinor = minorOf(price.priceRevision?.monetaryAmount?.amount);
-        if (
-          typeof catalogVariantId !== "string" ||
-          typeof priceGroupId !== "string" ||
-          netMinor === undefined ||
-          price.priceRevision?.monetaryAmount?.currencyCode !== scope.currencyCode
-        )
-          continue;
+        if (!isFoundGroupPrice(price)) continue;
+        const catalogVariantId = price.catalogSelection.variantRef.resourceId;
+        const priceGroupId = price.priceGroupSelector.priceGroupRef.resourceId;
+        const { amount, currencyCode } = price.priceRevision.monetaryAmount;
+        const netMinor = minorOf(amount);
+        if (netMinor === undefined || currencyCode !== scope.currencyCode) continue;
         found.set(catalogVariantId, { catalogVariantId, netMinor, priceGroupId });
       }
     }

@@ -63,6 +63,7 @@ import { RecordRetentionExceptionActionApi } from './apis/record-retention-excep
 import { ResponsibilityAssignmentsApi } from './apis/responsibility-assignments.ts';
 import { RetentionRulesApi } from './apis/retention-rules.ts';
 import { SourceProcessingEligibilityApi } from '@app/privacy-contracts/source-processing-eligibility';
+import { SourceProcessingEligibilitySetApi } from '@app/privacy-contracts/source-processing-eligibility-set';
 import { TransitionProcessingActivityActionApi } from './apis/transition-processing-activity-action.ts';
 import { UpdateDsrCaseActionApi } from './apis/update-dsr-case-action.ts';
 import { UpsertDsrOwnerTaskActionApi } from './apis/upsert-dsr-owner-task-action.ts';
@@ -322,6 +323,7 @@ export const privacyApi = HttpApi.make('PrivacyApi')
   .addHttpApi(ResponsibilityAssignmentsApi)
   .addHttpApi(RetentionRulesApi)
   .addHttpApi(SourceProcessingEligibilityApi)
+  .addHttpApi(SourceProcessingEligibilitySetApi)
   .addHttpApi(TransitionProcessingActivityActionApi)
   .addHttpApi(UpdateDsrCaseActionApi)
   .addHttpApi(UpsertDsrOwnerTaskActionApi)

@@ -168,8 +168,14 @@ const click = (element: HTMLElement) => acted(() => element.click());
 const variantTrigger = () => document.querySelector<HTMLButtonElement>('[data-scope="select"][data-part="trigger"]');
 const pickProduct = (product: ProductRecord) =>
   Effect.gen(function* pickProductOption() {
-    yield* click(field('receipt-product-input'));
-    yield* waitUntil(() => document.querySelector(`[role="option"][data-value="${product.id}"]`) !== null, 2000);
+    const input = field('receipt-product-input');
+    yield* click(input);
+    yield* waitUntil(
+      () =>
+        input.getAttribute('aria-expanded') === 'true' &&
+        document.querySelector(`[role="option"][data-value="${product.id}"]`) !== null,
+      2000,
+    );
     yield* acted(() =>
       Option.getOrThrow(
         Option.fromNullOr(document.querySelector<HTMLElement>(`[role="option"][data-value="${product.id}"]`)),

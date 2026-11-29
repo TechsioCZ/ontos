@@ -939,6 +939,7 @@ test('retains Czech tenant context after one failed switch and supports keyboard
     }),
     tenantListbox.press('Enter'),
   ]);
+  await waitForInteractiveAccountMenu(page);
   await expect(page.getByRole('combobox', { name: 'Organizace' })).toContainText(authentication.tenants.second.name);
   const switchedSessionResponse = await page.request.get(sessionPath, onOwnConnection());
   expect(switchedSessionResponse.status()).toBe(200);

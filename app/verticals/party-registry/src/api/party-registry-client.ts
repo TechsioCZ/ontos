@@ -390,6 +390,12 @@ export {
 export type { SourceProfileExportClientOptions } from './source-profile-export-client.ts';
 
 export {
+  executeSourceAdmissionSet,
+  executeSourceAdmissionSetWithAuthorization,
+} from './source-admission-set-client.ts';
+export type { SourceAdmissionSetClientOptions } from './source-admission-set-client.ts';
+
+export {
   executeSourceCounterpartyAdmission,
   executeSourceCounterpartyAdmissionWithAuthorization,
 } from './source-counterparty-admission-client.ts';

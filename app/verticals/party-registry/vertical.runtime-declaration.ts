@@ -99,9 +99,10 @@ import { resolveDuplicateCandidateMatchAction } from './src/actions/resolve-dupl
 import { RetailCustomerProfileApi } from './shared/apis/retail-customer-profile.ts';
 import { retailCustomerProfileRead } from './src/api/retail-customer-profile.read.ts';
 import { SearchLabelsApi } from './shared/apis/search-labels.ts';
+import { SourceAdmissionSetApi } from './shared/apis/source-admission-set.ts';
+import { sourceAdmissionSetRead } from './src/api/source-admission-set.read.ts';
 import { SourceCounterpartyAdmissionApi } from './shared/apis/source-counterparty-admission.ts';
 import { sourceCounterpartyAdmissionRead } from './src/api/source-counterparty-admission.read.ts';
-import { sourceAdmissionSetRead } from './src/api/source-admission-set.read.ts';
 import { SourcePartySearchApi } from './shared/apis/source-party-search.ts';
 import { sourcePartySearchRead } from './src/api/source-party-search.read.ts';
 import { SourcePersonAdmissionApi } from './shared/apis/source-person-admission.ts';
@@ -265,6 +266,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       'privacy-measure-execution': PrivacyMeasureExecutionApi,
       'retail-customer-profile': RetailCustomerProfileApi,
       'search-labels': SearchLabelsApi,
+      'source-admission-set': SourceAdmissionSetApi,
       'source-counterparty-admission': SourceCounterpartyAdmissionApi,
       'source-party-search': SourcePartySearchApi,
       'source-person-admission': SourcePersonAdmissionApi,
@@ -374,14 +376,14 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         registration: retailCustomerProfileRead,
       },
       {
-        apiKey: 'source-counterparty-admission',
-        operationKey: 'sourceCounterpartyAdmission.execute',
-        registration: sourceCounterpartyAdmissionRead,
+        apiKey: 'source-admission-set',
+        operationKey: 'sourceAdmissionSet.execute',
+        registration: sourceAdmissionSetRead,
       },
       {
         apiKey: 'source-counterparty-admission',
-        operationKey: 'sourceCounterpartyAdmission.executeSet',
-        registration: sourceAdmissionSetRead,
+        operationKey: 'sourceCounterpartyAdmission.execute',
+        registration: sourceCounterpartyAdmissionRead,
       },
       { apiKey: 'source-party-search', operationKey: 'sourcePartySearch.execute', registration: sourcePartySearchRead },
       {
@@ -886,8 +888,8 @@ export const partyRegistryRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     partyDetailRead,
     partySourceEffectReceiptRead,
     retailCustomerProfileRead,
-    sourceCounterpartyAdmissionRead,
     sourceAdmissionSetRead,
+    sourceCounterpartyAdmissionRead,
     sourcePartySearchRead,
     sourcePersonAdmissionRead,
     sourceProfileExportRead,

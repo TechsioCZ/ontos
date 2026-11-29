@@ -1,14 +1,10 @@
 import type { OrganizationBusinessApplicabilityRequest } from '@app/privacy/api/organization-business-applicability';
 import type { LegacyIcoInventoryRequest } from '@app/party-registry/apis/legacy-ico-inventory';
-import type {
-  SourceProcessingEligibilityRequest,
-  SourceProcessingEligibilitySetRequest,
-} from '@app/privacy-contracts/source-processing-eligibility';
+import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
+import type { SourceProcessingEligibilitySetRequest } from '@app/privacy-contracts/source-processing-eligibility-set';
 import type { SourcePersonAdmissionRequest } from '@app/party-registry/apis/source-person-admission';
-import type {
-  SourceAdmissionSetRequest,
-  SourceCounterpartyAdmissionRequest,
-} from '@app/party-registry/apis/source-counterparty-admission';
+import type { SourceAdmissionSetRequest } from '@app/party-registry/apis/source-admission-set';
+import type { SourceCounterpartyAdmissionRequest } from '@app/party-registry/apis/source-counterparty-admission';
 import type { CounterpartyOrganizationIcoFactsRequest } from '@app/party-registry/apis/counterparty-organization-ico-facts';
 import type { OrganizationProfileIcoApplicabilityRequest } from '@app/privacy/api/organization-profile-ico-applicability';
 import type { ValidatePriceGroupCompatibilityRequest } from '@app/price-group-catalog-contracts/validate-price-group-compatibility';

@@ -39,8 +39,9 @@ import {
   RecordsResponseSchema as WorkRecordsResponseSchema,
 } from '@app/work-tasks/contracts/records';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Layer, Match, Option, Schema } from 'effect';
-import { afterEach, beforeEach, expect, it } from 'effect-rstest';
+import { Clock, Context, Deferred, Effect, Layer, Match, Option, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
+import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { createElement } from 'react';
 import {
   applyCommandActionProblem,
@@ -55,6 +56,8 @@ import {
 } from '../../shared/apis/apply-command-action.ts';
 import type { ApplyCommandActionProblem } from '../../shared/apis/apply-command-action.ts';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
+import { operationGateway } from '../../src/api/action-gateway.ts';
+import { browserRuntime } from '../../src/runtime/browser-effect-runtime.ts';
 import { RecordsPage } from '../../src/routes/[lang]/aktivity/page.tsx';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
 
@@ -296,11 +299,6 @@ const answerCommand = (idempotencyKey: string, payload: CommandPayload) =>
           invocations.set(idempotencyKey, { answer: replay(reply), request });
         }),
       ),
-      Effect.flatMap((reply) =>
-        loseAnswers
-          ? Effect.fail(applyCommandActionProblem.unavailable('activity_persistence_unavailable'))
-          : Effect.succeed(reply),
-      ),
     );
   });
 
@@ -372,6 +370,12 @@ const network = browserNetwork(
         }).pipe(
           Effect.andThen(Effect.suspend(() => (holdSaves ? Deferred.await(saveRelease) : Effect.void))),
           Effect.andThen(answerCommand(request.headers['idempotency-key'] ?? '', payload)),
+          // Loss is on the return path: even a successful replay can fail to reach the page.
+          Effect.flatMap((reply) =>
+            loseAnswers
+              ? Effect.fail(applyCommandActionProblem.unavailable('activity_persistence_unavailable'))
+              : Effect.succeed(reply),
+          ),
         ),
       ),
     ).pipe(Layer.provide(applyCommandActionSchemaErrorLive)),
@@ -398,6 +402,45 @@ const network = browserNetwork(
     ),
   ),
 );
+
+/** React starts the lookup in its own browser runtime; the draft form submits through the owner's gateway.
+ * Provide their real effects a private clock without changing React's clock or the in-process HTTP transport. */
+const RecoveryClock = Context.Service<TestClock.TestClock>('crm-activities/test/RecoveryClock');
+const recoveryTime = Layer.effect(RecoveryClock)(
+  Effect.gen(function* provideRecoveryTime() {
+    const clock = yield* TestClock.make();
+    const run = browserRuntime.runPromise;
+    const lookup = rstest
+      .spyOn(browserRuntime, 'runPromise')
+      .mockImplementation((effect, options) => run(effect.pipe(Effect.provideService(Clock.Clock, clock)), options));
+    const { invoke } = operationGateway;
+    const owner = rstest
+      .spyOn(operationGateway, 'invoke')
+      .mockImplementation((attempt, options) =>
+        invoke(attempt, options).pipe(Effect.provideService(Clock.Clock, clock)),
+      );
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        owner.mockRestore();
+        lookup.mockRestore();
+      }),
+    );
+    return clock;
+  }),
+);
+
+const gatewayAttempts = 7;
+const exhaustRecovery = (attempts: () => number) =>
+  Effect.gen(function* driveGatewayRetries() {
+    const clock = yield* RecoveryClock;
+    for (let round = 0; round < gatewayAttempts - 1; round += 1) {
+      yield* waitUntil(() => attempts() === round + 1);
+      yield* networkIdle;
+      yield* clock.adjust(500 + 1500 * round);
+    }
+    yield* waitUntil(() => attempts() === gatewayAttempts);
+    yield* networkIdle;
+  });
 
 const element = <E extends Element>(selector: string): E =>
   Option.getOrThrow(Option.fromNullOr(document.querySelector<E>(selector)));
@@ -459,7 +502,17 @@ const ask = (query: string) =>
 
 /** Searches the contacts and waits until the answer arrived and the page took it. */
 const search = (query: string) =>
-  ask(query).pipe(Effect.andThen(networkIdle), Effect.andThen(waitUntil(() => !findButton().disabled)));
+  Effect.gen(function* searchSettled() {
+    const before = queries.length;
+    yield* ask(query);
+    if (query === 'Výpadek') {
+      expect(findButton().disabled).toBe(true);
+      yield* exhaustRecovery(() => queries.length - before);
+      expect(queries.slice(before)).toEqual(Array.from({ length: gatewayAttempts }, () => query));
+    }
+    yield* networkIdle;
+    yield* waitUntil(() => !findButton().disabled);
+  });
 
 /**
  * Picks a contact through the real picker's native control and waits until the trigger shows it. The picker reports the
@@ -597,6 +650,23 @@ const saveSettled = (sent: number) =>
     Effect.andThen(waitUntil(() => !saveBarSays(labels.saving))),
   );
 
+/** No retry (automatic or manual) changes the payload, expected revision, or key. Count wire attempts, not distinct keys. */
+const expectIdenticalAttempts = (count: number) => {
+  expect(idempotencyKeys[0]).toEqual(expect.any(String));
+  expect(idempotencyKeys).toEqual(Array.from({ length: count }, () => idempotencyKeys[0]));
+  expect(commands).toEqual(Array.from({ length: count }, () => commands[0]));
+};
+const exhaustSave = Effect.gen(function* exhaustSaveReplies() {
+  yield* exhaustRecovery(() => commands.length);
+  yield* saveSettled(gatewayAttempts);
+  expectIdenticalAttempts(gatewayAttempts);
+  expect(recordedUnder).toEqual(loseAnswers ? [idempotencyKeys[0]] : []);
+});
+const expectCommittedRetry = () => {
+  expectIdenticalAttempts(gatewayAttempts + 1);
+  expect(recordedUnder).toEqual([idempotencyKeys[0]]);
+};
+
 /**
  * What the Shell does after a write whose outcome it cannot know: every page-data store marks its values stale and
  * what is on screen reads again. Waits until the list was read again and the page took it.
@@ -618,9 +688,8 @@ const revalidateAfterUncertainWrite = Effect.gen(function* revalidate() {
 const sendLosingTheAnswer = Effect.gen(function* lostAnswer() {
   loseAnswers = true;
   const revision = ownerRevision;
-  const sent = commands.length + 1;
   yield* acted(() => saveButton().click());
-  yield* saveSettled(sent);
+  yield* exhaustSave;
   expect(saveBarSays(labels.failed)).toBe(true);
   expect(ownerRevision).toBe(revision + 1);
   yield* revalidateAfterUncertainWrite;
@@ -653,7 +722,7 @@ afterEach(() => {
   unmountAll();
 });
 
-it.layer(network, { excludeTestServices: true })('the activity form', (suite) => {
+it.layer(Layer.merge(network, recoveryTime), { excludeTestServices: true })('the activity form', (suite) => {
   suite.effect('a chosen contact survives a search that omits it and one that finds nobody', () =>
     Effect.gen(function* survivesOmission() {
       yield* chooseDolce;
@@ -1122,15 +1191,15 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
       failSaves = true;
       yield* chooseDolce;
       yield* acted(() => saveButton().click());
-      yield* networkIdle;
-      yield* waitUntil(() => saveBarSays(labels.failed));
+      yield* exhaustSave;
+      expect(saveBarSays(labels.failed)).toBe(true);
       expect(saveButton().disabled).toBe(false);
 
       yield* search('Zákaz');
       // Without a contact there is nothing to send again.
       expect(saveBarSays(labels.invalid)).toBe(true);
       expect(saveButton().disabled).toBe(true);
-      expect(commands).toHaveLength(1);
+      expectIdenticalAttempts(gatewayAttempts);
     }),
   );
 
@@ -1139,18 +1208,14 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
       failSaves = true;
       yield* chooseDolce;
       yield* acted(() => saveButton().click());
-      yield* networkIdle;
-      yield* waitUntil(() => saveBarSays(labels.failed));
+      yield* exhaustSave;
+      expect(saveBarSays(labels.failed)).toBe(true);
 
       failSaves = false;
       yield* acted(() => saveButton().click());
-      yield* waitUntil(() => commands.length === 2);
-      yield* networkIdle;
-      yield* waitUntil(() => text().includes(copy(`${key}.saved`)));
-      // The owner can tell the retry from a new activity, even if the first write went through.
-      expect(idempotencyKeys).toHaveLength(2);
-      expect(idempotencyKeys[0]).toBeDefined();
-      expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
+      yield* saveSettled(gatewayAttempts + 1);
+      expect(text()).toContain(copy(`${key}.saved`));
+      expectCommittedRetry();
     }),
   );
 
@@ -1162,17 +1227,15 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
       yield* findDolceAgain;
       yield* chooseContact(kept.ref.resourceId, 'Kavárna Dolce');
       releaseSave();
-      yield* networkIdle;
-      yield* waitUntil(() => saveBarSays(labels.failed));
+      yield* exhaustSave;
+      expect(saveBarSays(labels.failed)).toBe(true);
 
       failSaves = false;
       holdSaves = false;
       yield* acted(() => saveButton().click());
-      yield* waitUntil(() => commands.length === 2);
-      yield* networkIdle;
+      yield* saveSettled(gatewayAttempts + 1);
       yield* waitUntil(() => text().includes(copy(`${key}.saved`)) && summaryShown() === '');
-      // The same activity again: the owner can tell it is the retry.
-      expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
+      expectCommittedRetry();
     }),
   );
 
@@ -1184,13 +1247,13 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
         yield* chooseDolce;
         yield* sendThenRefuse(1);
         releaseSave();
-        yield* networkIdle;
+        yield* exhaustSave;
         // The draft that failed is not the one on screen: without a contact nothing can be sent, so nothing offers to.
         yield* waitUntil(() => saveBarSays(labels.invalid));
         expect(saveButton().disabled).toBe(true);
         yield* acted(() => saveButton().click());
         yield* networkIdle;
-        expect(commands).toHaveLength(1);
+        expectIdenticalAttempts(gatewayAttempts);
 
         failSaves = false;
         holdSaves = false;
@@ -1198,11 +1261,32 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
         yield* chooseContact(kept.ref.resourceId, 'Kavárna Dolce');
         expect(saveButton().disabled).toBe(false);
         yield* acted(() => saveButton().click());
-        yield* waitUntil(() => commands.length === 2);
-        yield* networkIdle;
-        expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
-        expect(commands[1]).toEqual(commands[0]);
+        yield* saveSettled(gatewayAttempts + 1);
+        expectCommittedRetry();
       }),
+  );
+
+  suite.effect('one lost reply is recovered automatically without recording a second activity', () =>
+    Effect.gen(function* recoverCommittedReply() {
+      yield* chooseDolce;
+      const revision = ownerRevision;
+      loseAnswers = true;
+      yield* acted(() => saveButton().click());
+      yield* waitUntil(() => commands.length === 1);
+      yield* networkIdle;
+      expect(saveBarSays(labels.saving)).toBe(true);
+      expect(recordedUnder).toEqual([idempotencyKeys[0]]);
+
+      loseAnswers = false;
+      const clock = yield* RecoveryClock;
+      yield* clock.adjust(500);
+      yield* saveSettled(2);
+      expectIdenticalAttempts(2);
+      expect(recordedUnder).toEqual([idempotencyKeys[0]]);
+      expect(ownerRevision).toBe(revision + 1);
+      expect(text()).toContain(copy(`${key}.saved`));
+      expect(summaryShown()).toBe('');
+    }),
   );
 
   suite.effect('a retry after a lost answer is the same request, also once the list has moved on', () =>
@@ -1213,14 +1297,12 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
       expect(saveButton().disabled).toBe(false);
 
       yield* acted(() => saveButton().click());
-      yield* saveSettled(2);
+      yield* saveSettled(gatewayAttempts + 1);
       // The owner answered the retry with the reply it saved: one activity, recorded once.
       expect(text()).toContain(copy(`${key}.saved`));
       expect(summaryShown()).toBe('');
       expect(commands[0]?.expectedRevision).toBe(revision);
-      expect(commands[1]).toEqual(commands[0]);
-      expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
-      expect(recordedUnder).toHaveLength(1);
+      expectCommittedRetry();
     }),
   );
 
@@ -1231,13 +1313,12 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
       replyWindowPassed = true;
 
       yield* acted(() => saveButton().click());
-      yield* saveSettled(2);
+      yield* saveSettled(gatewayAttempts + 1);
       // "Already committed" is the owner saying the activity is recorded: the form says so and moves on.
       expect(text()).toContain(copy(`${key}.saved`));
       expect(summaryShown()).toBe('');
       expect(saveButton().disabled).toBe(true);
-      expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
-      expect(recordedUnder).toHaveLength(1);
+      expectCommittedRetry();
     }),
   );
 
@@ -1248,11 +1329,11 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
       yield* typeInto('#activity-summary', 'Domluvená ochutnávka na příští týden');
 
       yield* acted(() => saveButton().click());
-      yield* saveSettled(2);
+      yield* saveSettled(gatewayAttempts + 1);
       expect(text()).toContain(copy(`${key}.saved`));
-      expect(idempotencyKeys[1]).not.toBe(idempotencyKeys[0]);
-      expect(commands[1]?.expectedRevision).toBe((commands[0]?.expectedRevision ?? 0) + 1);
-      expect(recordedUnder).toEqual([idempotencyKeys[0], idempotencyKeys[1]]);
+      expect(idempotencyKeys[gatewayAttempts]).not.toBe(idempotencyKeys[0]);
+      expect(commands[gatewayAttempts]?.expectedRevision).toBe((commands[0]?.expectedRevision ?? 0) + 1);
+      expect(recordedUnder).toEqual([idempotencyKeys[0], idempotencyKeys[gatewayAttempts]]);
     }),
   );
 
@@ -1267,11 +1348,9 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
       yield* search('Dolce');
       yield* chooseContact(kept.ref.resourceId, 'Kavárna Dolce');
       yield* acted(() => saveButton().click());
-      yield* saveSettled(2);
+      yield* saveSettled(gatewayAttempts + 1);
       expect(text()).toContain(copy(`${key}.saved`));
-      expect(commands[1]).toEqual(commands[0]);
-      expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
-      expect(recordedUnder).toHaveLength(1);
+      expectCommittedRetry();
     }),
   );
 
@@ -1284,12 +1363,10 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
       });
       yield* waitUntil(() => buttons(labels.discard).length > 0);
       yield* acted(() => leaveSaveButton().click());
-      yield* waitUntil(() => commands.length === 2);
+      yield* waitUntil(() => commands.length === gatewayAttempts + 1);
       yield* networkIdle;
       yield* waitUntil(() => router.state.location.href === '/cs');
-      expect(commands[1]).toEqual(commands[0]);
-      expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
-      expect(recordedUnder).toHaveLength(1);
+      expectCommittedRetry();
     }),
   );
 
@@ -1301,8 +1378,11 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
         saveButton().click();
         saveButton().click();
       });
-      yield* saveSettled(1);
+      yield* waitUntil(() => commands.length === 1);
+      yield* networkIdle;
       expect(commands).toHaveLength(1);
+      yield* exhaustSave;
+      expect(saveBarSays(labels.failed)).toBe(true);
       yield* revalidateAfterUncertainWrite;
       loseAnswers = false;
 
@@ -1310,10 +1390,8 @@ it.layer(network, { excludeTestServices: true })('the activity form', (suite) =>
         saveButton().click();
         saveButton().click();
       });
-      yield* saveSettled(2);
-      expect(commands).toHaveLength(2);
-      expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
-      expect(recordedUnder).toHaveLength(1);
+      yield* saveSettled(gatewayAttempts + 1);
+      expectCommittedRetry();
     }),
   );
 

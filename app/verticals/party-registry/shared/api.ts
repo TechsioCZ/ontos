@@ -47,6 +47,7 @@ import { PersonEngagementProfileApi } from './apis/person-engagement-profile.ts'
 import { PrivacyMeasureExecutionApi } from './apis/privacy-measure-execution.ts';
 import { RetailCustomerProfileApi } from './apis/retail-customer-profile.ts';
 import { SearchLabelsApi } from './apis/search-labels.ts';
+import { SourceAdmissionSetApi } from './apis/source-admission-set.ts';
 import { SourceCounterpartyAdmissionApi } from './apis/source-counterparty-admission.ts';
 import { SourcePartySearchApi } from './apis/source-party-search.ts';
 import { SourcePersonAdmissionApi } from './apis/source-person-admission.ts';
@@ -667,6 +668,7 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(PrivacyMeasureExecutionApi)
   .addHttpApi(RetailCustomerProfileApi)
   .addHttpApi(SearchLabelsApi)
+  .addHttpApi(SourceAdmissionSetApi)
   .addHttpApi(SourceCounterpartyAdmissionApi)
   .addHttpApi(SourcePartySearchApi)
   .addHttpApi(SourcePersonAdmissionApi)

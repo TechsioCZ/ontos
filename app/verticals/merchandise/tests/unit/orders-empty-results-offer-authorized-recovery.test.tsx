@@ -1,5 +1,14 @@
 // @rstest-environment happy-dom
-import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import {
+  acted,
+  buttons,
+  passFakeTime,
+  settle,
+  settleOnFakeTimers,
+  text,
+  unmountAll,
+  waitUntil,
+} from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
   networkIdle,
@@ -15,7 +24,7 @@ import {
 import { pageDataScopeKey } from '@app/shared-contracts/page-data';
 import { HttpApi, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Schema } from 'effect';
-import { afterEach, beforeEach, expect, it } from 'effect-rstest';
+import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { act } from 'react';
 import { createRequire } from 'node:module';
 import {
@@ -134,16 +143,19 @@ const network = browserNetwork(
     ),
   ),
 );
-const open = Effect.gen(function* openPage() {
-  yield* pinTestDocument;
-  yield* mountInRoute(<OrdersPage context={context} />, {
-    language: 'en',
-    path: '/prodej/objednavky',
-    resources,
-    url: '/en/prodej/objednavky',
+const openPage = (settled = settle) =>
+  Effect.gen(function* mountOrders() {
+    yield* pinTestDocument;
+    yield* mountInRoute(<OrdersPage context={context} />, {
+      language: 'en',
+      path: '/prodej/objednavky',
+      resources,
+      settle: settled,
+      url: '/en/prodej/objednavky',
+    });
+    yield* networkIdle;
   });
-  yield* networkIdle;
-});
+const open = openPage();
 beforeEach(() => {
   ordersPageData.invalidate();
   orderCountsData.invalidate();
@@ -152,11 +164,18 @@ beforeEach(() => {
   answer = Effect.succeed(records(false));
   listReads.length = 0;
 });
-afterEach(unmountAll);
+afterEach(() => {
+  rstest.useRealTimers();
+  unmountAll();
+});
 it.live('an order read failure offers retry and retry replaces it with the first-order empty state', () =>
   Effect.gen(function* retry() {
     answer = Effect.fail(unavailable);
-    yield* open;
+    rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    yield* openPage(settleOnFakeTimers);
+    yield* passFakeTime('30 seconds', { between: networkIdle });
+    expect(listReads).toHaveLength(7);
+    rstest.useRealTimers();
     expect(text()).toContain(label('states.errorTitle'));
     answer = Effect.succeed(records(false));
     yield* acted(() => buttons(label('states.retry'))[0]?.click());
@@ -169,7 +188,7 @@ it.live('a denied order read displays access denial rather than a first-order cr
   Effect.gen(function* forbidden() {
     answer = Effect.fail(denied);
     yield* open;
-    expect(text()).toContain(label('states.forbiddenTitle'));
+    yield* waitUntil(() => text().includes(label('states.forbiddenTitle')));
     expect(text()).not.toContain(label('states.firstTitle'));
     expect(buttons(label('create.title'))).toHaveLength(0);
   }).pipe(Effect.provide(network)),

@@ -1493,6 +1493,7 @@ it.live(
           'privacy-measure-execution-read-server.ts',
           'retail-customer-profile-read-server.ts',
           'search-labels-read-server.ts',
+          'source-admission-set-read-server.ts',
           'source-counterparty-admission-read-server.ts',
           'source-party-search-read-server.ts',
           'source-person-admission-read-server.ts',

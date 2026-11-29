@@ -54,6 +54,7 @@ const apiNames = [
   'privacyMeasureExecution',
   'retailCustomerProfile',
   'searchLabels',
+  'sourceAdmissionSet',
   'sourceCounterpartyAdmission',
   'sourcePartySearch',
   'sourcePersonAdmission',
@@ -85,6 +86,14 @@ void literalTypeProof;
 
 it('aggregates every governed read and search API beside readiness', () => {
   expect(Object.keys(partyRegistryApi.groups).toSorted()).toEqual(apiNames);
+  const { sourceAdmissionSet, sourceCounterpartyAdmission } = partyRegistryApi.groups;
+  expect(Object.keys(sourceAdmissionSet.endpoints)).toEqual(['execute']);
+  expect(sourceAdmissionSet.endpoints.execute).toMatchObject({ method: 'POST', path: '/reads/source-admission-set' });
+  expect(Object.keys(sourceCounterpartyAdmission.endpoints)).toEqual(['execute']);
+  expect(sourceCounterpartyAdmission.endpoints.execute).toMatchObject({
+    method: 'POST',
+    path: '/reads/source-counterparty-admission',
+  });
   // addHttpApi merges group annotations but retains the original endpoint objects.
   expect(partyRegistryApi.groups.ownerActionApprovals.endpoints).toBe(
     OwnerActionApprovalApi.groups.ownerActionApprovals.endpoints,

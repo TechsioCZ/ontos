@@ -548,6 +548,9 @@ importers:
       '@app/merchandise':
         specifier: workspace:*
         version: link:../verticals/merchandise
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../packages/pricing-contracts
       '@effect/platform-node':
         specifier: 4.0.7
         version: 4.0.7(effect@4.0.7)(redis@6.3.0(@opentelemetry/api@1.9.1))
@@ -3313,6 +3316,9 @@ importers:
       '@app/admin-ui':
         specifier: workspace:*
         version: link:../../packages/admin-ui
+      '@app/catalog':
+        specifier: workspace:*
+        version: link:../catalog
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -3322,15 +3328,27 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
+      '@app/inventory':
+        specifier: workspace:*
+        version: link:../inventory
       '@app/party-registry':
         specifier: workspace:*
         version: link:../party-registry
       '@app/party-registry-contracts':
         specifier: workspace:*
         version: link:../../packages/party-registry-contracts
+      '@app/pricing':
+        specifier: workspace:*
+        version: link:../pricing
+      '@app/pricing-contracts':
+        specifier: workspace:*
+        version: link:../../packages/pricing-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
+      '@app/symmy-integration':
+        specifier: workspace:*
+        version: link:../symmy-integration
       '@app/tagging':
         specifier: workspace:*
         version: link:../tagging

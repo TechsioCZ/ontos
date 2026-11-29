@@ -8,6 +8,8 @@ import { executeSourcePersonAdmissionWithAuthorization } from '@app/party-regist
 import {
   SourceAdmissionSetRequestSchema,
   SourceAdmissionSetResponseSchema,
+} from '@app/party-registry/apis/source-admission-set';
+import {
   SourceCounterpartyAdmissionResponseSchema,
   SourceCounterpartyAdmissionRequestSchema,
 } from '@app/party-registry/apis/source-counterparty-admission';
@@ -19,10 +21,8 @@ import type {
   SourcePersonAdmissionRequest,
   SourcePersonAdmissionResponse,
 } from '@app/party-registry/apis/source-person-admission';
-import {
-  executeSourceAdmissionSetWithAuthorization,
-  executeSourceCounterpartyAdmissionWithAuthorization,
-} from '@app/party-registry/apis/source-counterparty-admission/client';
+import { executeSourceAdmissionSetWithAuthorization } from '@app/party-registry/apis/source-admission-set/client';
+import { executeSourceCounterpartyAdmissionWithAuthorization } from '@app/party-registry/apis/source-counterparty-admission/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { Context, Crypto, Effect, Layer, Schema } from 'effect';
 import type {

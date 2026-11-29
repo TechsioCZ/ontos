@@ -1,4 +1,4 @@
-import { Cause, Duration, Effect, Exit, Fiber, Option, Result, Schema } from 'effect';
+import { Cause, Clock, Duration, Effect, Exit, Option, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -38,6 +38,7 @@ import {
 } from '../../src/actions/errors.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { computeActionRequestHash } from '../../src/actions/canonical-value-hash.ts';
+import { makeActiveApplicationCompositionService } from '../../src/modules/active-application-composition.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { bindAccessGate } from '../../src/operations/access-gate.ts';
 import type { AccessEnforcementPorts, BoundAccessGate } from '../../src/operations/access-gate.ts';
@@ -391,18 +392,27 @@ const scriptedFence = (refusals: readonly ActionPermissionCheckError[]) => {
   };
 };
 
-const harnessWithFence = (
+const harnessWithFence = Effect.fnUntraced(function* harnessWithFence(
   subject: ReturnType<typeof fixture>,
   accessDecision: BoundAccessGate,
-  fence: ReturnType<typeof scriptedFence>,
-) =>
-  makeActionTestHarness({
+  fence = scriptedFence([]),
+) {
+  // Validate the stable fixture composition before virtual backoff can race its asynchronous digest deadline.
+  const snapshot = yield* subject.owner.snapshot;
+  return yield* makeActionTestHarness({
     accessDecision,
-    applicationComposition: subject.owner.applicationComposition,
+    applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
     expectedDeployment: subject.owner.expectedDeployment,
     lockAccessExecutionFence: fence.lock,
     ownerRegistration: subject.owner.ownerRegistration,
   });
+});
+
+// Advance virtual time when the runtime actually requests its backoff, not while it prepares an attempt.
+const withRetryClock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  TestClock.testClockWith((clock) =>
+    Effect.provideService(effect, Clock.Clock, { ...clock, sleep: (duration) => clock.adjust(duration) }),
+  );
 
 it.effect(
   'starts over when an access writer takes the fence before the owner transaction and runs the handler once',
@@ -412,18 +422,15 @@ it.effect(
       const subject = fixture();
       const fence = scriptedFence([accessFenceChanging(), accessFenceChanging()]);
       const harness = yield* harnessWithFence(subject, gate.bound, fence);
-      const running = yield* harness.runtime
-        .runAction({
+      const result = yield* withRetryClock(
+        harness.runtime.runAction({
           payload,
           principal,
           registration: subject.action,
           transport: { correlationId: 'writer-took-fence', idempotencyKey: 'writer-took-fence' },
-        })
-        .pipe(Effect.forkChild);
-      for (let step = 0; step < 8; step += 1) {
-        yield* TestClock.adjust('250 millis');
-      }
-      expect(yield* Fiber.join(running)).toEqual({ count: 2 });
+        }),
+      );
+      expect(result).toEqual({ count: 2 });
       expect(fence.locks()).toBe(3);
       expect(subject.writes).toEqual([[firstId, secondId]]);
       expect(harness.snapshot().committed).toHaveLength(1);
@@ -444,19 +451,16 @@ it.effect(
           gate.advanceRevision();
         }
       });
-      const harness = yield* harnessFor(subject, gate.bound);
-      const running = yield* harness.runtime
-        .runAction({
+      const harness = yield* harnessWithFence(subject, gate.bound);
+      const result = yield* withRetryClock(
+        harness.runtime.runAction({
           payload,
           principal,
           registration: subject.action,
           transport: { correlationId: 'writer-revision', idempotencyKey: 'writer-revision' },
-        })
-        .pipe(Effect.forkChild);
-      for (let step = 0; step < 8; step += 1) {
-        yield* TestClock.adjust('250 millis');
-      }
-      expect(yield* Fiber.join(running)).toEqual({ count: 2 });
+        }),
+      );
+      expect(result).toEqual({ count: 2 });
       expect(preparations).toBe(2);
       expect(subject.writes).toEqual([[firstId, secondId]]);
       expect(harness.snapshot().committed).toHaveLength(1);
@@ -499,18 +503,14 @@ it.effect('a writer that keeps the fence past the wait still fails closed with t
       canonicalGate({ prepared: true, readyWait: Duration.seconds(20) }).bound,
       held,
     );
-    const heldRun = yield* Effect.exit(
+    const heldExit = yield* withRetryClock(
       heldHarness.runtime.runAction({
         payload,
         principal,
         registration: heldSubject.action,
         transport: { correlationId: 'fence-held', idempotencyKey: 'fence-held' },
       }),
-    ).pipe(Effect.forkChild);
-    for (let step = 0; step < 90; step += 1) {
-      yield* TestClock.adjust('250 millis');
-    }
-    const heldExit = yield* Fiber.join(heldRun);
+    ).pipe(Effect.exit);
     expect(Schema.is(ActionPermissionCheckError)(failureOf(heldExit))).toBe(true);
     expect(held.locks()).toBeGreaterThan(10);
     expect(heldSubject.writes).toEqual([]);

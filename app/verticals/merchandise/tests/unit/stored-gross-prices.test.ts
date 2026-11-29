@@ -92,7 +92,7 @@ const storefrontOrder = (
   shippingMethod: 'ZASILKOVNA',
 });
 
-it.effect('a stored gross survives stock writes and a classification change, net included', () =>
+it.effect('a stock write preserves the stored gross; reclassification reprices it at the same net', () =>
   Effect.gen(function* storedGross() {
     const state = yield* bookIt;
     expect(productOf(state)).toMatchObject({ currentPriceMinor: 49_000, grossPriceMinor: 53_900 });
@@ -110,10 +110,10 @@ it.effect('a stored gross survives stock writes and a classification change, net
     );
     expect(productOf(reclassified.state)).toMatchObject({
       currentPriceMinor: 49_000,
-      grossPriceMinor: 53_900,
+      grossPriceMinor: 59_290,
       taxClassificationCode: 'cz.vat.standard',
     });
-    expect(grossOf(reclassified.state)).toBe(53_900);
+    expect(grossOf(reclassified.state)).toBe(59_290);
   }),
 );
 

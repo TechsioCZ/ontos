@@ -135,7 +135,18 @@ const catalogCategoryRows = [
   catalogCategoryRow('hidden', null, false),
   catalogCategoryRow('hidden-child', 'hidden'),
   catalogCategoryRow('a-root', null),
+  catalogCategoryRow('unstocked', null),
 ];
+const stockedCategoryPaths = [
+  { categoryId: 'b-child', path: null },
+  { categoryId: null, path: ['a-root'] },
+  { categoryId: 'hidden-child', path: null },
+];
+const isStockedPathsQuery = (sql: string) =>
+  sql.includes('from "demo_merchandise"."products"') &&
+  sql.includes(
+    'group by "demo_merchandise"."products"."category_id", "demo_merchandise"."products"."category_path_ids"',
+  );
 const catalogInvocation = (query: StorefrontCatalogQueryInput) => ({
   input: { view: { storefront: true, storefrontCatalog: Schema.decodeSync(StorefrontCatalogQuerySchema)(query) } },
   principal: catalogScope,
@@ -153,7 +164,7 @@ it('accepts explicit category-only and product modes through the public catalog 
 });
 
 it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
-  suite.effect('category-only governed reads execute no product SQL and preserve published navigation order', () =>
+  suite.effect('category-only reads return published stocked paths in order without paging products', () =>
     Effect.gen(function* categoryOnlyRead() {
       const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
       const harness = yield* makeReadTestHarness({
@@ -162,6 +173,9 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
           expect(scope).toEqual({ legalEntityId: catalogScope.legalEntityId, tenantId: catalogScope.tenantId });
           expect(params).toContain(catalogScope.tenantId);
           expect(params).toContain(catalogScope.legalEntityId);
+          if (isStockedPathsQuery(sql)) {
+            return Effect.succeed(stockedCategoryPaths);
+          }
           if (sql.includes('from "demo_merchandise"."catalog_heads"')) {
             return Effect.succeed([
               {
@@ -199,8 +213,9 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
         expect(result).not.toHaveProperty(key);
       }
       const { evidenceWrites, ownerQueries, stages } = harness.snapshot();
-      expect(ownerQueries).toHaveLength(2);
-      expect(ownerQueries.every(({ sql }) => !/products|product_variants|price_tiers/u.test(sql))).toBe(true);
+      expect(ownerQueries).toHaveLength(3);
+      expect(ownerQueries.filter(({ sql }) => isStockedPathsQuery(sql))).toHaveLength(1);
+      expect(ownerQueries.every(({ sql }) => !sql.includes('count(*)::int'))).toBe(true);
       expect(evidenceWrites).toBe(1);
       expect(stages).toContain('result_decoded');
     }),
@@ -212,6 +227,9 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
       const harness = yield* makeReadTestHarness({
         accessDecision: gate.bound,
         executeOwnerQuery: ({ sql }) => {
+          if (isStockedPathsQuery(sql)) {
+            return Effect.succeed(stockedCategoryPaths);
+          }
           if (sql.includes('from "demo_merchandise"."products"')) {
             expect(sql).toContain('count(*)::int');
             expect(sql).toContain('"demo_merchandise"."price_tiers"');
@@ -266,7 +284,7 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
         });
         expect(result.categories?.map((category) => category.id)).toEqual(['z-root', 'b-child', 'a-root']);
       }
-      expect(harness.snapshot().ownerQueries).toHaveLength(4);
+      expect(harness.snapshot().ownerQueries).toHaveLength(6);
     }),
   );
 

@@ -74,10 +74,9 @@ import { recordRetentionExceptionAction } from './src/actions/record-retention-e
 import { ResponsibilityAssignmentsApi } from './shared/apis/responsibility-assignments.ts';
 import { RetentionRulesApi } from './shared/apis/retention-rules.ts';
 import { SourceProcessingEligibilityApi } from '@app/privacy-contracts/source-processing-eligibility';
-import {
-  sourceProcessingEligibilityRead,
-  sourceProcessingEligibilitySetRead,
-} from './src/api/source-processing-eligibility.read.ts';
+import { sourceProcessingEligibilityRead } from './src/api/source-processing-eligibility.read.ts';
+import { SourceProcessingEligibilitySetApi } from '@app/privacy-contracts/source-processing-eligibility-set';
+import { sourceProcessingEligibilitySetRead } from './src/api/source-processing-eligibility-set.read.ts';
 import { transitionProcessingActivityAction } from './src/actions/transition-processing-activity.action.ts';
 import { updateDsrCaseAction } from './src/actions/update-dsr-case.action.ts';
 import { upsertDsrOwnerTaskAction } from './src/actions/upsert-dsr-owner-task.action.ts';
@@ -190,6 +189,7 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'responsibility-assignments': ResponsibilityAssignmentsApi,
       'retention-rules': RetentionRulesApi,
       'source-processing-eligibility': SourceProcessingEligibilityApi,
+      'source-processing-eligibility-set': SourceProcessingEligibilitySetApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
@@ -231,14 +231,14 @@ export const privacyRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: recordOwnerExecutionOutcomeAction,
       },
       {
-        apiKey: 'source-processing-eligibility',
-        operationKey: 'sourceProcessingEligibility.execute',
-        registration: sourceProcessingEligibilityRead,
+        apiKey: 'source-processing-eligibility-set',
+        operationKey: 'sourceProcessingEligibilitySet.execute',
+        registration: sourceProcessingEligibilitySetRead,
       },
       {
         apiKey: 'source-processing-eligibility',
-        operationKey: 'sourceProcessingEligibility.executeSet',
-        registration: sourceProcessingEligibilitySetRead,
+        operationKey: 'sourceProcessingEligibility.execute',
+        registration: sourceProcessingEligibilityRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],

@@ -18,8 +18,6 @@ import { Config, Crypto, DateTime, Effect, Option, Schema } from 'effect';
 import {
   SourceProcessingEligibilityRequestSchema,
   SourceProcessingEligibilityResponseSchema,
-  SourceProcessingEligibilitySetRequestSchema,
-  SourceProcessingEligibilitySetResponseSchema,
   CommunicationsSourceProcessingConsumerModule,
   SymmyCustomerSourceIntakeConsumerModule,
   SymmyCustomerSourceIntakeOperation,
@@ -27,10 +25,10 @@ import {
 import { SourceProcessingContextSchema } from '../../shared/domain/source-processing-context.ts';
 import type {
   SourceProcessingEligibilityRequest,
-  SourceProcessingEligibilitySetRequest,
   SourceProcessingNotEvaluatedCause,
   SourceProcessingEligibilityResponse,
 } from '@app/privacy-contracts/source-processing-eligibility';
+import type { SourceProcessingEligibilitySetRequest } from '@app/privacy-contracts/source-processing-eligibility-set';
 import type { SourceProcessingContext } from '../../shared/domain/source-processing-context.ts';
 import { AntiResurrectionProtectionSchema, assessAntiResurrection } from '../../shared/domain/anti-resurrection.ts';
 import type { AntiResurrectionProtection } from '../../shared/domain/anti-resurrection.ts';
@@ -961,7 +959,7 @@ export const runSourceProcessingEligibility = Effect.fn('Privacy.runSourceProces
 );
 
 /** The owner services both source processing reads evaluate against, in their one Read transaction. */
-const sourceProcessingEligibilityServices = Effect.fn('Privacy.sourceProcessingEligibilityServices')(
+export const sourceProcessingEligibilityServices = Effect.fn('Privacy.sourceProcessingEligibilityServices')(
   function* sourceServices(transaction: SourceTransaction, scope: OperationalScope) {
     yield* traceSourceStage('services-entered');
     const crypto = yield* Crypto.Crypto;
@@ -1097,56 +1095,8 @@ export const sourceProcessingEligibilityRead = defineRead(
   sourceProcessingEligibilityServices,
 );
 
-const sourceProcessingEligibilitySetEntrypoint = defineTenantModuleEntrypoint({
-  access: 'read',
-  authorization: { kind: 'protected' },
-  entrypointKey: sourceProcessingSetEntrypointKey,
-  moduleKey: privacyModuleKey,
-  role: 'api',
-});
-
-/**
- * The source-sync decisions of a set of exact requests in one governed call: a page of source customers asks once
- * instead of once per customer. Each request is evaluated by the single read's own body, for the same caller, in
- * request order and in the same Read transaction. It serves the source-sync path only: without a configured
- * source-sync policy it is unavailable, and its callers keep the single read for every other path.
- */
-export const sourceProcessingEligibilitySetRead = defineRead(
-  {
-    accessActor: {
-      callers: [partyRegistryAppId, commerceCustomerContextAppId],
-      reason: 'Party and customer-profile source reads check the current source-sync decisions of a whole source page',
-      subject: 'identity',
-      subjectWorkloads: [sourceProcessingWorkloadKey],
-    },
-    accessDeclaration: {
-      key: sourceProcessingSetDeclarationKey,
-      kind: 'read',
-      modes: ['run'],
-      placement: { group: 'processing-governance', level: 'extended' },
-      risk: 'sensitive',
-      selectors: [],
-    },
-    accessKind: 'detail',
-    accessWorkload: {
-      reason:
-        'Only explicitly enrolled source-processing machine workers may check their exact current Privacy context',
-      workloads: [sourceProcessingWorkloadKey],
-    },
-    entrypoint: sourceProcessingEligibilitySetEntrypoint,
-    evidencePolicy: {
-      captureMode: 'metadata_only',
-      policyKey: 'privacy.core.api.source-processing-eligibility-set.evidence.v1',
-    },
-    inputSchema: SourceProcessingEligibilitySetRequestSchema,
-    legalEntityScope: 'required',
-    owningModuleKey: privacyModuleKey,
-    policies: [],
-    readKey: sourceProcessingSetEntrypointKey,
-    resultSchema: SourceProcessingEligibilitySetResponseSchema,
-    schemaVersion: '1',
-  },
-  Effect.fn('Privacy.sourceProcessingEligibilitySetRead')(function* sourceSetRead(
+export const runSourceProcessingEligibilitySet = Effect.fn('Privacy.sourceProcessingEligibilitySetRead')(
+  function* sourceSetRead(
     input: SourceProcessingEligibilitySetRequest,
     context: ReadHandlerContext<SourceProcessingEligibilityServices>,
   ) {
@@ -1159,6 +1109,5 @@ export const sourceProcessingEligibilitySetRead = defineRead(
       { concurrency: 1 },
     );
     return { evidence: { resultCount: decisions.length }, result: { decisions } };
-  }),
-  sourceProcessingEligibilityServices,
+  },
 );

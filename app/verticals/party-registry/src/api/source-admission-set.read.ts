@@ -2,14 +2,14 @@
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect } from 'effect';
 import type { ReadHandlerContext } from '@app/core-runtime';
-import type { SourceAdmissionSetRequest } from '../../shared/apis/source-counterparty-admission.ts';
+import type { SourceAdmissionSetRequest } from '../../shared/apis/source-admission-set.ts';
 import { readSourceAdmissionSet } from '../services/source-admission-set.service.ts';
 import { withPartyClientSourcePrivacyRequirement } from '../services/party-client-source-privacy.service.ts';
 import { readUnavailable } from './read-outcome.ts';
 import {
   SourceAdmissionSetRequestSchema,
   SourceAdmissionSetResponseSchema,
-} from '../../shared/apis/source-counterparty-admission.ts';
+} from '../../shared/apis/source-admission-set.ts';
 
 const sourceAdmissionSetEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',

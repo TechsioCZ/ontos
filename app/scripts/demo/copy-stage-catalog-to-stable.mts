@@ -18,7 +18,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Duration, Effect, Redacted, Schema } from 'effect';
+import { Duration, Effect, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { connectSeedClient } from './seed-client.mts';
 import { MediaRequestSchema, MediaResponseSchema } from '../../verticals/merchandise/shared/apis/media.ts';
@@ -117,7 +117,7 @@ const makeClient = (label, connect) => {
     Effect.gen(function* run() {
       for (let attempt = 1; ; attempt += 1) {
         const r = yield* ensure.pipe(Effect.flatMap(f), Effect.result);
-        if (r._tag === 'Success') {
+        if (Result.isSuccess(r)) {
           return r.success;
         }
         if (
@@ -292,7 +292,7 @@ const program = Effect.gen(function* program() {
           expectedRevision: revision,
         })
         .pipe(Effect.result);
-      if (r._tag === 'Failure' && command.slug !== c.slug) {
+      if (Result.isFailure(r) && command.slug !== c.slug) {
         // A repaired slug may meet an existing one; the category id keeps it unique.
         revision = (yield* target.read({ limit: 0, summary: true })).revision;
         r = yield* target
@@ -302,7 +302,7 @@ const program = Effect.gen(function* program() {
           })
           .pipe(Effect.result);
       }
-      if (r._tag === 'Success') {
+      if (Result.isSuccess(r)) {
         revision = r.success.revision;
         catOk += 1;
         have.add(c.id);
@@ -348,7 +348,7 @@ const program = Effect.gen(function* program() {
               expectedRevision: revision,
             })
             .pipe(Effect.result);
-          if (u._tag === 'Success') {
+          if (Result.isSuccess(u)) {
             revision = u.success.revision;
             log('product category linked', p.sku, p.categoryId);
           } else {
@@ -405,7 +405,7 @@ const program = Effect.gen(function* program() {
       const r = yield* target
         .call('/merchandise/actions/apply-command', ApplyCommandPayloadSchema, { command, expectedRevision: revision })
         .pipe(Effect.result);
-      if (r._tag === 'Success') {
+      if (Result.isSuccess(r)) {
         revision = r.success.revision;
         ok += 1;
         existing.set(p.sku.trim().toLowerCase(), r.success.entityIds?.[0]);
@@ -448,13 +448,13 @@ const program = Effect.gen(function* program() {
             expectedRevision: revision,
           })
           .pipe(Effect.result);
-        const reason = r._tag === 'Failure' ? reasonOf(r.failure) : '';
-        if (r._tag === 'Success' || attempt >= 4 || !/HTTP 409/u.test(reason) || /lifecycle_conflict/u.test(reason)) {
+        const reason = Result.isFailure(r) ? reasonOf(r.failure) : '';
+        if (Result.isSuccess(r) || attempt >= 4 || !/HTTP 409/u.test(reason) || /lifecycle_conflict/u.test(reason)) {
           break;
         }
         revision = (yield* target.read({ limit: 0, summary: true })).revision;
       }
-      if (r._tag === 'Success') {
+      if (Result.isSuccess(r)) {
         revision = r.success.revision;
         ok += 1;
       } else {
@@ -490,7 +490,7 @@ const program = Effect.gen(function* program() {
           const r = yield* target
             .call(path, schema, { command, expectedRevision: revision }, result)
             .pipe(Effect.result);
-          if (r._tag === 'Success') {
+          if (Result.isSuccess(r)) {
             ({ revision } = r.success);
             return r;
           }
@@ -531,7 +531,7 @@ const program = Effect.gen(function* program() {
               return Buffer.from(await r.arrayBuffer());
             },
           }).pipe(Effect.result);
-          if (bytes._tag === 'Failure') {
+          if (Result.isFailure(bytes)) {
             log('photo read fail', p.sku, id, reasonOf(bytes.failure).slice(0, 200));
             continue;
           }
@@ -539,11 +539,11 @@ const program = Effect.gen(function* program() {
             _tag: 'Upload',
             image: { filename: `${id}.jpg`, full: { contentBase64: bytes.success.toString('base64') } },
           });
-          if (u._tag === 'Success' && u.success.image) {
+          if (Result.isSuccess(u) && u.success.image) {
             uploaded.push(u.success.image);
             mapping.set(ref, u.success.image);
           } else {
-            log('photo upload fail', p.sku, id, u._tag === 'Failure' ? reasonOf(u.failure).slice(0, 300) : 'no image');
+            log('photo upload fail', p.sku, id, Result.isFailure(u) ? reasonOf(u.failure).slice(0, 300) : 'no image');
           }
         }
         if (uploaded.length === 0) {
@@ -551,7 +551,7 @@ const program = Effect.gen(function* program() {
           return mapping;
         }
         const s = yield* imageCall(t.id, { _tag: 'Set', images: uploaded });
-        if (s._tag === 'Success') {
+        if (Result.isSuccess(s)) {
           done += 1;
         } else {
           fail += 1;
@@ -584,17 +584,18 @@ const program = Effect.gen(function* program() {
           }
           const label = variant.sku ?? variant.id;
           const bytes = yield* source.media(p.id, ref).pipe(Effect.result);
-          if (bytes._tag === 'Failure') {
+          if (Result.isFailure(bytes)) {
             log('variant photo read fail', p.sku, label, reasonOf(bytes.failure).slice(0, 200));
             continue;
           }
           const { contentBase64, mimeType } = bytes.success;
           const filename = `${ref.slice('media:'.length)}.${mimeType.slice('image/'.length)}`;
           const staged = yield* imageCall(t.id, { _tag: 'Stage', image: { filename, full: { contentBase64 } } });
-          if (staged._tag === 'Success' && staged.success.image) {
+          if (Result.isSuccess(staged) && staged.success.image) {
             mapping.set(ref, staged.success.image);
           } else {
-            log('variant photo upload fail', p.sku, label, reasonOf(staged.failure ?? 'no image').slice(0, 300));
+            const failure = Result.isFailure(staged) ? staged.failure : undefined;
+            log('variant photo upload fail', p.sku, label, reasonOf(failure ?? 'no image').slice(0, 300));
           }
         }
         const next = variants.map((variant) => {
@@ -612,7 +613,7 @@ const program = Effect.gen(function* program() {
           id: t.id,
           patch: { variants: next },
         });
-        if (u._tag === 'Success') {
+        if (Result.isSuccess(u)) {
           variantsDone += 1;
         } else {
           variantsFail += 1;

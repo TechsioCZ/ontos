@@ -45,7 +45,17 @@ const salesInsightsAppId = 'sales-insights';
 const sourceImportSlug = 'import-source-catalog';
 const categoryCommandTag = 'CreateCategory';
 const manageCatalogSlug = 'manage-catalog';
-const sourceImportCommands = ['ChangeProductImages', categoryCommandTag, 'CreateProduct'];
+const sourceUpsertTag = 'UpsertSourceProduct';
+const sourceUpsert = {
+  _tag: sourceUpsertTag,
+  catalogProductId: 'catalog-product',
+  erpCode: 'ERP-01',
+  lifecycle: 'ACTIVE',
+  name: 'Imported product',
+  sourceRecordId: 'source-product',
+  variants: [{ catalogVariantId: 'catalog-variant', sku: 'ERP-01' }],
+} satisfies (typeof ImportSourceCatalogPayloadSchema.Encoded)['command'];
+const sourceImportCommands = ['ChangeProductImages', categoryCommandTag, 'CreateProduct', sourceUpsertTag];
 const isSourceImportCommand = Schema.is(
   Schema.Struct({
     _tag: Schema.Union(ImportSourceCatalogPayloadSchema.fields.command.members.map((member) => member.fields._tag)),
@@ -344,7 +354,7 @@ for (const { appId, cases, manifest } of splitOwners) {
     }
     const { commandActions } = derived.contribution;
     if (appId === 'merchandise') {
-      // The source-only contract accepts these three tags too, but never order, price or AI-decision commands.
+      // The source contract shares three tags and exclusively owns the upsert; never order, price or AI decisions.
       expect(
         Object.entries(commandActions ?? {})
           .filter(([, slugs]) => slugs.includes(sourceImportSlug))
@@ -380,6 +390,48 @@ for (const { appId, cases, manifest } of splitOwners) {
     }
   });
 }
+
+it.effect('source upserts have one owner, no MCP tool, and no legacy or catalog HTTP authority', () =>
+  Effect.scoped(
+    Effect.gen(function* sourceUpsertAuthority() {
+      const manifest = merchandiseManifest;
+      const derived = deriveOntosMcpContribution({
+        actions: manifest.publicSurface.actions,
+        api: manifest.publicSurface.api,
+        appId: 'merchandise',
+        authored: manifest.publicSurface.mcp,
+        moduleId: manifest.module.id,
+      });
+      if (derived === undefined) {
+        expect.unreachable(expectedContribution);
+      }
+      const { commandActions } = derived.contribution;
+      expect(commandActions?.[sourceUpsertTag]).toEqual([sourceImportSlug]);
+      expect(commandActionSlugOf(commandActions, sourceUpsertTag)).toBe(sourceImportSlug);
+      expect(isProposableModuleCommand(commandActions, createSlug, sourceUpsert)).toBe(false);
+      expect(isProposableModuleCommand(commandActions, manageCatalogSlug, sourceUpsert)).toBe(false);
+      const catalog = yield* Schema.decodeEffect(OntosMcpToolCatalogJsonSchema)(derived.toolCatalog);
+      expect(catalog.tools.some(({ invoke }) => invoke.commandTag === sourceUpsertTag)).toBe(false);
+      expect(catalog.tools.some(({ invoke }) => invoke.path === `/merchandise/actions/${sourceImportSlug}`)).toBe(
+        false,
+      );
+
+      yield* Schema.decodeUnknownEffect(ImportSourceCatalogPayloadSchema)({
+        command: sourceUpsert,
+        expectedRevision: 1,
+        sourceRequestDigest: 'a'.repeat(64),
+      });
+      const { harness, request, writes } = yield* merchandiseFixture();
+      for (const slug of [createSlug, manageCatalogSlug]) {
+        const response = yield* request(`/merchandise/actions/${slug}`, sourceUpsert, `source-upsert-via-${slug}`);
+        expect(response.status).toBe(400);
+      }
+      expect(harness.snapshot().invocations).toEqual([]);
+      expect(harness.snapshot().committed).toEqual([]);
+      expect(writes).toEqual([]);
+    }),
+  ),
+);
 
 it('work tasks keeps every command on its unsplit apply-command', () => {
   const manifest = workTasksManifest;

@@ -242,7 +242,7 @@ it.live(
       yield* networkIdle;
       expect(reads).toHaveLength(1);
       expect(reads[0]).toEqual({
-        view: { categoryTrails: true, ordersLimit: 0, productId: product.id },
+        view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: product.id },
       });
       const cached = productDetailData.snapshot(input);
       expect(cached.state).toBe('ready');
@@ -325,7 +325,9 @@ it.live.each([false, true])(
         const warming = yield* preloadProductDetails(context, 7, rows).pipe(Effect.forkChild);
         if (overtake) {
           yield* Deferred.await(secondDelivered);
-          expect(reads).toEqual([{ view: { categoryTrails: true, ordersLimit: 0, productId: second.id } }]);
+          expect(reads).toEqual([
+            { view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: second.id } },
+          ]);
         }
         yield* Deferred.succeed(release, true);
         if (firstRead !== undefined) {
@@ -333,7 +335,9 @@ it.live.each([false, true])(
         }
         yield* Fiber.join(warming);
         yield* networkIdle;
-        const expected = final.map((row) => ({ view: { categoryTrails: true, ordersLimit: 0, productId: row.id } }));
+        const expected = final.map((row) => ({
+          view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: row.id },
+        }));
         expect(reads).toHaveLength(expected.length);
         expect(reads).toEqual(expect.arrayContaining(expected));
         expect(currentProductRows(table, products)).toEqual(final);
@@ -360,7 +364,7 @@ it.live('warming preserves read-only capabilities without requesting mutations o
     expect(detail.response.canManageMarkets).toBe(false);
     expect(detail.response.productMarkets).toEqual([]);
     expect(reads[0]).toEqual({
-      view: { categoryTrails: true, ordersLimit: 0, productId: product.id },
+      view: { categoryTrails: true, movementsLimit: 50, ordersLimit: 0, productId: product.id },
     });
     yield* networkIdle;
     expect(reads).toHaveLength(1);

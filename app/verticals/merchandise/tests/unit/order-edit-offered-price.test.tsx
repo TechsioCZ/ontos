@@ -35,6 +35,7 @@ import { mountInRoute } from '../support/module-ui.ts';
 let currentProduct: ProductRecord | null = null;
 const commands: (typeof ManageCatalogPayloadSchema.Encoded)[] = [];
 let refusalsRemaining = 0;
+let searchReads = 0;
 
 const opened = '2026-10-15T10:00:00.000Z';
 
@@ -128,8 +129,11 @@ const network = browserNetwork(
     OwnerRecordsApi,
     HttpApiBuilder.group(OwnerRecordsApi, 'records', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.sync(() =>
-          Schema.decodeUnknownSync(RecordsResponseSchema)({
+        Effect.sync(() => {
+          if (payload.view?.summary === true) {
+            searchReads += 1;
+          }
+          return Schema.decodeUnknownSync(RecordsResponseSchema)({
             actorPrincipalRef: {
               principalId: '20000000-0000-4000-8000-000000000002',
               tenantId: '20000000-0000-4000-8000-000000000001',
@@ -149,8 +153,8 @@ const network = browserNetwork(
                 ? []
                 : [Schema.encodeSync(ProductRecordSchema)(currentProduct)],
             revision: 8,
-          }),
-        ),
+          });
+        }),
       ),
     ),
   ),
@@ -180,7 +184,11 @@ const beansOption = () =>
   );
 const pickProduct = Effect.gen(function* pickBeans() {
   const input = Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>('[role="combobox"]')));
+  const before = searchReads;
   yield* acted(() => input.click());
+  // Reopening keeps the previous matches until the new search returns, even if the price has changed.
+  yield* waitUntil(() => input.getAttribute('aria-expanded') === 'true' && searchReads > before);
+  yield* networkIdle;
   yield* waitUntil(() => beansOption() !== undefined);
   const option = Option.getOrThrow(Option.fromUndefinedOr(beansOption()));
   yield* click(option);

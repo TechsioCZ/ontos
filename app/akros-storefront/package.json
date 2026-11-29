@@ -31,6 +31,7 @@
   },
   "dependencies": {
     "@app/merchandise": "workspace:*",
+    "@app/pricing-contracts": "workspace:*",
     "@effect/platform-node": "4.0.7",
     "@ontos/storefront-runtime": "workspace:*",
     "@techsio/ui-kit": "catalog:",

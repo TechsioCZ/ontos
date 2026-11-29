@@ -2,7 +2,15 @@
 // The open order across a failed reload: the real `useOrderDetail`, strict stores and generated records client
 // call the owner API and Shell gateway issuer served in process. A failed reload keeps the detail and its edit
 // form mounted with the unsaved draft and reports the failure; a first read that fails or a denied one shows no order.
-import { acted, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import {
+  acted,
+  passFakeTime,
+  settle,
+  settleOnFakeTimers,
+  text,
+  unmountAll,
+  waitUntil,
+} from '@app/admin-ui/testing/module-ui';
 import {
   browserNetwork,
   networkIdle,
@@ -13,7 +21,7 @@ import {
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { pageDataPending, pageDataScopeKey } from '@app/shared-contracts/page-data';
 import { Effect, Schema } from 'effect';
-import { afterEach, beforeEach, expect, it } from 'effect-rstest';
+import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { createElement, useEffect, useState, useSyncExternalStore } from 'react';
 import {
   OrderSchema,
@@ -100,12 +108,18 @@ const denied = Schema.decodeSync(RecordsForbiddenProblemSchema)({
 const source = { legalEntityId: context.legalEntityId, query: firstOrdersPage(2), scope };
 
 type RecordsProblem = typeof unavailable | typeof denied;
+let readsById = 0;
 let answer: Effect.Effect<RecordsResponse, RecordsProblem> = Effect.succeed(recordsOf('', 0));
 
 const OwnerRecordsApi = RecordsApi.prefix('/merchandise-api');
 const owner = HttpApiBuilder.group(OwnerRecordsApi, 'records', (group) =>
   group.handle('execute', ({ payload: { view } }) =>
-    Effect.suspend(() => answer).pipe(
+    Effect.suspend(() => {
+      if (view?.orderId === 'order-1') {
+        readsById += 1;
+      }
+      return answer;
+    }).pipe(
       Effect.map((records) =>
         view?.productId !== undefined || view?.productIds !== undefined
           ? { ...records, orders: [], products: [product] }
@@ -165,10 +179,11 @@ const open = Effect.gen(function* openOrder() {
 });
 
 /** A write settles: the list and the detail read again. */
-const reload = acted(() => {
-  ordersPageData.invalidate();
-  orderDetailData.invalidate();
-});
+const reload = (settled = settle) =>
+  acted(() => {
+    ordersPageData.invalidate();
+    orderDetailData.invalidate();
+  }, settled);
 
 beforeEach(() => {
   orderDetailData.invalidate();
@@ -178,7 +193,10 @@ beforeEach(() => {
   typeDraft = null;
 });
 
-afterEach(unmountAll);
+afterEach(() => {
+  rstest.useRealTimers();
+  unmountAll();
+});
 
 it.live('a failed reload keeps the order and its edit draft on screen and reports it; a retry clears it', () =>
   Effect.gen(function* failedReload() {
@@ -188,8 +206,14 @@ it.live('a failed reload keeps the order and its edit draft on screen and report
     yield* acted(() => typeDraft?.('rozepsaná poznámka'));
 
     refuse(unavailable);
+    const initialReads = readsById;
     shown.length = 0;
-    yield* reload;
+    rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    yield* reload(settleOnFakeTimers);
+    yield* networkIdle;
+    yield* passFakeTime('30 seconds', { between: networkIdle });
+    expect(readsById - initialReads).toBe(7);
+    rstest.useRealTimers();
     yield* waitUntil(() => shown.at(-1) === 'ready:před změnou:failed');
     yield* networkIdle;
     expect(shown.filter((state) => !state.startsWith('ready:'))).toEqual([]);
@@ -197,7 +221,7 @@ it.live('a failed reload keeps the order and its edit draft on screen and report
     expect(text()).toBe('rozepsaná poznámka');
 
     serve('po změně', 8);
-    yield* reload;
+    yield* reload();
     yield* waitUntil(() => shown.at(-1) === 'ready:po změně:current');
     yield* networkIdle;
     expect(mounts).toBe(1);
@@ -211,7 +235,7 @@ it.live('a denied reload drops the shown order at once', () =>
     yield* open;
     yield* waitUntil(() => shown.at(-1) === 'ready:před změnou:current');
     refuse(denied);
-    yield* reload;
+    yield* reload();
     yield* waitUntil(() => shown.at(-1) === 'error');
     yield* networkIdle;
     expect(text()).toBe('');

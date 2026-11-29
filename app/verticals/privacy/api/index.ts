@@ -110,6 +110,7 @@ import { recordRetentionExceptionActionApiLive } from './record-retention-except
 import { responsibilityAssignmentsReadApiLive } from './responsibility-assignments-read-server.ts';
 import { retentionRulesReadApiLive } from './retention-rules-read-server.ts';
 import { sourceProcessingEligibilityReadApiLive } from './source-processing-eligibility-read-server.ts';
+import { sourceProcessingEligibilitySetReadApiLive } from './source-processing-eligibility-set-read-server.ts';
 import { transitionProcessingActivityActionApiLive } from './transition-processing-activity-action-server.ts';
 import { updateDsrCaseActionApiLive } from './update-dsr-case-action-server.ts';
 import { upsertDsrOwnerTaskActionApiLive } from './upsert-dsr-owner-task-action-server.ts';
@@ -418,6 +419,7 @@ export const makePrivacyApiRuntime = (
     responsibilityAssignmentsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     retentionRulesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceProcessingEligibilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    sourceProcessingEligibilitySetReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     transitionProcessingActivityActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     updateDsrCaseActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     upsertDsrOwnerTaskActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

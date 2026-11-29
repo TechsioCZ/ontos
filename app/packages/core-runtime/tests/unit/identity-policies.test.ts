@@ -129,9 +129,7 @@ it.layer(NodeServices.layer)((suite) => {
             .toSorted((left, right) => left.name.localeCompare(right.name));
         });
         const preExtraction = yield* corePolicies('20261024223832_gateway-identity-attestation');
-        // Keep the historical policies exact while including the current intent and prepared-authority policies, and
-        // the runtime's read-only policy on the drain abandonment ledger.
-        const current = yield* corePolicies('20261114011916_application-composition-drain-abandonment');
+        const current = yield* corePolicies('20261127210000_main-tenant-themes-convergence');
         const actual = [
           ...Object.values(coreDatabaseSchema).flatMap((table) =>
             getTableConfig(table).policies.map((policy) => renderPolicy({ policy, table })),

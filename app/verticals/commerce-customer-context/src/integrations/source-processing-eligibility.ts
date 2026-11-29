@@ -2,13 +2,11 @@ import type { OperationalScope } from '@app/core-runtime';
 import {
   SourceProcessingEligibilityResponseSchema,
   SourceProcessingEligibilityRequestSchema,
-  SourceProcessingEligibilitySetResponseSchema,
 } from '@app/privacy-contracts/source-processing-eligibility';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
-import {
-  executeSourceProcessingEligibilitySetWithAuthorization,
-  executeSourceProcessingEligibilityWithAuthorization,
-} from '@app/privacy-contracts/source-processing-eligibility/client';
+import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility/client';
+import { SourceProcessingEligibilitySetResponseSchema } from '@app/privacy-contracts/source-processing-eligibility-set';
+import { executeSourceProcessingEligibilitySetWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility-set/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { Context, Crypto, DateTime, Effect, Layer, Schema } from 'effect';
 import { sourceSyncProcessingSelected, requireSourceSyncProcessingPermit } from './source-sync-processing.ts';

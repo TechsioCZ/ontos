@@ -482,7 +482,7 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
     }),
   );
 
-  suite.effect('a product with variants shows its lowest variant price as such, unmoved by the product net price', () =>
+  suite.effect('a product with variants shows its lowest gross and directs price edits to the variants', () =>
     Effect.gen(function* fromVariants() {
       // Its variants sell at 2,40 and 2,60 Kč net (2,90 and 3,15 Kč stored with VAT); the 9,99 Kč on the product
       // itself is never what it sells at.
@@ -491,12 +491,11 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
         ['v2', 260, 315],
       ]);
       yield* Effect.promise(mount);
-      expect(text()).toContain('Cena s DPH od (nejnižší cena varianty, Kč)');
+      expect(text()).toContain('Cena od (s DPH, nejnižší cena varianty, Kč)');
       expect(fieldById('detail-price-gross').value.replaceAll('\u00A0', ' ')).toBe('2,90 Kč');
-      // The product's own net price does not change what its variants sell at: no preview of a product-level gross,
-      // and no sentence about one.
-      yield* Effect.promise(() => typeInto('detail-price', '2'));
-      expect(fieldById('detail-price-gross').value.replaceAll('\u00A0', ' ')).toBe('2,90 Kč');
+      expect(fieldById('detail-price-gross').disabled).toBe(true);
+      expect(document.querySelector('#detail-price')).toBeNull();
+      expect(text()).toContain('Ceny se nastavují u variant na záložce Varianty a ceny.');
       expect(text()).not.toContain('Cena s DPH po uložení (náhled, Kč)');
       expect(text()).not.toContain('nová cena bez DPH uloží novou cenu s DPH');
     }),
@@ -506,7 +505,7 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
     Effect.gen(function* noVariantGross() {
       shown = withVariants([['v1', 240, undefined]]);
       yield* Effect.promise(mount);
-      expect(text()).toContain('Cena s DPH od (nejnižší cena varianty, Kč)');
+      expect(text()).toContain('Cena od (s DPH, nejnižší cena varianty, Kč)');
       expect(fieldById('detail-price-gross').value).toBe('není nastaveno');
     }),
   );

@@ -16,10 +16,8 @@ import { executeOrganizationBusinessApplicabilityWithAuthorization } from '@app/
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { readScopedCurrentActionInvocation, requireModuleOperation } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor, ScopedCurrentActionInvocationFact } from '@app/core-runtime';
-import {
-  executeSourceProcessingEligibilitySetWithAuthorization,
-  executeSourceProcessingEligibilityWithAuthorization,
-} from '@app/privacy-contracts/source-processing-eligibility/client';
+import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility/client';
+import { executeSourceProcessingEligibilitySetWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility-set/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 import {
