@@ -6,7 +6,8 @@ Mechanics of the `commerce-storefront-api` channel edge. Boundaries are owned by
 
 **Status: everything here is target design unless marked _Implemented_** (design accepted, open
 domain decisions in ADR-0033). Published routes: `GET /storefront/v1/context`, and for a signed-in
-Retail customer the profile, saved address reads and the seven saved address changes under
+Retail customer [`GET /storefront/v1/me`](#signed-in-customers-profiles) and the profile, saved
+address reads and the seven saved address changes under
 `/storefront/v1/retail-profiles/{profileId}`. The versioned record of them is
 `packages/commerce-storefront-api-contracts/src/route-inventory.ts`.
 Shell's side of [Storefront Client identity](#storefront-client-identity) is _Implemented_.
@@ -346,6 +347,40 @@ channel, so owners cannot restrict it to the edge's routes: an edge holding a li
 credential can invoke whatever that customer may do on a granted audience. Per-issuance session
 verification, per-Tenant audience grants and single-use short-lived assertions bound this. A
 channel-actor claim would need a new assertion shape and owner admission and is not specified.
+
+### Signed-in customer's profiles
+
+_Implemented_. `GET /storefront/v1/me` (route `me.read`, `B2C` only) is how a storefront learns the
+`profileId` of its signed-in customer. It takes no selector and answers
+`{ "retailProfiles": [{ "profileId", "state" }] }` from one owner call,
+`commerce.customer-context.api.portal-access-subjects`, which states nothing either: the customer
+Principal, Tenant and Selling Legal Entity of the assertion decide. The edge chooses no default
+among several, caches nothing and completes nothing. Counterparty subjects have no owner answer yet,
+so `B2B` is refused as a Channel the route does not declare.
+
+The owner rule ([Retail catalog](../../verticals/commerce-customer-context/shared/domain/profile-contracts.ts)):
+
+- the Retail portal role must open `commerce.customer-context.portal-access-subjects.read`;
+- a profile is listed only with the Principal's own `ACTIVE` binding holding a Current
+  `retail.profile.read` grant. A binding is not a grant (#325), and the same code already decides the
+  reads that resolve one's own binding. A customer holding only other grants on a profile is not told
+  its identifier here;
+- `SUSPENDED` and `ARCHIVED` profiles are listed with that state, as the profile read answers them;
+- while any `ACTIVE` binding of the Principal in that company points to a profile in an open
+  reconciliation case, the whole answer is `PROFILE_RECONCILIATION_REQUIRED` (409): no other profile
+  is offered in its place (#327, #1419). The per-profile routes refuse such a profile too, as
+  `PROFILE_ACCESS_DENIED`, because the owner gate denies before their Read answers.
+
+| Customer in the token's company                                 | Answer                      |
+| --------------------------------------------------------------- | --------------------------- |
+| Admitted by Shell, no profile that qualifies                    | 200 with an empty list      |
+| Not admitted: no portal access there, or no Principal in Tenant | 403 `PROFILE_ACCESS_DENIED` |
+| Admitted by Shell, portal role without the capability above     | 403 `PROFILE_ACCESS_DENIED` |
+| Owner or an authority unreadable                                | 503, never an empty list    |
+
+Shell admits a customer to a company only while the customer holds access there. Revoking the last
+binding through the owner's Action ends that access, so the next answer is the 403, not an empty
+list.
 
 ### Owner calls that cross a second boundary
 

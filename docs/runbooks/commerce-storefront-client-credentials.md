@@ -140,6 +140,13 @@ The customer's own data is not configuration: an Active Principal Auth Binding o
 in the Tenant (`provider` `better-auth`) and a Retail Portal Profile Binding, which also gives it its
 portal role in the selling company.
 
+A Tenant keeps the Retail portal role it already has: a release never rewrites it. In such a Tenant,
+adopt the new capabilities into that role
+([Authorization](../../app/docs/architecture/AUTHORIZATION.md#rules-for-module-authors)), here
+`commerce.customer-context.portal-access-subjects.read` (`GET /storefront/v1/me`) and
+`commerce.customer-context.retail-consent-binding.read`. Until then `/me` answers
+`PROFILE_ACCESS_DENIED` to that Tenant's customers.
+
 ## Before the first deployment of this release
 
 Any Principal that holds, or ever held, a `commerce.storefront-client` workload binding becomes

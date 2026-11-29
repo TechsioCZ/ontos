@@ -7,8 +7,8 @@ deployed or ready for production exposure.
 
 The record of method, path, actor, Channel, permission, owner operations, fields and public errors is
 the [route inventory](../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts).
-It holds `GET /storefront/v1/context` and, for a signed-in Retail customer, profile and saved address
-reads and changes. Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md);
+It holds `GET /storefront/v1/context` and, for a signed-in Retail customer, `GET /storefront/v1/me`
+and profile and saved address reads and changes. Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md);
 decision: [ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md).
 [Route declarations](../../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts) that
 are absent from the inventory are not mounted.
@@ -22,8 +22,12 @@ are absent from the inventory are not mounted.
   one per seller. Honour `Retry-After`.
 - Send `Ontos-Channel`. Send `Ontos-Customer-Session` only on customer routes; the public route
   refuses a presented session. Sign-in and sign-out go to the Commerce Portal Auth realm, not the edge.
-- **No published route tells the storefront which `profileId` the signed-in customer has.** The
-  current-user route is declared but not mounted, so D25 cannot start a Retail flow from the edge alone.
+- Start a Retail flow with `GET /storefront/v1/me`: it lists the `profileId` and `state` of each
+  profile the signed-in customer may currently read in the token's company. Handle none, one and
+  several; no default is chosen. Do not keep the list as authority: each later route is decided again.
+  Meanings and refusals:
+  [design](../../architecture/COMMERCE_STOREFRONT_API.md#signed-in-customers-profiles). A customer
+  without portal access in the company receives `PROFILE_ACCESS_DENIED`, not an empty list.
 - Send `Idempotency-Key` on every change and keep it for the same intent. The edge never retries a
   change. On `RESOLVE_COMMIT`, read Current state before doing anything else.
 - Localize by `messageKey`; follow `recovery`; never derive meaning from the status alone.
@@ -57,8 +61,11 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
 
 1. Rebase, pass CI, and run the runbook's pre-deployment query: Principals with the storefront
    workload become token-only. Follow its rollback step before ever rolling Shell back.
-2. Apply the four new Customer Context migrations (Permission grants with backfill, reconciliation).
-   A not yet replaced deployment refuses a Binding with a narrowed Permission set during rollout.
+2. Apply the five new Customer Context migrations (Permission grants with backfill, reconciliation,
+   the customer's profile list). A not yet replaced deployment refuses a Binding with a narrowed
+   Permission set during rollout. In a Tenant that already has the Retail portal role, adopt its new
+   capabilities
+   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-signed-in-customer-routes)).
 3. Provision the new `commerce-storefront-api` service, its module credential and its entry in the
    gateway module bindings (updated every release).
 4. Set on Shell `ONTOS_STOREFRONT_CLIENT_BINDINGS` and `ONTOS_STOREFRONT_TOKEN_LIMITS`; on the edge
@@ -120,3 +127,15 @@ Permission and reconciliation behaviour:
     `APPROVAL` or `CONNECTOR_CORRELATION` can complete until they publish. Accept for Launch?
 13. A storefront client Principal permanently loses direct API-key calls, including enrollment
     Actions the edge does not publish. Is a replacement path needed?
+
+Current-user profiles (`GET /storefront/v1/me`):
+
+14. A profile is listed only with `retail.profile.read`. A customer holding, say, only address book
+    grants on it is not told its identifier. Accept?
+15. One profile under reconciliation withholds the whole list for that company, including the
+    customer's unaffected profiles. Accept?
+16. A customer with no portal access in the company is answered 403, indistinguishable from another
+    seller or Tenant. Should a storefront instead be able to tell "signed in, no profile yet"?
+17. For a profile in an open reconciliation case `/me` answers `PROFILE_RECONCILIATION_REQUIRED`,
+    while the per-profile routes answer `PROFILE_ACCESS_DENIED` (the owner gate refuses first), although
+    the inventory lists the former for the profile read. Which meaning should those routes give?
