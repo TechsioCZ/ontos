@@ -336,7 +336,8 @@ const writePrice = Effect.fn('SymmyWriteThrough.writePrice')(function* price(
   return yield* Effect.void;
 });
 
-/** Inventory's on-hand of the variant before and after a stock write; after is what the merchandise row must hold. */
+/** `after` is the confirmed Inventory balance. Removing this staff delta gives `before`, which may be negative
+ * when another issue consumed a receipt before its Merchandise projection. */
 export interface SymmyStockResult {
   readonly after: number;
   readonly before: number;
@@ -460,7 +461,7 @@ const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* importS
     return yield* Effect.fail('Sklad potvrdil stav v jiné měrné jednotce.');
   }
   // The accepted assertion can include physical effects that landed after qualification. Project the owner's balance,
-  // not our proposed absolute quantity, while retaining the staff movement as the second step of any correction.
+  // not our proposed absolute quantity, while retaining the original staff movement in the ledger.
   const after = Number(observed.amount);
   const delta = movement.result.after - movement.result.before;
   return stockIncludingMovement(after, delta);

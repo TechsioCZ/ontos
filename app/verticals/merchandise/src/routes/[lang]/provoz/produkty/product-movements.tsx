@@ -23,7 +23,7 @@ import {
   useAtomSet,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
-import { keepDraftOnReload, keptDraft, persistKeptDraft } from '@app/shared-contracts';
+import { claimKeptDraft, keepDraftOnReload, keptDraft, persistKeptDraft } from '@app/shared-contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
@@ -31,7 +31,7 @@ import { RecordStockMovementPayloadSchema } from '../../../../../shared/actions/
 import type { LedgerMovement, ProductRecord } from '../../../../../shared/apis/records.ts';
 import { QUANTITY_FORMAT } from '../../../../form-number.ts';
 import { loadOlderMovements, runStockProjection } from './products-api.ts';
-import type { SymmyStockSave } from './symmy-write-through.ts';
+import type { SymmyStockResult, SymmyStockSave } from './symmy-write-through.ts';
 import { stockCheckpointFailed, writeThroughSymmyVariant } from './symmy-write-through.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { formatDelta, formatQuantity } from './products-format.ts';
@@ -355,14 +355,15 @@ const MovementFields = ({
     setServerError(null);
     setDone(null);
     const expected = Math.max(revision, savedRevision.current);
-    const checkpoint = { key: keepKey, pathname: globalThis.location.pathname };
+    const checkpoint = claimKeptDraft({ key: keepKey, pathname: globalThis.location.pathname });
     const persist = () => persistKeptDraft(checkpoint, () => ({ ...draft, stockSave: stockSave.current }));
-    const record = (correction: number, corrected?: number) =>
+    const record = (stock?: SymmyStockResult) =>
       runStockProjection(
         stockSave.current.movement,
         movement,
         expected,
-        correction,
+        available,
+        stock?.after,
         (outcome) => {
           setBusy(false);
           if (!outcome.ok) {
@@ -384,7 +385,9 @@ const MovementFields = ({
           setSubmitted(false);
           const recorded = k('messages.movementRecorded');
           const message =
-            corrected === undefined ? recorded : `${recorded} Stav byl srovnán se skladem v ERP: ${corrected}.`;
+            stock === undefined || stock.before === available
+              ? recorded
+              : `${recorded} Stav byl srovnán se skladem v ERP: ${stock.after}.`;
           setDone(message);
           onCommitted(message);
         },
@@ -393,7 +396,7 @@ const MovementFields = ({
     // An unknown Merchandise result must replay exactly, even if a refresh shows different balances.
     const projection = stockSave.current.movement?.projection;
     if (projection !== undefined && !projection.revisionRejected) {
-      record(0);
+      record();
       return;
     }
     const target = symmyTarget?.(variant?.id);
@@ -409,12 +412,12 @@ const MovementFields = ({
         return;
       }
       stockSave.current = {};
-      record(0);
+      record();
       return;
     }
     // A Symmy product: the movement is applied to Inventory's CURRENT on-hand first (never to this row's figure, which
-    // can lag behind the ERP); when that fails, nothing is recorded here. When the row differed from the ERP before the
-    // movement, one correction brings it to the ERP figure first, so after the save both hold the same on-hand.
+    // can lag behind the ERP); when that fails, nothing is recorded here. The projection preserves the staff movement
+    // and aligns Merchandise with the confirmed owner balance.
     // Capture the logical command before the owner write: a reload can happen before its first reply.
     stockSave.current = { ...stockSave.current, command: movement };
     void browserRuntime.runPromise(
@@ -438,8 +441,7 @@ const MovementFields = ({
               setServerError('Sklad nepotvrdil stav pozice.');
               return;
             }
-            const correction = normalizeQuantity(stock.before - available);
-            record(correction, correction === 0 ? undefined : stock.after);
+            record(stock);
           },
         }),
       ),

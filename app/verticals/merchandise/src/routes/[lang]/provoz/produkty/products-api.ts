@@ -27,6 +27,7 @@ import { useKeptDetail } from '../../../../runtime/kept-detail.ts';
 import type { DetailRead } from '../../../../runtime/kept-detail.ts';
 import type { RecordStockMovementPayload } from '../../../../../shared/actions/record-stock-movement.ts';
 import type { SymmyStockSave } from './symmy-write-through.ts';
+import { normalizeQuantity } from '../../../../../shared/domain/order-quantity.ts';
 import type { MerchandiseCommand } from '../../../../../shared/actions/apply-command.ts';
 import { ProductIdSchema } from '../../../../../shared/domain/merchandise-model.ts';
 import type { ProductId, ProductRecord } from '../../../../../shared/domain/merchandise-model.ts';
@@ -551,12 +552,15 @@ export const runCommand = (
   void browserRuntime.runPromise(productCommandOutcome(command, expectedRevision, saveKey).pipe(Effect.map(onOutcome)));
 };
 
-/** The exact pending Merchandise invocation, plus the staff movement to send after a correction receipt. */
+/** The exact pending Merchandise invocation and its continuation, in ledger-valid order. */
 export interface StockProjection extends RecordStockMovementPayload {
   readonly idempotencyKey?: string | undefined;
   readonly next?: RecordStockMovementPayload['command'];
-  readonly nextIdempotencyKey?: string;
+  readonly nextIdempotencyKey?: string | undefined;
+  readonly nextIsAlignment?: true;
   readonly revisionRejected?: true;
+  /** Native receipt of the original staff entry; only balance alignment may be planned from here. */
+  readonly staffReceiptRevision?: number;
 }
 
 /** A refreshed balance is input to a new projection only. Retry the saved invocation until its native receipt arrives. */
@@ -564,7 +568,8 @@ export const runStockProjection = (
   movement: SymmyStockSave['movement'],
   command: RecordStockMovementPayload['command'],
   expectedRevision: number,
-  correction: number,
+  onHand: number,
+  ownerOnHand: number | undefined,
   onOutcome: (outcome: CommandOutcome) => void,
   persist: () => boolean,
 ): void => {
@@ -586,6 +591,7 @@ export const runStockProjection = (
             command: step.next,
             expectedRevision: outcome.revision,
             idempotencyKey: step.nextIdempotencyKey ?? key,
+            ...(step.nextIsAlignment && { staffReceiptRevision: outcome.revision }),
           });
         } else {
           if (!outcome.ok && outcome.revisionRejected && movement !== undefined) {
@@ -612,17 +618,31 @@ export const runStockProjection = (
   }
   // A definite revision rejection didn't commit. Use the newly read balances and give the whole new chain fresh keys.
   const attemptKey = previous === undefined ? key : `${key}:movement:${expectedRevision}`;
-  send(
-    correction === 0
-      ? { command, expectedRevision, idempotencyKey: attemptKey }
-      : {
-          command: { ...command, delta: correction, note: 'Srovnání se stavem skladu v ERP', reason: 'ADJUSTMENT' },
-          expectedRevision,
-          idempotencyKey: attemptKey === undefined ? undefined : `${attemptKey}:correction`,
-          next: command,
-          ...(previous !== undefined && attemptKey !== undefined && { nextIdempotencyKey: attemptKey }),
-        },
-  );
+  const staff = { command, expectedRevision, idempotencyKey: attemptKey };
+  const staffReceiptRevision = previous?.staffReceiptRevision;
+  const outstandingStaffDelta = staffReceiptRevision === undefined ? command.delta : 0;
+  const delta = ownerOnHand === undefined ? 0 : normalizeQuantity(ownerOnHand - onHand - outstandingStaffDelta);
+  if (delta === 0) {
+    if (staffReceiptRevision === undefined) {
+      send(staff);
+    } else {
+      onOutcome({ ok: true, revision: expectedRevision });
+    }
+    return;
+  }
+  const alignment: StockProjection = {
+    command: { ...command, delta, note: 'Srovnání se stavem skladu v ERP', reason: 'ADJUSTMENT' },
+    expectedRevision,
+    idempotencyKey: attemptKey === undefined ? undefined : `${attemptKey}:correction`,
+  };
+  if (staffReceiptRevision !== undefined) {
+    send({ ...alignment, staffReceiptRevision });
+  } else if (normalizeQuantity(onHand + delta) < 0) {
+    // A later issue consumed the receipt. Deducting the alignment first would overdraw Merchandise.
+    send({ ...staff, next: alignment.command, nextIdempotencyKey: alignment.idempotencyKey, nextIsAlignment: true });
+  } else {
+    send({ ...alignment, next: command, nextIdempotencyKey: attemptKey });
+  }
 };
 
 /** The detail input for a route id; none for an id no product can have. */

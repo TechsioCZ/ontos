@@ -19,7 +19,7 @@ import {
   useAtomSubscribe,
   useAtomValue,
 } from '@app/core-runtime/ui/form';
-import { keepDraftOnReload, keptDraft, persistKeptDraft } from '@app/shared-contracts';
+import { claimKeptDraft, keepDraftOnReload, keptDraft, persistKeptDraft } from '@app/shared-contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
 import { useEffect, useRef, useState } from 'react';
@@ -31,7 +31,7 @@ import { MONEY_FORMAT, QUANTITY_FORMAT, moneyInputText } from '../../../../form-
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { productVersionOf, runStockProjection } from './products-api.ts';
 import type { CommandOutcome } from './products-api.ts';
-import type { SymmyStockSave } from './symmy-write-through.ts';
+import type { SymmyStockResult, SymmyStockSave } from './symmy-write-through.ts';
 import { stockCheckpointFailed, writeThroughSymmyVariant } from './symmy-write-through.ts';
 import { fieldVerdict } from './product-form-validation.ts';
 import { formatDelta } from './products-format.ts';
@@ -314,7 +314,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
       setError('Nejprve dokončete ověření původního skladového pohybu.');
       return;
     }
-    const checkpoint = { key: keepKey, pathname: globalThis.location.pathname };
+    const checkpoint = claimKeptDraft({ key: keepKey, pathname: globalThis.location.pathname });
     const persist = () =>
       persistKeptDraft(checkpoint, () => ({
         stockSave: stockSave.current,
@@ -335,12 +335,13 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
           : failure(outcome.reason, onReload, outcome.proposal),
       );
     };
-    const record = (correction: number, corrected?: number) =>
+    const record = (stock?: SymmyStockResult) =>
       runStockProjection(
         stockSave.current.movement,
         command,
         revision,
-        correction,
+        variant.stockOnHand,
+        stock?.after,
         (outcome) => {
           if (!outcome.ok) {
             refused(outcome);
@@ -354,7 +355,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
           stockSave.current = {};
           clear();
           const message = `Pohyb zapsán: ${variant.name} ${formatDelta(delta)} ks${
-            corrected === undefined ? '' : `, stav ve skladu ERP je nyní ${corrected} ks`
+            stock === undefined ? '' : `, stav ve skladu ERP je nyní ${stock.after} ks`
           }.`;
           setDone(message);
           onCommitted(message);
@@ -363,7 +364,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
       );
     const projection = stockSave.current.movement?.projection;
     if (projection !== undefined && !projection.revisionRejected) {
-      record(0);
+      record();
       return;
     }
     const target = symmyVariantTarget(product, variant.id);
@@ -379,12 +380,12 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
         return;
       }
       stockSave.current = {};
-      record(0);
+      record();
       return;
     }
     // A variant from Symmy: the movement is applied to Inventory's CURRENT on-hand first (never to this row's figure,
-    // which can lag behind the ERP); when that fails nothing is recorded here. A row that differed from the ERP is first
-    // corrected to the ERP figure, so after the save both hold the same on-hand.
+    // which can lag behind the ERP); when that fails nothing is recorded here. The projection preserves the staff
+    // movement and aligns Merchandise with the confirmed owner balance.
     stockSave.current.command = command;
     void browserRuntime.runPromise(
       writeThroughSymmyVariant({
@@ -405,8 +406,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
               setError('Sklad nepotvrdil stav pozice.');
               return;
             }
-            const correction = Math.round((stock.before - variant.stockOnHand) * 1000) / 1000;
-            record(correction, stock.after);
+            record(stock);
           },
         }),
       ),

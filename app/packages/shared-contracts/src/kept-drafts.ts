@@ -35,12 +35,14 @@ type Snapshot = () => object | undefined;
 /** Capture before starting an async save; navigation must not move that save's checkpoint. */
 export interface KeptDraftRef {
   readonly key: string;
+  readonly owner: symbol;
   readonly pathname: string;
 }
 interface DraftSession {
   readonly checkpoints: Map<string, Schema.Json> | undefined;
   readonly drafts: Map<string, Schema.Json>;
   readonly forms: Map<string, Snapshot>;
+  readonly owners: Map<string, symbol>;
 }
 
 const sessionStore = (): Storage | undefined => {
@@ -110,7 +112,7 @@ const session = (path = currentPath()): DraftSession => {
       drafts.set(key, draft);
     }
   }
-  const value = { checkpoints, drafts, forms: new Map<string, Snapshot>() };
+  const value = { checkpoints, drafts, forms: new Map<string, Snapshot>(), owners: new Map<string, symbol>() };
   if (document !== undefined) {
     if (pages === undefined) {
       Object.defineProperty(document, 'ontosKeptDrafts', { value: new Map([[path, value]]) });
@@ -145,19 +147,26 @@ export const keepDraftOnReload = (key: string, snapshot: Snapshot): (() => void)
   };
 };
 
+/** A new submission supersedes older callbacks, including a replay in a remounted form on the same page. */
+export const claimKeptDraft = ({ key, pathname }: Pick<KeptDraftRef, 'key' | 'pathname'>): KeptDraftRef => {
+  const owner = Symbol(key);
+  session(pathname).owners.set(key, owner);
+  return { key, owner, pathname };
+};
+
 /**
  * Checkpoint an exact pending intent before starting its owner write. Unlike ordinary unsaved drafts, it survives
  * repeated normal reloads without expiring or being consumed by restoration. The explicit form serializer runs now,
  * not in a later React effect. The reference must retain the save's originating pathname, including in async callbacks.
  * Omit the serializer only after completion. False means the caller must not start another write.
  */
-export const persistKeptDraft = ({ key, pathname }: KeptDraftRef, snapshot?: Snapshot): boolean => {
+export const persistKeptDraft = ({ key, owner, pathname }: KeptDraftRef, snapshot?: Snapshot): boolean => {
   if (!('location' in globalThis)) {
     return false;
   }
   const storage = sessionStore();
-  const { checkpoints, drafts } = session(pathname);
-  if (storage === undefined || checkpoints === undefined) {
+  const { checkpoints, drafts, owners } = session(pathname);
+  if (storage === undefined || checkpoints === undefined || owners.get(key) !== owner) {
     return false;
   }
   try {
@@ -176,6 +185,9 @@ export const persistKeptDraft = ({ key, pathname }: KeptDraftRef, snapshot?: Sna
     if (Option.isNone(decoded)) {
       return false;
     }
+    if (owners.get(key) !== owner) {
+      return false;
+    }
     storage.setItem(checkpointKey(pathname), encoded.value);
     checkpoints.clear();
     for (const [name, checkpoint] of Object.entries(decoded.value)) {
@@ -183,6 +195,7 @@ export const persistKeptDraft = ({ key, pathname }: KeptDraftRef, snapshot?: Sna
     }
     if (draft === undefined) {
       drafts.delete(key);
+      owners.delete(key);
     }
     return true;
   } catch {
