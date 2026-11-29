@@ -1,8 +1,10 @@
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
+import { PgClient } from '@effect/sql-pg';
 import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import type { Scope } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
@@ -75,7 +77,8 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     (handler) => Effect.promise(async () => await handler.dispose()).pipe(Effect.orDie),
   );
 
-  const fixture = yield* Effect.acquireRelease(
+  /** A Tenant of its own with its Principals, served by this same assembly. */
+  const newTenant = Effect.acquireRelease(
     makeLiveOperationFixture({
       adminConnectionString: Redacted.make(connections.admin.connectionString),
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
@@ -84,6 +87,14 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
       runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
     }),
     (value) => value.close().pipe(Effect.orDie),
+  );
+  const fixture = yield* newTenant;
+  const core = yield* makeCoreDatabase(connections.admin);
+  const administrator = Context.get(
+    yield* Layer.build(
+      PgClient.layer({ url: Redacted.make(connections.admin.connectionString) }).pipe(Layer.provide(Reactivity.layer)),
+    ),
+    PgClient.PgClient,
   );
 
   /** A fresh single-use assertion for exactly this principal, then one request under it. */
@@ -120,11 +131,12 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
       .map((part) => base64url(encodeJson(part)))
       .join('.');
     const token = `${signed}.${sign(null, Buffer.from(signed), privateKey).toString('base64url')}`;
+    const correlationId = `content-production-http-${randomUUID()}`;
     const headers = new Headers({
       authorization: `Bearer ${token}`,
       'content-type': 'application/json',
       origin: ORIGIN,
-      'x-correlation-id': `content-production-http-${randomUUID()}`,
+      'x-correlation-id': correlationId,
     });
     if (idempotencyKey !== null) {
       headers.set('idempotency-key', idempotencyKey);
@@ -136,25 +148,49 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     const text = yield* Effect.promise(async () => await response.text());
     // A request the transport itself refuses carries no body.
     const decoded = text === '' ? null : yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(text);
-    return { body: decoded, status: response.status, text };
+    return { body: decoded, correlationId, credential: token, status: response.status, text };
   });
   const post: MountedContent['post'] = (principal, action, body, idempotencyKey = randomUUID()) =>
     send(principal, `/content/actions/${action}`, body, idempotencyKey).pipe(Effect.orDie);
   const read: MountedContent['read'] = (principal, name, body) =>
     send(principal, `/reads/${name}`, body, null).pipe(Effect.orDie);
-  return { fixture, post, read };
+  const withEvidence = (tenant: LiveFixture) => ({
+    evidence: tenant.evidence(core.executor).pipe(Effect.orDie),
+    legalEntityId: tenant.legalEntityId,
+    manager: tenant.manager,
+    reader: tenant.reader,
+    tenantId: tenant.tenantId,
+  });
+  return {
+    administrator,
+    anotherTenant: newTenant.pipe(Effect.map(withEvidence), Effect.orDie),
+    fixture: withEvidence(fixture),
+    post,
+    read,
+  };
 });
 
 type LiveFixture = Effect.Success<ReturnType<typeof makeLiveOperationFixture>>;
 
 export interface ContentResponse {
   readonly body: unknown;
+  readonly correlationId: string;
+  /** The signed assertion the request carried: a secret that no table or log may keep. */
+  readonly credential: string;
   readonly status: number;
   readonly text: string;
 }
 
+export type ContentTenant = Pick<LiveFixture, 'legalEntityId' | 'manager' | 'reader' | 'tenantId'> & {
+  /** The Core audit, access, invocation, event and outbox rows of this Tenant, read as the administrator. */
+  readonly evidence: Effect.Effect<Effect.Success<ReturnType<LiveFixture['evidence']>>>;
+};
+
 export interface MountedContent {
-  readonly fixture: Pick<LiveFixture, 'legalEntityId' | 'manager' | 'reader' | 'tenantId'>;
+  /** The administrator connection, for stored facts no public operation writes or shows. */
+  readonly administrator: PgClient.PgClient;
+  readonly anotherTenant: Effect.Effect<ContentTenant, never, Layer.Success<typeof nativeServices> | Scope.Scope>;
+  readonly fixture: ContentTenant;
   /** One Action; a fresh idempotency key unless one, or none (`null`), is named. */
   readonly post: (
     principal: Principal,

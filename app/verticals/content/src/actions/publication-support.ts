@@ -23,6 +23,8 @@ export const publicationDomainEvents = {
 export const PublicationAuditEvidenceSchema = auditEvidence({
   changePosition: Schema.optionalKey(auditCount),
   contentId: auditId,
+  /** The revision that was Current before a publication; absent when none was. */
+  previousRevisionId: Schema.optionalKey(auditId),
   publicationVersion: auditCount,
   revisionId: Schema.optionalKey(auditId),
   variantId: auditId,
@@ -32,6 +34,10 @@ export type PublicationServices = Effect.Success<ReturnType<typeof contentPublic
 type Handled = ActionHandlerContext<typeof publicationDomainEvents, PublicationServices>;
 
 type Variant = Option.Option.Value<Effect.Success<ReturnType<PublicationServices['lockVariant']>>>;
+
+/** The source revision of a publication, as audit evidence names it. */
+export const replacedRevision = ({ publishedRevisionId }: Variant) =>
+  publishedRevisionId === null ? {} : { previousRevisionId: publishedRevisionId };
 
 /** What a stored revision's text references; none when the revision cannot be read. */
 export const revisionBindings = (
@@ -104,6 +110,7 @@ export const applyPublication = Effect.fn('ContentPublication.apply')(function* 
   }
   const { changePosition, publicationVersion } = recorded;
   const answer = { ...changed, changePosition, publicationVersion };
-  yield* context.recordAuditEvidence({ ...answer, outcome: 'APPLIED' });
+  const replaced = change.kind === 'PUBLISHED' ? replacedRevision(change.variant) : {};
+  yield* context.recordAuditEvidence({ ...answer, ...replaced, outcome: 'APPLIED' });
   return answer;
 });

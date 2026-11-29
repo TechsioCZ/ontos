@@ -8,12 +8,13 @@ import { Effect, Option, Schema } from 'effect';
 import { PublishRevisionPayloadSchema, PublishRevisionResultSchema } from '../../shared/action-contracts.ts';
 import { ContentRecordNotFound, ContentUnavailable, StaleVersion } from '../../shared/content-errors.ts';
 import { contentPublicationService } from '../services/content-publication.service.ts';
-import { MODULE_KEY } from './content-action-support.ts';
+import { MODULE_KEY, auditId, refusedAttempt } from './content-action-support.ts';
 import {
   PublicationAuditEvidenceSchema,
   applyPublication,
   publicationDomainEvents,
   referencesChange,
+  replacedRevision,
   revisionBindings,
 } from './publication-support.ts';
 import type { PublicationServices } from './publication-support.ts';
@@ -38,7 +39,12 @@ const handlePublishRevision = Effect.fn('PublishRevisionAction.handle')(function
   const { publicationVersion } = variant;
   const named = { contentId, revisionId, variantId };
   if (publicationVersion !== expectedPublicationVersion) {
-    yield* context.recordAuditEvidence({ ...named, outcome: 'STALE', publicationVersion });
+    yield* context.recordAuditEvidence({
+      ...named,
+      ...replacedRevision(variant),
+      outcome: 'STALE',
+      publicationVersion,
+    });
     return commitActionThenReject(new StaleVersion({ code: 'stale_version' }));
   }
   if (variant.publishedRevisionId === revisionId) {
@@ -76,6 +82,14 @@ export const publishRevisionAction = defineAction(
     actionKey: 'commerce.content.publish-revision',
     auditEvidenceSchema: PublicationAuditEvidenceSchema,
     auditProfile: 'standard',
+    deniedAuditEvidence: refusedAttempt(
+      { contentId: auditId, revisionId: auditId, variantId: auditId },
+      ({ contentId, revisionId, variantId }: typeof PublishRevisionPayloadSchema.Type) => ({
+        contentId,
+        revisionId,
+        variantId,
+      }),
+    ),
     domainErrorSchema: ErrorSchema,
     domainEvents: publicationDomainEvents,
     entrypoint: defineTenantModuleEntrypoint({

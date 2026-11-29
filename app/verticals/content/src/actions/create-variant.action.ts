@@ -8,7 +8,7 @@ import { Effect, Option, Schema } from 'effect';
 import { CreateVariantPayloadSchema, CreateVariantResultSchema } from '../../shared/action-contracts.ts';
 import { ContentRecordNotFound, ContentUnavailable, VariantAlreadyExists } from '../../shared/content-errors.ts';
 import { contentAuthoringService } from '../services/content-authoring.service.ts';
-import { MODULE_KEY, auditEvidence, auditId } from './content-action-support.ts';
+import { MODULE_KEY, auditEvidence, auditId, refusedAttempt } from './content-action-support.ts';
 
 const ErrorSchema = Schema.Union([ContentRecordNotFound, VariantAlreadyExists, ContentUnavailable]);
 const domainEvents = {} as const;
@@ -49,6 +49,10 @@ export const createVariantAction = defineAction(
     actionKey: 'commerce.content.create-variant',
     auditEvidenceSchema: AuditEvidenceSchema,
     auditProfile: 'standard',
+    deniedAuditEvidence: refusedAttempt(
+      { contentId: auditId },
+      ({ contentId }: typeof CreateVariantPayloadSchema.Type) => ({ contentId }),
+    ),
     domainErrorSchema: ErrorSchema,
     domainEvents,
     entrypoint: defineTenantModuleEntrypoint({

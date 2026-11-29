@@ -8,7 +8,7 @@ import { Effect, Option, Schema } from 'effect';
 import { WithdrawPublicationPayloadSchema, WithdrawPublicationResultSchema } from '../../shared/action-contracts.ts';
 import { ContentRecordNotFound, ContentUnavailable, NotPublished, StaleVersion } from '../../shared/content-errors.ts';
 import { contentPublicationService } from '../services/content-publication.service.ts';
-import { MODULE_KEY } from './content-action-support.ts';
+import { MODULE_KEY, auditId, refusedAttempt } from './content-action-support.ts';
 import {
   PublicationAuditEvidenceSchema,
   applyPublication,
@@ -70,6 +70,10 @@ export const withdrawPublicationAction = defineAction(
     actionKey: 'commerce.content.withdraw-publication',
     auditEvidenceSchema: PublicationAuditEvidenceSchema,
     auditProfile: 'standard',
+    deniedAuditEvidence: refusedAttempt(
+      { contentId: auditId, variantId: auditId },
+      ({ contentId, variantId }: typeof WithdrawPublicationPayloadSchema.Type) => ({ contentId, variantId }),
+    ),
     domainErrorSchema: ErrorSchema,
     domainEvents: publicationDomainEvents,
     entrypoint: defineTenantModuleEntrypoint({

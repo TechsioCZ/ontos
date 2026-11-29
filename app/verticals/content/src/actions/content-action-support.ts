@@ -1,4 +1,5 @@
 import { foreignReferencePaths } from '@app/content-contracts/tenant-references';
+import type { ActionDeniedAuditEvidenceValue } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 
 import { ForeignTenantReference } from '../../shared/content-errors.ts';
@@ -11,6 +12,17 @@ export const auditEvidence = <const Fields extends Schema.Struct.Fields>(fields:
 
 export const auditId = Schema.String.check(Schema.isUUID());
 export const auditCount = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
+/** The record key of a use determination: use, subject, language and target, no text. */
+export const auditSelectionScope = Schema.String.check(Schema.isMaxLength(500));
+
+/**
+ * What Core's audit of a refused attempt names beside the Principal, Tenant, Action and target: the records the
+ * request was about, as ids. It never takes a name, a document or a note from the payload.
+ */
+export const refusedAttempt = <const Fields extends Schema.Struct.Fields, Payload>(
+  fields: Fields,
+  resolve: (payload: Payload) => ActionDeniedAuditEvidenceValue,
+) => ({ resolve, schema: Schema.Struct(fields) });
 
 /** Refuses a reference to another Tenant before anything is stored. */
 export const requireOwnTenant = (value: Schema.Json, tenantId: string) =>

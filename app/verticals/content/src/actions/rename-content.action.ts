@@ -8,7 +8,7 @@ import { Effect, Option, Schema } from 'effect';
 import { RenameContentPayloadSchema, RenameContentResultSchema } from '../../shared/action-contracts.ts';
 import { ContentRecordNotFound, ContentUnavailable, StaleVersion } from '../../shared/content-errors.ts';
 import { contentAuthoringService } from '../services/content-authoring.service.ts';
-import { MODULE_KEY, auditCount, auditEvidence, auditId } from './content-action-support.ts';
+import { MODULE_KEY, auditCount, auditEvidence, auditId, refusedAttempt } from './content-action-support.ts';
 
 const ErrorSchema = Schema.Union([ContentRecordNotFound, StaleVersion, ContentUnavailable]);
 const domainEvents = {} as const;
@@ -51,6 +51,10 @@ export const renameContentAction = defineAction(
     actionKey: 'commerce.content.rename-content',
     auditEvidenceSchema: AuditEvidenceSchema,
     auditProfile: 'standard',
+    deniedAuditEvidence: refusedAttempt(
+      { contentId: auditId },
+      ({ contentId }: typeof RenameContentPayloadSchema.Type) => ({ contentId }),
+    ),
     domainErrorSchema: ErrorSchema,
     domainEvents,
     entrypoint: defineTenantModuleEntrypoint({

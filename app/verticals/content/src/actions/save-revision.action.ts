@@ -18,7 +18,14 @@ import {
 } from '../../shared/content-errors.ts';
 import { documentReferences, isPlaceableBlock, kindIssueCode } from '../domain/draft-rules.ts';
 import { contentAuthoringService } from '../services/content-authoring.service.ts';
-import { MODULE_KEY, auditCount, auditEvidence, auditId, requireOwnTenant } from './content-action-support.ts';
+import {
+  MODULE_KEY,
+  auditCount,
+  auditEvidence,
+  auditId,
+  refusedAttempt,
+  requireOwnTenant,
+} from './content-action-support.ts';
 
 const ErrorSchema = Schema.Union([
   ContentKindNotAllowed,
@@ -31,6 +38,8 @@ const ErrorSchema = Schema.Union([
 const domainEvents = {} as const;
 const encodeDocument = Schema.encodeOption(ContentDocumentSchema);
 const AuditEvidenceSchema = auditEvidence({
+  /** The head the draft was written over; absent for the first revision. */
+  baseRevisionId: Schema.optionalKey(auditId),
   contentId: auditId,
   revisionId: Schema.optionalKey(auditId),
   sequence: Schema.optionalKey(auditCount),
@@ -73,8 +82,9 @@ const handleSaveRevision = Effect.fn('SaveRevisionAction.handle')(function* save
     return yield* new ContentRecordNotFound({ code: 'content_record_not_found' });
   }
   const { headRevisionId } = variant.value;
+  const base = expectedHeadRevisionId === undefined ? {} : { baseRevisionId: expectedHeadRevisionId };
   if (headRevisionId !== (expectedHeadRevisionId ?? null)) {
-    yield* context.recordAuditEvidence({ contentId, outcome: 'STALE', variantId });
+    yield* context.recordAuditEvidence({ ...base, contentId, outcome: 'STALE', variantId });
     return commitActionThenReject(new StaleRevision({ code: 'stale_revision' }));
   }
   // A schema failure prints the values it refused, so only whether the document encodes is taken from it.
@@ -95,7 +105,7 @@ const handleSaveRevision = Effect.fn('SaveRevisionAction.handle')(function* save
     sequence,
     variantId,
   });
-  yield* context.recordAuditEvidence({ contentId, outcome: 'APPLIED', revisionId, sequence, variantId });
+  yield* context.recordAuditEvidence({ ...base, contentId, outcome: 'APPLIED', revisionId, sequence, variantId });
   return { contentId, revisionId, sequence, variantId };
 });
 
@@ -118,6 +128,13 @@ export const saveRevisionAction = defineAction(
     actionKey: 'commerce.content.save-revision',
     auditEvidenceSchema: AuditEvidenceSchema,
     auditProfile: 'standard',
+    deniedAuditEvidence: refusedAttempt(
+      { baseRevisionId: Schema.optionalKey(auditId), contentId: auditId, variantId: auditId },
+      ({ contentId, expectedHeadRevisionId, variantId }: typeof SaveRevisionPayloadSchema.Type) =>
+        expectedHeadRevisionId === undefined
+          ? { contentId, variantId }
+          : { baseRevisionId: expectedHeadRevisionId, contentId, variantId },
+    ),
     domainErrorSchema: ErrorSchema,
     domainEvents,
     entrypoint: defineTenantModuleEntrypoint({

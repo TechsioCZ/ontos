@@ -24,7 +24,15 @@ import { determinedIds } from '../domain/determined-ids.ts';
 import { selectionDeterminationService } from '../services/selection-determination.service.ts';
 import type { DeterminationKey } from '../services/selection-determination.service.ts';
 import { createChangeSelectionCommerceContentSelectionChangedV1OutboxMessage as createOutboxMessage } from './change-selection-commerce-content-selection-changed-v1.outbox-message.ts';
-import { MODULE_KEY, auditCount, auditEvidence, auditId, requireOwnTenant } from './content-action-support.ts';
+import {
+  MODULE_KEY,
+  auditCount,
+  auditEvidence,
+  auditId,
+  auditSelectionScope,
+  refusedAttempt,
+  requireOwnTenant,
+} from './content-action-support.ts';
 
 const ErrorSchema = Schema.Union([
   ContentRecordNotFound,
@@ -33,10 +41,14 @@ const ErrorSchema = Schema.Union([
   ForeignTenantReference,
   StaleVersion,
 ]);
+const auditChoice = Schema.Literals(['VARIANT', 'NONE', 'UNSET']);
 const AuditEvidenceSchema = auditEvidence({
   changePosition: Schema.optionalKey(auditCount),
-  choice: Schema.Literals(['VARIANT', 'NONE', 'UNSET']),
+  choice: auditChoice,
+  /** The Content of the newly determined variant. */
+  contentId: Schema.optionalKey(auditId),
   previousVariantId: Schema.optionalKey(auditId),
+  selectionScope: auditSelectionScope,
   variantId: Schema.optionalKey(auditId),
   version: auditCount,
 });
@@ -126,8 +138,9 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
     onSome: (row) => ({ choice: row.choice, variantId: row.variantId }),
   });
   const version = Option.match(current, { onNone: () => 0, onSome: (row) => row.version });
+  const selectionScope = selectionScopeKey({ language, target, use });
   const stale = Effect.gen(function* rejectStale() {
-    yield* context.recordAuditEvidence({ choice, outcome: 'STALE', version });
+    yield* context.recordAuditEvidence({ choice, outcome: 'STALE', selectionScope, version });
     return commitActionThenReject(new StaleVersion({ code: 'stale_version' }));
   });
   if (version !== expectedVersion) {
@@ -135,7 +148,11 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
   }
   const selected = variantId === null ? undefined : yield* requireSelectable(variantId, key, context);
   yield* requireEligibleTarget(choice, key, context);
-  const evidence = { choice, ...determinedIds({ previousVariantId: previous.variantId, variantId }) };
+  const evidence = {
+    choice,
+    ...determinedIds({ contentId: selected?.contentId, previousVariantId: previous.variantId, variantId }),
+    selectionScope,
+  };
   if (previous.choice === choice && previous.variantId === variantId) {
     yield* context.recordAuditEvidence({ ...evidence, outcome: 'UNCHANGED', version });
     return { version };
@@ -195,6 +212,14 @@ export const changeSelectionAction = defineAction(
     actionKey: 'commerce.content.change-selection',
     auditEvidenceSchema: AuditEvidenceSchema,
     auditProfile: 'standard',
+    deniedAuditEvidence: refusedAttempt(
+      { choice: auditChoice, selectionScope: auditSelectionScope, variantId: Schema.optionalKey(auditId) },
+      (payload: typeof ChangeSelectionPayloadSchema.Type) => {
+        const { choice, language, target, use } = payload;
+        const named = { choice, selectionScope: selectionScopeKey({ language, target, use }) };
+        return payload.choice === 'VARIANT' ? { ...named, variantId: payload.variantId } : named;
+      },
+    ),
     domainErrorSchema: ErrorSchema,
     domainEvents,
     entrypoint: defineTenantModuleEntrypoint({
