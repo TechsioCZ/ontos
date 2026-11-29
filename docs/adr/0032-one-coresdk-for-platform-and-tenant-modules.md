@@ -389,6 +389,17 @@ under Open points.
       and a foreign Resource before granting persistence access, without business writes. A matching
       author-supplied owner string is not authority. The earlier synthetic scale fixtures are not
       evidence that these real-schema and runtime proofs pass.
+    - The release proof retrieves manifests and executable browser/backend inputs from OntOS-owned
+      S3-compatible storage while Zephyr and the CI artifact origin are unavailable. Recording a
+      digest or uploading an archive does not prove runtime retrieval. A cutover with a real database
+      migration must show old admission closed and outstanding work settled or explicitly handed
+      over before migration and replacement admission. The separate breaking-contract case without
+      SQL changes remains required.
+    - A CoreSDK move checks two named inventories: every SDK-authored Platform Module in the trusted
+      build inventory, with its qualification source revision, and every immutable source version
+      selected by a live channel or preview. A failing Module outside current selections still fails
+      the first gate. The second gate rebuilds every selected version, not every archived version.
+      Both must pass before the Environment moves.
     - Before claiming production Workers support, the adapter loads two independently emitted
       builds of a real backend expose with their matching browser artifacts across two admitted
       composition revisions in one SDK cohort. The proof checks shared dependency identity within
