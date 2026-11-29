@@ -662,6 +662,25 @@ it.live('projects accepted post-effect ERP stock without changing the original a
   }).pipe(Effect.provide(network));
 });
 
+it.live('refuses stock arithmetic that cannot preserve the exact six-place owner quantity', () => {
+  const { network, state, writes } = owners();
+  state.wms = true;
+  state.park = false;
+  state.terminal = 'APPLIED';
+  return Effect.gen(function* unrepresentableStock() {
+    yield* pinTestDocument;
+    for (const amount of ['10000000000', '11.0000001']) {
+      state.amount = amount;
+      const outcome = yield* writeThroughSymmyVariant({ ...input, stockDelta: 0.000001, stockSave: {} }).pipe(
+        Effect.match({ onFailure: (message) => message, onSuccess: () => 'unexpected success' }),
+      );
+      expect(outcome).toContain('přesně');
+      expect(writes).toEqual([]);
+      expect(state.amount).toBe(amount);
+    }
+  }).pipe(Effect.provide(network));
+});
+
 it.live('preserves a four-place WMS issue and rejects excess precision before writing stock or price', () => {
   const { network, state, writes } = owners();
   state.wms = true;

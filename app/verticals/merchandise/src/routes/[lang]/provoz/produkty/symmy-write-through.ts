@@ -364,6 +364,7 @@ const stockIncludingMovement = (after: number, delta: number): SymmyStockResult 
 });
 
 type StockChange = { readonly absolute: string } | { readonly delta: number };
+const impreciseStock = 'Skladové množství nelze přesně vyjádřit v šesti desetinných místech.';
 const stockChange = (
   absolute: string | undefined,
   delta: number | undefined,
@@ -404,9 +405,17 @@ const readStockPosition = Effect.fn('SymmyWriteThrough.readStockPosition')(funct
   if (otherPositions.length > 0) {
     return yield* Effect.fail('Varianta má více skladových pozic. Bez výběru skladu nelze stav změnit.');
   }
+  let known: number | undefined;
+  if (!Predicate.isTagged(position.onHand, 'NOT_ESTABLISHED')) {
+    const { amount } = position.onHand.quantity;
+    known = Number(amount);
+    if (!hasQuantityPrecision(known) || canonical(String(known)) !== canonical(amount)) {
+      return yield* Effect.fail(impreciseStock);
+    }
+  }
   return {
     backend: page.backend.kind,
-    known: Predicate.isTagged(position.onHand, 'NOT_ESTABLISHED') ? undefined : Number(position.onHand.quantity.amount),
+    known,
     position,
     stockItem: answer.stockItem,
   };
@@ -676,6 +685,9 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
   }
   const before = known;
   const targetNumber = 'delta' in change ? normalizeQuantity(before + change.delta) : Number(change.absolute);
+  if ('delta' in change && normalizeQuantity(targetNumber - before) !== change.delta) {
+    return yield* Effect.fail(impreciseStock);
+  }
   if (targetNumber < 0) {
     return yield* Effect.fail(`Na skladě v ERP je jen ${before}, pohyb by stav snížil pod nulu.`);
   }
@@ -712,7 +724,7 @@ const writeStock = Effect.fn('SymmyWriteThrough.writeStock')(function* stock(
     };
     return yield* importStock(save.movement, persist);
   }
-  const delta = normalizeQuantity(targetNumber - before);
+  const delta = 'delta' in change ? change.delta : normalizeQuantity(targetNumber - before);
   const payload = yield* prepareMovement(offer, state, delta, why);
   save.movement = { delta, input: intent, payload, variantId: refs.variantRef.resourceId };
   return yield* confirmedStock(offer, refs, save.movement, persist);
