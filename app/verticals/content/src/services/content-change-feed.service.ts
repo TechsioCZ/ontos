@@ -4,9 +4,9 @@ import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { Effect } from 'effect';
 
-import { ContentUnavailable } from '../../shared/content-errors.ts';
-import { withContentPersistenceFailure } from '../database/persistence-failure.ts';
+import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
 import { changePositions, contentChanges } from '../database/schema.ts';
+import { scopeColumns } from '../database/scope-columns.ts';
 
 /** One feed-visible fact: ids and keys only. Revision text, notes and URLs never enter the feed. */
 export type ContentChange =
@@ -35,13 +35,8 @@ const columnsOf = (change: ContentChange) => {
     return change;
   }
   const { subjectKey = '', target, ...selection } = change;
-  return {
-    ...selection,
-    channel: target.kind === 'TENANT' ? null : target.channel,
-    storefrontAppId: target.kind === 'STOREFRONT' ? target.storefrontAppId : null,
-    subjectKey,
-    targetKind: target.kind,
-  };
+  const { channel, scopeKind: targetKind, storefrontAppId } = scopeColumns(target);
+  return { ...selection, channel, storefrontAppId, subjectKey, targetKind };
 };
 
 /**
@@ -62,7 +57,7 @@ export const recordContentChange = Effect.fn('ContentChangeFeed.record')(functio
     })
     .returning({ position: changePositions.position });
   if (counter === undefined) {
-    return yield* new ContentUnavailable({ code: 'content_persistence_unavailable' });
+    return yield* contentPersistenceUnavailable();
   }
   yield* transaction.insert(contentChanges).values({ ...columnsOf(change), position: counter.position, tenantId });
   return counter.position;

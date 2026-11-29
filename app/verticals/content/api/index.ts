@@ -8,11 +8,14 @@ import {
   CorePersistenceLive as GovernedCorePersistenceLive,
   DatabaseConfigLive as GovernedDatabaseConfigLive,
   makeReadRuntimeLive as GovernedMakeReadRuntimeLive,
+  makeActionRuntimeLive as GovernedMakeActionRuntimeLive,
   TenantModuleStateServiceLive as GovernedTenantModuleStateServiceLive,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive as GovernedAccessDecisionLive,
   AccessEnforcementPortsLive as GovernedAccessEnforcementPortsLive,
+  ActionPermissionLive as GovernedActionPermissionLive,
+  ActionRepositoryLive as GovernedActionRepositoryLive,
   ModuleEntrypointGatewayLive as GovernedModuleEntrypointGatewayLive,
   ModuleStateGateLive as GovernedModuleStateGateLive,
   OperationalScopeResolverLive as GovernedOperationalScopeResolverLive,
@@ -25,9 +28,16 @@ import { ConfigProvider, Layer as GovernedReadLayer, Logger, References, Tracer 
 import { FetchHttpClient as GovernedFetchHttpClient } from 'effect/http';
 import { ModuleCallRouteLive as GovernedModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 // <generated-governed-http-handler-support-imports>
+import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
+import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
+import { changeSelectionActionApiLive } from './change-selection-action-server.ts';
+import { createContentActionApiLive } from './create-content-action-server.ts';
+import { createVariantActionApiLive } from './create-variant-action-server.ts';
+import { renameContentActionApiLive } from './rename-content-action-server.ts';
+import { saveRevisionActionApiLive } from './save-revision-action-server.ts';
 // </generated-governed-http-handler-imports>
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
@@ -36,6 +46,7 @@ import { Reactivity } from 'effect/reactivity';
 import { contentApi, contentOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
 import { ContentDatabaseLive, ContentPgClientLive } from '../src/database/client.ts';
+import { UnapprovedStorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
 
 const governedTenantModuleStateServiceLive = GovernedTenantModuleStateServiceLive.pipe(
   GovernedReadLayer.provide(GovernedCorePersistenceLive),
@@ -118,13 +129,41 @@ const contentReadinessLayer = HttpApiBuilder.group(contentApi, 'foundation', (ha
   ),
 );
 
+const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
+  governedActionDeliveryUnit,
+  governedOwnerRegistration,
+).pipe(
+  GovernedReadLayer.provide(
+    GovernedReadLayer.mergeAll(
+      governedReadRuntimeDependenciesLive,
+      governedModuleStateGateLive,
+      GovernedActionRepositoryLive,
+      GovernedActionPermissionLive,
+      governedActiveApplicationCompositionLive,
+    ),
+  ),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   contentReadinessLayer,
   // <generated-governed-http-handler-layers>
+  changeSelectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  createContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  createVariantActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  renameContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  saveRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
+  GovernedReadLayer.provide(
+    GovernedReadLayer.mergeAll(
+      GovernedActionPrincipalVerifierLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+      GovernedGatewayAssertionRedemptionLive,
+    ),
+  ),
   // </generated-governed-http-handler-support-layers>
+  // No Storefront context can be confirmed until the call to Storefront Registry is approved (D23-G13).
+  GovernedReadLayer.provide(UnapprovedStorefrontContextVerifierLive),
   // Every Read and Action handler of this owner runs in the Core-owned Read runtime composed above.
   GovernedReadLayer.provide(governedReadRuntimeLive),
   GovernedReadLayer.provide(governedAccessEnforcementLive),

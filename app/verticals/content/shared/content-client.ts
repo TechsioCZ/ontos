@@ -6,6 +6,28 @@ import type { HttpApiClient } from 'effect/http-api';
 import { contentApi, contentApiContract } from './api.ts';
 
 // <generated-action-http-client-exports>
+export {
+  executeChangeSelection,
+  executeChangeSelectionWithAuthorization,
+} from '../src/api/change-selection-action-client.ts';
+export type { ChangeSelectionActionClientOptions } from '../src/api/change-selection-action-client.ts';
+export {
+  executeCreateContent,
+  executeCreateContentWithAuthorization,
+} from '../src/api/create-content-action-client.ts';
+export type { CreateContentActionClientOptions } from '../src/api/create-content-action-client.ts';
+export {
+  executeCreateVariant,
+  executeCreateVariantWithAuthorization,
+} from '../src/api/create-variant-action-client.ts';
+export type { CreateVariantActionClientOptions } from '../src/api/create-variant-action-client.ts';
+export {
+  executeRenameContent,
+  executeRenameContentWithAuthorization,
+} from '../src/api/rename-content-action-client.ts';
+export type { RenameContentActionClientOptions } from '../src/api/rename-content-action-client.ts';
+export { executeSaveRevision, executeSaveRevisionWithAuthorization } from '../src/api/save-revision-action-client.ts';
+export type { SaveRevisionActionClientOptions } from '../src/api/save-revision-action-client.ts';
 // </generated-action-http-client-exports>
 
 export class ContentApiClient extends Context.Service<ContentApiClient, HttpApiClient.ForApi<typeof contentApi>>()(

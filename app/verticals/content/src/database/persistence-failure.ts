@@ -3,6 +3,9 @@ import { Effect, Option } from 'effect';
 
 import { ContentUnavailable } from '../../shared/content-errors.ts';
 
+/** A stored fact Content cannot answer from: a row that must exist does not, or holds a value no schema reads. */
+export const contentPersistenceUnavailable = () => new ContentUnavailable({ code: 'content_persistence_unavailable' });
+
 type PersistenceFailure = Parameters<typeof findPostgresFailure>[0];
 
 const unavailableAfterLogging = (failure: PersistenceFailure) =>
@@ -13,7 +16,7 @@ const unavailableAfterLogging = (failure: PersistenceFailure) =>
         onSome: ({ code, constraint }) => ({ constraint, sqlState: code }),
       }),
     ),
-    Effect.andThen(Effect.fail(new ContentUnavailable({ code: 'content_persistence_unavailable' }))),
+    Effect.andThen(Effect.fail(contentPersistenceUnavailable())),
   );
 
 /**

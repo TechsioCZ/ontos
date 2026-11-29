@@ -4,11 +4,21 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { contentManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { changeSelectionAction } from './src/actions/change-selection.action.ts';
+import { createContentAction } from './src/actions/create-content.action.ts';
+import { createVariantAction } from './src/actions/create-variant.action.ts';
+import { renameContentAction } from './src/actions/rename-content.action.ts';
+import { saveRevisionAction } from './src/actions/save-revision.action.ts';
 // </generated-module-registration-imports>
 
 export const contentRegistration = defineVerticalRuntimeRegistration({
   actions: [
     // <generated-module-registration-actions>
+    changeSelectionAction,
+    createContentAction,
+    createVariantAction,
+    renameContentAction,
+    saveRevisionAction,
     // </generated-module-registration-actions>
   ],
   entrypoints: {

@@ -3,9 +3,14 @@
 // @ontos-module-id commerce.content
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
+import { changeSelectionAction } from './src/actions/change-selection.action.ts';
 import { contentResourceDescriptor } from './shared/resources/content.ts';
 import { contentRevisionResourceDescriptor } from './shared/resources/content-revision.ts';
 import { contentVariantResourceDescriptor } from './shared/resources/content-variant.ts';
+import { createContentAction } from './src/actions/create-content.action.ts';
+import { createVariantAction } from './src/actions/create-variant.action.ts';
+import { renameContentAction } from './src/actions/rename-content.action.ts';
+import { saveRevisionAction } from './src/actions/save-revision.action.ts';
 // </generated-module-manifest-imports>
 
 export const contentManifest = defineOntosModuleManifest({
@@ -25,6 +30,11 @@ export const contentManifest = defineOntosModuleManifest({
   publicSurface: {
     actions: [
       // <generated-module-manifest-actions>
+      changeSelectionAction,
+      createContentAction,
+      createVariantAction,
+      renameContentAction,
+      saveRevisionAction,
       // </generated-module-manifest-actions>
     ],
     api: {

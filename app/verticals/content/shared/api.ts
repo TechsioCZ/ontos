@@ -8,6 +8,11 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 import { identity } from 'effect';
 
 // <generated-governed-http-api-imports>
+import { ChangeSelectionActionApi } from './apis/change-selection-action.ts';
+import { CreateContentActionApi } from './apis/create-content-action.ts';
+import { CreateVariantActionApi } from './apis/create-variant-action.ts';
+import { RenameContentActionApi } from './apis/rename-content-action.ts';
+import { SaveRevisionActionApi } from './apis/save-revision-action.ts';
 // </generated-governed-http-api-imports>
 
 export type OperationContext = MicroVerticalOperationContext;
@@ -33,6 +38,11 @@ export const contentFoundationApi = HttpApi.make('ContentApiFoundation').add(
 export const contentApi = HttpApi.make('ContentApi')
   .addHttpApi(contentFoundationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(ChangeSelectionActionApi)
+  .addHttpApi(CreateContentActionApi)
+  .addHttpApi(CreateVariantActionApi)
+  .addHttpApi(RenameContentActionApi)
+  .addHttpApi(SaveRevisionActionApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

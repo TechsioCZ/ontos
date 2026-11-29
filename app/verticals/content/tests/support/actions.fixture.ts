@@ -1,0 +1,94 @@
+import { ActionRuntime, loadDatabaseConnectionPair } from '@app/core-runtime';
+import type { ActionCoreError, ActionRegistration, DomainEventContractMap } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
+import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
+import { Effect, Predicate, Redacted } from 'effect';
+import type { Layer, Schema, Scope } from 'effect';
+import type { SecureRandom } from 'effect/crypto';
+import { randomUUID } from 'node:crypto';
+
+import { contentRegistration } from '../../vertical.registration.ts';
+
+/** The audit evidence rows Content recorded with one outcome. */
+export const auditsWithOutcome = <Audit extends { readonly evidenceJson: unknown }>(
+  audits: readonly Audit[],
+  outcome: 'APPLIED' | 'STALE' | 'UNCHANGED',
+) =>
+  audits.filter(
+    ({ evidenceJson }) => Predicate.hasProperty(evidenceJson, 'outcome') && evidenceJson.outcome === outcome,
+  );
+
+type LiveFixture = Effect.Success<ReturnType<typeof makeLiveOperationFixture>>;
+
+export interface ContentActions {
+  /** The Core audit, invocation, event and outbox rows of this Tenant, read as the administrator. */
+  readonly evidence: ReturnType<LiveFixture['evidence']>;
+  /** Runs one Action as the fixture's manager. A fresh idempotency key unless a retry names one. */
+  readonly run: <
+    PayloadSchema extends Schema.ConstraintDecoder<unknown>,
+    ResultSchema extends Schema.ConstraintDecoder<unknown>,
+    DomainErrorSchema extends Schema.ConstraintDecoder<{ readonly _tag: string }>,
+    DomainEvents extends DomainEventContractMap,
+    Owner extends string,
+    Services,
+    Requirements,
+  >(
+    registration: ActionRegistration<
+      PayloadSchema,
+      ResultSchema,
+      DomainErrorSchema,
+      DomainEvents,
+      Owner,
+      Services,
+      Requirements
+    >,
+    payload: PayloadSchema['Encoded'],
+    idempotencyKey?: string,
+  ) => Effect.Effect<
+    ResultSchema['Type'],
+    ActionCoreError | DomainErrorSchema['Type'],
+    Exclude<Requirements, Layer.Success<LiveFixture['layer']>> | SecureRandom.SecureRandom
+  >;
+  readonly tenantId: string;
+}
+
+/**
+ * One Tenant with Content active, and the production Action runtime over native PostgreSQL as the runtime role. The
+ * access gate is scripted to allow: permissions are proved at the HTTP and SpiceDB seam.
+ */
+type ContentActionsRequirements = Effect.Services<ReturnType<typeof makeLiveOperationFixture>> | Scope.Scope;
+
+const acquireContentActions = Effect.fn('ContentTest.actions')(function* contentActions() {
+  const connections = yield* loadDatabaseConnectionPair();
+  const fixture = yield* Effect.acquireRelease(
+    makeLiveOperationFixture({
+      access: 'allowed',
+      adminConnectionString: Redacted.make(connections.admin.connectionString),
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      compositionRevision: 'a'.repeat(64),
+      moduleKeys: ['commerce.content'],
+      ownerRegistration: contentRegistration,
+      runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+    }),
+    (value) => value.close().pipe(Effect.orDie),
+  );
+  const admin = yield* makeCoreDatabase(connections.admin);
+  const run: ContentActions['run'] = (registration, payload, idempotencyKey) =>
+    Effect.gen(function* runContentAction() {
+      const key = idempotencyKey ?? randomUUID();
+      const runtime = yield* ActionRuntime;
+      return yield* runtime.runAction({
+        payload,
+        principal: fixture.manager,
+        registration,
+        savedReply: 'answer',
+        transport: { correlationId: 'content-action-tests', idempotencyKey: key },
+      });
+    }).pipe(Effect.provide(fixture.layer));
+  const actions: ContentActions = { evidence: fixture.evidence(admin.executor), run, tenantId: fixture.tenantId };
+  return actions;
+});
+
+export const makeContentActions = (): Effect.Effect<ContentActions, never, ContentActionsRequirements> =>
+  acquireContentActions().pipe(Effect.orDie);

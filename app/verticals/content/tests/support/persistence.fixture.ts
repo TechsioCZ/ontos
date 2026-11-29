@@ -37,7 +37,7 @@ type RawTransaction = Parameters<
 >[0];
 
 /** What the raw statements of these tests return: nothing, or the id of each touched row. */
-interface ReturnedRow {
+export interface ReturnedRow {
   readonly id?: string;
   readonly [column: string]: string | undefined;
 }
