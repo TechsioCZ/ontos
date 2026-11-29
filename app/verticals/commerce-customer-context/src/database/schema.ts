@@ -616,6 +616,10 @@ export const retailPortalProfileBindings = commerceCustomerContextSchema.table.w
     uniqueIndex('ccc_portal_bindings_current_profile_principal_uk')
       .on(table.tenantId, table.legalEntityId, table.retailCustomerProfileId, table.principalId)
       .where(sql`${table.lifecycle} = 'ACTIVE'`),
+    // One Principal's own ACTIVE bindings in a company, before any profile is known (`GET /storefront/v1/me`).
+    index('ccc_portal_bindings_principal_active_idx')
+      .on(table.tenantId, table.legalEntityId, table.principalId)
+      .where(sql`${table.lifecycle} = 'ACTIVE'`),
     foreignKey({
       columns: [table.tenantId, table.legalEntityId, table.retailCustomerProfileId],
       foreignColumns: [

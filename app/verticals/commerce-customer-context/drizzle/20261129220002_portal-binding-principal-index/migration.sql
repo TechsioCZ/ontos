@@ -1,0 +1,1 @@
+CREATE INDEX "ccc_portal_bindings_principal_active_idx" ON "commerce_customer_context"."retail_portal_profile_bindings" ("tenant_id","legal_entity_id","principal_id") WHERE "lifecycle" = 'ACTIVE';
