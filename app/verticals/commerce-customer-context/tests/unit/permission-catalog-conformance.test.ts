@@ -16,7 +16,7 @@ const UNMAPPED_COUNTERPARTY_ENTRYPOINTS = ['commerce.customer-context.api.custom
 
 describe('Counterparty Permission catalog conformance (#328)', () => {
   const published = [...publishedOwnerFacts('COUNTERPARTY', scope, 'storefront-one')].flatMap(([entrypoint, facts]) =>
-    facts.counterpartyId === undefined ? [] : [entrypoint],
+    facts['counterpartyId'] === undefined ? [] : [entrypoint],
   );
   const catalogued = Object.values(COUNTERPARTY_PERMISSION_CATALOG).flatMap(
     ({ protectedEntrypoints }) => protectedEntrypoints,
@@ -44,7 +44,7 @@ describe('Retail Portal Permission catalog conformance (#332)', () => {
   it('lists exactly the entrypoints that require each code', () => {
     for (const { code, protectedEntrypoints } of RETAIL_PORTAL_PERMISSION_CATALOG) {
       const enforced = published.flatMap(([entrypoint, facts]) =>
-        facts.retailPermission === code ? [entrypoint] : [],
+        facts['retailPermission'] === code ? [entrypoint] : [],
       );
       expect(new Set<string>(protectedEntrypoints), code).toEqual(new Set(enforced));
       expect(protectedEntrypoints, code).toHaveLength(enforced.length);
@@ -54,7 +54,7 @@ describe('Retail Portal Permission catalog conformance (#332)', () => {
   it('requires no code outside the catalog', () => {
     const codes = new Set<string>(RETAIL_PORTAL_PERMISSION_CATALOG.map(({ code }) => code));
     const required = published.flatMap(([, facts]) =>
-      facts.retailPermission === undefined ? [] : [facts.retailPermission],
+      facts['retailPermission'] === undefined ? [] : [facts['retailPermission']],
     );
     expect(required.filter((code) => !codes.has(code) && code !== probeRequestedPermission)).toEqual([]);
   });

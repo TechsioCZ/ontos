@@ -19,7 +19,8 @@
     "server",
     "vertical.manifest.ts",
     "vertical.registration.ts",
-    "tests"
+    "tests",
+    "*.config.ts"
   ],
   "references": [
     {

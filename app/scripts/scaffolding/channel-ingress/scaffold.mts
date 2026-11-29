@@ -251,8 +251,9 @@ const requireChannels = (channels: readonly string[]) =>
     : Effect.fail(scaffoldFailure('channels must be a distinct, non-empty list of B2C and B2B'));
 
 /** `name=METHOD:path`; path segments are literal words or `:name` selectors, never `.` or `..`. */
-const endpointSpecification =
-  /^(?<name>[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*)=(?<method>GET|POST|PUT):(?<path>(?:[a-z0-9-]+|:[a-z][A-Za-z0-9]*)(?:\/(?:[a-z0-9-]+|:[a-z][A-Za-z0-9]*))*)$/u;
+const endpointSpecification = /^(?<name>[^=]*)=(?<method>GET|POST|PUT):(?<path>.*)$/u;
+const endpointName = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/u;
+const endpointPathSegment = /^(?:[a-z0-9-]+|:[a-z][A-Za-z0-9]*)$/u;
 
 const requireEndpoints = Effect.fn('ChannelIngressScaffold.endpoints')(function* requireEndpoints(
   specifications: readonly string[],
@@ -261,7 +262,11 @@ const requireEndpoints = Effect.fn('ChannelIngressScaffold.endpoints')(function*
     specifications,
     (specification) => {
       const { method, name, path } = endpointSpecification.exec(specification)?.groups ?? {};
-      return (method === 'GET' || method === 'POST' || method === 'PUT') && name !== undefined && path !== undefined
+      return (method === 'GET' || method === 'POST' || method === 'PUT') &&
+        name !== undefined &&
+        endpointName.test(name) &&
+        path !== undefined &&
+        path.split('/').every((segment) => endpointPathSegment.test(segment))
         ? Effect.succeed<ChannelIngressEndpoint>({ method, name, path })
         : Effect.fail(scaffoldFailure(`endpoint '${specification}' must be name=<GET|POST|PUT>:<path>`));
     },
@@ -378,7 +383,7 @@ const planComposition = Effect.fn('ChannelIngressScaffold.composition')(function
   ];
 });
 
-export const planChannelIngressScaffold = Effect.fn('ChannelIngressScaffold.plan')(function* planChannelIngress(
+const planChannelIngressScaffold = Effect.fn('ChannelIngressScaffold.plan')(function* planChannelIngress(
   workspaceRoot: string,
   config: ChannelIngressScaffoldConfig,
 ) {

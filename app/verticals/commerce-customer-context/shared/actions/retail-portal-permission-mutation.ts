@@ -45,7 +45,6 @@ export const RetailPortalPermissionMutationResultSchema = Schema.Struct({
   ...transitionFields,
   outcome: Schema.Literals(['PERMISSION_GRANTED', 'PERMISSION_REVOKED']),
 });
-export type RetailPortalPermissionMutationResult = typeof RetailPortalPermissionMutationResultSchema.Type;
 
 export class RetailPortalPermissionActionRejected extends Schema.TaggedError<RetailPortalPermissionActionRejected>()(
   'RetailPortalPermissionActionRejected',

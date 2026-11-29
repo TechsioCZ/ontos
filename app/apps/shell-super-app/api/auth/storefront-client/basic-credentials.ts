@@ -9,7 +9,7 @@ import { Base64 } from 'effect/encoding';
 const MAXIMUM_HEADER_LENGTH = 2048;
 const MAXIMUM_CLIENT_ID_LENGTH = 200;
 const MAXIMUM_SECRET_LENGTH = 512;
-const BASIC_PATTERN = /^basic +(?<credentials>[A-Za-z0-9+/]+={0,2}) *$/iu;
+const BASIC_PATTERN = /^basic +(?<credentials>[a-z0-9+/]+={0,2}) *$/iu;
 
 export interface BasicClientCredentials {
   readonly clientId: string;

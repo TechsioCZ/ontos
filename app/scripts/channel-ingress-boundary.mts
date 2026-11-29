@@ -18,14 +18,16 @@ const SHARED_API = 'shared/api.ts';
 const HANDLER_FORMS = new Set(['customerAction', 'customerRead', 'publicRead']);
 const ingressFile = /^api\/ingress\/(?<group>[a-z0-9]+(?:-[a-z0-9]+)*)-ingress\.ts$/u;
 const productionFile = /^(?:api|shared|src)\/.*\.tsx?$|^vertical\.[a-z-]+\.ts$/u;
-const importSpecifier = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)['"](?<specifier>[^'"]+)['"]/gmu;
+const importSpecifier = /(?:\bfrom\s*|\b(?:import|require)\s*\(\s*|^[\t ]*import\s+)['"](?<specifier>[^'"]+)['"]/gmu;
 const forbiddenLibraries = /^(?:drizzle-orm|drizzle-kit|@effect\/sql[a-z-]*|pg)(?:\/|$)/u;
 const forbiddenCoreSubpaths = /^@app\/core-runtime\/(?:db|actions|reads|outbox|operations)(?:\/|$)/u;
 const forbiddenCoreNames =
   /\b(?:ActionRuntime|CoreDatabase|ReadRuntime|defineAction|defineRead|makeActionRuntimeLive|makeReadRuntimeLive|makeTestActionRuntime|makeTestReadRuntime)\b/u;
 /** A namespace, star or dynamic import hides which Core names a file takes, so only named imports are allowed. */
-const wholeCoreImport =
-  /(?:\b(?:import|export)\s*(?:type\b\s*)?(?:[\w$]+\s*,\s*)?\*[^;'"`]*?|\b(?:import|require)\s*\(\s*)['"`]@app\/core-runtime/u;
+const wholeCoreImports = [
+  /\b(?:import|export)\s*(?:type\b\s*)?(?:[\w$]+\s*,\s*)?\*[^;'"`]*['"`]@app\/core-runtime/u,
+  /\b(?:import|require)\s*\(\s*['"`]@app\/core-runtime/u,
+];
 const coreImport = /\b(?:import|export)\b[^;]*?\bfrom\s*['"]@app\/core-runtime[^'"]*['"];/gu;
 const gatewayImport = /import\s*\{(?<names>[^}]*)\}\s*from\s*'\.\/channel-gateway\.ts';/gu;
 const routeAddition = /\.\s*add(?:HttpApi)?\s*(?:<[^()]*>\s*)?\(/u;
@@ -33,6 +35,9 @@ const foundationRoute =
   /HttpApi\.make\(\s*'[A-Za-z]+'\s*\)\.add\(\s*HttpApiGroup\.make\(\s*'foundation'\s*\)\.add\(\s*HttpApiEndpoint\.get\(\s*'readiness'/u;
 const batchingDisabled =
   /\bdefineEffectBff\(\{\s*api: (?<api>\w+),\s*dataPlatform: \{ batch: \{ enabled: false \} \},\s*layer: HttpApiBuilder\.layer\(\k<api>\)/u;
+
+const effectImport = /\bimport \{(?<names>[^{}]*)\} from 'effect';/gu;
+const importClause = /\bimport \{[^{}]*\} from\b/gu;
 
 const withoutComments = (source: string): string => source.replaceAll(/\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/gu, '');
 
@@ -46,16 +51,16 @@ interface ChannelUnit {
 const channelUnit = (sources: ReadonlyMap<string, string>, verticalPath: string, appId: string): ChannelUnit => {
   const prefix = `${verticalPath}/`;
   const files = new Map(
-    [...sources]
-      .filter(([file]) => file.startsWith(prefix))
-      .map(([file, source]) => [file.slice(prefix.length), source] as const),
+    [...sources].flatMap(([file, source]) =>
+      file.startsWith(prefix) ? [[file.slice(prefix.length), source] as const] : [],
+    ),
   );
   return { appId, files, source: (relative) => files.get(relative) ?? '', sources };
 };
 
 const groupsOf = (unit: ChannelUnit): readonly string[] =>
   EffectArray.sort(
-    [...unit.files.keys()].flatMap((file) => ingressFile.exec(file)?.groups?.group ?? []),
+    [...unit.files.keys()].flatMap((file) => ingressFile.exec(file)?.groups?.['group'] ?? []),
     Order.String,
   );
 
@@ -76,7 +81,7 @@ const occurrences = (code: string, pattern: RegExp): number => [...code.matchAll
  */
 const isGatewayBinding = (code: string, name: string, use: string): boolean =>
   [...code.matchAll(gatewayImport)].some(({ groups }) =>
-    (groups?.names ?? '').split(',').some((imported) => imported.trim() === name),
+    (groups?.['names'] ?? '').split(',').some((imported) => imported.trim() === name),
   ) &&
   occurrences(code, new RegExp(String.raw`\b${name}\b`, 'gu')) ===
     occurrences(code, new RegExp(String.raw`${use}${name}\s*\(`, 'gu')) + 1;
@@ -88,13 +93,15 @@ const handlerViolations = (source: string, group: string, moduleId: string): rea
     violations.push(`api/ingress/${group}-ingress.ts must be created with scaffold:channel-ingress`);
   }
   const handled = [
-    ...code.matchAll(
-      /\.handle(?<raw>Raw)?\s*\(\s*'[^']*'\s*,\s*(?<form>[A-Za-z0-9_]+)(?<call>\s*\(\s*\{\s*channels:\s*\[)?/gu,
-    ),
+    ...code.matchAll(/\.handle(?<raw>Raw)?\s*\(\s*'[^']*'\s*,\s*(?<form>\w+)(?<call>\s*\(\s*\{\s*channels:\s*\[)?/gu),
   ];
-  const forms = handled.map(({ groups }) => groups?.form ?? '').filter((form) => HANDLER_FORMS.has(form));
+  const forms = handled.flatMap(({ groups }) => {
+    const form = groups?.['form'] ?? '';
+    return HANDLER_FORMS.has(form) ? [form] : [];
+  });
   const handlers = handled.every(
-    ({ groups }) => groups?.raw === undefined && HANDLER_FORMS.has(groups?.form ?? '') && groups?.call !== undefined,
+    ({ groups }) =>
+      groups?.['raw'] === undefined && HANDLER_FORMS.has(groups?.['form'] ?? '') && groups?.['call'] !== undefined,
   );
   if (handled.length === 0 || !handlers || occurrences(code, /\.handle(?:Raw)?\s*\(/gu) !== handled.length) {
     violations.push(
@@ -111,7 +118,9 @@ const handlerViolations = (source: string, group: string, moduleId: string): rea
   }
   // A change is a write of this module and a read is not: one group declares exactly the class its forms have.
   const access = forms.includes('customerAction') ? 'write' : 'read';
-  const declaredAccess = /defineTenantModuleEntrypoint\(\{\s*access: '(?<access>[a-z]+)'/u.exec(code)?.groups?.access;
+  const declaredAccess = /defineTenantModuleEntrypoint\(\{\s*access: '(?<access>[a-z]+)'/u.exec(code)?.groups?.[
+    'access'
+  ];
   const mixed = forms.includes('customerAction') && forms.some((form) => form !== 'customerAction');
   if (mixed || (declaredAccess !== undefined && declaredAccess !== access)) {
     violations.push(
@@ -136,13 +145,13 @@ const contractViolations = (unit: ChannelUnit, group: string): readonly string[]
   const source = unit.sources.get(file) ?? '';
   const code = withoutComments(source);
   const paths = [...code.matchAll(/HttpApiEndpoint\.[a-z]+\(\s*'[^']*'\s*,\s*'(?<path>[^']*)'/gu)].map(
-    ({ groups }) => groups?.path ?? '',
+    ({ groups }) => groups?.['path'] ?? '',
   );
   const complete =
     source.startsWith(`${HEADER}\n// @ontos-channel-ingress ${group}\n`) &&
     paths.length > 0 &&
     paths.length === occurrences(code, /HttpApiEndpoint\./gu) &&
-    paths.every((path) => /^\/storefront\/v[1-9][0-9]*\//u.test(path)) &&
+    paths.every((path) => /^\/storefront\/v[1-9]\d*\//u.test(path)) &&
     /\.middleware\(\s*StorefrontChannelBoundary\s*\)/u.test(code);
   return complete
     ? []
@@ -153,9 +162,10 @@ const compositionViolations = (unit: ChannelUnit, groups: readonly string[]): re
   const violations: string[] = [];
   const sharedApi = withoutComments(unit.source(SHARED_API));
   const additions = EffectArray.sort(
-    [...sharedApi.matchAll(/\.addHttpApi\(\s*(?<api>[^()]*?)\s*\)/gu)]
-      .map(({ groups: match }) => match?.api ?? '')
-      .filter((api) => api !== `${toCamelCase(unit.appId)}FoundationApi`),
+    [...sharedApi.matchAll(/\.addHttpApi\((?<api>[^()]*)\)/gu)].flatMap(({ groups: match }) => {
+      const api = (match?.['api'] ?? '').trim();
+      return api === `${toCamelCase(unit.appId)}FoundationApi` ? [] : [api];
+    }),
     Order.String,
   );
   const expected = EffectArray.sort(
@@ -203,7 +213,9 @@ const addsRoutes = (file: string, code: string): boolean => {
     return routeAddition.test(composed);
   }
   // Effect's own service context is the one unrelated `add` a channel edge needs.
-  const effectContext = /import\s*\{[^}]*\bContext\b[^}]*\}\s*from\s*'effect';/u.test(code);
+  const effectContext = [...code.matchAll(effectImport)].some(({ groups }) =>
+    /\bContext\b/u.test(groups?.['names'] ?? ''),
+  );
   return routeAddition.test(effectContext ? code.replaceAll(/\bContext\.add\(/gu, '(') : code);
 };
 
@@ -215,7 +227,7 @@ const mountsElsewhere = (file: string, code: string, groups: readonly string[]):
   const governed = mounting
     ? entry
         .replaceAll('HttpApiBuilder.group(', '(')
-        .replaceAll(/(?<=import\s*\{[^}]*)\bHttpApiBuilder\b(?!\s+as\b)(?=[^}]*\}\s*from\b)/gu, '')
+        .replaceAll(importClause, (clause) => clause.replaceAll(/\bHttpApiBuilder\b(?!\s+as\b)/gu, ''))
     : code;
   return /\bHttpApiBuilder\b/u.test(governed);
 };
@@ -227,7 +239,9 @@ const bypassViolations = (file: string, code: string, groups: readonly string[])
     ? [`${file} uses HttpApiBuilder other than to mount readiness or a generated channel group`]
     : []),
   ...(/\bhandleAll\b/u.test(code) ? [`${file} must not register handlers with handleAll`] : []),
-  ...(wholeCoreImport.test(code) ? [`${file} takes the whole of @app/core-runtime; import the names it uses`] : []),
+  ...(wholeCoreImports.some((pattern) => pattern.test(code))
+    ? [`${file} takes the whole of @app/core-runtime; import the names it uses`]
+    : []),
 ];
 
 /** What runs before route admission: no batch endpoint, and no request body ever reaches the framework. */
@@ -268,7 +282,7 @@ const isolationViolations = (unit: ChannelUnit, groups: readonly string[]): read
       violations.push(`${file} declares a hand-written route; use scaffold:channel-ingress`);
     }
     for (const match of code.matchAll(importSpecifier)) {
-      const specifier = match.groups?.specifier ?? '';
+      const specifier = match.groups?.['specifier'] ?? '';
       const allowedPackage =
         !specifier.startsWith('@app/') ||
         specifier === `@app/${unit.appId}/api` ||
@@ -297,8 +311,9 @@ export const channelIngressViolations = (
 ): readonly string[] => {
   const unit = channelUnit(sources, verticalPath, appId);
   const groups = groupsOf(unit);
-  const moduleId = /@ontos-module-id (?<moduleId>[a-z0-9.-]+)/u.exec(unit.source('vertical.manifest.ts'))?.groups
-    ?.moduleId;
+  const moduleId = /@ontos-module-id (?<moduleId>[a-z0-9.-]+)/u.exec(unit.source('vertical.manifest.ts'))?.groups?.[
+    'moduleId'
+  ];
   if (groups.length === 0 || moduleId === undefined) {
     return ['a channel edge needs a generated module contract and at least one generated channel group'];
   }

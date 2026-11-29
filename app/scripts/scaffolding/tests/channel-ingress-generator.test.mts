@@ -64,7 +64,7 @@ const pristineRuntime = (source: string) =>
       /import \{ (?<names>[^}]*), defineEffectBff \}/u,
       "import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';\nimport { $<names> }",
     )
-    .replace(/[=] \(\s*channelGatewayDependencies[\s\S]*?\) =>/u, '= () =>')
+    .replace(/ = \(\s*channelGatewayDependencies[\s\S]*?\) =>/u, ' = () =>')
     .replace(/,\s*channelGatewayDependencies\)/u, ')');
 
 const writePristineVertical = Effect.fn(function* writePristineVertical(root: string) {

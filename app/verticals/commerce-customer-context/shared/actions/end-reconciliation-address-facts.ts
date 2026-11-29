@@ -38,4 +38,3 @@ export const EndReconciliationAddressFactsResultSchema = Schema.Struct({
     Schema.Struct({ revision: ProfileRevisionSchema, savedAddressRef: SavedAddressRefSchema }),
   ),
 });
-export type EndReconciliationAddressFactsResult = typeof EndReconciliationAddressFactsResultSchema.Type;

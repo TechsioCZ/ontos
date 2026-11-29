@@ -2,10 +2,7 @@ import { Schema } from 'effect';
 import { ProfileRevisionSchema } from '../domain/profile-contracts.ts';
 import { CommerceCustomerProfileRefSchema } from '../domain/profile-decisions.ts';
 import { ProfileReconciliationCaseRefSchema } from '../resources/profile-reconciliation-case.ts';
-import {
-  RemoveCustomerPaymentTermPayloadSchema,
-  RemoveCustomerPaymentTermResultSchema,
-} from './remove-customer-payment-term.ts';
+import { RemoveCustomerPaymentTermPayloadSchema } from './remove-customer-payment-term.ts';
 
 /** An ordinary removal of a retiring profile's term, bound to the case state and survivor it was decided on. */
 export const EndReconciliationPaymentTermPayloadSchema = Schema.Struct({
@@ -17,5 +14,4 @@ export const EndReconciliationPaymentTermPayloadSchema = Schema.Struct({
 });
 export type EndReconciliationPaymentTermPayload = typeof EndReconciliationPaymentTermPayloadSchema.Type;
 
-export const EndReconciliationPaymentTermResultSchema = RemoveCustomerPaymentTermResultSchema;
-export type EndReconciliationPaymentTermResult = typeof EndReconciliationPaymentTermResultSchema.Type;
+export { RemoveCustomerPaymentTermResultSchema as EndReconciliationPaymentTermResultSchema } from './remove-customer-payment-term.ts';

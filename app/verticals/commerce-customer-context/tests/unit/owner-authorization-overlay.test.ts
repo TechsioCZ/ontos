@@ -444,7 +444,7 @@ const decideWithGrant = (input: {
   const permission = counterpartyPermissionByOperation.get(input.operationKey);
   const facts = publishedOwnerFacts('COUNTERPARTY', input.requestScope, otherStorefront).get(input.operationKey);
   expect(permission, input.operationKey).toBeDefined();
-  expect(facts?.counterpartyId, input.operationKey).toBe(probeCounterpartyId);
+  expect(facts?.['counterpartyId'], input.operationKey).toBe(probeCounterpartyId);
   return makeCommerceCustomerContextOwnerAuthorizationOverlay().authorize(
     transactionWith((routineKey) =>
       routineKey.startsWith('counterparty-access.')

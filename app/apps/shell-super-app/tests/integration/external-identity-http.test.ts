@@ -38,7 +38,19 @@ import {
   staffAuthenticationNamespaceRegistration,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { Clock, ConfigProvider, Context, DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
+import {
+  Clock,
+  ConfigProvider,
+  Context,
+  DateTime,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  Redacted,
+  Result,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import { expect, it } from 'effect-rstest';

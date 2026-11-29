@@ -992,7 +992,8 @@ const refusesTheCustomerElsewhere = Effect.fn(function* refusesTheCustomerElsewh
   const { bearer, cookie, profile } = session;
   const secrets = [world.customer.partyId, world.customer.profileId, world.otherProfile.partyId, 'Dlouhá'];
   const nothingLeaks = (answer: Answer, ...allowed: readonly string[]) => {
-    for (const secret of secrets.filter((value) => !allowed.includes(value))) {
+    const expected = new Set(allowed);
+    for (const secret of secrets.filter((value) => !expected.has(value))) {
       expect(answer.text).not.toContain(secret);
     }
   };
