@@ -53,7 +53,10 @@ under Open points.
    value in the Module Definition, by Platform Modules too. Types are derived from those values and
    check the wiring, and the Module Runtime enforces the declaration from outside the Module's code.
    A type-only declaration is not sufficient: types are erased at build and cannot see what a
-   dependency does internally.
+   dependency does internally. The combined host, secret, and datastore grant proof has not passed
+   on the current Zerops/Node path. A configured URL, service environment, or SDK HTTP helper is
+   not proof of selective enforcement outside Module code. This requirement applies to Platform
+   Modules too. It is not postponed with untrusted Tenant Module isolation.
 4. **Codesmith stays; rules, blueprints, and derived outputs are kept apart.**
    - Rules every Module must keep (authorization, idempotency, recovery, audit, revision checks,
      delivery) are CoreSDK code that the kernel applies. They are never generated into a Module, so
@@ -351,6 +354,18 @@ under Open points.
     Module or a migration of the Commerce Portal.
 
     The following engineering proofs qualify the design without changing that migration order:
+    - Before broad SDK migration, establish a host-controlled boundary for declared dependencies on
+      the actual initial delivery path. A declared fixture host, secret, and datastore capability
+      must work. Undeclared equivalents must be denied when attempted by both Module code and an
+      imported library through raw network, environment or file access, and a direct database
+      client. The denied host independently observes no request, no forbidden secret is disclosed,
+      and the denied store has no mutation. Include redirects and direct-address bypass attempts.
+      Keep backend Federation working. Reuse and verify existing service isolation and suitable
+      database identities, without activating the parked DB-role rollout as an assumption. First
+      prove the host mechanism, then bind an emitted admitted Module's declarations to it. Type
+      errors, Resource-owner checks, Node flags, and a helper refusing its own caller do not pass
+      this proof. If the host mechanism is unproved, report the dependency and stop broad migration
+      rather than claim enforcement or silently remove it from the first SDK.
     - Payment proves an SDK upgrade while a GoPay refund is still awaiting qualified evidence.
       The refund is sent once. After the upgrade, the same operation keeps its provider binding,
       recorded baseline, recovery ownership, and origin. Only the new SDK cohort executes. Qualified
@@ -460,6 +475,12 @@ the Product Owner.
 Rounds 7 and 8 settle the remaining first-version product choices. They do not establish that the
 engineering proofs under decision 21 have passed. This ADR stays Proposed until the Product Owner
 confirms the complete design and implementation handoff.
+
+The initial runtime-grant boundary remains an engineering prerequisite, not an answered product
+question or a completed proof. The delivery plan must name its host-feasibility step before broad
+kernel adoption and its declaration-to-host integration proof before the proving Modules migrate.
+A runtime implementation that cannot meet decision 3 must be revised, not credited on the strength
+of a type check or a provider name.
 
 The following remain deferred beyond the initial CoreSDK delivery:
 
