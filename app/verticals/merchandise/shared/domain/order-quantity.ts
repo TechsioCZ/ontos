@@ -7,8 +7,15 @@ const quantityScale = 10 ** QUANTITY_DECIMAL_PLACES;
 export const MIN_STOCK_QUANTITY = 1 / quantityScale;
 
 export const normalizeQuantity = (quantity: number): number => {
-  const scaled = Math.round(quantity * quantityScale);
-  return scaled === 0 ? 0 : scaled / quantityScale;
+  if (!Number.isFinite(quantity)) {
+    return quantity;
+  }
+  // Repeated native record materialization must not move a balance that already has six decimal places.
+  const rounded = BigDecimal.round(BigDecimal.fromNumberUnsafe(quantity), {
+    mode: 'half-ceil',
+    scale: QUANTITY_DECIMAL_PLACES,
+  });
+  return BigDecimal.toNumberUnsafe(rounded);
 };
 /** Fold one posted movement into a native Merchandise ledger balance. */
 export const applyStockDelta = (onHand: number, delta: number): number => normalizeQuantity(onHand + delta);

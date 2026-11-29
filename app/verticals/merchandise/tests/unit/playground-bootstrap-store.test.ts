@@ -11,6 +11,7 @@ import { productRowsOf } from '../../src/services/merchandise-store.ts';
 import { bootstrapStateForBatch } from '../../src/services/playground-catalog-bootstrap.ts';
 import { stockLevelsOf } from '../../src/services/stock-levels.ts';
 import { TEST_RATES } from '../support/tax-fixtures.ts';
+import { applyStockDelta, normalizeQuantity } from '../../shared/domain/order-quantity.ts';
 
 const sourceAt = '2026-10-01T08:00:00.000Z';
 const at = DateTime.makeUnsafe('2026-11-02T10:00:00.000Z');
@@ -246,6 +247,58 @@ it.effect('rejects malformed native products and opening movements as typed boot
       });
     }
   }),
+);
+
+it.effect('native decimal quantity rounding is idempotent and preserves positive-infinity half ties', () =>
+  Effect.sync(() => {
+    for (const quantity of [
+      4_294_967_296.000001, 4_294_967_296.000011, 4_294_967_296.000012, 10_000_000_000.00001, -4_294_967_296.000011,
+      -10_000_000_000.00001,
+    ]) {
+      let normalized = quantity;
+      for (let pass = 0; pass < 8; pass += 1) {
+        normalized = normalizeQuantity(normalized);
+        expect(normalized).toBe(quantity);
+      }
+    }
+    for (const [quantity, expected] of [
+      [1.2345675, 1.234568],
+      [-1.2345675, -1.234567],
+      [0.0000005, 0.000001],
+      [-0.0000005, 0],
+      [1.00000049, 1],
+      [0.1 + 0.2, 0.3],
+    ] as const) {
+      expect(normalizeQuantity(quantity)).toBe(expected);
+    }
+    expect(normalizeQuantity(Number.POSITIVE_INFINITY)).toBe(Number.POSITIVE_INFINITY);
+    expect(normalizeQuantity(Number.NEGATIVE_INFINITY)).toBe(Number.NEGATIVE_INFINITY);
+    expect(normalizeQuantity(Number.NaN)).toBeNaN();
+    expect(normalizeQuantity(-0)).toBe(0);
+  }),
+);
+
+it.effect(
+  'materializes the folded micro-receipt balance unchanged into native product and variant PostgreSQL rows',
+  () =>
+    Effect.gen(function* materializeMicroReceipt() {
+      const after = applyStockDelta(4_294_967_296.000001, 0.00001);
+      expect(after).toBe(4_294_967_296.000011);
+      for (const raw of [simple, variantProduct]) {
+        const product = Schema.decodeUnknownSync(ProductSchema)(raw);
+        const projected = yield* productRowsOf(
+          scope,
+          product,
+          { total: after, variants: new Map([['variant-m6', after]]) },
+          TEST_RATES,
+          {},
+        );
+        expect(projected.row.stockOnHand).toBe(4_294_967_296.000011);
+        if (projected.variants.length > 0) {
+          expect(projected.variants[0]?.stockOnHand).toBe(4_294_967_296.000011);
+        }
+      }
+    }),
 );
 
 it.effect('normalizes native product and variant stock columns with the same precision as the ledger', () =>

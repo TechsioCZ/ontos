@@ -26,7 +26,7 @@ import type { RecordStockMovementResultSchema } from '../../shared/actions/recor
 import { browserRuntime } from '../../src/runtime/browser-effect-runtime.ts';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
 import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
-import { applyStockDelta } from '../../shared/domain/order-quantity.ts';
+import { applyStockDelta, normalizeQuantity } from '../../shared/domain/order-quantity.ts';
 import { runStockProjection } from '../../src/routes/[lang]/provoz/produkty/products-api.ts';
 import { MovementForm } from '../../src/routes/[lang]/provoz/produkty/product-movements.tsx';
 import { VariantsPanel } from '../../src/routes/[lang]/provoz/produkty/product-eshop.tsx';
@@ -861,7 +861,8 @@ const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'IS
             },
           );
         }
-        state.balance = balance;
+        // Native PostgreSQL row materialization normalizes the already-folded ledger balance again.
+        state.balance = normalizeQuantity(balance);
         state.revision += 1;
         committed = { payload, revision: state.revision };
         receipts.set(key, committed);
@@ -1198,6 +1199,39 @@ it.live('a local revision rejection waits for a newer Merchandise revision befor
     ),
   );
 });
+
+for (const form of ['product', 'variant'] as const) {
+  it.live(`${form}: native column materialization preserves a ten-micro-unit receipt at the 2^32 boundary`, () => {
+    const ledger = merchandiseLedger(4_294_967_296.000001, 'RECEIPT');
+    ledger.state.loseReplies = false;
+    const { network, state, writes } = owners(ledger.route);
+    state.amount = '4294967296.000001';
+    state.park = false;
+    const messages: string[] = [];
+    return Effect.gen(function* persistMicroReceipt() {
+      yield* pinTestDocument;
+      yield* stockFormMount(form, ledger, messages)();
+      yield* acted(() => typeField(form === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '0,000010'));
+      yield* acted(() => submitStockForm(form));
+      yield* networkIdle;
+      expect(writes.map(({ path }) => path)).toEqual([grantStock.path, importStock.path]);
+      expect(ledger.attempts).toMatchObject([{ payload: { command: { delta: 0.00001, reason: 'RECEIPT' } } }]);
+      expect(ledger.receipts.size).toBe(1);
+      expect(ledger.state.balance).toBe(4_294_967_296.000011);
+      expect(state.amount).toBe(String(ledger.state.balance));
+      expect(messages).toHaveLength(1);
+      expect(durableDraft(formKey(form))).toBeUndefined();
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          unmountAll();
+          clearDraft(formKey(form));
+        }),
+      ),
+    );
+  });
+}
 
 it.live('aligns exactly ten micro-units before a fractional WMS issue at the 2^32 boundary', () => {
   const ledger = merchandiseLedger(4_294_967_296.00001, 'ISSUE');
