@@ -26,7 +26,7 @@ const MODULES = [
 /** Only the named capabilities a single submission needs: nothing that persists, queues, schedules or remembers. */
 const IMPORTABLE = new Map<string, ReadonlySet<string>>([
   ['effect', new Set(['Config', 'ConfigProvider', 'Context', 'Duration', 'Effect', 'Layer', 'Redacted', 'Schema'])],
-  ['effect/http', new Set(['HttpClient', 'HttpClientRequest', 'HttpClientResponse'])],
+  ['effect/http', new Set(['FetchHttpClient', 'HttpClient', 'HttpClientRequest', 'HttpClientResponse'])],
 ]);
 
 const COMMONJS_LOAD = /\brequire\s*\(|\bgetBuiltinModule\b/u;

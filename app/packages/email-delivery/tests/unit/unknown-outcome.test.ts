@@ -54,6 +54,7 @@ describe('a lost or unreadable answer (#1616)', () => {
     ['the answer names no submission', body('{}'), 'response_invalid'],
     ['the answer names an empty submission', body('{"id":""}'), 'response_invalid'],
     ['the answer names an oversized submission', body(`{"id":"${'a'.repeat(257)}"}`), 'response_invalid'],
+    ['the answer is an opaque redirect, without a status', () => Effect.succeed(Response.error()), 'response_invalid'],
     ['no answer arrives in time', () => Effect.never, 'timeout'],
   ];
 

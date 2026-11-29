@@ -14,7 +14,7 @@ import {
 import { ResendEmailDeliveryConfigurationError } from './configuration-error.ts';
 import { Config, ConfigProvider, Context, Effect, Layer, Redacted, Schema } from 'effect';
 import type { Duration } from 'effect';
-import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
 /** The sole production endpoint used by the initial Resend adapter. */
 export const RESEND_EMAILS_ENDPOINT = 'https://api.resend.com/emails';
@@ -25,6 +25,12 @@ const MAX_CONTENT_LENGTH = 1_000_000;
 const MAX_EMAIL_ADDRESS_LENGTH = 320;
 const MAX_HEADER_LENGTH = 998;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 256;
+
+/**
+ * `fetch` follows a redirect by itself, and a 307 or 308 posts the message a second time. One `send` is one request, so
+ * a fetch based client returns the redirect answer instead. This replaces the client's own fetch defaults for this request.
+ */
+const NO_REDIRECT_FOLLOWING: globalThis.RequestInit = { redirect: 'manual' };
 
 export interface ResendEmailDeliveryConfigValue {
   readonly apiKey: Redacted.Redacted;
@@ -251,6 +257,12 @@ const sendWithResend = (
           Effect.map(({ id }) => ({ accepted: true as const, id })),
         );
       }
+      // A redirect says neither that the submission was accepted nor that it was refused. An opaque one has status 0.
+      if (response.status < 400) {
+        return Effect.fail(
+          new EmailDeliveryAcceptanceIndeterminate({ reason: 'response_invalid', status: response.status }),
+        );
+      }
       return response.status >= 500
         ? Effect.fail(new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: response.status }))
         : Effect.fail(classifyRejected(response.status));
@@ -300,7 +312,12 @@ export const ResendEmailDeliveryLive = Layer.effect(
   EmailDeliveryService,
   Effect.gen(function* makeResendEmailDeliveryEffect() {
     const configuration = yield* ResendEmailDeliveryConfig;
-    const httpClient = yield* HttpClient.HttpClient;
+    const httpClient = HttpClient.transformResponse(
+      yield* HttpClient.HttpClient,
+      Effect.updateContext((context: Context.Context<never>) =>
+        Context.add(context, FetchHttpClient.RequestInit, NO_REDIRECT_FOLLOWING),
+      ),
+    );
     const service: EmailDeliveryServiceContract = {
       send: (message) => sendWithResend(httpClient, configuration, message),
     };
