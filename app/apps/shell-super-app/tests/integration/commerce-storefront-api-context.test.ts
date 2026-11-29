@@ -1472,6 +1472,23 @@ const browsesProductsAnonymously = Effect.fn(function* browsesProductsAnonymousl
     expect(refused.headers.get('content-type')).toBe(absent.headers.get('content-type'));
   }
 
+  // The same decision facts, as the real owners prove them again, add no Decision Evidence.
+  const recorded = world.accessCase.admin
+    .unsafe<{ readonly total: number }>(
+      `select count(*)::int as total from assortment.assortment_decision_evidence where tenant_id = '${world.tenantA}'`,
+    )
+    .pipe(
+      Effect.map(([row]) => row?.total ?? 0),
+      Effect.orDie,
+    );
+  const beforeRepeats = yield* recorded;
+  expect(beforeRepeats).toBeGreaterThan(0);
+  expect((yield* products.detail(shown)).status).toBe(200);
+  for (const productId of hidden) {
+    yield* products.detail(productId);
+  }
+  expect(yield* recorded).toBe(beforeRepeats);
+
   const unknownMarket = `locale=en&marketId=${yield* uuid}`;
   yield* expectProblem(world, yield* products.list(unknownMarket), 422, 'MARKET_UNAVAILABLE_FOR_SELECTION');
   yield* expectProblem(world, yield* products.detail(shown, unknownMarket), 422, 'MARKET_UNAVAILABLE_FOR_SELECTION');

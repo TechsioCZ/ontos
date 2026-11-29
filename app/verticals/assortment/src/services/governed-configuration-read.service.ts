@@ -1,5 +1,5 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { and, eq } from 'drizzle-orm';
 import { AssortmentConfigurationResponseSchema } from '../../shared/domain/governed-read-contracts.ts';
 import type { AssortmentCatalogSelectorKind } from '../../shared/domain/decision-contracts.ts';
@@ -11,15 +11,8 @@ import type {
   AssortmentConfigurationRequest,
   AssortmentConfigurationResponse,
 } from '../../shared/domain/governed-read-contracts.ts';
-import {
-  applicabilityBindingEndFacts,
-  applicabilityBindings,
-  closedBoundaries,
-  closedBoundaryEndFacts,
-  ruleRetirementFacts,
-  ruleRevisions,
-  stableRules,
-} from '../database/schema.ts';
+import { closedBoundaries, closedBoundaryEndFacts } from '../database/schema.ts';
+import { assortmentPolicyRecords } from './policy-records.repository.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
 
 type Failure = InstanceType<typeof AssortmentPolicyPersistenceUnavailable>;
@@ -91,27 +84,24 @@ const configurationSourceForScope = (
 ): AssortmentConfigurationReadSource => ({
   resolve: (resource) => {
     const tenant = resource.tenantId;
+    if (tenant !== scope.tenantId) {
+      return Effect.fail(unavailable());
+    }
+    // Rules, Revisions and Bindings are read through the owner routines, which hold them to the trusted scope.
+    const records = assortmentPolicyRecords(transaction);
     if (resource.resourceType === resourceTypes.stableRule) {
       return Effect.gen(function* readStableRule() {
-        const rows = yield* transaction
-          .select()
-          .from(stableRules)
-          .where(and(eq(stableRules.tenantId, tenant), eq(stableRules.stableRuleId, resource.resourceId)))
-          .limit(1)
-          .pipe(Effect.mapError((cause) => unavailable(cause)));
-        const [row] = rows;
-        if (row === undefined) {
+        const found = yield* records
+          .findStableRule({ stableRuleId: resource.resourceId })
+          .pipe(Effect.mapError(unavailable));
+        if (Option.isNone(found)) {
           return yield* unavailable();
         }
-        const retirements = yield* transaction
-          .select({ retiredAt: ruleRetirementFacts.effectiveAt })
-          .from(ruleRetirementFacts)
-          .where(
-            and(eq(ruleRetirementFacts.tenantId, tenant), eq(ruleRetirementFacts.stableRuleId, resource.resourceId)),
-          )
-          .limit(1)
-          .pipe(Effect.mapError((cause) => unavailable(cause)));
-        const retiredAt = retirements[0]?.retiredAt;
+        const row = found.value;
+        const retirement = yield* records
+          .findRuleRetirement({ stableRuleId: resource.resourceId })
+          .pipe(Effect.mapError(unavailable));
+        const retiredAt = Option.getOrUndefined(retirement)?.effectiveAt;
         return yield* decodeConfiguration({
           configuration: {
             kind: 'RULE',
@@ -127,16 +117,13 @@ const configurationSourceForScope = (
     }
     if (resource.resourceType === resourceTypes.revision) {
       return Effect.gen(function* readRevision() {
-        const rows = yield* transaction
-          .select()
-          .from(ruleRevisions)
-          .where(and(eq(ruleRevisions.tenantId, tenant), eq(ruleRevisions.ruleRevisionId, resource.resourceId)))
-          .limit(1)
-          .pipe(Effect.mapError((cause) => unavailable(cause)));
-        const [row] = rows;
-        if (row === undefined) {
+        const found = yield* records
+          .findRuleRevision({ ruleRevisionId: resource.resourceId })
+          .pipe(Effect.mapError(unavailable));
+        if (Option.isNone(found)) {
           return yield* unavailable();
         }
+        const row = found.value;
         const selectorKind: AssortmentCatalogSelectorKind = yield* Schema.decodeUnknownEffect(
           AssortmentCatalogSelectorKindSchema,
         )(row.selectorKind).pipe(Effect.mapError(unavailable));
@@ -184,32 +171,20 @@ const configurationSourceForScope = (
     }
     if (resource.resourceType === resourceTypes.binding) {
       return Effect.gen(function* readBinding() {
-        const rows = yield* transaction
-          .select()
-          .from(applicabilityBindings)
-          .where(
-            and(
-              eq(applicabilityBindings.tenantId, tenant),
-              eq(applicabilityBindings.legalEntityId, legalEntityId),
-              eq(applicabilityBindings.applicabilityBindingId, resource.resourceId),
-            ),
-          )
-          .limit(1)
-          .pipe(Effect.mapError((cause) => unavailable(cause)));
-        const [row] = rows;
-        if (row === undefined) {
+        const found = yield* records
+          .findBinding({ applicabilityBindingId: resource.resourceId })
+          .pipe(Effect.mapError(unavailable));
+        if (Option.isNone(found)) {
           return yield* unavailable();
         }
-        const revisions = yield* transaction
-          .select()
-          .from(ruleRevisions)
-          .where(and(eq(ruleRevisions.tenantId, tenant), eq(ruleRevisions.ruleRevisionId, row.ruleRevisionId)))
-          .limit(1)
-          .pipe(Effect.mapError((cause) => unavailable(cause)));
-        const [revision] = revisions;
-        if (revision === undefined) {
+        const row = found.value;
+        const boundRevision = yield* records
+          .findRuleRevision({ ruleRevisionId: row.ruleRevisionId })
+          .pipe(Effect.mapError(unavailable));
+        if (Option.isNone(boundRevision)) {
           return yield* unavailable();
         }
+        const revision = boundRevision.value;
         let audience;
         if (row.bindingKind === 'SHARED') {
           audience = { kind: 'SHARED' as const };
@@ -272,18 +247,9 @@ const configurationSourceForScope = (
               : ref('commerce.storefront.storefront', row.storefrontResourceId, tenant, 'commerce.storefront'),
           }),
         };
-        const ends = yield* transaction
-          .select({ effectiveTo: applicabilityBindingEndFacts.effectiveAt })
-          .from(applicabilityBindingEndFacts)
-          .where(
-            and(
-              eq(applicabilityBindingEndFacts.tenantId, tenant),
-              eq(applicabilityBindingEndFacts.legalEntityId, legalEntityId),
-              eq(applicabilityBindingEndFacts.applicabilityBindingId, row.applicabilityBindingId),
-            ),
-          )
-          .limit(1)
-          .pipe(Effect.mapError((cause) => unavailable(cause)));
+        const end = yield* records
+          .findBindingEnd({ applicabilityBindingId: row.applicabilityBindingId })
+          .pipe(Effect.mapError(unavailable));
         return yield* decodeConfiguration({
           configuration: {
             kind: 'BINDING',
@@ -292,7 +258,7 @@ const configurationSourceForScope = (
               bindingRef: ref(resourceTypes.binding, row.applicabilityBindingId, tenant),
               commercialScope,
               effectiveFrom: instant(row.effectiveFrom),
-              ...(ends[0] !== undefined && { effectiveTo: instant(ends[0].effectiveTo) }),
+              ...(Option.isSome(end) && { effectiveTo: instant(end.value.effectiveAt) }),
               ruleRevision: {
                 ownerModuleId: MODULE_ID,
                 revision: String(revision.revisionNumber),
