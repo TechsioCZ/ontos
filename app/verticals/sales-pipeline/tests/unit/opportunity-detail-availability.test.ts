@@ -17,8 +17,8 @@ import { OpportunitySchema } from '../../shared/model/opportunity.ts';
 import {
   RecordsApi,
   RecordsForbiddenProblemSchema,
+  RecordsInternalProblemSchema,
   RecordsResponseSchema,
-  RecordsUnavailableProblemSchema,
 } from '../../shared/apis/records.ts';
 import { RecordsPage } from '../../src/routes/[lang]/prodej/prilezitosti/page.tsx';
 import {
@@ -94,7 +94,7 @@ const flushReact = Effect.promise(() => act(() => Promise.resolve()));
 const pageNetwork = (
   read: Effect.Effect<
     typeof RecordsResponseSchema.Type,
-    typeof RecordsForbiddenProblemSchema.Type | typeof RecordsUnavailableProblemSchema.Type
+    typeof RecordsForbiddenProblemSchema.Type | typeof RecordsInternalProblemSchema.Type
   >,
 ) => {
   const Owner = RecordsApi.prefix('/sales-pipeline-api');
@@ -185,15 +185,13 @@ describe('opportunity detail availability', () => {
           title: 'Zakázáno',
           type: 'about:blank',
         });
-        const unavailable = Schema.decodeUnknownSync(RecordsUnavailableProblemSchema)({
-          _tag: 'RecordsUnavailableProblem',
-          detail: 'Registr není dostupný.',
-          retryable: true,
-          status: 503,
-          title: 'Nedostupné',
+        const internal = RecordsInternalProblemSchema.make({
+          detail: 'Registr se nepodařilo načíst.',
+          status: 500,
+          title: 'Interní chyba',
           type: 'about:blank',
         });
-        let reply: Effect.Effect<typeof RecordsResponseSchema.Type, typeof forbidden | typeof unavailable> =
+        let reply: Effect.Effect<typeof RecordsResponseSchema.Type, typeof forbidden | typeof internal> =
           Effect.succeed(pageRecords([other, target]));
         const entered = yield* Deferred.make<boolean>();
         const release = yield* Deferred.make<boolean>();
@@ -225,7 +223,7 @@ describe('opportunity detail availability', () => {
           const states = [
             { expected: czech('sales-pipeline.detail.missing'), response: Effect.succeed(pageRecords([other])) },
             { expected: czech('sales-pipeline.pages.records.forbidden'), response: Effect.fail(forbidden) },
-            { expected: czech('sales-pipeline.pages.records.unavailable'), response: Effect.fail(unavailable) },
+            { expected: czech('sales-pipeline.pages.records.unavailable'), response: Effect.fail(internal) },
           ];
           for (const state of states) {
             reply = state.response;

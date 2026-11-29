@@ -37,8 +37,8 @@ import {
   CustomerListApi,
   CustomerListAuthenticationProblemSchema,
   CustomerListForbiddenProblemSchema,
+  CustomerListInternalProblemSchema,
   CustomerListResponseSchema,
-  CustomerListUnavailableProblemSchema,
 } from '../../../party-registry/shared/apis/customer-list.ts';
 import { applyCommandActionSchemaErrorLive } from '../../api/apply-command-action-problems.ts';
 import { ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
@@ -152,12 +152,11 @@ const gatewayForbidden = GatewayForbiddenProblemSchema.make({
 });
 /** Whether the Shell's gateway refuses Party Registry; a test switches it on after the pick. */
 let gatewayRefusesDirectory = false;
-const unavailable = CustomerListUnavailableProblemSchema.make({
-  detail: 'The customer list is unavailable.',
-  retryable: true,
-  status: 503,
-  title: 'Customer list unavailable',
-  type: 'https://ontos.dev/problems/customer-list-unavailable',
+const searchFailure = CustomerListInternalProblemSchema.make({
+  detail: 'The customer search failed.',
+  status: 500,
+  title: 'Customer list internal error',
+  type: 'https://ontos.dev/problems/customer-list-internal',
 });
 
 const leases = Schema.decodeUnknownSync(RecordsResponseSchema)({ canWrite: true, occupancies: [], revision: 7 });
@@ -173,7 +172,7 @@ let leasesAnswer: Effect.Effect<typeof leases, typeof leasesSignedOut> = Effect.
 const created = Schema.decodeUnknownSync(ApplyCommandResultSchema)({ resourceRef: occupancyRef, revision: 8 });
 
 /** What Party Registry's customer list answers next; a test switches it between searches. */
-let listAnswer: Effect.Effect<typeof directory, typeof unavailable | typeof forbidden | typeof signedOut> =
+let listAnswer: Effect.Effect<typeof directory, typeof searchFailure | typeof forbidden | typeof signedOut> =
   Effect.succeed(directory);
 /** A customer-list read that answers `held` waits at the server until the test releases it. */
 let heldRelease = Deferred.makeUnsafe<boolean>();
@@ -438,7 +437,7 @@ describe('the guest of a new stay', () => {
         yield* search('Dvořák');
         expect(offered()).toEqual([novakPartyId, dvorakPartyId]);
 
-        listAnswer = Effect.fail(unavailable);
+        listAnswer = Effect.fail(searchFailure);
         yield* search('Svoboda');
         expect(panel()?.textContent).toContain(czech('property-leasing.demo.guestSearchUnavailable'));
         expectKept();
@@ -555,7 +554,7 @@ describe('the guest of a new stay', () => {
         const retry = czech('property-leasing.demo.retry');
         expect(guestDescriptions()).not.toContain(searchFailed);
 
-        listAnswer = Effect.fail(unavailable);
+        listAnswer = Effect.fail(searchFailure);
         yield* search('Svoboda');
         expect(panel()?.textContent).toContain(searchFailed);
         expect(guestDescriptions()).toContain(searchFailed);

@@ -13,7 +13,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import type { ContextAccessService } from '@app/core-runtime';
-import { Context, DateTime, Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { Context, DateTime, Effect, Fiber, Layer, Option, Predicate, Schema } from 'effect';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -323,7 +323,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))('TAX production r
       Effect.gen(function* unavailableAuthority() {
         yield* TestClock.setTime(Date.parse('2027-01-02T00:00:00.000Z'));
         const fixture = yield* makeProductionComposition([sellerA], fault);
-        const failure = yield* createTaxRule(fixture, sellerA);
+        const pending = yield* createTaxRule(fixture, sellerA).pipe(Effect.forkChild);
+        if (fault === 'Changing') {
+          // The production gate waits up to 20 seconds for a writer to release its authority fence.
+          yield* TestClock.adjust('21 seconds');
+        }
+        const failure = yield* Fiber.join(pending);
         expect(fixture.unsupportedStatements).toEqual([]);
         expect(Predicate.isTagged(failure, 'ActionPermissionCheckError')).toBe(true);
         expect(fixture.ownerStatements).toEqual([]);

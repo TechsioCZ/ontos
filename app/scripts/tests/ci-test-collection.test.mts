@@ -721,7 +721,7 @@ const pnpmInvocation = (
       selectors.push(tokens.shift() ?? '');
     } else if (option === '-r') {
       recursive = true;
-    } else if (option !== '--no-sort' && option !== '--if-present') {
+    } else if (option !== '--no-sort' && option !== '--if-present' && option !== '--no-bail') {
       expect.fail(`Unsupported pnpm collection option: ${option}`);
     }
   }

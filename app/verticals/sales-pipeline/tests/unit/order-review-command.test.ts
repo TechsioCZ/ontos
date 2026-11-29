@@ -18,7 +18,8 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder, HttpServerRequest } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Layer, Predicate, Result, Schema } from 'effect';
+import { Effect, Fiber, Layer, Predicate, Result, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { beforeEach, expect, it } from 'effect-rstest';
 
 import { reviewOrderChangesActionSchemaErrorLive } from '../../../merchandise/api/review-order-changes-action-problems.ts';
@@ -137,7 +138,7 @@ it.live('retains a parked proposal as pending, never a committed decision and ne
   }).pipe(Effect.provide(network)),
 );
 
-it.live('re-reads once for an explicit owner revision conflict but does not replay an indeterminate failure', () =>
+it.effect('re-reads once on revision conflict but never starts a new command for an indeterminate commit', () =>
   Effect.gen(function* boundedReviewRetry() {
     yield* pinTestDocument;
     reviewAnswer = Effect.suspend(() =>
@@ -156,7 +157,9 @@ it.live('re-reads once for an explicit owner revision conflict but does not repl
     recordsAnswer = Effect.sync(() => recordsResponse(records.length === 1 ? 7 : 8));
     yield* sendOrderReview(command);
     yield* networkIdle;
+    expect(records).toHaveLength(2);
     expect(review).toHaveLength(2);
+    expect(review[0]?.payload).toEqual({ command, expectedRevision: 7 });
     expect(review[1]?.payload).toEqual({ command, expectedRevision: 8 });
     review.length = 0;
     records.length = 0;
@@ -171,10 +174,26 @@ it.live('re-reads once for an explicit owner revision conflict but does not repl
         type: 'https://ontos.dev/problems/action-commit-indeterminate',
       }),
     );
-    const result = yield* sendOrderReview(command).pipe(Effect.result);
-    expect(Result.isFailure(result)).toBe(true);
+    const pending = yield* sendOrderReview(command).pipe(Effect.flip, Effect.forkChild);
+    // Let the client receive each 503 before advancing through the gateway's six recovery rounds.
+    for (let round = 0; round < 6; round += 1) {
+      yield* networkIdle;
+      yield* TestClock.adjust('8 seconds');
+    }
+    const failure = yield* Fiber.join(pending);
+    expect(Schema.is(ReviewOrderChangesActionCommitIndeterminateProblemSchema)(failure)).toBe(true);
+    expect(failure).toMatchObject({
+      invocationId: '60000000-0000-4000-8000-000000000002',
+      resolution: 'RESOLVE_COMMIT',
+      retryCommand: false,
+    });
     yield* networkIdle;
-    expect(review).toHaveLength(1);
     expect(records).toHaveLength(1);
+    expect(review[0]).toMatchObject({
+      correlation: expect.any(String),
+      idempotencyKey: review[0]?.correlation,
+      payload: { command, expectedRevision: 7 },
+    });
+    expect(review).toEqual(Array.from({ length: 7 }, () => review[0]));
   }).pipe(Effect.provide(network)),
 );

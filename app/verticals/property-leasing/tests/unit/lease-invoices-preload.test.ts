@@ -27,6 +27,7 @@ import { createRoot } from 'react-dom/client';
 import {
   LeaseInvoicesApi,
   LeaseInvoicesForbiddenProblemSchema,
+  LeaseInvoicesInternalProblemSchema,
   LeaseInvoicesUnavailableProblemSchema,
   LeaseInvoicesResponseSchema,
 } from '../../../finance-billing/shared/apis/lease-invoices.ts';
@@ -145,9 +146,7 @@ const page = (offset: number, count: number, nextCursor?: string): LeaseInvoices
     nextCursor === undefined ? { invoices, revision: 23 } : { invoices, nextCursor, revision: 23 },
   );
 };
-type InvoiceProblem =
-  | typeof LeaseInvoicesForbiddenProblemSchema.Type
-  | typeof LeaseInvoicesUnavailableProblemSchema.Type;
+type InvoiceProblem = typeof LeaseInvoicesForbiddenProblemSchema.Type | typeof LeaseInvoicesInternalProblemSchema.Type;
 type InvoiceAnswer = Effect.Effect<LeaseInvoicesResponse, InvoiceProblem>;
 let answer: InvoiceAnswer = Effect.succeed(page(1, 1));
 const answers: InvoiceAnswer[] = [];
@@ -359,14 +358,16 @@ it.layer(network, { excludeTestServices: true })('lease invoices preload', (suit
       yield* waitUntil(() => view.text() === 'forbidden');
       yield* networkIdle;
       expect(leaseInvoicesExact.snapshot(detail())).not.toHaveProperty('value');
+      answer = Effect.succeed(page(1, 2));
+      yield* dispatch(moduleChangeEvent);
+      yield* waitUntil(() => view.text() === '2');
+      // Revalidate ready rows against a terminal owner failure, not an outage still in recovery.
       answer = Effect.fail(
-        yield* Schema.decodeUnknownEffect(LeaseInvoicesUnavailableProblemSchema)({
-          _tag: 'LeaseInvoicesUnavailableProblem',
-          detail: 'Lease invoices are unavailable',
-          retryable: true,
-          status: 503,
-          title: 'Unavailable',
-          type: 'urn:test:lease-invoices-unavailable',
+        LeaseInvoicesInternalProblemSchema.make({
+          detail: 'Lease invoices could not be loaded',
+          status: 500,
+          title: 'Internal error',
+          type: 'urn:test:lease-invoices-internal',
         }),
       );
       yield* dispatch(moduleWriteEvent);
