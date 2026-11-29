@@ -314,8 +314,9 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
       setError('Nejprve dokončete ověření původního skladového pohybu.');
       return;
     }
+    const checkpoint = { key: keepKey, pathname: globalThis.location.pathname };
     const persist = () =>
-      persistKeptDraft(keepKey, () => ({
+      persistKeptDraft(checkpoint, () => ({
         stockSave: stockSave.current,
         values: { quantity: typedQuantity, reason, variantId },
       }));
@@ -346,7 +347,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
             return;
           }
           setBusy(false);
-          if (stockSave.current.movement !== undefined && !persistKeptDraft(keepKey)) {
+          if (stockSave.current.movement !== undefined && !persistKeptDraft(checkpoint)) {
             setError(stockCheckpointFailed);
             return;
           }
@@ -371,7 +372,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
         setError('Nejprve dokončete ověření původního skladového pohybu.');
         return;
       }
-      if (stockSave.current.movement !== undefined && !persistKeptDraft(keepKey)) {
+      if (stockSave.current.movement !== undefined && !persistKeptDraft(checkpoint)) {
         setBusy(false);
         setError(stockCheckpointFailed);
         return;

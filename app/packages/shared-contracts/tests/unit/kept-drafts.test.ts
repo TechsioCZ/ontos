@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-import { Option, Predicate } from 'effect';
+import { Deferred, Effect, Fiber, Option, Predicate } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, rstest } from 'effect-rstest';
 
 import {
@@ -52,6 +52,8 @@ const movement = {
   idempotencyKey: 'projection-1',
 };
 const stockSnapshot = () => movement;
+const stockRef = { key: 'stock', pathname: '/products' };
+const variantRef = { key: 'variant', pathname: '/products' };
 interface CyclicSnapshot {
   self?: CyclicSnapshot;
 }
@@ -73,7 +75,7 @@ describe('pending owner-write checkpoints', () => {
   it('survives ordinary F5, restoration before mount, registration, another F5 and the draft timeout', () => {
     rstest.useFakeTimers();
     rstest.setSystemTime(new Date('2026-11-29T01:00:00Z'));
-    expect(persistKeptDraft('stock', stockSnapshot)).toBe(true);
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
     discardDocumentCache();
     expect(keptDraft('stock')).toEqual(movement);
     expect(hasKeptDraft('stock')).toBe(true);
@@ -87,13 +89,13 @@ describe('pending owner-write checkpoints', () => {
   });
 
   it('updates only the named intent and clears it only on explicit confirmed closure', () => {
-    expect(persistKeptDraft('stock', stockSnapshot)).toBe(true);
-    expect(persistKeptDraft('variant', () => ({ effectId: 'effect-2' }))).toBe(true);
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
+    expect(persistKeptDraft(variantRef, () => ({ effectId: 'effect-2' }))).toBe(true);
     const advanced = { ...movement, expectedRevision: 8, idempotencyKey: 'projection-2' };
-    expect(persistKeptDraft('stock', () => advanced)).toBe(true);
+    expect(persistKeptDraft(stockRef, () => advanced)).toBe(true);
     discardDocumentCache();
     expect(keptDraft('stock')).toEqual(advanced);
-    expect(persistKeptDraft('stock')).toBe(true);
+    expect(persistKeptDraft(stockRef)).toBe(true);
     expect(hasKeptDraft('stock')).toBe(false);
     discardDocumentCache();
     expect(keptDraft('stock')).toBeUndefined();
@@ -101,7 +103,7 @@ describe('pending owner-write checkpoints', () => {
   });
 
   it('does not let release-reload snapshots overwrite a newer durable intent', () => {
-    expect(persistKeptDraft('stock', stockSnapshot)).toBe(true);
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
     keepDraftOnReload('stock', () => ({ effectId: 'stale-render' }));
     keepDraftOnReload('description', () => ({ text: 'Unsaved text' }));
     reloadKeepingDrafts();
@@ -115,17 +117,17 @@ describe('pending owner-write checkpoints', () => {
 
   it('normalizes optional fields through JSON before preserving the checkpoint', () => {
     const next = Option.getOrUndefined(Option.none<string>());
-    expect(persistKeptDraft('stock', () => ({ ...movement, next }))).toBe(true);
+    expect(persistKeptDraft(stockRef, () => ({ ...movement, next }))).toBe(true);
     discardDocumentCache();
     expect(keptDraft('stock')).toEqual(movement);
   });
 
   it('fails closed if storage cannot be read, without replacing another pending entry', () => {
-    expect(persistKeptDraft('stock', stockSnapshot)).toBe(true);
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
     const before = [...entries];
     blocked.read = true;
     discardDocumentCache();
-    expect(persistKeptDraft('variant', () => ({ effectId: 'effect-2' }))).toBe(false);
+    expect(persistKeptDraft(variantRef, () => ({ effectId: 'effect-2' }))).toBe(false);
     expect([...entries]).toEqual(before);
     blocked.read = false;
     discardDocumentCache();
@@ -133,14 +135,14 @@ describe('pending owner-write checkpoints', () => {
   });
 
   it('retains the original checkpoint after a failed update or failed clear', () => {
-    expect(persistKeptDraft('stock', stockSnapshot)).toBe(true);
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
     blocked.write = true;
-    expect(persistKeptDraft('stock', () => ({ ...movement, effectId: 'effect-2' }))).toBe(false);
-    expect(persistKeptDraft('stock')).toBe(false);
+    expect(persistKeptDraft(stockRef, () => ({ ...movement, effectId: 'effect-2' }))).toBe(false);
+    expect(persistKeptDraft(stockRef)).toBe(false);
     blocked.write = false;
     discardDocumentCache();
     expect(keptDraft('stock')).toEqual(movement);
-    expect(persistKeptDraft('stock')).toBe(true);
+    expect(persistKeptDraft(stockRef)).toBe(true);
     discardDocumentCache();
     expect(keptDraft('stock')).toBeUndefined();
   });
@@ -149,21 +151,21 @@ describe('pending owner-write checkpoints', () => {
     const checkpointKey = 'ontos:kept-drafts:pending:/products';
     entries.set(checkpointKey, '{unreadable');
     discardDocumentCache();
-    expect(persistKeptDraft('stock', stockSnapshot)).toBe(false);
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(false);
     expect(entries.get(checkpointKey)).toBe('{unreadable');
   });
 
   it('rejects a non-serializable intent before replacing a valid checkpoint', () => {
-    expect(persistKeptDraft('stock', stockSnapshot)).toBe(true);
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
     const cyclic: CyclicSnapshot = {};
     cyclic.self = cyclic;
-    expect(persistKeptDraft('stock', () => cyclic)).toBe(false);
+    expect(persistKeptDraft(stockRef, () => cyclic)).toBe(false);
     discardDocumentCache();
     expect(keptDraft('stock')).toEqual(movement);
   });
 
   it('restores a pending intent after unmount without requiring a document reload', () => {
-    expect(persistKeptDraft('stock', stockSnapshot)).toBe(true);
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
     const unregister = keepDraftOnReload('stock', () => {});
     expect(hasKeptDraft('stock')).toBe(false);
     unregister();
@@ -174,17 +176,50 @@ describe('pending owner-write checkpoints', () => {
   });
 
   it('keeps checkpoints page-local across SPA navigation in the same document', () => {
-    expect(persistKeptDraft('stock', stockSnapshot)).toBe(true);
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(true);
     rstest.stubGlobal('location', { pathname: '/other', reload: rstest.fn() });
     expect(hasKeptDraft('stock')).toBe(false);
-    expect(persistKeptDraft('stock', () => ({ effectId: 'other-page' }))).toBe(true);
+    expect(persistKeptDraft({ key: 'stock', pathname: '/other' }, () => ({ effectId: 'other-page' }))).toBe(true);
     rstest.stubGlobal('location', { pathname: '/products', reload: rstest.fn() });
     expect(keptDraft('stock')).toEqual(movement);
-    expect(persistKeptDraft('stock')).toBe(true);
+    expect(persistKeptDraft(stockRef)).toBe(true);
     rstest.stubGlobal('location', { pathname: '/other', reload: rstest.fn() });
     discardDocumentCache();
     expect(keptDraft('stock')).toEqual({ effectId: 'other-page' });
   });
+
+  it.effect('keeps a late owner reply and completion bound to the originating page after navigation', () =>
+    Effect.gen(function* lateOwnerReply() {
+      const origin = { key: 'stock', pathname: globalThis.location.pathname };
+      expect(persistKeptDraft(origin, stockSnapshot)).toBe(true);
+      const unregister = keepDraftOnReload('stock', stockSnapshot);
+      const reply = yield* Deferred.make<boolean>();
+      const completed = yield* Deferred.await(reply).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            expect(persistKeptDraft(origin, () => ({ ...movement, expectedRevision: 8 }))).toBe(true);
+            expect(hasKeptDraft('stock')).toBe(true);
+            expect(keptDraft('stock')).toEqual({ effectId: 'destination-effect' });
+            expect(persistKeptDraft(origin)).toBe(true);
+          }),
+        ),
+        Effect.forkChild,
+      );
+      rstest.stubGlobal('location', { pathname: '/other', reload: rstest.fn() });
+      unregister();
+      expect(persistKeptDraft({ key: 'stock', pathname: '/other' }, () => ({ effectId: 'destination-effect' }))).toBe(
+        true,
+      );
+      yield* Deferred.succeed(reply, true);
+      yield* Fiber.join(completed);
+      discardDocumentCache();
+      expect(keptDraft('stock')).toEqual({ effectId: 'destination-effect' });
+      rstest.stubGlobal('location', { pathname: '/products', reload: rstest.fn() });
+      expect(hasKeptDraft('stock')).toBe(false);
+      discardDocumentCache();
+      expect(hasKeptDraft('stock')).toBe(false);
+    }),
+  );
 
   it('refuses to promise persistence when session storage is unavailable', () => {
     Object.defineProperty(globalThis, 'sessionStorage', {
@@ -194,6 +229,6 @@ describe('pending owner-write checkpoints', () => {
       },
     });
     discardDocumentCache();
-    expect(persistKeptDraft('stock', stockSnapshot)).toBe(false);
+    expect(persistKeptDraft(stockRef, stockSnapshot)).toBe(false);
   });
 });

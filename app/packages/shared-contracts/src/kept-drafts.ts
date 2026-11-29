@@ -32,6 +32,11 @@ const encodeEntry = Schema.encodeOption(
 );
 
 type Snapshot = () => object | undefined;
+/** Capture before starting an async save; navigation must not move that save's checkpoint. */
+export interface KeptDraftRef {
+  readonly key: string;
+  readonly pathname: string;
+}
 interface DraftSession {
   readonly checkpoints: Map<string, Schema.Json> | undefined;
   readonly drafts: Map<string, Schema.Json>;
@@ -47,17 +52,18 @@ const sessionStore = (): Storage | undefined => {
 };
 
 /** One entry per page: a reload comes back to the same path. */
-const storageKey = () => `${storagePrefix}${globalThis.location.pathname}`;
-const checkpointKey = () => `${storagePrefix}pending:${globalThis.location.pathname}`;
+const currentPath = () => ('location' in globalThis ? globalThis.location.pathname : '');
+const storageKey = (path: string) => `${storagePrefix}${path}`;
+const checkpointKey = (path: string) => `${storagePrefix}pending:${path}`;
 
 /** Pending owner writes are not one-shot drafts: keep them until their form confirms completion. */
-const restoreCheckpoints = (): Map<string, Schema.Json> | undefined => {
+const restoreCheckpoints = (path: string): Map<string, Schema.Json> | undefined => {
   const storage = 'location' in globalThis ? sessionStore() : undefined;
   if (storage === undefined) {
     return undefined;
   }
   try {
-    const stored = storage.getItem(checkpointKey());
+    const stored = storage.getItem(checkpointKey(path));
     if (stored === null) {
       return new Map();
     }
@@ -69,13 +75,13 @@ const restoreCheckpoints = (): Map<string, Schema.Json> | undefined => {
 };
 
 /** The drafts the reload into this document kept, read from session storage once per document and removed there. */
-const restorePage = () => {
+const restorePage = (path: string) => {
   const drafts = new Map<string, Schema.Json>();
   const storage = 'location' in globalThis ? sessionStore() : undefined;
   if (storage !== undefined) {
     try {
-      const stored = storage.getItem(storageKey());
-      storage.removeItem(storageKey());
+      const stored = storage.getItem(storageKey(path));
+      storage.removeItem(storageKey(path));
       const entry = decodeEntry(stored);
       if (Option.isSome(entry) && now() - entry.value.at < keptForMillis) {
         for (const [key, draft] of Object.entries(entry.value.drafts)) {
@@ -89,17 +95,16 @@ const restorePage = () => {
   return drafts;
 };
 // The document owns the session, including across separately bundled remotes. Never keep forms across SSR requests.
-const session = (): DraftSession => {
+const session = (path = currentPath()): DraftSession => {
   const document: (Document & { readonly ontosKeptDrafts?: Map<string, DraftSession> }) | undefined =
     globalThis.document;
-  const path = 'location' in globalThis ? globalThis.location.pathname : '';
   const pages = document?.ontosKeptDrafts;
   const existing = pages?.get(path);
   if (existing !== undefined) {
     return existing;
   }
-  const checkpoints = restoreCheckpoints();
-  const drafts = restorePage();
+  const checkpoints = restoreCheckpoints(path);
+  const drafts = restorePage(path);
   if (checkpoints !== undefined) {
     for (const [key, draft] of checkpoints) {
       drafts.set(key, draft);
@@ -143,14 +148,15 @@ export const keepDraftOnReload = (key: string, snapshot: Snapshot): (() => void)
 /**
  * Checkpoint an exact pending intent before starting its owner write. Unlike ordinary unsaved drafts, it survives
  * repeated normal reloads without expiring or being consumed by restoration. The explicit form serializer runs now,
- * not in a later React effect. Omit it only after completion. False means the caller must not start another write.
+ * not in a later React effect. The reference must retain the save's originating pathname, including in async callbacks.
+ * Omit the serializer only after completion. False means the caller must not start another write.
  */
-export const persistKeptDraft = (key: string, snapshot?: Snapshot): boolean => {
+export const persistKeptDraft = ({ key, pathname }: KeptDraftRef, snapshot?: Snapshot): boolean => {
   if (!('location' in globalThis)) {
     return false;
   }
   const storage = sessionStore();
-  const { checkpoints, drafts } = session();
+  const { checkpoints, drafts } = session(pathname);
   if (storage === undefined || checkpoints === undefined) {
     return false;
   }
@@ -170,7 +176,7 @@ export const persistKeptDraft = (key: string, snapshot?: Snapshot): boolean => {
     if (Option.isNone(decoded)) {
       return false;
     }
-    storage.setItem(checkpointKey(), encoded.value);
+    storage.setItem(checkpointKey(pathname), encoded.value);
     checkpoints.clear();
     for (const [name, checkpoint] of Object.entries(decoded.value)) {
       checkpoints.set(name, checkpoint);
@@ -214,7 +220,7 @@ export const reloadKeepingDrafts = (): void => {
   try {
     const encoded = encodeEntry({ at: now(), drafts });
     if (storage !== undefined && Option.isSome(encoded)) {
-      storage.setItem(storageKey(), encoded.value);
+      storage.setItem(storageKey(currentPath()), encoded.value);
       // The reload the user chose keeps the drafts, so the forms' "leave page?" question is not asked.
       Reflect.set(globalThis, leavingKey, true);
     }

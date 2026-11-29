@@ -355,7 +355,8 @@ const MovementFields = ({
     setServerError(null);
     setDone(null);
     const expected = Math.max(revision, savedRevision.current);
-    const persist = () => persistKeptDraft(keepKey, () => ({ ...draft, stockSave: stockSave.current }));
+    const checkpoint = { key: keepKey, pathname: globalThis.location.pathname };
+    const persist = () => persistKeptDraft(checkpoint, () => ({ ...draft, stockSave: stockSave.current }));
     const record = (correction: number, corrected?: number) =>
       runStockProjection(
         stockSave.current.movement,
@@ -372,7 +373,7 @@ const MovementFields = ({
             );
             return;
           }
-          if (stockSave.current.movement !== undefined && !persistKeptDraft(keepKey)) {
+          if (stockSave.current.movement !== undefined && !persistKeptDraft(checkpoint)) {
             setServerError(stockCheckpointFailed);
             return;
           }
@@ -401,7 +402,7 @@ const MovementFields = ({
         setServerError('Nejprve dokončete ověření původního skladového pohybu.');
         return;
       }
-      if (stockSave.current.movement !== undefined && !persistKeptDraft(keepKey)) {
+      if (stockSave.current.movement !== undefined && !persistKeptDraft(checkpoint)) {
         setBusy(false);
         setServerError(stockCheckpointFailed);
         return;

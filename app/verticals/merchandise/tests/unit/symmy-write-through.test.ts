@@ -825,7 +825,7 @@ it.live('keeps the original owner-pending issue retryable at zero stock before M
     Effect.ensuring(
       Effect.sync(() => {
         unmountAll();
-        persistKeptDraft(`merchandise:product-movement:${productId}`);
+        persistKeptDraft({ key: `merchandise:product-movement:${productId}`, pathname: window.location.pathname });
       }),
     ),
   );
@@ -987,7 +987,7 @@ for (const [form, initial, lose, fault] of [
         expect(messages).toHaveLength(1);
         return;
       }
-      expect(ledger.state.lost).toBe(7);
+      expect(ledger.state.lost, document.body.textContent ?? '').toBe(7);
       expect(ledger.state.balance).toBe(lose === 'ADJUSTMENT' ? 11 : finalBalance);
       expect(messages).toEqual([]);
       const first = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts.at(-1)));
@@ -1028,7 +1028,7 @@ for (const [form, initial, lose, fault] of [
         Effect.sync(() => {
           rstest.useRealTimers();
           unmountAll();
-          persistKeptDraft(draftKey);
+          persistKeptDraft({ key: draftKey, pathname: window.location.pathname });
         }),
       ),
     );
