@@ -103,6 +103,17 @@ const expectedForeignKeys = sorted([
   }),
 ]);
 
+/** Every unique key as the typed schema declares it, such as the revision sequence and the history positions. */
+const expectedUniqueKeys = sorted(
+  CONTENT_TABLES.flatMap((table) => {
+    const config = getTableConfig(table);
+    return config.uniqueConstraints.map(({ columns, name, nullsNotDistinct }) => {
+      const nulls = nullsNotDistinct ? 'NULLS NOT DISTINCT ' : '';
+      return `${config.name}.${name} UNIQUE ${nulls}(${columns.map((column) => column.name).join(', ')})`;
+    });
+  }),
+);
+
 const sameList = (actual: readonly string[], expected: readonly string[]): boolean =>
   actual.length === expected.length && actual.every((value, index) => value === expected[index]);
 
@@ -207,6 +218,17 @@ const verification = Effect.gen(function* verifyContentDatabase() {
       inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
       where namespace.nspname = ${CONTENT_SCHEMA_NAME} and constraint_record.contype = 'f'`,
     expectedForeignKeys,
+  );
+  yield* requireCatalogEntries(
+    'unique keys',
+    sql`select relation.relname || '.' || constraint_record.conname || ' '
+        || replace(pg_catalog.pg_get_constraintdef(constraint_record.oid), '"', '') as entry
+      from pg_catalog.pg_constraint as constraint_record
+      inner join pg_catalog.pg_class as relation on relation.oid = constraint_record.conrelid
+      inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname = ${CONTENT_SCHEMA_NAME} and constraint_record.contype = 'u'
+        and relation.relname <> ${redemptionTable}`,
+    expectedUniqueKeys,
   );
   yield* requireCatalogEntries(
     'null-safe unique keys',
