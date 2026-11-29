@@ -6,8 +6,8 @@ status: proposed
 
 Proposed. It records what the Product Owner has decided so far in the CoreSDK design interview and
 the outcome of three four-model authoring councils and the subsequent readiness reviews. This ADR
-remains Proposed for the Product Owner's next refinement. A review does not accept the design or
-authorize SDK implementation.
+remains Proposed pending the Product Owner's final confirmation. A review does not accept the design
+or authorize SDK implementation.
 Everything below is target architecture; none of it is implemented yet.
 
 ## Context
@@ -39,11 +39,14 @@ under Open points.
    move onto the kernel, and the earlier authoring forms are removed as their callers migrate. A
    Tenant Module differs from a Platform Module in what it is granted, never in how it is written.
 2. **A closed vocabulary.** A Module declares only what the CoreSDK vocabulary names. What it
-   publishes: Resources, Actions, reads, Published Events, interface contributions, Interface Slots,
-   and search. What it receives and runs: Outbox Workers, schedules, and Inbound Endpoints. What it
-   needs: other Modules' public operations, settings, a Module Audience, and its outside
-   dependencies. Any Module may call another Module's public operations and embed its public
-   interface contributions through the same contracts. Adding a vocabulary item is a Core change.
+   publishes: Resources, Actions, reads, Published Events, interface contributions such as pages,
+   navigation entries, and public components, Interface Slots, and Module Search. What it receives
+   and runs: Outbox Workers, schedules, and Inbound Endpoints. What it needs: other Modules' public
+   operations, settings, a Module Audience, and its outside
+   dependencies. This decision is the authoritative closed list. The glossary explains these terms,
+   rather than adding another declaration kind. A public component is one kind of interface
+   contribution, not a name for every private UI helper. Any Module may call another Module's public
+   operations and embed its public interface contributions through the same contracts. Adding a vocabulary item is a Core change.
 3. **Enforce on types, with Effect, from declared values.** The CoreSDK reuses Effect Schema, Layer,
    requirements, and typed errors so that a Module that violates its own declarations does not
    compile. Each outside dependency (a datastore, an external host, a secret) is declared once as a
@@ -183,6 +186,12 @@ under Open points.
     - OntOS operators select versions of Platform Modules, through Release Channels. A Tenant's
       administrators select versions of that Tenant's own Tenant Modules. A Tenant never selects a
       Release Channel or the version of a Platform Module.
+    - Every admitted Release Channel selection and personal preview resolves to its own complete,
+      immutable Application Composition revision. Each revision selects one build per Module. A
+      channel can move to a new revision but cannot mutate the revision already serving a request.
+      Several admitted revisions may share the Environment's one CoreSDK cohort. Whether a Module
+      is installed is judged against the applicable selection, not the union of all live artifacts.
+      Absence from one selection does not establish absence from every other selection.
     - The Application Composition stays the one authority for what is live. OntOS stores the
       immutable files of every Module version itself, on S3-compatible object storage, and never
       needs Zephyr Cloud to run. The Zephyr build plugin stays optional. Delivery is still Module
@@ -299,15 +308,17 @@ under Open points.
         browser isolation remains the separate open design in decision 12.
       - A document moves from one complete selection of versions to another and never runs a mix of
         the two. This is a CoreSDK lifecycle guarantee, not a feature supplied by Module Federation.
-16. **A Tenant Module never blocks a CoreSDK upgrade.** Every Platform Module that uses the CoreSDK
-    builds and passes on the new version before an Environment moves to it. During incremental
+16. **A failing Tenant Module build does not veto a CoreSDK upgrade.** Every Platform Module that
+    uses the CoreSDK builds and passes on the new version before an Environment moves to it. During incremental
     migration, Modules using earlier authoring forms must still satisfy the new shared-foundation,
     wire-contract, and admission checks. They do not have to migrate authoring forms in that move.
     A Tenant Module that still fails after the automatic codemod does not hold the Environment back.
     Its Tenant receives a highly visible warning, before the Environment moves, that the Module will
-    stop on the new CoreSDK version
-    unless OntOS repairs it with an agent. A Module still failing when the Environment moves stops,
-    because decision 14 admits no Module built against another version.
+    stop on the new CoreSDK version unless OntOS repairs it with an agent. A Module still failing when the Environment moves stops,
+    because decision 14 admits no Module built against another version. This rule concerns build
+    failure, not permission to abandon an external effect. Unresolved Tenant Module effects follow
+    the safety rule in decision 15 and can postpone the upgrade. The detailed Tenant Module
+    transition is settled when Tenant Modules are designed.
 
 ### Interface
 
@@ -355,7 +366,14 @@ under Open points.
       cross-owner writes and deletes, and missing, duplicate, or orphaned handlers. It also emits
       declarations and checks a consumer of that output, without `isolatedDeclarations`. A complex
       Commerce Customer Context contract exercises the existing declaration-serialization risk.
-      The earlier synthetic scale fixtures are not evidence that this real-schema proof passes.
+      The serialization stress cases are
+      `commerce-customer-context/shared/portal-auth/enrollment-api.ts` and
+      `commerce-customer-context/shared/apis/purchase-proposal-basis.ts`, under `app/verticals/`.
+      Negative checks also reject a write without its declared recovery read and a page or public
+      component that is not bound to its declaration. A native runtime proof rejects a forged owner
+      and a foreign Resource before granting persistence access, without business writes. A matching
+      author-supplied owner string is not authority. The earlier synthetic scale fixtures are not
+      evidence that these real-schema and runtime proofs pass.
     - Before claiming production Workers support, the adapter loads two independently emitted
       builds of a real backend expose with their matching browser artifacts from one admitted
       composition. The proof checks shared dependency identity within each runtime and rejects
@@ -446,6 +464,11 @@ The following remain deferred beyond the initial CoreSDK delivery:
 
 - How A/B tests and gradual rollout are modelled (decision 15).
 - When the Commerce Portal realm moves onto a Module Audience.
+- Audience-specific retention and physical deletion on destructive Module uninstall or Tenant
+  deletion. The first SDK does not invent a retention rule or erase accounts, Party links, or audit
+  as a side effect of installation changes. Current Core access revocation, privacy, and evidence
+  obligations still apply. A removed or inactive Module or Tenant cannot grant an active Audience
+  session. Destructive Audience teardown needs its own approved lifecycle design before it ships.
 - For Tenant Modules, later: where their source lives (the Product Owner leans towards files that
   OntOS itself stores and versions), and which module state a Tenant Module enters when it stops
   under decision 16.
@@ -514,9 +537,12 @@ compared before the council chose.
 - When the Product Owner confirms the complete design, this ADR is accepted for everything outside
   the Tenant Module direction, and ADR-0004, ADR-0014, ADR-0017, and ADR-0020 are each marked
   partially superseded by it, naming the exact point that changed. Until then those decisions stand:
-  - [ADR-0020](0020-governed-application-composition.md) admits one build per Module in one
-    composition revision; decision 15 changes that. It treats every module as first-party code
-    in one browser realm with no further trust tier; that stays in force until Tenant Modules are
+  - [ADR-0020](0020-governed-application-composition.md) keeps one build per Module in each immutable
+    composition revision. Decision 15 retains that rule but admits several complete revisions in
+    one Environment and CoreSDK cohort. Its absence-means-not-installed rule applies to the selected
+    revision, not all revisions or stored artifacts. Both points must be explicit in the partial
+    supersession. ADR-0020 treats every module as first-party code in one browser realm with no
+    further trust tier; that stays in force until Tenant Modules are
     designed. Its strict shared-singleton rule already covers decision 14. ADR-0020 also requires
     explicit, audited promotion. Decision 15 permits an operator to authorize a channel to follow
     qualifying builds. Each automatic move remains a validated, audited promotion under that policy.
