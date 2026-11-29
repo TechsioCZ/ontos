@@ -82,6 +82,10 @@ export const makeContentDatabase = Effect.fn('ContentTest.database')(function* c
   const unscopedStatement = (statement: SQL) =>
     runtime.executor.transaction((raw) => raw.execute<ReturnedRow>(statement, 'objects'));
   const ownerStatement = (statement: SQL) => owner.executor.execute<ReturnedRow>(statement, 'objects');
+  /** One committing transaction as the table owner, so a test can hold a lock against a reader and then write. */
+  const inOwnerTransaction = <Value, Failure, Requirements>(
+    program: (raw: RawTransaction) => Effect.Effect<Value, Failure, Requirements>,
+  ) => owner.executor.transaction(program);
   /**
    * One statement as the table owner in a transaction that never commits, so a missing guard destroys nothing. It takes
    * every table lock first and without waiting, trying again while another test writes, so it cannot deadlock.
@@ -104,7 +108,13 @@ export const makeContentDatabase = Effect.fn('ContentTest.database')(function* c
           while: (failure) => failure !== 'rolled-back' && sqlStateOf(failure) === LOCK_NOT_AVAILABLE,
         }),
       );
-  return { inTenant, ownerAttempt, ownerStatement, runtimeStatement, unscopedStatement };
+  /** Waits until some other transaction is blocked on a lock of this table. */
+  const blockedOn = (table: string) =>
+    ownerStatement(sql`select 1 from pg_locks where relation = ${table}::regclass and not granted`).pipe(
+      Effect.repeat({ schedule: Schedule.spaced(Duration.millis(20)), times: 500, until: (rows) => rows.length > 0 }),
+      Effect.flatMap((rows) => (rows.length > 0 ? Effect.void : Effect.die(`Nothing waited for ${table}`))),
+    );
+  return { blockedOn, inOwnerTransaction, inTenant, ownerAttempt, ownerStatement, runtimeStatement, unscopedStatement };
 });
 
 export type ContentTestDatabase = Effect.Success<ReturnType<typeof makeContentDatabase>>;

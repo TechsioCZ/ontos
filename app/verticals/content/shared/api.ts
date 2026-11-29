@@ -9,8 +9,12 @@ import { identity } from 'effect';
 
 // <generated-governed-http-api-imports>
 import { ChangeSelectionActionApi } from './apis/change-selection-action.ts';
+import { ContentExternalDomainsApi } from '@app/content-contracts/content-external-domains';
 import { ContentHistoryApi } from '@app/content-contracts/content-history';
+import { ContentManagementDetailApi } from '@app/content-contracts/content-management-detail';
+import { ContentManagementListApi } from '@app/content-contracts/content-management-list';
 import { ContentRevisionPreviewApi } from '@app/content-contracts/content-revision-preview';
+import { ContentSelectionListApi } from '@app/content-contracts/content-selection-list';
 import { CreateContentActionApi } from './apis/create-content-action.ts';
 import { CreateVariantActionApi } from './apis/create-variant-action.ts';
 import { PublishRevisionActionApi } from './apis/publish-revision-action.ts';
@@ -43,8 +47,12 @@ export const contentApi = HttpApi.make('ContentApi')
   .addHttpApi(contentFoundationApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ChangeSelectionActionApi)
+  .addHttpApi(ContentExternalDomainsApi)
   .addHttpApi(ContentHistoryApi)
+  .addHttpApi(ContentManagementDetailApi)
+  .addHttpApi(ContentManagementListApi)
   .addHttpApi(ContentRevisionPreviewApi)
+  .addHttpApi(ContentSelectionListApi)
   .addHttpApi(CreateContentActionApi)
   .addHttpApi(CreateVariantActionApi)
   .addHttpApi(PublishRevisionActionApi)

@@ -135,6 +135,7 @@ describe('concurrent drafting and publication on native PostgreSQL', () => {
 
       const results = yield* together(Array.from({ length: 5 }, () => model.publish(page, second, 1, key)));
 
+      expect(successesOf(results)).toHaveLength(5);
       const [first, ...rest] = successesOf(results);
       expect(first).toMatchObject({ publicationVersion: 2, revisionId: second });
       expect(rest.every((answer) => answer.changePosition === first?.changePosition)).toBe(true);

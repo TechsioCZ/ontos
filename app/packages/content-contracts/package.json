@@ -6,10 +6,18 @@
   "type": "module",
   "exports": {
     "./content": "./src/domain/content.ts",
+    "./content-external-domains": "./src/apis/content-external-domains.ts",
+    "./content-external-domains/client": "./src/api/content-external-domains-client.ts",
     "./content-history": "./src/apis/content-history.ts",
     "./content-history/client": "./src/api/content-history-client.ts",
+    "./content-management-detail": "./src/apis/content-management-detail.ts",
+    "./content-management-detail/client": "./src/api/content-management-detail-client.ts",
+    "./content-management-list": "./src/apis/content-management-list.ts",
+    "./content-management-list/client": "./src/api/content-management-list-client.ts",
     "./content-revision-preview": "./src/apis/content-revision-preview.ts",
     "./content-revision-preview/client": "./src/api/content-revision-preview-client.ts",
+    "./content-selection-list": "./src/apis/content-selection-list.ts",
+    "./content-selection-list/client": "./src/api/content-selection-list-client.ts",
     "./document": "./src/document/document.ts",
     "./document/block": "./src/document/block.ts",
     "./document/inline": "./src/document/inline.ts",
@@ -49,7 +57,14 @@
   },
   "ontosContractOwner": {
     "appId": "content",
-    "moduleApis": ["content-history", "content-revision-preview"],
+    "moduleApis": [
+      "content-external-domains",
+      "content-history",
+      "content-management-detail",
+      "content-management-list",
+      "content-revision-preview",
+      "content-selection-list"
+    ],
     "moduleId": "commerce.content",
     "packageName": "@app/content"
   },

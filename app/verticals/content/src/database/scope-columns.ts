@@ -1,5 +1,7 @@
 import { ContentScopeSchema } from '@app/content-contracts/scope';
 import type { ContentScope } from '@app/content-contracts/scope';
+import { eq, isNull } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Effect, Option, Schema } from 'effect';
 
 import type { ContentUnavailable } from '../../shared/content-errors.ts';
@@ -12,6 +14,10 @@ export const scopeColumns = (scope: ContentScope) => ({
   scopeKind: scope.kind,
   storefrontAppId: scope.kind === 'STOREFRONT' ? scope.storefrontAppId : null,
 });
+
+/** Matches a stored scope member, which is NULL where the scope has no such member. */
+export const nullableColumn = (column: AnyPgColumn, value: string | null) =>
+  value === null ? isNull(column) : eq(column, value);
 
 export const variantScopeColumns = {
   channel: contentVariants.channel,

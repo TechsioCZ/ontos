@@ -2,10 +2,39 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { changeSelectionAction } from '../../src/actions/change-selection.action.ts';
+import { createContentAction } from '../../src/actions/create-content.action.ts';
+import { createVariantAction } from '../../src/actions/create-variant.action.ts';
+import { publishRevisionAction } from '../../src/actions/publish-revision.action.ts';
+import { renameContentAction } from '../../src/actions/rename-content.action.ts';
+import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
+import { withdrawPublicationAction } from '../../src/actions/withdraw-publication.action.ts';
+import { contentExternalDomainsRead } from '../../src/api/content-external-domains.read.ts';
 import { contentHistoryRead } from '../../src/api/content-history.read.ts';
+import { contentManagementDetailRead } from '../../src/api/content-management-detail.read.ts';
+import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
 import { contentRevisionPreviewRead } from '../../src/api/content-revision-preview.read.ts';
+import { contentSelectionListRead } from '../../src/api/content-selection-list.read.ts';
 
-const READS = [contentRevisionPreviewRead, contentHistoryRead] as const;
+/** Every staff read, with the capability and record selector design section 7 gives it. */
+const READS = [
+  [contentManagementListRead, 'commerce.content.content.list', []],
+  [contentManagementDetailRead, 'commerce.content.content.read', ['all']],
+  [contentRevisionPreviewRead, 'commerce.content.revision.preview', ['all']],
+  [contentHistoryRead, 'commerce.content.history.read', ['all']],
+  [contentSelectionListRead, 'commerce.content.selection.read', []],
+  [contentExternalDomainsRead, 'commerce.content.external-domain.read', []],
+] as const;
+
+const ACTIONS = [
+  createContentAction,
+  renameContentAction,
+  createVariantAction,
+  saveRevisionAction,
+  changeSelectionAction,
+  publishRevisionAction,
+  withdrawPublicationAction,
+] as const;
 
 const contentId = '00000000-0000-4000-8000-000000000001';
 const variantId = '00000000-0000-4000-8000-000000000002';
@@ -19,14 +48,14 @@ const scope = {
   correlationId: 'content-declaration-tests',
 };
 
-describe('Content lifecycle read declarations', () => {
-  it('protects each staff read with its own sensitive record-scoped capability at Tenant level', () => {
+describe('Content staff read declarations', () => {
+  it('protects each staff read with its own sensitive capability at Tenant level, for no workload', () => {
     expect(
-      READS.map(({ descriptor }) => {
+      READS.map(([{ descriptor }]) => {
         const { key, risk, selectors } = descriptor.accessDeclaration ?? {};
         return {
-          // No storefront or other workload is admitted to a draft or its history.
-          admitsWorkload: descriptor.accessWorkload !== undefined,
+          // No storefront or other workload is admitted to a draft, its history or the editorial lists.
+          admitsWorkload: descriptor.accessWorkload !== undefined || descriptor.accessActor !== undefined,
           authorization: descriptor.entrypoint.authorization.kind,
           key,
           legalEntityScope: descriptor.legalEntityScope,
@@ -35,24 +64,42 @@ describe('Content lifecycle read declarations', () => {
         };
       }),
     ).toEqual(
-      ['commerce.content.revision.preview', 'commerce.content.history.read'].map((key) => ({
+      READS.map(([, key, selectors]) => ({
         admitsWorkload: false,
         authorization: 'protected',
         key,
         legalEntityScope: 'forbidden',
         risk: 'sensitive',
-        selectors: ['all'],
+        selectors,
       })),
     );
   });
 
-  it('decides a preview on the exact variant and a history on the Content', () => {
+  it('reuses no capability or entrypoint key across the Actions and reads', () => {
+    const entrypoints = [
+      ...ACTIONS.map(({ descriptor }) => descriptor),
+      ...READS.map(([{ descriptor }]) => descriptor),
+    ];
+    for (const keys of [
+      entrypoints.map(({ accessDeclaration }) => accessDeclaration?.key),
+      entrypoints.map(({ entrypoint }) => entrypoint.entrypointKey),
+    ]) {
+      expect(new Set(keys).size).toBe(entrypoints.length);
+    }
+  });
+
+  it('decides a record read on exactly the record it returns, and a list on the capability alone', () => {
     expect(
       contentRevisionPreviewRead.descriptor.accessTarget?.({ contentId, revisionId: contentId, variantId }, scope),
     ).toEqual({ moduleKey: 'commerce.content', recordKey: variantId });
-    expect(contentHistoryRead.descriptor.accessTarget?.({ contentId }, scope)).toEqual({
-      moduleKey: 'commerce.content',
-      recordKey: contentId,
-    });
+    for (const read of [contentHistoryRead, contentManagementDetailRead]) {
+      expect(read.descriptor.accessTarget?.({ contentId }, scope)).toEqual({
+        moduleKey: 'commerce.content',
+        recordKey: contentId,
+      });
+    }
+    expect(contentManagementListRead.descriptor.accessTarget).toBeUndefined();
+    expect(contentSelectionListRead.descriptor.accessTarget).toBeUndefined();
+    expect(contentExternalDomainsRead.descriptor.accessTarget).toBeUndefined();
   });
 });

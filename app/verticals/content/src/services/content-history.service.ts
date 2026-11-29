@@ -3,8 +3,9 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { and, asc, eq, gt, inArray, lte, or } from 'drizzle-orm';
 import { Effect } from 'effect';
 
+import { committedChangePosition } from '../database/change-position.ts';
 import { withContentPersistenceFailure } from '../database/persistence-failure.ts';
-import { changePositions, contentVariants, contents, publicationEvents, selectionEvents } from '../database/schema.ts';
+import { contentVariants, contents, publicationEvents, selectionEvents } from '../database/schema.ts';
 
 /** The change positions one page covers: after `after`, up to the position that was committed when it began. */
 export interface HistoryRange {
@@ -21,24 +22,7 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
       .where(and(eq(contents.tenantId, tenantId), eq(contents.id, contentId)));
     return rows.length === 1;
   }, withContentPersistenceFailure),
-  variantIds: Effect.fn('ContentHistory.variantIds')(function* variantIds(contentId: string) {
-    const rows = yield* transaction
-      .select({ id: contentVariants.id })
-      .from(contentVariants)
-      .where(and(eq(contentVariants.tenantId, tenantId), eq(contentVariants.contentId, contentId)));
-    return rows.map(({ id }) => id);
-  }, withContentPersistenceFailure),
-  /**
-   * The Tenant's committed change position. A position is committed only after every earlier one, so rows read up to
-   * it afterwards have no gap that a later page would skip.
-   */
-  highWater: Effect.fn('ContentHistory.highWater')(function* highWater() {
-    const [row] = yield* transaction
-      .select({ position: changePositions.position })
-      .from(changePositions)
-      .where(eq(changePositions.tenantId, tenantId));
-    return row?.position ?? 0;
-  }, withContentPersistenceFailure),
+  highWater: committedChangePosition(transaction, tenantId),
   publications: Effect.fn('ContentHistory.publications')(function* publications(
     variantIds: readonly string[],
     { after, limit, upTo }: HistoryRange,
@@ -63,6 +47,13 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
       )
       .orderBy(asc(publicationEvents.changePosition))
       .limit(limit);
+  }, withContentPersistenceFailure),
+  variantIds: Effect.fn('ContentHistory.variantIds')(function* variantIds(contentId: string) {
+    const rows = yield* transaction
+      .select({ id: contentVariants.id })
+      .from(contentVariants)
+      .where(and(eq(contentVariants.tenantId, tenantId), eq(contentVariants.contentId, contentId)));
+    return rows.map(({ id }) => id);
   }, withContentPersistenceFailure),
   /** Selection changes that determine, or stop determining, one of these variants. */
   selections: Effect.fn('ContentHistory.selections')(function* selections(

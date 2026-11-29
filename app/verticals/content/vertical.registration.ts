@@ -5,8 +5,12 @@ import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { contentManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
 import { changeSelectionAction } from './src/actions/change-selection.action.ts';
+import { contentExternalDomainsRead } from './src/api/content-external-domains.read.ts';
 import { contentHistoryRead } from './src/api/content-history.read.ts';
+import { contentManagementDetailRead } from './src/api/content-management-detail.read.ts';
+import { contentManagementListRead } from './src/api/content-management-list.read.ts';
 import { contentRevisionPreviewRead } from './src/api/content-revision-preview.read.ts';
+import { contentSelectionListRead } from './src/api/content-selection-list.read.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
 import { publishRevisionAction } from './src/actions/publish-revision.action.ts';
@@ -30,8 +34,12 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'content-external-domains': () => import('@app/content-contracts/content-external-domains/client'),
       'content-history': () => import('@app/content-contracts/content-history/client'),
+      'content-management-detail': () => import('@app/content-contracts/content-management-detail/client'),
+      'content-management-list': () => import('@app/content-contracts/content-management-list/client'),
       'content-revision-preview': () => import('@app/content-contracts/content-revision-preview/client'),
+      'content-selection-list': () => import('@app/content-contracts/content-selection-list/client'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -58,8 +66,12 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    contentExternalDomainsRead,
     contentHistoryRead,
+    contentManagementDetailRead,
+    contentManagementListRead,
     contentRevisionPreviewRead,
+    contentSelectionListRead,
     // </generated-module-registration-reads>
   ],
 });

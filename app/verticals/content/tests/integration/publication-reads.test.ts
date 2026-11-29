@@ -1,6 +1,6 @@
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
-import { eq } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { eq, sql } from 'drizzle-orm';
+import { DateTime, Deferred, Effect, Fiber, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
@@ -94,6 +94,48 @@ describe('exact revision preview on native PostgreSQL', () => {
         revision: { document: { title: 'Revize 1' }, revisionId: first.revisionId },
         status: 'PREVIEW',
       });
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('answers from one moment when a save and a publication commit while it reads (review F1)', () =>
+    Effect.gen(function* oneMoment() {
+      const model = yield* newModel();
+      const variant = yield* model.variantOf();
+      const first = yield* model.save(variant, 'Revize 1');
+      const second = yield* nextId;
+      const locked = yield* Deferred.make<true>();
+      const write = yield* Deferred.make<true>();
+      // The preview reads the variant, then waits for the revision table; meanwhile revision 2 becomes head and Current.
+      const writer = yield* Effect.forkScoped(
+        model.database.inOwnerTransaction((raw) =>
+          Effect.gen(function* concurrentWrite() {
+            yield* raw.execute(sql`lock table content.content_revision in access exclusive mode`);
+            yield* Deferred.succeed(locked, true);
+            yield* Deferred.await(write);
+            yield* raw.execute(sql`insert into content.content_revision
+              (tenant_id, id, variant_id, sequence, base_revision_id, document, author_principal_id)
+              values (${model.tenantId}, ${second}, ${variant.variantId}, 2, ${first.revisionId},
+                ${'{"blocks":[],"title":"Revize 2"}'}::jsonb, ${principalId})`);
+            yield* raw.execute(sql`update content.content_variant set head_revision_id = ${second},
+              published_revision_id = ${second}, publication_state = 'PUBLISHED', publication_version = 1
+              where tenant_id = ${model.tenantId} and id = ${variant.variantId}`);
+          }),
+        ),
+      );
+      yield* Deferred.await(locked);
+      const reading = yield* Effect.forkScoped(preview(model, variant, first.revisionId));
+      yield* model.database.blockedOn('content.content_revision');
+      yield* Deferred.succeed(write, true);
+      yield* Fiber.join(writer);
+
+      const shown = yield* Fiber.join(reading);
+
+      expect(shown).toMatchObject({
+        headRevisionId: second,
+        publication: { publishedRevisionId: second, state: 'PUBLISHED', version: 1 },
+        revision: { revisionId: first.revisionId },
+      });
+      expect(shown.revisions.map(({ revisionId }) => revisionId)).toEqual([second, first.revisionId]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

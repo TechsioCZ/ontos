@@ -4,13 +4,12 @@ import type { SelectionChoice } from '@app/content-contracts/selection';
 import type { ContentScope } from '@app/content-contracts/scope';
 import type { SubjectKey } from '@app/content-contracts/subject';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, eq, isNull } from 'drizzle-orm';
-import type { AnyPgColumn } from 'drizzle-orm/pg-core';
+import { and, eq } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
 import { contentVariants, contents, selectionEvents, useSelections } from '../database/schema.ts';
-import { scopeColumns, scopeOfColumns, variantScopeColumns } from '../database/scope-columns.ts';
+import { nullableColumn, scopeColumns, scopeOfColumns, variantScopeColumns } from '../database/scope-columns.ts';
 import { determinedIds } from '../domain/determined-ids.ts';
 import { contentChangeFeed } from './content-change-feed.service.ts';
 
@@ -31,8 +30,6 @@ const keyColumns = ({ language, subjectKey, target, useKey }: DeterminationKey) 
   const { channel, scopeKind, storefrontAppId } = scopeColumns(target);
   return { channel, language, storefrontAppId, subjectKey, targetKind: scopeKind, useKey };
 };
-
-const nullable = (column: AnyPgColumn, value: string | null) => (value === null ? isNull(column) : eq(column, value));
 
 const decodedChoice = Schema.decodeUnknownOption(SelectionChoiceSchema);
 
@@ -59,8 +56,8 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
             eq(useSelections.subjectKey, columns.subjectKey),
             eq(useSelections.language, columns.language),
             eq(useSelections.targetKind, columns.targetKind),
-            nullable(useSelections.channel, columns.channel),
-            nullable(useSelections.storefrontAppId, columns.storefrontAppId),
+            nullableColumn(useSelections.channel, columns.channel),
+            nullableColumn(useSelections.storefrontAppId, columns.storefrontAppId),
           ),
         )
         .for('update');

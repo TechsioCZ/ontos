@@ -11,6 +11,7 @@ import { DateTime, Effect, Option, Record } from 'effect';
 
 import { storedDocument } from '../domain/stored-document.ts';
 import { contentPreviewServiceForScope } from '../services/content-preview.service.ts';
+import { answeredFromOneMoment } from './one-moment.ts';
 import {
   answerableOrUnavailable,
   contentReadUnavailable,
@@ -37,15 +38,24 @@ const summaryOf = <Row extends { readonly createdAt: Date }>(row: Row) => ({
   createdAt: DateTime.makeUnsafe(row.createdAt),
 });
 
+type Variant = Effect.Success<ReturnType<Services['variant']>>;
+
+/** What a save or a publication moves of a variant. */
+const variantMoment = (variant: Variant) =>
+  Option.match(variant, {
+    onNone: () => '',
+    onSome: ({ headRevisionId, publicationVersion }) => `${headRevisionId}|${publicationVersion}`,
+  });
+
 /**
  * One exact revision. The access decision was taken for `variantId`, so the variant is read under exactly this Content
  * and the revision under exactly this variant: nothing else can be returned.
  */
-const handleContentRevisionPreview = Effect.fn('ContentRevisionPreviewRead.handle')(function* preview(
+const previewOf = Effect.fnUntraced(function* previewOf(
   { contentId, revisionId, revisionsBeforeSequence, variantId }: ContentRevisionPreviewRequest,
-  { services }: ReadHandlerContext<Services>,
+  services: Services,
+  variant: Variant,
 ) {
-  const variant = yield* answerableOrUnavailable(services.variant(contentId, variantId));
   if (Option.isNone(variant)) {
     return yield* contentRecordNotFound();
   }
@@ -94,6 +104,18 @@ const handleContentRevisionPreview = Effect.fn('ContentRevisionPreviewRead.handl
     variantId,
   });
   return { evidence: { resultCount: 1 }, result };
+});
+
+/** The state, revision and revision list are read one after another; the answer shows one moment of the variant. */
+const handleContentRevisionPreview = Effect.fn('ContentRevisionPreviewRead.handle')(function* preview(
+  input: ContentRevisionPreviewRequest,
+  { services }: ReadHandlerContext<Services>,
+) {
+  return yield* answeredFromOneMoment(
+    answerableOrUnavailable(services.variant(input.contentId, input.variantId)),
+    variantMoment,
+    (variant) => previewOf(input, services, variant),
+  );
 });
 
 export const contentRevisionPreviewRead = defineRead(

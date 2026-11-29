@@ -4,12 +4,20 @@
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { changeSelectionAction } from './src/actions/change-selection.action.ts';
+import { ContentExternalDomainsApi } from '@app/content-contracts/content-external-domains';
+import { contentExternalDomainsRead } from './src/api/content-external-domains.read.ts';
 import { ContentHistoryApi } from '@app/content-contracts/content-history';
 import { contentHistoryRead } from './src/api/content-history.read.ts';
+import { ContentManagementDetailApi } from '@app/content-contracts/content-management-detail';
+import { contentManagementDetailRead } from './src/api/content-management-detail.read.ts';
+import { ContentManagementListApi } from '@app/content-contracts/content-management-list';
+import { contentManagementListRead } from './src/api/content-management-list.read.ts';
 import { contentResourceDescriptor } from './shared/resources/content.ts';
 import { ContentRevisionPreviewApi } from '@app/content-contracts/content-revision-preview';
 import { contentRevisionPreviewRead } from './src/api/content-revision-preview.read.ts';
 import { contentRevisionResourceDescriptor } from './shared/resources/content-revision.ts';
+import { ContentSelectionListApi } from '@app/content-contracts/content-selection-list';
+import { contentSelectionListRead } from './src/api/content-selection-list.read.ts';
 import { contentVariantResourceDescriptor } from './shared/resources/content-variant.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
@@ -47,8 +55,12 @@ export const contentManifest = defineOntosModuleManifest({
     ],
     api: {
       // <generated-module-manifest-apis>
+      'content-external-domains': ContentExternalDomainsApi,
       'content-history': ContentHistoryApi,
+      'content-management-detail': ContentManagementDetailApi,
+      'content-management-list': ContentManagementListApi,
       'content-revision-preview': ContentRevisionPreviewApi,
+      'content-selection-list': ContentSelectionListApi,
       // </generated-module-manifest-apis>
     },
     components: {
@@ -58,11 +70,31 @@ export const contentManifest = defineOntosModuleManifest({
     events: [],
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'content-external-domains',
+        operationKey: 'contentExternalDomains.execute',
+        registration: contentExternalDomainsRead,
+      },
       { apiKey: 'content-history', operationKey: 'contentHistory.execute', registration: contentHistoryRead },
+      {
+        apiKey: 'content-management-detail',
+        operationKey: 'contentManagementDetail.execute',
+        registration: contentManagementDetailRead,
+      },
+      {
+        apiKey: 'content-management-list',
+        operationKey: 'contentManagementList.execute',
+        registration: contentManagementListRead,
+      },
       {
         apiKey: 'content-revision-preview',
         operationKey: 'contentRevisionPreview.execute',
         registration: contentRevisionPreviewRead,
+      },
+      {
+        apiKey: 'content-selection-list',
+        operationKey: 'contentSelectionList.execute',
+        registration: contentSelectionListRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
