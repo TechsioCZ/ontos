@@ -393,6 +393,7 @@ const MovementFields = ({
         movement,
         expected,
         available,
+        stockOnHand,
         stock?.after,
         (outcome) => {
           setBusy(false);
@@ -456,6 +457,7 @@ const MovementFields = ({
       writeThroughSymmyVariant({
         ...target,
         merchandiseOnHand: available,
+        merchandiseTotalOnHand: stockOnHand,
         persistStock: persist,
         reason: movement.note ?? 'Úprava v Produkty',
         stockDelta: movement.delta,

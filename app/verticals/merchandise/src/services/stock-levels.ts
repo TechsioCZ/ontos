@@ -1,4 +1,10 @@
-import { applyStockDelta, firstOrderableQuantity, normalizeQuantity } from '../../shared/domain/order-quantity.ts';
+import { BigDecimal, Option, Result } from 'effect';
+import {
+  applyStockDelta,
+  checkedStockDelta,
+  firstOrderableQuantity,
+  normalizeQuantity,
+} from '../../shared/domain/order-quantity.ts';
 import { shownGrossOf } from '../../shared/domain/unit-price.ts';
 // Stock levels and the derived product/variant record (availability, gross price, stock value). Pure; the
 // store keeps the levels as columns, in-memory callers derive them from the movement ledger.
@@ -35,6 +41,34 @@ export const stockLevelsOf = (movements: readonly StockMovement[], productId: st
     }
   }
   return { total, variants };
+};
+
+/** Fold the actual ordered writes from each product's baseline; both balances must fit the native number. */
+export const foldStockMovements = (
+  movements: readonly StockMovement[],
+  initial: (productId: string) => StockLevels | undefined,
+) => {
+  const changes = new Map<string, { total: number; touchedVariants: Set<string>; variants: Map<string, number> }>();
+  for (const { delta, productId, variantId } of movements) {
+    const previous = changes.get(productId);
+    const stock = previous ?? initial(productId);
+    const total = checkedStockDelta(stock?.total ?? 0, delta);
+    const variant = variantId === undefined ? total : checkedStockDelta(stock?.variants.get(variantId) ?? 0, delta);
+    if (Option.isNone(total) || Option.isNone(variant)) {
+      return Result.fail('Stock balance cannot be represented at six decimal places');
+    }
+    if (total.value < 0 || variant.value < 0) {
+      return Result.fail('Stock cannot go below zero');
+    }
+    const variants = previous === undefined ? new Map(stock?.variants) : previous.variants;
+    const touchedVariants = previous?.touchedVariants ?? new Set<string>();
+    if (variantId !== undefined) {
+      variants.set(variantId, variant.value);
+      touchedVariants.add(variantId);
+    }
+    changes.set(productId, { total: total.value, touchedVariants, variants });
+  }
+  return Result.succeed(changes);
 };
 
 export const sumOf = <T>(items: readonly T[], amount: (item: T) => number) => {
@@ -186,7 +220,11 @@ export const toProductRecord = (
       best = variant.availability;
     }
   }
-  const variantStock = normalizeQuantity(sumOf(variants, (variant) => variant.stockOnHand));
+  // Subtract the exact variant sum before converting; the intermediate sum is not a native balance.
+  const variantStock = BigDecimal.sumAll(variants.map((variant) => BigDecimal.fromNumberUnsafe(variant.stockOnHand)));
+  const unassignedStock = BigDecimal.toNumberUnsafe(
+    BigDecimal.subtract(BigDecimal.fromNumberUnsafe(stockOnHand), variantStock),
+  );
   const grossPrices = (sellable.length > 0 ? sellable : variants).flatMap((variant) =>
     variant.grossPriceMinor === undefined ? [] : [variant.grossPriceMinor],
   );
@@ -201,7 +239,7 @@ export const toProductRecord = (
     stockOnHand,
     stockValueMinor: Math.round(
       sumOf(variants, (variant) => variant.stockOnHand * variant.priceMinor) +
-        normalizeQuantity(stockOnHand - variantStock) * product.currentPriceMinor,
+        unassignedStock * product.currentPriceMinor,
     ),
     variantRecords: variants,
   };

@@ -26,7 +26,7 @@ import type { RecordStockMovementResultSchema } from '../../shared/actions/recor
 import { browserRuntime } from '../../src/runtime/browser-effect-runtime.ts';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
 import { ProductRecordSchema } from '../../shared/domain/merchandise-model.ts';
-import { applyStockDelta, normalizeQuantity } from '../../shared/domain/order-quantity.ts';
+import { checkedStockDelta, normalizeQuantity } from '../../shared/domain/order-quantity.ts';
 import { runStockProjection } from '../../src/routes/[lang]/provoz/produkty/products-api.ts';
 import { MovementForm } from '../../src/routes/[lang]/provoz/produkty/product-movements.tsx';
 import { VariantsPanel } from '../../src/routes/[lang]/provoz/produkty/product-eshop.tsx';
@@ -78,6 +78,7 @@ const input = {
   catalogProductId: productRef.resourceId,
   catalogVariantId: variantRef.resourceId,
   merchandiseOnHand: 11,
+  merchandiseTotalOnHand: 11,
   persistStock: constTrue,
   reason: `  ${reason}  `,
 };
@@ -675,6 +676,40 @@ it.live('projects accepted post-effect ERP stock without changing the original a
   }).pipe(Effect.provide(network));
 });
 
+it.live(
+  'uses exact shared stock addition for representable large balances and refuses an unrepresentable absolute intent',
+  () => {
+    const { network, state, writes } = owners();
+    state.park = false;
+    state.terminal = 'APPLIED';
+    const before = 10_000_000_000.00001;
+    const baseline = { ...input, merchandiseOnHand: before, merchandiseTotalOnHand: before };
+    return Effect.gen(function* exactLargeStock() {
+      yield* pinTestDocument;
+      for (const wms of [false, true]) {
+        state.wms = wms;
+        state.amount = String(before);
+        expect(yield* writeThroughSymmyVariant({ ...baseline, stockDelta: 0.000001, stockSave: {} })).toEqual({
+          stock: { after: 10_000_000_000.000011, before },
+        });
+        expect(state.amount).toBe('10000000000.000011');
+        const sent = writes.length;
+        expect(
+          yield* Effect.flip(
+            writeThroughSymmyVariant({
+              ...baseline,
+              priceNet: '5.2',
+              stockOnHand: '10000000000.000012',
+              stockSave: {},
+            }),
+          ),
+        ).toContain('šest desetinných míst');
+        expect(writes).toHaveLength(sent);
+      }
+    }).pipe(Effect.provide(network));
+  },
+);
+
 it.live('refuses stock arithmetic that cannot preserve the exact six-place owner quantity', () => {
   const { network, state, writes } = owners();
   state.wms = true;
@@ -694,6 +729,7 @@ it.live('refuses stock arithmetic that cannot preserve the exact six-place owner
         const outcome = yield* writeThroughSymmyVariant({
           ...input,
           merchandiseOnHand: Number(amount),
+          merchandiseTotalOnHand: Number(amount),
           stockDelta: delta,
           stockSave: {},
         }).pipe(Effect.match({ onFailure: (message) => message, onSuccess: () => 'unexpected success' }));
@@ -711,15 +747,24 @@ it.live('refuses a known unprojectable stock gap before granting authority or re
     yield* pinTestDocument;
     for (const wms of [false, true]) {
       state.wms = wms;
-      for (const [owner, merchandiseOnHand] of [
-        ['1000001', 0],
-        ['10000000000.000051', 10_000_000_000.00001],
+      for (const [owner, merchandiseOnHand, merchandiseTotalOnHand, stockDelta] of [
+        ['1000001', 0, 0, 1],
+        // The +41 micro alignment is now exact on the selection, but not on this larger parent.
+        ['10000000000.000051', 10_000_000_000.00001, 10_000_000_001, 1],
+        ['1', 1, 10_000_000_000.00001, 0.000002],
       ] as const) {
         state.amount = owner;
         const stockSave: SymmyStockSave = {};
         expect(
           yield* Effect.flip(
-            writeThroughSymmyVariant({ ...input, merchandiseOnHand, priceNet: '7.33', stockDelta: 1, stockSave }),
+            writeThroughSymmyVariant({
+              ...input,
+              merchandiseOnHand,
+              merchandiseTotalOnHand,
+              priceNet: '7.33',
+              stockDelta,
+              stockSave,
+            }),
           ),
         ).toContain('nelze vyrovnat jedním pohybem');
         expect(stockSave).toEqual({});
@@ -843,6 +888,7 @@ const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'IS
     lost: 0,
     requests: 0,
     revision: 4,
+    variantBalance: initial,
   };
   const route = HttpRouter.add(endpoint.method, endpoint.path, (request) =>
     Effect.gen(function* record() {
@@ -852,8 +898,12 @@ const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'IS
       attempts.push({ key, payload });
       let committed = receipts.get(key);
       if (committed === undefined && payload.expectedRevision === state.revision) {
-        const balance = applyStockDelta(state.balance, payload.command.delta);
-        if (balance < 0) {
+        const balance = checkedStockDelta(state.balance, payload.command.delta);
+        const variantBalance =
+          payload.command.variantId === undefined
+            ? balance
+            : checkedStockDelta(state.variantBalance, payload.command.delta);
+        if (Option.isNone(balance) || Option.isNone(variantBalance) || balance.value < 0 || variantBalance.value < 0) {
           return HttpServerResponse.jsonUnsafe(
             recordStockMovementActionProblem.conflict('merchandise_lifecycle_conflict'),
             {
@@ -862,7 +912,10 @@ const merchandiseLedger = (initial: number, lose: 'RECEIPT' | 'ADJUSTMENT' | 'IS
           );
         }
         // Native PostgreSQL row materialization normalizes the already-folded ledger balance again.
-        state.balance = normalizeQuantity(balance);
+        state.balance = normalizeQuantity(balance.value);
+        if (payload.command.variantId !== undefined) {
+          state.variantBalance = normalizeQuantity(variantBalance.value);
+        }
         state.revision += 1;
         committed = { payload, revision: state.revision };
         receipts.set(key, committed);
@@ -912,10 +965,23 @@ const clearDraft = (key: string) => {
   return persistKeptDraft(Option.getOrThrow(Option.fromUndefinedOr(claimKeptDraft(cursor))));
 };
 
+const selectStockOption = (field: string, value: string) => {
+  const select = Option.getOrThrow(
+    Option.fromNullOr(document.querySelector<HTMLSelectElement>(`select[name="${field}"]`)),
+  );
+  select.value = value;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+};
+
 const stockFormMount =
-  (form: StockForm, { state }: ReturnType<typeof merchandiseLedger>, messages: string[], local = false) =>
+  (
+    form: StockForm,
+    { state }: ReturnType<typeof merchandiseLedger>,
+    messages: string[],
+    local = false,
+    productVariants = false,
+  ) =>
   () => {
-    const { balance } = state;
     const variant = {
       active: true,
       attributes: '',
@@ -926,7 +992,7 @@ const stockFormMount =
       priceHistory: [],
       priceMinor: 10,
       sku: 'K-1',
-      stockOnHand: balance,
+      stockOnHand: state.variantBalance,
     } as const;
     const product = Schema.decodeSync(ProductRecordSchema)({
       active: true,
@@ -941,7 +1007,7 @@ const stockFormMount =
       name: 'Káva',
       priceHistory: [],
       sku: 'K',
-      stockOnHand: balance,
+      stockOnHand: state.balance,
       stockValueMinor: 0,
       unit: 'ks',
       updatedAt: instant,
@@ -961,10 +1027,15 @@ const stockFormMount =
             ...props,
             productId: product.id,
             stockOnHand: product.stockOnHand,
+            ...(productVariants && { variants: product.variantRecords }),
             ...(!local && { symmyTarget: () => input }),
           })
         : createElement(VariantsPanel, { ...props, canWrite: true, product, vat: { rates: [], regime: 'VAT_PAYER' } });
-    return mountInRoute(element, { url: '/cs/test' });
+    return mountInRoute(element, { url: '/cs/test' }).pipe(
+      Effect.tap(() =>
+        form === 'product' && productVariants ? acted(() => selectStockOption('movementVariant', 'v1')) : Effect.void,
+      ),
+    );
   };
 
 const submitStockForm = (form: StockForm) =>
@@ -972,13 +1043,8 @@ const submitStockForm = (form: StockForm) =>
     Option.fromUndefinedOr(buttons(form === 'product' ? 'Zaznamenat pohyb' : 'Zapsat pohyb')[0]),
   ).click();
 
-const selectMovementReason = (value: 'ISSUE' | 'RECEIPT' | 'ADJUSTMENT', field = 'movementType') => {
-  const select = Option.getOrThrow(
-    Option.fromNullOr(document.querySelector<HTMLSelectElement>(`select[name="${field}"]`)),
-  );
-  select.value = value;
-  select.dispatchEvent(new Event('change', { bubbles: true }));
-};
+const selectMovementReason = (value: 'ISSUE' | 'RECEIPT' | 'ADJUSTMENT', field = 'movementType') =>
+  selectStockOption(field, value);
 
 const typeField = (selector: string, value: string) => {
   const field = Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>(selector)));
@@ -1201,6 +1267,97 @@ it.live('a local revision rejection waits for a newer Merchandise revision befor
 });
 
 for (const form of ['product', 'variant'] as const) {
+  it.live(`${form}: a ten-micro receipt updates the selected variant and its much larger parent exactly once`, () => {
+    const ledger = merchandiseLedger(1, 'RECEIPT');
+    ledger.state.balance = 4_294_967_296.00001;
+    ledger.state.loseReplies = false;
+    const { network, state, writes } = owners(ledger.route);
+    state.amount = '1';
+    state.park = false;
+    state.wms = form === 'product';
+    state.terminal = 'APPLIED';
+    const messages: string[] = [];
+    return Effect.gen(function* parentReceipt() {
+      yield* pinTestDocument;
+      yield* stockFormMount(form, ledger, messages, false, true)();
+      yield* acted(() => typeField(form === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '0,000010'));
+      yield* acted(() => submitStockForm(form));
+      yield* networkIdle;
+      expect(writes.map(({ path }) => path)).toEqual(state.wms ? [receipt.path] : [grantStock.path, importStock.path]);
+      expect(ledger.attempts).toMatchObject([
+        { payload: { command: { delta: 0.00001, reason: 'RECEIPT', variantId: 'v1' } } },
+      ]);
+      expect(ledger.receipts.size).toBe(1);
+      expect(state.amount).toBe('1.00001');
+      expect(ledger.state.variantBalance).toBe(1.00001);
+      expect(ledger.state.balance).toBe(4_294_967_296.00002);
+      expect(messages).toHaveLength(1);
+      expect(durableDraft(formKey(form))).toBeUndefined();
+    }).pipe(
+      Effect.provide(network),
+      Effect.ensuring(
+        Effect.sync(() => {
+          unmountAll();
+          clearDraft(formKey(form));
+        }),
+      ),
+    );
+  });
+
+  for (const local of [false, true]) {
+    it.live(
+      `${form} (${local ? 'local' : 'Symmy'}): refuses an unrepresentable parent before any write and accepts an edited receipt`,
+      () => {
+        const ledger = merchandiseLedger(1, 'RECEIPT');
+        ledger.state.balance = 10_000_000_000.00001;
+        ledger.state.loseReplies = false;
+        const { network, state, writes } = owners(ledger.route);
+        state.amount = '1';
+        state.park = false;
+        state.wms = form === 'product';
+        state.terminal = 'APPLIED';
+        const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
+        const messages: string[] = [];
+        return Effect.gen(function* refuseParent() {
+          yield* pinTestDocument;
+          yield* stockFormMount(form, ledger, messages, local, true)();
+          yield* acted(() => typeField(quantity, '0,000002'));
+          yield* acted(() => submitStockForm(form));
+          yield* networkIdle;
+          expect(document.body.textContent).toContain(
+            local
+              ? moduleText('cs')('merchandise.pages.products.messages.stockReconciliationRequired')
+              : 'nelze vyrovnat jedním pohybem',
+          );
+          expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe('0,000002');
+          expect(writes).toEqual([]);
+          expect(ledger.state.requests).toBe(0);
+          expect(ledger.state.variantBalance).toBe(1);
+          expect(ledger.state.balance).toBe(10_000_000_000.00001);
+          expect(durableDraft(formKey(form))).toBeUndefined();
+          expect(messages).toEqual([]);
+          yield* acted(() => typeField(quantity, '1'));
+          yield* acted(() => submitStockForm(form));
+          yield* networkIdle;
+          expect(ledger.attempts).toMatchObject([
+            { payload: { command: { delta: 1, reason: 'RECEIPT', variantId: 'v1' } } },
+          ]);
+          expect(ledger.state.variantBalance).toBe(2);
+          expect(ledger.state.balance).toBe(10_000_000_001.00001);
+          expect(messages).toHaveLength(1);
+        }).pipe(
+          Effect.provide(network),
+          Effect.ensuring(
+            Effect.sync(() => {
+              unmountAll();
+              clearDraft(formKey(form));
+            }),
+          ),
+        );
+      },
+    );
+  }
+
   it.live(`${form}: native column materialization preserves a ten-micro-unit receipt at the 2^32 boundary`, () => {
     const ledger = merchandiseLedger(4_294_967_296.000001, 'RECEIPT');
     ledger.state.loseReplies = false;
@@ -1232,6 +1389,40 @@ for (const form of ['product', 'variant'] as const) {
     );
   });
 }
+
+it.live('an issue known to overdraw a local variant can be edited from three to one without a pending command', () => {
+  const ledger = merchandiseLedger(2, 'ISSUE');
+  ledger.state.loseReplies = false;
+  const { network, writes } = owners(ledger.route);
+  const messages: string[] = [];
+  const key = formKey('variant');
+  return Effect.gen(function* correctKnownOverdraw() {
+    yield* pinTestDocument;
+    yield* stockFormMount('variant', ledger, messages, true)();
+    yield* acted(() => selectMovementReason('ISSUE', 'stockReason'));
+    yield* acted(() => typeField('#variant-stock-quantity', '3'));
+    yield* acted(() => submitStockForm('variant'));
+    yield* networkIdle;
+    expect(document.querySelector<HTMLInputElement>('#variant-stock-quantity')?.value).toBe('3');
+    expect(durableDraft(key)).toBeUndefined();
+    expect(ledger.state.requests).toBe(0);
+    yield* acted(() => typeField('#variant-stock-quantity', '1'));
+    yield* acted(() => submitStockForm('variant'));
+    yield* networkIdle;
+    expect(ledger.attempts).toMatchObject([{ payload: { command: { delta: -1, reason: 'ISSUE', variantId: 'v1' } } }]);
+    expect(ledger.state.variantBalance).toBe(1);
+    expect(messages).toHaveLength(1);
+    expect(writes).toEqual([]);
+  }).pipe(
+    Effect.provide(network),
+    Effect.ensuring(
+      Effect.sync(() => {
+        unmountAll();
+        clearDraft(key);
+      }),
+    ),
+  );
+});
 
 it.live('aligns exactly ten micro-units before a fractional WMS issue at the 2^32 boundary', () => {
   const ledger = merchandiseLedger(4_294_967_296.00001, 'ISSUE');
@@ -1277,10 +1468,12 @@ it.live(
     const { network } = owners(ledger.route);
     return Effect.gen(function* exactProjection() {
       yield* pinTestDocument;
-      for (const [delta, after] of [
-        [1, 10_000_000_001.000051],
-        [0.000042, 10_000_000_000.000051],
-        [0.000002, undefined],
+      for (const [onHand, aggregate, delta, after] of [
+        [before, 10_000_000_001, 1, 10_000_000_001.000051],
+        [before, before, 0.000042, 10_000_000_000.000051],
+        [before, before, 0.000002, undefined],
+        [1, before, 0.000002, undefined],
+        [1, before, 0.000002, 1.000002],
       ] as const) {
         const save: SymmyStockSave = {};
         const outcome = rstest.fn(constVoid);
@@ -1294,7 +1487,8 @@ it.live(
             reason: 'RECEIPT',
           },
           4,
-          before,
+          onHand,
+          aggregate,
           after,
           outcome,
           persist,
@@ -1433,7 +1627,7 @@ for (const form of stockForms.literals) {
   );
 
   it.live(`${form}: a local issue rejected before the ledger write can be corrected under a new key`, () => {
-    const ledger = merchandiseLedger(form === 'product' ? 3 : 2, 'ISSUE');
+    const ledger = merchandiseLedger(3, 'ISSUE');
     ledger.state.loseReplies = false;
     const { network, writes } = owners(ledger.route);
     const key = formKey(form);
@@ -1445,10 +1639,12 @@ for (const form of stockForms.literals) {
       yield* stockFormMount(form, ledger, messages, true)();
       yield* acted(() => selectMovementReason('ISSUE', form === 'product' ? 'movementType' : 'stockReason'));
       yield* acted(() => typeField(quantity, '3'));
+      // The page allowed the issue; the ledger now has only two.
+      ledger.state.balance = 2;
+      ledger.state.variantBalance = 2;
       if (form === 'product') {
         yield* acted(() => typeField('#movement-note', reason));
-        // The page allowed the issue; the ledger now has only two. An unreadable ordinary copy also prevents release.
-        ledger.state.balance = 2;
+        // An unreadable ordinary copy also prevents release.
         sessionStorage.setItem(reloadDraftStorageKey(), 'unreadable');
       }
       yield* submit;
@@ -1519,6 +1715,7 @@ for (const form of stockForms.literals) {
       yield* acted(() => selectMovementReason('ISSUE', form === 'product' ? 'movementType' : 'stockReason'));
       yield* acted(() => typeField(quantity, '3'));
       ledger.state.balance = 2;
+      ledger.state.variantBalance = 2;
       yield* submit;
       yield* networkIdle;
       const original = Option.getOrThrow(Option.fromUndefinedOr(ledger.attempts[0]));
@@ -1541,6 +1738,7 @@ for (const form of stockForms.literals) {
       expect(document.body.textContent).toContain('Nejprve dokončete ověření');
       expect(durableDraft(key)).toEqual(pending);
       ledger.state.balance = 4;
+      ledger.state.variantBalance = 4;
       yield* acted(() => typeField(quantity, '3'));
       yield* submit;
       yield* networkIdle;
@@ -2109,6 +2307,7 @@ for (const [form, remaining] of [
         ledger.state.afterStaffReceipt = () => {
           // An intervening sync changes the required alignment from -3 to -2 after the native +3 receipt.
           ledger.state.balance = remaining + 2;
+          ledger.state.variantBalance = remaining + 2;
           ledger.state.revision += 1;
         };
       }
@@ -2124,6 +2323,7 @@ for (const [form, remaining] of [
         });
         // Another issue consumed all or most of the accepted +3 before A's retry.
         ledger.state.balance = remaining;
+        ledger.state.variantBalance = remaining;
         state.amount = String(remaining);
         unmountAll();
         yield* mount();
@@ -2240,8 +2440,8 @@ for (const first of ['product', 'variant'] as const) {
     const messages: string[] = [];
     const firstKey = formKey(first);
     const secondKey = formKey(second);
-    const mountFirst = stockFormMount(first, ledger, messages);
-    const mountSecond = stockFormMount(second, ledger, messages);
+    const mountFirst = stockFormMount(first, ledger, messages, false, true);
+    const mountSecond = stockFormMount(second, ledger, messages, false, true);
     return Effect.gen(function* replayAfterAnotherReceipt() {
       yield* pinTestDocument;
       yield* mountFirst();
@@ -2346,6 +2546,7 @@ for (const [form, initial, lose, fault] of [
       if (fault === 'sync before correction' || fault === 'another completed movement') {
         ledger.state.revision += 1;
         ledger.state.balance = fault === 'sync before correction' ? 10 : 14;
+        ledger.state.variantBalance = ledger.state.balance;
       }
     };
     const conflict =

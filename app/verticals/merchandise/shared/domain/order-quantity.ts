@@ -6,19 +6,37 @@ export const MAX_QUANTITY = 1_000_000;
 const quantityScale = 10 ** QUANTITY_DECIMAL_PLACES;
 export const MIN_STOCK_QUANTITY = 1 / quantityScale;
 
+const roundQuantity = (quantity: BigDecimal.BigDecimal) =>
+  BigDecimal.round(quantity, { mode: 'half-ceil', scale: QUANTITY_DECIMAL_PLACES });
+
 export const normalizeQuantity = (quantity: number): number => {
   if (!Number.isFinite(quantity)) {
     return quantity;
   }
   // Repeated native record materialization must not move a balance that already has six decimal places.
-  const rounded = BigDecimal.round(BigDecimal.fromNumberUnsafe(quantity), {
-    mode: 'half-ceil',
-    scale: QUANTITY_DECIMAL_PLACES,
-  });
-  return BigDecimal.toNumberUnsafe(rounded);
+  return BigDecimal.toNumberUnsafe(roundQuantity(BigDecimal.fromNumberUnsafe(quantity)));
 };
+
+const stockSum = (onHand: number, delta: number) =>
+  BigDecimal.sum(BigDecimal.fromNumberUnsafe(onHand), BigDecimal.fromNumberUnsafe(delta));
+
 /** Fold one posted movement into a native Merchandise ledger balance. */
-export const applyStockDelta = (onHand: number, delta: number): number => normalizeQuantity(onHand + delta);
+export const applyStockDelta = (onHand: number, delta: number): number =>
+  Number.isFinite(onHand) && Number.isFinite(delta)
+    ? BigDecimal.toNumberUnsafe(roundQuantity(stockSum(onHand, delta)))
+    : onHand + delta;
+
+/** The public native number must retain the exact six-place balance, not an adjacent representable number. */
+export const exactQuantityNumber = (quantity: BigDecimal.BigDecimal): Option.Option<number> => {
+  const rounded = roundQuantity(quantity);
+  const result = BigDecimal.toNumberUnsafe(rounded);
+  return Number.isFinite(result) && BigDecimal.equals(BigDecimal.fromNumberUnsafe(result), rounded)
+    ? Option.some(result)
+    : Option.none();
+};
+
+export const checkedStockDelta = (onHand: number, delta: number): Option.Option<number> =>
+  Number.isFinite(onHand) && Number.isFinite(delta) ? exactQuantityNumber(stockSum(onHand, delta)) : Option.none();
 export const hasQuantityPrecision = (quantity: number): boolean =>
   Number.isFinite(quantity) &&
   Math.abs(quantity - normalizeQuantity(quantity)) <= Number.EPSILON * Math.max(1, Math.abs(quantity));
@@ -35,8 +53,15 @@ export const exactStockDelta = (before: string, after: string, deltas: readonly 
       BigDecimal.equals(BigDecimal.subtract(target, initial), BigDecimal.sumAll(changes)),
     ),
   );
-/** Find the single alignment entry, then verify that the native ledger can fold the entries in legal order. */
-export const stockAlignment = (onHand: number, target: number, staffDelta: number) =>
+const exactStockStep = (onHand: number, delta: number): Option.Option<number> => {
+  const next = delta === 0 ? onHand : applyStockDelta(onHand, delta);
+  return Number.isFinite(next) && next >= 0 && exactStockDelta(String(onHand), String(next), [delta])
+    ? Option.some(next)
+    : Option.none();
+};
+
+/** Find the single alignment entry, then verify every native selected and aggregate balance in posting order. */
+export const stockAlignment = (onHand: number, target: number, staffDelta: number, aggregateOnHand: number) =>
   Option.all({
     after: BigDecimal.fromString(String(target)),
     before: BigDecimal.fromString(String(onHand)),
@@ -55,9 +80,11 @@ export const stockAlignment = (onHand: number, target: number, staffDelta: numbe
       const staffFirst = delta !== 0 && applyStockDelta(onHand, delta) < 0;
       const first = staffFirst ? staffDelta : delta;
       const last = staffFirst ? delta : staffDelta;
-      const intermediate = first === 0 ? onHand : applyStockDelta(onHand, first);
-      const final = last === 0 ? intermediate : applyStockDelta(intermediate, last);
-      return intermediate >= 0 && final === target && exactStockDelta(String(onHand), String(intermediate), [first])
+      const selected = exactStockStep(onHand, first).pipe(Option.flatMap((balance) => exactStockStep(balance, last)));
+      const aggregate = exactStockStep(aggregateOnHand, first).pipe(
+        Option.flatMap((balance) => exactStockStep(balance, last)),
+      );
+      return Option.exists(selected, (final) => final === target) && Option.isSome(aggregate)
         ? Option.some({ delta, staffFirst })
         : Option.none();
     }),
@@ -83,7 +110,7 @@ export const orderQuantityRules = (
   },
   alreadyDebitedQuantity = 0,
 ): OrderQuantityRules => ({
-  maximum: Math.min(MAX_QUANTITY, Math.max(0, normalizeQuantity(unit.stockOnHand + alreadyDebitedQuantity))),
+  maximum: Math.min(MAX_QUANTITY, Math.max(0, applyStockDelta(unit.stockOnHand, alreadyDebitedQuantity))),
   minimum: unit.minimumQuantity ?? 1,
   packageRequired: unit.packageQuantity !== undefined && unit.packageQuantity > 0,
   step: unit.packageQuantity !== undefined && unit.packageQuantity > 0 ? unit.packageQuantity : 1,

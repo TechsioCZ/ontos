@@ -9,7 +9,8 @@ import type { ReadServiceFactory } from '@app/core-runtime';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, like, notInArray, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
-import { Clock, Data, DateTime, Effect, Option, Predicate, Ref, Schema, SchemaIssue } from 'effect';
+import { Clock, Data, DateTime, Effect, Option, Predicate, Ref, Result, Schema, SchemaIssue } from 'effect';
+import { MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import type { MerchandiseAiSlice } from '../../shared/domain/merchandise-ai.ts';
 import { MerchandiseAiSliceSchema } from '../../shared/domain/merchandise-ai.ts';
@@ -42,7 +43,7 @@ import {
   stockMovements,
 } from '../database/schema.ts';
 import { shownGrossOf } from '../../shared/domain/unit-price.ts';
-import { productRateOf, realVariantsOf, stockLevelsOf, toProductRecord } from './stock-levels.ts';
+import { foldStockMovements, productRateOf, realVariantsOf, toProductRecord } from './stock-levels.ts';
 import type { StockLevels } from './stock-levels.ts';
 import { CompanyTaxRatesSchema, heldRatesOf, sellableRatesOf } from './tax-rates.ts';
 import type { CompanyTaxRates, HeldProductRates, SellableVatRates } from './tax-rates.ts';
@@ -595,6 +596,7 @@ export const decodeAiSlice = (value: (typeof catalogHeads.$inferSelect)['aiChang
 
 // ------------------------------------------------------------------------------------------------ writes
 
+const emptyStock: StockLevels = { total: 0, variants: new Map() };
 type ProductRows = Effect.Success<ReturnType<typeof productRowsOf>>;
 const writeBatches = <A, B, E, R>(
   rows: readonly A[],
@@ -688,11 +690,9 @@ export const insertSnapshotPart = Effect.fn('MerchandiseStore.insertSnapshotPart
   rates: SellableVatRates,
   held: HeldRates,
 ) {
-  const byProduct = new Map<string, StockMovement[]>();
-  for (const movement of part.movements) {
-    const bucket = byProduct.get(movement.productId) ?? [];
-    bucket.push(movement);
-    byProduct.set(movement.productId, bucket);
+  const stock = foldStockMovements(part.movements, () => emptyStock);
+  if (Result.isFailure(stock)) {
+    return yield* new MerchandiseStoreFailure({ reason: stock.failure });
   }
   const rows = yield* query(
     Effect.gen(function* encodeSnapshotRows() {
@@ -703,8 +703,7 @@ export const insertSnapshotPart = Effect.fn('MerchandiseStore.insertSnapshotPart
       const orderRows = yield* Effect.forEach(part.orders, (order) => orderRowOf(scope, order), { concurrency: 1 });
       const productRows = yield* Effect.forEach(
         part.products,
-        (product) =>
-          productRowsOf(scope, product, stockLevelsOf(byProduct.get(product.id) ?? [], product.id), rates, held),
+        (product) => productRowsOf(scope, product, stock.success.get(product.id) ?? emptyStock, rates, held),
         { concurrency: 1 },
       );
       return { categories: categoryRows, movements: movementRows, orders: orderRows, products: productRows };
@@ -722,7 +721,7 @@ export const insertSnapshotPart = Effect.fn('MerchandiseStore.insertSnapshotPart
     query(db.insert(orders).values([...batch]), 'Orders could not be written'),
   );
   // A held product written here as no longer reduced (a reset, a seed, an import) loses its stale hold as well.
-  yield* dropReclassifiedHolds(db, scope, part.products, held);
+  return yield* dropReclassifiedHolds(db, scope, part.products, held);
 });
 
 /**
@@ -1810,43 +1809,32 @@ const upsertSet = <Row extends ProductRow | OrderRow | CategoryRow>(row: Row) =>
   return set;
 };
 
-const stockChangesOf = (working: WorkingSet, after: MerchandiseState) => {
+const stockChangesOf = Effect.fn('MerchandiseStore.stockChangesOf')(function* stockChangesOf(
+  working: WorkingSet,
+  after: MerchandiseState,
+) {
   const before = working.state;
   const knownMovements = new Set(before.movements.map((movement) => movement.id));
   const newMovements = after.movements.filter((movement) => !knownMovements.has(movement.id));
-  const deltas = new Map<string, { total: number; variants: Map<string, number> }>();
-  for (const movement of newMovements) {
-    const entry = deltas.get(movement.productId) ?? { total: 0, variants: new Map<string, number>() };
-    entry.total = normalizeQuantity(entry.total + movement.delta);
-    if (movement.variantId !== undefined) {
-      entry.variants.set(
-        movement.variantId,
-        normalizeQuantity((entry.variants.get(movement.variantId) ?? 0) + movement.delta),
-      );
-    }
-    deltas.set(movement.productId, entry);
+  const folded = foldStockMovements(newMovements, (productId) => working.stock.get(productId));
+  if (Result.isFailure(folded)) {
+    return yield* new MerchandiseLifecycleConflict({ code: 'merchandise_lifecycle_conflict', reason: folded.failure });
   }
-  const stockAfter = (productId: string): StockLevels => {
-    const stored = working.stock.get(productId) ?? { total: 0, variants: new Map<string, number>() };
-    const delta = deltas.get(productId);
-    if (delta === undefined) {
-      return stored;
-    }
-    const variants = new Map(stored.variants);
-    for (const [variantId, change] of delta.variants) {
-      variants.set(variantId, normalizeQuantity((variants.get(variantId) ?? 0) + change));
-    }
-    return { total: normalizeQuantity(stored.total + delta.total), variants };
-  };
-  const changedProducts = changedEntities(before.products, after.products);
-  const changedIds = new Set(changedProducts.map((product) => product.id));
-  const stockOnly = after.products.filter((product) => !changedIds.has(product.id) && deltas.has(product.id));
-  const unknownStock = [...deltas.keys()].filter(
+  const stock = folded.success;
+  const unknownStock = [...stock.keys()].find(
     (productId) => !after.products.some((product) => product.id === productId),
   );
-  return { changedProducts, deltas, newMovements, stockAfter, stockOnly, unknownStock };
-};
-type StockChanges = ReturnType<typeof stockChangesOf>;
+  if (unknownStock !== undefined) {
+    return yield* new MerchandiseStoreFailure({ reason: `Stock movement for an unloaded product ${unknownStock}` });
+  }
+  const stockAfter = (productId: string): StockLevels =>
+    stock.get(productId) ?? working.stock.get(productId) ?? emptyStock;
+  const changedProducts = changedEntities(before.products, after.products);
+  const changedIds = new Set(changedProducts.map((product) => product.id));
+  const stockOnly = after.products.filter((product) => !changedIds.has(product.id) && stock.has(product.id));
+  return { changedProducts, newMovements, stock, stockAfter, stockOnly };
+});
+type StockChanges = Effect.Success<ReturnType<typeof stockChangesOf>>;
 
 const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenProducts')(
   function* persistProductDocuments(db: MerchandiseDb, scope: StoreScope, rewritten: readonly ProductRows[]) {
@@ -1891,7 +1879,7 @@ const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenPro
 const persistStockUpdates = Effect.fn('MerchandiseStore.persistStockUpdates')(function* persistStockColumns(
   db: MerchandiseDb,
   scope: StoreScope,
-  { deltas, stockAfter, stockOnly }: StockChanges,
+  { stock: changes, stockAfter, stockOnly }: StockChanges,
   rates: SellableVatRates,
   held: HeldRates,
 ) {
@@ -1908,7 +1896,7 @@ const persistStockUpdates = Effect.fn('MerchandiseStore.persistStockUpdates')(fu
         'Product stock could not be written',
       );
       yield* Effect.forEach(
-        deltas.get(product.id)?.variants.keys() ?? [],
+        changes.get(product.id)?.touchedVariants ?? [],
         (variantId) =>
           query(
             db
@@ -2145,11 +2133,8 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
   held: HeldRates,
 ) {
   const before = working.state;
-  const changes = stockChangesOf(working, after);
-  const { changedProducts, newMovements, stockAfter, unknownStock } = changes;
-  if (unknownStock.length > 0) {
-    return yield* new MerchandiseStoreFailure({ reason: `Stock movement for an unloaded product ${unknownStock[0]}` });
-  }
+  const changes = yield* stockChangesOf(working, after);
+  const { changedProducts, newMovements, stockAfter } = changes;
   const rewritten = yield* query(
     Effect.forEach(changedProducts, (product) => productRowsOf(scope, product, stockAfter(product.id), rates, held), {
       concurrency: 1,

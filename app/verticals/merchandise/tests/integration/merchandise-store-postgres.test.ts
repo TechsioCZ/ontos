@@ -30,7 +30,12 @@ import {
   products,
   stockMovements,
 } from '../../src/database/schema.ts';
-import { categoryTree, staffProducts, storefrontProducts } from '../../src/services/merchandise-queries.ts';
+import {
+  categoryTree,
+  productMovements,
+  staffProducts,
+  storefrontProducts,
+} from '../../src/services/merchandise-queries.ts';
 import {
   decodeOrderDocument,
   loadHead,
@@ -198,6 +203,91 @@ const richInput = {
     ),
   ),
 };
+
+it.live('PostgreSQL movement pages and columns retain every six-place prefix at different magnitudes', () => {
+  const state = withStoredGross(
+    decodeState({
+      ...richInput,
+      movements: [
+        { at, delta: 536_870_912, id: 'large-opening', productId: 'p3', reason: 'ADJUSTMENT' },
+        { at, delta: 4_294_967_295.00001, id: 'v2-opening', productId: 'p1', reason: 'ADJUSTMENT', variantId: 'v2' },
+        { at, delta: 1, id: 'v1-opening', productId: 'p1', reason: 'ADJUSTMENT', variantId: 'v1' },
+      ],
+    }),
+  );
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* preciseMovementPages() {
+      for (let index = 1; index <= 32; index += 1) {
+        yield* runCommand(
+          fixture,
+          { _tag: 'RecordStockMovement', delta: 0.000001, productId: 'p3', reason: 'RECEIPT' },
+          `receipt-${index}`,
+        );
+      }
+      const newest = yield* productMovements(fixture.db, fixture.scope, 'p3', { limit: 12 });
+      const first = yield* requiredFixtureValue(newest.movements[0]);
+      const older = yield* productMovements(fixture.db, fixture.scope, 'p3', { before: first.id, limit: 32 });
+      const balances = [...older.movements, ...newest.movements].map((movement) => movement.balanceAfter);
+      expect(newest.hasOlder).toBe(true);
+      expect(older.hasOlder).toBe(false);
+      expect(balances).toEqual(
+        Array.from({ length: 33 }, (_, index) => Number(`536870912.${String(index).padStart(6, '0')}`)),
+      );
+
+      yield* runCommand(
+        fixture,
+        { _tag: 'RecordStockMovement', delta: 0.00001, productId: 'p1', reason: 'RECEIPT', variantId: 'v1' },
+        'variant-micro-receipt',
+      );
+      const variantLedger = yield* productMovements(fixture.db, fixture.scope, 'p1');
+      expect(variantLedger.movements.map(({ balanceAfter, variantId }) => [variantId, balanceAfter])).toEqual([
+        ['v2', 4_294_967_295.00001],
+        ['v1', 1],
+        ['v1', 1.00001],
+      ]);
+      const rows = yield* rowsOf(fixture);
+      expect(productRow(rows, 'p3')?.stockOnHand).toBe(balances.at(-1));
+      expect(productRow(rows, 'p1')?.stockOnHand).toBe(4_294_967_296.00002);
+      expect(rows.variants.find((row) => row.productId === 'p1' && row.variantId === 'v1')?.stockOnHand).toBe(1.00001);
+    }),
+  );
+});
+
+it.live('PostgreSQL stock updates fold a batch in order without narrowing its combined delta', () => {
+  const state = withStoredGross(
+    decodeState({
+      ...catalogInput,
+      movements: [
+        { at, delta: 4_294_967_296.003, id: 'first-batch-opening', productId: 'p2', reason: 'ADJUSTMENT' },
+        { at, delta: 17_179_869_184, id: 'second-batch-opening', productId: 'p4', reason: 'ADJUSTMENT' },
+      ],
+    }),
+  );
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* orderedStockBatches() {
+      for (const [productId, quantities, expected] of [
+        ['p2', [0.001, 0.001, 4_294_967_296], 0.001],
+        ['p4', [0.000002, 17_179_869_183, 0.999997], 0.000001],
+      ] as const) {
+        yield* runCommand(
+          fixture,
+          {
+            _tag: 'CreateOrder',
+            id: `order-${productId}`,
+            lines: quantities.map((quantity) => ({ productId, quantity })),
+            partyId: 'party-1',
+          },
+          `order-${productId}`,
+        );
+        const ledger = yield* productMovements(fixture.db, fixture.scope, productId);
+        expect(ledger.movements.at(-1)?.balanceAfter).toBe(expected);
+        expect(productRow(yield* rowsOf(fixture), productId)?.stockOnHand).toBe(expected);
+        yield* runCommand(fixture, { _tag: 'RecordStockMovement', delta: -expected, productId, reason: 'ISSUE' });
+        expect(productRow(yield* rowsOf(fixture), productId)?.stockOnHand).toBe(0);
+      }
+    }),
+  );
+});
 
 it.live('readSnapshot returns exactly what replaceSnapshot wrote', () => {
   const state = withStoredGross(decodeState(richInput));

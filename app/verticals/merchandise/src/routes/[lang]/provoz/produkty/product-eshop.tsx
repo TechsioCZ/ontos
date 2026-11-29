@@ -378,6 +378,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
         command,
         revision,
         variant.stockOnHand,
+        product.stockOnHand,
         stock?.after,
         (outcome) => {
           setBusy(false);
@@ -429,6 +430,7 @@ const VariantStockFields = ({ onCommitted, onReload, product, revision }: PanelP
       writeThroughSymmyVariant({
         ...target,
         merchandiseOnHand: variant.stockOnHand,
+        merchandiseTotalOnHand: product.stockOnHand,
         persistStock: persist,
         reason: note,
         stockDelta: delta,

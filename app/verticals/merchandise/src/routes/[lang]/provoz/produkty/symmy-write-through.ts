@@ -30,10 +30,10 @@ import { HttpApi } from 'effect/http-api';
 import type { StockProjection } from './products-api.ts';
 import type { RecordStockMovementPayload } from '../../../../../shared/actions/record-stock-movement.ts';
 import {
+  applyStockDelta,
   exactStockDelta,
   hasQuantityPrecision,
   isStockQuantity,
-  normalizeQuantity,
   QUANTITY_DECIMAL_PLACES,
   stockAlignment,
 } from '../../../../../shared/domain/order-quantity.ts';
@@ -92,6 +92,8 @@ export type SymmyWriteThroughInput = VariantEdit &
     | {
         /** Current Merchandise balance for the same product or variant as the staff movement. */
         readonly merchandiseOnHand: number;
+        /** The parent product balance, which folds every movement even when a variant is selected. */
+        readonly merchandiseTotalOnHand: number;
         readonly persistStock: () => boolean;
         /** A signed change applied to Inventory's current on-hand, never to the potentially older merchandise figure. */
         readonly stockDelta?: number;
@@ -364,7 +366,7 @@ export interface SymmyStockResult {
 
 const stockIncludingMovement = (after: number, delta: number): SymmyStockResult => ({
   after,
-  before: normalizeQuantity(after - delta),
+  before: applyStockDelta(after, -delta),
 });
 
 type StockChange = { readonly absolute: string } | { readonly delta: number };
@@ -387,6 +389,7 @@ const stockChange = (
   if (
     stock === null ||
     !hasQuantityPrecision(Number(stock)) ||
+    canonical(String(Number(stock))) !== stock ||
     (stock.split('.')[1]?.length ?? 0) > QUANTITY_DECIMAL_PLACES
   ) {
     return Effect.fail(invalidQuantity);
@@ -545,7 +548,7 @@ const importStock = Effect.fn('SymmyWriteThrough.importStock')(function* importS
   }
   // Replays return the original accepted outcome. It proves this assertion committed, not the current balance.
   const current = yield* readStockPosition(offer, refs);
-  const delta = normalizeQuantity(movement.result.after - movement.result.before);
+  const delta = applyStockDelta(movement.result.after, -movement.result.before);
   return yield* stockForCurrentPosition(movement, current, { delta });
 });
 const prepareMovement = Effect.fn('SymmyWriteThrough.prepareMovement')(function* prepareMovement(
@@ -670,6 +673,7 @@ const planStock = Effect.fn('SymmyWriteThrough.planStock')(function* planStock(
   state: StockPosition,
   change: StockChange,
   merchandiseOnHand: number,
+  merchandiseTotalOnHand: number,
 ) {
   const { known } = state;
   const { onHand } = state.position;
@@ -677,10 +681,7 @@ const planStock = Effect.fn('SymmyWriteThrough.planStock')(function* planStock(
     return yield* Effect.fail('Stav skladu v ERP není známý, pohyb nelze zapsat.');
   }
   const before = known;
-  const targetNumber = 'delta' in change ? normalizeQuantity(before + change.delta) : Number(change.absolute);
-  if ('delta' in change && normalizeQuantity(targetNumber - before) !== change.delta) {
-    return yield* Effect.fail(impreciseStock);
-  }
+  const targetNumber = 'delta' in change ? applyStockDelta(before, change.delta) : Number(change.absolute);
   if (targetNumber < 0) {
     return yield* Effect.fail(`Na skladě v ERP je jen ${before}, pohyb by stav snížil pod nulu.`);
   }
@@ -688,11 +689,11 @@ const planStock = Effect.fn('SymmyWriteThrough.planStock')(function* planStock(
   if (target === null) {
     return yield* Effect.fail('Nový stav skladu nelze vyjádřit jako skladové množství.');
   }
-  const delta = 'delta' in change ? change.delta : normalizeQuantity(targetNumber - before);
+  const delta = 'delta' in change ? change.delta : applyStockDelta(targetNumber, -before);
   if (!exactStockDelta(onHand.quantity.amount, target, [delta])) {
     return yield* Effect.fail(impreciseStock);
   }
-  if (Option.isNone(stockAlignment(merchandiseOnHand, targetNumber, delta))) {
+  if (Option.isNone(stockAlignment(merchandiseOnHand, targetNumber, delta, merchandiseTotalOnHand))) {
     return yield* Effect.fail(
       'Rozdíl mezi evidencí produktu a skladem v ERP nelze vyrovnat jedním pohybem. Srovnejte zásoby a načtěte aktuální stav.',
     );
@@ -795,7 +796,7 @@ export const writeThroughSymmyVariant = Effect.fn('SymmyWriteThrough.variant')(f
   const plan =
     movement !== undefined && !movement.rejected
       ? { movement }
-      : yield* planStock(state, change.value, input.merchandiseOnHand);
+      : yield* planStock(state, change.value, input.merchandiseOnHand, input.merchandiseTotalOnHand);
   yield* savePrice;
   const written: SymmyWriteThroughResult = {
     stock: yield* writeStock(offer, refs, state, change.value, reason, input.stockSave, input.persistStock, plan),

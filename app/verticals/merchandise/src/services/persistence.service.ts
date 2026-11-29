@@ -23,7 +23,7 @@ import type {
 } from '@app/core-runtime';
 import { makeReferenceGatewayCredentialSource } from '@app/gateway-principal-verifier/server';
 import { executeCounterpartyReadWithAuthorization } from '@app/party-registry/api/client';
-import { Config, Console, Effect, DateTime, Match, Option, Predicate, Result, Schema } from 'effect';
+import { BigDecimal, Config, Console, Effect, DateTime, Match, Option, Predicate, Result, Schema } from 'effect';
 import type { PrincipalRef } from '@app/core-runtime/permissions/principal-ref';
 
 import {
@@ -91,6 +91,9 @@ import {
 import { resetToAkrosBaseline } from './akros-demo-reset.ts';
 import { applyMerchandiseAiCommand, isMerchandiseAiCommand } from './ai-changes.ts';
 import {
+  applyStockDelta,
+  checkedStockDelta,
+  exactQuantityNumber,
   isOrderQuantityValid,
   isQuantityMultipleOf,
   normalizeQuantity,
@@ -163,7 +166,14 @@ import { baseGrossOf, grossForQuantity } from '../../shared/domain/unit-price.ts
 import type { BasePriced } from '../../shared/domain/unit-price.ts';
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
-import { realVariantsOf, stockLevelsOf, stockOnHandOf, toProductRecord, variantStockOf } from './stock-levels.ts';
+import {
+  foldStockMovements,
+  realVariantsOf,
+  stockLevelsOf,
+  stockOnHandOf,
+  toProductRecord,
+  variantStockOf,
+} from './stock-levels.ts';
 import { normalizeSearchText } from './storefront-catalog.ts';
 import { orderCustomerReferenceEligible } from '../../shared/order-customer-reference.ts';
 import { isMediaImageReference, mediaImageReference, photoLibraryAfter } from '../../shared/domain/product-images.ts';
@@ -871,6 +881,9 @@ const reconciledVariants = Effect.fn('Merchandise.reconciledVariants')(function*
 type SourceUpsertChange = MerchandiseChange;
 type SourceVariantInput = CommandOf<'UpsertSourceProduct'>['variants'][number];
 const stockOf = (source: SourceVariantInput) => source.stockOnHand ?? undefined;
+const stockChangeUnrepresentable = () => conflict('Stock change cannot be represented at six decimal places');
+const quantityDecimal = (quantity: number) => BigDecimal.fromNumberUnsafe(normalizeQuantity(quantity));
+const zeroQuantity = BigDecimal.make(0n, 0);
 const sourceHasStock = (source: SourceVariantInput) => stockOf(source) !== undefined;
 
 const holdsSku = (entry: Product, sku: string) =>
@@ -1038,13 +1051,16 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
         variantId === null
           ? stockOnHandOf(state.movements, target.id)
           : variantStockOf(state.movements, target.id, variantId);
-      const delta = normalizeQuantity(onHand - current);
-      if (delta === 0) {
+      const delta = checkedStockDelta(normalizeQuantity(onHand), -current);
+      if (Option.isNone(delta)) {
+        return yield* stockChangeUnrepresentable();
+      }
+      if (delta.value === 0) {
         return [];
       }
       const movement: StockMovement = {
         at: input.now,
-        delta,
+        delta: delta.value,
         id: yield* movementIdOf(input.resourceId, index),
         note: 'Symmy',
         productId: target.id,
@@ -1278,13 +1294,16 @@ const sourceStockMovements = Effect.fn('Merchandise.sourceStockMovements')(funct
         single === undefined ? yield* mintId(VariantIdSchema, symmyVariantIdOf(variant.catalogVariantId)) : undefined;
       const current =
         variantId === undefined ? stockOnHandOf(state.movements, id) : variantStockOf(state.movements, id, variantId);
-      const delta = normalizeQuantity(onHand - current);
-      if (delta === 0) {
+      const delta = checkedStockDelta(normalizeQuantity(onHand), -current);
+      if (Option.isNone(delta)) {
+        return yield* stockChangeUnrepresentable();
+      }
+      if (delta.value === 0) {
         return [];
       }
       const movement: StockMovement = {
         at: now,
-        delta,
+        delta: delta.value,
         id: yield* movementIdOf(input.resourceId, index),
         note: 'Symmy',
         productId: id,
@@ -1624,13 +1643,6 @@ const recordStockMovement = Effect.fn('Merchandise.recordStockMovement')(functio
     // The storefront sells variant stock; a product-level movement would change the total but no variant.
     return yield* conflict('A product with variants needs the variant of the stock movement');
   }
-  const current =
-    value.variantId === undefined
-      ? stockOnHandOf(state.movements, product.id)
-      : variantStockOf(state.movements, product.id, value.variantId);
-  if (normalizeQuantity(current + value.delta) < 0) {
-    return yield* conflict('Stock cannot go below zero');
-  }
   const base: StockMovement = {
     at: input.now,
     delta: normalizeQuantity(value.delta),
@@ -1748,13 +1760,16 @@ const StockBalanceKeySchema = Schema.fromJsonString(
   Schema.Tuple([ProductIdSchema, Schema.OptionFromNullOr(VariantIdSchema)]),
 );
 const encodeStockBalanceKey = Schema.encodeResult(StockBalanceKeySchema);
+type OrderStockDebit = Pick<StockMovement, 'productId' | 'variantId'> & { readonly delta: BigDecimal.BigDecimal };
 
 /** Return only the outstanding ORDER debit per product/variant; cancel + remove never double-credits. */
-const returnOrderStock = (state: MerchandiseState, order: Order, input: MerchandiseCommandInput, note: string) => {
-  const balances = new Map<
-    string,
-    { delta: number; productId: StockMovement['productId']; variantId?: NonNullable<StockMovement['variantId']> }
-  >();
+const returnOrderStock = Effect.fn('Merchandise.returnOrderStock')(function* returnOrderStock(
+  state: MerchandiseState,
+  order: Order,
+  input: MerchandiseCommandInput,
+  note: string,
+) {
+  const balances = new Map<string, OrderStockDebit>();
   for (const movement of state.movements) {
     if (movement.reason !== 'ORDER' || movement.reference !== order.number) {
       continue;
@@ -1766,26 +1781,32 @@ const returnOrderStock = (state: MerchandiseState, order: Order, input: Merchand
     balances.set(key, {
       productId: movement.productId,
       ...stockVariantFields(movement.variantId),
-      delta: normalizeQuantity((previous?.delta ?? 0) + movement.delta),
+      delta: BigDecimal.sum(previous?.delta ?? zeroQuantity, quantityDecimal(movement.delta)),
     });
   }
-  return Effect.forEach(
-    [...balances.values()].filter((balance) => balance.delta < 0),
-    (balance, index) =>
-      movementIdOf(input.resourceId, index).pipe(
-        Effect.map((id): StockMovement => ({
-          ...balance,
-          at: input.now,
-          delta: -balance.delta,
-          id,
-          note,
-          reason: 'ORDER',
-          reference: order.number,
-        })),
-      ),
+  return yield* Effect.forEach(
+    [...balances.values()].filter((balance) => BigDecimal.isNegative(balance.delta)),
+    Effect.fn('Merchandise.returnOrderLineStock')(function* returnOrderLineStock(
+      balance: OrderStockDebit,
+      index: number,
+    ): Effect.fn.Return<StockMovement, MerchandiseCommandError> {
+      const delta = exactQuantityNumber(BigDecimal.negate(balance.delta));
+      if (Option.isNone(delta)) {
+        return yield* stockChangeUnrepresentable();
+      }
+      return {
+        ...balance,
+        at: input.now,
+        delta: delta.value,
+        id: yield* movementIdOf(input.resourceId, index),
+        note,
+        reason: 'ORDER',
+        reference: order.number,
+      };
+    }),
     { concurrency: 1 },
   );
-};
+});
 
 /** Cancelling returns the order's outstanding stock debit. */
 const changeOrderStatus = Effect.fn('Merchandise.changeOrderStatus')(function* changeOrderStatus(
@@ -2020,7 +2041,7 @@ const checkedStorefrontUnit = (
   const { product, unit } = resolved;
   const ids = { productId: product.id, ...stockVariantFields(unit.variantId) };
   const key = `${product.id}|${unit.variantId ?? ''}`;
-  const quantity = normalizeQuantity((requested.get(key) ?? 0) + line.quantity);
+  const quantity = applyStockDelta(requested.get(key) ?? 0, line.quantity);
   requested.set(key, quantity);
   const label = unit.variantName === undefined ? unit.name : `${unit.name} (${unit.variantName})`;
   // A zero or missing owner price is never sellable, whatever price the storefront claims it saw.
@@ -2479,7 +2500,7 @@ const editedOrderLines = Effect.fn('Merchandise.editedOrderLines')(function* edi
   const previous = new Map<string, OrderLine>();
   for (const line of existing.lines) {
     const key = lineKey(line);
-    const quantity = normalizeQuantity((previous.get(key)?.quantity ?? 0) + line.quantity);
+    const quantity = applyStockDelta(previous.get(key)?.quantity ?? 0, line.quantity);
     previous.set(key, { ...line, quantity });
   }
   const seen = new Set<string>();
@@ -2518,33 +2539,41 @@ const reconciledOrderMovements = Effect.fn('Merchandise.reconcileOrderMovements'
   nextLines: readonly OrderLine[],
   input: MerchandiseCommandInput,
 ) {
-  const quantities = new Map<string, { delta: number; line: OrderLine }>();
+  const quantities = new Map<string, { delta: BigDecimal.BigDecimal; line: OrderLine }>();
   for (const line of existing.lines) {
     const key = lineKey(line);
     const entry = quantities.get(key);
-    quantities.set(key, { delta: normalizeQuantity((entry?.delta ?? 0) + line.quantity), line });
+    quantities.set(key, { delta: BigDecimal.sum(entry?.delta ?? zeroQuantity, quantityDecimal(line.quantity)), line });
   }
   for (const line of nextLines) {
-    const entry = quantities.get(lineKey(line));
-    quantities.set(lineKey(line), { delta: normalizeQuantity((entry?.delta ?? 0) - line.quantity), line });
+    const key = lineKey(line);
+    const entry = quantities.get(key);
+    quantities.set(key, {
+      delta: BigDecimal.subtract(entry?.delta ?? zeroQuantity, quantityDecimal(line.quantity)),
+      line,
+    });
   }
-  const changed = [...quantities.values()].filter(({ delta }) => delta !== 0);
+  const changed = [...quantities.values()].filter(({ delta }) => !BigDecimal.isZero(delta));
   const added = yield* Effect.forEach(
     changed,
     Effect.fn('Merchandise.reconcileOrderLine')(function* reconcileOrderLine(
-      { delta, line }: { readonly delta: number; readonly line: OrderLine },
+      { delta: exact, line }: { readonly delta: BigDecimal.BigDecimal; readonly line: OrderLine },
       index: number,
     ) {
+      const delta = exactQuantityNumber(exact);
+      if (Option.isNone(delta)) {
+        return yield* stockChangeUnrepresentable();
+      }
       const stock =
         line.variantId === undefined
           ? stockOnHandOf(state.movements, line.productId)
           : variantStockOf(state.movements, line.productId, line.variantId);
-      if (normalizeQuantity(stock + delta) < 0) {
+      if (applyStockDelta(stock, delta.value) < 0) {
         return yield* conflict(`Insufficient stock for ${line.sku}`);
       }
       return {
         at: input.now,
-        delta,
+        delta: delta.value,
         id: yield* movementIdOf(input.resourceId, index),
         productId: line.productId,
         reason: 'ORDER' as const,
@@ -2693,8 +2722,7 @@ const productVersionAfter = (state: MerchandiseState, command: MerchandiseComman
   return product === undefined ? {} : { updatedAt: product.updatedAt };
 };
 
-/** Applies one command to the state. Pure: persistence decides when the result is saved. */
-export const evolveMerchandiseState = (
+const commandChange = (
   state: MerchandiseState,
   command: MerchandiseCommand,
   input: MerchandiseCommandInput,
@@ -2914,6 +2942,27 @@ export const evolveMerchandiseState = (
     Match.exhaustive,
   );
 };
+
+/** Applies one command and checks every appended ledger prefix before its result can be saved. */
+export const evolveMerchandiseState = Effect.fn('Merchandise.evolveState')(function* evolveState(
+  state: MerchandiseState,
+  command: MerchandiseCommand,
+  input: MerchandiseCommandInput,
+): Effect.fn.Return<MerchandiseChange, MerchandiseCommandError> {
+  const change = yield* commandChange(state, command, input);
+  const added = change.state.movements.slice(state.movements.length);
+  if (added.length > 0) {
+    const previous = new Map<string, StockMovement[]>(added.map((movement) => [movement.productId, []]));
+    for (const movement of state.movements) {
+      previous.get(movement.productId)?.push(movement);
+    }
+    const folded = foldStockMovements(added, (productId) => stockLevelsOf(previous.get(productId) ?? [], productId));
+    if (Result.isFailure(folded)) {
+      return yield* conflict(folded.failure);
+    }
+  }
+  return change;
+});
 
 type AiCommand = Extract<
   MerchandiseCommand,
@@ -3543,7 +3592,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         return advanced ?? (yield* revisionConflict());
       }
       const revision = yield* persistChange(transaction, store, working, next, now, tax.rates, tax.held).pipe(
-        Effect.mapError(unavailable),
+        Effect.mapError((failure) =>
+          Predicate.isTagged(failure, 'MerchandiseStoreFailure') ? unavailable(failure) : failure,
+        ),
       );
       return revision ?? (yield* revisionConflict());
     });

@@ -575,6 +575,7 @@ export const runStockProjection = (
   command: RecordStockMovementPayload['command'],
   expectedRevision: number,
   onHand: number,
+  aggregateOnHand: number,
   ownerOnHand: number | undefined,
   onOutcome: (outcome: CommandOutcome) => void,
   persist: () => boolean,
@@ -630,7 +631,7 @@ export const runStockProjection = (
   const staffReceiptRevision = previous?.staffReceiptRevision;
   const outstandingStaffDelta = staffReceiptRevision === undefined ? command.delta : 0;
   const target = ownerOnHand ?? applyStockDelta(onHand, outstandingStaffDelta);
-  const plan = stockAlignment(onHand, target, outstandingStaffDelta);
+  const plan = stockAlignment(onHand, target, outstandingStaffDelta, aggregateOnHand);
   if (Option.isNone(plan) || (ownerOnHand === undefined && plan.value.delta !== 0)) {
     onOutcome({ ok: false, reason: STOCK_RECONCILIATION_REQUIRED });
     return;

@@ -33,7 +33,6 @@ import {
   mainSourceProductsOnlyFor,
 } from '../../shared/domain/merchandise-model.ts';
 import type { Order, OrderStatus, ProductRecord, SearchMatch } from '../../shared/domain/merchandise-model.ts';
-import { normalizeQuantity } from '../../shared/domain/order-quantity.ts';
 import {
   catalogHeads,
   categories,
@@ -149,7 +148,7 @@ const variantSummarySql = (scope: StoreScope) => sql<VariantSummaryEncoded>`(sel
     'count', count(*)::int,
     'firstOrderableQuantity', min(${variantFirstOrderSql}),
     'minGrossPriceMinor', min(v.gross_price_minor),
-    'stockOnHand', coalesce(sum(v.stock_on_hand), 0),
+    'stockOnHand', coalesce(sum(v.stock_on_hand::text::numeric), 0),
     'units', coalesce(array_agg(distinct v.unit order by v.unit), '{}'::text[]))
   from ${productVariants} v
   where v.tenant_id = ${scope.tenantId}::uuid and v.legal_entity_id = ${scope.legalEntityId}::uuid
@@ -1637,8 +1636,11 @@ export const productMovements = Effect.fn('MerchandiseQueries.productMovements')
   const ledger = db
     .select({
       at: stockMovements.at,
-      balanceAfter: sql<number>`sum(${stockMovements.delta}) over (partition by ${stockMovements.variantId}
-        order by ${stockMovements.ordinal} rows between unbounded preceding and current row)`
+      // Parse the stored double's shortest decimal text (a direct numeric cast loses significant digits).
+      // Round each term half toward positive infinity, just like adding it to a six-place native balance.
+      balanceAfter: sql<number>`(sum(floor(${stockMovements.delta}::text::numeric * 1000000 + 0.5)) over (
+        partition by ${stockMovements.variantId} order by ${stockMovements.ordinal}
+        rows between unbounded preceding and current row)) * 0.000001`
         .mapWith(Number)
         .as('balance_after'),
       delta: stockMovements.delta,
@@ -1674,7 +1676,7 @@ export const productMovements = Effect.fn('MerchandiseQueries.productMovements')
     rows.slice(0, limit).toReversed(),
     (row) =>
       decodeMovementRow(row).pipe(
-        Effect.map((movement): LedgerMovement => ({ ...movement, balanceAfter: normalizeQuantity(row.balanceAfter) })),
+        Effect.map((movement): LedgerMovement => ({ ...movement, balanceAfter: row.balanceAfter })),
       ),
     { concurrency: 1 },
   ).pipe(Effect.tapError(storedDocumentUndecodable(scope, 'stock_movements')), Effect.mapError(storedRowsFailure));

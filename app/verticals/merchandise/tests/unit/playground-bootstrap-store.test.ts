@@ -1,4 +1,4 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { CatalogCategorySchema, ProductSchema } from '../../shared/domain/merchandise-model.ts';
 import {
@@ -11,7 +11,7 @@ import { productRowsOf } from '../../src/services/merchandise-store.ts';
 import { bootstrapStateForBatch } from '../../src/services/playground-catalog-bootstrap.ts';
 import { stockLevelsOf } from '../../src/services/stock-levels.ts';
 import { TEST_RATES } from '../support/tax-fixtures.ts';
-import { applyStockDelta, normalizeQuantity } from '../../shared/domain/order-quantity.ts';
+import { applyStockDelta, normalizeQuantity, stockAlignment } from '../../shared/domain/order-quantity.ts';
 
 const sourceAt = '2026-10-01T08:00:00.000Z';
 const at = DateTime.makeUnsafe('2026-11-02T10:00:00.000Z');
@@ -278,27 +278,40 @@ it.effect('native decimal quantity rounding is idempotent and preserves positive
   }),
 );
 
-it.effect(
-  'materializes the folded micro-receipt balance unchanged into native product and variant PostgreSQL rows',
-  () =>
-    Effect.gen(function* materializeMicroReceipt() {
-      const after = applyStockDelta(4_294_967_296.000001, 0.00001);
-      expect(after).toBe(4_294_967_296.000011);
-      for (const raw of [simple, variantProduct]) {
-        const product = Schema.decodeUnknownSync(ProductSchema)(raw);
-        const projected = yield* productRowsOf(
-          scope,
-          product,
-          { total: after, variants: new Map([['variant-m6', after]]) },
-          TEST_RATES,
-          {},
-        );
-        expect(projected.row.stockOnHand).toBe(4_294_967_296.000011);
-        if (projected.variants.length > 0) {
-          expect(projected.variants[0]?.stockOnHand).toBe(4_294_967_296.000011);
-        }
+it.effect('materializes the exact folded micro-receipt at different product and variant magnitudes', () =>
+  Effect.gen(function* materializeMicroReceipt() {
+    const total = applyStockDelta(4_294_967_296.00001, 0.00001);
+    const variant = applyStockDelta(1, 0.00001);
+    expect(total.toFixed(6)).toBe('4294967296.000020');
+    expect(variant).toBe(1.00001);
+    for (const raw of [simple, variantProduct]) {
+      const product = Schema.decodeUnknownSync(ProductSchema)(raw);
+      const projected = yield* productRowsOf(
+        scope,
+        product,
+        { total, variants: new Map([['variant-m6', variant]]) },
+        TEST_RATES,
+        {},
+      );
+      expect(projected.row.stockOnHand).toBe(total);
+      if (projected.variants.length > 0) {
+        expect(projected.variants[0]?.stockOnHand).toBe(variant);
       }
-    }),
+    }
+  }),
+);
+
+it.effect('stock alignment checks each ordered movement against the parent, not just the net change', () =>
+  Effect.sync(() => {
+    expect(stockAlignment(1, 1.00001, 0.00001, 4_294_967_296.00001)).toEqual(
+      Option.some({ delta: 0, staffFirst: false }),
+    );
+    // The parent can hold the two-micro net increase, but not the first one-micro alignment entry.
+    expect(stockAlignment(1, 1.000002, 0.000001, 8_589_934_592)).toEqual(Option.none());
+    // At zero selected stock the staff receipt must go first. Its two-micro prefix fits, the final one-micro balance does not.
+    expect(stockAlignment(0, 0.000001, 0.000002, 8_589_934_592)).toEqual(Option.none());
+    expect(stockAlignment(0, 0.000001, 0.000002, 1)).toEqual(Option.some({ delta: -0.000001, staffFirst: true }));
+  }),
 );
 
 it.effect('normalizes native product and variant stock columns with the same precision as the ledger', () =>

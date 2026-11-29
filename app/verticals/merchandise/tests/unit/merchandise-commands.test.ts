@@ -7,7 +7,7 @@ import {
 } from '../../shared/actions/apply-command.ts';
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { ProductIdSchema } from '../../shared/domain/merchandise-model.ts';
+import { ProductIdSchema, StockMovementSchema } from '../../shared/domain/merchandise-model.ts';
 import type { OrderStatus } from '../../shared/domain/merchandise-model.ts';
 import { orderTotals } from '../../shared/domain/order-totals.ts';
 import { evolveMerchandiseState, percentChangedPriceMinor } from '../../src/services/persistence.service.ts';
@@ -197,6 +197,79 @@ it.effect('new priced variants immediately accept stock and preserve their own o
       variantName: 'Black',
     });
     expect(computeProductRecords(ordered.state, TEST_RATES, {})[0]?.variantRecords?.[0]?.stockOnHand).toBe(3);
+  }),
+);
+
+it.effect('rejects a micro-receipt when either the product or variant cannot represent its next balance', () =>
+  Effect.gen(function* rejectUnrepresentableBalance() {
+    const created = yield* apply(
+      empty,
+      {
+        _tag: 'CreateProduct',
+        active: true,
+        category: 'IT',
+        lowStockThreshold: 0,
+        name: 'Cable',
+        priceMinor: 100,
+        sku: 'CABLE',
+        taxClassificationCode: 'cz.vat.standard',
+        unit: 'ks',
+        variants: [{ attributes: '', id: 'v', name: 'Black', priceMinor: 100 }],
+      },
+      'p',
+    );
+    for (const [variantStock, unassignedStock, total] of [
+      // Only the parent cannot represent the micro-receipt.
+      [1, 8_589_934_591, 8_589_934_592],
+      // Only the variant cannot represent it.
+      [8_589_934_592, 0.00001, 8_589_934_592.00001],
+    ] as const) {
+      const opening = { at: DateTime.formatIso(t0), productId: 'p', reason: 'ADJUSTMENT' };
+      const movements = yield* Schema.decodeUnknownEffect(Schema.Array(StockMovementSchema))([
+        { ...opening, delta: variantStock, id: 'variant-opening', variantId: 'v' },
+        { ...opening, delta: unassignedStock, id: 'parent-opening' },
+      ]);
+      const seeded = { ...created.state, movements };
+      const error = yield* apply(
+        seeded,
+        { _tag: 'RecordStockMovement', delta: 0.000001, productId: 'p', reason: 'RECEIPT', variantId: 'v' },
+        'micro-receipt',
+      ).pipe(Effect.flip);
+      expect(isConflict(error)).toBe(true);
+      expect(onHand(seeded, 'p')).toBe(total);
+    }
+  }),
+);
+
+it.effect('folds each staff order debit from the actual balance, even if their net does not fit a number', () =>
+  Effect.gen(function* foldOrderedDebits() {
+    const productId = 'batch-stock';
+    const created = yield* addProduct(empty, productId, 'BATCH', 100);
+    for (const [opening, quantities, expected] of [
+      [4_294_967_296.003, [0.001, 0.001, 4_294_967_296], 0.001],
+      [17_179_869_184, [0.000002, 17_179_869_183, 0.999997], 0.000001],
+    ] as const) {
+      const movement = yield* Schema.decodeUnknownEffect(StockMovementSchema)({
+        at: DateTime.formatIso(t0),
+        delta: opening,
+        id: 'opening',
+        productId,
+        reason: 'ADJUSTMENT',
+      });
+      const ordered = yield* placeOrder(
+        { ...created.state, movements: [movement] },
+        'order-batch',
+        quantities.map((quantity) => ({ productId, quantity })),
+        'order-batch',
+      );
+      expect(onHand(ordered.state, productId)).toBe(expected);
+      const issued = yield* apply(
+        ordered.state,
+        { _tag: 'RecordStockMovement', delta: -expected, productId, reason: 'ISSUE' },
+        'empty-batch',
+      );
+      expect(onHand(issued.state, productId)).toBe(0);
+    }
   }),
 );
 
