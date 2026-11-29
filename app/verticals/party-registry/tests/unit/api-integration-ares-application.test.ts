@@ -1,8 +1,9 @@
 // @rstest-environment-options {"url":"https://shell.ontos.test"}
 // @rstest-environment happy-dom
 import { pinDocumentCompositionRevision } from '@app/shared-contracts';
-import { DateTime, Effect, Layer, Match, Option, Result, Schema } from 'effect';
+import { DateTime, Effect, Fiber, Layer, Match, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 
 import {
@@ -848,10 +849,14 @@ it.layer(
   );
   aresIt.effect('rejects an issued revision that differs from the document before reads or Actions', () =>
     Effect.gen(function* rejectWrongIssuedCompositionRevision() {
+      yield* TestClock.setTime(confirmedAtEpoch);
       const calls: string[] = [];
       let readCalls = 0;
+      let releaseChecks = 0;
+      let issuances = 0;
       const mismatchedGateway = makeOperationGateway(({ compositionRevision: requestedRevision }) => {
         expect(requestedRevision).toBe(compositionRevision);
+        issuances += 1;
         return Effect.succeed({
           apiBaseUrl,
           compositionRevision: 'b'.repeat(64),
@@ -859,7 +864,7 @@ it.layer(
           token: 'wrong-release-token',
         });
       });
-      const failure = yield* applyAresObservation(request, makeInvoker(calls), {
+      const fiber = yield* applyAresObservation(request, makeInvoker(calls), {
         gateway: mismatchedGateway,
         reads: {
           ...makeReads(),
@@ -869,16 +874,29 @@ it.layer(
               return decodedObservation;
             }),
         },
-      }).pipe(Effect.flip);
+      }).pipe(
+        Effect.flip,
+        Effect.provideService(FetchHttpClient.Fetch, (url) => {
+          expect(url).toBe(globalThis.location.href);
+          releaseChecks += 1;
+          // An unavailable Shell cannot confirm a replacement revision.
+          return Promise.resolve(new Response(null, { status: 503 }));
+        }),
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust('30 seconds');
+      const failure = yield* Fiber.join(fiber);
       Match.value(failure).pipe(
         Match.tag('DocumentCompositionRevisionError', (rejection) =>
           expect(rejection.reason).toBe('revision-mismatch'),
         ),
         Match.orElse(() => expect.unreachable('Expected rejection of the mismatched document revision')),
       );
+      expect(releaseChecks).toBe(6);
+      expect(issuances).toBe(7);
       expect(readCalls).toBe(0);
       expect(calls).toEqual([]);
-    }),
+    }).pipe(Effect.provide(TestClock.layer())),
   );
   aresIt.effect('read denial fails before writes and preserves its declared error', () =>
     Effect.gen(function* readDenialFailsBeforeWrites() {

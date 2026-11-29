@@ -9,7 +9,7 @@ import {
   CounterpartyReadApi,
   CounterpartyReadResponseSchema,
   CounterpartyReadForbiddenProblemSchema,
-  CounterpartyReadUnavailableProblemSchema,
+  CounterpartyReadInternalProblemSchema,
 } from '@app/party-registry/api';
 import type { CounterpartyReadRequest, CounterpartyReadResponse } from '@app/party-registry/api';
 import {
@@ -112,12 +112,11 @@ const customerForbidden = CounterpartyReadForbiddenProblemSchema.make({
   title: 'Forbidden',
   type: 'https://ontos.dev/problems/counterparty-read-forbidden',
 });
-const customerUnavailable = CounterpartyReadUnavailableProblemSchema.make({
-  detail: 'Customer unavailable',
-  retryable: true,
-  status: 503,
-  title: 'Unavailable',
-  type: 'https://ontos.dev/problems/counterparty-read-unavailable',
+const customerReadFailed = CounterpartyReadInternalProblemSchema.make({
+  detail: 'Customer read failed',
+  status: 500,
+  title: 'Internal Server Error',
+  type: 'https://ontos.dev/problems/counterparty-read-internal',
 });
 const recordsForbidden = RecordsForbiddenProblemSchema.make({
   detail: 'Records read denied',
@@ -133,7 +132,7 @@ const customerListForbidden = CustomerListForbiddenProblemSchema.make({
 });
 const customerReads: CounterpartyReadRequest[] = [];
 const recordsReads: RecordsRequest[] = [];
-let customerAnswer: Effect.Effect<CounterpartyReadResponse, typeof customerForbidden | typeof customerUnavailable> =
+let customerAnswer: Effect.Effect<CounterpartyReadResponse, typeof customerForbidden | typeof customerReadFailed> =
   Effect.succeed(customer('Authorized customer'));
 let recordsAnswer: Effect.Effect<RecordsResponse, typeof recordsForbidden> = Effect.succeed(records);
 let customerListAnswer: Effect.Effect<CustomerListResponse, typeof customerListForbidden> = Effect.succeed({
@@ -270,8 +269,10 @@ it.layer(network, { excludeTestServices: true })('commercial related prefetch', 
       yield* pinTestDocument;
       const query = agreementsInputOf(props, '');
       yield* agreements.read(query);
-      customerAnswer = Effect.fail(customerUnavailable);
+      // Exercise a terminal lookup failure, not the gateway's deploy recovery for retryable 503s.
+      customerAnswer = Effect.fail(customerReadFailed);
       yield* preloadAgreementCustomers(context, [contract], 7);
+      expect(agreementCustomerData.snapshot(input)).toMatchObject({ error: 'unavailable', state: 'failed' });
       const base = agreements.snapshot(query);
       expect(base.state).toBe('ready');
       if (base.state === 'ready') {

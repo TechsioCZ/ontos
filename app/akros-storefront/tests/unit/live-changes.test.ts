@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createServer } from "node:http";
-import type { IncomingHttpHeaders } from "node:http";
+import type { IncomingHttpHeaders, ServerResponse } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   applyLiveFrame,
@@ -8,6 +8,7 @@ import {
   isCurrent,
   liveConnected,
   MERCHANDISE_OWNERS,
+  nextLiveChange,
   resetLiveChanges,
 } from "@/ontos/live-changes";
 
@@ -37,13 +38,14 @@ it("holds an answer read after the stream opened until one of its owners changes
 });
 
 it("follows the Shell's stream with the storefront key, company and owners, and is not current once it ends", async () => {
-  let seen: IncomingHttpHeaders = {};
+  const stream = Promise.withResolvers<{
+    headers: IncomingHttpHeaders;
+    response: ServerResponse;
+  }>();
   const server = createServer((request, response) => {
-    seen = request.headers;
     response.writeHead(200, { "content-type": "text/event-stream" });
     response.write("retry: 3000\nid: e.1\n: connected\n\n");
-    setTimeout(() => response.write("id: e.2\nevent: change\ndata: catalog\n\n"), 30);
-    setTimeout(() => response.end(), 60);
+    stream.resolve({ headers: request.headers, response });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -51,23 +53,36 @@ it("follows the Shell's stream with the storefront key, company and owners, and 
   vi.stubEnv("ONTOS_SHELL_URL", `http://127.0.0.1:${address.port}`);
   vi.stubEnv("ONTOS_AKROS_STOREFRONT_API_KEY", "live-test-key");
   vi.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "71000000-0000-4000-8000-000000000024");
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const connected = nextLiveChange(1_000);
+  const following = followLiveChanges([...MERCHANDISE_OWNERS, ...ERP_OWNERS]);
   try {
-    const opened = Date.now();
-    const following = followLiveChanges([...MERCHANDISE_OWNERS, ...ERP_OWNERS]);
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await Promise.race([connected, following]);
     expect(liveConnected()).toBe(true);
-    await following;
-    expect(seen).toMatchObject({
+    const { headers, response } = await stream.promise;
+    expect(headers).toMatchObject({
       "x-api-key": "live-test-key",
       "x-ontos-legal-entity-id": "71000000-0000-4000-8000-000000000024",
       "x-ontos-live-audiences": "merchandise,catalog,pricing,inventory",
     });
-    // The catalog change arrived after the stream opened; merchandise did not change.
-    expect(isCurrent(opened + 20, ERP_OWNERS)).toBe(false);
+    const readAt = 1_001;
+    expect(isCurrent(readAt, ERP_OWNERS)).toBe(true);
+    now.mockReturnValue(2_000);
+    const changed = nextLiveChange(1_000);
+    response.write("id: e.2\nevent: change\ndata: catalog\n\n");
+    await Promise.race([changed, following]);
+    expect(isCurrent(readAt, ERP_OWNERS)).toBe(false);
+    expect(isCurrent(readAt, MERCHANDISE_OWNERS)).toBe(true);
+
+    response.end();
+    await following;
     expect(liveConnected()).toBe(false);
-    expect(isCurrent(Date.now(), MERCHANDISE_OWNERS)).toBe(false);
+    expect(isCurrent(2_001, MERCHANDISE_OWNERS)).toBe(false);
   } finally {
     server.close();
+    server.closeAllConnections();
+    await Promise.allSettled([following]);
+    now.mockRestore();
   }
 });
 

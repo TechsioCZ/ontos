@@ -156,8 +156,7 @@ const STABLE_TESTS_GLOB = "node --test 'ops/zerops-stable/*.test.mjs'";
 const exempt = (referrer: string, file: string) =>
   toolingTest(referrer) ||
   // The scopes' own definition: the shared matrices and the demo overlay.
-  referrer === 'app/scripts/ci-matrices.json' ||
-  referrer === 'app/scripts/ci-matrices.demo.json' ||
+  ['app/scripts/ci-matrices.json', 'app/scripts/ci-matrices.demo.json'].includes(referrer) ||
   // `pnpm quality:audit:test` runs tooling tests, exactly as the tooling rows do.
   (referrer === APP_PACKAGE_JSON && toolingTest(file)) ||
   // The lint configuration names tooling tests in its override lists; every scope lints the files it changes.
@@ -172,6 +171,8 @@ const exempt = (referrer: string, file: string) =>
   (referrer === 'app/scripts/merge/plan.mts' && file === 'app/docs/architecture/MERGING.md') ||
   // The runtime model scans the workflow directory for the commands each workflow runs, as the deploy planner does.
   (referrer === 'app/quality-audit/knip-runtime-model.mts' && stageRoot(file)) ||
+  // The proof job validates deployment workflow identity before skipping gates; it is outside the scoped matrix.
+  (referrer === 'app/scripts/ci/commit-proof.sh' && file.startsWith('.github/workflows/zerops-')) ||
   // The app runtime manifest names the whole app/scripts tree for the migrator artifact that the gates workflow's
   // migrator job assembles; that job is no ci-matrices row, so no scope skips it.
   referrer === 'app/scripts/zerops/app-runtime-paths.txt' ||
