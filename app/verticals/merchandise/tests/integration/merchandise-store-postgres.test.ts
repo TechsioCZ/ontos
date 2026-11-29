@@ -292,8 +292,8 @@ it.live('PostgreSQL stock updates fold a batch in order without narrowing its co
           const restored = yield* productMovements(fixture.db, fixture.scope, productId);
           expect(restored.movements.slice(-3).map(({ balanceAfter, delta }) => [delta, balanceAfter])).toEqual([
             [1, 1.000001],
-            [0.999997, 1.999998],
-            [17_179_869_183.000002, 17_179_869_185],
+            [0.999999, 2],
+            [17_179_869_183, 17_179_869_185],
           ]);
           expect(productRow(yield* rowsOf(fixture), productId)?.stockOnHand).toBe(17_179_869_185);
         } else {
@@ -301,6 +301,70 @@ it.live('PostgreSQL stock updates fold a batch in order without narrowing its co
           expect(productRow(yield* rowsOf(fixture), productId)?.stockOnHand).toBe(0);
         }
       }
+    }),
+  );
+});
+
+it.live('PostgreSQL persists interleaved partial credits for single-line variant debits', () => {
+  const productId = 'p1';
+  const state = withStoredGross(
+    decodeState({
+      ...richInput,
+      movements: [
+        { at, delta: 0.000003, id: 'opening-a', productId, reason: 'ADJUSTMENT', variantId: 'a' },
+        { at, delta: 0.000003, id: 'opening-b', productId, reason: 'ADJUSTMENT', variantId: 'b' },
+        { at, delta: 8_589_934_591, id: 'opening-c', productId, reason: 'ADJUSTMENT', variantId: 'c' },
+      ],
+      products: richInput.products.map((product) =>
+        product.id === productId
+          ? { ...product, variants: ['a', 'b', 'c'].map((id) => ({ attributes: '', id, name: id, priceMinor: 100 })) }
+          : product,
+      ),
+    }),
+  );
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* persistPartialVariantCredits() {
+      const orderId = 'split-refund-order';
+      yield* runCommand(fixture, {
+        _tag: 'CreateOrder',
+        id: orderId,
+        lines: ['a', 'b'].map((variantId) => ({ productId, quantity: 0.000003, variantId })),
+        partyId: 'party-1',
+      });
+      yield* runCommand(fixture, {
+        _tag: 'RecordStockMovement',
+        delta: 1.000015,
+        productId,
+        reason: 'RECEIPT',
+        variantId: 'c',
+      });
+      const before = yield* rowsOf(fixture);
+      expect(productRow(before, productId)?.stockOnHand).toBe(8_589_934_592.000015);
+      yield* runCommand(fixture, { _tag: 'ChangeOrderStatus', id: orderId, status: 'CANCELLED' }, 'cancel-variants');
+      const ledger = yield* productMovements(fixture.db, fixture.scope, productId);
+      expect(
+        ledger.movements
+          .slice(-3)
+          .map(({ balanceAfter, delta, id, variantId }) => [id, variantId, delta, balanceAfter]),
+      ).toEqual([
+        ['cancel-variants:0', 'b', 0.000002, 0.000002],
+        ['cancel-variants:1', 'a', 0.000003, 0.000003],
+        ['cancel-variants:2', 'b', 0.000001, 0.000003],
+      ]);
+      const rows = yield* rowsOf(fixture);
+      expect(productRow(rows, productId)?.stockOnHand).toBe(8_589_934_592.000021);
+      expect(
+        rows.variants
+          .filter((row) => row.productId === productId)
+          .map(({ stockOnHand, variantId }) => [variantId, stockOnHand]),
+      ).toEqual([
+        ['a', 0.000003],
+        ['b', 0.000003],
+        ['c', 8_589_934_592.000015],
+      ]);
+      expect(rows.variants.find((row) => row.variantId === 'c')).toEqual(
+        before.variants.find((row) => row.variantId === 'c'),
+      );
     }),
   );
 });
