@@ -436,9 +436,9 @@ const network = browserNetwork(
 const recoveryClock = Effect.gen(function* clockForGateway() {
   const clock = yield* TestClock.make();
   const { invoke } = operationGateway;
-  const spy = rstest
-    .spyOn(operationGateway, 'invoke')
-    .mockImplementation((attempt, options) => invoke(attempt, options).pipe(Effect.provideService(Clock.Clock, clock)));
+  const invokeWithClock: typeof operationGateway.invoke = (attempt, options) =>
+    invoke(attempt, options).pipe(Effect.provideService(Clock.Clock, clock));
+  const spy = rstest.spyOn(operationGateway, 'invoke').mockImplementation(invokeWithClock);
   yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
   return clock;
 });

@@ -896,7 +896,7 @@ it.layer(
       expect(issuances).toBe(7);
       expect(readCalls).toBe(0);
       expect(calls).toEqual([]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
   aresIt.effect('read denial fails before writes and preserves its declared error', () =>
     Effect.gen(function* readDenialFailsBeforeWrites() {
