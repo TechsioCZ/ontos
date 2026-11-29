@@ -388,8 +388,42 @@ it.effect('dry-run validates actual cart without fake contact or address and sav
     const result = yield* run(state, { ...cartRequest, dryRun: true }, 'quote');
     expect(result.storefrontOrder?.outcome).toBe('VALID');
     expect(result.state).toBe(state);
+    expect(result.entityIds).toEqual([]);
+    const placed = yield* run(state, request, 'placed-order');
+    expect(placed.storefrontOrder?.outcome).toBe('PLACED');
+    expect(result.storefrontOrder?.lines).toEqual(placed.storefrontOrder?.lines);
+    expect(result.storefrontOrder?.totalMinor).toBe(placed.storefrontOrder?.totalMinor);
     const rejected = yield* run(state, cartRequest, 'invalid-order').pipe(Effect.flip);
     expect(Schema.is(MerchandiseLifecycleConflict)(rejected)).toBe(true);
+  }),
+);
+
+it.effect('dry-run and submission refuse a cart whose variant debit would narrow the parent balance', () =>
+  Effect.gen(function* merchandiseScenarioInvalidParentBalance() {
+    const [product] = state.products;
+    const [variant] = requireFixture(requireFixture(product).variants);
+    const { packageQuantity: _package, ...sellable } = requireFixture(variant);
+    const seeded = Schema.decodeUnknownSync(MerchandiseStateSchema)({
+      ...state,
+      movements: [
+        { at, delta: 8_589_934_592, id: 'parent-opening', productId: 'product-1', reason: 'ADJUSTMENT' },
+        { at, delta: 2, id: 'variant-opening', productId: 'product-1', reason: 'ADJUSTMENT', variantId: 'item-1' },
+      ],
+      products: [{ ...product, createdAt: at, updatedAt: at, variants: [{ ...sellable, minimumQuantity: 1 }] }],
+    });
+    const request = {
+      ...order(1.000001, 'narrow-parent-balance'),
+      lines: [{ expectedUnitPriceMinor: 10, productId: 'product-1', quantity: 1.000001, variantId: 'item-1' }],
+    } as const;
+    const quoted = yield* run(seeded, { ...request, dryRun: true }, 'quote');
+    expect(quoted.storefrontOrder?.outcome).toBe('REJECTED');
+    expect(quoted.storefrontOrder?.issues.map(({ code }) => code)).toEqual(['AVAILABILITY_UNKNOWN']);
+    const submitted = yield* run(seeded, request, 'submit');
+    expect(submitted.storefrontOrder).toEqual(quoted.storefrontOrder);
+    for (const result of [quoted, submitted]) {
+      expect(result.entityIds).toEqual([]);
+      expect(result.state).toBe(seeded);
+    }
   }),
 );
 

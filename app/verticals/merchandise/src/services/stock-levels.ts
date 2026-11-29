@@ -45,7 +45,7 @@ export const stockLevelsOf = (movements: readonly StockMovement[], productId: st
 
 /** Fold the actual ordered writes from each product's baseline; both balances must fit the native number. */
 export const foldStockMovements = (
-  movements: readonly StockMovement[],
+  movements: readonly Pick<StockMovement, 'delta' | 'productId' | 'variantId'>[],
   initial: (productId: string) => StockLevels | undefined,
 ) => {
   const changes = new Map<string, { total: number; touchedVariants: Set<string>; variants: Map<string, number> }>();

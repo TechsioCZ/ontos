@@ -1760,8 +1760,6 @@ const StockBalanceKeySchema = Schema.fromJsonString(
   Schema.Tuple([ProductIdSchema, Schema.OptionFromNullOr(VariantIdSchema)]),
 );
 const encodeStockBalanceKey = Schema.encodeResult(StockBalanceKeySchema);
-type OrderStockDebit = Pick<StockMovement, 'productId' | 'variantId'> & { readonly delta: BigDecimal.BigDecimal };
-
 /** Return only the outstanding ORDER debit per product/variant; cancel + remove never double-credits. */
 const returnOrderStock = Effect.fn('Merchandise.returnOrderStock')(function* returnOrderStock(
   state: MerchandiseState,
@@ -1769,7 +1767,9 @@ const returnOrderStock = Effect.fn('Merchandise.returnOrderStock')(function* ret
   input: MerchandiseCommandInput,
   note: string,
 ) {
-  const balances = new Map<string, OrderStockDebit>();
+  const outstanding = new Map<string, BigDecimal.BigDecimal>();
+  const debits: { readonly key: string; readonly movement: StockMovement; readonly quantity: BigDecimal.BigDecimal }[] =
+    [];
   for (const movement of state.movements) {
     if (movement.reason !== 'ORDER' || movement.reference !== order.number) {
       continue;
@@ -1777,34 +1777,41 @@ const returnOrderStock = Effect.fn('Merchandise.returnOrderStock')(function* ret
     const key = Result.getOrThrow(
       encodeStockBalanceKey([movement.productId, Option.fromUndefinedOr(movement.variantId)]),
     );
-    const previous = balances.get(key);
-    balances.set(key, {
-      productId: movement.productId,
-      ...stockVariantFields(movement.variantId),
-      delta: BigDecimal.sum(previous?.delta ?? zeroQuantity, quantityDecimal(movement.delta)),
-    });
+    const delta = quantityDecimal(movement.delta);
+    outstanding.set(key, BigDecimal.subtract(outstanding.get(key) ?? zeroQuantity, delta));
+    if (BigDecimal.isNegative(delta)) {
+      debits.push({ key, movement, quantity: BigDecimal.negate(delta) });
+    }
   }
-  return yield* Effect.forEach(
-    [...balances.values()].filter((balance) => BigDecimal.isNegative(balance.delta)),
-    Effect.fn('Merchandise.returnOrderLineStock')(function* returnOrderLineStock(
-      balance: OrderStockDebit,
-      index: number,
-    ): Effect.fn.Return<StockMovement, MerchandiseCommandError> {
-      const delta = exactQuantityNumber(BigDecimal.negate(balance.delta));
+
+  // Reverse the posting order across variants to retrace the original stock levels. Earlier returns
+  // only reduce the outstanding quantity; never take them back (someone else may have used that stock).
+  return yield* Effect.reduce(
+    debits.toReversed(),
+    (): StockMovement[] => [],
+    Effect.fn('Merchandise.returnOrderDebit')(function* returnOrderDebit(returned, { key, movement, quantity }) {
+      const remaining = outstanding.get(key) ?? zeroQuantity;
+      if (!BigDecimal.isPositive(remaining)) {
+        return returned;
+      }
+      const credit = BigDecimal.min(remaining, quantity);
+      const delta = exactQuantityNumber(credit);
       if (Option.isNone(delta)) {
         return yield* stockChangeUnrepresentable();
       }
-      return {
-        ...balance,
+      returned.push({
         at: input.now,
         delta: delta.value,
-        id: yield* movementIdOf(input.resourceId, index),
+        id: yield* movementIdOf(input.resourceId, returned.length),
         note,
+        productId: movement.productId,
         reason: 'ORDER',
         reference: order.number,
-      };
+        ...stockVariantFields(movement.variantId),
+      });
+      outstanding.set(key, BigDecimal.subtract(remaining, credit));
+      return returned;
     }),
-    { concurrency: 1 },
   );
 });
 
@@ -2211,6 +2218,14 @@ const checkedStorefrontShipping = (
   return priced.shipping;
 };
 
+const foldAppendedStock = (state: MerchandiseState, added: Parameters<typeof foldStockMovements>[0]) => {
+  const previous = new Map<string, StockMovement[]>(added.map((movement) => [movement.productId, []]));
+  for (const movement of state.movements) {
+    previous.get(movement.productId)?.push(movement);
+  }
+  return foldStockMovements(added, (productId) => stockLevelsOf(previous.get(productId) ?? [], productId));
+};
+
 const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(function* placeStorefrontOrder(
   state: MerchandiseState,
   value: CommandOf<'PlaceStorefrontOrder'>,
@@ -2265,6 +2280,18 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const shipping = checkedStorefrontShipping(value, state, market, input, issues);
   const draftTotals = fullOrderTotals({ lines, pricesIncludeVat: true, shipping });
   const draftLines = storefrontLines({ lines, pricesIncludeVat: true });
+  // Quotes check the same ordered product and variant prefixes the submission would post, without minting movements.
+  const plannedDebits = lines.map((line) => ({
+    delta: -line.quantity,
+    productId: line.productId,
+    ...stockVariantFields(line.variantId),
+  }));
+  if (issues.length === 0 && Result.isFailure(foldAppendedStock(state, plannedDebits))) {
+    issues.push({
+      code: 'AVAILABILITY_UNKNOWN',
+      message: 'Dostupnost položek v košíku nyní nelze ověřit, objednávku proto nelze dokončit.',
+    });
+  }
   if (issues.length > 0 || value.dryRun === true) {
     const storefrontOrder: StorefrontOrderResult = {
       issues,
@@ -2322,18 +2349,16 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const entity = yield* entityIdOf(order.id);
   // Atomic with the order: the same save writes one ORDER movement per line; cancelling returns it.
   const placedMovements = yield* Effect.forEach(
-    lines,
-    (line, index) =>
+    plannedDebits,
+    (debit, index) =>
       movementIdOf(input.resourceId, index).pipe(
         Effect.map((movementId): StockMovement => ({
+          ...debit,
           at: input.now,
-          delta: -normalizeQuantity(line.quantity),
           id: movementId,
           note: `Objednávka ${number} z e-shopu`,
-          productId: line.productId,
           reason: 'ORDER',
           reference: number,
-          ...stockVariantFields(line.variantId),
         })),
       ),
     { concurrency: 1 },
@@ -2952,11 +2977,7 @@ export const evolveMerchandiseState = Effect.fn('Merchandise.evolveState')(funct
   const change = yield* commandChange(state, command, input);
   const added = change.state.movements.slice(state.movements.length);
   if (added.length > 0) {
-    const previous = new Map<string, StockMovement[]>(added.map((movement) => [movement.productId, []]));
-    for (const movement of state.movements) {
-      previous.get(movement.productId)?.push(movement);
-    }
-    const folded = foldStockMovements(added, (productId) => stockLevelsOf(previous.get(productId) ?? [], productId));
+    const folded = foldAppendedStock(state, added);
     if (Result.isFailure(folded)) {
       return yield* conflict(folded.failure);
     }

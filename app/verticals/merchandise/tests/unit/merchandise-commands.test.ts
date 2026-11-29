@@ -11,7 +11,7 @@ import { ProductIdSchema, StockMovementSchema } from '../../shared/domain/mercha
 import type { OrderStatus } from '../../shared/domain/merchandise-model.ts';
 import { orderTotals } from '../../shared/domain/order-totals.ts';
 import { evolveMerchandiseState, percentChangedPriceMinor } from '../../src/services/persistence.service.ts';
-import { computeProductRecords, stockOnHandOf } from '../../src/services/stock-levels.ts';
+import { computeProductRecords, stockLevelsOf, stockOnHandOf } from '../../src/services/stock-levels.ts';
 import { TEST_RATES, TEST_TAX } from '../support/tax-fixtures.ts';
 
 const actor = {
@@ -241,13 +241,13 @@ it.effect('rejects a micro-receipt when either the product or variant cannot rep
   }),
 );
 
-it.effect('folds each staff order debit from the actual balance, even if their net does not fit a number', () =>
-  Effect.gen(function* foldOrderedDebits() {
+it.effect('creates and cancels staff orders even when their net stock debit does not fit a number', () =>
+  Effect.gen(function* foldOrderedDebitsAndRefunds() {
     const productId = 'batch-stock';
     const created = yield* addProduct(empty, productId, 'BATCH', 100);
-    for (const [opening, quantities, expected] of [
-      [4_294_967_296.003, [0.001, 0.001, 4_294_967_296], 0.001],
-      [17_179_869_184, [0.000002, 17_179_869_183, 0.999997], 0.000001],
+    for (const [orderId, opening, quantities, expected] of [
+      ['order-p4', 17_179_869_184, [0.000002, 17_179_869_183, 0.999997], 0.000001],
+      ['order-p2', 4_294_967_296.003, [0.001, 0.001, 4_294_967_296], 0.001],
     ] as const) {
       const movement = yield* Schema.decodeUnknownEffect(StockMovementSchema)({
         at: DateTime.formatIso(t0),
@@ -258,9 +258,9 @@ it.effect('folds each staff order debit from the actual balance, even if their n
       });
       const ordered = yield* placeOrder(
         { ...created.state, movements: [movement] },
-        'order-batch',
+        orderId,
         quantities.map((quantity) => ({ productId, quantity })),
-        'order-batch',
+        orderId,
       );
       expect(onHand(ordered.state, productId)).toBe(expected);
       const issued = yield* apply(
@@ -269,6 +269,26 @@ it.effect('folds each staff order debit from the actual balance, even if their n
         'empty-batch',
       );
       expect(onHand(issued.state, productId)).toBe(0);
+
+      const cancelled = yield* setOrderStatus(ordered.state, orderId, 'CANCELLED', 'cancel-batch');
+      expect(cancelled.state.orders[0]?.status).toBe('CANCELLED');
+      expect(onHand(cancelled.state, productId)).toBe(opening);
+      if (orderId === 'order-p4') {
+        expect(
+          cancelled.state.movements.slice(ordered.state.movements.length).map(({ delta, id }) => [delta, id]),
+        ).toEqual([
+          [0.999997, 'cancel-batch:0'],
+          [17_179_869_183, 'cancel-batch:1'],
+          [0.000002, 'cancel-batch:2'],
+        ]);
+      }
+      const repeated = yield* setOrderStatus(cancelled.state, orderId, 'CANCELLED', 'repeat-cancel').pipe(Effect.flip);
+      expect(isConflict(repeated)).toBe(true);
+      const remove = { _tag: 'RemoveDemoOrder', id: orderId, reason: 'Úklid stornované objednávky' } as const;
+      const removed = yield* apply(cancelled.state, remove, 'remove-batch');
+      const repaired = yield* apply(removed.state, { ...remove, repairStock: true }, 'repair-batch');
+      expect(removed.state.movements).toBe(cancelled.state.movements);
+      expect(repaired.state).toBe(removed.state);
     }
   }),
 );
@@ -506,6 +526,98 @@ it.effect('cancelling an order restores its stock with compensating movements', 
     expect(onHand(ordered.state, 'product-1')).toBe(2);
     expect(onHand(cancelled.state, 'product-1')).toBe(5);
     expect(cancelled.state.orders[0]?.status).toBe('CANCELLED');
+  }),
+);
+
+it.effect('cancellation credits only the outstanding stock after an order edit and an intervening stock issue', () =>
+  Effect.gen(function* cancelAfterEditAndIssue() {
+    const productId = 'product-1';
+    const created = yield* addProduct(empty, productId, 'KAB-1', 100);
+    const stocked = yield* receive(created.state, productId, 10, 'rec-1');
+    const ordered = yield* placeOrder(stocked.state, 'order-1', [{ productId, quantity: 10 }], 'ord-1');
+    const edited = yield* apply(
+      ordered.state,
+      { _tag: 'EditOrder', id: 'order-1', lines: [{ productId, quantity: 5 }] },
+      'edit-1',
+    );
+    expect(edited.state.movements.at(-1)?.delta).toBe(5);
+    const issued = yield* apply(
+      edited.state,
+      { _tag: 'RecordStockMovement', delta: -5, productId, reason: 'ISSUE' },
+      'iss-1',
+    );
+    expect(onHand(issued.state, productId)).toBe(0);
+    const cancelled = yield* setOrderStatus(issued.state, 'order-1', 'CANCELLED', 'cancel-1');
+    expect(cancelled.state.movements.slice(issued.state.movements.length)).toEqual([
+      expect.objectContaining({ delta: 5, id: 'cancel-1:0', productId, reason: 'ORDER' }),
+    ]);
+    expect(onHand(cancelled.state, productId)).toBe(5);
+  }),
+);
+
+it.effect('cancellation keeps credits across variants in reverse ledger order for the product total', () =>
+  Effect.gen(function* cancelVariantOrder() {
+    const productId = 'p';
+    const created = yield* apply(
+      empty,
+      {
+        _tag: 'CreateProduct',
+        active: true,
+        category: 'IT',
+        lowStockThreshold: 0,
+        name: 'Cable',
+        priceMinor: 100,
+        sku: 'CABLE',
+        taxClassificationCode: 'cz.vat.standard',
+        unit: 'ks',
+        variants: [
+          { attributes: '', id: 'v1', name: 'Black', priceMinor: 100 },
+          { attributes: '', id: 'v2', name: 'White', priceMinor: 100 },
+        ],
+      },
+      productId,
+    );
+    const opening = { at: DateTime.formatIso(t0), productId, reason: 'ADJUSTMENT' };
+    const movements = yield* Schema.decodeUnknownEffect(Schema.Array(StockMovementSchema))([
+      { ...opening, delta: 17_179_869_183.000002, id: 'opening-v1', variantId: 'v1' },
+      { ...opening, delta: 0.999998, id: 'opening-v2', variantId: 'v2' },
+    ]);
+    const ordered = yield* apply(
+      { ...created.state, movements },
+      {
+        _tag: 'CreateOrder',
+        id: 'order-variants',
+        lines: [
+          { productId, quantity: 0.000002, variantId: 'v1' },
+          { productId, quantity: 17_179_869_183, variantId: 'v1' },
+          { productId, quantity: 0.999997, variantId: 'v2' },
+        ],
+        partyId: 'party-1',
+      },
+      'order-variants',
+    );
+    expect(stockLevelsOf(ordered.state.movements, productId)).toEqual({
+      total: 0.000001,
+      variants: new Map([
+        ['v1', 0],
+        ['v2', 0.000001],
+      ]),
+    });
+    const cancelled = yield* setOrderStatus(ordered.state, 'order-variants', 'CANCELLED', 'cancel-variants');
+    expect(
+      cancelled.state.movements.slice(ordered.state.movements.length).map(({ delta, variantId }) => [variantId, delta]),
+    ).toEqual([
+      ['v2', 0.999997],
+      ['v1', 17_179_869_183],
+      ['v1', 0.000002],
+    ]);
+    expect(stockLevelsOf(cancelled.state.movements, productId)).toEqual({
+      total: 17_179_869_184,
+      variants: new Map([
+        ['v1', 17_179_869_183.000002],
+        ['v2', 0.999998],
+      ]),
+    });
   }),
 );
 

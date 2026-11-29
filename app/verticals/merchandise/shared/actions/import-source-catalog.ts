@@ -33,6 +33,7 @@ export const ImportSourceCatalogPayloadSchema = Schema.Struct({
   sourceRequestDigest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
 });
 export type ImportSourceCatalogPayload = typeof ImportSourceCatalogPayloadSchema.Type;
+export { QUANTITY_DECIMAL_PLACES } from '../domain/order-quantity.ts';
 export { ApplyCommandResultSchema as ImportSourceCatalogResultSchema } from './apply-command.ts';
 export { ImportImageUrlSchema } from '../domain/import-image-url.ts';
 export { MediaImageReferenceSchema, isMediaImageReference } from '../domain/product-images.ts';

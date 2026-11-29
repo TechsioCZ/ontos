@@ -5,7 +5,10 @@ import {
   CatalogVariantOnHandPageApi,
   CatalogVariantOnHandPageRequestSchema,
 } from '@app/inventory/api/catalog-variant-on-hand-page';
-import { ImportSourceCatalogPayloadSchema } from '@app/merchandise/contracts/import-source-catalog';
+import {
+  ImportSourceCatalogPayloadSchema,
+  QUANTITY_DECIMAL_PLACES,
+} from '@app/merchandise/contracts/import-source-catalog';
 import { CatalogPagePricesApi, CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import type { SymmyProductRows } from '@app/symmy-integration/symmy-internal-contracts';
@@ -13,6 +16,7 @@ import { SymmyJobStatusRequestSchema } from '@app/symmy-integration/api/symmy-jo
 import { executeSymmyJobStatusWithAuthorization } from '@app/symmy-integration/api/symmy-job-status/client';
 import {
   Array as EffectArray,
+  BigDecimal,
   Cause,
   Clock,
   Console,
@@ -21,6 +25,7 @@ import {
   Exit,
   Fiber,
   Layer,
+  Option,
   Predicate,
   Redacted,
   Ref,
@@ -69,7 +74,8 @@ export const symmySourceCode = (sourceRecordId: string): string =>
 /** Pricing's current base net price (minor units) and Inventory's current on-hand of one Catalog Variant, when known. */
 export interface SymmyVariantFigures {
   readonly priceNetMinor?: number;
-  readonly stockOnHand?: number;
+  /** Keep Inventory's decimal text until the native Merchandise command boundary validates it. */
+  readonly stockOnHand?: string;
 }
 
 /**
@@ -87,8 +93,22 @@ export const symmyVariantName = (productName: string, sourceName: string | undef
   return name === '' ? undefined : name;
 };
 
+/** Convert Inventory's exact amount only when the native Merchandise quantity retains it unchanged. */
+const merchandiseStockOf = (stockOnHand: string): Option.Option<number> => {
+  const amount = BigDecimal.fromString(stockOnHand);
+  const total = Number(stockOnHand);
+  return Option.isSome(amount) &&
+    Number.isFinite(total) &&
+    total >= 0 &&
+    BigDecimal.normalize(amount.value).scale <= QUANTITY_DECIMAL_PLACES &&
+    BigDecimal.equals(amount.value, BigDecimal.fromNumberUnsafe(total))
+    ? Option.some(total)
+    : Option.none();
+};
+
 /**
- * The UpsertSourceProduct command of one Catalog product, or undefined when it has no source-correlated Variant.
+ * The UpsertSourceProduct command of one Catalog product, or undefined when it has no source-correlated Variant
+ * or a known Inventory balance cannot be represented by Merchandise.
  * A Variant without a known price sends none: the upsert keeps the stored price (and a never-priced row unpublished).
  */
 export const symmyUpsertSourceProductCommand = (
@@ -97,10 +117,11 @@ export const symmyUpsertSourceProductCommand = (
 ): UpsertCommand | undefined => {
   const erpCode = symmySourceCode(item.source_record_id).slice(0, 64);
   const name = (item.product.name ?? '').trim().slice(0, 200);
-  const variants = item.variantSources.flatMap((variant) => {
+  const variants: UpsertCommand['variants'][number][] = [];
+  for (const variant of item.variantSources) {
     const sku = symmySourceCode(variant.source_record_id).slice(0, 64);
     if (sku === '') {
-      return [];
+      continue;
     }
     const catalogVariantId = variant.variantId;
     const { priceNetMinor, stockOnHand } = figures.get(catalogVariantId) ?? {};
@@ -110,8 +131,17 @@ export const symmyUpsertSourceProductCommand = (
         : undefined;
     const fields = variantName === undefined ? { catalogVariantId, sku } : { catalogVariantId, name: variantName, sku };
     const priced = priceNetMinor === undefined ? fields : { ...fields, priceNetMinor };
-    return [stockOnHand === undefined ? priced : { ...priced, stockOnHand }];
-  });
+    if (stockOnHand === undefined) {
+      variants.push(priced);
+    } else {
+      const total = merchandiseStockOf(stockOnHand);
+      if (Option.isNone(total)) {
+        // A known owner balance must not become a different native number or an apparent unknown/zero stock.
+        return undefined;
+      }
+      variants.push({ ...priced, stockOnHand: total.value });
+    }
+  }
   if (erpCode === '' || name === '' || variants.length === 0) {
     return undefined;
   }
@@ -319,13 +349,10 @@ const readOnHandPage = Effect.fn('SymmyMerchandiseCopy.onHandPage')(function* on
     variantRefs,
   });
   const answer = yield* client.catalogVariantOnHandPage.execute({ payload });
-  const onHand = new Map<string, number>();
+  const onHand = new Map<string, string>();
   for (const item of answer.items) {
     if (item.outcome === 'ON_HAND') {
-      const total = Number(item.total.amount);
-      if (Number.isFinite(total) && total >= 0) {
-        onHand.set(item.variantRef.resourceId, total);
-      }
+      onHand.set(item.variantRef.resourceId, item.total.amount);
     }
   }
   return onHand;
@@ -368,7 +395,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
       variantRef: variantRefOf(item.product.productRef.tenantId, variant.variantId),
     })),
   );
-  const figures = new Map<string, { priceNetMinor?: number; stockOnHand?: number }>();
+  const figures = new Map<string, SymmyVariantFigures>();
   const skipped = new Set<string>();
   const pages = yield* Effect.forEach(
     EffectArray.chunksOf(refs, VARIANT_PAGE),
@@ -388,7 +415,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
                 ),
               ),
           source === null
-            ? Effect.succeed(new Map<string, number>())
+            ? Effect.succeed(new Map<string, string>())
             : readOnHandPage(
                 admission,
                 legalEntityId,

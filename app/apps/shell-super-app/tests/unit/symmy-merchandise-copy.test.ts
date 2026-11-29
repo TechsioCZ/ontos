@@ -96,7 +96,7 @@ const sourceItem = () => {
 it('maps accepted source figures and keeps the source timestamp in its wire format', () => {
   const command = symmyUpsertSourceProductCommand(
     sourceItem(),
-    new Map([[variantId, { priceNetMinor: 1234, stockOnHand: 5 }]]),
+    new Map([[variantId, { priceNetMinor: 1234, stockOnHand: '5' }]]),
   );
   expect(command).toMatchObject({
     catalogProductId: productId,
@@ -140,6 +140,25 @@ it('names each of several variants by its Czech source name without the product 
     variantSources: [named(variantId, 'ERP-V1', 'Source title 4 x 40')],
   });
   expect(single?.variants).toEqual([{ catalogVariantId: variantId, sku: 'ERP-V1' }]);
+});
+
+it('refuses a known owner balance that cannot reach Merchandise unchanged instead of copying a rounded or unknown balance', () => {
+  const item = sourceItem();
+  for (const stockOnHand of ['10000000000.000012', '1000000000.0000001', '11.0000001']) {
+    expect(
+      symmyUpsertSourceProductCommand(item, new Map([[variantId, { priceNetMinor: 1234, stockOnHand }]])),
+    ).toBeUndefined();
+  }
+  expect(
+    symmyUpsertSourceProductCommand(
+      item,
+      new Map([[variantId, { priceNetMinor: 1234, stockOnHand: '10000000000.000011' }]]),
+    )?.variants,
+  ).toEqual([{ catalogVariantId: variantId, priceNetMinor: 1234, sku: 'ERP-V1', stockOnHand: 10_000_000_000.000011 }]);
+  expect(
+    symmyUpsertSourceProductCommand(item, new Map([[variantId, { priceNetMinor: 1234, stockOnHand: '1.2300000' }]]))
+      ?.variants,
+  ).toEqual([{ catalogVariantId: variantId, priceNetMinor: 1234, sku: 'ERP-V1', stockOnHand: 1.23 }]);
 });
 
 it('does not create a command for an unnamed source product or an empty variant source code', () => {
@@ -258,7 +277,9 @@ const checkCoalescing = Effect.fn('test.SymmyCopy.coalescing')(function* checkCo
     yield* scheduleSymmyMerchandiseCopy(current.admission('middle'));
     yield* scheduleSymmyMerchandiseCopy(current.admission('latest'));
     current.release();
-    yield* TestClock.adjust('10 seconds');
+    yield* TestClock.adjust('59 seconds');
+    expect(current.pages()).toBe(1);
+    yield* TestClock.adjust('1 second');
     expect(current.pages()).toBe(2);
     expect(current.identifiers.has('first')).toBe(true);
     expect(current.identifiers.has('middle')).toBe(false);
@@ -267,7 +288,7 @@ const checkCoalescing = Effect.fn('test.SymmyCopy.coalescing')(function* checkCo
     Effect.ensuring(
       Effect.gen(function* drainFixtureQueue() {
         current.release();
-        yield* TestClock.adjust('30 seconds');
+        yield* TestClock.adjust('60 seconds');
       }),
     ),
   );
