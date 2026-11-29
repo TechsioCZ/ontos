@@ -75,6 +75,58 @@ const retailRead = <const RouteKey extends string, const Path extends Storefront
   routeKey: entry.routeKey,
 });
 
+const PRODUCT_LISTING = 'commerce.assortment.api.storefront-product-listing';
+const PRODUCT_VISIBILITY = 'commerce.assortment.api.storefront-product-visibility';
+const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page';
+const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-detail';
+
+/** The refusals of both anonymous Product routes. */
+const anonymousProductCodes = [
+  'ASSORTMENT_VERIFICATION_UNAVAILABLE',
+  'AUTHORIZATION_UNAVAILABLE',
+  'CUSTOMER_SESSION_INVALID',
+  'INTERNAL_ERROR',
+  'MARKET_SELECTION_REQUIRED',
+  'MARKET_UNAVAILABLE_FOR_SELECTION',
+  'OWNER_SERVICE_TIMEOUT',
+  'PRODUCT_DATA_UNAVAILABLE',
+  'REQUEST_INVALID',
+  'REQUEST_LIMIT_EXCEEDED',
+  'REQUEST_TOO_LARGE',
+  'STOREFRONT_AUTHENTICATION_FAILED',
+  'STOREFRONT_CHANNEL_FORBIDDEN',
+  'STOREFRONT_NOT_CURRENT',
+  'STOREFRONT_NOT_PERMITTED',
+] as const satisfies readonly StorefrontProblemCode[];
+
+/** One public Product read of the storefront's own credential, without a customer session. */
+const anonymousProductRead = <
+  const RouteKey extends string,
+  const Path extends StorefrontRouteInventoryEntry['path'],
+>(entry: {
+  readonly errorCodes: readonly StorefrontProblemCode[];
+  readonly path: Path;
+  readonly purpose: string;
+  /** The owner reads after the Current application, in call order. */
+  readonly reads: readonly string[];
+  readonly requestFields: readonly string[];
+  readonly responseFields: readonly string[];
+  readonly routeKey: RouteKey;
+}) => ({
+  actors: ['guest'] as const,
+  channels: ['B2C'] as const,
+  errorCodes: [...entry.errorCodes].toSorted(),
+  method: 'GET' as const,
+  ownerOperations: [CURRENT_APPLICATION, ...entry.reads],
+  path: entry.path,
+  permission: 'commerce.storefront-client workload admitted by each owner accessActor',
+  purpose: entry.purpose,
+  requestFields: entry.requestFields,
+  requestHeaders: customerRequestHeaders.filter((header) => header !== 'ontos-customer-session'),
+  responseFields: entry.responseFields,
+  routeKey: entry.routeKey,
+});
+
 /** Every saved address change is one owner Action, so all seven can answer the same refusals. */
 const addressChangeCodes = [
   ...customerBoundaryCodes,
@@ -160,6 +212,35 @@ export const storefrontRouteInventory = {
       responseFields: ['channel', 'choices', 'market', 'status'],
       routeKey: 'context.read',
     },
+    anonymousProductRead({
+      errorCodes: anonymousProductCodes,
+      path: '/storefront/v1/products',
+      purpose:
+        'The Products of one page that an anonymous visitor of the storefront may see. Never a complete or counted set: a page may be short or empty and still carry a cursor.',
+      reads: [CATALOG_PRODUCT_PAGE, PRODUCT_LISTING],
+      requestFields: ['cursor', 'limit', 'locale', 'marketId'],
+      responseFields: ['channel', 'items', 'listing', 'nextCursor', 'visibilityContext'],
+      routeKey: 'products.list',
+    }),
+    anonymousProductRead({
+      errorCodes: [...anonymousProductCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],
+      path: '/storefront/v1/products/:productId',
+      purpose:
+        'One Product an anonymous visitor of the storefront may see. A hidden and an absent Product answer the same refusal.',
+      reads: [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL],
+      requestFields: ['locale', 'marketId', 'productId'],
+      responseFields: [
+        'channel',
+        'description',
+        'locale',
+        'name',
+        'notices',
+        'productId',
+        'variants',
+        'visibilityContext',
+      ],
+      routeKey: 'products.detail',
+    }),
     retailRead({
       errorCodes: [...customerReadCodes, 'PROFILE_RECONCILIATION_REQUIRED'],
       path: '/storefront/v1/me',

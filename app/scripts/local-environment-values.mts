@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 import { Config, ConfigProvider, Effect, Option, Redacted } from 'effect';
 
 import { DATABASE_IDENTITIES, SHARED_RUNTIME_IDENTITY } from '../packages/core-runtime/src/db/database-identities.ts';
@@ -73,14 +75,15 @@ const localStorefrontRouteLimits = () =>
     .join(',')}}`;
 
 /**
- * The Shell's Storefront Client enrollment and token endpoint limits and the Storefront API edge's route limits. All
- * are required and none has an unlimited default, so a missing value gets the local one: no enrolled client. An
- * existing value is kept.
+ * The Shell's Storefront Client enrollment and token endpoint limits and the Storefront API edge's route limits and
+ * Product cursor key. All are required and none has an unlimited default, so a missing value gets the local one: no
+ * enrolled client, and a fresh random key. An existing value is kept.
  */
 export const localStorefrontValues = (lines: readonly string[]) => {
   const existing = existingValues(lines);
   const defaults = {
     ONTOS_STOREFRONT_CLIENT_BINDINGS: '[]',
+    ONTOS_STOREFRONT_CURSOR_KEY: randomBytes(32).toString('base64'),
     ONTOS_STOREFRONT_ROUTE_LIMITS: localStorefrontRouteLimits(),
     ONTOS_STOREFRONT_TOKEN_LIMITS: LOCAL_STOREFRONT_TOKEN_LIMITS,
   };

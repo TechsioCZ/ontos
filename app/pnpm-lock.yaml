@@ -2107,6 +2107,12 @@ importers:
 
   verticals/commerce-storefront-api:
     dependencies:
+      '@app/assortment-storefront-contracts':
+        specifier: workspace:*
+        version: link:../../packages/assortment-storefront-contracts
+      '@app/catalog-customer-product-contracts':
+        specifier: workspace:*
+        version: link:../../packages/catalog-customer-product-contracts
       '@app/commerce-customer-context-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-customer-context-contracts

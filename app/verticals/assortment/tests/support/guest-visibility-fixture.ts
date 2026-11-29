@@ -62,10 +62,21 @@ interface GuestRuleBinding {
   readonly storefront?: string;
 }
 
+/** Identities a composed proof already owns; each one left out is isolated and random. */
+export interface GuestVisibilityIdentities {
+  readonly legalEntityId?: string;
+  readonly marketId?: string;
+  readonly storefrontApplicationId?: string;
+  readonly tenantId?: string;
+}
+
 /** One isolated Tenant and Seller. Every read under test runs through `asRuntime`. */
-export const guestVisibilityFixture = (databases: GuestVisibilityDatabases) => {
-  const tenantId = randomUUID();
-  const legalEntityId = randomUUID();
+export const guestVisibilityFixture = (
+  databases: GuestVisibilityDatabases,
+  identities: GuestVisibilityIdentities = {},
+) => {
+  const tenantId = identities.tenantId ?? randomUUID();
+  const legalEntityId = identities.legalEntityId ?? randomUUID();
   const principalId = randomUUID();
   const scope = {
     authBindingId: randomUUID(),
@@ -77,8 +88,8 @@ export const guestVisibilityFixture = (databases: GuestVisibilityDatabases) => {
     tenantId,
     trustedStorefrontId: 'guest-shop',
   } satisfies OperationalScope;
-  const marketId = randomUUID();
-  const storefrontApplicationId = randomUUID();
+  const marketId = identities.marketId ?? randomUUID();
+  const storefrontApplicationId = identities.storefrontApplicationId ?? randomUUID();
 
   const asOwnerWriter = transactionsOf(databases.admin, scope);
   const asRuntime = transactionsOf(databases.runtime, scope);

@@ -37,6 +37,10 @@ import type { JWTPayload } from 'jose';
 
 import { StorefrontContextResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/context.ts';
 import { StorefrontProblemSchema } from '../../../../packages/commerce-storefront-api-contracts/src/problems.ts';
+import {
+  StorefrontProductsDetailResponseSchema,
+  StorefrontProductsListResponseSchema,
+} from '../../../../packages/commerce-storefront-api-contracts/src/products.ts';
 import { StorefrontRetailAddressBookAddResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/retail-address-book.ts';
 import {
   lockApplicationCompositionPublication,
@@ -75,6 +79,7 @@ import {
   seedRetailProfile,
   sqlOf,
 } from '../support/commerce-storefront-customer.ts';
+import { assortmentPolicyOf, seedCatalogProducts } from '../support/commerce-storefront-products.ts';
 import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import type { AccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import { scopeGrantRegistrarLayer } from '../support/gateway-issuer-layer.ts';
@@ -83,25 +88,32 @@ import { startNativeHttpServer } from '../support/native-http-server.ts';
 
 /*
  * The Commerce Storefront API end to end (#1414, #1417-#1420, #1422, #1423): a token of the production Shell token
- * endpoint, the real edge process, the real Storefront Registry, Customer Context and Market Catalog processes over
- * one isolated case database, with every module-to-module call delegated and relayed through the Shell on loopback.
- * A signed-in customer is a real Commerce Portal session of the Customer Context process, proven again by the Shell
- * before each customer assertion. The storefront learns its profile selectors from `/me` alone.
+ * endpoint, the real edge process, the real Storefront Registry, Customer Context, Market Catalog, Catalog and
+ * Assortment processes over one isolated case database, with every module-to-module call delegated and relayed through
+ * the Shell on loopback. A signed-in customer is a real Commerce Portal session of the Customer Context process, proven
+ * again by the Shell before each customer assertion. The storefront learns its profile selectors from `/me` alone. An
+ * anonymous visitor browses Products with the storefront's own token and nothing else (#700, #701).
  */
 
 const edge = 'commerce-storefront-api';
 const registry = 'storefront-registry';
 const customerContext = 'commerce-customer-context';
 const marketCatalog = 'commerce-market-catalog';
-const owners = [registry, customerContext, marketCatalog, edge] as const;
+const catalog = 'catalog';
+const assortment = 'assortment';
+const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
 type Unit = (typeof owners)[number];
 const prefixes = {
+  [assortment]: '/assortment-api',
+  [catalog]: '/catalog-api',
   [customerContext]: '/commerce-customer-context-api',
   [edge]: '/commerce-storefront-api-api',
   [marketCatalog]: '/commerce-market-catalog-api',
   [registry]: '/storefront-registry-api',
 } as const;
 const moduleKeys = [
+  'commerce.assortment',
+  'commerce.catalog',
   'commerce.customer-context',
   'commerce.market-catalog',
   'commerce.storefront-api',
@@ -118,6 +130,8 @@ const contextPath = `${storefrontBase}/context`;
 const TokenSchema = Schema.fromJsonString(Schema.Struct({ access_token: Schema.String }));
 const ContextSchema = Schema.fromJsonString(StorefrontContextResponseSchema);
 const ProblemSchema = Schema.fromJsonString(StorefrontProblemSchema);
+const ProductListSchema = Schema.fromJsonString(StorefrontProductsListResponseSchema);
+const ProductDetailSchema = Schema.fromJsonString(StorefrontProductsDetailResponseSchema);
 
 const uuid = Effect.sync(() => globalThis.crypto.randomUUID());
 
@@ -169,6 +183,8 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
     [registry, 'storefront_registry'],
     [marketCatalog, 'commerce_market_catalog'],
     [customerContext, 'commerce_customer_context'],
+    [catalog, 'catalog'],
+    [assortment, 'assortment'],
   ] as const) {
     const directory = `${c14AppRoot}/verticals/${vertical}/drizzle`;
     for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
@@ -177,10 +193,14 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
         yield* applyMigration(accessCase.databases.admin.connectionString, migration);
       }
     }
-    yield* sql(`grant usage on schema ${schema} to ontos_runtime`);
-    yield* sql(`grant select, insert, update, delete on all tables in schema ${schema} to ontos_runtime`);
-    yield* sql(`grant usage, select on all sequences in schema ${schema} to ontos_runtime`);
-    yield* sql(`grant execute on all functions in schema ${schema} to ontos_runtime`);
+    // Assortment keeps exactly the grants of its own migrations: its anonymous reads must work without any privilege
+    // on its policy tables.
+    if (vertical !== assortment) {
+      yield* sql(`grant usage on schema ${schema} to ontos_runtime`);
+      yield* sql(`grant select, insert, update, delete on all tables in schema ${schema} to ontos_runtime`);
+      yield* sql(`grant usage, select on all sequences in schema ${schema} to ontos_runtime`);
+      yield* sql(`grant execute on all functions in schema ${schema} to ontos_runtime`);
+    }
   }
   const portal = `${c14AppRoot}/verticals/${customerContext}/drizzle-portal-auth`;
   for (const name of (yield* fileSystem.readDirectory(portal)).toSorted()) {
@@ -402,6 +422,7 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
   const foreignStorefront = yield* principal(tenantB, 'storefront');
   const edgeModule = yield* principal(tenantA, 'module');
   const customerModule = yield* principal(tenantA, 'module');
+  const assortmentModule = yield* principal(tenantA, 'module');
 
   const applicationId = yield* seedStorefront(accessCase, {
     allowedChannels: '["B2C"]',
@@ -455,6 +476,7 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
     ONTOS_GATEWAY_MODULE_BINDINGS: JSON.stringify([
       moduleBinding(edgeModule, edge),
       moduleBinding(customerModule, customerContext),
+      moduleBinding(assortmentModule, assortment),
     ]),
     ONTOS_GATEWAY_PUBLIC_JWKS: publicJwks,
     ONTOS_STOREFRONT_CLIENT_BINDINGS: JSON.stringify([
@@ -574,16 +596,21 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
     SPICEDB_ENDPOINT: spiceDb.endpoint,
     SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
   };
-  const { ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits = '' } = localStorefrontValues([]);
-  /** Only the two modules that call other modules hold a module credential. */
+  const { ONTOS_STOREFRONT_CURSOR_KEY: cursorKey = '', ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits = '' } =
+    localStorefrontValues([]);
+  /** Only the three modules that call other modules hold a module credential. */
   const environmentOf = (unit: Unit) => {
     if (unit === edge) {
       return {
         ...ownerEnvironment,
         ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: `${customerContextOrigin}${prefixes[customerContext]}`,
         ONTOS_GATEWAY_MODULE_API_KEY: edgeModule.secret,
+        ONTOS_STOREFRONT_CURSOR_KEY: cursorKey,
         ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits,
       };
+    }
+    if (unit === assortment) {
+      return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: assortmentModule.secret };
     }
     return unit === customerContext
       ? {
@@ -673,6 +700,8 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
     readonly body?: Schema.JsonObject;
     readonly channel?: 'B2B';
     readonly cookie?: string;
+    /** A cookie of the visitor's own technical session at the storefront; the edge knows no such session. */
+    readonly guestCookie?: string;
     readonly idempotencyKey?: string;
     readonly method?: string;
     readonly path: string;
@@ -687,6 +716,9 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
     }
     if (call.idempotencyKey !== undefined) {
       headers.set('idempotency-key', call.idempotencyKey);
+    }
+    if (call.guestCookie !== undefined) {
+      headers.set('cookie', call.guestCookie);
     }
     const init: RequestInit = { headers, method: call.method ?? (call.body === undefined ? 'GET' : 'POST') };
     if (call.body !== undefined) {
@@ -1219,6 +1251,301 @@ const deniesRevokedPermissions = Effect.fn(function* deniesRevokedPermissions(
   yield* expectProblem(world, yield* read('/addresses'), 401, 'CUSTOMER_SESSION_INVALID');
 });
 
+/** One anonymous Product request: the storefront's own token and no customer account, cookie or session. */
+const productRequests = (world: World, bearer: string) => {
+  const get = (path: string) => world.storefrontCall({ bearer, path });
+  return {
+    detail: (productId: string, query = 'locale=en') => get(`products/${productId}?${query}`),
+    list: (query = 'locale=en') => get(`products?${query}`),
+  };
+};
+
+const expectProducts = Effect.fn(function* expectProducts(world: World, answer: Answer) {
+  const log = answer.status === 200 ? '' : yield* diagnostics(world);
+  expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
+  expect(answer.headers.get('cache-control')).toBe('no-store');
+  expect(answer.headers.get('set-cookie')).toBeNull();
+  return Schema.decodeUnknownSync(ProductListSchema)(answer.text);
+});
+
+/** Neither a hidden Product's identifier nor its undashed spelling is readable in an answer or inside its cursor. */
+const expectNoTrace = (text: string, hidden: readonly string[]) => {
+  const cursor = /"nextCursor":"(?<sealed>[\w-]+)"/u.exec(text)?.groups?.['sealed'];
+  const readable = cursor === undefined ? text : `${text} ${Buffer.from(cursor, 'base64url').toString('latin1')}`;
+  for (const productId of hidden) {
+    expect(readable).not.toContain(productId);
+    expect(readable).not.toContain(productId.replaceAll('-', ''));
+  }
+};
+
+/*
+ * Before any Product or rule exists: without a visibility baseline nothing is answered, and with one an empty page is
+ * still decided for a Market.
+ */
+const answersAnEmptyCatalog = Effect.fn(function* answersAnEmptyCatalog(
+  world: World,
+  bind: Effect.Success<ReturnType<typeof assortmentPolicyOf>>,
+) {
+  const products = productRequests(world, yield* world.accessToken(world.storefront));
+  yield* expectProblem(world, yield* products.list(), 503, 'ASSORTMENT_VERIFICATION_UNAVAILABLE');
+  yield* expectProblem(world, yield* products.detail(yield* uuid), 503, 'ASSORTMENT_VERIFICATION_UNAVAILABLE');
+
+  const baseline = yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
+  expect(yield* expectProducts(world, yield* products.list())).toStrictEqual({
+    channel: 'B2C',
+    items: [],
+    listing: 'NOT_EXHAUSTIVE',
+    visibilityContext: 'PUBLIC',
+  });
+  yield* expectProblem(
+    world,
+    yield* products.list(`locale=en&marketId=${yield* uuid}`),
+    422,
+    'MARKET_UNAVAILABLE_FOR_SELECTION',
+  );
+  return baseline;
+});
+
+/** Without an applicable rule existing Products are not answered either: neither as visible nor as hidden. */
+const refusesWithoutBaseline = Effect.fn(function* refusesWithoutBaseline(world: World, productIds: readonly string[]) {
+  const products = productRequests(world, yield* world.accessToken(world.storefront));
+  for (const answer of [yield* products.list(), yield* products.detail(productIds[0] ?? '')]) {
+    yield* expectProblem(world, answer, 503, 'ASSORTMENT_VERIFICATION_UNAVAILABLE');
+    expect(answer.text).not.toContain('Observed sample');
+    expectNoTrace(answer.text, productIds);
+  }
+});
+
+/**
+ * One of the shown Product's two ACTIVE Variants is retired and an unreleased one is added, so only the other one is a
+ * Variant a visitor may be told about.
+ */
+const shopVariants = Effect.fn(function* shopVariants(world: World, productId: string) {
+  const active = yield* world.accessCase.admin
+    .unsafe<{ readonly variant_id: string }>(
+      `select variant_id from catalog.product_variants
+       where product_id = '${productId}' and lifecycle_state = 'ACTIVE' order by variant_id`,
+    )
+    .pipe(Effect.orDie);
+  const [retired, remaining] = active.map((row) => row.variant_id);
+  if (retired === undefined || remaining === undefined) {
+    return yield* new ComposedFixtureFailure({ reason: 'Catalog did not produce two ACTIVE Variants' });
+  }
+  yield* world.sql(
+    `update catalog.product_variants
+     set lifecycle_state = 'RETIRED', combination_key = null, combination_axis_revision = null
+     where variant_id = '${retired}'`,
+  );
+  yield* world.sql(
+    `insert into catalog.product_variants
+       (variant_id, tenant_id, product_id, created_by_action_invocation_id, created_by_principal_id)
+     values ('${yield* uuid}', '${world.tenantA}', '${productId}', '${yield* uuid}', '${yield* uuid}')`,
+  );
+  return [remaining];
+});
+
+/**
+ * The company's own catalogue and rules: two Products an anonymous visitor may see, one hidden by each kind of DENY,
+ * and a retired and a draft one that the ALLOW baseline covers but Catalog may not show.
+ */
+const seedShopWindow = Effect.fn(function* seedShopWindow(world: World) {
+  const bind = yield* assortmentPolicyOf(world.accessCase, {
+    legalEntityId: world.companyA,
+    marketId: world.marketId,
+    storefrontApplicationId: world.applicationId,
+    tenantId: world.tenantA,
+  });
+  const emptyCatalogBaseline = yield* answersAnEmptyCatalog(world, bind);
+  yield* emptyCatalogBaseline.end().pipe(Effect.orDie);
+  const seeded = yield* seedCatalogProducts(world.accessCase, { count: 8, tenantId: world.tenantA });
+  const [shown, deniedProduct, deniedCategory, deniedMarket, deniedStorefront, narrowedElsewhere, retired, draft] =
+    seeded;
+  if (
+    shown === undefined ||
+    deniedProduct === undefined ||
+    deniedCategory === undefined ||
+    deniedMarket === undefined ||
+    deniedStorefront === undefined ||
+    narrowedElsewhere === undefined ||
+    retired === undefined ||
+    draft === undefined
+  ) {
+    return yield* new ComposedFixtureFailure({ reason: 'Catalog did not produce the Products' });
+  }
+  yield* refusesWithoutBaseline(
+    world,
+    seeded.map(({ productId }) => productId),
+  );
+  yield* Effect.all(
+    [
+      bind({ effect: 'ALLOW' }),
+      bind({ effect: 'DENY', selector: { productId: deniedProduct.productId } }),
+      bind({ effect: 'DENY', selector: { categoryId: deniedCategory.categoryId } }),
+      bind({ effect: 'DENY', market: world.marketId, selector: { productId: deniedMarket.productId } }),
+      bind({ effect: 'DENY', selector: { productId: deniedStorefront.productId }, storefront: world.applicationId }),
+      // A DENY narrowed to another Market and another storefront does not reach this one.
+      bind({ effect: 'DENY', market: yield* uuid, selector: { productId: narrowedElsewhere.productId } }),
+      bind({ effect: 'DENY', selector: { productId: narrowedElsewhere.productId }, storefront: yield* uuid }),
+    ],
+    { concurrency: 1 },
+  ).pipe(Effect.orDie);
+  yield* world.sql(
+    `update catalog.products set lifecycle_state = 'RETIRED', retired_effective_at = now(), retired_reason = 'D24 fixture'
+     where product_id = '${retired.productId}'`,
+  );
+  yield* world.sql(`update catalog.products set lifecycle_state = 'DRAFT' where product_id = '${draft.productId}'`);
+  const variantIds = yield* shopVariants(world, shown.productId);
+  const visible = [shown.productId, narrowedElsewhere.productId];
+  const hidden = [deniedProduct, deniedCategory, deniedMarket, deniedStorefront, retired, draft].map(
+    ({ productId }) => productId,
+  );
+  return { hidden, shown: shown.productId, variantIds, visible };
+});
+
+type ShopWindow = Effect.Success<ReturnType<typeof seedShopWindow>>;
+
+/** Anonymous list and detail (#700, #701): only an ALLOWed, publicly fit Product exists for the visitor. */
+const browsesProductsAnonymously = Effect.fn(function* browsesProductsAnonymously(world: World, window: ShopWindow) {
+  const { hidden, shown, variantIds, visible } = window;
+  const token = yield* world.accessToken(world.storefront);
+  const products = productRequests(world, token);
+
+  const answer = yield* products.list();
+  const listed = yield* expectProducts(world, answer);
+  expect(listed.items).toStrictEqual(
+    visible.map((productId) => ({ locale: 'en', name: 'Observed sample', notices: [], productId })),
+  );
+  expect(listed.nextCursor).toBeUndefined();
+  expectNoTrace(answer.text, hidden);
+  const withGuestSession = yield* world.storefrontCall({
+    bearer: token,
+    guestCookie: 'storefront-guest=anonymous-visitor',
+    path: 'products?locale=en',
+  });
+  expect(yield* expectProducts(world, withGuestSession)).toStrictEqual(listed);
+  const explicit = yield* expectProducts(world, yield* products.list(`locale=en&marketId=${world.marketId}`));
+  expect(explicit).toStrictEqual(listed);
+
+  // One candidate per page: pages of omitted Products are short, and the sealed cursor still moves past them.
+  const seen: string[] = [];
+  let pages = 0;
+  let cursor: string | undefined;
+  do {
+    const position = cursor === undefined ? '' : `&cursor=${cursor}`;
+    const page = yield* products.list(`locale=en&limit=1${position}`);
+    const decoded = yield* expectProducts(world, page);
+    expectNoTrace(page.text, hidden);
+    seen.push(...decoded.items.map(({ productId }) => productId));
+    cursor = decoded.nextCursor;
+    pages += 1;
+  } while (cursor !== undefined && pages < 20);
+  expect(seen).toStrictEqual(visible);
+  expect(pages).toBeGreaterThan(visible.length);
+
+  const detail = yield* products.detail(shown);
+  expect(detail.status, detail.text).toBe(200);
+  expect(detail.headers.get('cache-control')).toBe('no-store');
+  expect(detail.headers.get('set-cookie')).toBeNull();
+  const product = Schema.decodeUnknownSync(ProductDetailSchema)(detail.text);
+  expect(product).toMatchObject({
+    channel: 'B2C',
+    locale: 'en',
+    name: 'Observed sample',
+    notices: [],
+    productId: shown,
+    visibilityContext: 'PUBLIC',
+  });
+  expect(product.variants).toStrictEqual(variantIds.map((variantId) => ({ variantId })));
+  const untranslated = yield* products.detail(shown, 'locale=cs-CZ');
+  expect(Schema.decodeUnknownSync(ProductDetailSchema)(untranslated.text)).toMatchObject({
+    notices: [{ code: 'PRODUCT_TRANSLATION_MISSING' }],
+    productId: shown,
+  });
+
+  // A hidden, retired, draft and never existing Product are one answer.
+  const absent = yield* products.detail(yield* uuid);
+  yield* expectProblem(world, absent, 404, 'PRODUCT_NOT_FOUND_OR_VISIBLE');
+  for (const productId of hidden) {
+    const refused = yield* products.detail(productId);
+    yield* expectProblem(world, refused, 404, 'PRODUCT_NOT_FOUND_OR_VISIBLE');
+    expect(refused.text).toBe(absent.text);
+    expect(refused.headers.get('content-type')).toBe(absent.headers.get('content-type'));
+  }
+
+  const unknownMarket = `locale=en&marketId=${yield* uuid}`;
+  yield* expectProblem(world, yield* products.list(unknownMarket), 422, 'MARKET_UNAVAILABLE_FOR_SELECTION');
+  yield* expectProblem(world, yield* products.detail(shown, unknownMarket), 422, 'MARKET_UNAVAILABLE_FOR_SELECTION');
+});
+
+/** Another storefront, Tenant, Channel, credential, session or context gets no Product and no cursor position. */
+const refusesOtherProductRequests = Effect.fn(function* refusesOtherProductRequests(
+  world: World,
+  { shown, visible }: ShopWindow,
+) {
+  const token = yield* world.accessToken(world.storefront);
+  const products = productRequests(world, token);
+  const first = yield* expectProducts(world, yield* products.list('locale=en&limit=1'));
+  const cursor = first.nextCursor ?? '';
+  expect(cursor).not.toBe('');
+  const tampered = `${cursor.slice(0, -2)}${cursor.endsWith('AA') ? 'BB' : 'AA'}`;
+  for (const query of [
+    `locale=en&limit=1&cursor=${tampered}`,
+    'locale=en&limit=1&cursor=AAAA',
+    `locale=cs-CZ&limit=1&cursor=${cursor}`,
+    `locale=en&limit=1&marketId=${world.marketId}&cursor=${cursor}`,
+  ]) {
+    yield* expectProblem(world, yield* products.list(query), 400, 'REQUEST_INVALID');
+  }
+  const otherTenant = productRequests(world, yield* world.accessToken(world.foreignShop));
+  yield* expectProblem(world, yield* otherTenant.list(`locale=en&limit=1&cursor=${cursor}`), 400, 'REQUEST_INVALID');
+
+  for (const client of [world.unregistered, world.foreignStorefront]) {
+    const foreign = productRequests(world, yield* world.accessToken(client));
+    yield* expectProblem(world, yield* foreign.list(), 403, 'STOREFRONT_NOT_CURRENT');
+    yield* expectProblem(world, yield* foreign.detail(shown), 403, 'STOREFRONT_NOT_CURRENT');
+  }
+  // A Current storefront of another Tenant has no Market or rules of its own: nothing of Tenant A reaches it.
+  for (const answer of [yield* otherTenant.list(), yield* otherTenant.detail(shown)]) {
+    yield* expectProblem(world, answer, 503, 'ASSORTMENT_VERIFICATION_UNAVAILABLE');
+    expectNoTrace(answer.text, visible);
+  }
+
+  yield* expectProblem(
+    world,
+    yield* world.storefrontCall({ bearer: token, channel: 'B2B', path: 'products?locale=en' }),
+    403,
+    'STOREFRONT_CHANNEL_FORBIDDEN',
+  );
+  const cookie = yield* signIn(world);
+  for (const path of ['products?locale=en', `products/${shown}?locale=en`]) {
+    yield* expectProblem(
+      world,
+      yield* world.storefrontCall({ bearer: token, cookie, path }),
+      401,
+      'CUSTOMER_SESSION_INVALID',
+    );
+    const anonymous = yield* world.storefrontCall({ bearer: world.storefront.secret, path });
+    yield* expectProblem(world, anonymous, 401, 'STOREFRONT_AUTHENTICATION_FAILED');
+  }
+});
+
+/** Without Assortment nothing is decided, so no Product is answered, hidden or not. */
+const refusesProductsWithoutAssortment = Effect.fn(function* refusesProductsWithoutAssortment(
+  world: World,
+  { shown, visible }: ShopWindow,
+) {
+  const products = productRequests(world, yield* world.accessToken(world.storefront));
+  expect((yield* products.list()).status).toBe(200);
+  yield* world.processes.get(assortment)?.child.kill().pipe(Effect.orDie) ?? Effect.void;
+  const list = yield* products.list();
+  yield* expectProblem(world, list, 503, 'ASSORTMENT_VERIFICATION_UNAVAILABLE');
+  expectNoTrace(list.text, visible);
+  expect(list.text).not.toContain('Observed sample');
+  const detail = yield* products.detail(shown);
+  yield* expectProblem(world, detail, 503, 'ASSORTMENT_VERIFICATION_UNAVAILABLE');
+  expect(detail.text).not.toContain('Observed sample');
+});
+
 /** A revoked credential stops the next request of an unexpired token; an owner outage is never an empty answer. */
 const failsClosed = Effect.fn(function* failsClosed(world: World) {
   const token = yield* world.accessToken(world.storefront);
@@ -1239,7 +1566,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
   'the Commerce Storefront API',
   (suite) => {
     suite.effect(
-      'token -> edge -> owners: the Market context and a signed-in customer, and every refusal fails closed',
+      'token -> edge -> owners: Market context, anonymous Products, a signed-in customer; refusals fail closed',
       () =>
         withAccessAdminCase((accessCase) =>
           Effect.scoped(
@@ -1253,7 +1580,11 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* deniesRevokedPermissions(world, session);
               yield* refusesOtherCredentials(world);
               yield* refusesOtherContexts(world);
-              // The last one stops owner processes for good.
+              const window = yield* seedShopWindow(world);
+              yield* browsesProductsAnonymously(world, window);
+              yield* refusesOtherProductRequests(world, window);
+              // The last two stop owner processes for good.
+              yield* refusesProductsWithoutAssortment(world, window);
               yield* failsClosed(world);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
           ),

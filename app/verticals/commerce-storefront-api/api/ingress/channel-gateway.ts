@@ -9,6 +9,7 @@ import type {
   StorefrontChannelRequestContext,
   StorefrontCustomerChange,
   StorefrontCustomerChannelContext,
+  StorefrontDelegationScope,
   StorefrontOwnerDelegation,
 } from '@app/commerce-storefront-api-contracts/channel-request';
 import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context-contracts/portal-session';
@@ -256,7 +257,10 @@ const ownerDelegation = (
 const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationInput) {
   const crypto = yield* SecureRandom.SecureRandom;
   const { correlationId } = yield* ChannelRequestIdentity;
-  return Effect.fn('ChannelGateway.delegate')(function* delegate(audience: string) {
+  return Effect.fn('ChannelGateway.delegate')(function* delegate(
+    audience: string,
+    legalEntityScope: StorefrontDelegationScope = 'subject',
+  ) {
     const { claimAttempt, refuse, token } = input;
     yield* claimAttempt;
     const configuration = yield* ownerCallConfiguration.pipe(
@@ -268,7 +272,7 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
         audience,
         compositionRevision: token.compositionRevision,
         exchangeId,
-        legalEntityScope: 'subject',
+        legalEntityScope,
         subject: { _tag: 'Assertion', sourceAssertion: token.token },
       },
       { apiKey: configuration.apiKey, baseUrl: configuration.shellBaseUrl, requestCorrelation: correlationId },
@@ -322,14 +326,18 @@ const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
 const ownerCause = <Failure>(failure: Failure): StorefrontProblemCause =>
   Predicate.hasProperty(failure, 'status') && failure.status === 403 ? notPermitted : authorizationUnavailable;
 
-/** One owner call through its published client, without redirects or cache; every failure is a public refusal. */
+/**
+ * One owner call through its published client, without redirects or cache; every failure is a public refusal, by the
+ * route's own mapping where the default does not state what the owner decides.
+ */
 export const callStorefrontOwner = Effect.fnUntraced(function* callOwner<Value, Failure, Requirements>(
   channel: Pick<StorefrontChannelRequestContext, 'refuse'>,
   call: Effect.Effect<Value, Failure, Requirements>,
+  causeOf: (failure: Failure) => StorefrontProblemCause = ownerCause,
 ) {
   return yield* call.pipe(
     Effect.provideContext(channelOutboundTransport),
-    Effect.catch((error) => channel.refuse(ownerCause(error))),
+    Effect.catch((error) => channel.refuse(causeOf(error))),
   );
 });
 

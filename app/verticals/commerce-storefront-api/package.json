@@ -18,6 +18,8 @@
     "test:unit": "rstest --project unit"
   },
   "dependencies": {
+    "@app/assortment-storefront-contracts": "workspace:*",
+    "@app/catalog-customer-product-contracts": "workspace:*",
     "@app/commerce-customer-context-contracts": "workspace:*",
     "@app/commerce-storefront-api-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",

@@ -128,9 +128,10 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
   {
     // The Storefront API edge delegates every owner read through the Shell as the storefront workload. Its route
     // limits are required configuration without an unlimited default. It asks the Commerce Portal realm, at this
-    // pinned base, which customer session a presented cookie proves.
+    // pinned base, which customer session a presented cookie proves. The cursor key seals the anonymous Product
+    // list's cursor (32 random bytes in base64); without it that list answers unavailable.
     apiDependencies: [customerContextApi, shellGateway],
-    credentialVariables: [],
+    credentialVariables: ['ONTOS_STOREFRONT_CURSOR_KEY'],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(STOREFRONT_API_UNIT),
     operatorValues: [reference('ONTOS_STOREFRONT_ROUTE_LIMITS')],

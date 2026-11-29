@@ -6,14 +6,16 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   mapActionErrorTag,
-  mapAssortmentVisibility,
+  mapAssortmentReadFailure,
   mapAvailabilityDecision,
-  mapCatalogProductPresence,
+  mapCatalogProductDetailFailure,
+  mapCatalogProductPageFailure,
   mapOwnerActionProblem,
   mapOwnerChangeFailure,
   mapOwnerDeadline,
   mapOwnerReadFailure,
   mapPricingOutcome,
+  productVisibilityRefusals,
 } from '../../api/ingress/owner-outcome-mapping.ts';
 import type { ActionErrorFailure } from '../../api/ingress/owner-outcome-mapping.ts';
 
@@ -93,46 +95,48 @@ describe('Availability outcome mapping', () => {
   });
 });
 
-describe('Product admission mapping', () => {
-  it('admits only an explicit ELIGIBLE visibility', () => {
-    expect(mapAssortmentVisibility('ELIGIBLE')).toEqual({ admitted: true });
-    expect(mapAssortmentVisibility('INELIGIBLE')).toEqual({
-      admitted: false,
-      cause: { code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' },
-    });
-    for (const outcome of ['INDETERMINATE', 'eligible', '', 'constructor']) {
-      expect(mapAssortmentVisibility(outcome)).toEqual({
-        admitted: false,
-        cause: { code: 'ASSORTMENT_VERIFICATION_UNAVAILABLE' },
-      });
-    }
-  });
-
-  it('admits only a Catalog product that was found', () => {
-    expect(mapCatalogProductPresence('FOUND')).toEqual({ admitted: true });
-    for (const presence of ['UNAVAILABLE', 'LATER_PRESENCE', '']) {
-      expect(mapCatalogProductPresence(presence)).toEqual({
-        admitted: false,
-        cause: { code: 'PRODUCT_DATA_UNAVAILABLE' },
-      });
-    }
-  });
-
-  it.effect('answers a hidden and an absent product identically', () =>
+describe('Anonymous Product mapping', () => {
+  it.effect('answers a Product Assortment does not disclose and one Catalog does not find identically', () =>
     Effect.gen(function* hiddenAndAbsent() {
-      const hidden = mapAssortmentVisibility('INELIGIBLE');
-      const absent = mapCatalogProductPresence('ABSENT');
-      expect(absent).toEqual(hidden);
-      expect(hidden.admitted).toBe(false);
-      const answers = yield* Effect.forEach(
-        [hidden, absent].flatMap((admission) => (admission.admitted ? [] : [admission.cause])),
+      const hidden = productVisibilityRefusals.NOT_DISCLOSABLE;
+      const absent = mapCatalogProductDetailFailure({ _tag: 'CustomerProductDetailNotFoundProblem', status: 404 });
+      expect(absent).toEqual({ code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' });
+      const [first, second] = yield* Effect.forEach(
+        [hidden, absent],
         (cause) => makeStorefrontProblem(cause, 'correlation-1'),
         { concurrency: 1 },
       );
-      expect(answers).toHaveLength(2);
-      expect(answers[1]).toEqual(answers[0]);
+      expect(second).toEqual(first);
     }),
   );
+
+  it('keeps a Market selection apart from a hidden Product', () => {
+    expect(productVisibilityRefusals.MARKET_SELECTION_REQUIRED).toEqual({ code: 'MARKET_SELECTION_REQUIRED' });
+    expect(productVisibilityRefusals.MARKET_UNAVAILABLE).toEqual({ code: 'MARKET_UNAVAILABLE_FOR_SELECTION' });
+  });
+
+  it('never reads an unanswered owner as a hidden, visible or absent Product', () => {
+    const unknown = [{ status: 401 }, { status: 409 }, { status: 500 }, { status: 503 }, { _tag: 'HttpClientError' }];
+    for (const failure of [...unknown, { status: 404 }]) {
+      expect(mapAssortmentReadFailure(failure)).toEqual({ code: 'ASSORTMENT_VERIFICATION_UNAVAILABLE' });
+      expect(mapCatalogProductPageFailure(failure)).toEqual({ code: 'PRODUCT_DATA_UNAVAILABLE' });
+    }
+    for (const failure of unknown) {
+      expect(mapCatalogProductDetailFailure(failure)).toEqual({ code: 'PRODUCT_DATA_UNAVAILABLE' });
+    }
+  });
+
+  it('keeps a refused request, workload and budget with their own meaning at either owner', () => {
+    const declared = [
+      [400, 'REQUEST_INVALID'],
+      [403, 'STOREFRONT_NOT_PERMITTED'],
+      [429, 'REQUEST_LIMIT_EXCEEDED'],
+    ] as const;
+    for (const [status, code] of declared) {
+      expect(mapAssortmentReadFailure({ status })).toEqual({ code });
+      expect(mapCatalogProductDetailFailure({ status })).toEqual({ code });
+    }
+  });
 });
 
 describe('Action failure mapping', () => {

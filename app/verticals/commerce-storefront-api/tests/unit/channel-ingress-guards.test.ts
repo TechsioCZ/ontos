@@ -36,10 +36,10 @@ describe('Commerce Storefront route table', () => {
     }
   });
 
-  it('keeps Retail profile routes B2C only and Counterparty routes B2B only', () => {
+  it('keeps Retail profile and anonymous Product routes B2C only and Counterparty routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
-      if (routeKey.startsWith('retail-') || routeKey === 'me.read') {
+      if (routeKey.startsWith('retail-') || routeKey.startsWith('products.') || routeKey === 'me.read') {
         expect(channels).toEqual(['B2C']);
       } else if (routeKey.startsWith('counterparty.')) {
         expect(channels).toEqual(['B2B']);

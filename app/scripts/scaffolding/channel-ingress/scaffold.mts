@@ -50,15 +50,17 @@ import {
   renderChannelIngressHandlers,
   renderChannelIngressServer,
   renderChannelRequestContract,
-  renderCustomerIngressContract,
-  renderCustomerIngressHandlers,
+  renderEndpointIngressContract,
+  renderEndpointIngressHandlers,
 } from './templates.mts';
 import type { ChannelIngressEndpoint, ChannelIngressGroupNames } from './templates.mts';
 
 export interface ChannelIngressScaffoldConfig {
   readonly channels: readonly string[];
-  /** Customer endpoints as `name=METHOD:path`; none generates the group's one public read. */
+  /** Customer endpoints as `name=METHOD:path`; none of both lists generates the group's one public read. */
   readonly endpoints?: readonly string[];
+  /** Public reads as `name=GET:path`, without a customer session. */
+  readonly publicEndpoints?: readonly string[];
   readonly routeGroup: string;
   readonly vertical: string;
 }
@@ -281,6 +283,27 @@ const requireEndpoints = Effect.fn('ChannelIngressScaffold.endpoints')(function*
   return endpoints;
 });
 
+/** One group has one access path: customer endpoints behind the session handoff, or public reads. */
+const requireGroupEndpoints = Effect.fn('ChannelIngressScaffold.groupEndpoints')(function* requireGroupEndpoints({
+  endpoints: customer = [],
+  publicEndpoints = [],
+}: ChannelIngressScaffoldConfig) {
+  if (customer.length > 0 && publicEndpoints.length > 0) {
+    return yield* scaffoldFailure('one group has either customer endpoints or public endpoints');
+  }
+  if (publicEndpoints.length === 0) {
+    return {
+      access: customer.length === 0 ? ('public' as const) : ('customer' as const),
+      endpoints: yield* requireEndpoints(customer),
+    };
+  }
+  const endpoints = yield* requireEndpoints(publicEndpoints);
+  if (endpoints.some(({ method }) => method !== 'GET')) {
+    return yield* scaffoldFailure('a public endpoint is a GET read; a change needs a customer session');
+  }
+  return { access: 'public' as const, endpoints };
+});
+
 /** The group contract and the once-only boundary and request contracts live in the vertical's own public contract package. */
 const planContractPackage = Effect.fn('ChannelIngressScaffold.contracts')(function* planContractPackage(
   workspaceRoot: string,
@@ -320,7 +343,7 @@ const planContractPackage = Effect.fn('ChannelIngressScaffold.contracts')(functi
     mutations: [
       yield* createMutationEffect(
         contractPath,
-        names.endpoints.length === 0 ? renderChannelIngressContract(names) : renderCustomerIngressContract(names),
+        names.endpoints.length === 0 ? renderChannelIngressContract(names) : renderEndpointIngressContract(names),
       ),
       ...EffectArray.getSomes([boundary, request]),
       ...mutationOf(packagePath, packageSource, exports),
@@ -394,7 +417,7 @@ const planChannelIngressScaffold = Effect.fn('ChannelIngressScaffold.plan')(func
   const vertical = yield* discoverOntosModuleEffect(workspaceRoot, config.vertical);
   const apiDirectory = ['verticals', vertical.slug, 'api'] as const;
   const routes = yield* readRequired(yield* pathIn(workspaceRoot, ...apiDirectory, 'ingress', 'channel-routes.ts'));
-  const endpoints = yield* requireEndpoints(config.endpoints ?? []);
+  const { access, endpoints } = yield* requireGroupEndpoints(config);
   const declared = endpoints.length === 0 ? ['read'] : endpoints.map(({ name }) => name);
   const undeclared = declared.find((name) => !routes.includes(`'${group}.${name}':`));
   if (undeclared !== undefined) {
@@ -408,6 +431,7 @@ const planChannelIngressScaffold = Effect.fn('ChannelIngressScaffold.plan')(func
     return yield* scaffoldFailure('shared/api.ts is not bound to a generated HTTP composition root');
   }
   const names: ChannelIngressGroupNames = {
+    access,
     apiRoot,
     camel: toCamelCase(group),
     channels,
@@ -432,7 +456,7 @@ const planChannelIngressScaffold = Effect.fn('ChannelIngressScaffold.plan')(func
   );
   const handlers = yield* createMutationEffect(
     handlersPath,
-    names.endpoints.length === 0 ? renderChannelIngressHandlers(names) : renderCustomerIngressHandlers(names),
+    names.endpoints.length === 0 ? renderChannelIngressHandlers(names) : renderEndpointIngressHandlers(names),
   );
   const contracts = yield* planContractPackage(workspaceRoot, vertical, names);
   return {

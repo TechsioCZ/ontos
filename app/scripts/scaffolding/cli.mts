@@ -100,6 +100,7 @@ const RESULT_SCHEMA_FLAG = 'result-schema';
 const LEGAL_ENTITY_SCOPE_FLAG = 'legal-entity-scope';
 const REQUEST_FILTERS_FLAG = 'request-filters';
 const ROUTE_GROUP_FLAG = 'route-group';
+const PUBLIC_ENDPOINTS_FLAG = 'public-endpoints';
 const ACCESS_RISK_FLAG = 'access-risk';
 const ACCESS_SELECTORS_FLAG = 'access-selectors';
 const ACCESS_WORKLOAD_FLAG = 'access-workload';
@@ -198,6 +199,7 @@ interface ParsedScaffoldFlags {
   readonly producer: string | undefined;
   readonly proposalOnly: boolean;
   readonly provider: string | undefined;
+  readonly publicEndpoints: string | undefined;
   readonly requestFilters: string | undefined;
   readonly requestServices: string | undefined;
   readonly resource: string | undefined;
@@ -717,15 +719,16 @@ Options:
       }),
   }),
   'channel-ingress': defineCommand({
-    flags: ['channels', 'endpoints', ROUTE_GROUP_FLAG, 'vertical'],
+    flags: ['channels', 'endpoints', PUBLIC_ENDPOINTS_FLAG, ROUTE_GROUP_FLAG, 'vertical'],
     generator: channelIngressGenerator,
     help: `Usage: pnpm scaffold:channel-ingress -- --vertical <vertical> --route-group <slug> --channels <B2C[,B2B]>
-  [--endpoints <name=METHOD:path[,..]>]
+  [--endpoints <name=METHOD:path[,..]> | --public-endpoints <name=GET:path[,..]>]
 
 Generate one route group of a channel edge: its contract in <vertical>-contracts, its handlers, once the gateway
 adapter, and the mounted API, manifest and registration entries. Every route must already be declared in
-api/ingress/channel-routes.ts. Without --endpoints the group is one public read; with it, customer routes behind the
-session handoff: all GET (customerRead) or all POST/PUT (customerAction).
+api/ingress/channel-routes.ts. Without an endpoint list the group is one public read. --endpoints publishes customer
+routes behind the session handoff: all GET (customerRead) or all POST/PUT (customerAction). --public-endpoints
+publishes public GET reads (publicRead) with path and query selectors.
 
 Required flags:
   --vertical <vertical>   Existing generated api-only vertical folder (lower-kebab-case)
@@ -735,6 +738,7 @@ Required flags:
 Options:
   --endpoints <list>      Comma-separated name=METHOD:path, path after /storefront/v1/ with :selectors,
                           published as <slug>.<name>
+  --public-endpoints <l>  The same list form for public GET reads; excludes --endpoints
   --help                  Show this help without writing
 `,
     requiredFlags: ['channels', ROUTE_GROUP_FLAG, 'vertical'],
@@ -742,6 +746,7 @@ Options:
       Effect.succeed({
         channels: (flags.channels ?? '').split(','),
         endpoints: flags.endpoints === undefined ? [] : flags.endpoints.split(','),
+        publicEndpoints: flags.publicEndpoints === undefined ? [] : flags.publicEndpoints.split(','),
         routeGroup: flags.routeGroup ?? '',
         vertical: flags.vertical ?? '',
       }),
@@ -1263,6 +1268,7 @@ const parseFlags = (
       producer: parsed.get('producer'),
       proposalOnly,
       provider: parsed.get('provider'),
+      publicEndpoints: parsed.get(PUBLIC_ENDPOINTS_FLAG),
       requestFilters: parsed.get(REQUEST_FILTERS_FLAG),
       requestServices: parsed.get(REQUEST_SERVICES_FLAG),
       resource: parsed.get('resource'),
@@ -1329,6 +1335,7 @@ const cliFlags = {
   producer: optionalTextFlag('producer'),
   proposalOnly: Flag.Boolean(PROPOSAL_ONLY_FLAG).pipe(Flag.withDefault(false)),
   provider: optionalTextFlag('provider'),
+  publicEndpoints: optionalTextFlag(PUBLIC_ENDPOINTS_FLAG),
   requestFilters: optionalTextFlag(REQUEST_FILTERS_FLAG),
   requestServices: optionalTextFlag(REQUEST_SERVICES_FLAG),
   resource: optionalTextFlag('resource'),

@@ -106,11 +106,12 @@ export interface ChannelIngressEndpoint {
 }
 
 export interface ChannelIngressGroupNames {
+  readonly access: 'customer' | 'public';
   readonly apiRoot: string;
   readonly camel: string;
   readonly channels: readonly string[];
   readonly contractsPackage: string;
-  /** Customer endpoints; none generates the one public read of the group. */
+  /** Customer or public endpoints; none generates the one public read of the group. */
   readonly endpoints: readonly ChannelIngressEndpoint[];
   readonly group: string;
   readonly moduleId: string;
@@ -120,7 +121,7 @@ export interface ChannelIngressGroupNames {
 /** The request context and boundary tag are part of the public contract package; the adapter implements them. */
 export const renderChannelRequestContract = (
   appId: string,
-): string => `${channelBoundaryContractHeader(appId)}import { Context } from 'effect';
+): string => `${channelBoundaryContractHeader(appId)}import { Context, Schema } from 'effect';
 import type { Effect, Redacted } from 'effect';
 
 import type { StorefrontProblem, StorefrontProblemCause } from './problems.ts';
@@ -132,6 +133,13 @@ export interface StorefrontOwnerDelegation {
   readonly authorization: Redacted.Redacted;
   readonly compositionRevision: string;
 }
+
+/**
+ * The scope of the storefront workload's credential: \`subject\` keeps the token's Selling Legal Entity and Storefront;
+ * \`tenant\` is only for an owner operation that forbids a Legal Entity, and drops both.
+ */
+export const StorefrontDelegationScopeSchema = Schema.Literals(['subject', 'tenant']);
+export type StorefrontDelegationScope = typeof StorefrontDelegationScopeSchema.Type;
 
 /** The proven customer of one request: a fresh single-use credential of that customer per owner call. */
 export interface StorefrontCustomerAccess {
@@ -156,7 +164,10 @@ export class StorefrontChannelRequest extends Context.Service<
     /** Present only for an admitted customer route, after the presented session was proven. */
     readonly customer?: StorefrontCustomerAccess;
     /** A fresh credential for the storefront workload at one owner; refused as a public problem. */
-    readonly delegate: (audience: string) => Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>;
+    readonly delegate: (
+      audience: string,
+      legalEntityScope?: StorefrontDelegationScope,
+    ) => Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>;
     /** The declared public answer of a refusal. */
     readonly refuse: (cause: StorefrontProblemCause) => Effect.Effect<never, StorefrontProblem>;
     readonly sellingLegalEntityId: string;
@@ -288,7 +299,7 @@ const selectorsOf = (path: string): readonly string[] =>
 
 const isChange = ({ method }: ChannelIngressEndpoint): boolean => method !== 'GET';
 
-const renderCustomerSchemas = (names: ChannelIngressGroupNames, endpoint: ChannelIngressEndpoint): string => {
+const renderEndpointSchemas = (names: ChannelIngressGroupNames, endpoint: ChannelIngressEndpoint): string => {
   const prefix = `Storefront${names.pascal}${pascalOf(endpoint.name)}`;
   const selectors = selectorsOf(endpoint.path);
   const params =
@@ -298,24 +309,32 @@ const renderCustomerSchemas = (names: ChannelIngressGroupNames, endpoint: Channe
 ${selectors.map((selector) => `  ${selector}: selector,`).join('\n')}
 });
 `;
+  const query =
+    names.access === 'public'
+      ? `/** The accepted query selectors; an undeclared one is refused. */
+export const ${prefix}QuerySchema = Schema.Struct({});
+export type ${prefix}Query = typeof ${prefix}QuerySchema.Type;
+`
+      : '';
   const request = isChange(endpoint)
     ? `/** The change the client may state; owner references are built from the token and the path. */
 export const ${prefix}RequestSchema = Schema.Struct({});
 export type ${prefix}Request = typeof ${prefix}RequestSchema.Type;
 `
     : '';
-  return `${params}${request}/** The public answer: declare allowlisted fields here, never an owner schema. */
+  return `${params}${query}${request}/** The public answer: declare allowlisted fields here, never an owner schema. */
 export const ${prefix}ResponseSchema = Schema.Struct({});
 export type ${prefix}Response = typeof ${prefix}ResponseSchema.Type;
 `;
 };
 
-const renderCustomerEndpoint = (names: ChannelIngressGroupNames, endpoint: ChannelIngressEndpoint): string => {
+const renderEndpoint = (names: ChannelIngressGroupNames, endpoint: ChannelIngressEndpoint): string => {
   const prefix = `Storefront${names.pascal}${pascalOf(endpoint.name)}`;
   const members = [
     'error: storefrontProblemSchemas,',
     ...(selectorsOf(endpoint.path).length === 0 ? [] : [`params: ${prefix}ParamsSchema,`]),
     ...(isChange(endpoint) ? [`payload: ${prefix}RequestSchema,`] : []),
+    ...(names.access === 'public' ? [`query: ${prefix}QuerySchema,`] : []),
     `success: ${prefix}ResponseSchema,`,
   ];
   return `    .add(
@@ -325,7 +344,7 @@ ${members.map((member) => `        ${member}`).join('\n')}
     )`;
 };
 
-export const renderCustomerIngressContract = (names: ChannelIngressGroupNames): string => {
+export const renderEndpointIngressContract = (names: ChannelIngressGroupNames): string => {
   const selectors = names.endpoints.some((endpoint) => selectorsOf(endpoint.path).length > 0)
     ? `/** A public identifier is a selector the owner checks; it grants nothing. */
 const selector = Schema.String.check(Schema.isUUID());
@@ -338,22 +357,40 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
-${selectors}${names.endpoints.map((endpoint) => renderCustomerSchemas(names, endpoint)).join('\n')}
+${selectors}${names.endpoints.map((endpoint) => renderEndpointSchemas(names, endpoint)).join('\n')}
 export const ${names.pascal}ChannelApi = HttpApi.make('${names.pascal}ChannelApi').add(
   HttpApiGroup.make('${names.group}')
-${names.endpoints.map((endpoint) => renderCustomerEndpoint(names, endpoint)).join('\n')}
+${names.endpoints.map((endpoint) => renderEndpoint(names, endpoint)).join('\n')}
     .middleware(StorefrontChannelBoundary),
 );
 `;
 };
 
-export const renderCustomerIngressHandlers = (names: ChannelIngressGroupNames): string => {
+/** What one generated group of endpoints is handled with; all endpoints of a group share it. */
+const handlerFormOf = (names: ChannelIngressGroupNames) => {
+  if (names.access === 'public') {
+    return {
+      channel: 'StorefrontChannelRequestContext',
+      form: 'publicRead',
+      guidance:
+        "/** Call the owning modules through their contract packages with one `delegate` credential per attempt. */\n/** An owner operation that forbids a Legal Entity takes `delegate(audience, 'tenant')`. */",
+      refusal: "{ code: 'AUTHORIZATION_UNAVAILABLE' }",
+    };
+  }
   const change = names.endpoints.some((endpoint) => isChange(endpoint));
-  const form = change ? 'customerAction' : 'customerRead';
-  const channel = change ? 'StorefrontChangeChannelContext' : 'StorefrontCustomerChannelContext';
-  const refusal = change
-    ? "{ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 }"
-    : "{ code: 'CUSTOMER_DATA_UNAVAILABLE' }";
+  return {
+    channel: change ? 'StorefrontChangeChannelContext' : 'StorefrontCustomerChannelContext',
+    form: change ? 'customerAction' : 'customerRead',
+    guidance:
+      '/** Call the owning module through its contract package with one `customer.delegate` credential per attempt. */',
+    refusal: change
+      ? "{ code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 }"
+      : "{ code: 'CUSTOMER_DATA_UNAVAILABLE' }",
+  };
+};
+
+export const renderEndpointIngressHandlers = (names: ChannelIngressGroupNames): string => {
+  const { channel, form, guidance, refusal } = handlerFormOf(names);
   const channels = names.channels.map((value) => `'${value}'`).join(', ');
   const loaders = names.endpoints
     .map(
@@ -378,14 +415,14 @@ import { ${names.apiRoot} } from '../../shared/api.ts';
 import { ${form}, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 
 export const ${names.camel}ChannelEntrypoint = defineTenantModuleEntrypoint({
-  access: '${change ? 'write' : 'read'}',
+  access: '${form === 'customerAction' ? 'write' : 'read'}',
   authorization: { kind: 'authenticated_principal' },
   entrypointKey: '${names.moduleId}.api.${names.group}',
   moduleKey: '${names.moduleId}',
   role: 'api',
 });
 
-/** Call the owning module through its contract package with one \`customer.delegate\` credential per attempt. */
+${guidance}
 ${loaders}
 export const ${names.camel}ChannelIngressLive = HttpApiBuilder.group(${names.apiRoot}, '${names.group}', (handlers) =>
   handlers

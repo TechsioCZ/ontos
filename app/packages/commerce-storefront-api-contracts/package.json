@@ -17,7 +17,8 @@
     "./retail-address": "./src/retail-address.ts",
     "./retail-profile": "./src/retail-profile.ts",
     "./retail-address-book": "./src/retail-address-book.ts",
-    "./me": "./src/me.ts"
+    "./me": "./src/me.ts",
+    "./products": "./src/products.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

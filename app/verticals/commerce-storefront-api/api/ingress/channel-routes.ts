@@ -50,6 +50,11 @@ const paymentTerms = [
   'payment.term-catalog.api.current-payment-terms',
 ] as const;
 
+const catalogProductPage = 'commerce.catalog.api.customer-product-page';
+const catalogProductDetail = 'commerce.catalog.api.customer-product-detail';
+const productListing = 'commerce.assortment.api.storefront-product-listing';
+const productVisibility = 'commerce.assortment.api.storefront-product-visibility';
+
 /** The routes the design marks publishable; blocked and deferred operations have no entry. */
 export const channelRoutes = {
   'context.read': {
@@ -74,6 +79,18 @@ export const channelRoutes = {
   'counterparty.profile.read': counterpartyRead(profileRead),
   /** Retail only: Counterparty subjects have no owner answer yet (#328). */
   'me.read': customerRoute(retailOnly, 'customerRead'),
+  /** Retail only: anonymous Assortment visibility is decided for B2C (#701). Assortment answers before Catalog. */
+  'products.detail': {
+    channels: retailOnly,
+    form: 'publicRead',
+    ownerCalls: [currentApplication, productVisibility, catalogProductDetail],
+  },
+  /** One Catalog page of candidates, of which Assortment names the disclosable ones. */
+  'products.list': {
+    channels: retailOnly,
+    form: 'publicRead',
+    ownerCalls: [currentApplication, catalogProductPage, productListing],
+  },
   'retail-address-book.add': retailAddressChange('add-saved-address'),
   'retail-address-book.clear-default-billing': retailAddressChange('clear-default-billing-address'),
   'retail-address-book.clear-default-delivery': retailAddressChange('clear-default-delivery-destination'),

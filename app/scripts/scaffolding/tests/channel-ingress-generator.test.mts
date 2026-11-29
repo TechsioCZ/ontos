@@ -95,7 +95,8 @@ const writePristineVertical = Effect.fn(function* writePristineVertical(root: st
   const contractsManifest = (yield* read(`${contractsPath}/package.json`))
     .split('\n')
     .filter(
-      (line) => !/"\.\/(?:channel-boundary|channel-request|context|retail-profile|retail-address-book)"/u.test(line),
+      (line) =>
+        !/"\.\/(?:channel-boundary|channel-request|context|products|retail-profile|retail-address-book)"/u.test(line),
     )
     .join('\n')
     // Removing the last export leaves the one before it with a trailing comma.
@@ -133,6 +134,7 @@ const linkDependencies = Effect.fn(function* linkDependencies(root: string) {
   yield* link(path.join(appRoot, 'node_modules', '@types', 'node'), '@types/node');
   yield* link(path.join(appRoot, 'node_modules', '@effect', 'platform-node'), '@effect/platform-node');
   for (const name of [
+    'assortment-storefront-contracts',
     'commerce-customer-context-contracts',
     'core-runtime',
     'gateway-principal-verifier',
@@ -475,6 +477,62 @@ it.live(
       }),
     ),
   { timeout: 240_000 },
+);
+
+const publicFlag = '--public-endpoints';
+const productArguments = [
+  ...request(slug, 'products', 'B2C'),
+  publicFlag,
+  'list=GET:products,detail=GET:products/:productId',
+];
+
+it.live(
+  'channel ingress generates public reads with path and query selectors and no customer session',
+  () =>
+    withFixture(
+      Effect.fn(function* publicRoutes(root) {
+        yield* scaffold(root, contextArguments);
+        yield* scaffold(root, productArguments);
+        const file = (relative: string) =>
+          Effect.promise(async () => await readFile(path.join(root, relative), 'utf-8'));
+
+        const handlers = yield* file(`${ingressPath}/products-ingress.ts`);
+        expect(handlers).toContain(readAccess);
+        expect(handlers).toContain("publicRead({ channels: ['B2C'], routeKey: 'products.list' }");
+        expect(handlers).toContain("publicRead({ channels: ['B2C'], routeKey: 'products.detail' }");
+        expect(handlers).not.toContain('customer');
+        const contract = yield* file(`${contractsPath}/src/products.ts`);
+        expect(contract).toContain("HttpApiEndpoint.get('detail', '/storefront/v1/products/:productId'");
+        expect(contract).toContain('productId: selector,');
+        expect(contract).toContain('query: StorefrontProductsListQuerySchema,');
+        // The adapter delegates at Tenant scope for an owner that forbids a Legal Entity.
+        expect(yield* file(`${ingressPath}/channel-gateway.ts`)).toContain(
+          "legalEntityScope: StorefrontDelegationScope = 'subject'",
+        );
+        const sources = new Map(Object.entries(yield* snapshotTree(root, ignored)));
+        expect(channelIngressViolations(sources, verticalPath, slug)).toEqual([]);
+        yield* typecheckGenerated(root);
+      }),
+    ),
+  { timeout: 240_000 },
+);
+
+it.live('channel ingress refuses a public change or a group with both endpoint lists without writing', () =>
+  withFixture(
+    Effect.fn(function* refusesPublicEndpoints(root) {
+      yield* scaffold(root, contextArguments);
+      const before = yield* snapshotTree(root, ignored);
+      const cases = [
+        [[publicFlag, 'list=POST:products'], /public endpoint is a GET read/u],
+        [[publicFlag, 'list=GET:products', endpointsFlag, 'detail=GET:products/:productId'], /either/u],
+        [[publicFlag, 'other=GET:products'], /must declare 'products\.other'/u],
+      ] as const;
+      for (const [flags, expected] of cases) {
+        expect(yield* refusal(scaffold(root, [...request(slug, 'products', 'B2C'), ...flags]))).toMatch(expected);
+        expect(yield* snapshotTree(root, ignored)).toEqual(before);
+      }
+    }),
+  ),
 );
 
 it.live('channel ingress refuses undeclared, mixed or unsafe customer endpoints without writing', () =>

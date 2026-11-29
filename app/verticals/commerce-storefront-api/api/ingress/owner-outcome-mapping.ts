@@ -1,3 +1,5 @@
+import type { StorefrontProductListingResponse } from '@app/assortment-storefront-contracts/storefront-product-listing';
+import type { StorefrontProductVisibilityResponse } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import type { StorefrontNoticeCode, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { ActionCoreError } from '@app/core-runtime';
 import type { CurrentPricingDecisionResponse } from '@app/pricing-contracts/current-pricing-decision';
@@ -5,9 +7,9 @@ import { Match, Option, Schema, Struct } from 'effect';
 
 /**
  * Pure mappings from owner outcomes to public codes. Inputs are matched by name against closed
- * tables, so an answer this build does not know is never a success. Assortment and Availability
- * publish no contract package yet, so their vocabulary is restated here and everything outside it
- * is unverifiable.
+ * tables, so an answer this build does not know is never a success. Availability publishes no
+ * contract package yet, so its vocabulary is restated here and everything outside it is
+ * unverifiable.
  */
 type OptionalComponent =
   | { readonly status: 'RESOLVED' }
@@ -59,32 +61,17 @@ export const mapAvailabilityDecision = (decision?: AvailabilityDecisionFacts): A
   );
 };
 
-type ProductAdmission =
-  | { readonly admitted: true }
-  | { readonly admitted: false; readonly cause: StorefrontProblemCause };
+type VisibilityRefusal = Exclude<
+  StorefrontProductListingResponse['outcome'] | StorefrontProductVisibilityResponse['outcome'],
+  'DISCLOSABLE' | 'EVALUATED'
+>;
 
-const admitted: ProductAdmission = { admitted: true };
-const refused = (cause: StorefrontProblemCause): ProductAdmission => ({ admitted: false, cause });
-/** One answer for a hidden and an absent product, so that neither reveals which it was. */
-const notFoundOrVisible = refused({ code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' });
-
-/**
- * Assortment visibility is asked before Catalog. Only `ELIGIBLE` continues; Catalog is not consulted
- * otherwise, so its answer cannot distinguish an existing hidden product.
- */
-export const mapAssortmentVisibility = (outcome: string): ProductAdmission => {
-  if (outcome === 'ELIGIBLE') {
-    return admitted;
-  }
-  return outcome === 'INELIGIBLE' ? notFoundOrVisible : refused({ code: 'ASSORTMENT_VERIFICATION_UNAVAILABLE' });
-};
-
-export const mapCatalogProductPresence = (presence: string): ProductAdmission => {
-  if (presence === 'FOUND') {
-    return admitted;
-  }
-  return presence === 'ABSENT' ? notFoundOrVisible : refused({ code: 'PRODUCT_DATA_UNAVAILABLE' });
-};
+/** What an Assortment answer that discloses nothing means publicly. A hidden and an absent Product are one answer. */
+export const productVisibilityRefusals = {
+  MARKET_SELECTION_REQUIRED: { code: 'MARKET_SELECTION_REQUIRED' },
+  MARKET_UNAVAILABLE: { code: 'MARKET_UNAVAILABLE_FOR_SELECTION' },
+  NOT_DISCLOSABLE: { code: 'PRODUCT_NOT_FOUND_OR_VISIBLE' },
+} as const satisfies Record<VisibilityRefusal, StorefrontProblemCause>;
 
 const unconfirmed: StorefrontProblemCause = { code: 'ACTION_COMMIT_UNCONFIRMED' };
 const permissionDenied: StorefrontProblemCause = { code: 'ACTION_PERMISSION_DENIED' };
@@ -334,3 +321,26 @@ export const mapOwnerChangeFailure = <Failure>(failure: Failure): StorefrontProb
   }
   return mapOwnerActionProblem({ category, code, retryable }, 'other');
 };
+
+/** The refusals of a Product owner read that mean the same at every owner; anything else leaves the fact unknown. */
+const productStatusCauses = new Map<number, StorefrontProblemCause>([
+  [400, { code: 'REQUEST_INVALID' }],
+  [403, { code: 'STOREFRONT_NOT_PERMITTED' }],
+  [429, { code: 'REQUEST_LIMIT_EXCEEDED' }],
+]);
+
+const productReadCause = <Failure>(failure: Failure, otherwise: StorefrontProblemCause): StorefrontProblemCause =>
+  (isStatusProblem(failure) ? productStatusCauses.get(failure.status) : undefined) ?? otherwise;
+
+/** Visibility that Assortment did not verify is unavailable, never hidden and never visible. */
+export const mapAssortmentReadFailure = <Failure>(failure: Failure): StorefrontProblemCause =>
+  productReadCause(failure, { code: 'ASSORTMENT_VERIFICATION_UNAVAILABLE' });
+
+export const mapCatalogProductPageFailure = <Failure>(failure: Failure): StorefrontProblemCause =>
+  productReadCause(failure, { code: 'PRODUCT_DATA_UNAVAILABLE' });
+
+/** Catalog's not-found, asked only for a disclosable Product, is the same public answer as a hidden one. */
+export const mapCatalogProductDetailFailure = <Failure>(failure: Failure): StorefrontProblemCause =>
+  isStatusProblem(failure) && failure.status === 404
+    ? productVisibilityRefusals.NOT_DISCLOSABLE
+    : mapCatalogProductPageFailure(failure);

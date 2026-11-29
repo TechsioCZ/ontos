@@ -37,7 +37,13 @@ export const StorefrontNoticesSchema = Schema.Array(StorefrontNoticeSchema).chec
   ),
 );
 
-export const storefrontNotice = (code: StorefrontNoticeCode) => {
-  const { component, messageKey, retryable, severity } = storefrontNoticeCatalogue[code];
+type NoticeFacts<Code extends StorefrontNoticeCode> = { readonly code: Code } & Pick<
+  (typeof storefrontNoticeCatalogue)[Code],
+  'component' | 'messageKey' | 'retryable' | 'severity'
+>;
+
+export const storefrontNotice = <const Code extends StorefrontNoticeCode>(code: Code): NoticeFacts<Code> => {
+  const entry: (typeof storefrontNoticeCatalogue)[Code] = storefrontNoticeCatalogue[code];
+  const { component, messageKey, retryable, severity } = entry;
   return { code, component, messageKey, retryable, severity };
 };
