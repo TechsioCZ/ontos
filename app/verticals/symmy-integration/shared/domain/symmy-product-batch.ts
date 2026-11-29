@@ -1,3 +1,4 @@
+import { ConfirmGtinPayloadSchema } from '@app/catalog/api/confirm-gtin-action';
 import { SetVariantLocalizedFactsPayloadSchema } from '@app/catalog/api/set-variant-localized-facts-action';
 import { ProductDescriptionSchema, ProductNameSchema } from '@app/catalog/domain/product';
 import { ProductCategoryRefSchema } from '@app/catalog/resources/product-category';
@@ -67,6 +68,12 @@ const SymmyProductPriceSchema = Schema.Struct({
 });
 
 const SymmyProductVariantSchema = Schema.Struct({
+  gtin: Schema.optionalKey(
+    Schema.Struct({
+      code: ConfirmGtinPayloadSchema.fields.code,
+      effectiveAt: ConfirmGtinPayloadSchema.fields.effectiveAt,
+    }),
+  ),
   identifier: Schema.optionalKey(
     Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: identifierValue }),
   ),
@@ -106,6 +113,7 @@ interface SizedProduct {
   readonly categories?: readonly unknown[] | undefined;
   readonly lifecycle?: 'DRAFT' | 'ACTIVE' | 'RETIRED' | undefined;
   readonly variants: readonly {
+    readonly gtin?: unknown;
     readonly localized?: readonly unknown[] | undefined;
     readonly prices?: readonly unknown[] | undefined;
   }[];
@@ -119,7 +127,10 @@ interface SizedProduct {
 export const symmyProductPlanSize = ({ categories, lifecycle, variants }: SizedProduct) => {
   const texts = variants.reduce((total, variant) => total + (variant.localized?.length ?? 0), 0);
   const prices = variants.reduce((total, variant) => total + (variant.prices?.length ?? 0), 0);
-  const variantItems = variants.filter((variant, index) => index > 0 || (variant.localized?.length ?? 0) > 0).length;
+  const gtins = variants.filter((variant) => variant.gtin !== undefined).length;
+  const variantItems = variants.filter(
+    (variant, index) => index > 0 || (variant.localized?.length ?? 0) > 0 || variant.gtin !== undefined,
+  ).length;
   return {
     effects:
       1 +
@@ -127,6 +138,7 @@ export const symmyProductPlanSize = ({ categories, lifecycle, variants }: SizedP
       (lifecycle === 'ACTIVE' || lifecycle === 'RETIRED' ? 1 : 0) +
       (variants.length - 1) +
       texts +
+      gtins +
       prices,
     items: 1 + variantItems + prices,
   };
@@ -153,6 +165,7 @@ export const SymmyProductPlanSizeSchema = Schema.Array(
     lifecycle: Schema.optionalKey(ProductLifecycleSchema),
     variants: Schema.Array(
       Schema.Struct({
+        gtin: Schema.optionalKey(Schema.Unknown),
         localized: Schema.optionalKey(Schema.Array(Schema.Unknown)),
         prices: Schema.optionalKey(Schema.Array(Schema.Unknown)),
       }),

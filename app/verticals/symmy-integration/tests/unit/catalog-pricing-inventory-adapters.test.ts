@@ -2298,7 +2298,122 @@ const resolvedIntentOf = (resolved: SymmyPinnedEffect | undefined) => ({
   tag: resolved?.intent?._tag,
 });
 
+const gtinEffectOf = () => {
+  const planned = dependentEffect(
+    {
+      _tag: 'ConfirmVariantGtin',
+      payload: {
+        attributionEvidenceRef: 'symmy-product:key:0',
+        code: '4006381333931',
+        effectiveAt: '2026-01-01T00:00:00.000Z',
+        reason: 'Symmy product import',
+      },
+    },
+    { entrypointKey: 'commerce.catalog.confirm-gtin', moduleId: 'commerce.catalog', schemaVersion: '1' },
+  );
+  return Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...planned,
+    effectKey: 'variant-gtin',
+    itemId: '10000000-0000-4000-8000-000000000073',
+    ref: {
+      ...planned.ref,
+      effectId: '10000000-0000-4000-8000-000000000074',
+      occurrence: {
+        ...planned.ref.occurrence,
+        record: { ...planned.ref.occurrence.record, entityKind: 'VARIANT' },
+      },
+    },
+  });
+};
+const gtinPlan = (selected: SymmyPinnedEffect) =>
+  Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+    items: [
+      { effects: [effect], itemId: effect.itemId, itemKey: 'product-item' },
+      { effects: [selected], itemId: selected.itemId, itemKey: 'gtin-item' },
+    ],
+  });
+
+const resolvedGtinIntentOf = (resolved: SymmyPinnedEffect) =>
+  Match.value(Schema.decodeUnknownSync(SymmyCatalogPricingInventoryIntentSchema)(resolved.intent)).pipe(
+    Match.tag('CatalogConfirmGtin', (intent) => intent),
+    Match.orElse(() => assert.fail('The admitted GTIN must resolve to its native Catalog command')),
+  );
+
 describe('Symmy commands on the Product the same job creates', () => {
+  it.effect('resolves a GTIN from the actual initial Variant receipt and requires company context', () => {
+    const selected = gtinEffectOf();
+    const h = harness(false, selected);
+    return h.provide(
+      Effect.gen(function* resolvesGtin() {
+        const adapter = yield* h.adapter;
+        const outcome = yield* adapter.execute({
+          ...h.input,
+          acceptedPlan: gtinPlan(selected),
+          dependencies: [parentState],
+        });
+        const [resolved] = h.resolvedEffects;
+        assert.isDefined(resolved);
+        const native = resolvedGtinIntentOf(resolved);
+        expect({ payload: native.payload, productRef: native.productRef }).toMatchObject({
+          payload: {
+            expectedRevision: 0,
+            target: { kind: 'VARIANT', tenantId: variantRef.tenantId, variantId: variantRef.resourceId },
+          },
+          productRef,
+        });
+        expect(outcome).toEqual({ owner: 'commerce.catalog', reason: 'missing_context', status: 'unsupported' });
+        expect(h.requests).toHaveLength(0);
+      }),
+    );
+  });
+
+  it.effect('refuses a resumed GTIN that differs from the accepted plan before any owner call', () => {
+    const selected = gtinEffectOf();
+    const acceptedPlan = gtinPlan(selected);
+    const h = harness(false, selected);
+    return h.provide(
+      Effect.gen(function* refusesChangedGtin() {
+        const adapter = yield* h.adapter;
+        yield* adapter.execute({ ...h.input, acceptedPlan, dependencies: [parentState] });
+        const [resolved] = h.resolvedEffects;
+        assert.isDefined(resolved);
+        const native = resolvedGtinIntentOf(resolved);
+        const proof = yield* originalProof({
+          ...h.input,
+          acceptedPlan,
+          dependencies: [parentState],
+          effect: resolved,
+          legalEntityId,
+        });
+        for (const payload of [
+          { ...native.payload, code: '96385074' },
+          { ...native.payload, effectiveAt: '2026-02-01T00:00:00.000Z' },
+          { ...native.payload, attributionEvidenceRef: 'different-evidence' },
+          { ...native.payload, reason: 'A different admitted reason' },
+        ]) {
+          const changed = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+            ...resolved,
+            intent: { ...native, payload },
+          });
+          let invocationReads = 0;
+          const input = {
+            ...proof,
+            effect: changed,
+            readOriginalActionInvocation: () =>
+              Effect.sync(() => {
+                invocationReads += 1;
+              }).pipe(Effect.andThen(Effect.fail(symmyJobWorkerUnavailable()))),
+          };
+          const before = h.requests.length;
+          expect(Exit.isFailure(yield* Effect.exit(adapter.execute(input)))).toBe(true);
+          expect(h.requests).toHaveLength(before);
+          expect(Exit.isFailure(yield* Effect.exit(adapter.recover(input)))).toBe(true);
+          expect(invocationReads).toBe(0);
+          expect(h.requests).toHaveLength(before);
+        }
+      }),
+    );
+  });
   it.effect('resolves a lifecycle update to the Product of the settled create receipt before any native write', () =>
     Effect.gen(function* resolvesUpdate() {
       const { h } = yield* resolutionOf(updateEffectOf(), [parentState]);

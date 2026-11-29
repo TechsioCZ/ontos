@@ -36,10 +36,7 @@ const unsupportedGroups = (product: Product): readonly SymmyProductHintKind[] =>
       filled(product.localized) ||
         product.sku !== undefined ||
         product.gtin !== undefined ||
-        variants.some(
-          ({ gtin, localized, sku }) =>
-            sku !== undefined || gtin !== undefined || (localized ?? []).some((text) => !hasText(text)),
-        ),
+        variants.some(({ localized, sku }) => sku !== undefined || (localized ?? []).some((text) => !hasText(text))),
     ],
     [
       'ClassificationHint',
@@ -82,6 +79,9 @@ const mapVariant = (variant: Variant, tenantId: string): VariantRow => {
   };
   if (variant.identifier !== undefined) {
     mapped.identifier = variant.identifier;
+  }
+  if (variant.gtin !== undefined) {
+    mapped.gtin = { code: variant.gtin.code, effectiveAt: DateTime.formatIso(variant.gtin.effectiveAt) };
   }
   return mapped;
 };

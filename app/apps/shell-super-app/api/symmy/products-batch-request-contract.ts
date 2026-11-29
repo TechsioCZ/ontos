@@ -91,6 +91,7 @@ const PriceSchema = Schema.Struct({
 
 const VariantSchema = Schema.Struct({
   attributes: Schema.optionalKey(Schema.Array(AttributeSchema)),
+  /** Exact Variant trade-item GTIN. Catalog requires an active Product and Variant and a company-scoped route. */
   gtin: Schema.optionalKey(GtinSchema),
   identifier: Schema.optionalKey(
     Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: text(300) }),
@@ -106,6 +107,7 @@ const SymmyProductSchema = Schema.Struct({
   brand: Schema.optionalKey(BrandSchema),
   categoryIds: Schema.optionalKey(Schema.Array(ProductCategoryRefSchema.fields.resourceId)),
   description: Schema.optionalKey(ProductDescriptionSchema),
+  /** Unsupported: Catalog has no Product GTIN target. Put an exact trade-item GTIN on its Variant instead. */
   gtin: Schema.optionalKey(GtinSchema),
   identifier: Schema.optionalKey(Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'erpId']), value: text(300) })),
   lifecycle: Schema.optionalKey(Schema.Literals(['DRAFT', 'ACTIVE', 'RETIRED'])),

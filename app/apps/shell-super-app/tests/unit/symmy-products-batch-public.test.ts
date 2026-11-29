@@ -130,10 +130,17 @@ describe('Symmy products batch public mapping', () => {
     expect(map([product({ categoryIds: [] })])[0]).toMatchObject({ categories: [], unsupported: [] });
   });
 
+  it('preserves a variant GTIN for its Catalog owner without an unsupported hint', () => {
+    const [row] = map([product({}, [{ gtin: { code: '4006381333931', effectiveAt: '2026-01-01T00:00:00Z' } }])]);
+    expect(row?.unsupported).toEqual([]);
+    expect(row?.variants[0]).toMatchObject({
+      gtin: { code: '4006381333931', effectiveAt: '2026-01-01T00:00:00.000Z' },
+    });
+  });
+
   it('reports the variant fields no intent writes, and drops a localized text that has no text', () => {
     const cases: readonly (readonly [string, Fields, readonly string[]])[] = [
       ['sku', { sku: 'CHAIR-RED' }, ['DescriptiveHint']],
-      ['gtin', { gtin: { code: '8590000000011', effectiveAt: '2026-01-01T00:00:00Z' } }, ['DescriptiveHint']],
       ['attributes', { attributes: [{ attributeDefinitionId: uuid('2') }] }, ['AttributeHint']],
       ['lifecycle ACTIVE', { lifecycle: 'ACTIVE' }, ['VariantUpdateHint']],
       ['lifecycle RETIRED', { lifecycle: 'RETIRED' }, ['VariantUpdateHint']],
