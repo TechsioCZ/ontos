@@ -3,8 +3,9 @@ import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Duration, Effect, Layer, Option, Schedule, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 
@@ -28,6 +29,8 @@ export const principalId = '00000000-0000-4000-8000-0000000000c1';
 type PostgresFailureInput = Parameters<typeof findPostgresFailure>[0];
 export const sqlStateOf = (failure: PostgresFailureInput) =>
   Option.match(findPostgresFailure(failure), { onNone: () => 'none', onSome: ({ code }) => code });
+
+const LOCK_NOT_AVAILABLE = '55P03';
 
 type RawTransaction = Parameters<
   Parameters<Effect.Success<ReturnType<typeof makeCoreDatabase>>['executor']['transaction']>[0]
@@ -79,7 +82,29 @@ export const makeContentDatabase = Effect.fn('ContentTest.database')(function* c
   const unscopedStatement = (statement: SQL) =>
     runtime.executor.transaction((raw) => raw.execute<ReturnedRow>(statement, 'objects'));
   const ownerStatement = (statement: SQL) => owner.executor.execute<ReturnedRow>(statement, 'objects');
-  return { inTenant, ownerStatement, runtimeStatement, unscopedStatement };
+  /**
+   * One statement as the table owner in a transaction that never commits, so a missing guard destroys nothing. It takes
+   * every table lock first and without waiting, trying again while another test writes, so it cannot deadlock.
+   */
+  const ownerAttempt = (statement: SQL) =>
+    owner.executor
+      .transaction((raw) =>
+        raw
+          .execute(
+            sql`lock table content.content, content.content_variant, content.content_revision, content.change_position,
+              content.content_change, content.publication_event, content.use_selection, content.selection_event,
+              content.external_host, content.external_host_event in access exclusive mode nowait`,
+          )
+          .pipe(Effect.andThen(raw.execute(statement)), Effect.andThen(Effect.fail('rolled-back' as const))),
+      )
+      .pipe(
+        Effect.retry({
+          schedule: Schedule.spaced(Duration.millis(20)),
+          times: 500,
+          while: (failure) => failure !== 'rolled-back' && sqlStateOf(failure) === LOCK_NOT_AVAILABLE,
+        }),
+      );
+  return { inTenant, ownerAttempt, ownerStatement, runtimeStatement, unscopedStatement };
 });
 
 export type ContentTestDatabase = Effect.Success<ReturnType<typeof makeContentDatabase>>;

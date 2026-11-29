@@ -1,8 +1,10 @@
-import { sql } from 'drizzle-orm';
+import { CONTENT_DOCUMENT_FORMAT_VERSION } from '@app/content-contracts/document';
+import { eq, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { Effect, Result } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { contentVariants, contents, useSelections } from '../../src/database/schema.ts';
+import { contentRevisions, contentVariants, contents, useSelections } from '../../src/database/schema.ts';
 import {
   makeContentDatabase,
   nativeServices,
@@ -82,9 +84,13 @@ describe('Content persistence on native PostgreSQL', () => {
             expect(yield* refusalOf(database.runtimeStatement(own.tenantId, remove)), name).toBe('42501');
             expect(yield* refusalOf(database.ownerStatement(rewrite)), name).toBe('55000');
             expect(yield* refusalOf(database.ownerStatement(remove)), name).toBe('55000');
+            const empty = sql`truncate ${table(name)} cascade`;
+            expect(yield* refusalOf(database.ownerAttempt(empty)), name).toBe('55000');
           }),
         { concurrency: 1, discard: true },
       );
+      // emptying a parent reaches the history below it
+      expect(yield* refusalOf(database.ownerAttempt(sql`truncate ${table('content')} cascade`))).toBe('55000');
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
@@ -182,6 +188,64 @@ describe('Content persistence on native PostgreSQL', () => {
       expect(yield* refusalOf(point('head_revision_id', foreign.revisionId))).toBe('23503');
       yield* point('head_revision_id', own.revisionId);
       yield* point('published_revision_id', own.revisionId);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('never lets a change position go back or disappear, whoever asks', () =>
+    Effect.gen(function* counter() {
+      const database = yield* makeContentDatabase();
+      const own = yield* seedTenant(database);
+      const positions = table('change_position');
+      const ofTenant = sql`where tenant_id = ${own.tenantId}`;
+      const rewind = sql`update ${positions} set position = position - 1 ${ofTenant}`;
+      expect(yield* refusalOf(database.runtimeStatement(own.tenantId, rewind))).toBe('55000');
+      expect(yield* refusalOf(database.ownerStatement(rewind))).toBe('55000');
+      expect(yield* refusalOf(database.ownerAttempt(sql`delete from ${positions} ${ofTenant}`))).toBe('55000');
+      expect(yield* refusalOf(database.ownerAttempt(sql`truncate ${positions}`))).toBe('55000');
+      yield* database.runtimeStatement(own.tenantId, sql`update ${positions} set position = position + 1 ${ofTenant}`);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('never lets a published variant become unpublished history or its publication version go back', () =>
+    Effect.gen(function* publication() {
+      const database = yield* makeContentDatabase();
+      const own = yield* seedTenant(database);
+      const rewrite = (assignment: SQL) =>
+        sql`update ${table('content_variant')} set ${assignment} where id = ${own.variantId}`;
+      const asRuntime = (assignment: SQL) => database.runtimeStatement(own.tenantId, rewrite(assignment));
+      const neverPublished = sql`publication_state = 'NEVER_PUBLISHED', publication_version = 0,
+        published_revision_id = null`;
+      const assertRefused = Effect.fn('ContentTest.assertRefused')(function* refusedFor(assignment: SQL) {
+        expect(yield* refusalOf(asRuntime(assignment))).toBe('55000');
+        expect(yield* refusalOf(database.ownerStatement(rewrite(assignment)))).toBe('55000');
+      });
+      yield* asRuntime(
+        sql`publication_state = 'PUBLISHED', publication_version = 2, published_revision_id = ${own.revisionId}`,
+      );
+      yield* assertRefused(neverPublished);
+      yield* assertRefused(sql`publication_version = 1`);
+      yield* asRuntime(sql`publication_state = 'WITHDRAWN', publication_version = 3, published_revision_id = null`);
+      yield* assertRefused(neverPublished);
+      yield* assertRefused(sql`publication_version = 2`);
+      // moving forward, and rewriting the head alone, stay possible
+      yield* asRuntime(sql`head_revision_id = ${own.revisionId}`);
+      yield* asRuntime(
+        sql`publication_state = 'PUBLISHED', publication_version = 4, published_revision_id = ${own.revisionId}`,
+      );
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('records the format of a revision document, by default the current one', () =>
+    Effect.gen(function* formatVersion() {
+      const database = yield* makeContentDatabase();
+      const own = yield* seedTenant(database);
+      const stored = yield* database.inTenant(own.tenantId, (transaction) =>
+        transaction
+          .select({ documentFormatVersion: contentRevisions.documentFormatVersion })
+          .from(contentRevisions)
+          .where(eq(contentRevisions.id, own.revisionId)),
+      );
+      expect(stored).toEqual([{ documentFormatVersion: CONTENT_DOCUMENT_FORMAT_VERSION }]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

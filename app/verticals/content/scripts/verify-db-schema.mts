@@ -40,6 +40,25 @@ const APPEND_ONLY_TABLES = [
 
 const NULL_SAFE_KEYS = ['content_variant_scope_uk', 'use_selection_key_uk'] as const;
 
+/** The two foreign keys typed Drizzle cannot declare, because a variant and its revisions reference each other. */
+const POINTER_FOREIGN_KEYS = ['head', 'published'].map(
+  (pointer) =>
+    `content_variant.content_variant_${pointer}_fk FOREIGN KEY (tenant_id, id, ${pointer}_revision_id) REFERENCES content.content_revision(tenant_id, variant_id, id) ON DELETE RESTRICT`,
+);
+
+const appendOnly = (table: string) => [
+  `CREATE TRIGGER ${table}_append_only BEFORE DELETE OR UPDATE ON content.${table} FOR EACH ROW EXECUTE FUNCTION content.reject_immutable_mutation()`,
+  `CREATE TRIGGER ${table}_no_truncate BEFORE TRUNCATE ON content.${table} FOR EACH STATEMENT EXECUTE FUNCTION content.reject_immutable_mutation()`,
+];
+
+/** The only triggers, each exactly as PostgreSQL prints it. */
+const TRIGGERS = [
+  ...APPEND_ONLY_TABLES.flatMap(appendOnly),
+  'CREATE TRIGGER change_position_forward_only BEFORE UPDATE ON content.change_position FOR EACH ROW WHEN ((new."position" < old."position")) EXECUTE FUNCTION content.reject_backward_change()',
+  'CREATE TRIGGER change_position_no_removal BEFORE DELETE OR TRUNCATE ON content.change_position FOR EACH STATEMENT EXECUTE FUNCTION content.reject_backward_change()',
+  "CREATE TRIGGER content_variant_forward_only BEFORE UPDATE ON content.content_variant FOR EACH ROW WHEN (((new.publication_version < old.publication_version) OR ((new.publication_state = 'NEVER_PUBLISHED'::text) AND (old.publication_state <> 'NEVER_PUBLISHED'::text)))) EXECUTE FUNCTION content.reject_backward_change()",
+];
+
 const sorted = (values: readonly string[]): readonly string[] => EffectArray.sort(values, Order.String);
 
 const expectedTables = sorted([...CONTENT_TABLE_INVENTORY, redemptionTable]);
@@ -66,7 +85,23 @@ const expectedPolicies = sorted(
     return config.policies.map((policy) => `${config.name}.${policy.name}`);
   }),
 );
-const expectedTriggers = sorted(APPEND_ONLY_TABLES.map((table) => `${table}.${table}_append_only`));
+const expectedChecks = sorted(
+  CONTENT_TABLES.flatMap((table) => {
+    const config = getTableConfig(table);
+    return config.checks.map((check) => `${config.name}.${check.name}`);
+  }),
+);
+const expectedForeignKeys = sorted([
+  ...POINTER_FOREIGN_KEYS,
+  ...CONTENT_TABLES.flatMap((table) => {
+    const config = getTableConfig(table);
+    return config.foreignKeys.map((foreignKey) => {
+      const { columns, foreignColumns, foreignTable } = foreignKey.reference();
+      const names = (list: typeof columns) => list.map((column) => column.name).join(', ');
+      return `${config.name}.${foreignKey.getName()} FOREIGN KEY (${names(columns)}) REFERENCES ${CONTENT_SCHEMA_NAME}.${getTableConfig(foreignTable).name}(${names(foreignColumns)}) ON DELETE ${foreignKey.onDelete?.toUpperCase() ?? 'NO ACTION'}`;
+    });
+  }),
+]);
 
 const sameList = (actual: readonly string[], expected: readonly string[]): boolean =>
   actual.length === expected.length && actual.every((value, index) => value === expected[index]);
@@ -144,15 +179,34 @@ const verification = Effect.gen(function* verifyContentDatabase() {
     expectedPrivileges,
   );
   yield* requireCatalogEntries(
-    'append-only triggers',
-    sql`select relation.relname || '.' || trigger_record.tgname as entry
+    'enabled triggers',
+    sql`select pg_catalog.pg_get_triggerdef(trigger_record.oid) as entry
       from pg_catalog.pg_trigger as trigger_record
       inner join pg_catalog.pg_class as relation on relation.oid = trigger_record.tgrelid
       inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
       where namespace.nspname = ${CONTENT_SCHEMA_NAME} and not trigger_record.tgisinternal
-        and trigger_record.tgenabled = 'O'
-        and pg_catalog.pg_get_triggerdef(trigger_record.oid) like '% BEFORE DELETE OR UPDATE ON % FOR EACH ROW %reject_immutable_mutation()'`,
-    expectedTriggers,
+        and trigger_record.tgenabled = 'O'`,
+    sorted(TRIGGERS),
+  );
+  yield* requireCatalogEntries(
+    'validated check constraints',
+    sql`select relation.relname || '.' || constraint_record.conname as entry
+      from pg_catalog.pg_constraint as constraint_record
+      inner join pg_catalog.pg_class as relation on relation.oid = constraint_record.conrelid
+      inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname = ${CONTENT_SCHEMA_NAME} and constraint_record.contype = 'c'
+        and constraint_record.convalidated`,
+    expectedChecks,
+  );
+  yield* requireCatalogEntries(
+    'foreign keys',
+    sql`select relation.relname || '.' || constraint_record.conname || ' '
+        || replace(pg_catalog.pg_get_constraintdef(constraint_record.oid), '"', '') as entry
+      from pg_catalog.pg_constraint as constraint_record
+      inner join pg_catalog.pg_class as relation on relation.oid = constraint_record.conrelid
+      inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+      where namespace.nspname = ${CONTENT_SCHEMA_NAME} and constraint_record.contype = 'f'`,
+    expectedForeignKeys,
   );
   yield* requireCatalogEntries(
     'null-safe unique keys',
@@ -161,19 +215,6 @@ const verification = Effect.gen(function* verifyContentDatabase() {
       where namespace.nspname = ${CONTENT_SCHEMA_NAME} and constraint_record.contype = 'u'
         and pg_catalog.pg_get_constraintdef(constraint_record.oid) like 'UNIQUE NULLS NOT DISTINCT %'`,
     sorted(NULL_SAFE_KEYS),
-  );
-  yield* requireCatalogEntries(
-    'revision pointers',
-    sql`select constraint_record.conname || ' ' || pg_catalog.pg_get_constraintdef(constraint_record.oid) as entry
-      from pg_catalog.pg_constraint as constraint_record
-      where constraint_record.conrelid = 'content.content_variant'::regclass and constraint_record.contype = 'f'
-        and constraint_record.confrelid = 'content.content_revision'::regclass`,
-    sorted(
-      ['head', 'published'].map(
-        (pointer) =>
-          `content_variant_${pointer}_fk FOREIGN KEY (tenant_id, id, ${pointer}_revision_id) REFERENCES content.content_revision(tenant_id, variant_id, id) ON DELETE RESTRICT`,
-      ),
-    ),
   );
   yield* requireCatalogEntries(
     'replay ledger identity',

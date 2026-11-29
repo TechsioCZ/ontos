@@ -8,6 +8,11 @@ import { LegalContextSchema } from './legal.ts';
 import { publisherFields, seoEntryFields, seoFields } from './seo.ts';
 import { blockTargets, sourceTargets } from './traversal.ts';
 
+/**
+ * The shape a stored revision document was written in. Revisions are never rewritten, so a later change of the rules
+ * raises this and readers can tell old documents apart.
+ */
+export const CONTENT_DOCUMENT_FORMAT_VERSION = 1;
 export const DOCUMENT_MAX_BYTES = 512 * 1024;
 const MAXIMUM_LINKS = 200;
 const MAXIMUM_BLOCK_REFERENCES = 20;

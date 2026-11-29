@@ -1,3 +1,4 @@
+import { CONTENT_DOCUMENT_FORMAT_VERSION } from '@app/content-contracts/document';
 import { tenantRlsPolicies } from '@app/core-runtime';
 import { defineRelations, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
@@ -190,6 +191,7 @@ export const contentRevisions = contentSchema.table.withRLS(
     baseRevisionId: uuid('base_revision_id'),
     createdAt: recordedAt('created_at'),
     document: jsonb('document').$type<Schema.JsonObject>().notNull(),
+    documentFormatVersion: integer('document_format_version').notNull().default(CONTENT_DOCUMENT_FORMAT_VERSION),
     editorialNote: text('editorial_note'),
     id: entityId(),
     sequence: integer('sequence').notNull(),
@@ -215,6 +217,7 @@ export const contentRevisions = contentSchema.table.withRLS(
       sql`${table.sequence} >= 1 and (${table.sequence} = 1) = (${table.baseRevisionId} is null) and (${table.baseRevisionId} is null or ${table.baseRevisionId} <> ${table.id})`,
     ),
     check('content_revision_document_ck', sql`jsonb_typeof(${table.document}) = 'object'`),
+    check('content_revision_format_version_ck', sql`${table.documentFormatVersion} >= 1`),
     ...tenantRlsPolicies('content_revision_tenant', table.tenantId),
   ],
 );
