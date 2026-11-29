@@ -23,8 +23,33 @@ both browser and server code. Tenants will later author their own modules, mostl
 Module, and those modules must be created, versioned, reverted, and deleted without a product
 release. V0 is close to complete; this decision shapes what follows it.
 
+## Delivery phases
+
+The Product Owner separated delivery into three ordered phases in the review of PR #1750.
+[Roadmap #1754](https://github.com/TechsioCZ/ontos/issues/1754) owns that sequence.
+
+| Phase | Completion | Does not require |
+| --- | --- | --- |
+| [1. CoreSDK and migration #1755](https://github.com/TechsioCZ/ontos/issues/1755) | The SDK works on the current execution path and every current Module has migrated. | Repaired Federation, hot swap, Release Channel management or a new dashboard. |
+| [2. Federation repair and proof #368](https://github.com/TechsioCZ/ontos/issues/368) | Browser/backend Federation, immutable delivery and safe version transitions pass real runtime tests. | The user-facing Federation management product. |
+| [3. Federation management #1758](https://github.com/TechsioCZ/ontos/issues/1758) | Operators manage Modules, channels and versions through the proven runtime APIs. | A second loader or duplicated Core validation. |
+
+Federation, hot swap and future Tenant Modules constrain the Phase 1 SDK design. They are not Phase 1
+feature-delivery gates. Phase 1 must provide portable public contracts, source/build identities,
+compatibility records, operation/recovery identity, owned work scopes and form state that later
+phases can use. It must not wait for those later runtime features to exist.
+
+Projects, Payment and Tagging lead the migration, but Phase 1 ends only after every current Module
+and its call sites have migrated. The Phase 3 management tool can be a dashboard, extension or
+Business Module. Its form is a Phase 3 design task, not a decision made here.
+
+The [earlier combined handoff](../evidence/coresdk/pr-1750-handoff-before-phase-split.md) is retained
+as a historical snapshot, not the current execution order. This phase split does not itself accept
+the remaining proposed design or authorize implementation or deployment.
+
 ## Decision
 
+The delivery phases above determine when the following target requirements are delivered and proved.
 Tenant Modules come later, and the Product Owner does not settle their decisions fully now. Wherever
 a decision below concerns only Tenant Modules, it is direction, settled when Tenant Modules are
 designed: for example decisions 11 and 12, Module Replacement in decision 9, how a Tenant Module is
@@ -155,13 +180,18 @@ under Open points.
     the required Federation container and shared dependencies. No adapter may bypass the host's
     code-loading restrictions. A target is supported only after the real-build and hosted-adapter
     proof under decision 21 passes. Any account entitlement needed for hosted dynamic loading must
-    be checked before claiming support.
+    be checked before claiming support. Phase 1 keeps the SDK portable; Phase 2 repairs and proves
+    Federation. Neither hosted Workers qualification nor a new Federation loader blocks SDK migration.
 14. **One version of the shared foundations.** One CoreSDK version pins exactly one version of
     Effect, React, and the design system. Each is a Module Federation shared singleton, and
     admission to the Application Composition rejects a Module built against another version. Inside
-    one runtime that is one shared instance; between runtimes it is the same pinned version.
+    one runtime that is one shared instance; between runtimes it is the same pinned version. Phase 1
+    establishes the package pins and records them. Phase 2 proves actual Federation sharing and
+    rejection of incompatible builds.
 15. **Several immutable versions of one Module may be live in one deployment, selected through
-    Release Channels.**
+    Release Channels.** Runtime loading, compatibility and transitions in this decision belong to
+    Phase 2. The operator management product and channel-policy workflow belong to Phase 3. Phase 1
+    supplies their SDK contracts and state without delivering live version switching.
     - A Release Channel is a named, complete selection of one version of every Platform Module. An
       OntOS operator attaches it to an Environment, a domain, a Tenant, or a group of people and
       changes it at runtime, without a new deployment. An operator can, for example, run a domain on
@@ -214,8 +244,9 @@ under Open points.
       it postpones the upgrade, keeps the current CoreSDK active, and shows the operator the specific
       blockers. There is no force option that abandons ownership or repeats a possible external
       effect. An open business record or ordinary waiting for a provider is not, by itself, a reason
-      to delay the upgrade. In round 8, the Product Owner required the first SDK to prove safe
-      continuation across an upgrade for one named Payment case. A payment or refund keeps its
+      to delay the upgrade. The Product Owner required safe continuation across an upgrade for one
+      named Payment case. The phased roadmap assigns this transition proof to Phase 2. Phase 1 must
+      preserve the state and contracts it needs. A payment or refund keeps its
       identity, recovery owner, provider binding, and uncertainty. The upgrade must not issue the
       monetary operation again. This is a bounded Module-owned handover, not a general workflow
       migration engine. If the proof does not hold for an outstanding operation, the upgrade waits.
@@ -311,7 +342,8 @@ under Open points.
         browser isolation remains the separate open design in decision 12.
       - A document moves from one complete selection of versions to another and never runs a mix of
         the two. This is a CoreSDK lifecycle guarantee, not a feature supplied by Module Federation.
-16. **A failing Tenant Module build does not veto a CoreSDK upgrade.** Every Platform Module that
+16. **A failing Tenant Module build does not veto a CoreSDK upgrade.** Phase 2 qualifies the
+    Platform SDK-upgrade mechanism below; Phase 1 records the inputs it needs. Every Platform Module that
     uses the CoreSDK builds and passes on the new version before an Environment moves to it. During incremental
     migration, Modules using earlier authoring forms must still satisfy the new shared-foundation,
     wire-contract, and admission checks. They do not have to migrate authoring forms in that move.
@@ -341,10 +373,10 @@ under Open points.
     Resources under the one ResourceRef
     ([ADR-0006](0006-explicit-domain-tables-plus-resource-ref.md)).
 
-### Proving the first version
+### Proving each phase
 
-21. **Three Modules move to the CoreSDK first and prove it before the others migrate.** They are
-    chosen to differ as much as possible. `projects` is small and has an interface. `payment` has
+21. **Three Modules lead the SDK migration, and all current Modules migrate before Phase 1 ends.**
+    The first three are chosen to differ as much as possible. `projects` is small and has an interface. `payment` has
     the hardest server side: provider notifications, schedules, and recovery. The third is a small
     tagging module, for labels that staff put on other Modules' records. It proves the two extension
     points of decision 10 and attaching to any Module's Resources by ResourceRef. Tagging owns its
@@ -353,27 +385,21 @@ under Open points.
     journey of decision 8. It is acceptance evidence for a CoreSDK capability, not a fourth production
     Module or a migration of the Commerce Portal.
 
-    The following engineering proofs qualify the design without changing that migration order:
+    **Phase 1 proves the SDK on the current execution path.**
+
     - Before broad SDK migration, establish a host-controlled boundary for declared dependencies on
       the actual initial delivery path. A declared fixture host, secret, and datastore capability
       must work. Undeclared equivalents must be denied when attempted by both Module code and an
       imported library through raw network, environment or file access, and a direct database
       client. The denied host independently observes no request, no forbidden secret is disclosed,
       and the denied store has no mutation. Include redirects and direct-address bypass attempts.
-      Keep backend Federation working. Reuse and verify existing service isolation and suitable
-      database identities, without activating the parked DB-role rollout as an assumption. First
+      Preserve existing working delivery behavior. A repaired Federation loader or proof of backend
+      Federation is not a prerequisite for this native SDK integration. Reuse and verify suitable
+      service isolation and database identities without assuming the parked DB-role rollout. First
       prove the host mechanism, then bind an emitted admitted Module's declarations to it. Type
       errors, Resource-owner checks, Node flags, and a helper refusing its own caller do not pass
       this proof. If the host mechanism is unproved, report the dependency and stop broad migration
       rather than claim enforcement or silently remove it from the first SDK.
-    - Payment proves an SDK upgrade while a GoPay refund is still awaiting qualified evidence.
-      The refund is sent once. After the upgrade, the same operation keeps its provider binding,
-      recorded baseline, recovery ownership, and origin. Only the new SDK cohort executes. Qualified
-      later evidence can complete the original operation without another refund dispatch. In the
-      lost-response variant, a matching provider-history row does not prove that this request made
-      the refund. The outcome stays unknown under Payment's existing rules, with its recovery
-      obligation intact and no second dispatch. Both variants use a controlled provider fixture,
-      not a real transfer of money. An upgrade that cannot preserve these guarantees is refused.
     - Before deleting the current representations, a standalone declaration project uses Catalog's
       real public schemas and stable identities. It checks an annotation-free handler on its own,
       the complete Module Definition, generated handler bindings, and a published-reference consumer.
@@ -389,6 +415,22 @@ under Open points.
       and a foreign Resource before granting persistence access, without business writes. A matching
       author-supplied owner string is not authority. The earlier synthetic scale fixtures are not
       evidence that these real-schema and runtime proofs pass.
+    - Complete the SDK capabilities and the proving Modules on the current host, then migrate every
+      remaining current Module and call site. The trusted inventory records each migration and the
+      deletion of its final old authoring form. Preserve owner IDs, ResourceRefs, permissions, data,
+      migrations and business recovery behavior. Controlled component replacement tests prove SDK
+      form-state ownership, field/sensitivity contracts and lifetime hooks. Live hot swap, persistent
+      draft recovery and reload orchestration are Phase 2 delivery, not Phase 1 completion gates.
+
+    **Phase 2 repairs and proves the runtime that consumes the SDK contracts.**
+
+    - Payment proves an SDK upgrade while a GoPay refund is still awaiting qualified evidence.
+      The refund is sent once. After the upgrade, the same operation keeps its provider binding,
+      recorded baseline, recovery ownership and origin. Only the new SDK version executes. Qualified
+      later evidence completes the original operation without another dispatch. In the lost-response
+      variant, matching provider history cannot prove that this request made the refund. Keep the
+      unknown outcome and recovery obligation. Use controlled fixtures, never real money. Refuse an
+      upgrade that cannot preserve these guarantees.
     - The release proof retrieves manifests and executable browser/backend inputs from OntOS-owned
       S3-compatible storage while Zephyr and the CI artifact origin are unavailable. Recording a
       digest or uploading an archive does not prove runtime retrieval. A cutover with a real database
@@ -483,9 +525,11 @@ the Product Owner.
 
 ## Open points
 
-Rounds 7 and 8 settle the remaining first-version product choices. They do not establish that the
-engineering proofs under decision 21 have passed. This ADR stays Proposed until the Product Owner
-confirms the complete design and implementation handoff.
+Rounds 7 and 8 settle the recorded product choices. The later review separates their delivery into
+SDK/migration, Federation repair/proof and Federation management. Future runtime requirements remain
+SDK design constraints rather than Phase 1 feature gates. None of the phase-specific engineering
+proofs under decision 21 is established by this document. This ADR remains Proposed until the
+Product Owner confirms its acceptance.
 
 The initial runtime-grant boundary remains an engineering prerequisite, not an answered product
 question or a completed proof. The delivery plan must name its host-feasibility step before broad
@@ -567,9 +611,10 @@ compared before the council chose.
   public contract with the released one and reports what changed.
 - The shape of decision 24 relies on type inference across files, so Module code cannot use
   TypeScript's `isolatedDeclarations` mode. Checking file by file still works.
-- When the Product Owner confirms the complete design, this ADR is accepted for everything outside
-  the Tenant Module direction, and ADR-0004, ADR-0014, ADR-0017, and ADR-0020 are each marked
-  partially superseded by it, naming the exact point that changed. Until then those decisions stand:
+- Each phase reconciles the accepted guidance that it actually changes before implementing that
+  change. SDK approval does not activate Phase 2 hot swap or Phase 3 channel management. Record the
+  exact partial supersession of ADR-0004, ADR-0014, ADR-0017 or ADR-0020 when the corresponding change
+  is accepted. Until then those decisions stand:
   - [ADR-0020](0020-governed-application-composition.md) keeps one build per Module in each immutable
     composition revision. Decision 15 retains that rule but admits several complete revisions in
     one Environment and CoreSDK cohort. Its absence-means-not-installed rule applies to the selected
@@ -593,9 +638,10 @@ compared before the council chose.
     navigation for a compatible version if no form has unsaved input, and always when a Coordinated
     Cutover retires the loaded selection, including a breaking contract without further migrations.
     Decision 15 keeps one part of ADR-0020's intent: a document never runs a mix of two selections.
-    On acceptance, the matching rules in `app/docs/architecture/DEPLOYMENT.md`,
-    `app/docs/architecture/MODULE_ENTRYPOINTS.md`, and `app/docs/architecture/MICROVERTICALS.md`
-    must be reconciled in the same change. They are not silently superseded while this ADR is Proposed.
+    Before Phase 2 implements that changed runtime policy, reconcile the matching rules in
+    `app/docs/architecture/DEPLOYMENT.md`, `app/docs/architecture/MODULE_ENTRYPOINTS.md` and
+    `app/docs/architecture/MICROVERTICALS.md` in the same change. They are not silently superseded
+    by Phase 1 SDK work or while this ADR is Proposed.
   - Decision 8 changes ADR-0017 and ADR-0014, under which Commerce owns its portal realm. Linking a
     member to a Party leaves the Party Registry as the owner of shared identity
     ([ADR-0015](0015-party-registry-owns-shared-identity.md)).
