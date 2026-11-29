@@ -24,7 +24,6 @@ import { assortmentRuleRevisionCreatePermission } from './shared/permissions/ass
 import { applicabilityBindingResourceDescriptor } from './shared/resources/applicability-binding.ts';
 import { closedAssortmentBoundaryResourceDescriptor } from './shared/resources/closed-assortment-boundary.ts';
 import { ConfigurationApi } from './shared/apis/configuration.ts';
-import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fixture-owner-currentness.ts';
 import { createApplicabilityBindingAction } from './src/actions/create-applicability-binding.action.ts';
 import { createClosedAssortmentBoundaryAction } from './src/actions/create-closed-assortment-boundary.action.ts';
 import { createRuleAction } from './src/actions/create-rule.action.ts';
@@ -33,8 +32,9 @@ import { DecisionExplanationApi } from './shared/apis/decision-explanation.ts';
 import { decisionSetProofResourceDescriptor } from './shared/resources/decision-set-proof.ts';
 import { endApplicabilityBindingAction } from './src/actions/end-applicability-binding.action.ts';
 import { endClosedAssortmentBoundaryAction } from './src/actions/end-closed-assortment-boundary.action.ts';
-import { ImportSymmyRuleActionApi } from './shared/apis/import-symmy-rule-action.ts';
+import { guestBrowseContextResourceDescriptor } from './shared/resources/guest-browse-context.ts';
 import { importSymmyRuleAction } from './src/actions/import-symmy-rule.action.ts';
+import { ImportSymmyRuleActionApi } from './shared/apis/import-symmy-rule-action.ts';
 import { issueAssortmentCommitmentConfirmationAction } from './src/actions/issue-assortment-commitment-confirmation.action.ts';
 import { PurchaseApi } from './shared/apis/purchase.ts';
 import { replaceApplicabilityBindingAction } from './src/actions/replace-applicability-binding.action.ts';
@@ -44,6 +44,7 @@ import { ruleRevisionResourceDescriptor } from './shared/resources/rule-revision
 import { stableRuleResourceDescriptor } from './shared/resources/stable-rule.ts';
 import { VisibilityApi } from './shared/apis/visibility.ts';
 // </generated-module-manifest-imports>
+import { assortmentFixtureOwnerRequirements } from './src/adapters/assortment-fixture-owner-currentness.ts';
 import { assortmentMcpContribution } from './shared/mcp/contribution.ts';
 import { assortmentRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
@@ -140,6 +141,7 @@ export const assortmentManifest = defineOntosModuleManifest({
       applicabilityBindingResourceDescriptor,
       closedAssortmentBoundaryResourceDescriptor,
       decisionSetProofResourceDescriptor,
+      guestBrowseContextResourceDescriptor,
       ruleRevisionResourceDescriptor,
       stableRuleResourceDescriptor,
       // </generated-module-manifest-resources>

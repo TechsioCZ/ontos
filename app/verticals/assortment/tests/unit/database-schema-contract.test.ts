@@ -216,11 +216,13 @@ it('uses a tenant fence whose database triggers invalidate exact sets atomically
 
 it('reaches anonymous visibility only through scoped owner routines, never raw table privileges', () => {
   const sql = migrations();
-  for (const routine of ['read_guest_visibility_candidates']) {
+  for (const routine of ['read_guest_visibility_candidates', 'record_guest_browse_context']) {
     expect(sql).toContain(`REVOKE ALL ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) FROM PUBLIC`);
     expect(sql).toContain(`GRANT EXECUTE ON FUNCTION "assortment"."${routine}"(uuid, uuid, jsonb) TO "ontos_runtime"`);
   }
   expect(sql).toContain("current_setting('ontos.legal_entity_id', true)");
+  expect(sql).toContain('assortment_guest_browse_contexts_append_only');
+  expect(sql).toContain('ALTER TABLE "assortment"."assortment_guest_browse_contexts" FORCE ROW LEVEL SECURITY');
   expect(sql).not.toMatch(/GRANT (?:SELECT|INSERT|UPDATE).*"assortment"\."assortment_/u);
 });
 

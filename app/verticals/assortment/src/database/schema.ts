@@ -9,6 +9,7 @@ import {
   jsonb,
   pgPolicy,
   pgSchema,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -33,6 +34,7 @@ export const ASSORTMENT_TABLE_INVENTORY = [
   'assortment_decision_set_fences',
   'assortment_decision_evidence',
   'assortment_commitment_confirmations',
+  'assortment_guest_browse_contexts',
 ] as const;
 
 export const DECISION_SET_FENCE_SOURCE_TABLES = [
@@ -611,6 +613,37 @@ export const commitmentConfirmations = assortmentSchema.table.withRLS(
   ],
 );
 
+/**
+ * Immutable Assortment-issued Guest Purchase Context of one anonymous browse: the owner facts it verified, never a
+ * visitor. The id is derived from the facts, so repeated browsing under unchanged facts adds no row.
+ */
+export const guestBrowseContexts = assortmentSchema.table.withRLS(
+  'assortment_guest_browse_contexts',
+  {
+    guestBrowseContextId: text('guest_browse_context_id').notNull(),
+    ...scopeColumns(),
+    channelResourceId: text('channel_resource_id').notNull(),
+    marketAssociationRevision: integer('market_association_revision').notNull(),
+    marketDefinitionRevisionResourceId: text('market_definition_revision_resource_id').notNull(),
+    marketOwnerRevision: text('market_owner_revision').notNull(),
+    marketResourceId: text('market_resource_id').notNull(),
+    storefrontAppId: text('storefront_app_id').notNull(),
+    storefrontOwnerRevision: text('storefront_owner_revision').notNull(),
+    storefrontResourceId: text('storefront_resource_id').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.legalEntityId, table.guestBrowseContextId],
+      name: 'assortment_guest_browse_contexts_pk',
+    }),
+    check('assortment_guest_browse_contexts_id_ck', sql`${table.guestBrowseContextId} ~ '^v1-[0-9a-f]{64}$'`),
+    check('assortment_guest_browse_contexts_channel_ck', sql`${table.channelResourceId} = 'B2C'`),
+    check('assortment_guest_browse_contexts_association_ck', sql`${table.marketAssociationRevision} > 0`),
+    ...scopedPolicies('assortment_guest_browse_contexts_scope', table),
+  ],
+);
+
 const databaseSchema = {
   admissionSetEntries,
   admissionSets,
@@ -623,6 +656,7 @@ const databaseSchema = {
   decisionSetFences,
   decisionEvidence,
   gatewayAssertionRedemptions,
+  guestBrowseContexts,
   ruleRetirementFacts,
   ruleRevisions,
   stableRules,
@@ -642,6 +676,7 @@ export const ASSORTMENT_TABLES = [
   decisionSetFences,
   decisionEvidence,
   commitmentConfirmations,
+  guestBrowseContexts,
 ] as const;
 
 export const assortmentRelations = defineRelations(databaseSchema);
