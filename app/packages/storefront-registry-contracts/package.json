@@ -16,6 +16,7 @@
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json"
   },
   "dependencies": {
+    "@app/core-runtime": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "effect": "4.1.4"
   },

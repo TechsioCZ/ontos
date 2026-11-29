@@ -92,16 +92,33 @@ const resolveSnapshot = (
   if (current.effectiveTo !== undefined) {
     Object.assign(response, { nextApplicabilityBoundary: current.effectiveTo });
   }
+  if (current.storefrontApplicationId !== undefined) {
+    Object.assign(response, { storefrontApplicationId: current.storefrontApplicationId });
+  }
   return response;
 };
 
+const assortmentFixtureWorkloadKey = 'commerce.assortment.symmy-fixture-currentness';
+
 /**
- * A trusted Storefront reads only its own application. The Storefront API edge always relays the Storefront it
- * verified, so a call through it without one is refused; the Tenant alone is not enough for a storefront.
+ * A call made while serving a storefront: through the Storefront API edge, or through Assortment outside its
+ * enrolled fixture workload. Both always relay the Storefront that Shell verified.
+ */
+const servesAStorefront = (scope: OperationalScope): boolean => {
+  const caller = readVerifiedGatewayActor(scope)?.appId;
+  return (
+    caller === 'commerce-storefront-api' ||
+    (caller === 'assortment' && readVerifiedGatewayWorkload(scope)?.workloadKey !== assortmentFixtureWorkloadKey)
+  );
+};
+
+/**
+ * A trusted Storefront reads only its own application. A call serving a storefront without a trusted one is
+ * refused; the Tenant alone is not enough for a storefront.
  */
 const isTrustedStorefront = (input: CurrentStorefrontApplicationRequest, scope: OperationalScope): boolean =>
   scope.trustedStorefrontId === undefined
-    ? readVerifiedGatewayActor(scope)?.appId !== 'commerce-storefront-api'
+    ? !servesAStorefront(scope)
     : input.storefrontAppId === scope.trustedStorefrontId;
 
 export const handleCurrentStorefrontApplication = Effect.fn('CurrentStorefrontApplicationRead.handle')(
@@ -122,7 +139,7 @@ export const handleCurrentStorefrontApplication = Effect.fn('CurrentStorefrontAp
       });
     }
     const workload = readVerifiedGatewayWorkload(context.scope);
-    const fixture = workload?.workloadKey === 'commerce.assortment.symmy-fixture-currentness';
+    const fixture = workload?.workloadKey === assortmentFixtureWorkloadKey;
     const pinned = input.expectedStorefrontApplicationId !== undefined;
     if (
       fixture !== pinned ||
@@ -150,9 +167,9 @@ export const handleCurrentStorefrontApplication = Effect.fn('CurrentStorefrontAp
 export const currentStorefrontApplicationRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-market-catalog', 'commerce-customer-context', 'commerce-storefront-api'],
+      callers: ['assortment', 'commerce-market-catalog', 'commerce-customer-context', 'commerce-storefront-api'],
       reason:
-        "Market, customer and Storefront API edge modules check the Current storefront application for a verified requester's channel.",
+        "Assortment, Market, customer and Storefront API edge modules check the Current storefront application for a verified requester's channel.",
       subject: 'identity',
       subjectWorkloads: ['commerce.storefront-client'],
     },
@@ -168,7 +185,7 @@ export const currentStorefrontApplicationRead = defineRead(
     accessKind: 'detail',
     accessWorkload: {
       reason: 'Checks an exact owner fact for the enrolled internal Assortment import',
-      workloads: ['commerce.assortment.symmy-fixture-currentness'],
+      workloads: [assortmentFixtureWorkloadKey],
     },
     entrypoint: currentStorefrontApplicationEntrypoint,
     evidencePolicy: {

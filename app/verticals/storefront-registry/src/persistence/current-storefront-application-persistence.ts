@@ -45,6 +45,7 @@ export interface CurrentStorefrontApplicationSnapshot {
   readonly lifecycle: 'ACTIVE' | 'DRAFT' | 'RETIRED' | 'SUSPENDED';
   readonly observedAt: string;
   readonly revision: number;
+  readonly storefrontApplicationId?: string;
 }
 
 export interface CurrentStorefrontApplicationPersistenceResult {
@@ -82,9 +83,13 @@ const decodeCurrentSnapshot = Effect.fn('CurrentStorefrontApplicationPersistence
       observedAt: yield* canonicalInstant(current.observedAt),
       revision: current.revision,
     };
+    const identified =
+      current.storefrontApplicationId === undefined
+        ? snapshotBase
+        : { ...snapshotBase, storefrontApplicationId: current.storefrontApplicationId };
     const snapshot: CurrentStorefrontApplicationSnapshot = yield* Option.match(current.effectiveTo, {
-      onNone: () => Effect.succeed(snapshotBase),
-      onSome: (value) => canonicalInstant(value).pipe(Effect.map((effectiveTo) => ({ ...snapshotBase, effectiveTo }))),
+      onNone: () => Effect.succeed(identified),
+      onSome: (value) => canonicalInstant(value).pipe(Effect.map((effectiveTo) => ({ ...identified, effectiveTo }))),
     });
     return {
       generation: current.generation,
