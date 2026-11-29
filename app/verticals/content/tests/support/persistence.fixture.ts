@@ -19,7 +19,7 @@ import {
   selectionEvents,
   useSelections,
 } from '../../src/database/schema.ts';
-import { recordContentChange } from '../../src/services/content-change-feed.service.ts';
+import { contentChangeFeed } from '../../src/services/content-change-feed.service.ts';
 
 export const nativeServices = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
 export const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
@@ -152,7 +152,7 @@ export const seedTenant = Effect.fn('ContentTest.seedTenant')(function* seed(dat
           variantId: ids.otherVariantId,
         },
       ]);
-      const published = yield* recordContentChange(transaction, {
+      const published = yield* contentChangeFeed(transaction).record({
         contentId: ids.contentId,
         kind: 'PUBLICATION_CHANGED',
         revisionId: ids.revisionId,
@@ -174,7 +174,7 @@ export const seedTenant = Effect.fn('ContentTest.seedTenant')(function* seed(dat
         useKey: 'about-us',
         variantId: ids.variantId,
       });
-      const selected = yield* recordContentChange(transaction, {
+      const selected = yield* contentChangeFeed(transaction).record({
         contentId: ids.contentId,
         kind: 'SELECTION_CHANGED',
         language: 'cs',
@@ -194,7 +194,7 @@ export const seedTenant = Effect.fn('ContentTest.seedTenant')(function* seed(dat
         useKey: 'about-us',
       });
       yield* transaction.insert(externalHosts).values({ allowed: true, host, tenantId });
-      const allowed = yield* recordContentChange(transaction, { host, kind: 'EXTERNAL_DOMAIN_CHANGED' });
+      const allowed = yield* contentChangeFeed(transaction).record({ host, kind: 'EXTERNAL_DOMAIN_CHANGED' });
       yield* transaction
         .insert(externalHostEvents)
         .values({ allowed: true, changePosition: allowed, host, principalId, tenantId });

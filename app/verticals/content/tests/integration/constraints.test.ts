@@ -20,7 +20,7 @@ import {
   selectionEvents,
   useSelections,
 } from '../../src/database/schema.ts';
-import { recordContentChange } from '../../src/services/content-change-feed.service.ts';
+import { contentChangeFeed } from '../../src/services/content-change-feed.service.ts';
 import {
   makeContentDatabase,
   nativeServices,
@@ -78,13 +78,15 @@ const rowsOf = (own: SeededTenant, unknownId: string) => {
     host: (values: Partial<typeof externalHosts.$inferInsert>) => (transaction: ScopedTransactionExecutor) =>
       transaction.insert(externalHosts).values({ allowed: true, host: 'new.example', tenantId, ...values }),
     hostEvent: (values: Partial<typeof externalHostEvents.$inferInsert>) => (transaction: ScopedTransactionExecutor) =>
-      recordContentChange(transaction, { host: 'example.com', kind: 'EXTERNAL_DOMAIN_CHANGED' }).pipe(
-        Effect.flatMap((changePosition) =>
-          transaction
-            .insert(externalHostEvents)
-            .values({ allowed: false, changePosition, host: 'example.com', principalId, tenantId, ...values }),
+      contentChangeFeed(transaction)
+        .record({ host: 'example.com', kind: 'EXTERNAL_DOMAIN_CHANGED' })
+        .pipe(
+          Effect.flatMap((changePosition) =>
+            transaction
+              .insert(externalHostEvents)
+              .values({ allowed: false, changePosition, host: 'example.com', principalId, tenantId, ...values }),
+          ),
         ),
-      ),
     publicationChange:
       (values: Partial<typeof contentChanges.$inferInsert>) => (transaction: ScopedTransactionExecutor) =>
         transaction
@@ -92,19 +94,21 @@ const rowsOf = (own: SeededTenant, unknownId: string) => {
           .values({ ...publication, kind: 'PUBLICATION_CHANGED', position: unused, tenantId, ...values }),
     publicationEvent:
       (values: Partial<typeof publicationEvents.$inferInsert>) => (transaction: ScopedTransactionExecutor) =>
-        recordContentChange(transaction, { ...publication, kind: 'PUBLICATION_CHANGED' }).pipe(
-          Effect.flatMap((changePosition) =>
-            transaction.insert(publicationEvents).values({
-              changePosition,
-              kind: 'WITHDRAWN',
-              principalId,
-              revisionId: own.revisionId,
-              tenantId,
-              variantId: own.variantId,
-              ...values,
-            }),
+        contentChangeFeed(transaction)
+          .record({ ...publication, kind: 'PUBLICATION_CHANGED' })
+          .pipe(
+            Effect.flatMap((changePosition) =>
+              transaction.insert(publicationEvents).values({
+                changePosition,
+                kind: 'WITHDRAWN',
+                principalId,
+                revisionId: own.revisionId,
+                tenantId,
+                variantId: own.variantId,
+                ...values,
+              }),
+            ),
           ),
-        ),
     revision: (values: RevisionOverride) => (transaction: ScopedTransactionExecutor) =>
       transaction.insert(contentRevisions).values({
         authorPrincipalId: principalId,
@@ -124,23 +128,25 @@ const rowsOf = (own: SeededTenant, unknownId: string) => {
           .values({ ...target, kind: 'SELECTION_CHANGED', position: unused, ...values }),
     selectionEvent:
       (values: Partial<typeof selectionEvents.$inferInsert>) => (transaction: ScopedTransactionExecutor) =>
-        recordContentChange(transaction, {
-          kind: 'SELECTION_CHANGED',
-          language: 'cs',
-          target: { kind: 'TENANT' },
-          useKey: 'terms',
-        }).pipe(
-          Effect.flatMap((changePosition) =>
-            transaction.insert(selectionEvents).values({
-              ...target,
-              changePosition,
-              newChoice: 'NONE',
-              previousChoice: 'UNSET',
-              principalId,
-              ...values,
-            }),
+        contentChangeFeed(transaction)
+          .record({
+            kind: 'SELECTION_CHANGED',
+            language: 'cs',
+            target: { kind: 'TENANT' },
+            useKey: 'terms',
+          })
+          .pipe(
+            Effect.flatMap((changePosition) =>
+              transaction.insert(selectionEvents).values({
+                ...target,
+                changePosition,
+                newChoice: 'NONE',
+                previousChoice: 'UNSET',
+                principalId,
+                ...values,
+              }),
+            ),
           ),
-        ),
     unknownId,
     variant: (values: Partial<typeof contentVariants.$inferInsert>) => (transaction: ScopedTransactionExecutor) =>
       transaction

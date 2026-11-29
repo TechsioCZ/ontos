@@ -6,14 +6,14 @@ import { inspect } from 'node:util';
 
 import { contentChanges } from '../../src/database/schema.ts';
 import { ContentDomainErrorSchema, ContentUnavailable } from '../../shared/content-errors.ts';
-import { recordContentChange } from '../../src/services/content-change-feed.service.ts';
+import { contentChangeFeed } from '../../src/services/content-change-feed.service.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
 import { makeContentDatabase, nativeServices, nextId, seedTenant } from '../support/persistence.fixture.ts';
 
 const hostChange = (host: string) => ({ host, kind: 'EXTERNAL_DOMAIN_CHANGED' }) as const;
 
 const record = (database: ContentTestDatabase, tenantId: string, host: string) =>
-  database.inTenant(tenantId, (transaction) => recordContentChange(transaction, hostChange(host)));
+  database.inTenant(tenantId, (transaction) => contentChangeFeed(transaction).record(hostChange(host)));
 
 const feedOf = (database: ContentTestDatabase, tenantId: string) =>
   database.inTenant(tenantId, (transaction) =>
@@ -47,9 +47,9 @@ describe('Content change positions on native PostgreSQL', () => {
       yield* record(database, tenant, 'a.example');
       yield* Effect.flip(
         database.inTenant(tenant, (transaction) =>
-          recordContentChange(transaction, hostChange('lost.example')).pipe(
-            Effect.flatMap(() => Effect.fail('rolled-back' as const)),
-          ),
+          contentChangeFeed(transaction)
+            .record(hostChange('lost.example'))
+            .pipe(Effect.flatMap(() => Effect.fail('rolled-back' as const))),
         ),
       );
       expect(yield* record(database, tenant, 'b.example')).toBe(2);
@@ -67,7 +67,7 @@ describe('Content change positions on native PostgreSQL', () => {
       const first = yield* database
         .inTenant(tenant, (transaction) =>
           Effect.gen(function* held() {
-            const position = yield* recordContentChange(transaction, hostChange('first.example'));
+            const position = yield* contentChangeFeed(transaction).record(hostChange('first.example'));
             yield* Deferred.succeed(firstHolds, true);
             yield* Deferred.await(release);
             return position;
@@ -97,8 +97,8 @@ describe('Content change positions on native PostgreSQL', () => {
           database.inTenant(tenant, (transaction) =>
             Effect.all(
               [
-                recordContentChange(transaction, hostChange(`w${writer}-a.example`)),
-                recordContentChange(transaction, hostChange(`w${writer}-b.example`)),
+                contentChangeFeed(transaction).record(hostChange(`w${writer}-a.example`)),
+                contentChangeFeed(transaction).record(hostChange(`w${writer}-b.example`)),
               ],
               { concurrency: 1 },
             ),
@@ -118,7 +118,7 @@ describe('Content change positions on native PostgreSQL', () => {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
       yield* database.inTenant(own.tenantId, (transaction) =>
-        recordContentChange(transaction, {
+        contentChangeFeed(transaction).record({
           kind: 'SELECTION_CHANGED',
           language: 'cs',
           previousVariantId: own.variantId,

@@ -43,22 +43,21 @@ const columnsOf = (change: ContentChange) => {
  * The only writer of the change feed. It runs in the caller's Action transaction: the counter's row lock is held until
  * that transaction commits, so a Tenant's positions have no gaps and their order is the commit order.
  */
-export const recordContentChange = Effect.fn('ContentChangeFeed.record')(function* recordChange(
-  transaction: Pick<ScopedTransactionExecutor, 'insert' | 'scope'>,
-  change: ContentChange,
-) {
-  const { tenantId } = transaction.scope;
-  const [counter] = yield* transaction
-    .insert(changePositions)
-    .values({ position: 1, tenantId })
-    .onConflictDoUpdate({
-      set: { position: sql`${changePositions.position} + 1` },
-      target: changePositions.tenantId,
-    })
-    .returning({ position: changePositions.position });
-  if (counter === undefined) {
-    return yield* contentPersistenceUnavailable();
-  }
-  yield* transaction.insert(contentChanges).values({ ...columnsOf(change), position: counter.position, tenantId });
-  return counter.position;
-}, withContentPersistenceFailure);
+export const contentChangeFeed = (transaction: ScopedTransactionExecutor) => ({
+  record: Effect.fn('ContentChangeFeed.record')(function* recordChange(change: ContentChange) {
+    const { tenantId } = transaction.scope;
+    const [counter] = yield* transaction
+      .insert(changePositions)
+      .values({ position: 1, tenantId })
+      .onConflictDoUpdate({
+        set: { position: sql`${changePositions.position} + 1` },
+        target: changePositions.tenantId,
+      })
+      .returning({ position: changePositions.position });
+    if (counter === undefined) {
+      return yield* contentPersistenceUnavailable();
+    }
+    yield* transaction.insert(contentChanges).values({ ...columnsOf(change), position: counter.position, tenantId });
+    return counter.position;
+  }, withContentPersistenceFailure),
+});

@@ -12,7 +12,7 @@ import { contentPersistenceUnavailable, withContentPersistenceFailure } from '..
 import { contentVariants, contents, selectionEvents, useSelections } from '../database/schema.ts';
 import { scopeColumns, scopeOfColumns, variantScopeColumns } from '../database/scope-columns.ts';
 import { determinedIds } from '../domain/determined-ids.ts';
-import { recordContentChange } from './content-change-feed.service.ts';
+import { contentChangeFeed } from './content-change-feed.service.ts';
 
 /** The one determination a Tenant holds: a use with its subject, an actual language and an exact target. */
 export interface DeterminationKey {
@@ -38,6 +38,7 @@ const decodedChoice = Schema.decodeUnknownOption(SelectionChoiceSchema);
 
 const makeService = (transaction: ScopedTransactionExecutor) => {
   const { tenantId } = transaction.scope;
+  const feed = contentChangeFeed(transaction);
 
   return {
     /** The stored determination under a row lock held to commit; none while the Tenant never set one. */
@@ -129,7 +130,7 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
       if (written === undefined) {
         return Option.none();
       }
-      const changePosition = yield* recordContentChange(transaction, {
+      const changePosition = yield* feed.record({
         ...determinedIds({
           contentId: input.contentId,
           previousVariantId: previous.variantId,
