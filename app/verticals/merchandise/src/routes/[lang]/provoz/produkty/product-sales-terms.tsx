@@ -319,6 +319,7 @@ const SalesTermsFields = ({
   revision,
   vat,
 }: SalesTermsPanelProps) => {
+  const { t } = useModernI18n();
   const form = Option.getOrElse(useAtomValue(salesTermsDraft), () => salesTermsDraftOf(product));
   const setValues = useAtomSet(salesTermsForm.setValues);
   const setTiers = useAtomSet(salesTiersField.setValue);
@@ -392,7 +393,11 @@ const SalesTermsFields = ({
               disabled={disabled}
               id="sales-minimum"
               inputMode="decimal"
-              label="Minimální odběr (zároveň násobek v e-shopu)"
+              label={t(
+                product.orderQuantityMode === 'MINIMUM_MULTIPLE'
+                  ? 'merchandise.quantity.minimumMultipleLabel'
+                  : 'merchandise.quantity.minimumLabel',
+              )}
               name="minimumQuantity"
               {...fieldVerdict(minimum === null, 'Zadejte číslo větší než 0')}
             />

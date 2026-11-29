@@ -49,6 +49,8 @@ import {
 } from '../application-composition-authority-publication.mts';
 import { ApplicationCompositionLegacyOwnersLive } from '../application-composition-legacy-owners.mts';
 import type { ObservedArtifact } from '../active-application-composition.mts';
+import { withCompiledNodeModuleIdentity } from '../generate-ontos-module-contract.mts';
+import { readCompiledNodeShellIdentity } from '../ontos-shell-runtime-contract.ts';
 
 export class DevelopmentCompositionError extends Schema.TaggedError<DevelopmentCompositionError>()(
   'DevelopmentCompositionError',
@@ -62,14 +64,17 @@ const deliveryUnit = Schema.Struct({
   buildMarker: Schema.NonEmptyString,
   unitId: Schema.NonEmptyString.pipe(Schema.brand('DeliveryUnitId')),
 });
-const topologySchema = Schema.fromJsonString(
+export const DevelopmentCompositionTopologySchema = Schema.fromJsonString(
   Schema.Struct({
     shell: Schema.Struct({ deliveryUnit, id: Schema.Literal('shell-super-app'), portEnv: Schema.NonEmptyString }),
     verticals: Schema.Array(
       Schema.Struct({
+        backendFederation: Schema.Struct({
+          executionSurfaces: Schema.Struct({ node: Schema.Struct({ manifestUrl: Schema.URLFromString }) }),
+        }),
         deliveryUnit,
         id: Schema.NonEmptyString,
-        moduleFederation: Schema.Struct({ manifestUrl: Schema.URLFromString }),
+        moduleFederation: Schema.optionalKey(Schema.Struct({ manifestUrl: Schema.URLFromString })),
         path: Schema.NonEmptyString,
         surfaceProfile: Schema.optionalKey(Schema.Literal('api-only')),
       }),
@@ -241,7 +246,7 @@ export const serveDevelopmentComposition = Effect.fn('NajemparkComposition.serve
     databaseName,
   );
   const fs = yield* FileSystem.FileSystem;
-  const topology = yield* Schema.decodeEffect(topologySchema)(
+  const topology = yield* Schema.decodeEffect(DevelopmentCompositionTopologySchema)(
     yield* fs.readFileString(path.join(workspaceRoot, 'topology/reference-topology.json')),
   );
   // Sales demo: ONTOS_DEMO_VERTICALS (comma-separated owner IDs) composes only the owners actually running.
@@ -272,17 +277,24 @@ export const serveDevelopmentComposition = Effect.fn('NajemparkComposition.serve
         if (url.origin !== origin) {
           return yield* fail('Explicit owner origins must not contain a path');
         }
-        return {
+        const resolvedOwner = {
           ...owner,
-          moduleFederation: { ...owner.moduleFederation, manifestUrl: new URL(federationManifestPath, url) },
+          backendFederation: {
+            executionSurfaces: {
+              node: { manifestUrl: new URL(owner.backendFederation.executionSurfaces.node.manifestUrl.pathname, url) },
+            },
+          },
         };
+        return owner.moduleFederation === undefined
+          ? resolvedOwner
+          : { ...resolvedOwner, moduleFederation: { manifestUrl: new URL(federationManifestPath, url) } };
       }),
     { concurrency: 1 },
   );
   const shellPort = yield* Config.schema(portSchema, topology.shell.portEnv).pipe(Config.withDefault(3020));
   const shellOrigin = `http://127.0.0.1:${shellPort}`;
   const origin = `http://127.0.0.1:${port}`;
-  const ownerPorts = owners.map(({ moduleFederation }) => moduleFederation.manifestUrl.port);
+  const ownerPorts = owners.map(({ backendFederation }) => backendFederation.executionSurfaces.node.manifestUrl.port);
   if (
     port === shellPort ||
     ownerPorts.includes(String(shellPort)) ||
@@ -316,20 +328,25 @@ export const serveDevelopmentComposition = Effect.fn('NajemparkComposition.serve
       owners,
       (owner) =>
         Effect.gen(function* observeOwner() {
-          yield* validateDevelopmentArtifactUrl(owner.moduleFederation.manifestUrl);
-          const base = new URL('/', owner.moduleFederation.manifestUrl);
+          yield* validateDevelopmentArtifactUrl(owner.backendFederation.executionSurfaces.node.manifestUrl);
+          const base = new URL('/', owner.backendFederation.executionSurfaces.node.manifestUrl);
           base.hostname = '127.0.0.1';
           yield* validateDevelopmentArtifactUrl(base);
           const contract = yield* observe(new URL(ONTOS_MODULE_CONTRACT_PATH, base));
           const text = yield* decodeDevelopmentArtifactText(contract);
           const document = yield* Schema.decodeEffect(moduleJson)(text);
           const identity = yield* releaseIdentity(owner.deliveryUnit);
+          const expected = yield* withCompiledNodeModuleIdentity(
+            { ...document, deployment: { ...document.deployment, buildMarker: identity.buildMarker } },
+            path.join(workspaceRoot, owner.path),
+            workspaceRoot,
+          );
           const local = yield* fs.readFile(
             path.join(workspaceRoot, owner.path, 'dist/public', ONTOS_MODULE_CONTRACT_PATH),
           );
           if (
             document.deployment.appId !== owner.id ||
-            document.deployment.buildMarker !== identity.buildMarker ||
+            document.deployment.buildMarker !== expected.deployment.buildMarker ||
             !Buffer.from(local).equals(Buffer.from(contract.bytes))
           ) {
             return yield* fail(`Observed ${owner.id} does not match its current local native build`);
@@ -339,9 +356,16 @@ export const serveDevelopmentComposition = Effect.fn('NajemparkComposition.serve
             backend: { baseUrl: base.href, transport: 'node-http' as const },
             contract,
           };
-          return owner.surfaceProfile === 'api-only'
-            ? module
-            : { ...module, federationManifest: yield* observe(new URL(federationManifestPath, base)) };
+          if (owner.surfaceProfile === 'api-only') {
+            return module;
+          }
+          if (owner.moduleFederation === undefined) {
+            return yield* fail(`Browser owner ${owner.id} has no frontend manifest`);
+          }
+          const federationUrl = new URL(owner.moduleFederation.manifestUrl);
+          yield* validateDevelopmentArtifactUrl(federationUrl);
+          federationUrl.hostname = '127.0.0.1';
+          return { ...module, federationManifest: yield* observe(federationUrl) };
         }),
       { concurrency: 1 },
     );
@@ -349,12 +373,24 @@ export const serveDevelopmentComposition = Effect.fn('NajemparkComposition.serve
     const text = yield* decodeDevelopmentArtifactText(runtimeContract);
     const shellDocument = yield* Schema.decodeEffect(shellJson)(text);
     const shellIdentity = yield* releaseIdentity(topology.shell.deliveryUnit);
+    const shellCompiled = yield* readCompiledNodeShellIdentity(path.join(workspaceRoot, 'apps/shell-super-app'));
+    if (
+      Option.isSome(shellCompiled) &&
+      (shellCompiled.value.sourceRevision !== shellIdentity.sourceRevision ||
+        (shellIdentity.sourceRevision !== 'workspace' && shellCompiled.value.buildMarker !== shellIdentity.buildMarker))
+    ) {
+      return yield* fail('Compiled Shell does not match its current release');
+    }
+    const shellBuildMarker = Option.match(shellCompiled, {
+      onNone: () => shellIdentity.buildMarker,
+      onSome: (compiled) => compiled.buildMarker,
+    });
     const shellLocal = yield* fs.readFile(
       path.join(workspaceRoot, 'apps/shell-super-app/dist/public', ONTOS_SHELL_RUNTIME_CONTRACT_PATH),
     );
     if (
       shellDocument.deployment.appId !== topology.shell.id ||
-      shellDocument.deployment.buildMarker !== shellIdentity.buildMarker ||
+      shellDocument.deployment.buildMarker !== shellBuildMarker ||
       !Buffer.from(shellLocal).equals(Buffer.from(runtimeContract.bytes))
     ) {
       return yield* fail('Observed Shell has a different native build identity');

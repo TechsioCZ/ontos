@@ -1056,12 +1056,18 @@ it.live('summarizes active sellable variants on every storefront product', () =>
         expect(summaries).toEqual({
           p1: {
             count: 2,
-            firstOrderableQuantity: 1,
+            firstOrderableQuantity: Option.some(1),
             minGrossPriceMinor: Option.some(121),
             stockOnHand: 8,
             units: ['bal', 'ks'],
           },
-          p2: { count: 0, firstOrderableQuantity: null, minGrossPriceMinor: Option.none(), stockOnHand: 0, units: [] },
+          p2: {
+            count: 0,
+            firstOrderableQuantity: Option.none(),
+            minGrossPriceMinor: Option.none(),
+            stockOnHand: 0,
+            units: [],
+          },
         });
       }
     }),
@@ -1451,7 +1457,7 @@ it.live("sums the stock held and judges every variant against its own first orde
         expect(page.products[0]?.variantSummary).toEqual({
           count: 5,
           // `fallback` states no minimum or package of its own, so it sells from 1 piece as checkout does.
-          firstOrderableQuantity: 1,
+          firstOrderableQuantity: Option.some(1),
           minGrossPriceMinor: Option.some(121),
           stockOnHand: 279,
           units: ['ks'],
@@ -1469,6 +1475,49 @@ it.live("sums the stock held and judges every variant against its own first orde
           ]);
         }
       }
+    }),
+  );
+});
+
+it.live('counts stock below a physical box for opted-in variants and keeps legacy packages unchanged', () => {
+  const state = decodeState({
+    ...catalogInput,
+    movements: ['pieces', 'legacy'].map((variantId) => ({
+      at: catalogInput.movements[0].at,
+      delta: 200,
+      id: `receipt-${variantId}`,
+      productId: 'p1',
+      reason: 'RECEIPT',
+      variantId,
+    })),
+    products: [
+      {
+        ...catalogInput.products[0],
+        variants: [
+          {
+            ...packageStockVariant('pieces', { minimumQuantity: 50, packageQuantity: 500 }),
+            orderQuantityMode: 'MINIMUM_MULTIPLE',
+          },
+          packageStockVariant('legacy', { minimumQuantity: 50, packageQuantity: 500 }),
+        ],
+      },
+    ],
+  });
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* minimumMultipleStockSummary() {
+      for (const fields of ['card', 'full'] as const) {
+        const page = yield* catalogPage(fixture, { fields, productIds: ['p1'] });
+        expect(page.products[0]?.variantSummary?.stockOnHand).toBe(200);
+      }
+      const searched = yield* catalogPage(fixture, { fields: 'card', q: 'pieces' });
+      expect(searched.products[0]?.searchMatch).toMatchObject({
+        kind: 'single',
+        variant: {
+          minimumQuantity: 50,
+          orderQuantityMode: 'MINIMUM_MULTIPLE',
+          packageQuantity: 500,
+        },
+      });
     }),
   );
 });

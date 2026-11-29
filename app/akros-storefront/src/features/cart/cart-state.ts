@@ -64,6 +64,36 @@ export const getMaximumOrderQuantity = (item: CartItemSnapshot): number => {
   return Math.floor(stock / step) * (step / scale);
 };
 
+/** Match legacy purchase rounding without changing the recorded physical package. */
+export const getPackagePurchaseQuantity = (item: CartItemSnapshot, packageQuantity: number) => {
+  if (packageQuantity <= item.minimumQuantity) return packageQuantity;
+  const scale = Math.max(getQuantityScale(item), 10 ** getDecimalPlaces(packageQuantity));
+  const increment = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
+  if (increment <= 0) return packageQuantity;
+  return (Math.ceil(Math.round(packageQuantity * scale) / increment) * increment) / scale;
+};
+
+/** Whole boxes must also satisfy the sales-unit increment, including fractional units. */
+export const getPackageQuantityConstraints = (item: CartItemSnapshot, packageQuantity: number) => {
+  const scale = Math.max(getQuantityScale(item), 10 ** getDecimalPlaces(packageQuantity));
+  const increment = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
+  const pack = Math.round(packageQuantity * scale);
+  if (increment <= 0 || pack <= 0) return { min: 1, max: 0, step: 1 };
+  let divisor = increment;
+  let remainder = pack;
+  while (remainder !== 0) {
+    [divisor, remainder] = [remainder, divisor % remainder];
+  }
+  const step = increment / divisor;
+  const minimumUnits = Math.round(item.minimumQuantity * scale);
+  const maximumUnits = Math.round(getMaximumOrderQuantity(item) * scale);
+  return {
+    min: Math.max(1, Math.ceil(minimumUnits / pack / step)) * step,
+    max: Math.floor(maximumUnits / pack / step) * step,
+    step,
+  };
+};
+
 export const normalizeOrderQuantity = (item: CartItemSnapshot, quantity: number): number => {
   if (!Number.isFinite(quantity) || quantity <= 0) return 0;
 

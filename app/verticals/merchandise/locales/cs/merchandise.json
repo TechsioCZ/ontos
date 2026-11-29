@@ -1,5 +1,11 @@
 {
   "merchandise": {
+    "quantity": {
+      "minimumLabel": "Minimální odběr",
+      "minimumMultipleLabel": "Minimální odběr (zároveň násobek v e-shopu)",
+      "minimumMultipleHelp": "Zároveň násobek, po kterém se varianta objednává. Prázdné = 1.",
+      "legacyMinimumHelp": "Nejmenší množství pro objednání. Povinný násobek určuje počet v balení."
+    },
     "language": {
       "cs": "Čeština",
       "en": "Angličtina",

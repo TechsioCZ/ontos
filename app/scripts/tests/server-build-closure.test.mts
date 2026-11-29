@@ -94,6 +94,8 @@ for (const [format, extension] of [
       expect(output.match(/build started/gu)).toHaveLength(1);
       expect(readFileSync(path.join(directory, 'dist/src/level-5.js'), 'utf-8')).toContain('42');
       const emitted = readdirSync(path.join(directory, 'dist'), { recursive: true, withFileTypes: true });
+      // TS 7 discovers POSIX paths on Windows too; Rspack resolves native paths. They must identify one source.
+      expect(emitted.filter((file) => file.name === 'level-5.js')).toHaveLength(1);
       expect(emitted.filter((file) => /\.(?:map|d\.ts)$/u.test(file.name))).toEqual([]);
       write('src/level-5.ts', "export { value } from './new-source.js';");
       write('src/new-source.ts', 'export const value = 43;');

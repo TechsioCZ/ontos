@@ -161,7 +161,11 @@ async function renderConcurrentCatalog() {
     format: "cjs",
     packages: "external",
     tsconfig: fileURLToPath(new NodeURL("../../tsconfig.json", import.meta.url)),
-    alias: { "server-only": require.resolve("next/dist/compiled/server-only/empty.js") },
+    alias: {
+      "server-only": require.resolve("next/dist/compiled/server-only/empty.js"),
+      // The native Next server compiler selects this entry for the RSC layer.
+      "next/navigation": require.resolve("next/dist/api/navigation.react-server"),
+    },
   });
   const output = bundle.outputFiles[0];
   if (!output) throw new Error("Missing catalog RSC entry bundle");

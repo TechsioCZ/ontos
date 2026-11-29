@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL, URL as NodeURL } from "node:url";
 import { build } from "esbuild";
 import { loadBindings, transform } from "next/dist/build/swc";
@@ -51,7 +51,7 @@ export async function loadLayoutMetadata(): Promise<typeof generateMetadata> {
             sideEffects: false,
           }));
           builder.onResolve({ filter: /^[^./]/ }, ({ path }) => {
-            if (path.startsWith("@/")) return;
+            if (path.startsWith("@/") || isAbsolute(path)) return;
             return {
               path: path.startsWith("node:")
                 ? path

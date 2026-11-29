@@ -71,6 +71,24 @@ const reminder: RentReminderInput = {
 };
 
 describe('ŠroubShop order e-mail planning', () => {
+  test('uses the configured order brand while preserving the default demo brand', () => {
+    const branded = planAkrosOrderEmails(baseOrder, { ...planOptions, storefrontName: 'AKROS' });
+    expect(branded.length).toBeGreaterThan(0);
+    for (const email of branded) {
+      expect(email.subject).toMatch(/^AKROS –/u);
+      expect(email.text).toContain('Tým e-shopu AKROS');
+      expect(email.text).toContain('Obchod AKROS:');
+      expect(email.html).toContain('Tým e-shopu AKROS');
+    }
+    expect(planAkrosOrderEmails(baseOrder, planOptions)[0]?.subject).toMatch(/^ŠroubShop –/u);
+    const escaped = akrosOrderEmail(baseOrder, 'ORDER_CREATED', {
+      storefrontName: 'AKROS & <partners>',
+      storefrontUrl: planOptions.storefrontUrl,
+    });
+    expect(escaped.html).toContain('AKROS &amp; &lt;partners&gt;');
+    expect(escaped.html).not.toContain('AKROS & <partners>');
+  });
+
   test('uses the pseudonym in every subject, signature and HTML header for the fixed demo company', () => {
     for (const event of ['ORDER_CREATED', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'] as const) {
       const rendered = akrosOrderEmail(baseOrder, event, {

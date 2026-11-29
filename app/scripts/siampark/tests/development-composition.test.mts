@@ -4,6 +4,7 @@ import { expect, it } from 'effect-rstest';
 import {
   decodeDevelopmentArtifactText,
   DevelopmentCompositionError,
+  DevelopmentCompositionTopologySchema,
   validateDevelopmentArtifactUrl,
   validateDevelopmentDatabase,
 } from '../development-composition.mts';
@@ -12,6 +13,37 @@ const urls = {
   DATABASE_ADMIN_URL: 'postgresql://ontos_admin:admin-secret@127.0.0.1:5432/siampark_demo',
   DATABASE_URL: 'postgresql://ontos_runtime:runtime-secret@127.0.0.1:5432/siampark_demo',
 };
+
+it.effect('reads API-only owners from native backend topology and rejects a frontend-only substitute', () =>
+  Effect.gen(function* nativeProviderTopology() {
+    const shell = {
+      deliveryUnit: { buildMarker: 'shell-build', unitId: 'app/shell-super-app' },
+      id: 'shell-super-app',
+      portEnv: 'SHELL_SUPER_APP_PORT',
+    };
+    const owner = {
+      backendFederation: {
+        executionSurfaces: { node: { manifestUrl: 'http://127.0.0.1:4107/backend-mf-manifest.json' } },
+      },
+      deliveryUnit: { buildMarker: 'pricing-build', unitId: 'app/pricing' },
+      id: 'pricing',
+      path: 'verticals/pricing',
+      surfaceProfile: 'api-only',
+    };
+    const topology = yield* Schema.decodeEffect(DevelopmentCompositionTopologySchema)(
+      JSON.stringify({ shell, verticals: [owner] }),
+    );
+    expect(topology.verticals[0]?.backendFederation.executionSurfaces.node.manifestUrl.port).toBe('4107');
+    const { backendFederation: _backend, ...withoutBackend } = owner;
+    const rejected = yield* Schema.decodeEffect(DevelopmentCompositionTopologySchema)(
+      JSON.stringify({
+        shell,
+        verticals: [{ ...withoutBackend, moduleFederation: { manifestUrl: 'http://127.0.0.1:4107/mf-manifest.json' } }],
+      }),
+    ).pipe(Effect.flip);
+    expect(Schema.isSchemaError(rejected)).toBe(true);
+  }),
+);
 
 it.effect('accepts only distinct native identities on the isolated loopback demo database', () =>
   Effect.gen(function* acceptsDemo() {

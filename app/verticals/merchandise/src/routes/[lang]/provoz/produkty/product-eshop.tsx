@@ -115,6 +115,7 @@ const EMPTY_VARIANT_DETAILS: VariantDetailDraft = {
   description: '',
   flags: { isAction: false, isNew: false, isRecommended: false, isSale: false },
   imageSrc: '',
+  minimumIsStep: false,
   minimumQuantityText: '',
   originalPriceText: '',
   packageQuantityText: '',
@@ -138,6 +139,7 @@ const variantDetailsOf = (variant: ProductVariant): VariantDetailDraft => ({
     isSale: variant.isSale === true,
   },
   imageSrc: variant.imageSrc ?? '',
+  minimumIsStep: variant.orderQuantityMode === 'MINIMUM_MULTIPLE',
   minimumQuantityText: optionalText(variant.minimumQuantity),
   originalPriceText:
     variant.originalPriceMinor === undefined || variant.originalPriceMinor === 0

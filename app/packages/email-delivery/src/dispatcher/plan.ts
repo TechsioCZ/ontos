@@ -83,6 +83,7 @@ export const planAkrosOrderEmails = (
   options: {
     readonly enabledSince: string;
     readonly legalEntityId: string;
+    readonly storefrontName?: string;
     readonly storefrontUrl: string;
     readonly tenantId: string;
   },
@@ -96,12 +97,16 @@ export const planAkrosOrderEmails = (
     return [];
   }
   return orderEmailEvents(order).map((e) => {
+    const renderOptions =
+      e.reason === undefined
+        ? { storefrontUrl: options.storefrontUrl }
+        : { reason: e.reason, storefrontUrl: options.storefrontUrl };
     const rendered = akrosOrderEmail(
       order,
       e.event,
-      e.reason === undefined
-        ? { storefrontUrl: options.storefrontUrl }
-        : { reason: e.reason, storefrontUrl: options.storefrontUrl },
+      options.storefrontName === undefined
+        ? renderOptions
+        : { ...renderOptions, storefrontName: options.storefrontName },
     );
     return {
       dedupeKey: `akros-order:${order.id}:${e.event}`,

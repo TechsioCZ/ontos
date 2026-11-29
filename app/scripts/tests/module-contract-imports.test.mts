@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { Effect, Exit } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -5,6 +6,22 @@ import { checkModuleContractSourceImports, OntosModuleContractCheckError } from 
 
 const SHARED_FILE = '/workspace/packages/core-runtime/tests/no-vertical-knowledge.test.ts';
 const OWNER_ROOT = '/workspace/verticals/crm';
+
+it.effect('normalizes owner root paths while rejecting similarly named sibling owners', () =>
+  Effect.gen(function* normalizedOwnerRoots() {
+    const root = path.resolve('workspace/verticals/crm');
+    const file = path.join(root, 'src/feature.ts');
+    for (const ownerRoot of [root, `${root}${path.sep}`]) {
+      yield* checkModuleContractSourceImports(file, "import owner from '../vertical.registration.ts';", ownerRoot);
+      const error = yield* checkModuleContractSourceImports(
+        file,
+        "import owner from '../../crm-other/vertical.registration.ts';",
+        ownerRoot,
+      ).pipe(Effect.flip);
+      expect(error).toBeInstanceOf(OntosModuleContractCheckError);
+    }
+  }),
+);
 const OWNER_FILE = `${OWNER_ROOT}/src/feature.ts`;
 const PRIVATE_MANIFEST = 'imports a private deployment manifest or registration';
 const PRIVATE_SOURCE = 'imports production vertical private source';

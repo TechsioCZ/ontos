@@ -24,7 +24,10 @@ import type {
   InstalledDeploymentContractInput,
   OntosModuleDeploymentContract,
 } from '../packages/core-runtime/src/index.ts';
-import { deriveOntosModuleDeploymentContract } from './generate-ontos-module-contract.mts';
+import {
+  deriveOntosModuleDeploymentContract,
+  withCompiledNodeModuleIdentity,
+} from './generate-ontos-module-contract.mts';
 import {
   registeredWorkloadCallerIssues,
   registeredWorkloadCallInventoryIssues,
@@ -263,7 +266,7 @@ export const checkModuleContractSourceImports = (filePath: string, content: stri
           return true;
         }
         const resolved = path.resolve(path.dirname(filePath), specifier);
-        return !resolved.startsWith(`${ownerRoot}${path.sep}`);
+        return !resolved.startsWith(`${path.resolve(ownerRoot)}${path.sep}`);
       });
       if (hasPrivateOwnerImportViolation) {
         return yield* failure(`${filePath} imports another deployment's private owner file`);
@@ -340,13 +343,24 @@ const validateOwner = (filePath: string, markers: readonly string[]) =>
     return moduleId;
   });
 
-const validateEmittedContract = (verticalDirectory: string, target: string, expected: OntosModuleDeploymentContract) =>
+const validateEmittedContract = (
+  workspaceRoot: string,
+  verticalDirectory: string,
+  target: string,
+  authored: OntosModuleDeploymentContract,
+) =>
   Effect.gen(function* validateGeneratedContract() {
     const fileSystem = yield* FileSystem.FileSystem;
     const publicDirectory = path.join(verticalDirectory, target, 'public');
     if (!(yield* fileSystem.exists(publicDirectory))) {
       return;
     }
+    const expected =
+      target === 'dist'
+        ? yield* withCompiledNodeModuleIdentity(authored, verticalDirectory, workspaceRoot).pipe(
+            Effect.mapError((cause) => failure(`${verticalDirectory} has an invalid compiled Node identity`, cause)),
+          )
+        : authored;
     const contractPath = path.join(publicDirectory, ONTOS_MODULE_CONTRACT_PATH.slice(1));
     if (!(yield* fileSystem.exists(contractPath))) {
       yield* failure(`${target} output is missing ${ONTOS_MODULE_CONTRACT_PATH}`);
@@ -693,8 +707,8 @@ const checkVertical = (workspaceRoot: string, vertical: TopologyVertical, contra
     }
     yield* validateSystemWorkloadRegistrations(verticalDirectory, appId, derived);
     yield* Effect.all([
-      validateEmittedContract(verticalDirectory, 'dist', derived),
-      validateEmittedContract(verticalDirectory, 'dist-cloudflare', derived),
+      validateEmittedContract(workspaceRoot, verticalDirectory, 'dist', derived),
+      validateEmittedContract(workspaceRoot, verticalDirectory, 'dist-cloudflare', derived),
     ]);
     return {
       contract: derived,

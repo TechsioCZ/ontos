@@ -430,6 +430,12 @@ it('projects only compact current singleton presentation, preserving unknown sto
   }
 });
 
+it('carries the explicit quantity rule into compact search offers', () => {
+  const offer = searchVariantOffer({ ...searchLeaf, orderQuantityMode: 'MINIMUM_MULTIPLE' }, Option.none());
+  expect(offer).toMatchObject({ minimumQuantity: 3, orderQuantityMode: 'MINIMUM_MULTIPLE', packageQuantity: 2 });
+  expect(Schema.is(SearchVariantOfferSchema)(offer)).toBe(true);
+});
+
 it('converts singleton prices exactly once and selects the display net after rounding and minimum-key dedup', () => {
   const pricing: MarketPricing = { currency: 'EUR', exchangeRate: '0.5', roundingMinor: 10 };
   const offer = searchVariantOffer(searchLeaf, Option.some(pricing));

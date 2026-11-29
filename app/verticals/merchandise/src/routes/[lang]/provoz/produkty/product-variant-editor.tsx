@@ -1,6 +1,7 @@
 // Per-variant storefront details: parameters (Akros filters), image (any photo of the product's photo library, picked
 // by its thumbnail, or a new upload), labels, unit, order minimum and package, quantity tiers, description, weight and
 // the struck-through price. Its inputs are the fields of the variant's row in the Varianty tab's form.
+import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
@@ -391,7 +392,8 @@ const VariantTierRows = ({
 
 /** The detail editor of one variant; it renders inside the `Item` of the variant's row in the tab's form. */
 export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
-  const { disabled, idPrefix } = props;
+  const { t } = useModernI18n();
+  const { disabled, draft, idPrefix } = props;
   return (
     <div className="flex flex-col gap-200 p-200">
       <ParameterRows {...props} />
@@ -406,7 +408,11 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
         </div>
         <variantsFields.rows.minimumQuantityText
           disabled={disabled}
-          helpText="Zároveň násobek, po kterém se varianta objednává. Prázdné = 1."
+          helpText={t(
+            draft.minimumIsStep === true
+              ? 'merchandise.quantity.minimumMultipleHelp'
+              : 'merchandise.quantity.legacyMinimumHelp',
+          )}
           id={`${idPrefix}-minimum`}
           inputMode="decimal"
           label="Minimální odběr"

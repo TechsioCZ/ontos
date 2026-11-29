@@ -165,14 +165,19 @@ const planScope = Effect.fn('EmailDispatch.planScope')(function* planScopeEmails
     orders,
     (order) =>
       senderFor(scope, 'AKROS', environment, transport.kind).pipe(
-        Effect.map((from) =>
-          planAkrosOrderEmails(order, {
+        Effect.map((from) => {
+          const options = {
             enabledSince,
             legalEntityId: scope.legalEntityId,
             storefrontUrl: environment.AKROS_STOREFRONT_PUBLIC_URL ?? 'http://localhost:3070',
             tenantId: scope.tenantId,
-          }).map((email) => ({ ...email, from })),
-        ),
+          };
+          const brandedOptions =
+            environment.AKROS_ORDER_EMAIL_BRAND === undefined
+              ? options
+              : { ...options, storefrontName: environment.AKROS_ORDER_EMAIL_BRAND };
+          return planAkrosOrderEmails(order, brandedOptions).map((email) => ({ ...email, from }));
+        }),
       ),
     { concurrency: 1 },
   );

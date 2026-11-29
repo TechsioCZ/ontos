@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { Effect, FileSystem, Match, Option, Predicate, Schema } from 'effect';
 
 import { createCodesmithGenerator } from '../generator-adapter.mts';
@@ -267,7 +268,7 @@ const planWorkerHostFile = (filePath: string, consumer: OntosVerticalMetadata, c
         message: `existing Outbox Worker host is not owned by ${consumer.moduleId}`,
       });
     }
-    if (consumer.runtimeDeclaration !== undefined && filePath.endsWith('/worker-host/entry.ts')) {
+    if (consumer.runtimeDeclaration !== undefined && filePath.endsWith(`${path.sep}worker-host${path.sep}entry.ts`)) {
       const updated = yield* trySync(() => bindSharedRuntimeWorkerEntry(existing.value, toCamelCase(consumer.slug)));
       return Option.fromNullishOr(updateMutation(filePath, existing.value, updated));
     }

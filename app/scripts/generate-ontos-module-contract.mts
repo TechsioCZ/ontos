@@ -5,7 +5,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { NodeServices } from '@effect/platform-node';
-import { resolveUltramodernReleaseIdentity } from '@modern-js/app-tools-extensions/release-identity';
+import {
+  resolveUltramodernReleaseIdentity,
+  resolveUltramodernSourceRevision,
+} from '@modern-js/app-tools-extensions/release-identity';
 import { Effect, Exit, FileSystem, ManagedRuntime, Path, Predicate, Schema, Stream } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { HttpApi } from 'effect/http-api';
@@ -24,7 +27,11 @@ import {
   extractVerticalRuntimeSafeDescriptors,
   isReadRegistration,
 } from '../packages/core-runtime/src/index.ts';
-import type { OntosModuleManifest, VerticalRuntimeRegistration } from '../packages/core-runtime/src/index.ts';
+import type {
+  OntosModuleDeploymentContract,
+  OntosModuleManifest,
+  VerticalRuntimeRegistration,
+} from '../packages/core-runtime/src/index.ts';
 import {
   MODULE_CONTRACT_GENERATOR_HEADER,
   readModuleRuntimeDeclarationEffect,
@@ -91,6 +98,8 @@ const ModulePackageSchema = Schema.Struct({
 });
 
 const DeliveryUnitIdSchema = Schema.String.pipe(Schema.brand('DeliveryUnitId'), Schema.decodeTo(Schema.String));
+const failure = (message: string, cause?: unknown): OntosModuleContractGenerationError =>
+  new OntosModuleContractGenerationError({ cause, message });
 const ReferenceTopologySchema = Schema.Struct({
   verticals: Schema.optional(
     Schema.Array(
@@ -106,6 +115,51 @@ const ReferenceTopologySchema = Schema.Struct({
     ),
   ),
 });
+
+const compiledNodeIdentitySchema = Schema.fromJsonString(
+  Schema.Struct({
+    deliveryUnit: Schema.Struct({
+      appId: OntosDeploymentAppIdSchema,
+      build: Schema.String.check(Schema.isPattern(/^[a-f0-9]{16}(?:[a-f0-9]{48})?$/u)),
+      buildMarker: Schema.String.check(Schema.isPattern(/^[a-f0-9]{16}(?:[a-f0-9]{48})?$/u)),
+      sourceRevision: Schema.String.check(Schema.isPattern(/^(?:workspace|[a-f0-9]{40}|[a-f0-9]{64})$/u)),
+      unitId: DeliveryUnitIdSchema.check(Schema.isMinLength(1)),
+    }).check(Schema.makeFilter(({ build, buildMarker }) => build === buildMarker || 'Module build marker mismatch')),
+  }),
+);
+
+/** Node workspace builds emit their own identity; source-only and Cloudflare contracts keep release identity. */
+export const withCompiledNodeModuleIdentity = Effect.fn('ModuleContract.withCompiledNodeIdentity')(
+  function* compiledNodeIdentity(
+    contract: OntosModuleDeploymentContract,
+    verticalDirectory: string,
+    workspaceRoot: string,
+  ) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const platformPath = yield* Path.Path;
+    const artifactPath = platformPath.join(verticalDirectory, 'dist', 'ultramodern-build.json');
+    if (!(yield* fileSystem.exists(artifactPath))) {
+      return contract;
+    }
+    const { deliveryUnit } = yield* fileSystem.readFileString(artifactPath).pipe(
+      Effect.flatMap(Schema.decodeEffect(compiledNodeIdentitySchema)),
+      Effect.mapError((cause) => failure('invalid compiled Node module identity', cause)),
+    );
+    const sourceRevision = yield* Effect.try({
+      catch: (cause) => failure('unable to resolve the compiled module source revision', cause),
+      try: () => resolveUltramodernSourceRevision(workspaceRoot),
+    });
+    if (
+      deliveryUnit.appId !== contract.deployment.appId ||
+      deliveryUnit.unitId !== `app/${contract.deployment.appId}` ||
+      deliveryUnit.sourceRevision !== sourceRevision ||
+      (sourceRevision !== 'workspace' && deliveryUnit.buildMarker !== contract.deployment.buildMarker)
+    ) {
+      return yield* failure('the compiled Node module identity does not match the current release');
+    }
+    return { ...contract, deployment: { ...contract.deployment, buildMarker: deliveryUnit.buildMarker } };
+  },
+);
 
 const isOntosModuleManifest = (cause: unknown): cause is OntosModuleManifest => Predicate.isObject(cause);
 const isVerticalRuntimeRegistration = (cause: unknown): cause is VerticalRuntimeRegistration =>
@@ -135,9 +189,6 @@ const outputRootByTarget: Readonly<Record<OntosModuleContractTarget, string>> = 
 
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
 const require = createRequire(import.meta.url);
-
-const failure = (message: string, cause?: unknown): OntosModuleContractGenerationError =>
-  new OntosModuleContractGenerationError({ cause, message });
 
 const repositoryEsbuildPath = (): string => {
   const createEntry = require.resolve('@modern-js/ultramodern-create');
@@ -318,8 +369,9 @@ const loadOwnerValues = (workspaceRoot: string, verticalDirectory: string, verti
       const handle = yield* spawner
         .spawn(
           ChildProcess.make(
-            esbuildPath,
+            process.platform === 'win32' ? process.execPath : esbuildPath,
             [
+              ...(process.platform === 'win32' ? [esbuildPath] : []),
               entryPath,
               '--bundle',
               '--format=esm',
@@ -684,7 +736,12 @@ export const generateOntosModuleContract = (input: GenerateInput) =>
       Effect.mapError(() => failure('target must be dist or cloudflare-dist')),
     );
     const verticalDirectory = platformPath.join(workspaceRoot, 'verticals', vertical);
-    const { contract, mcpToolCatalog } = yield* deriveOntosModuleRelease({ vertical, workspaceRoot });
+    const release = yield* deriveOntosModuleRelease({ vertical, workspaceRoot });
+    const { mcpToolCatalog } = release;
+    const contract =
+      target === 'dist'
+        ? yield* withCompiledNodeModuleIdentity(release.contract, verticalDirectory, workspaceRoot)
+        : release.contract;
     const encodedContract = yield* Schema.encodeEffect(ContractJsonTextSchema)(contract).pipe(
       Effect.mapError((cause) => failure('unable to encode the OntOS module contract', cause)),
     );

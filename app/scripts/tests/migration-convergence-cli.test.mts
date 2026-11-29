@@ -30,9 +30,18 @@ for (const { manifest, owner } of sources) {
           ),
         );
         const command = ownerSnapshotCheckCommand(owner, manifest.folder);
-        expect(command.command).toBe(path.join(directory, 'node_modules/.bin/drizzle-kit'));
+        expect(command.command).toBe(
+          process.platform === 'win32' ? process.execPath : path.join(directory, 'node_modules/.bin/drizzle-kit'),
+        );
         expect(command.options.cwd).toBe(directory);
-        expect(command.args).toEqual(['check', '--dialect', 'postgresql', '--out', manifest.folder]);
+        expect(command.args).toEqual([
+          ...(process.platform === 'win32' ? [path.join(directory, 'node_modules/drizzle-kit/bin.cjs')] : []),
+          'check',
+          '--dialect',
+          'postgresql',
+          '--out',
+          manifest.folder,
+        ]);
         const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         expect(Number(yield* spawner.exitCode(command).pipe(Effect.timeout(CHECK_TIMEOUT)))).toBe(0);
       },

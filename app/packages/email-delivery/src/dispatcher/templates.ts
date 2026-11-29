@@ -77,17 +77,17 @@ export const orderEventLabel = (order: AkrosOrderInput, event: AkrosOrderEmailEv
     Match.exhaustive,
   );
 
-const subjectOf = (event: AkrosOrderEmailEvent, number: string, pickup: boolean): string =>
+const subjectOf = (event: AkrosOrderEmailEvent, number: string, pickup: boolean, brand: string): string =>
   Match.value(event).pipe(
-    Match.when('ORDER_CREATED', () => `ŠroubShop – přijali jsme vaši objednávku ${number}`),
-    Match.when('CONFIRMED', () => `ŠroubShop – objednávka ${number} se zpracovává`),
+    Match.when('ORDER_CREATED', () => `${brand} – přijali jsme vaši objednávku ${number}`),
+    Match.when('CONFIRMED', () => `${brand} – objednávka ${number} se zpracovává`),
     Match.when('SHIPPED', () =>
       pickup
-        ? `ŠroubShop – objednávka ${number} je připravena k vyzvednutí`
-        : `ŠroubShop – objednávka ${number} byla předána dopravci`,
+        ? `${brand} – objednávka ${number} je připravena k vyzvednutí`
+        : `${brand} – objednávka ${number} byla předána dopravci`,
     ),
-    Match.when('DELIVERED', () => `ŠroubShop – objednávka ${number} je dokončená`),
-    Match.when('CANCELLED', () => `ŠroubShop – objednávka ${number} byla stornována`),
+    Match.when('DELIVERED', () => `${brand} – objednávka ${number} je dokončená`),
+    Match.when('CANCELLED', () => `${brand} – objednávka ${number} byla stornována`),
     Match.exhaustive,
   );
 
@@ -114,12 +114,14 @@ const leadOf = (event: AkrosOrderEmailEvent, number: string, shippingLabel: stri
 export const akrosOrderEmail = (
   order: AkrosOrderInput,
   event: AkrosOrderEmailEvent,
-  options: { readonly reason?: string; readonly storefrontUrl: string },
+  options: { readonly reason?: string; readonly storefrontName?: string; readonly storefrontUrl: string },
 ): RenderedEmail => {
   const { number } = order;
   const pickup = isPickupOrder(order);
   const shippingLabel = customerShippingLabel(order);
-  const subject = subjectOf(event, number, pickup);
+  const configuredBrand = options.storefrontName?.trim() ?? '';
+  const brand = configuredBrand === '' ? 'ŠroubShop' : configuredBrand;
+  const subject = subjectOf(event, number, pickup, brand);
   const { reason } = options;
   const reasonSuffix = event === 'CANCELLED' && reason !== undefined && reason !== '' ? ` Důvod: ${reason}` : '';
   const lead = `${leadOf(event, number, shippingLabel, pickup)}${reasonSuffix}`;
@@ -146,8 +148,8 @@ export const akrosOrderEmail = (
     ['Shrnutí objednávky', ...lines.map((l) => `${l.name}\nMnožství: ${l.quantity}\n${l.price}`)].join('\n\n'),
     `Doprava – ${shippingLabel}: ${shippingPrice}\nCelkem vč. DPH: ${total}\nz toho DPH: ${vat}`,
     ...(address === undefined ? [] : [`Doručovací adresa\n${address.street}\n${address.postalCode} ${address.city}`]),
-    'S pozdravem\nTým e-shopu ŠroubShop',
-    `${demoNote}\nObchod ŠroubShop: ${storefrontUrl}`,
+    `S pozdravem\nTým e-shopu ${brand}`,
+    `${demoNote}\nObchod ${brand}: ${storefrontUrl}`,
   ].join('\n\n');
 
   const rows = lines
@@ -176,12 +178,12 @@ export const akrosOrderEmail = (
     `</tr></thead><tbody>${rows}</tbody></table>` +
     `<p style="margin:12px 0 0">Doprava – ${escapeHtml(shippingLabel)}: ${escapeHtml(shippingPrice)}<br>` +
     `Celkem vč. DPH: <strong>${escapeHtml(total)}</strong><br>` +
-    `z toho DPH: ${escapeHtml(vat)}</p>${deliveryAddress}<p>S pozdravem<br>Tým e-shopu ŠroubShop</p>`;
+    `z toho DPH: ${escapeHtml(vat)}</p>${deliveryAddress}<p>S pozdravem<br>Tým e-shopu ${escapeHtml(brand)}</p>`;
   const footer =
     `<p style="margin:0 0 8px">${escapeHtml(demoNote)}</p>` +
-    `<p style="margin:0">Obchod ŠroubShop: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
+    `<p style="margin:0">Obchod ${escapeHtml(brand)}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
 
-  return { html: layout('ŠroubShop', '#c8102e', subject, body, footer), subject, text };
+  return { html: layout(brand, '#c8102e', subject, body, footer), subject, text };
 };
 
 /** Display name of the issuing company: legal name without the „(demo)“ suffix. */

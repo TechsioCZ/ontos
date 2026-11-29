@@ -138,7 +138,7 @@ const checkApiBoundaries = Effect.gen(function* checkApiBoundariesEffect() {
         if (!ignoredDirectories.has(entry)) {
           const info = yield* fileSystem.stat(path.join(absoluteStart, entry));
           if (info.type === 'Directory') {
-            directories.push(path.join(startDirectory, entry));
+            directories.push(path.join(startDirectory, entry).split(path.sep).join('/'));
           }
         }
       }

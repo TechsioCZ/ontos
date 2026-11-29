@@ -267,7 +267,7 @@ patchedDependencies:
   '@bleedingdev/modern-js-plugin-bff@3.11.3-ultramodern.1': 4408b8b4a2005248f2418da5a5a4dbdae327012d44bda1404c763d83319fa531
   '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1': f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473
   '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.1': 6f7680890143331193c085f71a9751d6ab9b137e0b0329f5af5648e6b6558f17
-  '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1': f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762
+  '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1': b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d
   '@bleedingdev/modern-js-ultramodern-create@3.11.3-ultramodern.1': 4baf3d94df7c594c0e0db68bb31f8d87d0c28585f15e242508bd863577c113dd
   '@effect/sql-pg@4.0.7': 99c2ebd3d6f3b2a6e2a8bf52021ed1c734f96dd8195ad3f08939a887fbad13a0
   '@rstest/core@0.12.6': 93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527
@@ -16794,7 +16794,7 @@ snapshots:
       '@modern-js/server': '@bleedingdev/modern-js-server@3.11.3-ultramodern.1(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.1(patch_hash=6f7680890143331193c085f71a9751d6ab9b137e0b0329f5af5648e6b6558f17)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.0.0(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.1(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)
@@ -16865,7 +16865,7 @@ snapshots:
       '@modern-js/server': '@bleedingdev/modern-js-server@3.11.3-ultramodern.1(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.1(patch_hash=6f7680890143331193c085f71a9751d6ab9b137e0b0329f5af5648e6b6558f17)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.0.0(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.1(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)
@@ -16936,7 +16936,7 @@ snapshots:
       '@modern-js/server': '@bleedingdev/modern-js-server@3.11.3-ultramodern.1(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.1(patch_hash=6f7680890143331193c085f71a9751d6ab9b137e0b0329f5af5648e6b6558f17)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.0.0(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.1(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)
@@ -17007,7 +17007,7 @@ snapshots:
       '@modern-js/server': '@bleedingdev/modern-js-server@3.11.3-ultramodern.1(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.1(patch_hash=6f7680890143331193c085f71a9751d6ab9b137e0b0329f5af5648e6b6558f17)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.0.0(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.1(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)
@@ -17078,7 +17078,7 @@ snapshots:
       '@modern-js/server': '@bleedingdev/modern-js-server@3.11.3-ultramodern.1(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-runtime-extensions': '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.1(patch_hash=6f7680890143331193c085f71a9751d6ab9b137e0b0329f5af5648e6b6558f17)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-helmet-async@3.0.0(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.1(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rsbuild/core': 2.3.2(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)
@@ -17804,7 +17804,7 @@ snapshots:
       '@modern-js/bff-core': '@bleedingdev/modern-js-bff-core@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/create-request': '@bleedingdev/modern-js-create-request@3.11.3-ultramodern.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/core': 1.16.21(@swc/helpers@0.5.23)
       qs: 6.16.1
@@ -17827,7 +17827,7 @@ snapshots:
       '@modern-js/bff-core': '@bleedingdev/modern-js-bff-core@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/create-request': '@bleedingdev/modern-js-create-request@3.11.3-ultramodern.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/core': 1.16.21(@swc/helpers@0.5.24)
       qs: 6.16.1
@@ -17850,7 +17850,7 @@ snapshots:
       '@modern-js/bff-core': '@bleedingdev/modern-js-bff-core@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/create-request': '@bleedingdev/modern-js-create-request@3.11.3-ultramodern.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/core': 1.16.21(@swc/helpers@0.5.24)
       qs: 6.16.1
@@ -17873,7 +17873,7 @@ snapshots:
       '@modern-js/bff-core': '@bleedingdev/modern-js-bff-core@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/create-request': '@bleedingdev/modern-js-create-request@3.11.3-ultramodern.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/core': 1.16.21(@swc/helpers@0.5.24)
       qs: 6.16.1
@@ -17896,7 +17896,7 @@ snapshots:
       '@modern-js/bff-core': '@bleedingdev/modern-js-bff-core@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)'
       '@modern-js/create-request': '@bleedingdev/modern-js-create-request@3.11.3-ultramodern.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/core': 1.16.21(@swc/helpers@0.5.24)
       qs: 6.16.1
@@ -18362,7 +18362,7 @@ snapshots:
       - react-dom
       - react-router
 
-  '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@rslib/core': 1.0.3(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(typescript@7.0.2)
@@ -18379,7 +18379,7 @@ snapshots:
     dependencies:
       '@modern-js/runtime-utils': '@bleedingdev/modern-js-runtime-utils@3.11.3-ultramodern.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
       '@modern-js/server-core': '@bleedingdev/modern-js-server-core@3.11.3-ultramodern.1(patch_hash=f6255c767c64d169b51c5ce5762415527f495cbcccacee84eee741b345a16473)(@bleedingdev/mf-runtime-tools@2.9.3)(@types/react@19.3.0)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react-router@7.18.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)'
-      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=f42c697ccae23cb22fe39fc283ba46f3bc61339ca628764823961efee9937762)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
+      '@modern-js/server-utils': '@bleedingdev/modern-js-server-utils@3.11.3-ultramodern.1(patch_hash=b350fb2a4d01e9c73622e3ef06dc647e98ea369105c1c925ae76a940dad8137d)(@bleedingdev/mf-runtime-tools@2.9.3)(core-js@3.50.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@modern-js/types': '@bleedingdev/modern-js-types@3.11.3-ultramodern.1(@types/react@19.3.0)'
       '@modern-js/utils': '@bleedingdev/modern-js-utils@3.11.3-ultramodern.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)'
       '@swc/helpers': 0.5.24

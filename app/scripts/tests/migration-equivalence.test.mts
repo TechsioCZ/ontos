@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { NodeCrypto, NodeFileSystem } from '@effect/platform-node';
 import type { MigrationMeta } from 'drizzle-orm/migrator';
 import { Cause, Effect, FileSystem, Layer, Predicate, Schema } from 'effect';
@@ -196,6 +198,46 @@ it('bounds cyclic native error traversal', () => {
 });
 
 it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
+  for (const history of ['core', 'contacts', 'party'] as const) {
+    suite.effect(`retains exact Windows ${history} journal hashes through native convergence and repeated runs`, () =>
+      Effect.gen(function* windowsHistory() {
+        const source = (yield* loadSources).find((entry) => entry.manifest.history === history);
+        assert.isOk(source !== undefined);
+        const rows = appliedRows(source, 'demo').map((row) => {
+          const migration = source.migrations.find((item) => item.name === row.name);
+          assert.isOk(migration !== undefined);
+          const windowsSql = migration.sql.join('--> statement-breakpoint').replaceAll('\n', '\r\n');
+          return { ...row, hash: createHash('sha256').update(windowsSql).digest('hex') };
+        });
+        const fixture = nativeFixture([{ history, rows }]);
+        yield* convergeMigrationHistories([source]).pipe(Effect.provide(fixture.layer));
+        const after = [...(fixture.ledger.get(history) ?? [])];
+        expect(after.filter((row) => rows.some((original) => original.name === row.name))).toEqual(rows);
+        expect(after.some((row) => row.name === MIGRATION_MERGES[history])).toBe(true);
+        yield* convergeMigrationHistories([source]).pipe(Effect.provide(fixture.layer));
+        expect(fixture.ledger.get(history)).toEqual(after);
+      }),
+    );
+
+    suite.effect(`rejects changed SQL even when its CRLF hash is recorded under a known ${history} identity`, () =>
+      Effect.gen(function* changedWindowsSql() {
+        const source = (yield* loadSources).find((entry) => entry.manifest.history === history);
+        assert.isOk(source !== undefined);
+        const [row] = appliedRows(source, 'main');
+        assert.isOk(row !== undefined);
+        const migration = source.migrations.find((item) => item.name === row.name);
+        assert.isOk(migration !== undefined);
+        const hash = createHash('sha256')
+          .update(`${migration.sql.join('--> statement-breakpoint')}\nselect 99;\n`.replaceAll('\n', '\r\n'))
+          .digest('hex');
+        const fixture = nativeFixture([{ history, rows: [{ ...row, hash }] }]);
+        const failure = yield* convergeMigrationHistories([source]).pipe(Effect.provide(fixture.layer), Effect.flip);
+        expect(failure.reason).toContain('not recognized');
+        expect(fixture.events.some(({ text }) => text.includes(journalInsert))).toBe(false);
+      }),
+    );
+  }
+
   suite.effect('exposes only a constraint name declared by the exact known migration statement', () =>
     Effect.gen(function* knownConstraintDiagnostic() {
       const source = (yield* loadSources).find(({ manifest }) => manifest.history === 'party');

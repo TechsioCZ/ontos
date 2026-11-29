@@ -1,5 +1,5 @@
 diff --git a/dist/cjs/compilers/rslib.js b/dist/cjs/compilers/rslib.js
-index 5b50e1c9edabd4c9c5741b75096bd03a17ee00df..e359dffcf2cf46863bcd73ae34a5e79237072793 100644
+index 5b50e1c9edabd4c9c5741b75096bd03a17ee00df..b4e14c305636486a5fda7fd75c9b0922bf7037c2 100644
 --- a/dist/cjs/compilers/rslib.js
 +++ b/dist/cjs/compilers/rslib.js
 @@ -131,6 +131,29 @@ const importEmittedFile = ({ appDirectory, distDir, alias, sources, reached, ass
@@ -20,7 +20,7 @@ index 5b50e1c9edabd4c9c5741b75096bd03a17ee00df..e359dffcf2cf46863bcd73ae34a5e792
 +            for (const file of project.program.getSourceFileNames()) {
 +                const relative = external_path_default().relative(appDirectory, file);
 +                if (relative.startsWith('..') || external_path_default().isAbsolute(relative) || file.includes(`${external_path_default().sep}node_modules${external_path_default().sep}`) || excluded.has(external_path_default().resolve(file))) continue;
-+                if (SCRIPT_RE.test(file) && !DECLARATION_RE.test(file)) sources.add(file);
++                if (SCRIPT_RE.test(file) && !DECLARATION_RE.test(file)) sources.add(external_path_default().normalize(file));
 +            }
 +        } finally {
 +            snapshot.dispose();
@@ -146,7 +146,7 @@ index 356ff21f6b9163f58fbb30d5e9d7eac6122af0cc..4a97ebf95d4628c8f552045a4e9ecfc0
      return {
          config,
 diff --git a/dist/esm-node/compilers/rslib.mjs b/dist/esm-node/compilers/rslib.mjs
-index 8fcbcc4c2265ff0a714e40bc180b40725f49927a..f9825b0bd44121fe2f32a53d8efdf8fd8b2a3579 100644
+index 8fcbcc4c2265ff0a714e40bc180b40725f49927a..686639ae7fd491ebaadbcb5729a7116ddd467310 100644
 --- a/dist/esm-node/compilers/rslib.mjs
 +++ b/dist/esm-node/compilers/rslib.mjs
 @@ -90,6 +90,29 @@ const importEmittedFile = ({ appDirectory, distDir, alias, sources, reached, ass
@@ -167,7 +167,7 @@ index 8fcbcc4c2265ff0a714e40bc180b40725f49927a..f9825b0bd44121fe2f32a53d8efdf8fd
 +            for (const file of project.program.getSourceFileNames()) {
 +                const relative = path.relative(appDirectory, file);
 +                if (relative.startsWith('..') || path.isAbsolute(relative) || file.includes(`${path.sep}node_modules${path.sep}`) || excluded.has(path.resolve(file))) continue;
-+                if (SCRIPT_RE.test(file) && !DECLARATION_RE.test(file)) sources.add(file);
++                if (SCRIPT_RE.test(file) && !DECLARATION_RE.test(file)) sources.add(path.normalize(file));
 +            }
 +        } finally {
 +            snapshot.dispose();

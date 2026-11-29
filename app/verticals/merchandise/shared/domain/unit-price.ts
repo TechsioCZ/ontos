@@ -3,17 +3,14 @@
 // shown one price and charged another.
 import { grossUnitPriceMinor } from './merchandise-model.ts';
 import { firstOrderableQuantity } from './order-quantity.ts';
+import type { OrderQuantityUnit } from './order-quantity.ts';
 import type { Product } from './merchandise-model.ts';
 
 type PriceTiers = Product['priceTiers'];
 
-export interface BasePriced {
+export interface BasePriced extends OrderQuantityUnit {
   /** The gross stored with the unit's net price when it was entered. */
   readonly grossPriceMinor?: number | undefined;
-  /** The smallest quantity the unit sells in (1 when not stated). */
-  readonly minimumQuantity?: number | undefined;
-  /** The package the unit sells in, when it must be bought in whole packages. */
-  readonly packageQuantity?: number | undefined;
   readonly priceTiers?: PriceTiers;
 }
 

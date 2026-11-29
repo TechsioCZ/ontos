@@ -35,7 +35,7 @@ const { checkOntosModuleContracts, OntosModuleContractCheckError } = await impor
   /* webpackIgnore: true */
   '../../check-ontos-module-contracts.mts'
 );
-const { generateOntosModuleContract } = await import(
+const { generateOntosModuleContract, OntosModuleContractGenerationError } = await import(
   /* webpackIgnore: true */
   '../../generate-ontos-module-contract.mts'
 );
@@ -105,7 +105,7 @@ const ModuleTsconfigSchema = Schema.Struct({
   include: Schema.Array(Schema.String),
 });
 const ModuleContractDocumentSchema = Schema.Struct({
-  deployment: Schema.Struct({ appId: AppIdSchema }),
+  deployment: Schema.Struct({ appId: AppIdSchema, buildMarker: Schema.String }),
   manifest: Schema.Struct({
     module: Schema.Struct({ id: ModuleIdSchema }),
     publicSurface: Schema.Struct({
@@ -1005,6 +1005,92 @@ it.live(
   }),
 );
 
+it.live('retains the emitted Node identity of an API-only module', () =>
+  withCreatedFixture(createFixture(true))((root) =>
+    Effect.gen(function* apiOnlyCompiledIdentity() {
+      yield* scaffold(root);
+      const buildMarker = 'a'.repeat(16);
+      yield* write(
+        root,
+        `${PROPERTY_DIRECTORY}/dist/ultramodern-build.json`,
+        json({
+          deliveryUnit: {
+            appId: APP_ID,
+            build: buildMarker,
+            buildMarker,
+            sourceRevision: 'workspace',
+            unitId: `app/${APP_ID}`,
+          },
+        }),
+      );
+      const generated = yield* generateOntosModuleContract({ target: 'dist', vertical: APP_ID, workspaceRoot: root });
+      const contract = yield* decodeModuleContract(yield* Effect.promise(() => readFile(generated.path, 'utf-8')));
+      expect(contract.deployment.buildMarker).toBe(buildMarker);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
+it.live('binds a Node module contract to the actual compiled workspace identity', () =>
+  withFixture((root) =>
+    Effect.gen(function* compiledWorkspaceContract() {
+      yield* scaffold(root);
+      yield* scaffold(root, DOCUMENTS_APP_ID, DOCUMENTS_MODULE_ID);
+      const buildMarker = 'a'.repeat(64);
+      yield* write(
+        root,
+        `${PROPERTY_DIRECTORY}/dist/ultramodern-build.json`,
+        json({
+          deliveryUnit: {
+            appId: APP_ID,
+            build: buildMarker,
+            buildMarker,
+            sourceRevision: 'workspace',
+            unitId: `app/${APP_ID}`,
+          },
+        }),
+      );
+      const generated = yield* generateOntosModuleContract({ target: 'dist', vertical: APP_ID, workspaceRoot: root });
+      const contract = yield* decodeModuleContract(yield* Effect.promise(() => readFile(generated.path, 'utf-8')));
+      expect(contract.deployment.buildMarker).toBe(buildMarker);
+      const cloudflare = yield* generateOntosModuleContract({
+        target: 'cloudflare-dist',
+        vertical: APP_ID,
+        workspaceRoot: root,
+      });
+      const cloudflareContract = yield* decodeModuleContract(
+        yield* Effect.promise(() => readFile(cloudflare.path, 'utf-8')),
+      );
+      expect(cloudflareContract.deployment.buildMarker).toBe(PROPERTY_BUILD_MARKER);
+      yield* checkOntosModuleContracts(root);
+      for (const invalid of [
+        { appId: DOCUMENTS_APP_ID },
+        { unitId: `app/${DOCUMENTS_APP_ID}` },
+        { sourceRevision: 'b'.repeat(40) },
+        { build: 'b'.repeat(64) },
+      ]) {
+        yield* write(
+          root,
+          `${PROPERTY_DIRECTORY}/dist/ultramodern-build.json`,
+          json({
+            deliveryUnit: {
+              appId: APP_ID,
+              build: buildMarker,
+              buildMarker,
+              sourceRevision: 'workspace',
+              unitId: `app/${APP_ID}`,
+              ...invalid,
+            },
+          }),
+        );
+        yield* expectFailure(
+          generateOntosModuleContract({ target: 'dist', vertical: APP_ID, workspaceRoot: root }),
+          (error) => expect(Schema.is(OntosModuleContractGenerationError)(error)).toBe(true),
+        );
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
 it.live(
   'emits deterministic deployment-safe JSON and rejects damaged owner slots',
   Effect.fn(function* scenario13() {
@@ -1200,8 +1286,8 @@ it.live(
           vertical: APP_ID,
           workspaceRoot: root,
         }).pipe(Effect.provide(NodeServices.layer));
-        expect(emitted.path).toMatch(
-          /verticals\/property-registry\/dist\/public\/\.well-known\/ontos-module-manifest\.json$/u,
+        expect(emitted.path).toBe(
+          path.join(root, PROPERTY_DIRECTORY, 'dist/public/.well-known/ontos-module-manifest.json'),
         );
         yield* checkOntosModuleContracts(root).pipe(Effect.provide(NodeServices.layer));
         // A catalog the contract does not pin, e.g. restored from an earlier release, must not pass as served output.
@@ -1669,7 +1755,7 @@ it.live(
           runScaffoldEffect('resource', [VERTICAL_FLAG, APP_ID, '--resource', 'selection'], {
             workspaceRoot: root,
           }).pipe(Effect.provide(NodeServices.layer)),
-          (error) => expect(String(error)).toMatch(/identity markers are inconsistent/u),
+          (error) => expect(String(error)).toMatch(/manifest is not a generated module owner/u),
         );
         expect(yield* snapshotTree(root, ['node_modules'])).toEqual(beforeMarker);
       }),

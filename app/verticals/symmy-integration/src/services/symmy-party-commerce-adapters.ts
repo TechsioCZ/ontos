@@ -644,9 +644,18 @@ const nativeIdentityForIntent = (intent: SymmyPartyCommerceIntent) =>
         changeOrganizationCustomerProfileIcoRequestIdentity(selected.payload),
       OrganizationCustomerProfileIcoFromProfileEffect: () => Effect.fail(symmyJobWorkerUnavailable()),
       PartyCorrect: (selected) => correctPartyFactRequestIdentity(selected.payload),
-      PartyCreate: (selected) => createPartyRequestIdentity(selected.payload),
-      PartyMatch: (selected) => matchPartyRequestIdentity(selected.payload),
-      PartyUpdate: (selected) => updatePartyRequestIdentity(selected.payload),
+      PartyCreate: (selected) =>
+        Schema.encodeEffect(Schema.toCodecJson(Schema.toEncoded(CreatePartyPayloadSchema)), {
+          onExcessProperty: 'error',
+        })(selected.payload).pipe(Effect.flatMap(createPartyRequestIdentity)),
+      PartyMatch: (selected) =>
+        Schema.encodeEffect(Schema.toCodecJson(Schema.toEncoded(MatchPartyPayloadSchema)), {
+          onExcessProperty: 'error',
+        })(selected.payload).pipe(Effect.flatMap(matchPartyRequestIdentity)),
+      PartyUpdate: (selected) =>
+        Schema.encodeEffect(Schema.toCodecJson(Schema.toEncoded(UpdatePartyPayloadSchema)), {
+          onExcessProperty: 'error',
+        })(selected.payload).pipe(Effect.flatMap(updatePartyRequestIdentity)),
       RemoveSavedAddress: (selected) => removeSavedAddressRequestIdentity(selected.payload),
       UpdatePartyContactPoint: (selected) => updateContactPointRequestIdentity(selected.payload),
       UpdateSavedAddress: (selected) => updateSavedAddressRequestIdentity(selected.payload),

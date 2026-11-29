@@ -1,5 +1,5 @@
 import type { MigrationMeta } from 'drizzle-orm/migrator';
-import { Effect, Schema } from 'effect';
+import { Crypto, Effect, Schema } from 'effect';
 
 import { CORE_MIGRATION_EQUIVALENCES } from '../packages/core-runtime/src/db/migration-equivalence-data.ts';
 
@@ -63,6 +63,28 @@ export interface MigrationEquivalencePlan {
   readonly migrations: MigrationMeta[];
 }
 
+/** Recognize only the exact Windows checkout of trusted LF owner SQL; never rewrite the journal. */
+const matchesWindowsMigrationHash = Effect.fn('MigrationConvergence.matchesWindowsMigrationHash')(function* matches(
+  history: MigrationHistory,
+  migration: MigrationMeta,
+  appliedHash: string,
+) {
+  const sql = migration.sql.join('--> statement-breakpoint');
+  if (sql.includes('\r') || !sql.includes('\n')) {
+    return false;
+  }
+  const crypto = yield* Crypto.Crypto;
+  const digest = (text: string) =>
+    crypto.digest('SHA-256', new TextEncoder().encode(text)).pipe(
+      Effect.map((bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')),
+      Effect.mapError(() => new MigrationEquivalenceError({ history, reason: 'Migration hashing failed' })),
+    );
+  if ((yield* digest(sql)) !== migration.hash) {
+    return false;
+  }
+  return (yield* digest(sql.replaceAll('\n', '\r\n'))) === appliedHash;
+});
+
 const validateAppliedMigrations = Effect.fn('MigrationConvergence.validateAppliedMigrations')(function* validate(
   history: MigrationHistory,
   byName: ReadonlyMap<string, MigrationMeta>,
@@ -76,9 +98,14 @@ const validateAppliedMigrations = Effect.fn('MigrationConvergence.validateApplie
       names.has(row.name) ||
       ids.has(row.id) ||
       local === undefined ||
-      local.hash !== row.hash ||
       Number(row.created_at) !== local.folderMillis
     ) {
+      return yield* new MigrationEquivalenceError({
+        history,
+        reason: 'Applied migration identity, timestamp or content hash is not recognized',
+      });
+    }
+    if (local.hash !== row.hash && !(yield* matchesWindowsMigrationHash(history, local, row.hash))) {
       return yield* new MigrationEquivalenceError({
         history,
         reason: 'Applied migration identity, timestamp or content hash is not recognized',
@@ -128,6 +155,7 @@ export const planEquivalentMigrations = Effect.fn('MigrationConvergence.planEqui
     return yield* failure('Convergence checkpoint has incomplete historical evidence');
   }
   const excluded = new Set<string>(pairs.map((pair) => (lineage === 'demo' ? pair.main : pair.demo)));
+  const appliedHashes = new Map(ledger.map((row) => [row.name, row.hash]));
   return {
     history,
     lineage,
@@ -135,6 +163,8 @@ export const planEquivalentMigrations = Effect.fn('MigrationConvergence.planEqui
       .filter((migration) => !excluded.has(migration.name))
       .map((migration) => ({
         ...migration,
+        // Native Drizzle must compare the original applied evidence, including recognized CRLF hashes.
+        hash: appliedHashes.get(migration.name) ?? migration.hash,
         sql: [...migration.sql],
       })),
   } satisfies MigrationEquivalencePlan;

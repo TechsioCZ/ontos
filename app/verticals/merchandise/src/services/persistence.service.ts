@@ -55,6 +55,7 @@ import type {
 } from '../../shared/apis/records.ts';
 import {
   EntityIdSchema,
+  CatalogVariantIdReferenceSchema,
   OrderIdSchema,
   OrderLineSchema,
   PartyIdSchema,
@@ -95,6 +96,7 @@ import {
   isQuantityMultipleOf,
   normalizeQuantity,
   orderQuantityRules,
+  orderQuantityStep,
 } from '../../shared/domain/order-quantity.ts';
 import { storefrontBrandOf } from '../../shared/domain/storefront-brand.ts';
 import {
@@ -870,7 +872,9 @@ const reconciledVariants = Effect.fn('Merchandise.reconciledVariants')(function*
 
 type SourceUpsertChange = MerchandiseChange;
 type SourceVariantInput = CommandOf<'UpsertSourceProduct'>['variants'][number];
-const stockOf = (source: SourceVariantInput) => source.stockOnHand ?? undefined;
+const stockOf = (source: SourceVariantInput) => Option.getOrUndefined(source.stockOnHand ?? Option.none());
+const sourcePriceOf = (source: SourceVariantInput | undefined) =>
+  Option.getOrUndefined(source?.priceNetMinor ?? Option.none());
 const sourceHasStock = (source: SourceVariantInput) => stockOf(source) !== undefined;
 
 const holdsSku = (entry: Product, sku: string) =>
@@ -993,7 +997,7 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
   if (plain === undefined && pairs.length === 0) {
     return yield* Effect.undefined;
   }
-  const plainPrice = plain?.priceNetMinor ?? undefined;
+  const plainPrice = sourcePriceOf(plain);
   const base = plainPrice === undefined ? target : yield* repriced(target, plainPrice, input);
   const variants =
     target.variants === undefined
@@ -1005,7 +1009,7 @@ const linkSourceProduct = Effect.fn('Merchandise.linkSourceProduct')(function* l
             if (pair === undefined) {
               return native;
             }
-            const price = pair.source.priceNetMinor ?? undefined;
+            const price = sourcePriceOf(pair.source);
             // A new price goes through the variant normalization (history, gross, scaled tiers) like a staff edit.
             const { priceTiers: _tiers, ...untiered } = native;
             void _tiers;
@@ -1137,7 +1141,7 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
     Effect.fn('Merchandise.sourceVariant')(function* sourceVariant(variant: SourceVariantInput) {
       const variantId = symmyVariantIdOf(variant.catalogVariantId);
       const before = previous.get(yield* mintId(VariantIdSchema, variantId));
-      const priceMinor = variant.priceNetMinor ?? before?.priceMinor;
+      const priceMinor = sourcePriceOf(variant) ?? before?.priceMinor;
       const sourceFields = {
         id: yield* mintId(VariantIdSchema, variantId),
         name: variant.name ?? variant.sku,
@@ -1151,9 +1155,10 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
     { concurrency: 1 },
   );
   const normalized = yield* reconciledVariants(state, repricedSingle, incoming, input);
+  const absentCatalogVariantId = yield* mintId(CatalogVariantIdReferenceSchema, '');
   return normalized.map((variant, index) => ({
     ...variant,
-    catalogVariantId: value.variants[index]?.catalogVariantId ?? '',
+    catalogVariantId: value.variants[index]?.catalogVariantId ?? absentCatalogVariantId,
   }));
 });
 
@@ -1166,7 +1171,7 @@ const sourceProductStart = Effect.fn('Merchandise.sourceProductStart')(function*
 ) {
   const single = value.variants.length === 1 ? value.variants[0] : undefined;
   const { now } = input;
-  const singlePrice = single?.priceNetMinor ?? undefined;
+  const singlePrice = sourcePriceOf(single);
   // Product without merchandise variants: Symmy's one variant is the product itself.
   const created = existing === undefined;
   const start: Product =
@@ -1871,6 +1876,7 @@ interface PricedUnit {
   readonly grossPriceMinor: number;
   readonly minimumQuantity?: number;
   readonly name: string;
+  readonly orderQuantityMode?: Product['orderQuantityMode'];
   readonly packageQuantity?: number | undefined;
   readonly sku: string;
   readonly stock: number;
@@ -1941,6 +1947,7 @@ const sellableVariantOf = (
         0,
       minimumQuantity: variant.minimumQuantity ?? 1,
       name: product.name,
+      orderQuantityMode: variant.orderQuantityMode,
       packageQuantity: variant.packageQuantity,
       sku: variant.sku,
       stock: variant.stockOnHand,
@@ -1988,6 +1995,7 @@ const sellableUnitOf = (
         group?.grossPriceMinor ?? grossForQuantity(product, product.currentPriceMinor, tax.vatRate, line.quantity) ?? 0,
       minimumQuantity: product.minimumQuantity ?? 1,
       name: product.name,
+      orderQuantityMode: product.orderQuantityMode,
       packageQuantity: product.packageQuantity,
       sku: product.sku,
       stock: record.stockOnHand,
@@ -2042,16 +2050,13 @@ const checkedStorefrontUnit = (
       },
     };
   }
-  if (
-    unit.packageQuantity !== undefined &&
-    unit.packageQuantity > 0 &&
-    !isQuantityMultipleOf(line.quantity, unit.packageQuantity)
-  ) {
+  const step = orderQuantityStep(unit);
+  if (step !== undefined && (step <= 0 || !isQuantityMultipleOf(line.quantity, step))) {
     return {
       issue: {
         ...ids,
         code: 'PACKAGE_QUANTITY',
-        message: `${label}: objednávejte v násobcích balení ${unit.packageQuantity}.`,
+        message: `${label}: objednávejte v násobcích ${step}.`,
       },
     };
   }
@@ -2403,7 +2408,7 @@ const validateEditedStorefrontQuantity = Effect.fn('Merchandise.validateEditedSt
         unit === undefined ||
         !isOrderQuantityValid(request.quantity, orderQuantityRules(unit, alreadyDebitedQuantity))
       ) {
-        return yield* conflict('Množství musí odpovídat dostupné zásobě, minimu a velikosti balení varianty');
+        return yield* conflict('Množství musí odpovídat dostupné zásobě, minimu a prodejnímu násobku varianty');
       }
     }
     return yield* Effect.void;

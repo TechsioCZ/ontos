@@ -26,9 +26,17 @@ export const ownerSnapshotCheckCommand = (owner: typeof OwnerSchema.Type, folder
   const directory = fileURLToPath(
     new URL(owner === 'core' ? '../packages/core-runtime/' : '../verticals/party-registry/', import.meta.url),
   );
+  const windows = process.platform === 'win32';
   return ChildProcess.make(
-    path.join(directory, 'node_modules/.bin/drizzle-kit'),
-    ['check', '--dialect', 'postgresql', '--out', folder],
+    windows ? process.execPath : path.join(directory, 'node_modules/.bin/drizzle-kit'),
+    [
+      ...(windows ? [path.join(directory, 'node_modules/drizzle-kit/bin.cjs')] : []),
+      'check',
+      '--dialect',
+      'postgresql',
+      '--out',
+      folder,
+    ],
     { cwd: directory, stderr: 'inherit', stdout: 'inherit' },
   );
 };

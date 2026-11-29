@@ -17,6 +17,7 @@ import {
 import {
   CatalogCategorySchema,
   CategoryNodeSchema,
+  CustomerGroupPriceSchema,
   OrderSchema,
   ProductMetadataSchema,
   ProductRecordSchema,
@@ -189,8 +190,13 @@ it('encodes root and child category parents without changing their ids or null s
 it('preserves a missing variant minimum and an omitted versus missing storefront order status', () => {
   const summary = { count: 0, firstOrderableQuantity: null, minGrossPriceMinor: null, stockOnHand: 0, units: [] };
   const decoded = Schema.decodeSync(VariantSummarySchema)(summary);
+  expect(decoded.firstOrderableQuantity).toEqual(Option.none());
   expect(decoded.minGrossPriceMinor).toEqual(Option.none());
   expect(Schema.encodeSync(VariantSummarySchema)(decoded)).toEqual(summary);
+  const available = { ...summary, firstOrderableQuantity: 4.5 };
+  const availableDecoded = Schema.decodeSync(VariantSummarySchema)(available);
+  expect(availableDecoded.firstOrderableQuantity).toEqual(Option.some(4.5));
+  expect(Schema.encodeSync(VariantSummarySchema)(availableDecoded)).toEqual(available);
   const wire = Schema.encodeSync(RecordsResponseSchema)(response());
   expect(Object.hasOwn(wire, 'orderStatus')).toBe(false);
   const notFound = Schema.decodeSync(RecordsResponseSchema)({ ...wire, orderStatus: null });
@@ -199,6 +205,45 @@ it('preserves a missing variant minimum and an omitted versus missing storefront
   expect(Schema.is(Schema.toEncoded(RecordsResponseSchema))({ ...wire, orderStatus: response().orderStatus })).toBe(
     false,
   );
+});
+
+it('preserves linked customer price identifiers on the wire and enforces their existing bounds', () => {
+  const wire = { catalogVariantId: 'variant-1', netMinor: 100, priceGroupId: 'group-1' };
+  expect(Schema.encodeSync(CustomerGroupPriceSchema)(Schema.decodeSync(CustomerGroupPriceSchema)(wire))).toEqual(wire);
+  expect(Schema.is(Schema.toEncoded(CustomerGroupPriceSchema))({ ...wire, catalogVariantId: '' })).toBe(false);
+  expect(Schema.is(Schema.toEncoded(CustomerGroupPriceSchema))({ ...wire, priceGroupId: 'x'.repeat(201) })).toBe(false);
+});
+
+it('round-trips absent, null, zero and present Symmy source price and stock without changing the wire contract', () => {
+  for (const values of [
+    {},
+    { priceNetMinor: null, stockOnHand: null },
+    { priceNetMinor: 0, stockOnHand: 0 },
+    { priceNetMinor: 100, stockOnHand: 42.5 },
+  ]) {
+    const wire = {
+      _tag: 'UpsertSourceProduct',
+      catalogProductId: 'catalog-product-1',
+      erpCode: 'ERP1',
+      lifecycle: 'ACTIVE',
+      name: 'Source product',
+      sourceRecordId: 'source-1',
+      variants: [{ catalogVariantId: 'catalog-variant-1', sku: 'SKU1', ...values }],
+    } satisfies typeof MerchandiseCommandSchema.Encoded;
+    const decoded = Schema.decodeSync(MerchandiseCommandSchema)(wire);
+    expect(
+      Schema.toEquivalence(Schema.toEncoded(MerchandiseCommandSchema))(
+        Schema.encodeSync(MerchandiseCommandSchema)(decoded),
+        wire,
+      ),
+    ).toBe(true);
+    expect(
+      Schema.is(Schema.toEncoded(MerchandiseCommandSchema))({
+        ...wire,
+        variants: [{ ...wire.variants[0], stockOnHand: -1 }],
+      }),
+    ).toBe(false);
+  }
 });
 
 it('keeps branded record ids as the same encoded strings and preserves legacy opaque references', () => {

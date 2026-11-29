@@ -328,10 +328,49 @@ it.effect('EditOrder credits only its existing debited variant when checking rep
   }),
 );
 
+it.effect('EditOrder uses the adopted minimum multiple while restoring the original stock debit', () =>
+  Effect.gen(function* editMinimumMultiple() {
+    const source = yield* seeded;
+    const state = {
+      ...source,
+      products: source.products.map((product) => ({
+        ...product,
+        variants: product.variants?.map((variant) => ({
+          ...variant,
+          minimumQuantity: 2,
+          orderQuantityMode: 'MINIMUM_MULTIPLE' as const,
+          packageQuantity: 200,
+        })),
+      })),
+    };
+    const placed = yield* apply(
+      state,
+      guestOrder({ lines: [{ expectedUnitPriceMinor: 28_900, productId: 'p1', quantity: 8, variantId: 'u1-v1' }] }),
+      'inv-minimum-place',
+    );
+    const orderId = placed.state.orders[0].id;
+    const edited = yield* apply(
+      placed.state,
+      { _tag: 'EditOrder', id: orderId, lines: [{ productId: 'p1', quantity: 10, variantId: 'u1-v1' }] },
+      'inv-minimum-edit',
+    );
+    expect(edited.state.orders[0].lines[0].quantity).toBe(10);
+    expect(recordOf(edited.state.products[0], edited.state.movements).variantRecords?.[0]?.stockOnHand).toBe(0);
+    for (const quantity of [7, 12]) {
+      const failure = yield* apply(
+        placed.state,
+        { _tag: 'EditOrder', id: orderId, lines: [{ productId: 'p1', quantity, variantId: 'u1-v1' }] },
+        `inv-minimum-reject-${quantity}`,
+      ).pipe(Effect.flip);
+      expect(isConflict(failure)).toBe(true);
+    }
+  }),
+);
+
 it('order edit quantity rules retain minimum, package and absolute limits after restoring its debit', () => {
   const unit = { minimumQuantity: 4, packageQuantity: 2, stockOnHand: 2 };
   const rules = orderQuantityRules(unit, 8);
-  expect(rules).toEqual({ maximum: 10, minimum: 4, packageRequired: true, step: 2 });
+  expect(rules).toEqual({ maximum: 10, minimum: 4, multipleRequired: true, step: 2 });
   for (const quantity of [4, 6, 8, 10]) {
     expect(isOrderQuantityValid(quantity, rules)).toBe(true);
   }

@@ -383,7 +383,7 @@ The source policy provisions stock for new ERP item keys. A product or position 
             { originalStatus: 'accepted_change', owner: catalogModuleId, status: 'duplicate' },
             { owner: catalogModuleId, status: 'accepted_no_change' },
             { owner: 'commerce.pricing', status: 'accepted_change' },
-          ],
+          ] as const,
           itemId: '88baf444-3439-4a78-b1b1-e9a09bef4751',
           outcome: 'accepted',
         },

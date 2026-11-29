@@ -77,6 +77,12 @@ import {
 } from '@app/party-registry/apis/party-source-effect-receipt';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { registerSystemWorkload } from '@app/core-runtime';
+import { computeActionRequestHash } from '@app/core-runtime/actions/canonical-value-hash';
+import {
+  createPartyRequestIdentity,
+  matchPartyRequestIdentity,
+  updatePartyRequestIdentity,
+} from '@app/party-registry/api/native-action-request-identity';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { internalWorkloadPrincipalId } from '@app/core-runtime/auth/module-credentials';
 import { systemPrincipalContextResolverFromRepository } from '../../../../packages/core-runtime/src/auth/system-principal-context.ts';
@@ -87,7 +93,7 @@ import {
   shellGatewayContextContract,
 } from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
-import { ConfigProvider, Effect, Match, Option, Result, Schema, Struct } from 'effect';
+import { ConfigProvider, Effect, Exit, Match, Option, Result, Schema, Struct } from 'effect';
 import type { Crypto } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
@@ -478,6 +484,52 @@ const canonicalPartyRef = Schema.decodeUnknownSync(PartyRefSchema)({
   resourceType: 'party.registry.party',
   tenantId,
 });
+
+it.effect('pins Party create, match and update hashes to the JSON payload the owner receives', () =>
+  Effect.gen(function* nativeWireHashes() {
+    const create = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ _tag: Schema.Literal('PartyCreate'), payload: Schema.toEncoded(CreatePartyPayloadSchema) }),
+    )(effect.intent);
+    const { candidate } = create.payload;
+    const principalId = yield* Schema.decodeUnknownEffect(Schema.String)(context.actorPrincipalId);
+    const principal = { principalId, tenantId };
+    const cases = [
+      ['PartyCreate', { candidate }, createPartyRequestIdentity],
+      ['PartyMatch', { candidate }, matchPartyRequestIdentity],
+      [
+        'PartyUpdate',
+        {
+          expectedRevision: 1,
+          firstName: 'Updated',
+          partyRef: canonicalPartyRef,
+          provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+          provenanceSource: 'internal-symmy',
+          validFrom: '2026-11-07T00:00:00.000Z',
+        },
+        updatePartyRequestIdentity,
+      ],
+    ] as const;
+    for (const [_tag, payload, identify] of cases) {
+      const intent = yield* Schema.decodeUnknownEffect(SymmyPartyCommerceIntentSchema)({ _tag, payload });
+      // JSON transport omits absent optional fields; the native provider decides normalization and target.
+      const wirePayload = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(
+        JSON.stringify(payload),
+      );
+      const native = yield* identify(wirePayload);
+      expect(yield* prepareSymmyPartyCommerceRequestHash(intent, principal)).toBe(
+        computeActionRequestHash({ ...native, principal }),
+      );
+    }
+    expect(
+      Schema.is(SymmyPartyCommerceIntentSchema)({
+        ...create,
+        payload: { candidate: { ...candidate, businessName: null } },
+      }),
+    ).toBe(false);
+    const invalid = { ...create, payload: { ...create.payload, unexpectedAuthority: 'not permitted' } };
+    expect(Exit.isFailure(yield* Effect.exit(prepareSymmyPartyCommerceRequestHash(invalid, principal)))).toBe(true);
+  }),
+);
 const created = Schema.decodeUnknownSync(CreatePartyResultSchema)({
   decisionRef: {
     moduleId: 'party.registry',

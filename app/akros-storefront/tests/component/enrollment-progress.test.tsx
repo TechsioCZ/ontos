@@ -146,7 +146,8 @@ async function advance(milliseconds: number) {
   await settle();
   const end = Date.now() + milliseconds;
   while (Date.now() < end) {
-    const step = Math.min(1_000, end - Date.now());
+    // With no scheduled work left, another loopback drain per second only spends real time.
+    const step = vi.getTimerCount() === 0 ? end - Date.now() : Math.min(1_000, end - Date.now());
     await act(async () => {
       await vi.advanceTimersByTimeAsync(step);
     });
