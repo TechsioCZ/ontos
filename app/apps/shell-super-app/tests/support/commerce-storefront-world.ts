@@ -16,7 +16,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { betterAuth } from 'better-auth';
-import { Clock, ConfigProvider, Context, Duration, Effect, FileSystem, Layer, Schema } from 'effect';
+import { Clock, ConfigProvider, Context, Duration, Effect, Exit, FileSystem, Layer, Schema, Scope } from 'effect';
 import { expect } from 'effect-rstest';
 import { HttpRouter, HttpServer } from 'effect/http';
 import { ChildProcess } from 'effect/process';
@@ -204,8 +204,20 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
 });
 
 export interface WorldOptions {
+  /**
+   * Further storefront Principals of Tenant A the Shell is configured for, with the application each is bound to and
+   * the companies it may sell for. Their registrations and Markets are the suite's to seed.
+   */
+  readonly additionalStorefronts?: readonly ConfiguredStorefront[];
   /** The operator's setup for relaying a signed-in customer from Privacy: its release, enrolment and grants. */
   readonly customerDelegation?: boolean;
+  /** The deadline of every route, for a suite whose proof is not about time and must hold on a loaded machine. */
+  readonly routeDeadlineMillis?: number;
+}
+
+interface ConfiguredStorefront {
+  readonly sellingLegalEntityIds: readonly string[];
+  readonly storefrontAppId: string;
 }
 
 /** What differs with that setup: the releases the Shell relays between, which need no process, and their grants. */
@@ -343,7 +355,7 @@ const makePrincipals = Effect.fn(function* makePrincipals(
   return { bindKey, principal };
 });
 
-const seedStorefront = Effect.fn(function* seedStorefront(
+export const seedStorefront = Effect.fn(function* seedStorefront(
   accessCase: AccessAdminCase,
   input: { readonly allowedChannels: string; readonly appId: string; readonly tenantId: string },
 ) {
@@ -368,10 +380,17 @@ const seedStorefront = Effect.fn(function* seedStorefront(
   return applicationId;
 });
 
-/** One ACTIVE Market of the company, associated with the Storefront for B2C. */
-const seedMarket = Effect.fn(function* seedMarket(
+/** One ACTIVE Market of the company, associated with one Storefront for one Channel: by default the world's, B2C. */
+export const seedMarket = Effect.fn(function* seedMarket(
   accessCase: AccessAdminCase,
-  input: { readonly sellingLegalEntityId: string; readonly tenantId: string },
+  input: {
+    readonly appId?: string;
+    /** Unique per company: a suite that seeds several Markets names each. */
+    readonly businessCode?: string;
+    readonly channel?: 'B2B' | 'B2C';
+    readonly sellingLegalEntityId: string;
+    readonly tenantId: string;
+  },
 ) {
   const sql = sqlOf(accessCase);
   const marketId = yield* uuid;
@@ -379,18 +398,19 @@ const seedMarket = Effect.fn(function* seedMarket(
   const associationId = yield* uuid;
   const actor = yield* uuid;
   const { sellingLegalEntityId: seller, tenantId } = input;
+  const { appId = storefrontAppId, businessCode = 'D24_CZ', channel = 'B2C' } = input;
   yield* sql(
     `insert into commerce_market_catalog.markets
        (market_id, tenant_id, selling_legal_entity_id, business_code, created_by_action_invocation_id,
         created_by_principal_id, recorded_at)
-     values ('${marketId}', '${tenantId}', '${seller}', 'D24_CZ', '${yield* uuid}', '${actor}',
+     values ('${marketId}', '${tenantId}', '${seller}', '${businessCode}', '${yield* uuid}', '${actor}',
              now() - interval '2 day')`,
   );
   yield* sql(
     `insert into commerce_market_catalog.market_definition_revisions
        (market_definition_revision_id, tenant_id, market_id, selling_legal_entity_id, revision_number, purpose, channels,
         jurisdictions, supported_locales, effective_from, change_reason, action_invocation_id, acting_principal_id, recorded_at)
-     values ('${definitionId}', '${tenantId}', '${marketId}', '${seller}', 1, 'D24 composed proof', '["B2C"]'::jsonb,
+     values ('${definitionId}', '${tenantId}', '${marketId}', '${seller}', 1, 'D24 composed proof', '["${channel}"]'::jsonb,
              '[{"code":"CZ","kind":"COUNTRY"}]'::jsonb, '["cs-CZ"]'::jsonb, now() - interval '2 day', 'D24 fixture',
              '${yield* uuid}', '${actor}', now() - interval '2 day')`,
   );
@@ -416,16 +436,38 @@ const seedMarket = Effect.fn(function* seedMarket(
        (tenant_id, storefront_association_id, revision_number, market_id, market_definition_revision_id,
         selling_legal_entity_id, storefront_app_id, channel, effective_from, provenance_kind, provenance_reference,
         reason, action_invocation_id, acting_principal_id, recorded_at)
-     values ('${tenantId}', '${associationId}', 1, '${marketId}', '${definitionId}', '${seller}', '${storefrontAppId}',
-             'B2C', now() - interval '1 day', 'MIGRATION', 'd24-composed', 'D24 fixture', '${yield* uuid}', '${actor}',
+     values ('${tenantId}', '${associationId}', 1, '${marketId}', '${definitionId}', '${seller}', '${appId}',
+             '${channel}', now() - interval '1 day', 'MIGRATION', 'd24-composed', 'D24 fixture', '${yield* uuid}', '${actor}',
              now() - interval '2 day')`,
   );
   yield* sql(
     `insert into commerce_market_catalog.market_catalog_completeness_generations (tenant_id, generation, last_action_invocation_id)
-     values ('${tenantId}', 1, '${yield* uuid}')`,
+     values ('${tenantId}', 1, '${yield* uuid}')
+     on conflict (tenant_id)
+     do update set generation = commerce_market_catalog.market_catalog_completeness_generations.generation + 1`,
   );
   return marketId;
 });
+
+/** One Principal of its own for each further configured storefront. */
+const makeStorefrontClients = <Client extends object, Failure, Requirements>(
+  principal: Effect.Effect<Client, Failure, Requirements>,
+  { additionalStorefronts = [] }: WorldOptions,
+) =>
+  Effect.forEach(
+    additionalStorefronts,
+    (configured) => principal.pipe(Effect.map((client) => ({ ...client, ...configured }))),
+    { concurrency: 1 },
+  );
+
+/**
+ * The local route limits with a Product list deadline so long that only the page budget can end a scan, or with the
+ * suite's one deadline for every route.
+ */
+const withDeadlines = (limits: string, { routeDeadlineMillis }: WorldOptions) =>
+  routeDeadlineMillis === undefined
+    ? limits.replace(/(?<listDeadline>"products\.list":\{"deadlineMillis":)\d+/u, '$<listDeadline>60000')
+    : limits.replaceAll(/(?<deadline>"deadlineMillis":)\d+/gu, `$<deadline>${routeDeadlineMillis}`);
 
 export const makeWorld = Effect.fn(function* makeWorld(
   accessCase: AccessAdminCase,
@@ -447,6 +489,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const storefront = yield* principal(tenantA, 'storefront');
   const unregistered = yield* principal(tenantA, 'storefront');
   const foreignStorefront = yield* principal(tenantB, 'storefront');
+  const additionalStorefronts = yield* makeStorefrontClients(principal(tenantA, 'storefront'), worldOptions);
   const edgeModule = yield* principal(tenantA, 'module');
   const customerModule = yield* principal(tenantA, 'module');
   const assortmentModule = yield* principal(tenantA, 'module');
@@ -489,7 +532,10 @@ export const makeWorld = Effect.fn(function* makeWorld(
     { legalEntityId: siblingCompany, tenantId: tenantA },
     customer.principalId,
   );
-  const customerWorkloads = [storefront, foreignShop].map(({ principalId, tenantId }) => ({ principalId, tenantId }));
+  const customerWorkloads = [storefront, foreignShop, ...additionalStorefronts].map(({ principalId, tenantId }) => ({
+    principalId,
+    tenantId,
+  }));
 
   const ports = yield* nativePorts(delegation.installedApps);
   const customerContextOrigin = `http://127.0.0.1:${ports.get(customerContext) ?? 0}`;
@@ -535,6 +581,12 @@ export const makeWorld = Effect.fn(function* makeWorld(
       clientBinding(unregistered, 'shop-unknown', companyA),
       clientBinding(foreignStorefront, storefrontAppId, companyB),
       clientBinding(foreignShop, foreignAppId, companyB),
+      ...additionalStorefronts.map(({ principalId, sellingLegalEntityIds, storefrontAppId: appId, tenantId }) => ({
+        principalId,
+        sellingLegalEntityIds,
+        storefrontAppId: appId,
+        tenantId,
+      })),
     ]),
     ONTOS_STOREFRONT_TOKEN_LIMITS: JSON.stringify({
       failedAttemptsPerSource: 100,
@@ -629,8 +681,14 @@ export const makeWorld = Effect.fn(function* makeWorld(
     ),
     (router) => Effect.promise(router.dispose.bind(router)),
   );
+  // The Shell has a scope of its own, so that a suite can take it down while the owners and the edge stay up.
+  const shellScope = yield* Scope.fork(yield* Effect.scope);
+  const shellFault = { matches: (_pathname: string) => false };
   const shell = yield* startNativeHttpServer(async (request) => {
     const url = new URL(request.url);
+    if (shellFault.matches(url.pathname)) {
+      return new Response(null, { status: 503 });
+    }
     if (url.pathname === '/composition') {
       return new Response(encodedSnapshot, { headers: { 'content-type': 'application/json' } });
     }
@@ -639,7 +697,20 @@ export const makeWorld = Effect.fn(function* makeWorld(
       return await moduleTransport.handler(new Request(url, request), Context.empty());
     }
     return await handler.handler(request);
-  });
+  }).pipe(Effect.provideService(Scope.Scope, shellScope));
+  /** Outages of the Shell as the edge and the owners see them. */
+  const shellOutage = {
+    /** Answers 503 to every request whose path matches, until restored. */
+    failing: (matches: (pathname: string) => boolean) =>
+      Effect.sync(() => {
+        shellFault.matches = matches;
+      }),
+    restored: Effect.sync(() => {
+      shellFault.matches = () => false;
+    }),
+    /** Closes the Shell's listener and connections for good: every later request is refused at the socket. */
+    stopped: Scope.close(shellScope, Exit.void),
+  };
 
   // Each owner composes the real access engine; its connection is the integration environment's own.
   const spiceDb = yield* loadSpiceDbConfig();
@@ -657,11 +728,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   };
   const { ONTOS_STOREFRONT_CURSOR_KEY: cursorKey = '', ONTOS_STOREFRONT_ROUTE_LIMITS: localLimits = '' } =
     localStorefrontValues([]);
-  // The local limits, with a Product list deadline so long that only the page budget can end a scan here.
-  const routeLimits = localLimits.replace(
-    /(?<listDeadline>"products\.list":\{"deadlineMillis":)\d+/u,
-    '$<listDeadline>60000',
-  );
+  const routeLimits = withDeadlines(localLimits, worldOptions);
   expect(routeLimits).not.toBe(localLimits);
   /** Only the three modules that call other modules hold a module credential. */
   const environmentOf = (unit: Unit) => {
@@ -709,13 +776,15 @@ export const makeWorld = Effect.fn(function* makeWorld(
     );
   }
 
-  const accessToken = Effect.fn(function* accessToken(client: {
-    readonly principalId: string;
-    readonly secret: string;
-  }) {
+  /** `legalEntityId` names the company of a client that is configured for more than one. */
+  const accessToken = Effect.fn(function* accessToken(
+    client: { readonly principalId: string; readonly secret: string },
+    legalEntityId?: string,
+  ) {
+    const company = legalEntityId === undefined ? '' : `&legal_entity_id=${legalEntityId}`;
     const basic = Buffer.from(`${client.principalId}:${client.secret}`).toString('base64');
     const answer = yield* send(`${shell.origin}${apiPrefix}/auth/oauth2/token`, {
-      body: 'grant_type=client_credentials',
+      body: `grant_type=client_credentials${company}`,
       headers: {
         authorization: `Basic ${basic}`,
         'content-type': 'application/x-www-form-urlencoded',
@@ -805,6 +874,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
   return {
     accessCase,
     accessToken,
+    additionalStorefronts,
     applicationId,
     bindKey,
     companyA,
@@ -825,6 +895,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     processes,
     revalidator,
     shellOrigin: shell.origin,
+    shellOutage,
     siblingCompany,
     signed,
     sql,

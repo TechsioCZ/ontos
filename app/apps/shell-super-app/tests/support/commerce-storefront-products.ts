@@ -11,6 +11,7 @@ import { Reactivity } from 'effect/reactivity';
 import { guestVisibilityFixture } from '../../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
 import type { GuestVisibilityIdentities } from '../../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
 import { produceCatalogSelection } from '../../../../verticals/catalog/tests/support/retired-sibling-receiver.fixture.ts';
+import { allowUnrecordedAxisValue } from '../../../../verticals/catalog/tests/support/unrecorded-axis-value.fixture.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import { layerTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -31,6 +32,16 @@ const caseDatabase = Effect.fn(function* caseDatabase(connectionString: string) 
   return Context.get(database, CaseDatabase);
 });
 
+/** The scope under which a fixture writes a Tenant's Catalog facts, as its own system job. */
+const catalogJobScope = (tenantId: string, principalId: string) =>
+  ({
+    authContextRef: `job:storefront-products:${globalThis.crypto.randomUUID()}`,
+    authMethod: 'system',
+    correlationId: globalThis.crypto.randomUUID(),
+    principalId,
+    tenantId,
+  }) satisfies OperationalScope;
+
 export interface SeededProduct {
   readonly categoryId: string;
   readonly productId: string;
@@ -43,13 +54,7 @@ export const seedCatalogProducts = Effect.fn(function* seedCatalogProducts(
 ) {
   const runtime = yield* caseDatabase(accessCase.databases.runtime.connectionString);
   const principalId = globalThis.crypto.randomUUID();
-  const scope = {
-    authContextRef: `job:storefront-products:${globalThis.crypto.randomUUID()}`,
-    authMethod: 'system',
-    correlationId: globalThis.crypto.randomUUID(),
-    principalId,
-    tenantId: input.tenantId,
-  } satisfies OperationalScope;
+  const scope = catalogJobScope(input.tenantId, principalId);
   const effectiveAt = DateTime.toDateUtc(yield* DateTime.now);
   const productIds = yield* runtime.transaction((transaction) =>
     Effect.gen(function* produceProducts() {
@@ -81,6 +86,21 @@ export const seedCatalogProducts = Effect.fn(function* seedCatalogProducts(
   return productIds
     .toSorted()
     .map((productId): SeededProduct => ({ categoryId: categories.get(productId) ?? '', productId }));
+});
+
+/** Lets the Product's Variant Axis take a value that none of its recorded Variants has. */
+export const allowUnrecordedVariantValue = Effect.fn(function* allowUnrecordedVariantValue(
+  accessCase: AccessAdminCase,
+  input: { readonly productId: string; readonly tenantId: string },
+) {
+  const runtime = yield* caseDatabase(accessCase.databases.runtime.connectionString);
+  const principalId = globalThis.crypto.randomUUID();
+  const scope = catalogJobScope(input.tenantId, principalId);
+  return yield* runtime.transaction((transaction) =>
+    installOperationalScope(transaction, scope).pipe(
+      Effect.flatMap((scoped) => allowUnrecordedAxisValue(scoped, scope, { principalId, productId: input.productId })),
+    ),
+  );
 });
 
 /** The company's own Assortment policy, as its staff would publish it for this Tenant. */
