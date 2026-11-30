@@ -137,7 +137,11 @@ const announcesEachChange = Effect.fnUntraced(function* announcesEachChange(j: E
       topic: 'commerce.content.external-domain-changed.v1',
     },
     { payloadJson: publication, topic: 'commerce.content.publication-changed.v1' },
-    { payloadJson: publication, topic: 'commerce.content.reference-binding-changed.v1' },
+    // The reference change is a fact of its own, recorded right after the publication that caused it.
+    {
+      payloadJson: { ...publication, changePosition: (published.changePosition ?? 0) + 1 },
+      topic: 'commerce.content.reference-binding-changed.v1',
+    },
     {
       payloadJson: {
         changePosition: selected.changePosition,
