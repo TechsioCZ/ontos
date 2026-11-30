@@ -11,9 +11,14 @@ import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { DateTime, Effect, Option } from 'effect';
 import { Hex } from 'effect/encoding';
 
-import type { NotPublished } from '../../shared/content-errors.ts';
+import type { NotPublished, WordingNotStatable } from '../../shared/content-errors.ts';
 import { storedDocument } from '../domain/stored-document.ts';
-import { exceedsNoticeWordingLimit, publishedWordingText, referencedBlockVariantIds } from '../domain/wording.ts';
+import {
+  WORDING_RENDERING_VERSION,
+  exceedsNoticeWordingLimit,
+  publishedWording,
+  referencedBlockVariantIds,
+} from '../domain/wording.ts';
 import { publishedWordingServiceForScope } from '../services/published-wording.service.ts';
 import {
   answerableOrUnavailable,
@@ -37,6 +42,12 @@ type Publication = Effect.Success<ReturnType<Services['publicationsAt']>>[number
 
 const readable = readableResponse(PublishedWordingResponseSchema);
 
+/** Who published a revision, and when. */
+const publisherOf = ({ principalId, recordedAt }: Publication) => ({
+  publishedAt: DateTime.makeUnsafe(recordedAt),
+  publishedByPrincipalId: principalId,
+});
+
 /** There is no complete published wording for what was asked. It carries no text. */
 const noPublishedWording = (policyReasonCode: InstanceType<typeof NotPublished>['code']) =>
   new ReadPolicyDenied({
@@ -44,6 +55,15 @@ const noPublishedWording = (policyReasonCode: InstanceType<typeof NotPublished>[
     httpStatus: 409,
     policyReasonCode,
     reason: 'There is no published wording for what was asked',
+  });
+
+/** The published text cannot be stated whole, so none of it is. */
+const wordingNotStatable = (policyReasonCode: InstanceType<typeof WordingNotStatable>['code']) =>
+  new ReadPolicyDenied({
+    code: 'read_policy_denied',
+    httpStatus: 422,
+    policyReasonCode,
+    reason: 'The published wording cannot be stated whole as plain text',
   });
 
 /** The revision each named variant had published at the position, only when every one of them had one. */
@@ -81,7 +101,8 @@ const documentsOf = Effect.fnUntraced(function* documentsOf(services: Services, 
 /**
  * The wording as published at one change position: the stated one, or the one committed when the read began. Everything
  * is taken from the append-only publication history up to that position, so a concurrent publication cannot mix two
- * moments into one answer, and the same position answers the same wording for as long as the history is kept.
+ * moments into one answer, and the same position answers the same wording for as long as the history is kept and the
+ * rendering version stays.
  */
 const handlePublishedWording = Effect.fn('PublishedWordingRead.handle')(function* wording(
   { atPosition, contentId, revisionId, variantId }: PublishedWordingRequest,
@@ -116,23 +137,39 @@ const handlePublishedWording = Effect.fn('PublishedWordingRead.handle')(function
     return yield* contentReadUnavailable();
   }
   const blocks = yield* publishedAt(services, referencedBlockVariantIds(pageDocument), changePosition);
-  const text = publishedWordingText(pageDocument, yield* documentsOf(services, blocks));
-  if (Option.isNone(text)) {
-    return yield* contentReadUnavailable();
-  }
-  const result = yield* readable({
-    blockRevisions: blocks.map((block) => ({ revisionId: block.revisionId, variantId: block.variantId })),
+  const documents = yield* documentsOf(services, blocks);
+  const {
+    assetRefs,
+    externalLinkUrls,
+    wording: text,
+  } = yield* Effect.fromResult(publishedWording(pageDocument, documents)).pipe(
+    Effect.catchTags({
+      ContentUnavailable: () => Effect.fail(contentReadUnavailable()),
+      WordingNotStatable: ({ code }) => Effect.fail(wordingNotStatable(code)),
+    }),
+  );
+  const { legal } = pageDocument;
+  const statement = {
+    assetRefs,
+    blockRevisions: blocks.map((block) => ({
+      ...publisherOf(block),
+      contentId: block.contentId,
+      revisionId: block.revisionId,
+      variantId: block.variantId,
+    })),
     changePosition,
     contentId,
-    exceedsNoticeWordingLimit: exceedsNoticeWordingLimit(text.value),
+    exceedsNoticeWordingLimit: exceedsNoticeWordingLimit(text),
+    externalLinkUrls,
     language: variant.value.language,
-    publishedAt: DateTime.makeUnsafe(page.recordedAt),
-    publishedByPrincipalId: page.principalId,
+    ...publisherOf(page),
+    renderingVersion: WORDING_RENDERING_VERSION,
     revisionId: page.revisionId,
     variantId,
-    wording: text.value,
-    wordingSha256: Hex.encode(sha256(utf8ToBytes(text.value))),
-  });
+    wording: text,
+    wordingSha256: Hex.encode(sha256(utf8ToBytes(text))),
+  };
+  const result = yield* readable(legal === undefined ? statement : { ...statement, legal });
   return { evidence: { resultCount: 1 }, result };
 });
 

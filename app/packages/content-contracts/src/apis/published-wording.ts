@@ -4,7 +4,10 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { ContentAssetRefSchema } from '../document/blocks/media-placement.ts';
+import { LegalContextSchema } from '../document/legal.ts';
 import { ChangePositionSchema } from '../domain/content.ts';
+import { ExternalUrlSchema } from '../domain/external-url.ts';
 import { ContentIdSchema } from '../domain/identity.ts';
 import { ContentLanguageSchema } from '../domain/language.ts';
 
@@ -18,30 +21,57 @@ export const PublishedWordingRequestSchema = Schema.Struct({
 });
 export type PublishedWordingRequest = typeof PublishedWordingRequestSchema.Type;
 
+const PublishedWordingBlockRevisionSchema = Schema.Struct({
+  contentId: ContentIdSchema,
+  publishedAt: Schema.DateTimeUtcFromString,
+  publishedByPrincipalId: ContentIdSchema,
+  revisionId: ContentIdSchema,
+  variantId: ContentIdSchema,
+});
+
 /**
  * The exact published text of one variant with the identity to find it again: the same request with `atPosition` set to
- * `changePosition` answers the same wording after any later publication or withdrawal. It is a statement of what Content
- * published, never of a Privacy Notice Version, of anyone having received or accepted it, or of its lawfulness.
+ * `changePosition` answers the same wording after any later publication or withdrawal, as long as `renderingVersion`
+ * is the same. It is a statement of what Content published, never of a Privacy Notice Version, of anyone having
+ * received or accepted it, or of its lawfulness.
  *
  * Handing the wording to Privacy is the consumer's own second step: read this, then create the Notice Version in Privacy
  * from `wording` and `language`; an id, address or hash alone is not the wording. Content records and answers nothing
  * about that step. Until Privacy confirms a version the text is only published here, and after an interruption the
  * consumer asks Privacy and, if it has none, reads the same wording again with the `changePosition` it kept.
  *
- * `wording` holds no file: an image or attachment the revisions place is not part of it. A 409 means there is no
- * complete published wording for what was asked, so a consumer that needs one stops its own step.
+ * `wording` holds no file, purpose or context: what the revisions state beside their text is in the members beside it.
+ * A `<...>` inside `wording` is not authoritative, because typed text can look like an address; the addresses the
+ * revisions really link to are `externalLinkUrls`.
+ *
+ * A 409 means there is no complete published wording for what was asked, and a 422 that what is published cannot be
+ * stated whole as plain text: it is longer than 1,000,000 characters, or a collection entry in it has no words at all.
+ * Neither carries text, so a consumer that needs the wording stops its own step.
  */
 export const PublishedWordingResponseSchema = Schema.Struct({
-  /** The revision of each placed block variant that the wording states. */
-  blockRevisions: Schema.Array(Schema.Struct({ revisionId: ContentIdSchema, variantId: ContentIdSchema })),
+  /** Each file the page and its placed blocks place, once, in the order of its first place. */
+  assetRefs: Schema.Array(ContentAssetRefSchema),
+  /** The publication of each placed block variant that the wording states, which may be later than the page's. */
+  blockRevisions: Schema.Array(PublishedWordingBlockRevisionSchema),
   changePosition: ChangePositionSchema,
   contentId: ContentIdSchema,
   /** Longer than a Privacy Notice Version holds: Privacy then needs an Evidence Artifact, which Content does not make. */
   exceedsNoticeWordingLimit: Schema.Boolean,
+  /** Each address the wording writes for an external link, once, in the order it first writes it. */
+  externalLinkUrls: Schema.Array(ExternalUrlSchema),
   /** The language the variant is written in. No other language ever answers. */
   language: ContentLanguageSchema,
+  /** The purpose and context the page revision states, when it states them. */
+  legal: Schema.optionalKey(LegalContextSchema),
+  /** When the page revision was published; each placed block states its own. */
   publishedAt: Schema.DateTimeUtcFromString,
+  /** Who published the page revision. */
   publishedByPrincipalId: ContentIdSchema,
+  /**
+   * How `wording` was written from the stored revisions. Part of its identity: the same revisions can read differently
+   * under another version, so a consumer keeps it beside the digest.
+   */
+  renderingVersion: Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1)),
   revisionId: ContentIdSchema,
   variantId: ContentIdSchema,
   wording: Schema.String.check(Schema.isMinLength(1)),

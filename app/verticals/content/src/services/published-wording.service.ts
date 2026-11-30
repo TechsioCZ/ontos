@@ -34,6 +34,7 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
       .groupBy(publicationEvents.variantId);
     return yield* transaction
       .select({
+        contentId: contentVariants.contentId,
         kind: publicationEvents.kind,
         principalId: publicationEvents.principalId,
         recordedAt: publicationEvents.recordedAt,
@@ -41,6 +42,13 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
         variantId: publicationEvents.variantId,
       })
       .from(publicationEvents)
+      .innerJoin(
+        contentVariants,
+        and(
+          eq(contentVariants.tenantId, publicationEvents.tenantId),
+          eq(contentVariants.id, publicationEvents.variantId),
+        ),
+      )
       .where(and(eq(publicationEvents.tenantId, tenantId), inArray(publicationEvents.changePosition, latest)));
   }, withContentPersistenceFailure),
   /** The stored documents of the named revisions, each with the variant that holds it. */

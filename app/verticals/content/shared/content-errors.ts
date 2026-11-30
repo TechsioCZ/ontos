@@ -55,6 +55,14 @@ const notPublishedContract = Schema.TaggedStruct('NotPublished', notPublishedFie
 /** What was asked needs a published text, or the named revision to be the Current one. */
 export const NotPublished = Schema.TaggedError<typeof notPublishedContract.Type>()('NotPublished', notPublishedFields);
 
+const wordingNotStatableFields = { code: Schema.Literals(['wording_entry_without_words', 'wording_too_large']) };
+const wordingNotStatableContract = Schema.TaggedStruct('WordingNotStatable', wordingNotStatableFields);
+/** The published text cannot be stated whole as plain text, so none of it is. */
+export const WordingNotStatable = Schema.TaggedError<typeof wordingNotStatableContract.Type>()(
+  'WordingNotStatable',
+  wordingNotStatableFields,
+);
+
 const foreignTenantFields = { code: Schema.Literal('foreign_tenant_reference') };
 const foreignTenantContract = Schema.TaggedStruct('ForeignTenantReference', foreignTenantFields);
 /** A reference in the input names another Tenant. Refused before anything is stored. */
@@ -119,6 +127,7 @@ export const ContentDomainErrorSchema = Schema.Union([
   StaleVersion,
   VariantAlreadyExists,
   VariantLimitReached,
+  WordingNotStatable,
 ]);
 export type ContentDomainError = typeof ContentDomainErrorSchema.Type;
 
@@ -135,4 +144,5 @@ export const CONTENT_ERROR_STATUS = {
   StaleVersion: 409,
   VariantAlreadyExists: 409,
   VariantLimitReached: 422,
+  WordingNotStatable: 422,
 } as const satisfies Record<ContentDomainError['_tag'], 403 | 404 | 409 | 422 | 503>;
