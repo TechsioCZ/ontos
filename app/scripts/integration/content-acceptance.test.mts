@@ -10,7 +10,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Effect, Layer, Schedule, Schema } from 'effect';
+import { Effect, Exit, Layer, Schedule, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
@@ -358,7 +358,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         const lost = yield* Effect.exit(
           j.action('editor', PUBLISH, intent, { baseUrl: losingContent.baseUrl, idempotencyKey: key }),
         );
-        expect(lost._tag).toBe('Failure');
+        expect(Exit.isFailure(lost)).toBe(true);
         expect(yield* losingContent.answersLost).toBe(1);
         const retried = yield* accepted(
           PublishRevisionResultSchema,
@@ -613,7 +613,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
             idempotencyKey: noticeKey,
           });
         const interrupted = yield* Effect.exit(createNotice(losingPrivacy.baseUrl));
-        expect(interrupted._tag).toBe('Failure');
+        expect(Exit.isFailure(interrupted)).toBe(true);
         expect(yield* losingPrivacy.answersLost).toBe(1);
         const repeated = yield* createNotice();
         expect([200, 409], `${repeated.status} ${repeated.text}`).toContain(repeated.status);
