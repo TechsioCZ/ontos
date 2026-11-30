@@ -54,6 +54,7 @@ const published = <Input>(input: Input): PlacedBlockVariant => ({
 });
 const placement = { blockId: 'shared', blockVariantRef: blockVariantRef(5), type: 'blockReference' } as const;
 
+const entryOf = (blockId: string, id: number) => ({ blockId, target: toProduct(id), type: 'collectionItem' });
 const sha256 = (value: string) => createHash('sha256').update(value, 'utf-8').digest('hex');
 
 describe('the public form of a published revision', () => {
@@ -76,6 +77,25 @@ describe('the public form of a published revision', () => {
     });
     expect(result.seo?.entries).toEqual([{ field: 'title', subjects: [productRef(33)], text: 'Choosing well' }]);
     expect(result.seo?.publisher?.subjects).toEqual([productRef(34)]);
+  });
+
+  it('1455-S02 states each entry of a collection on its own, as no set, bundle or joint selection', () => {
+    const collection = projected(document(entryOf('a', 1), entryOf('b', 2), entryOf('c', 3)));
+
+    // Choosing one entry names its own product only: nothing ties it to another entry or to the collection.
+    expect(encodeBlocks(collection.blocks)).toEqual(
+      [
+        ['a', 1],
+        ['b', 2],
+        ['c', 3],
+      ].map(([blockId, id]) => ({
+        blockId,
+        subjects: [productRef(Number(id))],
+        target: { productRef: productRef(Number(id)), type: 'product', verification: 'NOT_VERIFIED_BY_CONTENT' },
+        type: 'collectionItem',
+      })),
+    );
+    expect(Object.keys(collection).toSorted()).toEqual(['blocks', 'catalogVerification', 'title', 'titleSubjects']);
   });
 
   it('gives a usable link its target, and an unusable one a reason and nothing more', () => {
