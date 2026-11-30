@@ -1288,8 +1288,15 @@ const documentGate = Effect.fn('Communications.documentGate')(function* gate(
   });
 });
 
-/** The owner asks, the release and the binding of ONE next attempt, and the transaction that records its outcome. */
-const prepareAttempt = Effect.fnUntraced(function* decideAttempt(
+/** Everything the transaction of the next attempt needs, once every owner has been asked. */
+interface PlannedAttempt {
+  readonly document: IntentDocument;
+  readonly kind: 'PLANNED';
+  readonly plan: AttemptPlan;
+}
+
+/** The owner asks and the release of ONE next attempt: its plan, or the stop that is recorded instead. */
+const planAttempt = Effect.fnUntraced(function* decideAttempt(
   input: StepInput,
   scoped: ScopedRunner,
   loaded: Extract<Loaded, { readonly kind: 'OPEN' }>,
@@ -1346,21 +1353,17 @@ const prepareAttempt = Effect.fnUntraced(function* decideAttempt(
     slotValues: documents.slotValues,
   } satisfies SubmissionPreparation;
   const plan = { attemptNumber, continuation, preparation, toPin: documents.toPin } satisfies AttemptPlan;
-  return (yield* scoped((invoker) => beginAttempt(invoker, document, plan))) satisfies Prepared;
+  return { document, kind: 'PLANNED', plan } satisfies PlannedAttempt;
 });
 
 /**
- * Phases 1b and 1c: ask the other owners with no connection held (the gates, the documents when named, the protected release
- * of the next attempt, and one final reading when documents were named), then record the stop, the halt or the next attempt. The
+ * Phase 1b: ask the other owners with no connection held (the gates, the documents when named, the protected release of the
+ * next attempt, and one final reading when documents were named), then record the stop or the halt, or plan the next attempt. The
  * continuation is evaluated AFTER the gates answered, but over the history the step read in phase 1a (BEFORE the gates), so it
  * is a read-side pre-check only. The authority over a reconciliation that lands in between is the `worker_begin_attempt` /
  * `worker_begin_retry_attempt` routines of the next scoped transaction, which re-check the history under the intent's lock.
  */
-const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* decide(
-  input: StepInput,
-  scoped: ScopedRunner,
-  loaded: Loaded,
-) {
+const planHandoff = Effect.fnUntraced(function* decide(input: StepInput, scoped: ScopedRunner, loaded: Loaded) {
   if (loaded.kind === 'SKIP') {
     return loaded.processing satisfies Prepared;
   }
@@ -1376,9 +1379,35 @@ const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* deci
   const attemptNumber = (latestAttemptOf(loaded.document)?.attemptNumber ?? 0) + 1;
   const attemptId = yield* attemptIdOf(input.intentId, attemptNumber);
   // from here every line names the attempt being prepared (#1636)
-  return yield* prepareAttempt(input, scoped, loaded, { attemptId, attemptNumber }).pipe(
+  return yield* planAttempt(input, scoped, loaded, { attemptId, attemptNumber }).pipe(
     Effect.annotateLogs({ attemptId }),
   );
+});
+
+/** `Effect.uninterruptibleMask`'s own `restore`: applied to everything a shutdown may cut. */
+type Interruptible = <Value, Failure, Requirements>(
+  effect: Effect.Effect<Value, Failure, Requirements>,
+) => Effect.Effect<Value, Failure, Requirements>;
+
+/**
+ * Phases 1b and 1c. Only the transaction that begins the attempt is split: its statements are `interruptible` and a
+ * shutdown rolls them all back, but its COMMIT is not, and neither is the way from the commit to the caller. So a shutdown
+ * that arrives while the begin commits is delivered only once the caller watches the call, never between a committed attempt
+ * and that watch.
+ */
+const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* decideAndBegin(
+  input: StepInput,
+  context: { readonly interruptible: Interruptible; readonly loaded: Loaded; readonly scoped: ScopedRunner },
+) {
+  const { interruptible, loaded, scoped } = context;
+  const planned = yield* interruptible(planHandoff(input, scoped, loaded));
+  if (planned.kind !== 'PLANNED') {
+    return planned satisfies Prepared;
+  }
+  const { document, plan } = planned;
+  return (yield* scoped((invoker) => interruptible(beginAttempt(invoker, document, plan))).pipe(
+    Effect.annotateLogs({ attemptId: plan.preparation.content.attemptId }),
+  )) satisfies Prepared;
 });
 
 /**
@@ -1510,13 +1539,7 @@ const permitAndSubmit = Effect.fnUntraced(function* permitThenSubmit(attempt: Bo
  * `permitAndSubmit`, watched: when it fails or is interrupted before `submit` was ever invoked, the holder records that it
  * made no request. Whether it was invoked is set by the handle itself, immediately before the transport is asked.
  */
-const callBoundAttempt = (
-  attempt: BoundAttempt,
-  context: CallContext,
-  interruptible: <Value, Failure, Requirements>(
-    effect: Effect.Effect<Value, Failure, Requirements>,
-  ) => Effect.Effect<Value, Failure, Requirements>,
-) =>
+const callBoundAttempt = (attempt: BoundAttempt, context: CallContext, interruptible: Interruptible) =>
   Effect.suspend(() => {
     let invoked = false;
     const watched: BoundAttempt = {
@@ -1537,10 +1560,10 @@ const callBoundAttempt = (
 
 const prepareAndCall = Effect.fnUntraced(function* prepareThenCall(input: StepInput, context: CallContext) {
   const { loaded, scoped } = context;
-  // nothing may interrupt between the committed begin and the watch over its call, or a shutdown would leave an attempt
+  // nothing may interrupt between the commit of the begin and the watch over its call, or a shutdown would leave an attempt
   // this process knows it never called
   return yield* Effect.uninterruptibleMask((restore) =>
-    restore(prepareHandoff(input, scoped, loaded)).pipe(
+    prepareHandoff(input, { interruptible: restore, loaded, scoped }).pipe(
       Effect.flatMap((prepared) => {
         if (prepared.kind === 'BOUND') {
           return callBoundAttempt(prepared, context, restore);

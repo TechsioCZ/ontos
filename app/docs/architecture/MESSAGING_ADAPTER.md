@@ -163,7 +163,10 @@ database clock. `submit` is bounded by the smaller of that and what is left of t
 The one worker whose begin committed is the only one that ever holds a `submit` handle for the
 attempt: only the insert answers `BEGUN`, the attempt id is the row's key, a row is never deleted and
 the handle exists in memory only. So when it fails or is shut down before it invoked `submit`, it
-records, best effort and in a new transaction, that it made no request. A lost acknowledgement of the
+records, best effort and in a new transaction, that it made no request. A shutdown during the begin
+transaction rolls it back while its statements run; once it commits, the shutdown is delivered only
+when the worker watches the call, so the committed attempt gets that record too. Acquiring the
+connection of that one transaction does not give way to a shutdown. A lost acknowledgement of the
 begin is different: that worker cannot tell whether the attempt is its own, so it records nothing.
 
 | Case                                                                       | What happens                                                                                                |

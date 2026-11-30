@@ -1,14 +1,21 @@
+import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { sql } from 'drizzle-orm';
 import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { HandoffStoreUnavailable } from '../../src/handoff/process-intent-handoff.ts';
-import { workerRecordRecoveryEvaluationRoutine } from '../../src/persistence/communications-routines.ts';
+import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
+import {
+  workerBindAttemptRoutine,
+  workerRecordRecoveryEvaluationRoutine,
+} from '../../src/persistence/communications-routines.ts';
 import {
   ackLost,
   ANSWER,
   around,
   asDatabaseOwner,
+  BEGIN,
   deliveryAfter,
   diesBefore,
   failsAt,
@@ -22,7 +29,7 @@ import {
 } from '../support/call-boundary-world.spec.ts';
 import type { Intent } from '../support/call-boundary-world.spec.ts';
 import { diagnostics } from '../support/diagnostics.ts';
-import { decideOne } from '../support/history-world.ts';
+import { decideOne, scopedIn } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import { nativeServices } from '../support/persistence.fixture.ts';
@@ -121,6 +128,71 @@ const shutDownWhen = <Value, Failure>(program: Effect.Effect<Value, Failure>, re
     return Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
   });
 
+/**
+ * TEST-ONLY: a deferred constraint trigger, for this Tenant alone, makes the COMMIT that inserts an attempt take a while,
+ * so a shutdown can arrive exactly while the begin is committing.
+ */
+const slowBeginCommit = <Value, Failure, Requirements>(
+  world: World,
+  program: Effect.Effect<Value, Failure, Requirements>,
+) => {
+  const drop = asDatabaseOwner(
+    sql`drop trigger if exists test_slow_begin_commit on communications.delivery_attempts`,
+  ).pipe(Effect.andThen(asDatabaseOwner(sql`drop function if exists public.test_slow_begin_commit()`)), Effect.orDie);
+  return asDatabaseOwner(
+    sql`create function public.test_slow_begin_commit() returns trigger language plpgsql
+      as $$ begin perform pg_sleep(1.5); return null; end $$`,
+  ).pipe(
+    Effect.andThen(
+      asDatabaseOwner(
+        sql.raw(`create constraint trigger test_slow_begin_commit after insert on communications.delivery_attempts
+          deferrable initially deferred for each row when (new.tenant_id = '${world.tenantId}')
+          execute function public.test_slow_begin_commit()`),
+      ),
+    ),
+    Effect.andThen(program),
+    Effect.ensuring(drop),
+  );
+};
+
+/** Waits until a COMMIT of this database sleeps in that trigger. */
+const beginCommitting = Effect.gen(function* watchCommit() {
+  const { admin } = yield* loadDatabaseConnectionPair();
+  const { executor } = yield* makeCoreDatabase(admin);
+  // every turn is one round trip to the database, which is the only wait; the test timeout bounds the loop
+  let committing = false;
+  while (!committing) {
+    const rows = yield* executor.execute(
+      sql`select pid from pg_stat_activity
+        where datname = current_database() and wait_event = 'PgSleep' and query ilike 'commit%'`,
+      'objects',
+    );
+    committing = rows.length > 0;
+  }
+}).pipe(Effect.scoped, Effect.orDie);
+
+type Invoker = Parameters<Parameters<ScopedRunner>[0]>[0];
+
+const stallingAfterBind = (invoker: Invoker, stall: Effect.Effect<unknown>): Invoker => ({
+  invoke: (routine, args) =>
+    invoker
+      .invoke(routine, args)
+      .pipe(Effect.tap(() => (Object.is(routine, workerBindAttemptRoutine) ? stall : Effect.void))),
+});
+
+/**
+ * Stalls inside the begin's own statements, after its binding, so a shutdown cuts it exactly where a statement of the begin
+ * would be cut.
+ */
+const stallingInTheBegin = (world: World, stall: Effect.Effect<unknown>): ScopedRunner => {
+  const real = scopedIn(world);
+  let transactions = 0;
+  return (program) => {
+    transactions += 1;
+    return transactions === BEGIN ? real((invoker) => program(stallingAfterBind(invoker, stall))) : real(program);
+  };
+};
+
 describe('the holder that never called records so, and the intent continues (#1656 M2)', () => {
   it.live.each([
     ['the permit transaction rolls back', failsAt, 0],
@@ -160,6 +232,38 @@ describe('the holder that never called records so, and the intent continues (#16
       expect(handoff.calls).toEqual([]);
       expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
       expect(yield* permitsOf(world, intentId)).toHaveLength(permits);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a shutdown while the begin is committing: NOT_ATTEMPTED once it committed, never a lone PREPARED', () =>
+    Effect.gen(function* shutDownInCommit() {
+      const world = yield* setup();
+      const handoff = handoffDouble();
+      const { intentId } = yield* decideOne(world);
+      const exit = yield* slowBeginCommit(
+        world,
+        Effect.suspend(() => shutDownWhen(stepOf(world, handoff, intentId), beginCommitting)),
+      );
+      expect(exit).toBe(true);
+      expect(handoff.calls).toEqual([]);
+      expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
+      expect((yield* attemptsOf(world, intentId))[0]?.evidence).toEqual(refusedEvidence);
+      expect(yield* permitsOf(world, intentId)).toEqual([]);
+      expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('HANDED_OFF');
+      expect(handoff.calls).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a shutdown while the begin still runs its statements rolls the whole begin back', () =>
+    Effect.gen(function* shutDownInBegin() {
+      const world = yield* setup();
+      const handoff = handoffDouble();
+      const { intentId } = yield* decideOne(world);
+      const stall = yield* makeStall();
+      const scoped = stallingInTheBegin(world, stall.here);
+      expect(yield* shutDownWhen(stepOf(world, handoff, intentId, { scoped }), stall.arrived)).toBe(true);
+      expect(handoff.calls).toEqual([]);
+      expect(yield* statesOf(world, intentId)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
