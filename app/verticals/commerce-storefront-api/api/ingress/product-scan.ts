@@ -1,28 +1,57 @@
 /**
- * Fills one Product list page from Catalog pages of candidates. The candidate pages have a fixed size, so the answer
- * depends on the disclosable Products and not on how many others lie between them, until the scan budget ends: the
- * page budget, or the time by which the scan has to finish.
+ * Fills one Product list page from pages of Catalog candidates. Assortment names the disclosable candidates of a page,
+ * and Catalog summarizes only those, as far as the page still needs them. The candidate pages have a fixed size, so the
+ * answer depends on the disclosable Products and not on how many others lie between them, until the scan budget ends:
+ * the page budget, or the time by which the scan has to finish.
  */
 import type { CustomerProductId } from '@app/catalog-customer-product-contracts/customer-product';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
-import { STOREFRONT_PRODUCT_PAGE_DEFAULT } from '@app/commerce-storefront-api-contracts/products';
-import { Clock, Effect, Schema } from 'effect';
+import { Array as EffectArray, Clock, Effect, Schema } from 'effect';
 
-import { PRODUCT_SCAN_PAGE_BUDGET } from './channel-routes.ts';
+import { PRODUCT_SCAN_PAGE_BUDGET, PRODUCT_SUMMARY_BATCH_SIZE } from './channel-routes.ts';
 
 /**
- * The candidates of one Catalog page, whatever `limit` the storefront stated. One page fills a default page and finds the
- * Product behind it; Catalog assesses every candidate, so a larger page would spend more of the deadline at once.
+ * The summary calls of one request that run at a time. They are independent reads, and Catalog spends most of one
+ * waiting for its database.
  */
-export const PRODUCT_SCAN_PAGE_SIZE = STOREFRONT_PRODUCT_PAGE_DEFAULT + 1;
+const SUMMARY_CONCURRENCY = 5;
 
-/** One Catalog page of candidates after a position, as far as it may be disclosed. */
-export interface ScannedCandidates {
-  /** The disclosable Products, in Catalog's order. */
+/** The owner answers one traversal is filled from. */
+interface ProductScanSource<Failure, Requirements> {
+  /** One page of candidate Products after a position, in Catalog's order, and Catalog's position while more remain. */
+  readonly candidates: (after: CustomerProductId | undefined) => Effect.Effect<
+    {
+      readonly next: CustomerProductId | undefined;
+      readonly productIds: readonly CustomerProductId[];
+    },
+    Failure,
+    Requirements
+  >;
+  /** Which candidates may be disclosed, and the Market that was decided. Asked about an empty page too. */
+  readonly decide: (
+    productIds: readonly CustomerProductId[],
+  ) => Effect.Effect<
+    { readonly disclosableProductIds: readonly string[]; readonly marketId: string },
+    Failure,
+    Requirements
+  >;
+  /**
+   * The Products Catalog lists among those asked about, in their order. `examinedThrough` is the last one Catalog
+   * examined: it may end its answer before the last one asked about.
+   */
+  readonly summarize: (
+    productIds: EffectArray.NonEmptyReadonlyArray<CustomerProductId>,
+  ) => Effect.Effect<
+    { readonly examinedThrough: CustomerProductId; readonly items: readonly CustomerProductSummary[] },
+    Failure,
+    Requirements
+  >;
+}
+
+/** What a traversal found, the Market it was decided for and where it continues. */
+interface ScannedProducts {
   readonly items: readonly CustomerProductSummary[];
-  /** The Market they were decided for. */
   readonly marketId: string;
-  /** Catalog's position while candidates remain. Catalog may end a page early, so it says nothing about its size. */
   readonly next: CustomerProductId | undefined;
 }
 
@@ -45,8 +74,72 @@ interface Scan<Failure, Requirements> {
    */
   readonly finishBy: number;
   readonly limit: number;
-  readonly read: (after: CustomerProductId | undefined) => Effect.Effect<ScannedCandidates, Failure, Requirements>;
+  readonly source: ProductScanSource<Failure, Requirements>;
 }
+
+interface Summaries {
+  /** Set when Catalog ended an answer early: the last Product it examined, behind which nothing was summarized. */
+  readonly endedAt: CustomerProductId | null;
+  readonly items: readonly CustomerProductSummary[];
+}
+
+/**
+ * Summaries of the disclosable Products of one candidate page, in their order, until `wanted` are listed or none is
+ * left. Whole batches are asked for, so a candidate page costs no more calls than its size has batches.
+ */
+const summarizeUntil = <Failure, Requirements>(
+  summarize: ProductScanSource<Failure, Requirements>['summarize'],
+  disclosable: readonly CustomerProductId[],
+  wanted: number,
+  listed: readonly CustomerProductSummary[],
+): Effect.Effect<Summaries, Failure, Requirements> => {
+  if (listed.length >= wanted || disclosable.length === 0) {
+    return Effect.succeed({ endedAt: null, items: listed });
+  }
+  const batchCount = Math.ceil((wanted - listed.length) / PRODUCT_SUMMARY_BATCH_SIZE);
+  const asked = disclosable.slice(0, batchCount * PRODUCT_SUMMARY_BATCH_SIZE);
+  return Effect.forEach(
+    EffectArray.chunksOf(asked, PRODUCT_SUMMARY_BATCH_SIZE),
+    (batch) => summarize(batch).pipe(Effect.map((answer) => ({ answer, batch }))),
+    { concurrency: SUMMARY_CONCURRENCY },
+  ).pipe(
+    Effect.flatMap((answers) => {
+      const items = [...listed];
+      for (const { answer, batch } of answers) {
+        // Only a Product that was asked about, so a disclosable one, can be listed.
+        const requested = new Set<string>(batch);
+        items.push(...answer.items.filter(({ productId }) => requested.has(productId)));
+        // Later batches are dropped: a page lists no Product behind one it did not examine.
+        if (answer.examinedThrough !== batch.at(-1)) {
+          return Effect.succeed({ endedAt: answer.examinedThrough, items });
+        }
+      }
+      return summarizeUntil(summarize, disclosable.slice(asked.length), wanted, items);
+    }),
+  );
+};
+
+/** One candidate page: its Market, what it lists of the `wanted` Products and where the next one starts. */
+const scanPage = Effect.fnUntraced(function* scanPage<Failure, Requirements>(
+  source: ProductScanSource<Failure, Requirements>,
+  after: CustomerProductId | undefined,
+  marketId: string | undefined,
+  wanted: number,
+) {
+  const page = yield* source.candidates(after);
+  const decided = yield* source.decide(page.productIds);
+  if (marketId !== undefined && marketId !== decided.marketId) {
+    return yield* new ProductScanMarketChanged();
+  }
+  const disclosable = new Set(decided.disclosableProductIds);
+  const { endedAt, items } = yield* summarizeUntil(
+    source.summarize,
+    page.productIds.filter((productId) => disclosable.has(productId)),
+    wanted,
+    [],
+  );
+  return { items, marketId: decided.marketId, next: endedAt ?? page.next };
+});
 
 const scanFrom = <Failure, Requirements>(
   scan: Scan<Failure, Requirements>,
@@ -56,14 +149,19 @@ const scanFrom = <Failure, Requirements>(
     readonly marketId: string | undefined;
     readonly pagesLeft: number;
   },
-): Effect.Effect<ScannedCandidates, Failure | ProductScanMarketChanged, Requirements> =>
-  Effect.all([Clock.currentTimeMillis, scan.read(state.after), Clock.currentTimeMillis], { concurrency: 1 }).pipe(
+): Effect.Effect<ScannedProducts, Failure | ProductScanMarketChanged, Requirements> =>
+  Effect.all(
+    [
+      Clock.currentTimeMillis,
+      // One Product beyond the limit proves a next page.
+      scanPage(scan.source, state.after, state.marketId, scan.limit + 1 - state.found.length),
+      Clock.currentTimeMillis,
+    ],
+    { concurrency: 1 },
+  ).pipe(
     Effect.flatMap(([started, { items, marketId, next }, now]) => {
-      if (state.marketId !== undefined && state.marketId !== marketId) {
-        return Effect.fail(new ProductScanMarketChanged());
-      }
       const found = [...state.found, ...items];
-      // A further disclosable Product is known: the page is full and the next one starts after its last item.
+      // A further listed Product is known: the page is full and the next one starts after its last item.
       if (found.length > scan.limit) {
         const listed = found.slice(0, scan.limit);
         return Effect.succeed({ items: listed, marketId, next: listed.at(-1)?.productId });

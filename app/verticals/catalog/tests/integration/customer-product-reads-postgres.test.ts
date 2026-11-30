@@ -199,13 +199,32 @@ it.live(
       );
       const inProcess: typeof fetch = async (input, init) => await app.handler(new Request(input, init), emptyContext);
       const options = { baseUrl: catalogOrigin, compositionRevision: composition.composition.revision };
-      const page = Effect.fn('CustomerProductReads.page')(function* page(payload: CustomerProductPageRequest) {
+      const ask = Effect.fn('CustomerProductReads.ask')(function* ask(request: CustomerProductPageRequest['request']) {
         return yield* executeCustomerProductPageWithAuthorization(
-          payload,
+          { request },
           yield* authorization(),
           yield* nextId,
           options,
         ).pipe(Effect.provideService(FetchHttpClient.Fetch, inProcess));
+      });
+      /** One candidate page and the summaries of all of it, as the two questions of a list answer them. */
+      const page = Effect.fn('CustomerProductReads.page')(function* page(input: {
+        readonly cursor?: CustomerProductId;
+        readonly limit: number;
+        readonly locale: string;
+      }) {
+        const { cursor, limit, locale } = input;
+        const view = 'CANDIDATES' as const;
+        const found = yield* ask(cursor === undefined ? { limit, view } : { cursor, limit, view });
+        assert(found.view === 'CANDIDATES');
+        const [head, ...tail] = found.productIds;
+        assert(head !== undefined);
+        const summarized = yield* ask({ locale, productIds: [head, ...tail], view: 'SUMMARIES' });
+        assert(summarized.view === 'SUMMARIES');
+        const { items } = summarized;
+        return found.completeness === 'MORE_CANDIDATES'
+          ? { completeness: found.completeness, items, nextCursor: found.nextCursor }
+          : { completeness: found.completeness, items };
       });
       const detail = Effect.fn('CustomerProductReads.detail')(function* detail(payload: CustomerProductDetailRequest) {
         return yield* executeCustomerProductDetailWithAuthorization(

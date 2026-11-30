@@ -1,5 +1,5 @@
 import { CustomerProductDetailResponseSchema } from '@app/catalog-customer-product-contracts/customer-product-detail';
-import { CustomerProductPageResponseSchema } from '@app/catalog-customer-product-contracts/customer-product-page';
+import { CustomerProductSummarySchema } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -10,13 +10,10 @@ const shown = '0b6f5a52-9d0e-4a53-9b7e-3f6f0f3c9a11';
 const untranslated = '1c7a6b63-ae1f-4b64-8c8f-4a7a1a4dab22';
 const variantId = '3e9c8d85-ca3b-4d86-8eab-6c9c3c6fcd44';
 
-const { items } = Schema.decodeUnknownSync(CustomerProductPageResponseSchema)({
-  completeness: 'CANDIDATES_EXHAUSTED',
-  items: [
-    { locale: 'cs-CZ', name: 'Židle', productId: shown, translationStatus: 'PRESENT' },
-    { locale: 'cs-CZ', productId: untranslated, translationStatus: 'MISSING_TRANSLATION' },
-  ],
-});
+const items = Schema.decodeUnknownSync(Schema.Array(CustomerProductSummarySchema))([
+  { locale: 'cs-CZ', name: 'Židle', productId: shown, translationStatus: 'PRESENT' },
+  { locale: 'cs-CZ', productId: untranslated, translationStatus: 'MISSING_TRANSLATION' },
+]);
 const missingTranslation = [storefrontNotice('PRODUCT_TRANSLATION_MISSING')];
 
 describe('Anonymous Product projection', () => {

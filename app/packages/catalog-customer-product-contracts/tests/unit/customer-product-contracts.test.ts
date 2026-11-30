@@ -34,37 +34,59 @@ const acceptsPageRequest = accepts(CustomerProductPageRequestSchema);
 const acceptsPage = accepts(CustomerProductPageResponseSchema);
 const acceptsDetailRequest = accepts(CustomerProductDetailRequestSchema);
 const acceptsDetail = accepts(CustomerProductDetailResponseSchema);
-const acceptsPageItem = (item: Schema.Json) => acceptsPage({ completeness: 'CANDIDATES_EXHAUSTED', items: [item] });
+const acceptsPageItem = (item: Schema.Json) =>
+  acceptsPage({ examinedThrough: productId, items: [item], view: 'SUMMARIES' });
+
+const otherId = '33333333-3333-4333-8333-333333333333';
+const idOf = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+const acceptsQuestion = (request: Schema.Json) => acceptsPageRequest({ request });
+const acceptsSummariesOf = (productIds: Schema.Json) =>
+  acceptsQuestion({ locale: 'cs', productIds, view: 'SUMMARIES' });
 
 describe('customer Product contracts', () => {
-  it.effect('bounds the page size and takes only a locale, a limit and a keyset cursor', () =>
-    Effect.gen(function* boundedPageRequest() {
-      expect(yield* acceptsPageRequest({ limit: 1, locale: 'cs' })).toBe(true);
-      expect(yield* acceptsPageRequest({ cursor: productId, limit: 50, locale: 'cs' })).toBe(true);
-      expect(yield* acceptsPageRequest({ limit: 0, locale: 'cs' })).toBe(false);
-      expect(yield* acceptsPageRequest({ limit: 51, locale: 'cs' })).toBe(false);
-      expect(yield* acceptsPageRequest({ limit: 10 })).toBe(false);
-      expect(yield* acceptsPageRequest({ cursor: 'page-2', limit: 10, locale: 'cs' })).toBe(false);
-      expect(yield* acceptsPageRequest({ limit: 10, locale: 'cs', offset: 10 })).toBe(false);
-      expect(yield* acceptsPageRequest({ limit: 10, locale: 'cs', search: 'oak' })).toBe(false);
+  it.effect('bounds a candidate page and takes only a limit and a keyset cursor', () =>
+    Effect.gen(function* boundedCandidates() {
+      expect(yield* acceptsQuestion({ limit: 1, view: 'CANDIDATES' })).toBe(true);
+      expect(yield* acceptsQuestion({ cursor: productId, limit: 50, view: 'CANDIDATES' })).toBe(true);
+      expect(yield* acceptsQuestion({ limit: 0, view: 'CANDIDATES' })).toBe(false);
+      expect(yield* acceptsQuestion({ limit: 51, view: 'CANDIDATES' })).toBe(false);
+      expect(yield* acceptsQuestion({ cursor: 'page-2', limit: 10, view: 'CANDIDATES' })).toBe(false);
+      expect(yield* acceptsQuestion({ limit: 10, offset: 10, view: 'CANDIDATES' })).toBe(false);
+      expect(yield* acceptsQuestion({ limit: 10, search: 'oak', view: 'CANDIDATES' })).toBe(false);
+      expect(yield* acceptsQuestion({ limit: 10 })).toBe(false);
+    }),
+  );
+
+  it.effect('summarizes only named, distinct Products, at most a page of them, in one locale', () =>
+    Effect.gen(function* boundedSummaries() {
+      expect(yield* acceptsSummariesOf([productId, otherId])).toBe(true);
+      expect(yield* acceptsSummariesOf(Array.from({ length: 50 }, (_, index) => idOf(index)))).toBe(true);
+      expect(yield* acceptsSummariesOf(Array.from({ length: 51 }, (_, index) => idOf(index)))).toBe(false);
+      expect(yield* acceptsSummariesOf([])).toBe(false);
+      expect(yield* acceptsSummariesOf([productId, productId])).toBe(false);
+      expect(yield* acceptsSummariesOf(['oak-table'])).toBe(false);
+      expect(yield* acceptsPageRequest({ request: { productIds: [productId], view: 'SUMMARIES' } })).toBe(false);
     }),
   );
 
   it.effect('states whether more candidates remain, with a cursor exactly when they do, and no total', () =>
     Effect.gen(function* truthfulCompleteness() {
-      expect(yield* acceptsPage({ completeness: 'MORE_CANDIDATES', items: [], nextCursor: productId })).toBe(true);
-      expect(yield* acceptsPage({ completeness: 'CANDIDATES_EXHAUSTED', items: [translated, untranslated] })).toBe(
-        true,
-      );
-      expect(yield* acceptsPage({ completeness: 'MORE_CANDIDATES', items: [translated] })).toBe(false);
-      expect(yield* acceptsPage({ completeness: 'CANDIDATES_EXHAUSTED', items: [], nextCursor: productId })).toBe(
-        false,
-      );
-      expect(yield* acceptsPage({ completeness: 'CANDIDATES_EXHAUSTED', count: 0, items: [] })).toBe(false);
+      const more = { completeness: 'MORE_CANDIDATES', productIds: [productId], view: 'CANDIDATES' } as const;
+      const exhausted = { completeness: 'CANDIDATES_EXHAUSTED', productIds: [], view: 'CANDIDATES' } as const;
+      expect(yield* acceptsPage({ ...more, nextCursor: productId })).toBe(true);
+      expect(yield* acceptsPage(exhausted)).toBe(true);
+      expect(yield* acceptsPage(more)).toBe(false);
+      expect(yield* acceptsPage({ ...exhausted, nextCursor: productId })).toBe(false);
+      expect(yield* acceptsPage({ ...exhausted, count: 0 })).toBe(false);
+      expect(
+        yield* acceptsPage({ examinedThrough: productId, items: [translated, untranslated], view: 'SUMMARIES' }),
+      ).toBe(true);
+      expect(yield* acceptsPage({ items: [], view: 'SUMMARIES' })).toBe(false);
       expect(
         yield* acceptsPage({
-          completeness: 'CANDIDATES_EXHAUSTED',
+          examinedThrough: productId,
           items: Array.from({ length: 51 }, () => translated),
+          view: 'SUMMARIES',
         }),
       ).toBe(false);
     }),

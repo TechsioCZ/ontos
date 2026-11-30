@@ -26,22 +26,34 @@ const unavailable = <Cause>(cause: Cause) => {
   return error;
 };
 
-/** Where one page stands: what it lists, the last candidate it moved past, and whether it ended early. */
+type Question = CustomerProductPageRequest['request'];
+
+/** Where the assessment stands: what it lists, the last Product it moved past, and whether it ended early. */
 interface PageWalk {
   readonly ended: boolean;
   readonly items: readonly CustomerProductSummary[];
   readonly last?: CustomerProductId;
 }
 
-export const readCustomerProductPage = Effect.fn('CustomerProductPageRead.read')(function* readCustomerProductPage(
-  input: CustomerProductPageRequest,
+const candidates = Effect.fn('CustomerProductPageRead.candidates')(function* candidates(
+  input: Extract<Question, { readonly view: 'CANDIDATES' }>,
+  services: CustomerProductReads,
+): Effect.fn.Return<CustomerProductPageResponse, ReadHandlerUnavailable> {
+  // One candidate beyond the page proves whether more remain; it is never returned.
+  const found = yield* services.activeProductIds(input.cursor, input.limit + 1).pipe(Effect.mapError(unavailable));
+  const productIds = found.slice(0, input.limit);
+  const last = productIds.at(-1);
+  return last !== undefined && found.length > productIds.length
+    ? { completeness: 'MORE_CANDIDATES', nextCursor: last, productIds, view: 'CANDIDATES' }
+    : { completeness: 'CANDIDATES_EXHAUSTED', productIds, view: 'CANDIDATES' };
+});
+
+const summaries = Effect.fn('CustomerProductPageRead.summaries')(function* summaries(
+  input: Extract<Question, { readonly view: 'SUMMARIES' }>,
   services: CustomerProductReads,
 ): Effect.fn.Return<CustomerProductPageResponse, ReadHandlerUnavailable, SecureRandom.SecureRandom> {
-  // One candidate beyond the page proves whether more remain; it is never assessed or returned.
-  const candidates = yield* services.activeProductIds(input.cursor, input.limit + 1).pipe(Effect.mapError(unavailable));
-  const examined = candidates.slice(0, input.limit);
   const { items, last } = yield* Effect.reduce(
-    examined,
+    input.productIds,
     (): PageWalk => ({ ended: false, items: [] }),
     Effect.fn('CustomerProductPageRead.item')(function* item(walk, productId) {
       if (walk.ended) {
@@ -50,8 +62,8 @@ export const readCustomerProductPage = Effect.fn('CustomerProductPageRead.read')
       const ready = yield* services
         .isCatalogReady(productId)
         .pipe(Effect.catchTag('CustomerProductAssessmentBudgetSpent', () => Effect.succeed('UNDECIDED' as const)));
-      // Undecided after others: the next page starts with it and a whole budget. Undecided as the first, it had the
-      // whole budget and no retry would decide it, so it is left out and the position moves past it.
+      // Undecided after others: the answer ends before it, and it can be asked again with a whole budget. Undecided as
+      // the first, it had the whole budget and no retry would decide it, so it is left out and counts as examined.
       if (ready === 'UNDECIDED' && walk.last !== undefined) {
         return { ...walk, ended: true };
       }
@@ -59,10 +71,11 @@ export const readCustomerProductPage = Effect.fn('CustomerProductPageRead.read')
       return { ended: false, items: listed, last: productId };
     }),
   ).pipe(Effect.mapError(unavailable));
-  return last !== undefined && last !== candidates.at(-1)
-    ? { completeness: 'MORE_CANDIDATES', items, nextCursor: last }
-    : { completeness: 'CANDIDATES_EXHAUSTED', items };
+  return { examinedThrough: last ?? input.productIds[0], items, view: 'SUMMARIES' };
 });
+
+export const readCustomerProductPage = (input: CustomerProductPageRequest, services: CustomerProductReads) =>
+  input.request.view === 'CANDIDATES' ? candidates(input.request, services) : summaries(input.request, services);
 
 const customerProductPageEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -105,7 +118,10 @@ export const customerProductPageRead = defineRead(
   {
     load: (input: CustomerProductPageRequest, context: ReadLoadContext<CustomerProductReads>) =>
       readCustomerProductPage(input, context.services).pipe(
-        Effect.map((result) => ({ evidence: { resultCount: result.items.length }, result })),
+        Effect.map((result) => ({
+          evidence: { resultCount: result.view === 'CANDIDATES' ? result.productIds.length : result.items.length },
+          result,
+        })),
       ),
   },
   (transaction, scope) => Effect.succeed(customerProductReadsForScope(transaction, scope)),

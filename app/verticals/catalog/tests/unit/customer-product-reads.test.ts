@@ -34,6 +34,13 @@ const second = CustomerProductIdSchema.make(uuid(2));
 const third = CustomerProductIdSchema.make(uuid(3));
 const fourth = CustomerProductIdSchema.make(uuid(4));
 const ids = [first, second, third, fourth];
+const candidatesOf = (limit: number, cursor?: CustomerProductId) => ({
+  request:
+    cursor === undefined ? { limit, view: 'CANDIDATES' as const } : { cursor, limit, view: 'CANDIDATES' as const },
+});
+const summariesOf = (locale: string, productIds: readonly [CustomerProductId, ...CustomerProductId[]]) => ({
+  request: { locale, productIds, view: 'SUMMARIES' as const },
+});
 const smallVariant = CustomerVariantIdSchema.make(uuid(5));
 const largeVariant = CustomerVariantIdSchema.make(uuid(6));
 
@@ -72,46 +79,55 @@ const catalog = (options: {
 };
 
 describe('customer Product page', () => {
-  it.effect(
-    'examines at most limit candidates, omits those not Catalog-ready and resumes after the last examined',
-    () =>
-      Effect.gen(function* keysetPage() {
-        const { examined, services } = catalog({ notReady: [second], products: ids });
-        const page = yield* readCustomerProductPage({ limit: 2, locale: 'cs' }, services);
-        expect(page).toEqual({
-          completeness: 'MORE_CANDIDATES',
-          items: [{ locale: 'cs', name: `Produkt ${first}`, productId: first, translationStatus: 'PRESENT' }],
-          nextCursor: second,
-        });
-        expect(examined).toEqual([first, second]);
-
-        const rest = yield* readCustomerProductPage({ cursor: second, limit: 2, locale: 'de' }, services);
-        expect(rest).toEqual({
-          completeness: 'CANDIDATES_EXHAUSTED',
-          items: [third, fourth].map((productId) => ({
-            locale: 'de',
-            productId,
-            translationStatus: 'MISSING_TRANSLATION',
-          })),
-        });
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+  it.effect('takes candidate ids by keyset without assessing any of them', () =>
+    Effect.gen(function* keysetCandidates() {
+      const { examined, services } = catalog({ notReady: [second], products: ids });
+      expect(yield* readCustomerProductPage(candidatesOf(2), services)).toEqual({
+        completeness: 'MORE_CANDIDATES',
+        nextCursor: second,
+        productIds: [first, second],
+        view: 'CANDIDATES',
+      });
+      expect(yield* readCustomerProductPage(candidatesOf(2, second), services)).toEqual({
+        completeness: 'CANDIDATES_EXHAUSTED',
+        productIds: [third, fourth],
+        view: 'CANDIDATES',
+      });
+      expect(yield* readCustomerProductPage(candidatesOf(2, fourth), services)).toEqual({
+        completeness: 'CANDIDATES_EXHAUSTED',
+        productIds: [],
+        view: 'CANDIDATES',
+      });
+      expect(examined).toEqual([]);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it.effect('reports a page with no ready candidate as empty while candidates remain', () =>
-    Effect.gen(function* emptyButNotExhausted() {
-      const { services } = catalog({ notReady: [first], products: [first, second] });
-      expect(yield* readCustomerProductPage({ limit: 1, locale: 'cs' }, services)).toEqual({
-        completeness: 'MORE_CANDIDATES',
+  it.effect('summarizes exactly the Products asked about that are Catalog-ready, in the order asked', () =>
+    Effect.gen(function* askedSummaries() {
+      const { examined, services } = catalog({ notReady: [second], products: ids });
+      expect(yield* readCustomerProductPage(summariesOf('cs', [first, second, third]), services)).toEqual({
+        examinedThrough: third,
+        items: [first, third].map((productId) => ({
+          locale: 'cs',
+          name: `Produkt ${productId}`,
+          productId,
+          translationStatus: 'PRESENT',
+        })),
+        view: 'SUMMARIES',
+      });
+      expect(examined).toEqual([first, second, third]);
+      expect(yield* readCustomerProductPage(summariesOf('de', [second]), services)).toEqual({
+        examinedThrough: second,
         items: [],
-        nextCursor: first,
+        view: 'SUMMARIES',
       });
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it.effect('fails the whole page when one candidate cannot be verified instead of dropping it', () =>
-    Effect.gen(function* unverifiableCandidate() {
+  it.effect('fails the whole answer when one Product cannot be verified instead of dropping it', () =>
+    Effect.gen(function* unverifiableProduct() {
       const { services } = catalog({ products: [first, second], unverifiable: [second] });
-      const failure = yield* readCustomerProductPage({ limit: 10, locale: 'cs' }, services).pipe(Effect.flip);
+      const failure = yield* readCustomerProductPage(summariesOf('cs', [first, second]), services).pipe(Effect.flip);
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
       expect(failure.reason).not.toContain('private');
     }).pipe(Effect.provide(NodeCrypto.layer)),
@@ -298,15 +314,12 @@ describe('customer Product readiness', () => {
     Effect.gen(function* badlyConfiguredNeighbour() {
       const { isReady } = readiness();
       const { services } = catalog({ products: [first, second] });
-      const page = yield* readCustomerProductPage(
-        { limit: 2, locale: 'cs' },
-        {
-          ...services,
-          isCatalogReady: (productId) =>
-            isReady(candidate(productId, productId === first ? ['INCOMPLETE', 'INCOMPLETE'] : ['VALID'])),
-        },
-      );
-      expect(page.items.map((item) => item.productId)).toEqual([second]);
+      const page = yield* readCustomerProductPage(summariesOf('cs', [first, second]), {
+        ...services,
+        isCatalogReady: (productId) =>
+          isReady(candidate(productId, productId === first ? ['INCOMPLETE', 'INCOMPLETE'] : ['VALID'])),
+      });
+      expect(page).toMatchObject({ items: [{ productId: second }] });
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
@@ -328,14 +341,14 @@ describe('customer Product readiness', () => {
         [first, ['UNREADABLE' as const, ...incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET)]],
       ]);
       expect(isUnavailable(yield* requestOver(outcomes).isCatalogReady(first).pipe(Effect.flip))).toBe(true);
-      const failure = yield* readCustomerProductPage({ limit: 10, locale: 'cs' }, requestOver(outcomes)).pipe(
+      const failure = yield* readCustomerProductPage(summariesOf('cs', [first]), requestOver(outcomes)).pipe(
         Effect.flip,
       );
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
-  it.effect('moves the list past a Product that alone exceeds the budget without calling it ready or absent', () =>
+  it.effect('moves past a Product that alone exceeds the budget without calling it ready or absent', () =>
     Effect.gen(function* oversizedProduct() {
       // The second Product is ready, but only by a Variant past the budget.
       const outcomes = new Map<CustomerProductId, readonly Outcome[]>([
@@ -343,19 +356,17 @@ describe('customer Product readiness', () => {
         [second, [...incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET), 'VALID']],
         [third, ['VALID']],
       ]);
-      const page = (cursor?: CustomerProductId) =>
-        readCustomerProductPage(
-          cursor === undefined ? { limit: 10, locale: 'de' } : { cursor, limit: 10, locale: 'de' },
-          requestOver(outcomes),
-        );
+      const ask = (productIds: readonly [CustomerProductId, ...CustomerProductId[]]) =>
+        readCustomerProductPage(summariesOf('de', productIds), requestOver(outcomes));
 
-      // It shares this request's budget with the first Product, so the page ends before it.
-      expect(yield* page()).toEqual({ completeness: 'MORE_CANDIDATES', items: [], nextCursor: first });
-      // With a whole budget it is still undecided: it is left out and the position moves past it.
-      expect(yield* page(first)).toEqual({ completeness: 'MORE_CANDIDATES', items: [], nextCursor: second });
-      expect(yield* page(second)).toEqual({
-        completeness: 'CANDIDATES_EXHAUSTED',
+      // It shares this request's budget with the first Product, so the answer ends before it.
+      expect(yield* ask([first, second, third])).toEqual({ examinedThrough: first, items: [], view: 'SUMMARIES' });
+      // With a whole budget it is still undecided: it is left out and counts as examined.
+      expect(yield* ask([second, third])).toEqual({ examinedThrough: second, items: [], view: 'SUMMARIES' });
+      expect(yield* ask([third])).toEqual({
+        examinedThrough: third,
         items: [{ locale: 'de', productId: third, translationStatus: 'MISSING_TRANSLATION' }],
+        view: 'SUMMARIES',
       });
 
       const detail = yield* readCustomerProductDetail({ locale: 'de', productId: second }, requestOver(outcomes)).pipe(

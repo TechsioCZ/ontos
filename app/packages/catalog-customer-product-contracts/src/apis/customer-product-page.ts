@@ -11,18 +11,38 @@ import {
   untranslatedCustomerProductFields,
 } from '../domain/customer-product.ts';
 
-/** The largest number of candidate Products one page examines. */
+/** The most Products one request asks about. */
 export const CUSTOMER_PRODUCT_PAGE_MAXIMUM = 50;
 
+const pageProductIds = Schema.NonEmptyArray(CustomerProductIdSchema).check(
+  Schema.isMaxLength(CUSTOMER_PRODUCT_PAGE_MAXIMUM),
+  Schema.makeFilter((productIds) =>
+    new Set(productIds).size === productIds.length ? undefined : 'Products must be unique',
+  ),
+);
+
 /**
- * `limit` bounds the candidate Products examined, in ascending Product id order after `cursor`. A cursor is only a
- * position in that order: a previous `nextCursor`, or the `productId` of a listed item, after which the page then
- * starts. Callers pass either back unchanged and read no meaning from a `nextCursor`.
+ * The two questions of a customer Product list.
+ *
+ * `CANDIDATES` takes the next ACTIVE Product ids in ascending order after `cursor`, at most `limit`. A cursor is only a
+ * position in that order: a previous `nextCursor`, or a Product id, after which the page then starts. Callers pass
+ * either back unchanged and read no meaning from a `nextCursor`.
+ *
+ * `SUMMARIES` assesses the Products named, in the order given, and answers those that are Catalog-ready.
  */
 export const CustomerProductPageRequestSchema = Schema.Struct({
-  cursor: Schema.optionalKey(CustomerProductIdSchema),
-  limit: Schema.Int.check(Schema.isBetween({ maximum: CUSTOMER_PRODUCT_PAGE_MAXIMUM, minimum: 1 })),
-  locale: CustomerProductLocaleSchema,
+  request: Schema.Union([
+    Schema.Struct({
+      cursor: Schema.optionalKey(CustomerProductIdSchema),
+      limit: Schema.Int.check(Schema.isBetween({ maximum: CUSTOMER_PRODUCT_PAGE_MAXIMUM, minimum: 1 })),
+      view: Schema.Literal('CANDIDATES'),
+    }),
+    Schema.Struct({
+      locale: CustomerProductLocaleSchema,
+      productIds: pageProductIds,
+      view: Schema.Literal('SUMMARIES'),
+    }),
+  ]),
 });
 export type CustomerProductPageRequest = typeof CustomerProductPageRequestSchema.Type;
 
@@ -32,25 +52,41 @@ export const CustomerProductSummarySchema = Schema.Union([
 ]);
 export type CustomerProductSummary = typeof CustomerProductSummarySchema.Type;
 
+const candidateIds = Schema.Array(CustomerProductIdSchema).check(Schema.isMaxLength(CUSTOMER_PRODUCT_PAGE_MAXIMUM));
 const customerProductItemsSchema = Schema.Array(CustomerProductSummarySchema).check(
   Schema.isMaxLength(CUSTOMER_PRODUCT_PAGE_MAXIMUM),
 );
 
 /**
- * Items are the examined candidates that Catalog verified ACTIVE and Catalog-ready at the read, so a page may hold
- * fewer than `limit` items, or none, and there is no total. Catalog bounds the work of one request: a page may end
- * early, and a candidate that a whole request cannot decide is left out, which does not state that it is not ready.
- * `MORE_CANDIDATES` says unexamined ACTIVE Products remain after `nextCursor`; `CANDIDATES_EXHAUSTED` says none
- * remained at this read. Pages are separate Current reads, not one snapshot, and neither value states that a whole
- * traversal is complete or that the listed Products are all the ready ones. Catalog states no Assortment visibility.
+ * Candidates are Product ids only: ACTIVE at the read and not yet assessed, so they state neither readiness nor that a
+ * customer may see them. `MORE_CANDIDATES` says further ACTIVE Products remain after `nextCursor`;
+ * `CANDIDATES_EXHAUSTED` says none remained at this read.
+ *
+ * Summaries are the asked Products that Catalog verified ACTIVE and Catalog-ready at the read, in the order asked, so
+ * there may be fewer than asked, or none. Catalog bounds the work of one request: the answer may end early, and
+ * `examinedThrough` is then the last Product examined; those asked after it are undecided. A Product that a whole
+ * request cannot decide is left out, which does not state that it is not ready.
+ *
+ * Every question is a separate Current read, not one snapshot, and no answer states a total or that a whole traversal is
+ * complete. Catalog states no Assortment visibility.
  */
 export const CustomerProductPageResponseSchema = Schema.Union([
   Schema.Struct({
     completeness: Schema.Literal('MORE_CANDIDATES'),
-    items: customerProductItemsSchema,
     nextCursor: CustomerProductIdSchema,
+    productIds: candidateIds,
+    view: Schema.Literal('CANDIDATES'),
   }),
-  Schema.Struct({ completeness: Schema.Literal('CANDIDATES_EXHAUSTED'), items: customerProductItemsSchema }),
+  Schema.Struct({
+    completeness: Schema.Literal('CANDIDATES_EXHAUSTED'),
+    productIds: candidateIds,
+    view: Schema.Literal('CANDIDATES'),
+  }),
+  Schema.Struct({
+    examinedThrough: CustomerProductIdSchema,
+    items: customerProductItemsSchema,
+    view: Schema.Literal('SUMMARIES'),
+  }),
 ]);
 export type CustomerProductPageResponse = typeof CustomerProductPageResponseSchema.Type;
 

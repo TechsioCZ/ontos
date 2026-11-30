@@ -9,7 +9,7 @@ import { CustomerProductDetailRequestSchema } from '@app/catalog-customer-produc
 import { executeCustomerProductDetailWithAuthorization } from '@app/catalog-customer-product-contracts/customer-product-detail/client';
 import type { CustomerProductId } from '@app/catalog-customer-product-contracts/customer-product';
 import { CustomerProductPageRequestSchema } from '@app/catalog-customer-product-contracts/customer-product-page';
-import type { CustomerProductPageResponse } from '@app/catalog-customer-product-contracts/customer-product-page';
+import type { CustomerProductPageRequest } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { executeCustomerProductPageWithAuthorization } from '@app/catalog-customer-product-contracts/customer-product-page/client';
 import type {
   StorefrontChannelRequestContext,
@@ -23,11 +23,12 @@ import type {
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Config, Effect, Redacted, Schema } from 'effect';
+import type { Array as EffectArray } from 'effect';
 import { Aead } from 'effect/crypto';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
-import { ChannelRouteLimitsSchema } from './channel-routes.ts';
+import { ChannelRouteLimitsSchema, PRODUCT_SCAN_PAGE_SIZE } from './channel-routes.ts';
 import {
   mapAssortmentReadFailure,
   mapCatalogProductDetailFailure,
@@ -37,7 +38,7 @@ import {
 import { openProductCursor, productCursorKey, sealProductCursor } from './product-cursor.ts';
 import type { ProductCursorBinding } from './product-cursor.ts';
 import { projectProductDetail, projectProductList } from './product-projection.ts';
-import { PRODUCT_SCAN_PAGE_SIZE, scanProducts } from './product-scan.ts';
+import { scanProducts } from './product-scan.ts';
 
 export const productsChannelEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -73,18 +74,12 @@ const routeLimits = Config.schema(Schema.fromJsonString(ChannelRouteLimitsSchema
 const scanFinishBy = (startedAtMillis: number) =>
   routeLimits.pipe(Effect.map((limits) => startedAtMillis + (limits['products.list'].deadlineMillis * 3) / 4));
 
-/** One Catalog page of candidates. */
-const listCatalogPage = Effect.fnUntraced(function* listCatalogPage(
+/** One question to Catalog's customer Product list read, under its own single-use credential. */
+const askCatalogList = Effect.fnUntraced(function* askCatalogList(
   channel: StorefrontChannelRequestContext,
-  locale: string,
-  after: CustomerProductId | undefined,
+  request: CustomerProductPageRequest['request'],
 ) {
-  const page = { limit: PRODUCT_SCAN_PAGE_SIZE, locale };
-  const payload = yield* ownerRequest(
-    channel,
-    CustomerProductPageRequestSchema,
-    after === undefined ? page : { ...page, cursor: after },
-  );
+  const payload = yield* ownerRequest(channel, CustomerProductPageRequestSchema, { request });
   const [credential, options] = ownerCall(yield* catalogCredential(channel));
   return yield* callStorefrontOwner(
     channel,
@@ -93,13 +88,12 @@ const listCatalogPage = Effect.fnUntraced(function* listCatalogPage(
   );
 });
 
-/** Which Products of one Catalog page may be disclosed, and the Market that was decided. */
+/** Which Products of one candidate page may be disclosed, and the Market that was decided. */
 const decidePage = Effect.fnUntraced(function* decidePage(
   channel: StorefrontChannelRequestContext,
   marketId: string | undefined,
-  items: CustomerProductPageResponse['items'],
+  productIds: readonly CustomerProductId[],
 ) {
-  const productIds = items.map(({ productId }) => productId);
   const payload = yield* ownerRequest(
     channel,
     StorefrontProductListingRequestSchema,
@@ -114,23 +108,31 @@ const decidePage = Effect.fnUntraced(function* decidePage(
   return answer.outcome === 'EVALUATED' ? answer : yield* channel.refuse(productVisibilityRefusals[answer.outcome]);
 });
 
+/** An owner that answers another question than it was asked leaves the Product data unavailable. */
+const otherAnswer = (channel: StorefrontChannelRequestContext) => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' });
+
 /*
- * One Catalog page of candidates and one Assortment answer for all of them. Assortment is asked even about a page
- * without a Catalog-ready Product, so a refused Market or missing configuration never depends on the page's content.
+ * Catalog candidates, the Assortment answer for all of them, and Catalog summaries of the disclosable ones only.
+ * Assortment is asked even about a candidate page without a Product, so a refused Market or missing configuration never
+ * depends on the page's content.
  */
-const readCandidates = Effect.fnUntraced(function* readCandidates(
-  channel: StorefrontChannelRequestContext,
-  query: StorefrontProductsListQuery,
-  after: CustomerProductId | undefined,
-) {
-  const page = yield* listCatalogPage(channel, query.locale, after);
-  const decided = yield* decidePage(channel, query.marketId, page.items);
-  const disclosable = new Set<string>(decided.disclosableProductIds);
-  return {
-    items: page.items.filter(({ productId }) => disclosable.has(productId)),
-    marketId: decided.marketId,
-    next: page.completeness === 'MORE_CANDIDATES' ? page.nextCursor : undefined,
-  };
+const productScanSource = (channel: StorefrontChannelRequestContext, query: StorefrontProductsListQuery) => ({
+  candidates: Effect.fnUntraced(function* candidates(after: CustomerProductId | undefined) {
+    const page = { limit: PRODUCT_SCAN_PAGE_SIZE, view: 'CANDIDATES' as const };
+    const answer = yield* askCatalogList(channel, after === undefined ? page : { ...page, cursor: after });
+    if (answer.view !== 'CANDIDATES') {
+      return yield* otherAnswer(channel);
+    }
+    return {
+      next: answer.completeness === 'MORE_CANDIDATES' ? answer.nextCursor : undefined,
+      productIds: answer.productIds,
+    };
+  }),
+  decide: (productIds: readonly CustomerProductId[]) => decidePage(channel, query.marketId, productIds),
+  summarize: Effect.fnUntraced(function* summarize(productIds: EffectArray.NonEmptyReadonlyArray<CustomerProductId>) {
+    const answer = yield* askCatalogList(channel, { locale: query.locale, productIds, view: 'SUMMARIES' });
+    return answer.view === 'SUMMARIES' ? answer : yield* otherAnswer(channel);
+  }),
 });
 
 const answerList = Effect.fn('ProductsIngress.list')(function* listProducts(
@@ -164,7 +166,7 @@ const answerList = Effect.fn('ProductsIngress.list')(function* listProducts(
   );
   const limit = query.limit ?? STOREFRONT_PRODUCT_PAGE_DEFAULT;
   const { items, marketId, next } = yield* scanProducts(
-    { finishBy, limit, read: (after) => readCandidates(channel, query, after) },
+    { finishBy, limit, source: productScanSource(channel, query) },
     position,
   ).pipe(
     // A traversal stays in the Market it started in; a changed default needs a new first page.

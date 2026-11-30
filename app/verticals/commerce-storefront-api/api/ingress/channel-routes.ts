@@ -57,11 +57,17 @@ const catalogProductDetail = 'commerce.catalog.api.customer-product-detail';
 const productListing = 'commerce.assortment.api.storefront-product-listing';
 const productVisibility = 'commerce.assortment.api.storefront-product-visibility';
 
-/**
- * The most Catalog pages one Product list request examines, each with one Catalog and one Assortment call. It is a
- * constant, not deployment configuration, because it decides what a page may reveal.
+/*
+ * The Product list scan. These are constants, not deployment configuration, because they decide what a page may reveal.
  */
-export const PRODUCT_SCAN_PAGE_BUDGET = 8;
+/** The candidates of one page, whatever `limit` the storefront stated: as many as one Assortment listing answers. */
+export const PRODUCT_SCAN_PAGE_SIZE = 50;
+/** The most candidate pages one request examines. */
+export const PRODUCT_SCAN_PAGE_BUDGET = 4;
+/** The most Products of one Catalog summary call, which assesses each of them. */
+export const PRODUCT_SUMMARY_BATCH_SIZE = 5;
+/** One candidate page costs its Catalog and Assortment calls and, at most, a summary of every candidate. */
+const productScanPageCalls = 2 + Math.ceil(PRODUCT_SCAN_PAGE_SIZE / PRODUCT_SUMMARY_BATCH_SIZE);
 
 /** The routes the design marks publishable; blocked and deferred operations have no entry. */
 export const channelRoutes = {
@@ -93,11 +99,14 @@ export const channelRoutes = {
     form: 'publicRead',
     ownerCalls: [currentApplication, productVisibility, catalogProductDetail],
   },
-  /** Catalog pages of candidates, of which Assortment names the disclosable ones, until one page is filled. */
+  /**
+   * Catalog pages of candidates, of which Assortment names the disclosable ones and Catalog then summarizes those it
+   * lists, until one page is filled.
+   */
   'products.list': {
     channels: retailOnly,
     form: 'publicRead',
-    ownerAttempts: 1 + 2 * PRODUCT_SCAN_PAGE_BUDGET,
+    ownerAttempts: 1 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
     ownerCalls: [currentApplication, catalogProductPage, productListing],
   },
   'retail-address-book.add': retailAddressChange('add-saved-address'),
