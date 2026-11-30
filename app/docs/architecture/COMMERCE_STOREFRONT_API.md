@@ -521,15 +521,22 @@ proof identifies the browse context, the rules and the fence generation, not the
   references of type `commerce.catalog.product` or `commerce.catalog.product-category`. The Rule,
   Rule Revision, Create Binding and Replace Binding payloads require those identities; a Binding
   stored otherwise still fails every anonymous request for that company, and Assortment logs its id.
-- The runtime role holds no privilege on Assortment policy tables. Anonymous reads, the policy
-  Actions, their Current check and the Rule, Revision and Binding configuration reads go through
-  scoped owner routines.
-- **Open gap, staff cannot yet publish rules.** Assortment's owner Current check, which every Action
-  passes through, still answers "unavailable" for Create Rule, for Create, End and Replace Binding and
-  for a Revision with a Catalog selector, because the referenced owners publish no Current proof it
-  accepts. Only Revisions with an `ALL` selector and Retire Rule pass, and retirement does not stop
-  an existing Binding from applying. A deployment therefore has no supported way to publish or revoke
-  the rules anonymous browsing needs.
+- The runtime role holds no privilege on Assortment policy tables. Anonymous reads reach policy,
+  browse contexts and Decision Evidence through scoped owner routines. The policy Actions, their
+  Current check and the Rule, Revision and Binding configuration reads query the tables directly, so
+  PostgreSQL refuses them under that role.
+- **Open gap, also on `main`: staff cannot create, replace, end or retire Assortment visibility
+  policy in a deployment.** There are two causes:
+  1. The policy Actions have no database write path for the runtime role.
+  2. Assortment's owner Current check, which every one of these Actions passes through, answers
+     "unavailable". For Create Rule, for Create, End and Replace Binding and for a Revision with a
+     Catalog selector it accepts no Current proof of the referenced records. For a Revision with an
+     `ALL` selector and for Retire Rule it cannot read Assortment's own records, because of cause 1.
+
+  A deployment therefore has no supported way to publish or revoke the rules anonymous browsing
+  needs. Owner routines for cause 1 are deferred: they are not part of this delivery and are kept on
+  the unpublished branch `d24/assortment-policy-routines`. On their own they would not make the
+  commands refused under cause 2 succeed.
 
 ## Required owner registrations
 

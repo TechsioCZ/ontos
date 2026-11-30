@@ -83,21 +83,13 @@ because the runtime role cannot write them (see below); retired and draft states
 
 ### Anonymous Product hardening, 30 November 2026
 
-Code commits `8a798a71f2`, `dce7d68a81`, `a2f779e275` and `8c1c6992bc`, local developer runs against a
-throwaway PostgreSQL and SpiceDB; logs are not committed.
+Code commits `8a798a71f2`, `dce7d68a81` and `a2f779e275`, local developer runs against a throwaway
+PostgreSQL and SpiceDB; logs are not committed.
 
 - Decision Evidence is one record per distinct decision facts, not per request; anonymous reads no
   longer lock the Assortment or Catalog fences; the rule set is proved once per request; rule and
-  Binding writes require canonical reference identities; policy administration uses owner routines
-  under the runtime role ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-assortment-visibility)).
-- The database part of the gap above is closed. The composed test's rules are now written by
-  Assortment's persistence under the runtime role, not by the administrative login. It does not use
-  the Actions.
-- The rule Actions ran through Core's Action runtime under the runtime role, with Core's test access
-  gate scripted to allow, and made an anonymous Product visible, hidden and visible again **only with
-  the owner Current check also replaced by an allow stand-in**. With the deployed check, Create Rule and Create and End Binding are refused; an `ALL`
-  selector Revision and Retire Rule succeed. **Staff still cannot publish or revoke visibility
-  rules.**
+  Binding writes require canonical reference identities
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-assortment-visibility)).
 - Passed: composed edge 1/1; Assortment unit and integration, including the database verifier;
   Catalog classification batch integration; Catalog and Symmy unit tests.
 - Not run: any deployment or load measurement.
@@ -126,6 +118,28 @@ not committed.
   it. On the same machine, quieter, the run took about 90 s.
 - Latency was measured once with a temporary, uncommitted probe (figures in the design). It is not
   load evidence.
+- Not run: the full `test:unit`, `test:scripts` and `test:integration`, any deployment.
+
+### Policy administration routines deferred, 30 November 2026
+
+Code commits `d897f7274f` and `8e0079b885`, local developer runs against a recreated throwaway
+PostgreSQL and a throwaway SpiceDB; logs are not committed.
+
+- Owner routines that gave the policy Actions a database write path under the runtime role
+  (`8c1c6992bc`) were removed again before publication. They are deferred and kept on the unpublished
+  branch `d24/assortment-policy-routines`. Earlier runs on a tree that contained them do not describe
+  the delivered code where they concern policy administration.
+- **Open gap, also on `main`:** staff cannot create, replace, end or retire Assortment visibility
+  policy in a deployment. The policy Actions have no database write path for the runtime role, and
+  Assortment's owner Current check answers "unavailable"
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-assortment-visibility)).
+- The composed test's rules are written by Assortment's persistence with the administrative login,
+  outside the supported path. No test publishes policy through an Action under the runtime role.
+- The Binding configuration read answers the Market and Storefront identities that writes require,
+  except for a historical fixture. Proven by unit and persistence tests with the administrative
+  login; the runtime role cannot execute that read.
+- Passed: `pnpm check`; `db:check`; Assortment database verifier; database trust audit (0 unaccepted);
+  Assortment unit 217/217 and integration 18/18; composed edge 1/1.
 - Not run: the full `test:unit`, `test:scripts` and `test:integration`, any deployment.
 
 ## Matrix

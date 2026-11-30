@@ -110,10 +110,11 @@ references; `pnpm env:local:ensure` writes local defaults.
    and, for the selling company, canonical Assortment visibility rules with at least one ALLOW.
    Without an applicable rule both routes answer 503.
 
-   **Open gap.** Assortment's Create Rule and Create, End and Replace Binding Actions are refused by
-   its own owner Current check (`action_permission_check_failed`) until the referenced owners publish
-   Current proofs it accepts. Until then a deployment has no supported way to publish or revoke these
-   rules.
+   **Open gap, also on `main`.** Staff cannot create, replace, end or retire these rules in a
+   deployment: the policy Actions have no database write path for the runtime role, and Assortment's
+   own owner Current check answers unavailable (`action_permission_check_failed`). Until both are
+   resolved a deployment has no supported way to publish or revoke them
+   ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#anonymous-assortment-visibility)).
 
 ## Deployment configuration (signed-in customer routes)
 

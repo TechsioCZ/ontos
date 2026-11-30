@@ -50,7 +50,7 @@ are absent from the inventory are not mounted.
 
 | Scope                                  | Blocked on                                                                                                  | Who decides or delivers             |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Publishing Assortment rules by staff   | Assortment's owner Current check refuses rule and Binding Actions: no accepted Current proof of references  | Assortment and referenced owners    |
+| Publishing Assortment rules by staff   | No database write path for the policy Actions; the owner Current check also answers unavailable             | Assortment and referenced owners    |
 | Signed-in customer browsing            | Customer-specific visibility is undecided; public routes refuse a session                                   | PO, Assortment                      |
 | Price, Guest Quotation                 | Pricing adoption, Purchasing Context and Guest evidence authority                                           | #895                                |
 | Availability                           | Protected owner read                                                                                        | #874                                |
@@ -72,12 +72,11 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
 1. Rebase, pass CI, and run the runbook's pre-deployment query: Principals with the storefront
    workload become token-only. Follow its rollback step before ever rolling Shell back.
 2. Apply the six new Customer Context migrations (Permission grants with backfill, reconciliation,
-   the customer's profile list and its index) and the eight new Assortment migrations (guest browse
+   the customer's profile list and its index) and the seven new Assortment migrations (guest browse
    context, candidate read, decision evidence write, evidence identity and reuse, candidate read
-   without lock, policy administration routines) before the new Assortment build starts; it needs
-   them all. A not yet replaced deployment refuses a Binding with a narrowed
-   Permission set during rollout. In a Tenant that already has the Retail portal role, adopt its new
-   capabilities
+   without lock) before the new Assortment build starts; it needs them all. A not yet replaced
+   deployment refuses a Binding with a narrowed Permission set during rollout. In a Tenant that
+   already has the Retail portal role, adopt its new capabilities
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-signed-in-customer-routes)).
 3. Provision the new `commerce-storefront-api` service, its module credential and its entry in the
    gateway module bindings (updated every release). Product routes also need Assortment's module
