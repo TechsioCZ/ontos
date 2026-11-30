@@ -19,6 +19,10 @@ export const SELECTION_PAGE_LIMIT = 100;
  * The determinations of the Tenant and their history, both narrowed by the same exact filters. A use is its `useKey`
  * and `subjectKey` (empty for a use without a subject). A `target` matches exactly: no broader target covers a
  * narrower one.
+ *
+ * The two lists are paged independently. A list whose cursor is omitted starts from its beginning again, also after it
+ * has ended: a caller that follows the other cursor merges determinations by `selectionId` and events by
+ * `changePosition`.
  */
 export const ContentSelectionListRequestSchema = Schema.Struct({
   /** Only events after this change position; absent from the beginning. */

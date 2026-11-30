@@ -2,7 +2,8 @@ import { ReadHandlerNotFound } from '@app/core-runtime';
 import type { ContentScope } from '@app/content-contracts/scope';
 import { subjectKeyOf } from '@app/content-contracts/subject';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Effect, Schema } from 'effect';
+import { sql } from 'drizzle-orm';
+import { Deferred, Effect, Fiber, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -13,11 +14,11 @@ import { contentExternalDomainsRead } from '../../src/api/content-external-domai
 import { contentManagementDetailRead } from '../../src/api/content-management-detail.read.ts';
 import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
 import { contentSelectionListRead } from '../../src/api/content-selection-list.read.ts';
-import { externalHostEvents, externalHosts } from '../../src/database/schema.ts';
+import { contentVariants, externalHostEvents, externalHosts, useSelections } from '../../src/database/schema.ts';
 import { contentChangeFeed } from '../../src/services/content-change-feed.service.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
 import { contentModel, storefrontAnswers } from '../support/model.fixture.ts';
-import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
+import { makeContentDatabase, nativeServices, nextId } from '../support/persistence.fixture.ts';
 
 /*
  * The editorial management reads through Core's read runtime over native PostgreSQL as the runtime role. The access
@@ -29,6 +30,49 @@ const newModel = Effect.fnUntraced(function* newModel() {
 });
 
 type Model = Effect.Success<ReturnType<typeof newModel>>;
+type OwnerTransaction = Parameters<Parameters<Model['database']['inOwnerTransaction']>[0]>[0];
+
+/**
+ * Answers `read` while a write commits between its statements: the writer holds `table`, the read waits for it with
+ * what it already looked at, and only then the writer writes and commits.
+ */
+const readAcrossWrite = Effect.fn('ContentTest.readAcrossWrite')(function* readAcrossWrite<
+  Answer,
+  Failure,
+  Requirements,
+  Written,
+  WriteFailure,
+>(
+  model: Model,
+  table: string,
+  write: (raw: OwnerTransaction) => Effect.Effect<Written, WriteFailure>,
+  read: Effect.Effect<Answer, Failure, Requirements>,
+) {
+  const locked = yield* Deferred.make<true>();
+  const release = yield* Deferred.make<true>();
+  const writer = yield* Effect.forkScoped(
+    model.database.inOwnerTransaction((raw) =>
+      Effect.gen(function* concurrentWrite() {
+        yield* raw.execute(sql`lock table ${sql.raw(table)} in access exclusive mode`);
+        yield* Deferred.succeed(locked, true);
+        yield* Deferred.await(release);
+        yield* write(raw);
+      }),
+    ),
+  );
+  yield* Deferred.await(locked);
+  const reading = yield* Effect.forkScoped(read);
+  yield* model.database.blockedOn(table);
+  yield* Deferred.succeed(release, true);
+  yield* Fiber.join(writer);
+  return yield* Fiber.join(reading);
+});
+
+/** Every feed-visible write moves the Tenant's change position, and its history names that position. */
+const nextPosition = (raw: OwnerTransaction, tenantId: string) =>
+  raw.execute(sql`update content.change_position set position = position + 1 where tenant_id = ${tenantId}`);
+const currentPosition = (tenantId: string) =>
+  sql`(select position from content.change_position where tenant_id = ${tenantId})`;
 
 const createPage = (model: Model, internalName: string) =>
   model.actions.run(createContentAction, { internalName, kind: 'PAGE' });
@@ -93,6 +137,38 @@ describe('Content management list on native PostgreSQL', () => {
       expect(listed.every((content) => !('subject' in content) || content.kind === 'MARKETING_COPY')).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
+
+  it.live('skips and repeats no existing Content when Content is created and renamed between two pages', () =>
+    Effect.gen(function* writtenBetweenPages() {
+      const model = yield* newModel();
+      const existing = yield* Effect.forEach(['M1', 'M2', 'M3', 'M4'], (name) => createPage(model, name), {
+        concurrency: 1,
+      });
+      const first = yield* listPage(model, 2);
+      const listedFirst = first.contents.map(({ contentId }) => contentId);
+      // One listed Content moves to the end of any order by name, and the unlisted ones to its beginning.
+      yield* Effect.forEach(
+        existing,
+        ({ contentId }, index) =>
+          model.actions.run(renameContentAction, {
+            contentId,
+            expectedVersion: 1,
+            internalName: listedFirst.includes(contentId) ? `Z${index}` : `A${index}`,
+          }),
+        { concurrency: 1 },
+      );
+      const added = yield* createPage(model, 'Added between pages');
+
+      const rest = yield* listPage(model, 100, first.nextAfterContentId);
+
+      const listed = [...listedFirst, ...rest.contents.map(({ contentId }) => contentId)];
+      // A Content created behind the cursor is not seen by this walk: ids are random.
+      expect(listed.filter((contentId) => contentId !== added.contentId).toSorted()).toEqual(
+        existing.map(({ contentId }) => contentId).toSorted(),
+      );
+      expect(new Set(listed).size).toBe(listed.length);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
 });
 
 const detail = (model: Model, contentId: string) => model.actions.read(contentManagementDetailRead, { contentId });
@@ -141,6 +217,84 @@ describe('Content management detail on native PostgreSQL', () => {
       expect(Object.keys(shown)).not.toContain('nextAfterVariantId');
       // No document or note: the preview is the only read of the text.
       expect(JSON.stringify(shown)).not.toContain('Entwurf');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('pages more variants and determinations than one page once each, also while a variant is added', () =>
+    Effect.gen(function* paging() {
+      const model = yield* newModel();
+      const czech = yield* model.variantOf();
+      const { contentId } = czech;
+      const variantIds = [czech.variantId, ...(yield* Effect.forEach(Array.from({ length: 100 }), () => nextId))];
+      const selectionIds = yield* Effect.forEach(Array.from({ length: 101 }), () => nextId);
+      yield* model.database.inTenant(model.tenantId, (transaction) =>
+        Effect.gen(function* manyRows() {
+          const { tenantId } = model;
+          yield* transaction.insert(contentVariants).values(
+            variantIds.slice(1).map((id, index) => ({
+              contentId,
+              id,
+              language: `cs-x-v${index}`,
+              scopeKind: 'TENANT',
+              tenantId,
+            })),
+          );
+          yield* transaction.insert(useSelections).values(
+            selectionIds.map((id, index) => ({
+              choice: 'VARIANT',
+              id,
+              language: 'cs',
+              targetKind: 'TENANT',
+              tenantId,
+              useKey: `use-${index}`,
+              variantId: czech.variantId,
+            })),
+          );
+        }),
+      );
+
+      const first = yield* detail(model, contentId);
+      const added = yield* model.variantOf({ contentId, language: 'de' });
+      const rest = yield* model.actions.read(contentManagementDetailRead, {
+        afterSelectionId: first.nextAfterSelectionId ?? '',
+        afterVariantId: first.nextAfterVariantId ?? '',
+        contentId,
+      });
+
+      expect([first.variants.length, first.selections.length]).toEqual([100, 100]);
+      const variants = [...first.variants, ...rest.variants].map(({ variantId }) => variantId);
+      expect(variants.filter((variantId) => variantId !== added.variantId)).toEqual(variantIds.toSorted());
+      expect([...first.selections, ...rest.selections].map(({ selectionId }) => selectionId)).toEqual(
+        selectionIds.toSorted(),
+      );
+      expect(Object.keys(rest)).not.toContain('nextAfterVariantId');
+      expect(Object.keys(rest)).not.toContain('nextAfterSelectionId');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('answers from one moment when a withdrawal and a selection commit while it reads', () =>
+    Effect.gen(function* oneMoment() {
+      const model = yield* newModel();
+      const { contentId, variantId } = yield* model.publishedVariant();
+      yield* model.select({ choice: 'VARIANT', variantId });
+      const { tenantId } = model;
+
+      const shown = yield* readAcrossWrite(
+        model,
+        'content.use_selection',
+        (raw) =>
+          Effect.gen(function* withdrawAndChange() {
+            yield* raw.execute(sql`update content.content_variant set publication_state = 'WITHDRAWN',
+              published_revision_id = null, publication_version = 2 where tenant_id = ${tenantId} and id = ${variantId}`);
+            yield* raw.execute(sql`update content.use_selection set version = 2 where tenant_id = ${tenantId}`);
+            yield* nextPosition(raw, tenantId);
+          }),
+        detail(model, contentId),
+      );
+
+      // The variants were read before the write; the answer still shows the moment of the determinations.
+      expect(shown.variants.map(({ publication }) => publication)).toEqual([{ state: 'WITHDRAWN', version: 2 }]);
+      expect(shown.selections.map(({ version }) => version)).toEqual([2]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
@@ -252,6 +406,38 @@ describe('Content selection list on native PostgreSQL', () => {
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live('answers determinations and history from one moment when a selection commits while it reads', () =>
+    Effect.gen(function* oneMoment() {
+      const model = yield* newModel();
+      const { variantId } = yield* model.publishedVariant();
+      yield* model.select({ choice: 'VARIANT', variantId });
+      const { tenantId } = model;
+      const { principalId } = model.actions;
+
+      const listed = yield* readAcrossWrite(
+        model,
+        'content.selection_event',
+        (raw) =>
+          Effect.gen(function* removeSelection() {
+            yield* raw.execute(sql`update content.use_selection set choice = 'NONE', variant_id = null, version = 2
+              where tenant_id = ${tenantId}`);
+            yield* nextPosition(raw, tenantId);
+            yield* raw.execute(sql`insert into content.content_change
+              (tenant_id, position, kind, use_key, subject_key, language, target_kind)
+              values (${tenantId}, ${currentPosition(tenantId)}, 'SELECTION_CHANGED', 'about-us', '', 'cs', 'TENANT')`);
+            yield* raw.execute(sql`insert into content.selection_event (tenant_id, change_position, language, new_choice,
+              previous_choice, previous_variant_id, principal_id, target_kind, use_key)
+              values (${tenantId}, ${currentPosition(tenantId)}, 'cs', 'NONE', 'VARIANT', ${variantId}, ${principalId},
+                'TENANT', 'about-us')`);
+          }),
+        model.actions.read(contentSelectionListRead, {}),
+      );
+
+      expect(listed.selections.map(({ choice, version }) => [choice, version])).toEqual([['NONE', 2]]);
+      expect(listed.events.map(({ next }) => next.choice)).toEqual(['VARIANT', 'NONE']);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live('states the subject of a use and narrows to one Storefront target exactly', () =>
     Effect.gen(function* subjects() {
       const model = yield* newModel();
@@ -358,6 +544,36 @@ describe('Content external domains on native PostgreSQL', () => {
       });
       expect([...first.domains, ...rest.domains]).toEqual(all.domains);
       expect([...first.events, ...rest.events]).toEqual(all.events);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('answers hosts and decisions from one moment when a decision commits while it reads', () =>
+    Effect.gen(function* oneMoment() {
+      const model = yield* newModel();
+      yield* decideHost(model, 'zeta.example', true, 1);
+      const { tenantId } = model;
+      const { principalId } = model.actions;
+
+      const shown = yield* readAcrossWrite(
+        model,
+        'content.external_host_event',
+        (raw) =>
+          Effect.gen(function* refuseHost() {
+            yield* raw.execute(
+              sql`update content.external_host set allowed = false, version = 2 where tenant_id = ${tenantId}`,
+            );
+            yield* nextPosition(raw, tenantId);
+            yield* raw.execute(sql`insert into content.content_change (tenant_id, position, kind, host)
+              values (${tenantId}, ${currentPosition(tenantId)}, 'EXTERNAL_DOMAIN_CHANGED', 'zeta.example')`);
+            yield* raw.execute(sql`insert into content.external_host_event
+              (tenant_id, change_position, host, allowed, principal_id)
+              values (${tenantId}, ${currentPosition(tenantId)}, 'zeta.example', false, ${principalId})`);
+          }),
+        model.actions.read(contentExternalDomainsRead, {}),
+      );
+
+      expect(shown.domains).toEqual([{ allowed: false, host: 'zeta.example', version: 2 }]);
+      expect(shown.events.map(({ allowed }) => allowed)).toEqual([true, false]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

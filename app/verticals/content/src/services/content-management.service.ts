@@ -19,7 +19,7 @@ const contentColumns = {
 } as const;
 
 const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) => ({
-  /** Content of the Tenant after `afterContentId`, in id order, at most `limit`. */
+  /** One Content of the Tenant by id. */
   content: Effect.fn('ContentManagement.content')(function* content(contentId: string) {
     const [row] = yield* transaction
       .select(contentColumns)
@@ -27,6 +27,7 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
       .where(and(eq(contents.tenantId, tenantId), eq(contents.id, contentId)));
     return Option.fromNullishOr(row);
   }, withContentPersistenceFailure),
+  /** Content of the Tenant after `afterContentId`, in id order, at most `limit`. */
   contents: Effect.fn('ContentManagement.contents')(function* list(afterContentId: string | undefined, limit: number) {
     return yield* transaction
       .select(contentColumns)

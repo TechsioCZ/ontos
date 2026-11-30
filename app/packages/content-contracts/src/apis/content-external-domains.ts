@@ -11,6 +11,10 @@ import { ContentIdSchema } from '../domain/identity.ts';
 /** Hosts, and events, per page of the allow list. */
 export const EXTERNAL_DOMAIN_PAGE_LIMIT = 100;
 
+/**
+ * The hosts and their history are paged independently. A list whose cursor is omitted starts from its beginning again,
+ * also after it has ended: a caller that follows the other cursor merges hosts by `host` and events by `changePosition`.
+ */
 export const ContentExternalDomainsRequestSchema = Schema.Struct({
   afterHost: Schema.optionalKey(ExternalHostSchema),
   /** Only events after this change position; absent from the beginning. */

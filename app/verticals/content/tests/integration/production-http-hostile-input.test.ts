@@ -191,6 +191,7 @@ describe('Content hostile input over the production HTTP assembly', () => {
             read(manager, 'content-revision-preview', { ...page, title: HOSTILE }),
             read(manager, 'content-management-list', { limit: 101 }),
             read(manager, 'content-selection-list', { limit: 101 }),
+            read(manager, 'content-external-domains', { limit: 101 }),
             read(manager, 'content-external-domains', { afterHost: scriptUrl('javascript') }),
           ],
           refused,

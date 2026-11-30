@@ -14,7 +14,11 @@ import { ContentUseSchema } from '../domain/use.ts';
 /** Variants, and determinations, per page of one Content's detail. */
 export const CONTENT_DETAIL_PAGE_SIZE = 100;
 
-/** One Content; its variants and the determinations naming them are paged independently, both in id order. */
+/**
+ * One Content; its variants and the determinations naming them are paged independently, both in id order. A list whose
+ * cursor is omitted starts from its beginning again, also after it has ended: a caller that follows the other cursor
+ * merges rows by id.
+ */
 export const ContentManagementDetailRequestSchema = Schema.Struct({
   afterSelectionId: Schema.optionalKey(ContentIdSchema),
   afterVariantId: Schema.optionalKey(ContentIdSchema),
