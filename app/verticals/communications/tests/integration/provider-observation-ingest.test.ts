@@ -20,7 +20,7 @@ import {
 import { handleReconcileProviderEvidence } from '../../src/workers/reconcile-provider-evidence.worker.ts';
 import { communicationsRegistration } from '../../vertical.registration.ts';
 import { privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
-import { decideOne, intentHistoryOf, minutesFromNow, targetOf } from '../support/history-world.ts';
+import { decideOne, intentHistoryOf, minutesFromNow, scopedIn, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import { intakeWorld } from '../support/intake-world.ts';
@@ -528,5 +528,56 @@ describe('duplicate, reordered and conflicting observations through the public A
       expect(yield* observationsOf(world, intentId)).toEqual([]);
       expect(adapter.queued()).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('a late acceptance races the continuation of a proven non-acceptance (#1658)', () => {
+  const proven = Effect.fn('ObservationIngestTest.proven')(function* provenAbsent() {
+    const first = yield* submitted(answers.timeout);
+    const adapter = yield* boundary(first.world);
+    yield* adapter.issue(step22Double.nonAcceptanceProven(first.target, { key: 'recon-1', observedAt: at(3) }));
+    const late = adapter.issue(
+      step22Double.acceptanceProven(first.target, { key: 'event-late', observedAt: at(4) }, 'PROVIDER_EVENT'),
+    );
+    return { ...first, adapter, late };
+  });
+
+  it.live('while the owners are asked again: no second attempt and no second submission', () =>
+    Effect.gen(function* duringTheGates() {
+      const { attemptId, intentId, late, requestId, world } = yield* proven();
+      const next = handoffDouble(answers.accepted);
+      const release = world.release.state.answer;
+      world.release.state.answer = (request) => late.pipe(Effect.orDie, Effect.andThen(release(request)));
+      yield* deliver(world, { attemptId, intentId }, next);
+      expect(next.calls).toEqual([]);
+      expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+      expect((yield* intentHistoryOf(world, requestId)).history.summary).toMatchObject({
+        contradictory: true,
+        status: 'INDETERMINATE',
+      });
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    'after the new attempt began and before its call permit: the permit is refused and nothing is submitted',
+    () =>
+      Effect.gen(function* beforeThePermit() {
+        const { intentId, late, world } = yield* proven();
+        const next = handoffDouble(answers.accepted);
+        const real = scopedIn(world);
+        let programs = 0;
+        // programs of the step: 1 reads and gates, 2 begins the attempt, 3 takes the call permit
+        const interleaved: typeof real = (program) =>
+          Effect.suspend(() => {
+            programs += 1;
+            return programs === 3 ? late.pipe(Effect.orDie, Effect.andThen(real(program))) : real(program);
+          });
+        yield* stepWith(world, next, intentId, world.types, undefined, interleaved);
+        expect(next.calls).toEqual([]);
+        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual([
+          'INDETERMINATE',
+          'NOT_ATTEMPTED',
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
