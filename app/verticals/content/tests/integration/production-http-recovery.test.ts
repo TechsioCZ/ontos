@@ -117,6 +117,40 @@ describe('recovery of a consumer of published Content', () => {
   );
 
   it.live(
+    '1460-S06/R5 reads again the product a selection signal names, and no use without that product',
+    () =>
+      Effect.gen(function* perProduct() {
+        const content = yield* publishedTenant(makeContentApiRuntime);
+        const subject = {
+          moduleId: 'commerce.catalog' as const,
+          resourceId: randomUUID(),
+          resourceType: 'commerce.catalog.product' as const,
+          tenantId: content.tenantId,
+        };
+        const useKey = 'product-guide';
+        const guide = yield* content.publishedVariant(
+          'MARKETING_COPY',
+          text('Guide', { blockId: 'copy', headline: 'Guide', type: 'marketing' }),
+          { subject },
+        );
+        yield* content.select(guide, { subject, useKey });
+        const consumer = referenceConsumer(content);
+        yield* consumer.bootstrap();
+        expect(titleOf(consumer.served(useKey, 'cs', subject))).toBe('Guide');
+        const before = yield* contentSignals(content);
+
+        yield* content.select('NONE', { expectedVersion: 1, subject, useKey });
+        for (const signal of (yield* contentSignals(content)).slice(before.length)) {
+          yield* consumer.receive(signal);
+        }
+
+        expect(consumer.served(useKey, 'cs', subject)).toBeUndefined();
+        expect(consumer.held()).toEqual([`${useKey}|commerce.catalog.product|${subject.resourceId}|cs`]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
     '1460-R5 loses no publication made while a traversal is under way, and proves nothing complete then',
     () =>
       Effect.gen(function* moving() {

@@ -4,7 +4,7 @@ import { PublishedContentResponseSchema } from '@app/content-contracts/published
 import type { PublishedContentResponse } from '@app/content-contracts/published-content';
 import { PublishedContentSetResponseSchema } from '@app/content-contracts/published-content-set';
 import type { PublishedContentSetCursor } from '@app/content-contracts/published-content-set';
-import { subjectKeyOf } from '@app/content-contracts/subject';
+import { subjectKeyOf, subjectOfKey } from '@app/content-contracts/subject';
 import type { ContentUse } from '@app/content-contracts/use';
 import { Effect, Option, Schema } from 'effect';
 
@@ -91,10 +91,17 @@ export const contentSignals = (content: PublishedTenant) =>
 /** A signal read with the schema its producer publishes; only what invalidates is taken from it. */
 const invalidationsOfSignal = Effect.fnUntraced(function* invalidationsOfSignal({ payloadJson, topic }: Signal) {
   if (topic === 'commerce.content.selection-changed.v1') {
-    const { language, target, useKey } = yield* Schema.decodeUnknownEffect(selectionChanged, strict)(payloadJson);
+    const { language, subjectKey, target, tenantId, useKey } = yield* Schema.decodeUnknownEffect(
+      selectionChanged,
+      strict,
+    )(payloadJson);
     const none: readonly Invalidation[] = [];
-    // The consumer reads the Tenant context; these signals name no subject it holds.
-    return target.kind === 'TENANT' ? [{ kind: 'selection' as const, language, use: { useKey } }] : none;
+    // The consumer reads the Tenant context. A use is a key and, for a product's own text, that product.
+    const use = Option.match(yield* subjectOfKey(tenantId, subjectKey), {
+      onNone: () => ({ useKey }),
+      onSome: (subject) => ({ subject, useKey }),
+    });
+    return target.kind === 'TENANT' ? [{ kind: 'selection' as const, language, use }] : none;
   }
   const schema = topic === 'commerce.content.publication-changed.v1' ? publicationChanged : bindingChanged;
   const { contentId, variantId } = yield* Schema.decodeUnknownEffect(schema, strict)(payloadJson);
@@ -245,8 +252,8 @@ export const referenceConsumer = (content: PublishedTenant) => {
       yield* reread();
     }),
     /** What the consumer would show for a use: a confirmed published copy, or nothing. */
-    served: (useKey: string, language = 'cs') => {
-      const copy = copies.get(keyOf({ useKey }, language));
+    served: (useKey: string, language = 'cs', subject?: ContentUse['subject']) => {
+      const copy = copies.get(keyOf(subject === undefined ? { useKey } : { subject, useKey }, language));
       return copy?.confirmed === true && copy.text?.outcome === 'PUBLISHED' ? copy.text : undefined;
     },
     sync,
