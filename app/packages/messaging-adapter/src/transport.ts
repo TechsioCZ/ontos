@@ -8,7 +8,7 @@ import type {
   PreparedSubmission,
   ProviderBinding,
 } from '@app/communications-contracts/prepared-submission';
-import { makeResendEmailDelivery } from '@app/email-delivery/resend';
+import { makeResendEmailDelivery, RESEND_EMAILS_ENDPOINT } from '@app/email-delivery/resend';
 import type { EmailDeliveryMessage, EmailDeliveryServiceContract } from '@app/email-delivery/server';
 import { Cause, Effect, Exit, Option, Redacted } from 'effect';
 import { HttpClient } from 'effect/http';
@@ -49,6 +49,7 @@ const resultOf = (
 const answerOf = (
   send: Transport['send'],
   providerKey: ProviderSender['providerKey'],
+  attemptId: CallAuthorization['attemptId'],
   message: EmailDeliveryMessage,
 ): Effect.Effect<MessageHandoffOutcome> =>
   // suspended, so that a transport that throws while it builds the request is contained like one that dies
@@ -70,7 +71,12 @@ const answerOf = (
           proof: 'PROVIDER_NOT_ASKED',
           reason,
         }),
-      EmailDeliveryRejected: ({ reason }) => Effect.succeed<MessageHandoffOutcome>({ kind: 'REJECTED', reason }),
+      // the outcome keeps no status, and a bad credential must be told apart from a bad message
+      EmailDeliveryRejected: ({ reason, status }) =>
+        Effect.logError('PROVIDER_SUBMISSION_REFUSED').pipe(
+          Effect.annotateLogs({ attemptId, status }),
+          Effect.as<MessageHandoffOutcome>({ kind: 'REJECTED', reason }),
+        ),
       EmailDeliveryUnavailable: ({ reason, status }) =>
         Effect.succeed<MessageHandoffOutcome>(
           reason === 'configuration'
@@ -89,9 +95,10 @@ const answerOf = (
 const submissionOf = Effect.fnUntraced(function* submission(
   send: Transport['send'],
   providerKey: ProviderSender['providerKey'],
+  attemptId: CallAuthorization['attemptId'],
   message: EmailDeliveryMessage,
 ): Effect.fn.Return<MessageHandoffOutcome> {
-  const exit = yield* Effect.exit(answerOf(send, providerKey, message));
+  const exit = yield* Effect.exit(answerOf(send, providerKey, attemptId, message));
   if (Exit.isSuccess(exit)) {
     return exit.value;
   }
@@ -132,7 +139,11 @@ const boundTo = (message: PreparedSubmission, { send, sender }: Transport): Bind
   const binding: ProviderBinding = {
     accountRef,
     configurationRef,
-    contentDigest: contentDigestOf(message, { from: delivery.from, providerKey, tags }, digestKey),
+    contentDigest: contentDigestOf(
+      message,
+      { endpoint: String(delivery.endpoint ?? RESEND_EMAILS_ENDPOINT), from: delivery.from, providerKey, tags },
+      digestKey,
+    ),
     digestKeyRef: digestKey.ref,
     environment,
     // one key for one attempt: it stays the same when a credential of the account is rotated
@@ -144,7 +155,7 @@ const boundTo = (message: PreparedSubmission, { send, sender }: Transport): Bind
     kind: 'BOUND',
     submit: (authorization) =>
       sameCall(authorization, message)
-        ? submissionOf(send, providerKey, emailOf(message, binding, tags)).pipe(
+        ? submissionOf(send, providerKey, message.attemptId, emailOf(message, binding, tags)).pipe(
             Effect.map((outcome) => resultOf(message, outcome)),
           )
         : Effect.succeed(resultOf(authorization, { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' })),
@@ -176,8 +187,8 @@ const bindWith = (transports: ReadonlyMap<string, Transport>, message: PreparedS
 };
 
 /**
- * The transport over a resolved configuration and the deployment's HTTP client. Without the sender variable it answers that
- * no adapter is configured.
+ * The transport over a resolved configuration and the deployment's HTTP client. Without any provider variable it answers
+ * that no adapter is configured.
  */
 export const makeMessagingTransport = Effect.fnUntraced(function* messagingTransport(
   configuration: ProviderConfiguration,

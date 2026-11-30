@@ -81,15 +81,40 @@ describe('one approved sender of each Tenant (#1638)', () => {
   );
 });
 
-describe('an absent sender variable is no adapter (#1638)', () => {
-  it.effect('whatever else is set', () =>
+describe('only a deployment with no provider variable at all has no adapter (#1638)', () => {
+  it.effect('and says nothing about it', () =>
     Effect.gen(function* absent() {
-      const { configuration, logged } = yield* resolved({
-        digestKey: json(digestKeyEntry),
-        webhooks: json([]),
-      });
+      const { configuration, logged } = yield* resolved({});
       expect(usable(configuration)).toBe('NOT_CONFIGURED');
       expect(logged).toBe('');
+    }),
+  );
+
+  const empty = Redacted.make('');
+  const missing: readonly (readonly [string, Parameters<typeof resolved>[0]])[] = [
+    ['only the digest key', { digestKey: json(digestKeyEntry) }],
+    ['only webhook entries', { webhooks: json([webhookOf(senderA)]) }],
+    ['only an empty digest key', { digestKey: empty }],
+    ['only an empty webhook variable', { webhooks: empty }],
+    ['only an empty sender variable', { senders: empty }],
+    ['an empty sender variable beside the others', twoSenders(undefined, { senders: empty })],
+  ];
+
+  it.effect.each(missing)('%s: the sender configuration is broken and said so', ([, variables]) =>
+    Effect.gen(function* brokenDeployment() {
+      const { configuration, logged } = yield* resolved(variables);
+      expect(usable(configuration)).toStrictEqual([]);
+      expect(logged).toContain('PROVIDER_SENDERS_MISSING');
+      expect(secretsIn(logged)).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('an empty webhook variable does not skip the cross-check', () =>
+    Effect.gen(function* emptyWebhooks() {
+      const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: empty }));
+      expect(usable(configuration)).toStrictEqual([]);
+      expect(logged).toContain('PROVIDER_WEBHOOKS_UNREADABLE');
+      expect(secretsIn(logged)).toStrictEqual([]);
     }),
   );
 });

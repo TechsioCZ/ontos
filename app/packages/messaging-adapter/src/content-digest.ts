@@ -12,6 +12,8 @@ const ENCODING_VERSION = 'ontos-content-v1';
 
 /** What the provider is given for one attempt, beside the message itself. */
 export interface SubmissionIdentity {
+  /** The normalized URL the submission is posted to. */
+  readonly endpoint: string;
   readonly from: string;
   readonly providerKey: string;
   readonly tags: Readonly<Record<string, string>>;
@@ -49,20 +51,21 @@ const documentFields = ({
 ];
 
 /**
- * The digest of everything that gives the submission its meaning: provider account and environment, sender, recipient,
- * subject, both bodies, the pinned template, language, documents and tags (#1643). It is an HMAC under the deployment's
- * digest key, because a message can hold a short code that an unkeyed hash would give away. The content itself is stored
- * nowhere.
+ * The digest of everything that gives the submission its meaning: provider account and environment, endpoint, sender,
+ * recipient, subject, both bodies, the pinned template, language, documents and tags (#1641, #1643). It is an HMAC under
+ * the deployment's digest key, because a message can hold a short code that an unkeyed hash would give away. Neither the
+ * content nor the endpoint is stored.
  */
 export const contentDigestOf = (
   { documents, html, subject, template, text, to }: PreparedSubmission,
-  { from, providerKey, tags }: SubmissionIdentity,
+  { endpoint, from, providerKey, tags }: SubmissionIdentity,
   { key }: ContentDigestKey,
 ): string => {
   const tagEntries = Object.entries(tags);
   const fields = [
     ENCODING_VERSION,
     providerKey,
+    endpoint,
     from,
     // as the transport sends it
     Redacted.value(to).trim(),

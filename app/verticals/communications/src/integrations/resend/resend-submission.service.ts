@@ -7,11 +7,12 @@ import {
 } from '@app/messaging-adapter/configuration';
 import type { ProviderVariables } from '@app/messaging-adapter/configuration';
 import { makeMessagingTransport } from '@app/messaging-adapter/transport';
-import { Config, Effect, Layer, Option, Redacted } from 'effect';
+import { Config, ConfigProvider, Effect, Layer, Option } from 'effect';
+import type { Redacted } from 'effect';
 
 import { MessageHandoff } from '../../domain/handoff/message-handoff.ts';
 
-/** The three deployment variables as protected text; an unset or empty one is absent. */
+/** The three deployment variables as protected text; only an unset one is absent. */
 const providerVariables = Config.all({
   digestKey: Config.option(Config.Redacted(CONTENT_DIGEST_KEY_VARIABLE)),
   senders: Config.option(Config.Redacted(PROVIDER_SENDERS_VARIABLE)),
@@ -20,33 +21,35 @@ const providerVariables = Config.all({
 
 const textOf = Option.getOrUndefined<Redacted.Redacted>;
 
-/**
- * The variables as the adapter reads them. A source that fails to read them is a broken configuration, said by the empty
- * sender text it gives, and never an absent one.
- */
-const readVariables = providerVariables.pipe(
-  Effect.map(({ digestKey, senders, webhooks }): ProviderVariables => ({
-    digestKey: textOf(digestKey),
-    senders: textOf(senders),
-    webhooks: textOf(webhooks),
-  })),
-  Effect.catchTag('ConfigError', ({ _tag }) =>
-    Effect.logError('PROVIDER_VARIABLES_UNREADABLE').pipe(
-      Effect.annotateLogs({ failure: _tag }),
-      Effect.as<ProviderVariables>({ senders: Redacted.make('') }),
-    ),
-  ),
-);
+/** The variables as the adapter reads them. An environment can always be read, so a failure here is a defect. */
+const readVariables = (provider: ConfigProvider.ConfigProvider) =>
+  providerVariables.parse(provider).pipe(
+    Effect.map(({ digestKey, senders, webhooks }): ProviderVariables => ({
+      digestKey: textOf(digestKey),
+      senders: textOf(senders),
+      webhooks: textOf(webhooks),
+    })),
+    Effect.orDie,
+  );
 
 /**
  * The Resend handoff of the Communications deployment (#1638): the Messaging Adapter over the deployment's own provider
  * variables and HTTP client. It never fails to build, so a broken configuration cannot stop the worker host: it answers
  * each handoff with a proven non-submission instead.
+ *
+ * It reads the environment itself, because Effect's default provider takes an empty variable for an unset one: a template
+ * or secret that resolved to nothing would leave every message finished as having no adapter. A test gives its own
+ * fictional variables in place of the process environment.
  */
-export const resendMessageHandoffLayer = Layer.effect(
-  MessageHandoff,
-  Effect.gen(function* composeResendHandoff() {
-    const configuration = yield* resolveProviderConfiguration(yield* readVariables);
-    return yield* makeMessagingTransport(configuration);
-  }),
-);
+export const resendMessageHandoffLayerFrom = (environment?: Readonly<Record<string, string>>) =>
+  Layer.effect(
+    MessageHandoff,
+    Effect.gen(function* composeResendHandoff() {
+      // without an `env` it reads the process environment
+      const provider = ConfigProvider.fromEnv({ env: environment, preserveEmptyStrings: true });
+      const configuration = yield* resolveProviderConfiguration(yield* readVariables(provider));
+      return yield* makeMessagingTransport(configuration);
+    }),
+  );
+
+export const resendMessageHandoffLayer = resendMessageHandoffLayerFrom();

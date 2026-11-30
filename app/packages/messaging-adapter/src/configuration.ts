@@ -18,7 +18,7 @@ export const CONTENT_DIGEST_KEY_VARIABLE = 'ONTOS_COMMUNICATIONS_CONTENT_DIGEST_
 /** The inbound side's variable; only its account entries are read here, for the cross-check. */
 export const PROVIDER_WEBHOOKS_VARIABLE = 'ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS';
 
-/** The three variables as their protected text; an unset one is absent. */
+/** The three variables as their protected text; only an unset one is absent, an empty one is present. */
 export interface ProviderVariables {
   readonly digestKey?: Redacted.Redacted | undefined;
   readonly senders?: Redacted.Redacted | undefined;
@@ -78,7 +78,7 @@ export interface ProviderSender {
 }
 
 export type ProviderConfiguration =
-  /** No sender variable: the deployment has no adapter. */
+  /** No provider variable at all: the deployment has no adapter. */
   | { readonly kind: 'NOT_CONFIGURED' }
   /** The usable senders by Tenant id in lower case; a Tenant that is absent cannot be submitted for. */
   | { readonly kind: 'CONFIGURED'; readonly senders: ReadonlyMap<string, ProviderSender> };
@@ -232,10 +232,18 @@ const sendersOf = Effect.fnUntraced(function* senders(
   return new Map(usable.flat());
 });
 
-/** The configuration the deployment's variables give; it never fails, because a broken one is data. */
-export const resolveProviderConfiguration = (variables: ProviderVariables): Effect.Effect<ProviderConfiguration> =>
-  variables.senders === undefined
-    ? Effect.succeed({ kind: 'NOT_CONFIGURED' })
-    : sendersOf(variables.senders, variables).pipe(
-        Effect.map((senders): ProviderConfiguration => ({ kind: 'CONFIGURED', senders })),
-      );
+/**
+ * The configuration the deployment's variables give; it never fails, because a broken one is data. Any provider variable,
+ * even an empty one, says the deployment means to send: without a sender list it is then broken, never without an adapter.
+ */
+export const resolveProviderConfiguration = (variables: ProviderVariables): Effect.Effect<ProviderConfiguration> => {
+  const { digestKey, senders, webhooks } = variables;
+  if (digestKey === undefined && senders === undefined && webhooks === undefined) {
+    return Effect.succeed({ kind: 'NOT_CONFIGURED' });
+  }
+  const usable =
+    senders === undefined || Redacted.value(senders) === ''
+      ? report('PROVIDER_SENDERS_MISSING', PROVIDER_SENDERS_VARIABLE).pipe(Effect.as(new Map<string, ProviderSender>()))
+      : sendersOf(senders, variables);
+  return usable.pipe(Effect.map((resolved): ProviderConfiguration => ({ kind: 'CONFIGURED', senders: resolved })));
+};

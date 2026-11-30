@@ -3,9 +3,11 @@ import type { PreparedSubmission } from '@app/communications-contracts/prepared-
 import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '@app/communications-contracts/communication-intake';
 import { Effect, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { inspect } from 'node:util';
 
 import type { ProviderVariables } from '../../src/configuration.ts';
 import {
+  capturedLogs,
   DIGEST_KEY,
   digestKeyEntry,
   json,
@@ -17,6 +19,7 @@ import {
 } from '../support/provider-variables.ts';
 import {
   anotherRef,
+  answering,
   ATTEMPT,
   authorizationOf,
   boundOf,
@@ -55,7 +58,7 @@ const notSubmitted = Effect.fn('TransportTest.notSubmitted')(function* refused(
 describe('nothing is bound without a usable configuration (#1638)', () => {
   const identities = { attemptId: ATTEMPT, intentId: INTENT, tenantId: tenantIdOf(TENANT_A) };
 
-  it.effect('a deployment without the sender variable has no adapter', () =>
+  it.effect('a deployment without any provider variable has no adapter', () =>
     Effect.gen(function* noAdapter() {
       expect(yield* notSubmitted(preparedMessage(), {})).toStrictEqual({
         ...identities,
@@ -67,6 +70,7 @@ describe('nothing is bound without a usable configuration (#1638)', () => {
   const unusable: readonly (readonly [string, ProviderVariables])[] = [
     ['an unreadable variable', { ...twoSenders(), senders: Redacted.make('[') }],
     ['no entry of the Tenant', twoSenders([senderB])],
+    ['no sender variable beside a digest key', { digestKey: json(digestKeyEntry) }],
     ['two entries of the Tenant', twoSenders([senderA, { ...senderA, apiKey: 're_fictional_other' }])],
     ['no digest key', { senders: json([senderA]) }],
     ['an entry the provider client could not use', twoSenders([{ ...senderA, from: 'Company A' }])],
@@ -150,6 +154,7 @@ describe('the binding of one attempt (#1641, #1643)', () => {
 const digestOf = (message: PreparedSubmission, variables?: ProviderVariables) =>
   boundOf(providerDouble(), message, variables).pipe(Effect.map(({ binding }) => binding.contentDigest));
 
+const RELAY_ENDPOINT = 'https://relay.example.test/emails';
 const WITH_DOCUMENT = preparedMessage({ documents: [documentLink()] });
 const { template } = preparedMessage();
 
@@ -198,6 +203,7 @@ describe('the content digest covers what the provider is given (#1643)', () => {
 
   const configurations: readonly (readonly [string, ProviderVariables])[] = [
     ['the sender', twoSenders([{ ...senderA, from: 'Other <no-reply@a.example.test>' }])],
+    ['the endpoint', twoSenders([{ ...senderA, endpoint: RELAY_ENDPOINT }])],
     ['the account', twoSenders([{ ...senderA, accountRef: 'account-c' }])],
     ['the environment', twoSenders([{ ...senderA, environment: 'staging' }])],
     ['the digest key', twoSenders(undefined, { digestKey: json({ ...digestKeyEntry, key: `${DIGEST_KEY}!` }) })],
@@ -206,6 +212,26 @@ describe('the content digest covers what the provider is given (#1643)', () => {
   it.effect.each(configurations)('changes with %s', ([, variables]) =>
     Effect.gen(function* changedConfiguration() {
       expect(yield* digestOf(preparedMessage(), variables)).not.toBe(yield* digestOf(preparedMessage()));
+    }),
+  );
+
+  it.effect('reads the endpoint as it is called, however the entry writes it', () =>
+    Effect.gen(function* normalizedEndpoint() {
+      const written = twoSenders([{ ...senderA, endpoint: 'HTTPS://API.RESEND.COM:443/emails' }]);
+      expect(yield* digestOf(preparedMessage(), written)).toBe(yield* digestOf(preparedMessage()));
+    }),
+  );
+
+  it.effect('keeps the endpoint out of the binding and the logs', () =>
+    Effect.gen(function* unsaidEndpoint() {
+      const logs = capturedLogs();
+      const provider = providerDouble(answering(422, { name: 'validation_error' }));
+      const { binding, result } = yield* logs.capture(
+        submitted(provider, preparedMessage(), twoSenders([{ ...senderA, endpoint: RELAY_ENDPOINT }])),
+      );
+      expect(provider.received().map(({ url }) => url)).toStrictEqual([RELAY_ENDPOINT]);
+      expect(inspect([binding, result])).not.toContain('relay.example.test');
+      expect(logs.text()).not.toContain('relay.example.test');
     }),
   );
 

@@ -245,7 +245,8 @@ and the email transport, and has no database, owner call, queue, ledger or retry
 | `./provider-reference` | `providerReferenceOf`, the one mapping of a provider's id to a safe reference         |
 
 `verticals/communications/src/integrations/resend/resend-submission.service.ts` builds
-`resendMessageHandoffLayer` from the variables and the host's `HttpClient`. **No production process
+`resendMessageHandoffLayer` from the variables and the host's `HttpClient`. It reads the environment
+itself and keeps empty values, which Effect's default provider would take for unset ones. **No production process
 composes it** and no deployment declares the variables yet (#1619).
 
 ### Configuration (#1638)
@@ -260,18 +261,19 @@ are not read.
   key is visible ASCII.
 - `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`: `{ref, key}`, the key at least 32 characters
   ([RFC 2104](https://www.rfc-editor.org/rfc/rfc2104#section-3): not shorter than the hash output).
-- `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS`: where set, every sender's `(tenantId, accountRef,
-  environment)` must be one of its entries; further entries are allowed.
+- `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS`: where set, even to nothing, every sender's `(tenantId,
+  accountRef, environment)` must be one of its entries; further entries are allowed.
 
 Two Tenants may use one `accountRef` only when both entries say `sharedAccount: true` and name the same
 environment. One API key under two account references is refused.
 
 | State                                                                 | Outcome, with no request                         | Log code                          |
 | --------------------------------------------------------------------- | ------------------------------------------------ | --------------------------------- |
-| Sender variable unset or empty                                        | `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`, final | none                              |
+| None of the three variables set                                       | `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`, final | none                              |
+| Sender variable empty, or unset beside another of the three           | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_MISSING`        |
 | Sender list unreadable (any entry malformed or with an unknown field) | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_UNREADABLE`     |
 | Digest key missing, unreadable or short                               | the same, every Tenant                           | `CONTENT_DIGEST_KEY_UNUSABLE`     |
-| Webhook list set and unreadable                                       | the same, every Tenant                           | `PROVIDER_WEBHOOKS_UNREADABLE`    |
+| Webhook list set and unreadable or empty                              | the same, every Tenant                           | `PROVIDER_WEBHOOKS_UNREADABLE`    |
 | No entry of the Tenant                                                | the same, that Tenant                            | none                              |
 | Two entries of one Tenant                                             | the same, that Tenant                            | `PROVIDER_SENDER_AMBIGUOUS`       |
 | Account used by two Tenants without both saying so                    | the same, those Tenants                          | `PROVIDER_ACCOUNT_NOT_SHARED`     |
@@ -292,11 +294,12 @@ nothing; later evidence is matched against the stored `providerKey` (`PROVIDER_M
 
 - The idempotency key is `ontos-attempt-<attemptId>`, always sent. One attempt has one key; an
   authorized retry is a new attempt with a new key.
-- The content digest is HMAC-SHA256 over a length-prefixed encoding of the provider key, sender,
-  recipient, subject, text, HTML, template revision and content digest, language, documents and tags.
-  It is keyed because a one-time code is short enough to guess from an unkeyed hash. It is stored in the
-  binding only. No code calls one attempt twice; a second binding of an attempt with another digest is
-  `BINDING_CONFLICT`.
+- The content digest is HMAC-SHA256 over a length-prefixed encoding of the provider key, endpoint,
+  sender, recipient, subject, text, HTML, template revision and content digest, language, documents and
+  tags. A changed endpoint is therefore a different binding; the endpoint itself is neither stored nor
+  logged. The digest is keyed because a one-time code is short enough to guess from an unkeyed hash. It
+  is stored in the binding only. No code calls one attempt twice; a second binding of an attempt with
+  another digest is `BINDING_CONFLICT`.
 - The tags `ontos_tenant`, `ontos_intent` and `ontos_attempt` carry the three identities, so a later
   provider event can name its attempt before any provider id is known (#1652).
 - **Resend limits** ([idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys),
@@ -318,6 +321,11 @@ refused at `bind` as `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`; nothing is dro
 | `EmailDeliveryUnavailable` `provider_unavailable` | `UNAVAILABLE` / `provider_unavailable` with `providerStatus`         |
 | `EmailDeliveryAcceptanceIndeterminate`            | `INDETERMINATE` with its reason                                      |
 | a defect of the call                              | `INDETERMINATE` / `transport`, log code `PROVIDER_SUBMISSION_DEFECT` |
+
+The published `REJECTED` outcome keeps no status. Each refusal is therefore logged once as
+`PROVIDER_SUBMISSION_REFUSED` with the attempt id and the numeric HTTP status, and nothing of the answer,
+the message or the credential, so a refused credential or sender domain (401, 403) can be told from a
+refused message.
 
 A provider id that fits the published safe identity (at most 200 of `A-Za-z0-9._:-`, starting with a
 letter or digit) and does not start with `sha256:` is the `providerRef`. Any other id of 1 to 256

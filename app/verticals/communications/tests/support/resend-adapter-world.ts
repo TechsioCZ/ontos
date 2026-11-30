@@ -1,9 +1,9 @@
 import { CONTENT_DIGEST_KEY_VARIABLE, PROVIDER_SENDERS_VARIABLE } from '@app/messaging-adapter/configuration';
-import { ConfigProvider, Effect, Layer, Match, Schema } from 'effect';
+import { Effect, Layer, Match, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import type { HttpClientError, HttpClientRequest } from 'effect/http';
 
-import { resendMessageHandoffLayer } from '../../src/integrations/resend/resend-submission.service.ts';
+import { resendMessageHandoffLayerFrom } from '../../src/integrations/resend/resend-submission.service.ts';
 
 /**
  * TEST-ONLY composition of the REAL Messaging Adapter from FICTIONAL deployment variables given in memory (never read from
@@ -57,9 +57,6 @@ export const resendAdapter = (provider: ProviderSide) => {
     return provider(request).pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response)));
   });
   const deployed = (variables: Readonly<Record<string, string>>) =>
-    resendMessageHandoffLayer.pipe(
-      Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
-      Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(variables))),
-    );
+    resendMessageHandoffLayerFrom(variables).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client)));
   return { deployed, requests };
 };

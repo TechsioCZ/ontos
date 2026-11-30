@@ -10,6 +10,7 @@ import type { Respond } from '../support/transport-fixture.spec.ts';
 import {
   accepting,
   answering,
+  ATTEMPT,
   authorizationOf,
   boundOf,
   HTML,
@@ -170,6 +171,42 @@ describe('a message the transport cannot send makes no request (#1649)', () => {
 const CONTENT = [RECIPIENT, SUBJECT, TEXT, HTML, 'LEAK-', senderA.apiKey, 'ontos-attempt-', 'api.resend.com'];
 const contentIn = (text: string) => CONTENT.filter((value) => text.includes(value));
 
+const LoggedLinesSchema = Schema.fromJsonString(Schema.Unknown);
+
+/** The outcome kind of one call with every line it logged, each as level, message and annotations. */
+const loggedUnder = Effect.fn('TransportOutcome.logged')(function* logged(respond: Respond) {
+  const logs = capturedLogs();
+  const { kind } = yield* logs.capture(outcomeOf(respond));
+  const text = logs.text();
+  const lines = text === '' ? [] : text.split('\n').map((line) => Schema.decodeUnknownSync(LoggedLinesSchema)(line));
+  return { kind, lines, text };
+});
+
+describe('a refusal of the provider leaves its cause behind (#1649)', () => {
+  it.effect.each([400, 401, 403, 404, 405, 422, 429])('%i: one line with the status and the attempt', (status) =>
+    Effect.gen(function* refusal() {
+      const { kind, lines, text } = yield* loggedUnder(
+        answering(status, { message: `LEAK-PROVIDER-TEXT ${RECIPIENT} ${senderA.apiKey}`, name: 'leak_name' }),
+      );
+      expect(kind).toBe('REJECTED');
+      expect(lines).toStrictEqual([['Error', ['PROVIDER_SUBMISSION_REFUSED'], { attemptId: ATTEMPT, status }]]);
+      expect(contentIn(text)).toStrictEqual([]);
+      expect(text).not.toContain('leak_name');
+    }),
+  );
+
+  const others: readonly (readonly [string, Respond])[] = [
+    ['an accepted call', accepting],
+    ['a status that proves no refusal', answering(500, { name: 'application_error' })],
+  ];
+
+  it.effect.each(others)('%s says no refusal', ([, respond]) =>
+    Effect.gen(function* unrefused() {
+      expect((yield* loggedUnder(respond)).text).toBe('');
+    }),
+  );
+});
+
 /** What a span recorded: its name, its attributes and, when it failed, the cause. */
 const recordedBy = ({ attributes, name, status }: Tracer.NativeSpan) => [
   name,
@@ -262,7 +299,8 @@ describe('the call leaves nothing of the message in a span or a log (#1636)', ()
         .submit(authorizationOf(preparedMessage()))
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Fiber.interrupt(running);
-      expect(running.pollUnsafe()).toMatchObject({ _tag: 'Failure' });
+      const exit = running.pollUnsafe();
+      expect(exit !== undefined && Exit.hasInterrupts(exit)).toBe(true);
       expect(provider.requests).toHaveLength(1);
     }),
   );

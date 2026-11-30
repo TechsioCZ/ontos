@@ -3,12 +3,12 @@ import {
   PROVIDER_SENDERS_VARIABLE,
   PROVIDER_WEBHOOKS_VARIABLE,
 } from '@app/messaging-adapter/configuration';
-import { ConfigProvider, Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Logger, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 
 import { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
-import { resendMessageHandoffLayer } from '../../src/integrations/resend/resend-submission.service.ts';
+import { resendMessageHandoffLayerFrom } from '../../src/integrations/resend/resend-submission.service.ts';
 import { preparedSubmissionOf } from '../support/prepared-submission.fixture.ts';
 
 /**
@@ -42,10 +42,7 @@ const boundUnder = Effect.fn('ResendHandoffTest.bound')(function* bound(variable
   const result = yield* MessageHandoff.pipe(
     Effect.flatMap((handoff) => handoff.bind(MESSAGE)),
     Effect.provide(
-      resendMessageHandoffLayer.pipe(
-        Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
-        Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(variables))),
-      ),
+      resendMessageHandoffLayerFrom(variables).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
     ),
   );
   expect(requests).toStrictEqual([]);
@@ -63,12 +60,18 @@ const BROKEN = { kind: 'UNAVAILABLE', reason: 'configuration' };
 describe('the handoff port composed from the deployment variables (#1638)', () => {
   const cases: readonly (readonly [string, Readonly<Record<string, string>>, unknown])[] = [
     ['no variable at all', {}, NO_ADAPTER],
-    ['only the digest key', { [CONTENT_DIGEST_KEY_VARIABLE]: DIGEST_KEY }, NO_ADAPTER],
+    ['only the digest key', { [CONTENT_DIGEST_KEY_VARIABLE]: DIGEST_KEY }, BROKEN],
+    ['only webhook entries', { [PROVIDER_WEBHOOKS_VARIABLE]: '[]' }, BROKEN],
     ['an approved sender of the Tenant', CONFIGURED, 'resend:account-a:production'],
     ['senders that cannot be read', { ...CONFIGURED, [PROVIDER_SENDERS_VARIABLE]: 're_fictional_secret' }, BROKEN],
     ['senders without a digest key', { [PROVIDER_SENDERS_VARIABLE]: encodeJson([SENDER]) }, BROKEN],
-    // Effect reads an empty environment variable as an unset one, for this variable as for every other
-    ['an empty sender variable', { ...CONFIGURED, [PROVIDER_SENDERS_VARIABLE]: '' }, NO_ADAPTER],
+    // an empty variable is set: a template or secret that resolved to nothing, never a deployment without an adapter
+    ['an empty sender variable', { ...CONFIGURED, [PROVIDER_SENDERS_VARIABLE]: '' }, BROKEN],
+    ['only an empty sender variable', { [PROVIDER_SENDERS_VARIABLE]: '' }, BROKEN],
+    ['only an empty digest key', { [CONTENT_DIGEST_KEY_VARIABLE]: '' }, BROKEN],
+    ['only an empty webhook variable', { [PROVIDER_WEBHOOKS_VARIABLE]: '' }, BROKEN],
+    ['an empty digest key beside a sender', { ...CONFIGURED, [CONTENT_DIGEST_KEY_VARIABLE]: '' }, BROKEN],
+    ['an empty webhook variable beside a sender', { ...CONFIGURED, [PROVIDER_WEBHOOKS_VARIABLE]: '' }, BROKEN],
     ['webhook entries that miss the sender', { ...CONFIGURED, [PROVIDER_WEBHOOKS_VARIABLE]: '[]' }, BROKEN],
     [
       'webhook entries that hold the sender',
@@ -90,6 +93,19 @@ describe('the handoff port composed from the deployment variables (#1638)', () =
   it.effect.each(cases)('%s', ([, variables, expected]) =>
     Effect.gen(function* composed() {
       expect(yield* outcomeUnder(variables)).toStrictEqual(expected);
+    }),
+  );
+
+  it.effect('says a missing sender configuration with its closed code when it is composed', () =>
+    Effect.gen(function* said() {
+      const lines: unknown[] = [];
+      const logger = Logger.make(({ message }) => {
+        lines.push(message);
+      });
+      yield* outcomeUnder({ [PROVIDER_SENDERS_VARIABLE]: '' }).pipe(
+        Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+      );
+      expect(lines).toStrictEqual([['PROVIDER_SENDERS_MISSING']]);
     }),
   );
 });
