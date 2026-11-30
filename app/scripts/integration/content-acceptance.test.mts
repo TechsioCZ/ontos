@@ -399,7 +399,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
           Effect.flatMap(Schema.decodeUnknownEffect(AuditRowSchema)),
         );
         expect(audited).toHaveLength(1);
-        expect(audited[0]).toMatchObject({ actor: editor.principalId, outcome: 'success', status: 'succeeded' });
+        expect(audited[0]).toMatchObject({ actor: editor.principalId, outcome: 'succeeded', status: 'succeeded' });
         expect(audited[0]?.evidence).toContain(first);
         expect(audited[0]?.evidence).not.toContain('První vydání');
         yield* j.world.record({ audit: audited });
