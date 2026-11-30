@@ -98,8 +98,9 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `commerce.assortment` active, and visibility rules with at least one `ALLOW`. Staff publish them
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#staff-publish-and-revoke-visibility-rules));
    an existing Tenant must first adopt the new Catalog permissions into a Role.
-7. Provide request-rate and concurrency limiting in front of the edge, verify the trusted proxy hop
-   count, and replace placeholder limits with measured values.
+7. Provide request-rate limiting in front of the edge, verify the trusted proxy hop count, size
+   `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` for the number of edge instances, and replace
+   placeholder limits with measured values.
 
 Behaviour change to announce: every Commerce-namespace gateway context now requires the session
 credential. No production caller was found in this repository.
@@ -114,9 +115,10 @@ Stated without reproduction detail; the repository is public.
   change visibility policy of any Tenant outside the policy Actions' controls
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#residual-database-risk-of-the-policy-routines)).
   The repository is public.
-- The edge enforces no request rate or concurrency limit; token endpoint counters are per instance.
-  One anonymous Product list request may cost up to 44 Catalog reads and 4 Assortment listings, each
-  listing with Assortment's own owner reads. Size any front limiter from these figures.
+- The edge enforces no request rate, only a limit of requests one client has in flight on one
+  instance (default 32, not measured); token endpoint counters are per instance. One anonymous Product
+  list request may cost up to 44 Catalog reads and 4 Assortment listings, each listing with
+  Assortment's own owner reads. Size any front limiter from these figures.
 - The anonymous Product list can still disclose a bound on how many candidates were not listed, and
   its response time varies with them
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)).

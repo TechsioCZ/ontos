@@ -253,8 +253,8 @@ _Implemented_: all steps. A public route refuses a presented customer session as
 
 1. Match a published route; anything else is 404 with no downstream call.
 2. Enforce header and body size (the server drops, unread, every body but a bounded JSON one of a
-   published change path and method), verify the token before decoding the body, then apply the module
-   gate.
+   published change path and method), verify the token before decoding the body, take a slot of the
+   verified client ([Limits](#limits)), then apply the module gate.
 3. Read `Ontos-Channel` (`B2C` or `B2B`). It selects; it grants nothing. It must be in the route's
    `channels`: Retail profile routes are B2C only and Counterparty routes B2B only. Customer
    assertions carry no Channel, so the adapter is where this is enforced.
@@ -737,13 +737,39 @@ needs an owner-declared validity first.
 ## Limits
 
 Required configuration, with no unlimited default: maximum body bytes, page size, owner calls per
-request, candidate pages scanned per product page, concurrent requests per client, and route
-deadline. Size and authentication are checked before buffering or decoding. A deadline cancels
-reads; after an Action was sent it yields the unconfirmed-commit result. Reads may be retried only
-for a retryable outcome inside the same budget. Request-rate limiting per client is an ingress
-responsibility, since the unit is stateless; managed keys have no provider rate limit
+request, candidate pages scanned per product page, and route deadline. Concurrent requests per client
+have a default, below. Size and authentication are checked before buffering or decoding. A deadline
+cancels reads; after an Action was sent it yields the unconfirmed-commit result. Reads may be retried
+only for a retryable outcome inside the same budget. Request-rate limiting per client is an ingress
+responsibility, since the unit keeps no shared state; managed keys have no provider rate limit
 (`apps/shell-super-app/api/auth/api-key-service.ts:250`). Numbers are set from measurement before
 release. Token endpoint limits are Shell's, above.
+
+### Requests in flight per client
+
+_Implemented_ (`api/ingress/channel-concurrency.ts`). The product owner chose to limit this in the
+edge, per instance, rather than in deployment ingress.
+
+- **Limit.** `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` is optional and defaults to 32. A stated
+  value that is not a positive whole number answers every route 503. There is no unlimited value.
+- **Client.** The Tenant and Storefront Application of the verified access token. Its Principals,
+  Selling Legal Entities, Channels and routes share one allowance; nothing else the caller states
+  changes it. A request without a valid token takes no slot and is answered 401 even while a client
+  is at its limit. Revocation is decided at Shell, inside the slot, so a revoked but unexpired token
+  can occupy only its own client's slots, and only until it is refused.
+- **Slot.** Taken after token verification, before the module gate and any owner call, and held until
+  the edge has its answer. Success, refusal, defect, deadline and interruption give it back, and the
+  route deadline bounds how long one is held.
+- **Over the limit.** No module-state read and no owner call; 429 `REQUEST_LIMIT_EXCEEDED` with
+  `retryable: true` and `Retry-After: 1`. Nothing waits in a queue. Nothing of a change was
+  forwarded, so it can be repeated with the same `Idempotency-Key`. The log has
+  `Commerce storefront client limit reached` beside the request record.
+- **Per instance.** Each running process counts by itself: N instances admit up to N times the number
+  between them, and a restart starts from zero. It is no fleet-wide quota and no request rate.
+- **Memory.** One counter for each client that has a request in flight, and none otherwise.
+- **The number is not measured.** 32 is a conservative judgement: room for a storefront backend
+  serving several visitors at once, while one application cannot queue unbounded work on the owners
+  and their database connections. Set it from a load measurement before release.
 
 ## Correlation and redaction
 
