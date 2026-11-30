@@ -16,7 +16,7 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -40,6 +40,9 @@ import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-executio
 import { SymmyJobStoreError, symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { makeTestOperationOwner } from '../../../../packages/core-runtime/tests/support/action-runtime-options.ts';
 import { buildSymmyStockPlan, stockOperation } from '../../src/persistence/symmy-stock-plan.ts';
+import { encodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
+import { SymmyCatalogPricingInventoryReceiptSchema } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
+import { AdmitSymmyJobPayloadSchema, AdmitSymmyJobResultSchema } from '../../shared/domain/symmy-job-admission.ts';
 
 const openDatabase = (connectionString: string) =>
   PgClient.makeClient({ url: Redacted.make(connectionString) }).pipe(
@@ -123,6 +126,96 @@ const retiredReceiptProbe = defineAction(
   symmyJobStoreFactory,
 );
 
+const gtinAdmissionProbeKey = 'integration.symmy.gtin-resolution.admission-probe';
+const gtinAdmissionProbePayload = Schema.Struct({
+  fixtureId: Schema.requiredKey(AdmitSymmyJobPayloadSchema.fields.fixtureId),
+  idempotencyKey: AdmitSymmyJobPayloadSchema.fields.idempotencyKey,
+  routeKey: Schema.Literal('productsBatch'),
+});
+const gtinAdmissionProbe = defineAction(
+  {
+    accessDeclaration: {
+      key: gtinAdmissionProbeKey,
+      kind: 'action',
+      modes: ['run'],
+      placement: { group: 'native-fixture', level: 'basic' },
+      risk: 'routine',
+      selectors: [],
+    },
+    accessEvidencePolicy: { captureMode: 'metadata_only', policyKey: `${gtinAdmissionProbeKey}.access.v1` },
+    actionKey: gtinAdmissionProbeKey,
+    auditProfile: 'standard',
+    domainErrorSchema: SymmyJobStoreError,
+    domainEvents,
+    entrypoint: defineTenantModuleEntrypoint({
+      access: 'write',
+      authorization: { kind: 'protected' },
+      entrypointKey: gtinAdmissionProbeKey,
+      moduleKey: 'integration.symmy',
+      role: 'action',
+    }),
+    idempotency: 'required',
+    legalEntityScope: 'optional',
+    owningModuleKey: 'integration.symmy',
+    payloadSchema: gtinAdmissionProbePayload,
+    policies: [],
+    resultSchema: AdmitSymmyJobResultSchema,
+    schemaVersion: '1',
+  },
+  (
+    payload: typeof gtinAdmissionProbePayload.Type,
+    context: ActionHandlerContext<typeof domainEvents, AdmissionStore>,
+  ) =>
+    context.services
+      .admit(payload, context.actionInvocationId)
+      .pipe(
+        Effect.flatMap(({ jobId, phase }) =>
+          Schema.decodeUnknownEffect(AdmitSymmyJobResultSchema)({ jobId, phase }).pipe(
+            Effect.mapError((cause) =>
+              Object.defineProperty(new SymmyJobStoreError({ code: 'unavailable' }), 'cause', { value: cause }),
+            ),
+          ),
+        ),
+      ),
+  symmyJobStoreFactory,
+);
+const gtinCatalogOperation = (key: string, version = '1') => ({
+  entrypointKey: `commerce.catalog.${key}`,
+  moduleId: 'commerce.catalog',
+  schemaVersion: version,
+});
+
+const encodeGtinSqlJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+const recordGtinResolutionSql = (input: {
+  readonly connectionString: string;
+  readonly effectId: string;
+  readonly jobId: string;
+  readonly resolutionJson: string;
+  readonly scope: OperationalScope;
+  readonly token: string;
+  readonly version: number | null;
+}) =>
+  Effect.scoped(
+    Effect.gen(function* nativeSqlGuard() {
+      const database = yield* openDatabase(input.connectionString);
+      const rows = yield* database.transaction((transaction) =>
+        Effect.gen(function* scopedSqlGuard() {
+          yield* installOperationalScope(transaction, input.scope);
+          return yield* transaction.execute(
+            sql`select * from symmy_integration.record_symmy_resolved_effect(
+      ${input.scope.tenantId}::uuid, ${input.jobId}::uuid, ${input.effectId}::uuid, ${input.token}::uuid,
+      ${input.version}::integer, ${input.resolutionJson}::jsonb)`,
+            'objects',
+          );
+        }),
+      );
+      const [result] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ applied: Schema.Boolean })]))(
+        rows,
+      );
+      return result.applied;
+    }),
+  );
+
 const withScopedStores = <A, E>(
   connectionString: string,
   caller: OperationalScope,
@@ -140,6 +233,330 @@ const withScopedStores = <A, E>(
     ),
     Effect.scoped,
   );
+
+it.live('persists only the exact admitted GTIN on its declared settled Product and Variant receipts', () =>
+  Effect.gen(function* nativeGtinResolution() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* openDatabase(connections.admin.connectionString);
+    const owner = makeTestOperationOwner({ actions: [gtinAdmissionProbe], moduleId: 'integration.symmy' });
+    const fixture = yield* Effect.acquireRelease(
+      makeLiveOperationFixture({
+        access: 'allowed',
+        actionKeys: [gtinAdmissionProbeKey],
+        adminConnectionString: Redacted.make(connections.admin.connectionString),
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authenticationSubjectTypes: ['user', 'api_key'],
+        compositionRevision: 'c'.repeat(64),
+        managerAuthenticationMethod: 'api_key',
+        moduleKeys: ['integration.symmy'],
+        ownerRegistration: owner.ownerRegistration,
+        runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+      }),
+      (value) => value.close().pipe(Effect.orDie),
+    );
+    const { tenantId } = fixture;
+    yield* admin.execute(
+      sql`select trust.register_source_execution_gated_action(${gtinAdmissionProbeKey},'integration.symmy')`,
+      'objects',
+    );
+    const scope: OperationalScope = {
+      ...fixture.manager,
+      audience: 'symmy-integration',
+      correlationId: 'native-gtin-resolution',
+    };
+    const authContextRef = yield* Schema.decodeUnknownEffect(Schema.NonEmptyString)(scope.authContextRef);
+    const routeId = crypto.randomUUID();
+    const lifecyclePolicy = { policyId: 'native-gtin-resolution-retention', revision: 'v1' };
+    const configuration = ConfigProvider.orElse(
+      ConfigProvider.fromUnknown({
+        ONTOS_SYMMY_JOB_RETENTION_POLICIES: JSON.stringify([
+          {
+            ...lifecyclePolicy,
+            governanceLegalEntityId: fixture.legalEntityId,
+            retentionMs: 86_400_000,
+            routeId,
+            targetLegalEntityId: null,
+            tenantId,
+          },
+        ]),
+      }),
+      ConfigProvider.fromEnv(),
+    );
+    const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
+      withScopedStores(connections.runtime.connectionString, scope, run);
+    const candidateJson = yield* encodeSymmyGtinCandidate('4006381333931');
+    const productRef = {
+      moduleId: 'commerce.catalog',
+      resourceId: crypto.randomUUID(),
+      resourceType: 'commerce.catalog.product',
+      tenantId,
+    };
+    const initialVariantRef = {
+      ...productRef,
+      resourceId: crypto.randomUUID(),
+      resourceType: 'commerce.catalog.variant',
+    };
+    const furtherVariantRef = { ...initialVariantRef, resourceId: crypto.randomUUID() };
+    const facts = {
+      attributionEvidenceRef: 'native-gtin-fixture',
+      effectiveAt: '2026-01-01T00:00:00.000Z',
+      reason: 'Native exact GTIN candidate',
+    };
+    yield* Effect.addFinalizer(() =>
+      admin
+        .delete(symmyJobEffects)
+        .where(eq(symmyJobEffects.tenantId, tenantId))
+        .pipe(
+          Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+          Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+          Effect.orDie,
+        ),
+    );
+    for (const mode of [
+      'initial',
+      'additional',
+      'undeclared',
+      'wrong-operation',
+      'wrong-module',
+      'wrong-version',
+      'wrong-kind',
+    ]) {
+      const extra = mode === 'additional';
+      const selectedVariant = extra ? furtherVariantRef : initialVariantRef;
+      const parent = { effectKey: 'product-create', itemKey: 'product-0' };
+      const variantParent = { effectKey: 'variant-create', itemKey: 'variant-0' };
+      const fixtureId = `native-gtin-${mode}`;
+      const dependentIntent = {
+        _tag: 'CatalogProductDependentEffect',
+        parent,
+        request: { _tag: 'ConfirmVariantGtin', payload: { ...facts, candidateJson } },
+      };
+      if (extra) {
+        Object.assign(dependentIntent, { variantParent });
+      }
+      const childOperation = gtinCatalogOperation('confirm-gtin');
+      if (mode === 'wrong-operation') {
+        childOperation.entrypointKey = 'commerce.catalog.retire-gtin';
+      }
+      if (mode === 'wrong-module') {
+        childOperation.moduleId = 'commerce.pricing';
+      }
+      if (mode === 'wrong-version') {
+        childOperation.schemaVersion = '2';
+      }
+      const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+        items: [
+          {
+            effects: [{ effectKey: parent.effectKey, operation: gtinCatalogOperation('create-product', '2') }],
+            itemKey: parent.itemKey,
+            source: {
+              entityKind: 'PRODUCT',
+              issuerId: 'fixture',
+              sourceNamespace: 'catalog',
+              sourceRecordId: 'product',
+            },
+          },
+          ...(extra
+            ? [
+                {
+                  effects: [
+                    { effectKey: variantParent.effectKey, operation: gtinCatalogOperation('create-variant', '2') },
+                  ],
+                  itemKey: variantParent.itemKey,
+                  source: {
+                    entityKind: 'VARIANT',
+                    issuerId: 'fixture',
+                    sourceNamespace: 'catalog',
+                    sourceRecordId: 'variant',
+                  },
+                },
+              ]
+            : []),
+          {
+            effects: [
+              {
+                dependsOn: mode === 'undeclared' ? [] : [parent, ...(extra ? [variantParent] : [])],
+                effectKey: 'variant-gtin',
+                intent: dependentIntent,
+                operation: childOperation,
+              },
+            ],
+            itemKey: 'gtin-0',
+            source: {
+              entityKind: mode === 'wrong-kind' ? 'PRODUCT' : 'VARIANT',
+              issuerId: 'fixture',
+              sourceNamespace: 'catalog',
+              sourceRecordId: 'gtin',
+            },
+          },
+        ],
+      });
+      yield* admin
+        .insert(symmyJobRoutes)
+        .values({
+          active: true,
+          fixtureIds: [fixtureId],
+          fixturePlan,
+          lifecyclePolicy,
+          mappingVersion: 'gtin-mapping',
+          principalId: scope.principalId,
+          routeId,
+          routeKey: 'productsBatch',
+          routeRevision: 'gtin-r1',
+          tenantId,
+        })
+        .onConflictDoUpdate({
+          set: { fixtureIds: [fixtureId], fixturePlan },
+          target: [symmyJobRoutes.tenantId, symmyJobRoutes.routeId],
+        });
+      const admitted = yield* runAction({
+        payload: { fixtureId, idempotencyKey: fixtureId, routeKey: 'productsBatch' },
+        principal: fixture.manager,
+        registration: gtinAdmissionProbe,
+        transport: {
+          correlationId: crypto.randomUUID(),
+          idempotencyKey: fixtureId,
+          targetModuleKey: 'integration.symmy',
+        },
+      }).pipe(Effect.provide(fixture.layer), Effect.provideService(ConfigProvider.ConfigProvider, configuration));
+      const [actualAdmission] = yield* admin.execute<{ action_key: string; actor: string; status: string }>(
+        sql`
+        select invocation.action_key,invocation.status,invocation.principal_id::text as actor
+        from symmy_integration.import_jobs job join core.action_invocations invocation
+          on invocation.tenant_id=job.tenant_id and invocation.action_invocation_id=job.admission_invocation_id
+        where job.tenant_id=${tenantId} and job.job_id=${admitted.jobId}`,
+        'objects',
+      );
+      expect(actualAdmission).toEqual({
+        action_key: gtinAdmissionProbeKey,
+        actor: fixture.manager.principalId,
+        status: 'succeeded',
+      });
+      const job = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(admitted.jobId)));
+      const parents = job.plan.items
+        .flatMap(({ effects }) => effects)
+        .filter(({ effectKey }) => effectKey !== 'variant-gtin');
+      for (const effect of parents) {
+        const token = crypto.randomUUID();
+        const claim = yield* scoped((_admission, execution) => execution.claim(job.jobId, effect.ref.effectId, token));
+        yield* scoped((_admission, execution) =>
+          execution.recordOwnerRequest(job.jobId, effect.ref.effectId, token, claim.version, {
+            authContextRef,
+            executorPrincipalId: scope.principalId,
+            requestHash: 'a'.repeat(64),
+          }),
+        );
+        const receipt = Schema.decodeUnknownSync(SymmyCatalogPricingInventoryReceiptSchema)(
+          effect.effectKey === 'product-create'
+            ? { _tag: 'ProductCreated', actionInvocationId: crypto.randomUUID(), initialVariantRef, productRef }
+            : { _tag: 'VariantCreated', productRef, variantRef: furtherVariantRef },
+        );
+        expect(
+          yield* scoped((_admission, execution) =>
+            execution.recordOwnerReceipt(job.jobId, effect.ref.effectId, token, claim.version, receipt),
+          ),
+        ).toBe(true);
+        yield* scoped((_admission, execution) =>
+          execution.settle(
+            job.jobId,
+            effect.ref.effectId,
+            token,
+            claim.version,
+            Schema.decodeUnknownSync(SymmyEffectOutcomeSchema)({
+              effectId: effect.ref.effectId,
+              owner: 'commerce.catalog',
+              status: 'accepted_change',
+            }),
+          ),
+        );
+      }
+      const gtin = job.plan.items
+        .flatMap(({ effects }) => effects)
+        .find(({ effectKey }) => effectKey === 'variant-gtin');
+      assert.isDefined(gtin);
+      const token = crypto.randomUUID();
+      const claim = yield* scoped((_admission, execution) => execution.claim(job.jobId, gtin.ref.effectId, token));
+      const payload = {
+        ...facts,
+        code: '4006381333931',
+        expectedRevision: 0,
+        target: { kind: 'VARIANT', tenantId, variantId: selectedVariant.resourceId },
+      };
+      const native = { _tag: 'CatalogConfirmGtin', payload, productRef };
+      const originalEncoded = Schema.encodeSync(SymmyPinnedEffectSchema)(gtin);
+      const recordNativeSql = (resolutionJson: string, version: number | null) =>
+        recordGtinResolutionSql({
+          connectionString: connections.runtime.connectionString,
+          effectId: gtin.ref.effectId,
+          jobId: job.jobId,
+          resolutionJson,
+          scope,
+          token,
+          version,
+        });
+      if (mode === 'wrong-module') {
+        // Admission is governed and committed above. The native target/ref codec rejects this module mismatch;
+        // test the independent SQL defense through the real runtime scope, without forging admission state.
+        const wrongModuleResolution = {
+          ...originalEncoded,
+          intent: native,
+          ref: { ...originalEncoded.ref, originalTarget: { ...selectedVariant, moduleId: childOperation.moduleId } },
+        };
+        const error = yield* recordNativeSql(
+          yield* encodeGtinSqlJson(yield* Schema.decodeUnknownEffect(Schema.Json)(wrongModuleResolution)),
+          claim.version,
+        ).pipe(Effect.flip);
+        expect(Option.getOrThrow(findPostgresFailure(error))).toMatchObject({ code: '22023' });
+        continue;
+      }
+      const resolved = pinnedWith(gtin, native, selectedVariant);
+      const record = (version = claim.version, claimToken = token) =>
+        scoped((_admission, execution) =>
+          execution.recordResolvedEffect(job.jobId, gtin.ref.effectId, claimToken, version, resolved),
+        );
+      if (mode === 'undeclared' || mode === 'wrong-operation' || mode === 'wrong-version' || mode === 'wrong-kind') {
+        expect(Option.getOrThrow(findPostgresFailure(yield* record().pipe(Effect.flip)))).toMatchObject({
+          code: '22023',
+        });
+      } else {
+        expect(yield* record(claim.version + 1)).toBe(false);
+        expect(yield* record(claim.version, crypto.randomUUID())).toBe(false);
+        const resolvedJson = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPinnedEffectSchema))(resolved);
+        expect(yield* recordNativeSql(resolvedJson, null)).toBe(false);
+        for (const intent of [
+          { ...native, payload: { ...payload, code: '96385074' } },
+          { ...native, payload: { ...payload, target: { ...payload.target, tenantId: crypto.randomUUID() } } },
+          { ...native, payload: { ...payload, target: { ...payload.target, variantId: crypto.randomUUID() } } },
+          { ...native, payload: { ...payload, reason: 'Changed admitted reason' } },
+          { ...native, payload: { ...payload, effectiveAt: '2026-02-01T00:00:00.000Z' } },
+          { ...native, productRef: { ...productRef, resourceId: crypto.randomUUID() } },
+        ]) {
+          const tampered = pinnedWith(gtin, intent, selectedVariant);
+          const error = yield* scoped((_admission, execution) =>
+            execution.recordResolvedEffect(job.jobId, gtin.ref.effectId, token, claim.version, tampered),
+          ).pipe(Effect.flip);
+          expect(Option.getOrThrow(findPostgresFailure(error))).toMatchObject({ code: '22023' });
+        }
+        // Revision 1 is intentionally not a valid native DTO (Literal(0)); exercise the SQL guard
+        // using the real runtime connection and Core's verified scope installer, never admin SET context.
+        const encoded = Schema.encodeSync(SymmyPinnedEffectSchema)(resolved);
+        const malformedRevision = { ...encoded, intent: { ...native, payload: { ...payload, expectedRevision: 1 } } };
+        const revisionError = yield* recordNativeSql(
+          yield* encodeGtinSqlJson(yield* Schema.decodeUnknownEffect(Schema.Json)(malformedRevision)),
+          claim.version,
+        ).pipe(Effect.flip);
+        expect(Option.getOrThrow(findPostgresFailure(revisionError))).toMatchObject({ code: '22023' });
+        expect(yield* record()).toBe(true);
+        expect(yield* record()).toBe(true);
+        const [stored] = yield* admin
+          .select({ resolved: symmyJobEffects.resolvedEffect })
+          .from(symmyJobEffects)
+          .where(eq(symmyJobEffects.effectId, gtin.ref.effectId));
+        expect(stored?.resolved).toEqual(resolved);
+      }
+    }
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer))),
+);
 
 it.effect(
   'pins bounded plans and fences every original effect across leases, concurrent sessions, and route changes',

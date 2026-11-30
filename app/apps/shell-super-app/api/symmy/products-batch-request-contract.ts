@@ -13,7 +13,10 @@ import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/domain/currency-support';
 import { PricingChannelIdSchema } from '@app/pricing-contracts/domain/pricing-commercial-scope';
 import { PriceNonNegativeDecimalSchema } from '@app/pricing-contracts/domain/price-definition';
-import { SymmyProductPlanSizeSchema } from '@app/symmy-integration/symmy-internal-contracts';
+import {
+  SymmyGtinCandidateCodeSchema,
+  SymmyProductPlanSizeSchema,
+} from '@app/symmy-integration/symmy-internal-contracts';
 import { Schema } from 'effect';
 
 import { SymmyPriceUnitBasisSchema } from './price-request-fields.ts';
@@ -26,7 +29,7 @@ const EffectivePeriodSchema = Schema.Struct({
   effectiveFrom: Schema.optionalKey(instant),
   effectiveTo: Schema.optionalKey(instant),
 });
-const GtinSchema = Schema.Struct({ code: text(64), effectiveAt: instant });
+const GtinSchema = Schema.Struct({ code: SymmyGtinCandidateCodeSchema, effectiveAt: instant });
 /** The texts and the locale are the owner's own, so what Catalog cannot store is refused here with 400. */
 const LocalizedSchema = Schema.Struct({
   description: localizedFacts.facts.fields.description,

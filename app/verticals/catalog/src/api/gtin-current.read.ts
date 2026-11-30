@@ -78,6 +78,7 @@ export const gtinCurrentRead = defineRead(
           revision: assignment.currentRevision,
           state,
           target: gtinTargetFromRow(assignment, context.scope.tenantId),
+          targetEligible: value.value.targetEligible,
         },
       };
     }),

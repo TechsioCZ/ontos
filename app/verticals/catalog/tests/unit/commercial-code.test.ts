@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'effect-rstest';
+import { Schema } from 'effect';
+import { ConfirmGtinPayloadSchema, ValidGtinCodeSchema } from '../../shared/apis/confirm-gtin-action.ts';
 
 import {
   assessGtinAssignment,
@@ -54,6 +56,15 @@ describe('Catalog commercial codes', () => {
     expect(assessSkuCorrection(mistaken, otherVariant, '').status).toBe('INVALID');
     expect(assessSkuCorrection(mistaken, { ...otherVariant, tenantId: 'tenant-b' }, 'proof').status).toBe('INVALID');
     expect(assessSkuCorrection(mistaken, otherVariant, 'proof').status).toBe('VALID');
+  });
+
+  it('publishes formal GTIN validation while retaining invalid candidate input for owner decisions', () => {
+    for (const code of ['96385074', '042100005264', '4006381333931', '10012345678902']) {
+      expect(Schema.decodeUnknownSync(ValidGtinCodeSchema)(code)).toBe(code);
+    }
+    expect(Schema.is(ValidGtinCodeSchema)('4006381333932')).toBe(false);
+    expect(Schema.is(ValidGtinCodeSchema)(' 4006381333931 ')).toBe(false);
+    expect(Schema.is(ConfirmGtinPayloadSchema.fields.code)('4006381333932')).toBe(true);
   });
 
   it('checks supported GTIN lengths and check digits without claiming attribution', () => {

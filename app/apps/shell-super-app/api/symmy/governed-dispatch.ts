@@ -238,7 +238,7 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
     if (selected === undefined) {
       return yield* unavailable();
     }
-    const products = mapSymmyProductsBatchRequest({ products: request.products }, selected.route.tenantId);
+    const products = yield* mapSymmyProductsBatchRequest({ products: request.products }, selected.route.tenantId);
     return {
       priceGroupFacts: yield* readSymmyProductPriceGroupFacts(
         { admission, products, routeScope: selected.route },

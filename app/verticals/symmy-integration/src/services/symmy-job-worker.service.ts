@@ -507,10 +507,14 @@ const futureInitialPrice = (saved: SymmyExecutionJob['effects'][number]): number
     return null;
   }
   return Match.value(effect.intent).pipe(
-    Match.tag('PriceDefine', 'PriceDefineFromGroupEffect', ({ payload }) => priceInstantMillis(payload.effectiveFrom)),
+    Match.tag('PriceDefine', 'PriceDefineFromGroupEffect', ({ payload }) =>
+      payload.sourceAssertion.lineage.kind === 'INITIAL' ? priceInstantMillis(payload.effectiveFrom) : null,
+    ),
     Match.tag('CatalogProductDependentEffect', ({ request }) =>
       Match.value(request).pipe(
-        Match.tag('DefinePrice', ({ payload }) => priceInstantMillis(payload.effectiveFrom)),
+        Match.tag('DefinePrice', ({ payload }) =>
+          payload.sourceAssertion.lineage.kind === 'INITIAL' ? priceInstantMillis(payload.effectiveFrom) : null,
+        ),
         Match.orElse(() => null),
       ),
     ),

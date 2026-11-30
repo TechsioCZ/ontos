@@ -10,9 +10,10 @@ export const GtinStateSchema = Schema.Literals(['CONFIRMED', 'UNRESOLVED', 'RETI
 export const GtinCurrentResponseSchema = Schema.Struct({
   attributionEvidenceRef: Schema.NonEmptyString,
   code: GtinCodeSchema,
-  revision: Schema.Int,
+  revision: Schema.Int.check(Schema.isGreaterThan(0)),
   state: GtinStateSchema,
   target: GtinTargetSchema,
+  targetEligible: Schema.Boolean,
 });
 
 export const GtinCurrentAuthenticationProblemSchema = makeProblemDetailsSchema('GtinCurrentAuthenticationProblem', 401);

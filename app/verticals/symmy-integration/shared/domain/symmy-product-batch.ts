@@ -6,6 +6,7 @@ import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
 import { Schema } from 'effect';
 
 import { SymmyPriceGroupRefSchema } from './symmy-price-batch.ts';
+import { SymmyGtinCandidateJsonSchema } from './symmy-gtin-candidate.ts';
 
 const price = DefinePricePayloadSchema.fields;
 const identity = price.identityKey.fields;
@@ -70,7 +71,7 @@ const SymmyProductPriceSchema = Schema.Struct({
 const SymmyProductVariantSchema = Schema.Struct({
   gtin: Schema.optionalKey(
     Schema.Struct({
-      code: ConfirmGtinPayloadSchema.fields.code,
+      candidateJson: SymmyGtinCandidateJsonSchema,
       effectiveAt: ConfirmGtinPayloadSchema.fields.effectiveAt,
     }),
   ),

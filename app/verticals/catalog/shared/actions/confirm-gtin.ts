@@ -1,11 +1,16 @@
 import { Schema } from 'effect';
 import { ProductEvidenceReferenceSchema, ProductInstantSchema, ProductReasonSchema } from '../domain/product.ts';
+import { validateGtin } from '../domain/commercial-code.ts';
 
 const Uuid = Schema.String.check(Schema.isUUID(), Schema.isTrimmed());
 const TenantId = Uuid.pipe(Schema.brand('CatalogGtinTenantId'), Schema.decodeTo(Uuid));
 const VariantId = Uuid.pipe(Schema.brand('CatalogGtinVariantId'), Schema.decodeTo(Uuid));
 const PackageDefinitionId = Uuid.pipe(Schema.brand('CatalogGtinPackageDefinitionId'), Schema.decodeTo(Uuid));
 export const GtinCodeSchema = Schema.String.check(Schema.isPattern(/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/u));
+/** Formal GS1 validity only; attribution remains a Catalog owner decision. */
+export const ValidGtinCodeSchema = GtinCodeSchema.check(
+  Schema.makeFilter((code) => (validateGtin(code).status === 'VALID' ? undefined : 'GTIN check digit is invalid')),
+);
 export const GtinTargetSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('VARIANT'), tenantId: TenantId, variantId: VariantId }),
   Schema.Struct({
