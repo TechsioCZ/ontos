@@ -5,7 +5,7 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { assortmentCurrentnessFacts } from '../services/assortment-currentness.ts';
 import { replaceBindingCurrentnessTarget } from './policy-administration-support.ts';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import {
   ReplaceApplicabilityBindingPayloadSchema,
   ReplaceApplicabilityBindingResultSchema,
@@ -50,6 +50,12 @@ export const handleReplaceApplicabilityBinding = Effect.fn('ReplaceApplicability
       return yield* new AssortmentPolicyPersistenceUnavailable({
         code: 'assortment_policy_persistence_unavailable',
         reason: 'A trusted Legal Entity is required to replace a Binding',
+      });
+    }
+    if (DateTime.isGreaterThan(payload.effectiveAt, yield* context.services.operationAt)) {
+      return yield* new AssortmentPolicyLifecycleConflict({
+        code: 'assortment_policy_lifecycle_conflict',
+        reason: 'An Applicability Binding cannot be scheduled to be replaced later',
       });
     }
     const outcome = yield* context.services.replaceBinding({

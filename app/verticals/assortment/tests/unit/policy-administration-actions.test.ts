@@ -220,11 +220,14 @@ const replacePayload = Schema.decodeUnknownSync(ReplaceApplicabilityBindingPaylo
 });
 
 const unused = () => Effect.die('unused policy service method');
+/** A trusted operation time after every instant the payloads above state. */
+const operationAt = DateTime.makeUnsafe('2026-10-01T00:00:00.000Z');
 const services = (overrides: Partial<AssortmentPolicyPersistence>): AssortmentPolicyPersistence => ({
   createBinding: unused,
   createRule: unused,
   createRuleRevision: unused,
   endBinding: unused,
+  operationAt: Effect.succeed(operationAt),
   replaceBinding: unused,
   retireRule: unused,
   ...overrides,
@@ -406,6 +409,40 @@ it.effect('does not emit projection invalidation for replayed Rule Revision and 
     ]);
     expect(retirement.events).toHaveLength(0);
     expect(retirement.outbox).toHaveLength(0);
+  }),
+);
+
+it.effect('schedules no Binding change after the trusted operation time', () =>
+  Effect.gen(function* refuseScheduledBindingChanges() {
+    const later = '2026-10-01T00:00:00.001Z';
+    const unwritten = services({ createBinding: unused, endBinding: unused, replaceBinding: unused });
+    const created = yield* handleCreateApplicabilityBinding(
+      { ...createBindingPayload, effectiveFrom: DateTime.makeUnsafe(later) },
+      context(unwritten).value,
+    ).pipe(Effect.flip);
+    const ended = yield* handleEndApplicabilityBinding(
+      { ...endPayload, effectiveAt: DateTime.makeUnsafe(later) },
+      context(unwritten).value,
+    ).pipe(Effect.flip);
+    const replaced = yield* handleReplaceApplicabilityBinding(
+      {
+        ...replacePayload,
+        effectiveAt: DateTime.makeUnsafe(later),
+        proposedEffectiveFrom: DateTime.makeUnsafe(later),
+      },
+      context(unwritten).value,
+    ).pipe(Effect.flip);
+    expect([created, ended, replaced].map(({ code }) => code)).toEqual([
+      'assortment_policy_conflict',
+      'assortment_policy_lifecycle_conflict',
+      'assortment_policy_lifecycle_conflict',
+    ]);
+
+    // The operation time itself is not later.
+    const atOperationTime = context(services({ endBinding: () => Effect.succeed({ ended: true }) }));
+    expect(
+      yield* handleEndApplicabilityBinding({ ...endPayload, effectiveAt: operationAt }, atOperationTime.value),
+    ).toMatchObject({ ended: true });
   }),
 );
 

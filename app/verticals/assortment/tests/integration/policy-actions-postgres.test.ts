@@ -33,6 +33,7 @@ import { replaceApplicabilityBindingAction } from '../../src/actions/replace-app
 import { retireRuleAction } from '../../src/actions/retire-rule.action.ts';
 import { runStorefrontProductVisibility } from '../../src/api/storefront-product-visibility.read.ts';
 import { AssortmentConfigurationRequestSchema } from '../../shared/domain/governed-read-contracts.ts';
+import { AssortmentPolicyConflict, AssortmentPolicyLifecycleConflict } from '../../shared/domain/policy-errors.ts';
 import {
   assortmentOwnerAuthorizationOverlay,
   configurationCurrentnessFacts,
@@ -156,16 +157,17 @@ const policyTenant = Effect.fn('PolicyActionsTest.policyTenant')(function* polic
       fixture.layer.pipe(Layer.provide(Layer.succeed(OwnerAuthorizationOverlay, overlay))),
     );
     const runtime = Context.get(context, ActionRuntime);
-    /** Binds one Rule Revision to the whole shop as a company staff request. */
-    const bindShopWide = <Reference>(ruleRevisionRef: Reference) =>
+    const publishRule = <Payload>(payload: Payload) =>
       runtime
-        .runAction({
-          ...request(true),
-          payload: bindingPayload(ruleRevisionRef),
-          registration: createApplicabilityBindingAction,
-        })
+        .runAction({ ...request(false), payload, registration: createRuleAction })
         .pipe(Effect.provideContext(context));
-    return { bindShopWide, context, runtime };
+    const bind = <Payload>(payload: Payload) =>
+      runtime
+        .runAction({ ...request(true), payload, registration: createApplicabilityBindingAction })
+        .pipe(Effect.provideContext(context));
+    /** Binds one Rule Revision to the whole shop as a company staff request. */
+    const bindShopWide = <Reference>(ruleRevisionRef: Reference) => bind(bindingPayload(ruleRevisionRef));
+    return { bind, bindShopWide, context, publishRule, runtime };
   });
   return { bindingPayload, commercialScope, fixture, ref, request, rulePayload, under };
 });
@@ -341,15 +343,7 @@ it.live('publishes and revokes shop-wide visibility under the deployed owner Cur
   Effect.scoped(
     Effect.gen(function* deployedOwnerOverlay() {
       const { bindingPayload, commercialScope, fixture, ref, request, rulePayload, under } = yield* policyTenant();
-      const { context, runtime } = yield* under(yield* deployedOwnerOverlayOf);
-      const createRule = <Payload>(payload: Payload) =>
-        runtime
-          .runAction({ ...request(false), payload, registration: createRuleAction })
-          .pipe(Effect.provideContext(context));
-      const bind = <Payload>(payload: Payload) =>
-        runtime
-          .runAction({ ...request(true), payload, registration: createApplicabilityBindingAction })
-          .pipe(Effect.provideContext(context));
+      const { bind, context, publishRule: createRule, runtime } = yield* under(yield* deployedOwnerOverlayOf);
       const { runtime: runtimeClient } = yield* testDatabaseClients;
       const visitor = guestVisibilityFixture(
         { runtime: yield* makeTestDatabaseFromClient(runtimeClient, coreRelations) },
@@ -462,6 +456,77 @@ it.live('publishes and revokes shop-wide visibility under the deployed owner Cur
         .pipe(Effect.provideContext(context));
       expect(retired).toMatchObject({ retired: true });
       expect(yield* visibility).toBe('NOT_DISCLOSABLE');
+    }),
+  ).pipe(Effect.provide(nodeCryptoLayer)),
+);
+
+/*
+ * A Binding that is not yet effective cannot be ended, and one with an End fact can be neither ended again nor
+ * replaced. A command stating a later instant would therefore publish something staff could not take back.
+ */
+it.live('refuses to schedule a change, so staff can always revoke what they published', () =>
+  Effect.scoped(
+    Effect.gen(function* refuseScheduledChanges() {
+      const { bindingPayload, commercialScope, fixture, request, rulePayload, under } = yield* policyTenant();
+      const { bind, context, publishRule, runtime } = yield* under(yield* deployedOwnerOverlayOf);
+      const createRule = (effect: 'ALLOW' | 'DENY') => publishRule(rulePayload(effect, `actions.${randomUUID()}`));
+      const { visibility, visitor } = yield* anonymousShop(fixture);
+      const shown = productId();
+      const allow = yield* createRule('ALLOW');
+      const deny = yield* createRule('DENY');
+      const mistyped = '2099-01-01T00:00:00.000Z';
+
+      // A Binding that would only start later is not published.
+      const scheduled = yield* bind({
+        ...bindingPayload(allow.initialRuleRevisionRef),
+        effectiveFrom: mistyped,
+      }).pipe(Effect.flip);
+      expect(Schema.is(AssortmentPolicyConflict)(scheduled)).toBe(true);
+      expect(yield* storedPolicyRows(fixture.tenantId)).toEqual({ bindings: 0, rules: 2 });
+
+      yield* bind(bindingPayload(allow.initialRuleRevisionRef));
+      const denyBinding = yield* bind(bindingPayload(deny.initialRuleRevisionRef));
+      expect(yield* visibility(shown)).toBe('NOT_DISCLOSABLE');
+
+      // Neither an End nor a replacement can be stated for later.
+      const expectedBasisFingerprint = yield* basisOf(visitor, denyBinding.applicabilityBindingRef);
+      const end = <Instant>(effectiveAt: Instant) =>
+        runtime
+          .runAction({
+            ...request(true),
+            payload: {
+              ...attribution,
+              applicabilityBindingRef: denyBinding.applicabilityBindingRef,
+              effectiveAt,
+              expectedBasisFingerprint,
+            },
+            registration: endApplicabilityBindingAction,
+          })
+          .pipe(Effect.provideContext(context));
+      const endLater = yield* end(mistyped).pipe(Effect.flip);
+      expect(Schema.is(AssortmentPolicyLifecycleConflict)(endLater)).toBe(true);
+      const replaceLater = yield* runtime
+        .runAction({
+          ...request(true),
+          payload: {
+            ...attribution,
+            effectiveAt: mistyped,
+            existingBindingRef: denyBinding.applicabilityBindingRef,
+            expectedExistingBasisFingerprint: expectedBasisFingerprint,
+            proposedAudience: { kind: 'SHARED' },
+            proposedCommercialScope: commercialScope,
+            proposedEffectiveFrom: mistyped,
+            proposedRuleRevisionRef: allow.initialRuleRevisionRef,
+          },
+          registration: replaceApplicabilityBindingAction,
+        })
+        .pipe(Effect.provideContext(context), Effect.flip);
+      expect(Schema.is(AssortmentPolicyLifecycleConflict)(replaceLater)).toBe(true);
+      expect(yield* storedPolicyRows(fixture.tenantId)).toEqual({ bindings: 2, rules: 2 });
+
+      // The refused commands left the Binding endable, and ending it takes effect.
+      expect(yield* end('2020-02-01T00:00:00.000Z')).toMatchObject({ ended: true });
+      expect(yield* visibility(shown)).toBe('DISCLOSABLE');
     }),
   ).pipe(Effect.provide(nodeCryptoLayer)),
 );

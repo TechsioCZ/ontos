@@ -2,6 +2,7 @@ import { defineScopedRoutine, ScopedRoutineInvocationError } from '@app/core-run
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
 import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
 import type {
   AssortmentBindingAudience,
@@ -116,6 +117,11 @@ export interface AssortmentPolicyPersistence {
     Readonly<{ readonly ended: boolean }> | PolicyConflict | PolicyNotFound | PolicyStale | PolicyLifecycle,
     PersistenceUnavailable
   >;
+  /*
+   * The trusted time of the Action's transaction. A Binding command states no later instant: a Binding that is not yet
+   * effective cannot be ended, and one with an End fact can be neither ended again nor replaced.
+   */
+  readonly operationAt: Effect.Effect<DateTime.Utc, PersistenceUnavailable>;
   readonly replaceBinding: (
     input: ReplaceApplicabilityBindingPayload &
       Readonly<{ actionInvocationId: string; actorPrincipalId: string; legalEntityId: string; tenantId: string }>,
@@ -524,6 +530,13 @@ export const assortmentPolicyPersistenceForScope = (
 ): AssortmentPolicyPersistence => {
   const records = assortmentPolicyRecords(transaction);
 
+  // PostgreSQL's transaction time is not a business row; the scalar function has no table equivalent.
+  const operationAt = query(
+    transaction
+      .select({ at: sql<string>`transaction_timestamp()::text` })
+      .from(sql`(values (1)) as assortment_policy_operation_clock(value)`),
+  ).pipe(Effect.flatMap(([row]) => query(Schema.decodeUnknownEffect(Schema.DateTimeUtcFromString)(row?.at))));
+
   const createRule: AssortmentPolicyPersistence['createRule'] = Effect.fn(
     'assortmentPolicyPersistenceForScope.createRule',
   )(function* createRuleEffect(input) {
@@ -865,6 +878,7 @@ export const assortmentPolicyPersistenceForScope = (
     createRule,
     createRuleRevision,
     endBinding,
+    operationAt,
     replaceBinding,
     retireRule,
   });
