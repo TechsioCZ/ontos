@@ -617,7 +617,7 @@ describe('the published read over the production HTTP assembly', () => {
   );
 
   it.live(
-    '1460-S04/R6 stops every published read once the storefront client is revoked',
+    '1460-R6 stops every published read once the storefront client is revoked',
     () =>
       Effect.gen(function* revoked() {
         const content = yield* publishedTenant(makeContentApiRuntime);

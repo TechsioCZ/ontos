@@ -83,7 +83,7 @@ describe('Content permissions over the production HTTP assembly', () => {
   );
 
   it.live(
-    '1459-S04/S13 keeps a restricted grant on its own records, and ends it for retries and old preview links',
+    '1459-S04/S13 and 1460-S04 keeps a restricted grant on its own records, and ends it for retries and old preview links',
     () =>
       Effect.gen(function* restricted() {
         const content = yield* mountContent(makeContentApiRuntime);

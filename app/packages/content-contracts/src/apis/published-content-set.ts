@@ -19,7 +19,10 @@ import { PublishedDependenciesSchema } from '../public/published-projection.ts';
  */
 export const PUBLISHED_SET_PAGE_LIMIT = 100;
 
-/** Where a traversal continues. A caller sends it back unchanged, with the same context and filters. */
+/**
+ * Where a traversal continues. A caller sends it back exactly as received, with the same context and filters. A cursor
+ * that was built or edited voids the traversal: no `completeness` it leads to proves anything.
+ */
 export const PublishedContentSetCursorSchema = Schema.Struct({
   /** The change position of the first page. */
   changePosition: ChangePositionSchema,
@@ -66,10 +69,19 @@ export type PublishedContentSetEntry = typeof PublishedContentSetEntrySchema.Typ
  * use, language and target, `variantId` or any dependency it names; a selection change also invalidates every entry
  * that links to its `useKey`, and one for an unknown use and language adds an entry. Re-read what was invalidated.
  *
- * `completeness` is present only on the last page, and only when no change was committed during the whole traversal.
- * Without it, and after a failed or unfinished traversal, the set proves nothing absent: a consumer deletes nothing on
- * its strength and serves no entry it has not confirmed by a read. A `commerce.content.published:v1` revision covers
- * Content's own determinations, publications and host decisions only. On 403 a consumer stops serving every entry.
+ * `completeness` is present only on the last page, only when no change was committed during the whole traversal, and
+ * only if every cursor was sent back as received. A Storefront context never gets it: what the Storefront's owner says
+ * can change without a Content change. Without it, and after a failed or unfinished traversal, the set proves nothing
+ * absent: a consumer deletes nothing on its strength and serves no entry it has not confirmed by a read. It learns that
+ * a held use has no determination any more by reading that use. A `commerce.content.published:v1` revision covers
+ * Content's own determinations, publications and host decisions only.
+ *
+ * A `PUBLISHED` entry says what the use is determined to show, not that the published read can answer it: that read
+ * counts a placed block once per place and refuses a text over its bound with 422 `published_content_too_large`. A
+ * consumer then serves nothing for the use.
+ *
+ * On 403, and on the 404 a Storefront context gets once its owner no longer confirms it, a consumer stops serving every
+ * entry of the context. On 422 it starts a new traversal without a cursor. Any other failure is a failed traversal.
  */
 export const PublishedContentSetResponseSchema = Schema.Struct({
   changePosition: ChangePositionSchema,

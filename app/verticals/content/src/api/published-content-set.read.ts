@@ -205,7 +205,8 @@ const runPublishedContentSet = Effect.fn('PublishedContentSetRead.run')(function
 ) {
   const admitted = yield* admittedCollectionContext(input.context, context);
   const predicateRef = predicateRefOf(input, admitted.target);
-  // A cursor continues only the set it was issued for, so no proof can cover a set that was never traversed.
+  // A cursor continues only the context and filter it names. The proof of the last page still rests on the caller
+  // sending each cursor back as received, as the contract says.
   if (input.cursor !== undefined && input.cursor.predicateRef !== predicateRef) {
     return yield* publicReadRefused('cursor_of_another_set', 422, 'The cursor belongs to another context or filter');
   }

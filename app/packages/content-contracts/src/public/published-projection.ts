@@ -49,7 +49,10 @@ import { ContentRefSchema } from '../resources/content.ts';
 const unverified = Schema.Literal('NOT_VERIFIED_BY_CONTENT');
 const subjects = Schema.Array(ProductSubjectSchema);
 
-/** A link as judged at this read. An unusable one carries neither the address nor the target it was refused for. */
+/**
+ * A link as judged at this read. An unusable one carries, in its place in the text, neither the address nor the target
+ * it was refused for; `dependencies` still lists what a consumer has to watch for it.
+ */
 export const PublishedLinkTargetSchema = Schema.Union([
   Schema.Struct({
     contentRef: ContentRefSchema,
@@ -129,7 +132,11 @@ export const HostKeySchema = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}
   Schema.brand('ContentHostKey'),
 );
 
-/** What a published text depends on; a change naming any of it makes a held copy stale. */
+/**
+ * What a published text depends on; a change naming any of it makes a held copy stale. Links that are unusable now are
+ * listed too, a Content link by its ids and use and an external one by its host key, so that a consumer reads again
+ * once they may have become usable.
+ */
 export const PublishedDependenciesSchema = Schema.Struct({
   assetRefs: Schema.Array(ContentAssetRefSchema),
   blockVariantIds: Schema.Array(ContentIdSchema),

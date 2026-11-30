@@ -62,8 +62,20 @@ export type ContentChangeEntry = typeof ContentChangeEntrySchema.Type;
  * signals is at-least-once, unordered and without backfill; this feed is how a consumer finds what it missed.
  *
  * Continue from `nextPosition`, which also passes the changes left out. `complete` is false while more changes up to
- * the committed position remain. A 409 means `after` is ahead of every committed change: what the consumer holds
- * belongs to no history Content has, so it bootstraps again.
+ * the committed position remain.
+ *
+ * While the feed does not answer, what changed is unknown, withdrawals included. What a consumer then does:
+ *
+ * - 403: it may no longer read the context. It stops serving every entry of it.
+ * - 404, which only a Storefront context gets: the owner no longer confirms the Storefront for the channel. It stops
+ *   serving every entry of the context. The set answers 404 too and the published read answers `NOT_FOUND`. No change
+ *   and no signal announces this.
+ * - 409: `after` is ahead of every committed change, so what it holds belongs to no history Content has. It drops it
+ *   and bootstraps again.
+ * - 400 or 422: the request is refused as stated and repeating it cannot help. Nothing was learned, so as for 503.
+ * - 503, any other failure or no answer: it retries later, and until then serves no held entry that a read has not
+ *   confirmed since: a published read of the use, or a later pass of the feed from the kept position followed by a read
+ *   of what that pass invalidated.
  */
 export const ContentChangesResponseSchema = Schema.Struct({
   changes: Schema.Array(ContentChangeEntrySchema).check(Schema.isMaxLength(CONTENT_CHANGES_PAGE_LIMIT)),
