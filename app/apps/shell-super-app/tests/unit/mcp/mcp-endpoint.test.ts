@@ -493,6 +493,57 @@ describe('a vertical present only in the test composition', () => {
     }),
   );
 
+  it.effect('returns identical owner receipts without navigation attachments on first writes and replays', () =>
+    Effect.gen(function* mutationReceiptsAreNotFiles() {
+      const calls: Recorded[] = [];
+      const ownerResult = { revision: 8, task: { id: 'fixture-created-record', state: 'NEW' } };
+      const base = fakeBackend(calls);
+      const handler = yield* endpoint({
+        backend: {
+          ...base,
+          callModule: (appId, path, body, options) =>
+            base
+              .callModule(appId, path, body, options)
+              .pipe(Effect.map((answer) => (path.includes('/actions/') ? { body: ownerResult, status: 200 } : answer))),
+        },
+        description: connectionDescription(),
+      });
+      const client = yield* connect(handler);
+      for (const name of ['ontos_execute', 'fixture_notes__add_note']) {
+        const input = { expectedRevision: 7, text: 'potvrzená změna' };
+        const idempotencyKey = `navigation-is-not-an-attachment-${name}`;
+        const args =
+          name === 'ontos_execute'
+            ? { id: `${FIXTURE_MODULE_ID}/command/AddNote`, idempotencyKey, input }
+            : { ...input, idempotencyKey };
+        for (const replayed of [false, true]) {
+          const result = yield* Effect.promise(() => client.callTool({ arguments: args, name }));
+          const receipt = {
+            messageCs: 'Změna je provedena a zapsána do deníku.',
+            replayed,
+            result: ownerResult,
+            status: 'executed',
+            url: `${CONFIG.publicOrigin}/cs/poznamky`,
+          };
+          expect(result.isError).not.toBe(true);
+          expect(result.structuredContent).toEqual(receipt);
+          expect(JSON.parse(textOf(result))).toEqual(receipt);
+          expect(result.content).toEqual([{ text: expect.any(String), type: 'text' }]);
+        }
+      }
+      const writes = calls.filter((call) => call.path.includes('/actions/'));
+      expect(writes).toHaveLength(2);
+      expect(writes.map((call) => call.body)).toEqual([
+        { command: { _tag: 'AddNote', text: 'potvrzená změna' }, expectedRevision: 7 },
+        { command: { _tag: 'AddNote', text: 'potvrzená změna' }, expectedRevision: 7 },
+      ]);
+      expect(writes.map((call) => call.options.idempotencyKey)).toEqual([
+        'navigation-is-not-an-attachment-ontos_execute',
+        'navigation-is-not-an-attachment-fixture_notes__add_note',
+      ]);
+    }),
+  );
+
   it.effect('refuses invalid arguments with a Czech tool error before calling the module', () =>
     Effect.gen(function* invalidToolArguments() {
       const calls: Recorded[] = [];
@@ -755,7 +806,12 @@ describe('effective rights: grant, live rights and write policy', () => {
         }),
       );
       expect(result.isError).not.toBe(true);
-      expect(result.structuredContent).toMatchObject({ status: 'proposed' });
+      expect(result.structuredContent).toMatchObject({
+        reviewUrl: `${CONFIG.publicOrigin}/cs/sprava/ke-schvaleni?davka=batch-1`,
+        status: 'proposed',
+      });
+      expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
+      expect(result.content).toEqual([{ text: expect.any(String), type: 'text' }]);
       expect(proposals).toEqual([
         expect.objectContaining({
           proposals: [

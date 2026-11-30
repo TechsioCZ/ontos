@@ -54,7 +54,7 @@ import {
   TypedWriteIntent,
 } from './tool-inputs.ts';
 import type { CallerIntentKey } from './tool-inputs.ts';
-import type { McpToolContext, ToolAnnotationsSpec, ToolContent, ToolResult, ToolSpec } from './types.ts';
+import type { McpToolContext, ToolAnnotationsSpec, ToolResult, ToolSpec } from './types.ts';
 
 export const WRITE_POLICY_CS = {
   approval: 'zápis jen přes schválení – každá změna čeká na rozhodnutí člověka v aplikaci',
@@ -92,10 +92,10 @@ const overCapNote = (typed: readonly string[], genericOnly: readonly string[]): 
 const isJsonObject = Schema.is(Schema.JsonObject);
 const encodeToolResult = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 
-export const okResult = (value: Schema.Json, links: readonly ToolContent[] = []): Effect.Effect<ToolResult> =>
+export const okResult = (value: Schema.Json): Effect.Effect<ToolResult> =>
   encodeToolResult(value).pipe(
     Effect.map((text): ToolResult => ({
-      content: [{ text, type: 'text' }, ...links],
+      content: [{ text, type: 'text' }],
       structuredContent: isJsonObject(value) ? value : { value },
     })),
     // These are locally constructed JSON results; an encoding failure is a defect, not a module refusal.
@@ -186,15 +186,6 @@ const textOr = (value: string | undefined, fallback: string): string => {
   const text = value?.trim() ?? '';
   return text === '' ? fallback : text;
 };
-const reviewLink = (url: string): ToolContent => ({
-  description: 'Návrh schválí nebo zamítne člověk v OntOS.',
-  mimeType: 'text/html',
-  name: 'ke-schvaleni',
-  title: 'OntOS › Ke schválení',
-  type: 'resource_link',
-  uri: url,
-});
-
 const revisionFrom = (module: McpCatalogModule, answer: Schema.Json, tag: string | undefined): number | undefined => {
   const { revision } = module;
   if (revision === undefined) {
@@ -281,18 +272,6 @@ export const buildConnectionTools = (context: McpToolContext): readonly ToolSpec
   const labelOf = (moduleId: string): string =>
     moduleOf(moduleId)?.label.cs ?? d.modules.find((module) => module.moduleId === moduleId)?.label ?? moduleId;
   const reviewUrl = `${context.publicOrigin}/cs/sprava/ke-schvaleni`;
-  const moduleLink = (moduleId: string): ToolContent | undefined => {
-    const page = moduleOf(moduleId)?.page;
-    return page === undefined
-      ? undefined
-      : {
-          mimeType: 'text/html',
-          name: moduleId,
-          title: `OntOS › ${labelOf(moduleId)}`,
-          type: 'resource_link',
-          uri: `${context.publicOrigin}/cs${page}`,
-        };
-  };
   const descriptionOf = (tool: McpCatalogTool): string => {
     const label = labelOf(tool.moduleId);
     const extra = tool.description === undefined ? '' : ` ${tool.description.cs}`;
@@ -554,7 +533,7 @@ export const buildConnectionTools = (context: McpToolContext): readonly ToolSpec
       status: 'proposed',
     };
     const [proposalId] = response.proposalIds;
-    return yield* okResult(proposalId === undefined ? result : { ...result, proposalId }, [reviewLink(batchUrl)]);
+    return yield* okResult(proposalId === undefined ? result : { ...result, proposalId });
   });
 
   const executeOne = Effect.fn('Mcp.executeOne')(function* executeOne(
@@ -598,16 +577,17 @@ export const buildConnectionTools = (context: McpToolContext): readonly ToolSpec
         return errorResult(MSG_IDEMPOTENCY_CONFLICT, { 'ontos/code': 'idempotency_key_reused' });
       }
       const result = yield* executeDirect(tool, payload, key, snapshot);
-      const link = moduleLink(tool.moduleId);
+      const page = module?.page;
       const resultValue: DirectReplayResult = {
         messageCs: MSG_EXECUTED,
         replayed: false,
         result,
         status: 'executed',
       };
-      const value = link?.type === 'resource_link' ? { ...resultValue, url: link.uri } : resultValue;
+      // Human navigation stays in the receipt, not in resource content that clients may fetch as an attachment.
+      const value = page === undefined ? resultValue : { ...resultValue, url: `${context.publicOrigin}/cs${page}` };
       yield* directReplays.remember(d.grantId, idempotencyKey, hash, value);
-      return yield* okResult(value, link === undefined ? [] : [link]);
+      return yield* okResult(value);
     }
     const trimmed = (reason ?? '').trim();
     const reasonText = trimmed.length >= 3 ? trimmed : `Změna navržená přes ${d.client.name}`;
