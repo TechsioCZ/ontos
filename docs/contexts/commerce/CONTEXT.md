@@ -192,58 +192,95 @@ same page use, without automatic substitution by language or scope.
 
 ## Commerce Search
 
-**Commerce Search** — Customer-facing discovery of **Products**, **Product Categories** and
-published **Content** through public owner contracts. It owns commerce query, match, relevance,
-facet and result-group meaning over **OntOS Core Search**, not source facts, disclosure authority
-or the identity of a deployable Module.
-_Avoid_: a second Catalog, Search hit as purchase authority, D26 as an implied Module identity.
+**Commerce Search** — Customer-facing discovery of **Products**, **Product Categories** and Current
+published **Content**, including explicit category/filter-only browsing, through public owner
+contracts and **OntOS Core Search**. It owns commerce query, match, relevance, facet and result-group
+meaning, not source facts, disclosure authority, staff search or the identity of a deployable Module.
+_Avoid_: second Catalog, staff search as customer discovery, D26 as implied Module identity.
 
-**Search Result Group** — A separate set of safely disclosable hits for one owner Resource type,
-with its own ordering and continuation. Different groups do not imply a shared relevance score.
+**Search Result Group** — Separate set of safely disclosable hits for one supported owner Resource
+type, with its own ordering and continuation. A group disabled by **Effective Commerce Search Configuration**
+is distinct from an evaluated empty group or an unavailable group; groups do not share a relevance score.
 
-**Product Search Hit** — One safely disclosable **Product** ResourceRef returned by
-**Commerce Search**, retaining the distinct safe **Variant** or packaging matches that explain it.
-It is neither an exact **Catalog Selection** nor a Permission or guarantee of purchase.
+**Product Search Hit** — One safely disclosable **Product** ResourceRef returned by **Commerce Search**,
+retaining distinct safe **Search Match Reasons** for the Product and its actual **Variants** or packaging.
+It is neither a complete **Catalog Selection** nor an **Assortment Visibility Evaluation**, **Assortment
+Purchase Evaluation** or Permission.
 _Avoid_: Variant as a duplicate Product hit, matched packaging as an inferred Package Option.
 
-**Search Match Reason** — Evidence of why safely disclosable owner facts satisfy a query,
-distinguishing an exact Current Catalog identifier and an owner-identified **Historical SKU** match
-from direct text, Czech morphology, an approved synonym or a typo match. An approximate text match
-never creates an exact Catalog target identity.
+**Search Match Reason** — Evidence of why safely disclosable owner facts satisfy a query, distinguishing
+Current exact Catalog identifier attribution, **Historical SKU**, direct text, Czech morphology,
+approved synonym and typo matches. A text match cannot establish exact **Catalog Selection Target**
+identity, and distinct code and filter evidence cannot imply one matching Variant.
+_Avoid_: approximate code match as exact attribution, Match Reason as Permission.
 
-**Search Relevance** — The ordering of safely disclosable hits within one **Search Result Group**
-by permitted query-match meaning, with stable tie-breaking. It is distinct from an explicitly
-selected sort and cannot be influenced by facts that the request may not disclose.
+**Search Relevance** — Ordering of safely disclosable hits within one **Search Result Group** using
+permitted match reasons and applicable **Search Merchandising Rules**, with protected Current exact
+SKU/GTIN priority and stable tie-breaking. It is distinct from an effective non-relevance sort and
+cannot be influenced by facts that the request may not disclose.
 
-**Search Lexicon Rule** — A Search-owned, governed Tenant- and actual-language-scoped rule
-declaring directional or equivalent term or phrase alternatives. It changes permitted query
-interpretation, not the owner's text, Catalog identity or disclosure authority.
+**Search Language Policy** — The applicable governed text-matching settings for one actual language
+within **Effective Commerce Search Configuration**. It can configure supported prefix, morphology,
+synonym and typo behavior without changing typed Catalog identifiers, required query slots or owner
+language facts.
+_Avoid_: automatic translation, fuzzy SKU/GTIN, provider defaults as business authority.
+
+**Search Lexicon** — The governed, Search-owned collection of language-specific **Search Lexicon Rules**
+within Tenant and permitted Storefront scopes. Its effective rules are resolved through the approved
+rule-level inheritance, addition, override and suppression semantics, not from provider settings.
+
+**Search Lexicon Rule** — A governed Tenant- and actual-language-scoped rule for a directional or
+equivalent term/phrase alternative or an admitted typo exception, with an explicit Storefront scope
+when applicable. It changes permitted query interpretation, not the owner's text, Catalog identity
+or disclosure authority.
 _Avoid_: global synonym list, automatic translation, provider configuration as lexical truth.
 
-**Search Lexicon Revision** — An identified revision of governed **Search Lexicon Rule** meaning
-used by a Search evaluation. Provider or index settings derived from it are not a second
-authoritative lexicon.
+**Search Lexicon Revision** — An identified revision of governed **Search Lexicon Rule** meaning used
+by a Search evaluation. Provider or index settings derived from it are not a second authoritative
+lexicon.
 
 **Search Facet** — A typed, explicitly admitted filtering dimension over safely disclosable owner
 facts, preserving the identity, value type, Unit and Product or Variant scope of those facts.
 An admitted descriptive Catalog attribute does not become a **Variant Axis** by being used as a facet.
 
 **Search Facet Count** — The number of distinct safely disclosable **Products** that would satisfy
-the current query and filters after adding one facet option under the declared combination rules.
-It is neither a raw index-document or Variant count nor proof that all canonically visible
-Products were indexed.
-_Avoid_: bucket frequency presented as the prospective result count.
+the current query and filters after adding one facet option under the effective configuration and
+declared combination rules. It is neither a raw index-document or Variant count nor proof that all
+canonically visible Products were indexed.
+_Avoid_: bucket frequency presented as prospective result count.
 
-**Product Search Price Metric** — A derived comparison value for a **Product Search Hit** using
-the minimum Current, authorized and comparable Pricing values of the proven relevant set of exact
-**Catalog Selections**, with a common Quantity, Unit, Currency and Tax basis.
-It is not a canonical Product Price, Quote or purchase guarantee; an unknown value is not zero.
+**Product Search Price Metric** — Derived comparison value for a **Product Search Hit**, using the
+minimum Current, authorized and comparable Pricing values from the proven complete relevant set of
+exact **Catalog Selections** under the effective matching-selection or Product-level policy and a
+common Quantity, Unit, Currency and Tax basis. It is neither a canonical **Price** nor a purchase
+guarantee; an unknown value is not zero or proof of a price-range match.
+_Avoid_: cheapest known subset presented as proven minimum, Price for a different Variant.
 
-**Commerce Search Configuration** — The declarative part of **Customer Configuration**
-that governs permitted Search behavior for a Tenant, its **Storefront Applications** and actual
-languages. It cannot change source-owner facts, disclosure or Permission and does not select a
-software Build Revision or create a tenant-specific code fork.
+**Commerce Search Configuration** — The Search-owned declarative part of **Customer Configuration**
+governing permitted Search behavior for a Tenant, its **Storefront Applications** and actual
+languages. It cannot change source-owner facts, disclosure or Permission, select a software Build
+Revision or create a tenant-specific code fork.
 _Avoid_: Storefront Price override, category-specific configuration implied by a category filter.
+
+**Commerce Search Configuration Revision** — An identified version of the governed
+**Commerce Search Configuration** meaning for its declared scope. A saved or validated revision
+does not by itself establish active use; historically active revisions retain their meaning.
+
+**Effective Commerce Search Configuration** — The unambiguously resolved active **Commerce Search Configuration**
+for one exact Tenant, Storefront and actual language, with provenance of applicable activated
+values, inherited defaults and overrides. It is not a draft, Permission, provider setting or index
+generation.
+_Avoid_: latest saved configuration as active, absent override as explicit false or zero.
+
+**Search Merchandising Rule** — A governed, scoped Boost, Bury or Pin preference in
+**Commerce Search Configuration**, affecting the relevance order of already matching and safely
+disclosable Product hits. It cannot create membership, override the protected Current exact-code
+tier or replace an effective non-relevance sort.
+_Avoid_: pin as permission to expose a Product, Bury as removal from results.
+
+**Search Configuration Preview** — An authorized test of a proposed **Commerce Search Configuration Revision**
+in a permitted Guest or test Retail/B2B context without changing the active configuration or assuming
+a real visitor's identity. It is not a grant, activation or proof of the complete production Search path.
 
 ## Customers, profiles, and channels
 
