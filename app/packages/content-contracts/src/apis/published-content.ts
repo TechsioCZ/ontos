@@ -42,7 +42,8 @@ export type PublishedContentRequest = typeof PublishedContentRequestSchema.Type;
  * A 503 means Content, or the owner of a Storefront context, cannot answer now; it is never an empty selection. A 403
  * means the caller may not read this context and must stop serving what it holds. For a Storefront context stated
  * without `expectedContentRef`, `NOT_FOUND` means its owner no longer confirms it: stop serving the whole context.
- * A 422 `published_content_too_large` means the publication stands and cannot be answered: serve nothing for the use.
+ * A 422 refuses the read and can mean that the publication stands and is too large to answer: serve nothing for the
+ * use. A refused read states its status and problem type only, never a reason code.
  * After any failure a held copy of the use is not served until a read confirms it.
  */
 export const PublishedContentResponseSchema = Schema.Union([

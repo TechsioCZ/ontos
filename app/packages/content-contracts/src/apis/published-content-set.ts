@@ -82,7 +82,7 @@ export type PublishedContentSetEntry = typeof PublishedContentSetEntrySchema.Typ
  *
  * A `PUBLISHED` entry says what the use is determined to show, not that the published read can answer it: that read
  * counts a placed block once per place and bounds both the stored text and the answer, refusing either over its bound
- * with 422 `published_content_too_large`. A consumer then serves nothing for the use.
+ * with 422. A consumer then serves nothing for the use.
  *
  * On 403, and on the 404 a Storefront context gets once its owner no longer confirms it, a consumer stops serving every
  * entry of the context. On 422 it starts a new traversal without a cursor. Any other failure is a failed traversal.

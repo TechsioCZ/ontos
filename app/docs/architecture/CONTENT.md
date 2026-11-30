@@ -10,7 +10,8 @@ This page describes what is implemented. What is not is under [Known gaps](#know
 | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | Deployment                                                  | `verticals/content` (`@app/content`), app id `content`, module `commerce.content`, API only                                  |
 | Published request, response, document and reference schemas | `packages/content-contracts` (`@app/content-contracts`)                                                                      |
-| Action payloads and results                                 | `verticals/content/shared/action-contracts.ts` and the deployment's HTTP contract                                            |
+| Action clients                                              | `@app/content/api/client`                                                                                                    |
+| Action payload and result schemas                           | `verticals/content/shared/action-contracts.ts`, not an exported subpath                                                      |
 | Outbox payload schemas                                      | `@app/content/outbox/commerce-content-*-v1`                                                                                  |
 | Storage                                                     | PostgreSQL schema `content`, journal `drizzle.__drizzle_migrations_content`, runtime role `ontos_runtime`, forced Tenant RLS |
 
@@ -54,6 +55,15 @@ Every Action requires an `Idempotency-Key`. A repeat of a committed key and payl
 | `content-changes`           | `published-changes.read`         | staff, storefront client | changes after a position, at most 500                            |
 | `published-wording`         | `wording.read`                   | staff                    | the exact plain-text wording of a published revision             |
 
+### Calling Content
+
+A consumer calls the client functions that take an explicit authorization:
+
+- Actions: `execute<Action>WithAuthorization` from `@app/content/api/client`, for example `executePublishRevisionWithAuthorization`.
+- Reads: `execute<Read>WithAuthorization` from `@app/content-contracts/<read>/client`, for example `executePublishedContentWithAuthorization` from `@app/content-contracts/published-content/client`.
+
+Each takes the payload, the authorization header value (`Bearer <assertion>`), a request correlation id and the options `baseUrl` and `compositionRevision`; an Action's options also carry `idempotencyKey`. The caller obtains an assertion for audience `content` that names no company with its own API key, for example with `issueApiKeyGatewayContext` from `@app/shared-contracts/server/gateway-context-api-key`. The variants without `WithAuthorization` use the browser session's assertion by default, which Content refuses.
+
 No read is public. The storefront client is the `commerce.storefront-client` workload; it needs the workload binding and no grant, and is answered for the Tenant context only. Action results and signals carry ids, versions and positions, never text.
 
 ## Lifecycle and resolution
@@ -76,16 +86,16 @@ No other variant, language, target or older revision ever stands in. A placed na
 
 ## Problems
 
-Actions state a `code` in the problem body. Reads state only the problem type and status: the reason of a refused read is recorded as audit evidence and is not sent.
+Actions state a `code` in the problem body. Reads state only the problem type and status. The reason of a refused read is neither sent nor recorded: whatever evidence Core keeps of it carries only a generic code.
 
-| Status | Action codes and read reasons                                                                                                                                                                                                                                                                                                                   |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | malformed input                                                                                                                                                                                                                                                                                                                                 |
-| 403    | permission, module state or context refusal; the same for existing and missing targets                                                                                                                                                                                                                                                          |
-| 404    | `content_record_not_found`, for authorised callers                                                                                                                                                                                                                                                                                              |
-| 409    | `stale_revision`, `stale_version`, `variant_already_exists`, `publication_state_conflict`, `revision_not_current_conflict`, idempotency conflicts                                                                                                                                                                                               |
-| 422    | `foreign_tenant_reference`, `subject_required_for_kind`, `subject_not_allowed_for_kind`, `block_not_allowed_for_kind`, `legal_not_allowed_for_kind`, `content_link_not_usable`, `named_block_not_usable`, `variant_limit_reached`, `storefront_not_eligible`, `published_content_too_large`, `wording_entry_without_words`, `wording_too_large` |
-| 503    | `content_persistence_unavailable`, `content_read_unavailable`, `storefront_context_unavailable`; retryable                                                                                                                                                                                                                                      |
+| Status | Action codes                                                                                                                                                                                                                                                 | A read answers it when (no code is sent)                                                                                                                       |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | malformed input                                                                                                                                                                                                                                              | the input is malformed                                                                                                                                         |
+| 403    | permission, module state or context refusal; the same for existing and missing targets                                                                                                                                                                       | the same                                                                                                                                                       |
+| 404    | `content_record_not_found`, for authorised callers                                                                                                                                                                                                           | a record asked for by id is missing; the set or change feed of a Storefront context whose owner no longer confirms it                                          |
+| 409    | `stale_revision`, `stale_version`, `variant_already_exists`, `publication_state_conflict`, idempotency conflicts                                                                                                                                             | there is no complete published wording for what was asked; the change feed is asked after a position no change reaches                                         |
+| 422    | `foreign_tenant_reference`, `subject_required_for_kind`, `subject_not_allowed_for_kind`, `block_not_allowed_for_kind`, `legal_not_allowed_for_kind`, `content_link_not_usable`, `named_block_not_usable`, `variant_limit_reached`, `storefront_not_eligible` | a reference names another Tenant; a set cursor belongs to another context or filter; a published text is too large to answer; a wording cannot be stated whole |
+| 503    | `content_persistence_unavailable`, `storefront_context_unavailable`; retryable                                                                                                                                                                               | Content, or the owner of a Storefront context, cannot answer now; retryable                                                                                    |
 
 A consumer treats 503 or no answer as unknown, never as an empty selection, and serves no held text it has not confirmed since.
 
@@ -102,13 +112,13 @@ Delivery is at-least-once, unordered and without backfill. A signal grants nothi
 
 Every published fact has a per-Tenant change position, assigned in the writing transaction. A consumer with nothing stored keeps the position of the first `published-content-set` page, follows the cursor to the end, then applies `content-changes` after the kept position. A `completeness` proof exists only on the last page, only if nothing changed during the traversal, and never for a Storefront context. Without it a consumer deletes nothing on the traversal's strength. A change invalidates every held entry whose use, language and target, variant or dependency it names. The exact rules, including what each failure status means, are stated on the response schemas in `content-contracts`.
 
-An answer is read at one position: if the position moved, the read retries once and otherwise answers 503. A published answer is bounded (4 MiB of stored text and of encoded answer); a page above the bound is refused with `published_content_too_large`, and publishing does not check it.
+An answer is read at one position: if the position moved, the read retries once and otherwise answers 503. A published answer is bounded (4 MiB of stored text and of encoded answer); a read of a page above the bound is refused with 422, and publishing does not check it.
 
 ## Boundaries with other owners
 
 - **Catalog.** Product, Variant and Product Category references are stored identities, answered as `NOT_VERIFIED_BY_CONTENT`. Content never calls Catalog and states no price, stock, visibility or offer. A collection is an ordered editorial list; a consumer filters it under its own authority.
 - **Core Media.** A media placement keeps the exact asset reference and its words (alternative text or decorative flag, caption, summary, transcript). Content never asks Core Media: nothing says that the file exists, is usable or may be downloaded, and no address is made.
-- **External links.** Only canonical `https` addresses are stored. A link is usable in a published answer only while the Tenant allows its exact host; otherwise the answer carries neither the address nor the host.
+- **External links.** Only canonical `https` addresses are stored. A link is usable in a published answer only while the Tenant allows its exact host; otherwise its target carries neither the address nor the host.
 - **Content links** are usable only while their target use resolves to that Content for the same context.
 - **Privacy.** `published-wording` answers the exact plain text of a published revision with its language, publication identity, change position and SHA-256, and flags text longer than a Notice Version holds. Creating the Notice Version is the consumer's own second step in Privacy; Content calls nothing there and records nothing about it. A published page is not a Notice Provision, an acceptance or a consent.
 - **Storefront Registry.** A Storefront context or target is accepted only when a verifier confirms the Storefront. No verifier is wired in production, so these answer `storefront_context_unavailable`.
@@ -144,6 +154,4 @@ CI runs it as `whole:content-acceptance` (`scripts/ci/run-content-acceptance.sh`
 - **Catalog references are not verified**, and a mistyped reference can be published. A marketing copy's subject cannot be changed.
 - **Existing environments do not receive new capabilities**, because the published authorization release is pinned and no code publishes a later one; a fresh database does.
 - **Privacy** accepts a narrower set of language tags than Content, takes wording up to 100,000 characters (longer needs an Evidence Artifact, which Content does not make), and its notice presentation is not available.
-- **Filtering by product is the consumer's work.** A consumer never links text automatically, reads subjects of a table block and of its rows and columns, and gets no product from a link's visible words or from a banner's image, paragraph, SEO or attribution unless declared. A banner whose only product link sits in a paragraph keeps a title with no product.
 - **SEO.** Texts of placed named blocks are not merged into the page's, several unbound entries of one field are all published without a preference, and no quality advice is given.
-- **Free text is not scanned** for personal data or claims.
