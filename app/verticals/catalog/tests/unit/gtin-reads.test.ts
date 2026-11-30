@@ -262,9 +262,15 @@ describe('governed GTIN Current and history reads', () => {
       const { reads: missingHead } = yield* fixture(assignment, [one]);
       expect(Schema.is(GtinPersistenceUnavailable)(yield* Effect.flip(missingHead.current(code)))).toBe(true);
       expect(Schema.is(GtinPersistenceUnavailable)(yield* Effect.flip(missingHead.history(code)))).toBe(true);
-      const { reads: foreign } = yield* fixture({ ...assignment, tenantId: principalId }, [one]);
+      const { reads: foreign } = yield* fixture({ ...assignment, tenantId: principalId }, [
+        { ...revision(2, packageDefinitionId, 'UNRESOLVED'), tenantId: principalId },
+      ]);
       expect(Schema.is(GtinPersistenceUnavailable)(yield* Effect.flip(foreign.current(code)))).toBe(true);
-      const { reads: wrongCode } = yield* fixture({ ...assignment, gtin: '96385074' }, [one]);
+      const differentCode = '96385074';
+      const { reads: wrongCode } = yield* fixture({ ...assignment, gtin: differentCode }, [
+        { ...revision(2, packageDefinitionId, 'UNRESOLVED'), gtin: differentCode },
+      ]);
+      expect(Option.isSome(yield* wrongCode.current(differentCode))).toBe(true);
       expect(Schema.is(GtinPersistenceUnavailable)(yield* Effect.flip(wrongCode.current(code)))).toBe(true);
       const { reads: mismatchedHead } = yield* fixture(assignment, [revision(2, null, 'UNRESOLVED')]);
       expect(Schema.is(GtinPersistenceUnavailable)(yield* Effect.flip(mismatchedHead.current(code)))).toBe(true);

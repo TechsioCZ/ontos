@@ -500,8 +500,13 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
         const wrongModuleResolution = {
           ...originalEncoded,
           intent: native,
-          ref: { ...originalEncoded.ref, originalTarget: { ...selectedVariant, moduleId: childOperation.moduleId } },
+          ref: { ...originalEncoded.ref, originalTarget: selectedVariant },
         };
+        expect(wrongModuleResolution.ref.originalTarget).toEqual(selectedVariant);
+        expect(wrongModuleResolution.ref.operation).toEqual({
+          ...gtinCatalogOperation('confirm-gtin'),
+          moduleId: 'commerce.pricing',
+        });
         const error = yield* recordNativeSql(
           yield* encodeGtinSqlJson(yield* Schema.decodeUnknownEffect(Schema.Json)(wrongModuleResolution)),
           claim.version,

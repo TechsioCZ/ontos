@@ -1253,12 +1253,14 @@ it.live(
           }>`select count(*)::integer as count from catalog.commercial_gtin_assignments
             where tenant_id=${tenantId} and to_jsonb(gtin)::text=${JSON.stringify(code)}`;
           expect(physical?.count).toBe(0);
-          const invalidStatusResponse = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${invalidJob.jobId}`, {
-            headers,
-          });
-          expect(invalidStatusResponse.status).toBe(200);
-          const invalidStatus = yield* invalidStatusResponse.json.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(publicJobStatusSchema)),
+          const invalidStatus = yield* observeUntil(
+            `The ${caseName} invalid GTIN public job status did not reach a terminal result`,
+            Effect.gen(function* readInvalidPublicStatus() {
+              const response = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${invalidJob.jobId}`, { headers });
+              expect(response.status).toBe(200);
+              return yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(publicJobStatusSchema)));
+            }),
+            (publicStatus) => publicStatus.status === 'completed_partial' || publicStatus.status === 'completed_none',
           );
           expect(['completed_partial', 'completed_none']).toContain(invalidStatus.status);
           expect(invalidStatus.items?.flatMap((item) => item.effects)).toEqual(
@@ -1411,9 +1413,10 @@ it.live(
           ...environment,
           ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_PRODUCT_FUTURE_DUE_PROCESS',
         });
-        const afterProcessRestart = yield* beforeDue;
+        // Startup may legitimately cross the original due time. The real pre-due no-dispatch witness
+        // was captured above; after restart retain the same durable delivery/date even if already settled.
+        const afterProcessRestart = yield* observeFuturePrice;
         expect(afterProcessRestart.delivery_id).toEqual(Option.some(futureDeliveryId));
-        expect(afterProcessRestart.delivery_status).toEqual(Option.some('pending'));
         expect(afterProcessRestart.available_ms).toEqual(Option.some(future.due_ms));
         const supportedEffects = yield* observeUntil(
           'The restarted actual worker did not settle the original future Price after its due time',
