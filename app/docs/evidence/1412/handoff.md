@@ -25,8 +25,10 @@ are absent from the inventory are not mounted.
   a presented session. Sign-in and sign-out go to the Commerce Portal Auth realm, not the edge.
 - Browse Products without any customer session
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)): `B2C`
-  only, `locale` required, no price, availability or content. The list states no total; a page may be
-  short or empty and still carry `nextCursor`, so follow the cursor rather than counting items. A
+  only, `locale` required, no price, availability or content. The list states no total. `limit` is
+  the most Products a page lists. A page may be short or empty and still carry `nextCursor` when the
+  request's scan budget ended first, and a followed cursor may end with an empty page, so follow the
+  cursor rather than counting items. A
   cursor lives 30 minutes and belongs to its exact request context; on `REQUEST_INVALID` for a cursor
   start again from the first page. A listed Product may later answer 404. Show nothing on a 503.
 - Start a Retail flow with `GET /storefront/v1/me`: it lists the `profileId` and `state` of each
@@ -83,7 +85,9 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
 4. Set on Shell `ONTOS_STOREFRONT_CLIENT_BINDINGS` and `ONTOS_STOREFRONT_TOKEN_LIMITS`; on the edge
    `ONTOS_STOREFRONT_ROUTE_LIMITS`, with an entry for **every declared** route, mounted or not, and
    the new secret `ONTOS_STOREFRONT_CURSOR_KEY`. New route keys (`products.list`, `products.detail`)
-   must be in the value before or with the release: a missing key stops every route.
+   must be in the value before or with the release: a missing key stops every route. `products.list`
+   needs `maxOwnerAttempts` of at least 17, and its deadline also bounds its candidate scan
+   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
 5. For customer routes also set the Commerce Portal realm (`COMMERCE_PORTAL_AUTH_*`),
    `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` and `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`.
    `zerops.yaml` supplies neither the realm values nor the external identity deployment.
@@ -106,6 +110,10 @@ Stated without reproduction detail; the repository is public.
 - A customer assertion names no channel actor, so owners cannot limit a protected call to the edge's
   routes ([design](../../architecture/COMMERCE_STOREFRONT_API.md#session-handoff)).
 - The edge enforces no request rate or concurrency limit; token endpoint counters are per instance.
+  One anonymous Product list request may cost up to 8 Catalog and 8 Assortment reads.
+- The anonymous Product list can still disclose a bound on how many candidates were not listed, and
+  its response time varies with them
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)).
 - Token exchange does not yet recheck the write access class; the edge's own gate enforces it. A
   suspended application still obtains tokens, which the edge refuses.
 - Later owner-to-owner hops recheck the credential only.
@@ -117,44 +125,47 @@ Stated without reproduction detail; the repository is public.
 ## Open product-owner questions
 
 Design decisions ([ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)).
-Anonymous visibility and the count and page semantics are settled there.
+Only that anonymous visitors see Products is settled there; the list's page filling is the
+implementer's design.
 
 1. Should a signed-in customer browse Products, and with which visibility?
 2. How does a Customer Context consent grant authorize a Privacy Action?
 3. A selling company without an applicable visibility rule gets 503 on both Product routes, also for
    an empty Catalog, not an empty list. Accept as the public behaviour?
+4. Confirm the anonymous list's page filling and its stated limitation, or ask for another mechanism
+   (ADR-0033, open domain decision 3).
 
 Wording and error contract:
 
-4. Approve or change every entry marked `proposed` in the
+5. Approve or change every entry marked `proposed` in the
    [error catalogue](../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts).
-5. A repeated key whose commit is stored answers the original success again; #1423/#1427 describe
+6. A repeated key whose commit is stored answers the original success again; #1423/#1427 describe
    `ACTION_ALREADY_COMMITTED`, which now appears only when the owner cannot replay. Accept?
-6. No public commit resolution exists; "read Current state" replaces resolving the original
+7. No public commit resolution exists; "read Current state" replaces resolving the original
    invocation. Accept for Launch?
-7. A foreign and an unknown profile answer alike with 403 (`PROFILE_ACCESS_DENIED` on reads,
+8. A foreign and an unknown profile answer alike with 403 (`PROFILE_ACCESS_DENIED` on reads,
    `ACTION_PERMISSION_DENIED` on changes), not 404. Accept?
 
 Permission and reconciliation behaviour:
 
-8. Binding recovery restores no Permission; each is granted again one by one. Accept the operator work?
-9. A Permission withdrawn on a retired profile stays withheld when that person binds the survivor.
-10. Reconciliation revokes the losing profile's bindings and moves none, so a person bound only there
+9. Binding recovery restores no Permission; each is granted again one by one. Accept the operator work?
+10. A Permission withdrawn on a retired profile stays withheld when that person binds the survivor.
+11. Reconciliation revokes the losing profile's bindings and moves none, so a person bound only there
     loses access until bound again.
-11. An operator may leave retired address facts on the losing profile. Confirm who may decide that.
-12. Existing open cases drop the retired `CURRENCY_PREFERENCE` requirement, and no case needing
+12. An operator may leave retired address facts on the losing profile. Confirm who may decide that.
+13. Existing open cases drop the retired `CURRENCY_PREFERENCE` requirement, and no case needing
     `APPROVAL` or `CONNECTOR_CORRELATION` can complete until they publish. Accept for Launch?
-13. A storefront client Principal permanently loses direct API-key calls, including enrollment
+14. A storefront client Principal permanently loses direct API-key calls, including enrollment
     Actions the edge does not publish. Is a replacement path needed?
 
 Current-user profiles (`GET /storefront/v1/me`):
 
-14. A profile is listed only with `retail.profile.read`. A customer holding, say, only address book
+15. A profile is listed only with `retail.profile.read`. A customer holding, say, only address book
     grants on it is not told its identifier. Accept?
-15. One profile under reconciliation withholds the whole list for that company, including the
+16. One profile under reconciliation withholds the whole list for that company, including the
     customer's unaffected profiles. Accept?
-16. A customer with no portal access in the company is answered 403, indistinguishable from another
+17. A customer with no portal access in the company is answered 403, indistinguishable from another
     seller or Tenant. Should a storefront instead be able to tell "signed in, no profile yet"?
-17. For a profile in an open reconciliation case `/me` answers `PROFILE_RECONCILIATION_REQUIRED`,
+18. For a profile in an open reconciliation case `/me` answers `PROFILE_RECONCILIATION_REQUIRED`,
     while the per-profile routes answer `PROFILE_ACCESS_DENIED` (the owner gate refuses first), although
     the inventory lists the former for the profile read. Which meaning should those routes give?

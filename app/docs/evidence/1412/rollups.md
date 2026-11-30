@@ -43,7 +43,7 @@ handoff (AC-13, AC-14), branch acceptance (AC-15). Published scope changes no do
   PASS.
 - **#1421 — reads and changes.** Anonymous Product list and detail, and the Retail address book and
   profile. No price, availability, consent, preference, invitation or access operation can be used.
-  Rows RD-01–07 and ACT-01–07: two PASS.
+  Rows RD-01–07 and ACT-01–07: one PASS.
 - **#1424 — errors, data protection, takeover.** The mechanisms exist; their composed proof is
   incomplete (RD-08–10, SEC-01–04: no PASS). Takeover by a next team is possible only for the
   published routes and only as development input.
