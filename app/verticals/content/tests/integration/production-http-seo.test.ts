@@ -100,7 +100,106 @@ const seoTenant = Effect.fnUntraced(function* seoTenant() {
   return { ...content, answerOf, history, page, product, wording };
 });
 
+/** The block each of the kinds built around one cannot be without, beside the structure every kind may hold. */
+const OWN_BLOCK = {
+  BANNER: [{ blockId: 'own', headline: 'Zima', type: 'banner' }],
+  COLLECTION: [{ blockId: 'own', label: 'Tip', target: toUrl(LAB_URL), type: 'collectionItem' }],
+  MARKETING_COPY: [{ blockId: 'own', headline: 'Alfa', type: 'marketing' }],
+} as const;
+
+const KINDS = [
+  'PAGE',
+  'ARTICLE',
+  'SERVICE_PAGE',
+  'LEGAL_PAGE',
+  'NAMED_BLOCK',
+  'MARKETING_COPY',
+  'BANNER',
+  'COLLECTION',
+] as const;
+
+const questionBlock = {
+  answer: [words('Celý den.')],
+  blockId: 'how-long',
+  question: QUESTION,
+  type: 'questionAnswer',
+};
+
 describe('Content SEO and provenance inputs over the production HTTP assembly', () => {
+  it.live(
+    '1457-R1/R5 takes search texts, structure, provenance and typed links for every kind, per revision',
+    () =>
+      Effect.gen(function* everyKind() {
+        const content = yield* seoTenant();
+        const { newVariant, page, post, product, publish, save, select } = content;
+        const named = product();
+        const source = { link: { target: toUrl(LAB_URL), text: 'Protokol' }, text: 'Deník' };
+        const answered = yield* Effect.forEach(
+          KINDS,
+          (kind) =>
+            Effect.gen(function* oneKind() {
+              const subject = kind === 'MARKETING_COPY' ? asJson(named) : undefined;
+              const variant = yield* newVariant(kind, subject === undefined ? {} : { subject });
+              const own =
+                kind === 'BANNER' || kind === 'COLLECTION' || kind === 'MARKETING_COPY' ? OWN_BLOCK[kind] : [];
+              const document = {
+                attribution: { author: kind, sources: [source] },
+                blocks: [
+                  { blockId: 'heading', level: 2, text: 'Přehled', type: 'heading' },
+                  {
+                    blockId: 'list',
+                    items: [[linkTo({ productRef: named, type: 'product' }, 'Alfa')]],
+                    type: 'bulletList',
+                  },
+                  ...own,
+                ],
+                seo: { entries: [{ ...entry('description', `Popis ${kind}`), subjects: [named] }] },
+                title: kind,
+              };
+              const revisionId = yield* save(variant, document);
+              yield* publish(variant, revisionId);
+              const useKey = `kind-${kind.toLowerCase().replaceAll('_', '-')}`;
+              const use = subject === undefined ? { useKey } : { subject, useKey };
+              yield* select(variant, use);
+              const answer = yield* page(use);
+
+              // A banner or a collection holds no question and answer; every other kind may.
+              const asking = yield* post(
+                content.editor,
+                'save-revision',
+                asJson({
+                  contentId: variant.contentId,
+                  document: { ...document, blocks: [...document.blocks, questionBlock] },
+                  expectedHeadRevisionId: revisionId,
+                  variantId: variant.variantId,
+                }),
+              );
+              return { answer, asked: asking.status, kind, revisionId };
+            }),
+          { concurrency: 1 },
+        );
+
+        for (const { answer, kind, revisionId } of answered) {
+          expect(answer).toMatchObject({
+            attribution: { author: kind, sources: [{ link: { text: 'Protokol' }, text: 'Deník' }] },
+            kind,
+            language: 'cs',
+            revisionRef: { resourceId: revisionId },
+            seo: { entries: [{ field: 'description', subjects: [named], text: `Popis ${kind}` }] },
+          });
+          expect(answer.blocks.slice(0, 2)).toMatchObject([
+            { text: 'Přehled', type: 'heading' },
+            { items: [[{ link: { target: { productRef: named, type: 'product' }, text: 'Alfa' } }]] },
+          ]);
+        }
+        expect(answered.filter(({ asked }) => asked !== 200).map(({ asked, kind }) => [kind, asked])).toEqual([
+          ['BANNER', 422],
+          ['COLLECTION', 422],
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
   it.live(
     '1457-S01/S04/S05/S11/R1/R4 answers the Czech SEO texts of the exact revision and decides nothing from them',
     () =>
