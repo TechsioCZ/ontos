@@ -4,11 +4,13 @@ import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
-import { Clock, Config, Context, Effect, Layer, Option, Ref, Result, Schema } from 'effect';
+import { Clock, Config, Context, DateTime, Effect, Layer, Match, Option, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient, FetchHttpClient } from 'effect/http';
 
 import { SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
+import { SymmyCatalogPricingInventoryIntentSchema } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
+import { priceOperation } from '../persistence/symmy-price-list-plan.ts';
 import type {
   SymmyExecutionJob,
   SymmyExecutionOutcome,
@@ -50,6 +52,8 @@ const submitWorkloadKey = 'integration.symmy-admit';
  * the 30 second lease an attempt of the earlier one holds its effect for.
  */
 const membershipOrderWaitMs = 30_000;
+// One minute inside the worker's Core maxDeferralMs, which is checked at settlement time.
+const maximumPriceWaitMs = 86_400_000;
 const sameEffect = Schema.toEquivalence(SymmyPinnedEffectSchema);
 const sameOperation = (left: SymmyEffectAdapter['operation'], right: SymmyEffectAdapter['operation']) =>
   left.moduleId === right.moduleId &&
@@ -471,6 +475,49 @@ const recordExecutionFailure = Effect.fn('SymmyJobWorker.recordExecutionFailure'
   return yield* error;
 });
 
+const hasOwnerAttempt = (saved: SymmyExecutionJob['effects'][number]): boolean => {
+  const { effect } = saved;
+  return (
+    effect.executorPrincipalId !== undefined ||
+    effect.executorBindingIncarnation !== undefined ||
+    effect.originalInvocationId !== undefined ||
+    effect.originalInvocationStatus !== undefined ||
+    effect.requestHash !== undefined ||
+    effect.authContextRef !== undefined ||
+    Option.isSome(saved.ownerExecutorPrincipalId ?? Option.none()) ||
+    Option.isSome(saved.ownerInvocationId ?? Option.none()) ||
+    Option.isSome(saved.ownerRequestHash ?? Option.none()) ||
+    Option.isSome(saved.ownerAuthContextRef ?? Option.none()) ||
+    Option.isSome(saved.ownerReceipt ?? Option.none()) ||
+    Option.isSome(saved.resolvedEffect ?? Option.none())
+  );
+};
+
+const priceInstantMillis = (effectiveFrom: string) => DateTime.toEpochMillis(DateTime.makeUnsafe(effectiveFrom));
+
+const futureInitialPrice = (saved: SymmyExecutionJob['effects'][number]): number | null => {
+  const { effect } = saved;
+  if (
+    saved.state !== 'planned' ||
+    Option.isSome(saved.outcome) ||
+    !sameOperation(effect.ref.operation, priceOperation) ||
+    hasOwnerAttempt(saved) ||
+    !Schema.is(SymmyCatalogPricingInventoryIntentSchema)(effect.intent)
+  ) {
+    return null;
+  }
+  return Match.value(effect.intent).pipe(
+    Match.tag('PriceDefine', 'PriceDefineFromGroupEffect', ({ payload }) => priceInstantMillis(payload.effectiveFrom)),
+    Match.tag('CatalogProductDependentEffect', ({ request }) =>
+      Match.value(request).pipe(
+        Match.tag('DefinePrice', ({ payload }) => priceInstantMillis(payload.effectiveFrom)),
+        Match.orElse(() => null),
+      ),
+    ),
+    Match.orElse(() => null),
+  );
+};
+
 const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* process(
   context: OutboxWorkerHandlerContext,
   job: SymmyExecutionJob,
@@ -493,6 +540,10 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
   );
   if (!dependencyRejected) {
     yield* adapterFor(saved.effect);
+    const due = futureInitialPrice(saved);
+    if (due !== null && due > (yield* Clock.currentTimeMillis)) {
+      return { wakeAtMs: due };
+    }
   }
   const crypto = yield* SecureRandom.SecureRandom;
   const claimToken = yield* crypto.uuidV4();
@@ -626,10 +677,11 @@ interface ExecutionWave {
   readonly current: SymmyExecutionJob;
   readonly done: boolean;
   readonly firstFailure: Option.Option<SymmyJobWorkerError>;
+  readonly priceWakeAtMs: number | null;
   /** A membership waits for an earlier order of its lineage. */
   readonly waiting: boolean;
 }
-type WaveProgress = Pick<ExecutionWave, 'firstFailure' | 'waiting'>;
+type WaveProgress = Pick<ExecutionWave, 'firstFailure' | 'waiting' | 'priceWakeAtMs'>;
 const executeReadyEffect = Effect.fn('SymmyJobWorker.executeReadyEffect')(function* ready(
   context: OutboxWorkerHandlerContext,
   current: SymmyExecutionJob,
@@ -642,7 +694,15 @@ const executeReadyEffect = Effect.fn('SymmyJobWorker.executeReadyEffect')(functi
         ...progress,
         firstFailure: Option.orElse(progress.firstFailure, () => Option.some(error)),
       }),
-      onSuccess: (outcome): WaveProgress => (outcome === 'waiting' ? { ...progress, waiting: true } : progress),
+      onSuccess: (outcome): WaveProgress => {
+        if (outcome === 'waiting') {
+          return { ...progress, waiting: true };
+        }
+        if (outcome !== undefined) {
+          return { ...progress, priceWakeAtMs: Math.min(progress.priceWakeAtMs ?? Infinity, outcome.wakeAtMs) };
+        }
+        return progress;
+      },
     }),
   );
 });
@@ -665,7 +725,11 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   }
   const progress = yield* Effect.reduce(
     ready,
-    (): WaveProgress => ({ firstFailure: state.firstFailure, waiting: state.waiting }),
+    (): WaveProgress => ({
+      firstFailure: state.firstFailure,
+      priceWakeAtMs: state.priceWakeAtMs,
+      waiting: state.waiting,
+    }),
     (soFar, saved) => executeReadyEffect(context, state.current, soFar, saved),
   );
   const persistence = yield* SymmyJobExecutionPersistence;
@@ -676,10 +740,16 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   if (Result.isFailure(loaded)) {
     // A membership waiting for an earlier order keeps its deferral even when the refresh fails: the job ends this
     // delivery on what it last read, which still holds the waiting effect, so the wake is never lost.
-    if (!progress.waiting) {
+    if (!progress.waiting && progress.priceWakeAtMs === null) {
       return yield* loaded.failure;
     }
-    return { ...state, ...progress, attempted, done: true };
+    return {
+      ...state,
+      ...progress,
+      attempted,
+      done: true,
+      firstFailure: Option.orElse(progress.firstFailure, () => Option.some(loaded.failure)),
+    };
   }
   const refreshed = loaded.success;
   if (Option.isNone(refreshed) || !validJob(refreshed.value, context)) {
@@ -712,6 +782,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
       current: job.value,
       done: false,
       firstFailure: Option.none<SymmyJobWorkerError>(),
+      priceWakeAtMs: null,
       waiting: false,
     }),
     (state) => executeWave(context, payload.jobId, state),
@@ -720,9 +791,14 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   // the delivery is deferred, as for a notification not yet due, and spends none of its retry budget, so a sibling
   // that fails on the last attempt cannot leave the waiting membership without a wake. The claim bounds the wait and
   // then refuses the membership for good, after which a failure counts again.
-  if (final.waiting && final.current.effects.some(({ state }) => state !== 'settled')) {
+  if (
+    (final.waiting || final.priceWakeAtMs !== null) &&
+    final.current.effects.some(({ state }) => state !== 'settled')
+  ) {
     const now = yield* Clock.currentTimeMillis;
-    return yield* new OutboxWorkerDeferred({ wakeAtMs: now + membershipOrderWaitMs });
+    const retryWake = final.waiting || Option.isSome(final.firstFailure) ? now + membershipOrderWaitMs : Infinity;
+    const priceWake = final.priceWakeAtMs === null ? Infinity : Math.max(now + 1000, final.priceWakeAtMs);
+    return yield* new OutboxWorkerDeferred({ wakeAtMs: Math.min(retryWake, priceWake, now + maximumPriceWaitMs) });
   }
   if (Option.isSome(final.firstFailure)) {
     return yield* final.firstFailure.value;

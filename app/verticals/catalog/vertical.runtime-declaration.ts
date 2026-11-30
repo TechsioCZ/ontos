@@ -47,6 +47,7 @@ import { ChangeVariantRecoveryApi } from './shared/apis/change-variant-recovery.
 import { ColorCurrentApi } from './shared/apis/color-current.ts';
 import { ColorHistoryApi } from './shared/apis/color-history.ts';
 import { confirmGtinAction } from './src/actions/confirm-gtin.action.ts';
+import { ConfirmGtinActionApi } from './shared/apis/confirm-gtin-action.ts';
 import { ConfirmGtinRecoveryApi } from './shared/apis/confirm-gtin-recovery.ts';
 import { confirmVariantCombinationAction } from './src/actions/confirm-variant-combination.action.ts';
 import { ConfirmVariantCombinationActionApi } from './shared/apis/confirm-variant-combination-action.ts';
@@ -225,6 +226,8 @@ import { quantityPreparationRead } from './src/api/quantity-preparation.read.ts'
 import { quantityBasisCompatibilityRead } from './src/api/quantity-basis-compatibility.read.ts';
 import { pricingPurposeEquivalenceRead } from './src/api/pricing-purpose-equivalence.read.ts';
 import { productVariantSnapshotRead } from './src/api/product-variant-snapshot.read.ts';
+import { confirmGtinRecoveryRead } from './src/api/confirm-gtin-recovery.read.ts';
+import { gtinCurrentRead } from './src/api/gtin-current.read.ts';
 import { catalogDocumentCurrentRead } from './src/api/catalog-document-current.read.ts';
 import { manufacturerRelationCurrentRead } from './src/api/manufacturer-relation-current.read.ts';
 import { assortmentProductClassificationV1Read } from './src/api/assortment-product-classification-v1.read.ts';
@@ -401,6 +404,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'change-variant-recovery': ChangeVariantRecoveryApi,
       'color-current': ColorCurrentApi,
       'color-history': ColorHistoryApi,
+      'confirm-gtin-action': ConfirmGtinActionApi,
       'confirm-gtin-recovery': ConfirmGtinRecoveryApi,
       'confirm-variant-combination-action': ConfirmVariantCombinationActionApi,
       'confirm-variant-combination-recovery': ConfirmVariantCombinationRecoveryApi,
@@ -513,6 +517,13 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
     },
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      { apiKey: 'confirm-gtin-action', operationKey: 'confirmGtinAction.execute', registration: confirmGtinAction },
+      {
+        apiKey: 'confirm-gtin-recovery',
+        operationKey: 'confirmGtinRecovery.execute',
+        registration: confirmGtinRecoveryRead,
+      },
+      { apiKey: 'gtin-current', operationKey: 'gtinCurrent.execute', registration: gtinCurrentRead },
       {
         apiKey: 'add-product-category-assignment-action',
         operationKey: 'addProductCategoryAssignmentAction.execute',
@@ -779,6 +790,8 @@ export const catalogRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     quantityBasisCompatibilityRead,
     pricingPurposeEquivalenceRead,
     productVariantSnapshotRead,
+    confirmGtinRecoveryRead,
+    gtinCurrentRead,
     manufacturerRelationCurrentRead,
     catalogDocumentCurrentRead,
     assortmentProductClassificationV1Read,

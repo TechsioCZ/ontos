@@ -12,6 +12,9 @@ import { updateProductRecoveryRead } from '../../src/api/update-product-recovery
 import { correctProductRecoveryRead } from '../../src/api/correct-product-recovery.read.ts';
 import { addProductCategoryAssignmentRecoveryRead } from '../../src/api/add-product-category-assignment-recovery.read.ts';
 import { addProductCategoryAssignmentAction } from '../../src/actions/add-product-category-assignment.action.ts';
+import { confirmGtinAction } from '../../src/actions/confirm-gtin.action.ts';
+import { confirmGtinRecoveryRead } from '../../src/api/confirm-gtin-recovery.read.ts';
+import { gtinCurrentRead } from '../../src/api/gtin-current.read.ts';
 
 /**
  * The workload carrier the manifest publishes for an operation that admits workloads: its access declaration and
@@ -35,6 +38,9 @@ describe('Catalog owner-authored dependency contracts', () => {
   it('publishes the native owner operations required by Product integration and Assortment', () => {
     const safe = extractVerticalRuntimeSafeDescriptors(catalogRegistration);
     for (const [apiKey, operationKey, registration] of [
+      ['confirm-gtin-action', 'confirmGtinAction.execute', confirmGtinAction],
+      ['confirm-gtin-recovery', 'confirmGtinRecovery.execute', confirmGtinRecoveryRead],
+      ['gtin-current', 'gtinCurrent.execute', gtinCurrentRead],
       [
         'add-product-category-assignment-action',
         'addProductCategoryAssignmentAction.execute',
@@ -126,7 +132,7 @@ describe('Catalog owner-authored dependency contracts', () => {
   it('validates all actual consumer registrations and publishes only safe own provider claims', () => {
     const safe = extractVerticalRuntimeSafeDescriptors(catalogRegistration);
     expect(safe.requirements).toEqual(catalogManifest.requirements);
-    expect(safe.operationContracts).toHaveLength(32);
+    expect(safe.operationContracts).toHaveLength(35);
     expect(safe.operationContracts).toEqual(
       expect.arrayContaining(
         [
