@@ -10,7 +10,7 @@ import { fixtureRecovery } from '../unit/support/catalog-fixtures.ts';
 import { privacyIndeterminate, privacyNotAllowed, privacyUnavailable } from '../unit/support/privacy-fixtures.ts';
 import { unusable } from '../unit/support/recipient-fixtures.ts';
 import { diagnostics, rendered } from '../support/diagnostics.ts';
-import { assetRef, LINK_CANARY } from '../support/document-owner-double.ts';
+import { assetRef, LINK_CANARY, openLinkOf } from '../support/document-owner-double.ts';
 import { activateDocumentText, documentType, documentWorld, LINK_SLOT } from '../support/document-world.spec.ts';
 import { historyOf, intentIdAt } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
@@ -22,10 +22,10 @@ import {
 } from '../support/intake-fixtures.ts';
 import { decided, ownerAnswers, privacyAnswers } from '../support/intake-world.ts';
 import { nativeServices } from '../support/persistence.fixture.ts';
-import { answers, attemptsOf, kindOf, stepWith, stopsOf } from '../support/recovery-world.ts';
+import { answers, attemptsOf, kindOf, recoveriesOf, stepWith, stopsOf } from '../support/recovery-world.ts';
 
 /**
- * [#1666 #1667] The document through the handoff, on native PostgreSQL as the runtime role and through the real step
+ * [#1666 #1667 #1669] The document through the handoff, on native PostgreSQL as the runtime role and through the real step
  * and routines. The document owner (no owner publishes one), the source release, the recipient and Privacy owners and the
  * Messaging Adapter are LABELLED doubles: these tests prove what Communications asks, pins, hands over, stores and stops,
  * never that a real Media Asset is stored or authorized or that any message reaches a mailbox.
@@ -296,6 +296,112 @@ describe('a disclosure needs every owner now, and each refusal keeps its own rea
       expect(processed.map(kindOf).toSorted()).toEqual(['HANDED_OFF', 'STOPPED']);
       expect(processed.flatMap(reasonsOf)).toEqual(['DOCUMENT_OWNER_FORBIDDEN:true']);
       expect(handoff.calls.map(({ recipientRef }) => recipientRef.resourceId)).toEqual(['customer-1']);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+/** What changes between a refused first attempt and its approved retry, and why the retry then stops. */
+const RETRY_CHANGES: readonly (readonly [string, (world: World) => Effect.Effect<void>, string, boolean])[] = [
+  [
+    'the owner now names another Asset',
+    (world) =>
+      Effect.sync(() => {
+        world.documents.assign('doc-1', assetRef('asset-2'));
+      }),
+    'DOCUMENT_PIN_NOT_CURRENT',
+    true,
+  ],
+  [
+    'the owner no longer permits it',
+    (world) =>
+      Effect.sync(() => {
+        world.documents.assign('doc-1', assetRef('asset-1'), { disclosure: 'FORBIDDEN' });
+      }),
+    'DOCUMENT_OWNER_FORBIDDEN',
+    true,
+  ],
+  [
+    'the content is not available',
+    (world) =>
+      Effect.sync(() => {
+        world.documents.assign('doc-1', assetRef('asset-1'), { media: 'UNAVAILABLE' });
+      }),
+    'DOCUMENT_MEDIA_UNAVAILABLE',
+    false,
+  ],
+  [
+    'the owner prepares no link',
+    (world) =>
+      Effect.sync(() => {
+        world.documents.assign('doc-1', assetRef('asset-1'), { link: 'NONE' });
+      }),
+    'DOCUMENT_OWNER_UNAVAILABLE',
+    false,
+  ],
+  [
+    'Privacy now prohibits',
+    (world) =>
+      Effect.sync(() => {
+        world.privacy.answers.set('customer-1', privacyNotAllowed());
+      }),
+    'PRIVACY_NOT_ALLOWED',
+    true,
+  ],
+];
+
+describe('a Technical Retry keeps the original document and asks everything again (#1669)', () => {
+  it.live(
+    'proven non-acceptance with an approved rule: the same pin and text, and a link prepared for this attempt',
+    () =>
+      Effect.gen(function* retried() {
+        const world = yield* worldWith([recoverable()]);
+        const handoff = refusedThenAccepted();
+        const { intentId } = yield* decideWith(world);
+        yield* stepWith(world, handoff, intentId);
+        const pinsAfterFirst = yield* pinsOf(world, intentId);
+        expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('HANDED_OFF');
+        const [first, second] = yield* attemptsOf(world, intentId);
+        expect(world.documents.queries.map(({ attemptId }) => attemptId)).toEqual([
+          first?.attemptId,
+          second?.attemptId,
+        ]);
+        expect(bodyOf(handoff, 1)).toBe(
+          bodyOf(handoff, 0).replaceAll(first?.attemptId ?? 'none', second?.attemptId ?? 'none'),
+        );
+        expect(bodyOf(handoff, 1)).toContain(openLinkOf('asset-1', second?.attemptId ?? 'none'));
+        expect(handoff.calls[1]?.documents).toEqual(handoff.calls[0]?.documents);
+        expect(yield* pinsOf(world, intentId)).toEqual(pinsAfterFirst);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live.each(RETRY_CHANGES)('%s: no further disclosure, and the earlier answer stays', ([, change, code, proven]) =>
+    Effect.gen(function* stopped() {
+      const world = yield* worldWith([recoverable()]);
+      const handoff = refusedThenAccepted();
+      const { intentId } = yield* decideWith(world);
+      yield* stepWith(world, handoff, intentId);
+      const history = yield* attemptsOf(world, intentId);
+      const pins = yield* pinsOf(world, intentId);
+      yield* change(world);
+      expect(reasonsOf(yield* stepWith(world, handoff, intentId))).toEqual([`${code}:${String(proven)}`]);
+      expect(handoff.calls).toHaveLength(1);
+      expect(yield* attemptsOf(world, intentId)).toEqual(history);
+      expect(yield* pinsOf(world, intentId)).toEqual(pins);
+      expect(yield* recoveriesOf(world, intentId)).toMatchObject([{ proven }]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('an unknown outcome is never sent again, and no document is asked for', () =>
+    Effect.gen(function* unknown() {
+      const world = yield* worldWith([recoverable()]);
+      const handoff = handoffDouble(answers.timeout);
+      const { intentId } = yield* decideWith(world);
+      yield* stepWith(world, handoff, intentId);
+      world.documents.assign('doc-1', assetRef('asset-2'));
+      expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+      expect(handoff.calls).toHaveLength(1);
+      expect(world.documents.asked).toHaveLength(1);
+      expect(yield* pinsOf(world, intentId)).toMatchObject([{ assetId: 'asset-1' }]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
