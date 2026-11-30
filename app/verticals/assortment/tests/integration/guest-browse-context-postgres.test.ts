@@ -43,8 +43,8 @@ it.live('issues one immutable context per verified fact set, isolated by Tenant 
         ],
         { concurrency: 1 },
       );
-      const fixture = guestVisibilityFixture({ admin, runtime });
-      const otherSeller = guestVisibilityFixture({ admin, runtime });
+      const fixture = guestVisibilityFixture({ runtime });
+      const otherSeller = guestVisibilityFixture({ runtime });
       const stored = (tenantId: string) =>
         admin
           .execute<{ readonly contexts: number }>(

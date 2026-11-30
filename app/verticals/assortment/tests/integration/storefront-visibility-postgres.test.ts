@@ -18,7 +18,7 @@ import { runStorefrontProductVisibility } from '../../src/api/storefront-product
 import { AssortmentGuestPurchaseContextSchema } from '../../shared/domain/decision-contracts.ts';
 import { readAssortmentGuestVisibilityCandidatesV1 } from '../../src/services/guest-visibility-candidates.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
-import type { GuestVisibilityDatabases, GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import type { GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import { ownerWorld, visibilityContext } from '../support/storefront-visibility-owners.ts';
 import type {
   CatalogProductFact,
@@ -40,7 +40,10 @@ const connections = Effect.gen(function* storefrontVisibilityDatabases() {
 
 const productId = () => Schema.decodeSync(StorefrontVisibilityProductIdSchema)(randomUUID());
 
-const evidenceRows = (databases: GuestVisibilityDatabases, fixture: GuestVisibilityFixture) =>
+/** The ledger is read with the administrative login: the runtime role holds no privilege on it. */
+type Databases = Effect.Success<typeof connections>;
+
+const evidenceRows = (databases: Databases, fixture: GuestVisibilityFixture) =>
   databases.admin
     .execute<{ readonly outcome: string; readonly product: string; readonly sets: string }>(
       sql`select outcome, request_json #>> '{productRef,resourceId}' as product,
@@ -204,7 +207,7 @@ it.live('applies CATEGORY rules only to a classification Catalog can prove', () 
 );
 
 /** Everything the ledger holds for one Tenant, as stored. */
-const ledger = (databases: GuestVisibilityDatabases, fixture: GuestVisibilityFixture) =>
+const ledger = (databases: Databases, fixture: GuestVisibilityFixture) =>
   databases.admin
     .execute<{ readonly record: string }>(
       sql`select to_jsonb(evidence)::text as record from assortment.assortment_decision_evidence as evidence

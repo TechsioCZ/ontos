@@ -126,12 +126,11 @@ it.live(
   () =>
     Effect.scoped(
       Effect.gen(function* policyAdministrationPersistenceAcceptance() {
-        const { admin: adminClient } = yield* testDatabaseClients;
+        const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
         const admin = yield* makeTestDatabaseFromClient(adminClient, assortmentRelations);
-        // The owner service is exercised through an administrative test connection because
-        // this lane verifies the owner transaction's persistence semantics. Runtime-role
-        // capabilities remain covered by the owner database-security verifier.
-        const ownerDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+        // The owner service writes and reads as the application does, under the runtime role through its owner
+        // routines. The administrative connection only inspects and removes the stored rows.
+        const ownerDatabase = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
 
         const cleanup = () =>
           admin.transaction((transaction) =>
@@ -180,13 +179,11 @@ it.live(
         );
         expect(createdRule.created).toBe(true);
         expect(createdRule.initialRevisionNumber).toBe(1);
-        const storedSelectorOwner = yield* runScoped(ownerDatabase, (transaction) =>
-          transaction
-            .select({ ownerModuleId: ruleRevisions.selectorTargetOwnerModuleId })
-            .from(ruleRevisions)
-            .where(eq(ruleRevisions.ruleRevisionId, createdRule.initialRuleRevisionId))
-            .limit(1),
-        );
+        const storedSelectorOwner = yield* admin
+          .select({ ownerModuleId: ruleRevisions.selectorTargetOwnerModuleId })
+          .from(ruleRevisions)
+          .where(eq(ruleRevisions.ruleRevisionId, createdRule.initialRuleRevisionId))
+          .limit(1);
         expect(storedSelectorOwner[0]?.ownerModuleId).toBe('commerce.catalog');
 
         const replayedRule = Schema.decodeUnknownSync(CreateRulePersistenceSuccessSchema)(

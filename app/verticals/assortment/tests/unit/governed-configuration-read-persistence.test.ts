@@ -9,6 +9,8 @@ import {
   assortmentConfigurationReadSourceForScope,
 } from '../../src/services/governed-configuration-read.service.ts';
 import { readConfiguration } from '../../src/api/configuration.read.ts';
+import { policyRoutineRow } from '../support/policy-record-rows.ts';
+import type { TestPolicyRow } from '../support/policy-record-rows.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '30000000-0000-4000-8000-000000000001';
@@ -36,14 +38,24 @@ const query = <Rows extends readonly object[]>(rows: Rows | Effect.Effect<Rows, 
   effect.where = () => effect;
   return effect;
 };
-const transaction = (selects: readonly (readonly object[] | Effect.Effect<readonly object[], unknown>)[]) => {
+const transaction = (
+  selects: readonly (readonly TestPolicyRow[] | Effect.Effect<readonly TestPolicyRow[], unknown>)[],
+) => {
   let index = 0;
+  const answerNext = () => {
+    const current = index;
+    index += 1;
+    return selects[current] ?? [];
+  };
   return {
-    select: () => {
-      const current = index;
-      index += 1;
-      return query(selects[current] ?? []);
+    // Rules, Revisions and Bindings answer through owner routines, Boundaries through selects, in one stated order.
+    invoke: () => {
+      const rows = answerNext();
+      return (Effect.isEffect(rows) ? rows : Effect.succeed(rows)).pipe(
+        Effect.map((found) => found.map(policyRoutineRow)),
+      );
     },
+    select: () => query(answerNext()),
   } as unknown as ScopedTransactionExecutor;
 };
 
@@ -93,7 +105,7 @@ const boundaryRow = {
 
 it.effect('loads each exact configuration resource and only its lifecycle evidence', () =>
   Effect.gen(function* exactConfigurationRows() {
-    const source = assortmentConfigurationReadSourceForScope(transaction([[stableRow], [{ retiredAt: at }]]), scope);
+    const source = assortmentConfigurationReadSourceForScope(transaction([[stableRow], [{ effectiveAt: at }]]), scope);
     const rule = yield* source.resolve(
       Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
         resource: resource('commerce.assortment.stable-rule', 'stable-rule-1'),
@@ -110,7 +122,7 @@ it.effect('loads each exact configuration resource and only its lifecycle eviden
     expect(revision.configuration.kind).toStrictEqual('REVISION');
 
     const binding = yield* assortmentConfigurationReadSourceForScope(
-      transaction([[bindingRow], [revisionRow], [{ effectiveTo: at }]]),
+      transaction([[bindingRow], [revisionRow], [{ effectiveAt: at }]]),
       scope,
     ).resolve(resource('commerce.assortment.applicability-binding', 'binding-1'), scope);
     expect(binding.configuration.kind).toStrictEqual('BINDING');

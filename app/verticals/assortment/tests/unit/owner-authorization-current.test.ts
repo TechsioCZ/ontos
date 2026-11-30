@@ -15,6 +15,8 @@ import {
   assortmentOwnerAuthorizationOverlay,
 } from '../../src/services/assortment-currentness.ts';
 import type { AssortmentCurrentnessTarget } from '../../src/services/assortment-currentness.ts';
+import { policyRoutineRow } from '../support/policy-record-rows.ts';
+import type { TestPolicyRow } from '../support/policy-record-rows.ts';
 import { historicalOwnerTarget } from '../../../../packages/core-runtime/tests/support/historical-owner-targets.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -63,15 +65,25 @@ const query = <Rows extends readonly object[]>(rows: Rows | Effect.Effect<Rows, 
   effect.where = () => effect;
   return effect;
 };
-const transaction = (selects: readonly (readonly object[] | Effect.Effect<readonly object[], unknown>)[]) => {
+const transaction = (
+  selects: readonly (readonly TestPolicyRow[] | Effect.Effect<readonly TestPolicyRow[], unknown>)[],
+) => {
   let index = 0;
+  const answerNext = () => {
+    const current = index;
+    index += 1;
+    return selects[current] ?? [];
+  };
   return {
-    scope: { legalEntityId, tenantId },
-    select: () => {
-      const current = index;
-      index += 1;
-      return query(selects[current] ?? []);
+    // Rules, Revisions and Bindings answer through owner routines, Boundaries through selects, in one stated order.
+    invoke: () => {
+      const rows = answerNext();
+      return (Effect.isEffect(rows) ? rows : Effect.succeed(rows)).pipe(
+        Effect.map((found) => found.map(policyRoutineRow)),
+      );
     },
+    scope: { legalEntityId, tenantId },
+    select: () => query(answerNext()),
   } as unknown as ScopedTransactionExecutor;
 };
 
@@ -112,7 +124,7 @@ it.effect('proves a current self-contained stable Rule and ALL revision target',
 it.effect('evaluates Rule retirement at the trusted operation time', () =>
   Effect.gen(function* retirementTime() {
     const futureRetirement = yield* assortmentAuthorizationCurrentForTransaction(
-      transaction([[stableRule], [{ retiredAt: futureAt }]]),
+      transaction([[stableRule], [{ effectiveAt: futureAt }]]),
     ).assess({
       operationAt,
       scope,
@@ -125,7 +137,7 @@ it.effect('evaluates Rule retirement at the trusted operation time', () =>
     expect(futureRetirement.status).toBe('CURRENT');
 
     const effectiveRetirement = yield* assortmentAuthorizationCurrentForTransaction(
-      transaction([[stableRule], [{ retiredAt: futureAt }]]),
+      transaction([[stableRule], [{ effectiveAt: futureAt }]]),
     ).assess({
       operationAt: afterFutureAt,
       scope,
@@ -252,12 +264,12 @@ it.effect('evaluates Binding intervals while preserving foreign failure for acti
       mode: 'end',
     } as const;
     const ended = yield* assortmentAuthorizationCurrentForTransaction(
-      transaction([[binding], [revision], [{ effectiveTo: futureAt }]]),
+      transaction([[binding], [revision], [{ effectiveAt: futureAt }]]),
     ).assess({ operationAt, scope, target });
     expect(ended).toEqual({ reason: 'foreign_currentness_unavailable', status: 'UNAVAILABLE' });
 
     const effectiveEnd = yield* assortmentAuthorizationCurrentForTransaction(
-      transaction([[binding], [revision], [{ effectiveTo: futureAt }]]),
+      transaction([[binding], [revision], [{ effectiveAt: futureAt }]]),
     ).assess({ operationAt: afterFutureAt, scope, target });
     expect(effectiveEnd).toEqual({ reason: 'resource_ended', status: 'NOT_CURRENT' });
 
@@ -400,13 +412,13 @@ it.effect('uses Core operationAt for retired Rule denial and permits a not-yet-e
   Effect.gen(function* overlayTrustedTime() {
     expect(
       yield* assortmentOwnerAuthorizationOverlay.authorize(
-        transaction([[stableRule], [{ retiredAt: futureAt }]]),
+        transaction([[stableRule], [{ effectiveAt: futureAt }]]),
         ownerInput(revisionTarget),
       ),
     ).toBe('allowed');
     expect(
       yield* assortmentOwnerAuthorizationOverlay.authorize(
-        transaction([[stableRule], [{ retiredAt: futureAt }]]),
+        transaction([[stableRule], [{ effectiveAt: futureAt }]]),
         ownerInput(revisionTarget, { operationAt: afterFutureAt }),
       ),
     ).toBe('denied');

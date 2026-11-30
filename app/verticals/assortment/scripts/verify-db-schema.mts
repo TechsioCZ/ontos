@@ -37,12 +37,26 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
   readonly table_count: number;
 }
 
-/** The owner routines the runtime role reaches policy, browse contexts and Decision Evidence through. */
+/** Every owner routine the runtime role may execute, by exact signature. */
 const runtimeRoutines = [
   'lock_decision_set_fence(uuid)',
-  'read_guest_visibility_candidates(uuid,uuid,jsonb)',
-  'record_guest_browse_context(uuid,uuid,jsonb)',
-  'record_guest_visibility_decision_evidence(uuid,uuid,jsonb)',
+  ...[
+    'read_guest_visibility_candidates',
+    'record_guest_browse_context',
+    'record_guest_visibility_decision_evidence',
+    'find_policy_binding',
+    'find_policy_binding_end',
+    'append_policy_binding',
+    'append_policy_binding_end',
+  ].map((name) => `${name}(uuid,uuid,jsonb)`),
+  ...[
+    'find_policy_stable_rule',
+    'find_policy_rule_revision',
+    'find_policy_rule_retirement',
+    'append_policy_stable_rule',
+    'append_policy_rule_revision',
+    'append_policy_rule_retirement',
+  ].map((name) => `${name}(uuid,jsonb)`),
 ].map((signature) => `${ASSORTMENT_SCHEMA_NAME}.${signature}`);
 
 const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
