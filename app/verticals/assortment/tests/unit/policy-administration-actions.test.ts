@@ -469,12 +469,57 @@ it('resolves replacement as one conjunctive Current question naming both the liv
     },
     kind: 'assortment_binding',
     mode: 'replace',
+    reach: 'SHOP_WIDE',
     ruleRevision: {
       moduleId: 'commerce.assortment',
       resourceId: replacePayload.proposedRuleRevisionRef.sourceRef.resourceId,
       resourceType: 'commerce.assortment.rule-revision',
     },
   });
+});
+
+const referenceOf = (moduleId: string, resourceType: string) => ({
+  moduleId,
+  resourceId: '50000000-0000-4000-8000-000000000001',
+  resourceType,
+  tenantId,
+});
+
+/** The reach a proposed Binding of this audience and Commercial Scope states to the owner Current question. */
+const reachOf = <Audience, CommercialScope>(audience: Audience, commercialScope: CommercialScope) => {
+  const target = createBindingCurrentnessTarget(
+    Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+      audience,
+      commercialScope,
+      effectiveFrom: '2026-09-22T12:00:00.000Z',
+      provenanceRef: 'test:binding-reach',
+      reason: 'State the reach',
+      ruleRevisionRef: revisionRef,
+    }),
+    scope,
+  );
+  return target.kind === 'assortment_binding' && target.mode === 'create' ? target.reach : undefined;
+};
+
+it('states a whole-shop reach only for the unnarrowed SHARED audience of the B2C channel', () => {
+  const marketRef = referenceOf('commerce.market-catalog', 'commerce.market-catalog.market');
+  const storefrontRef = referenceOf(
+    'commerce.storefront-registry',
+    'commerce.storefront-registry.storefront-application',
+  );
+  const shopWide = { channelRef, sellingLegalEntityRef };
+  const group = {
+    groupRef: referenceOf('commerce.customer-context', 'commerce.customer-context.customer-group'),
+    kind: 'COMMERCE_CUSTOMER_GROUP',
+  };
+
+  expect(reachOf({ kind: 'SHARED' }, shopWide)).toBe('SHOP_WIDE');
+  expect([
+    reachOf(group, shopWide),
+    reachOf({ kind: 'SHARED' }, { ...shopWide, channelRef: { ...channelRef, resourceId: 'B2B' } }),
+    reachOf({ kind: 'SHARED' }, { ...shopWide, commerceMarketRef: marketRef }),
+    reachOf({ kind: 'SHARED' }, { ...shopWide, storefrontRef }),
+  ]).toEqual(['OTHER', 'OTHER', 'OTHER', 'OTHER']);
 });
 
 it('rejects a cross-tenant Binding target before authorization can use it', () => {

@@ -288,94 +288,138 @@ it.live('configures and revokes anonymous visibility through the Actions, their 
 );
 
 /*
- * The owner Current overlay the deployment composes cannot yet prove Catalog, Market or Storefront references, so it
- * refuses most of these commands whatever the database allows. This pins that boundary as it stands.
+ * The same Actions under the owner Current overlay the deployment composes. What staff publish here needs no other
+ * owner, so the overlay has no fixture check and no HTTP client; everything outside it is refused and stores nothing.
  */
-it.live('reaches only the self-contained commands under the deployed owner Current question', () =>
+it.live('publishes and revokes shop-wide visibility under the deployed owner Current question', () =>
   Effect.scoped(
     Effect.gen(function* deployedOwnerOverlay() {
-      const { bindingPayload, fixture, request, rulePayload, under } = yield* policyTenant();
-      const seeding = yield* under(allowOwnerAuthorizationOverlay);
-      const deployed = yield* under(assortmentOwnerAuthorizationOverlay);
-      const rule = yield* seeding.runtime
-        .runAction({
-          ...request(false),
-          payload: rulePayload('ALLOW', 'deployed.overlay'),
-          registration: createRuleAction,
-        })
-        .pipe(Effect.provideContext(seeding.context));
-      const binding = yield* seeding.runtime
-        .runAction({
-          ...request(true),
-          payload: bindingPayload(rule.initialRuleRevisionRef),
-          registration: createApplicabilityBindingAction,
-        })
-        .pipe(Effect.provideContext(seeding.context));
+      const { bindingPayload, commercialScope, fixture, ref, request, rulePayload, under } = yield* policyTenant();
+      const { context, runtime } = yield* under(assortmentOwnerAuthorizationOverlay);
+      const createRule = <Payload>(payload: Payload) =>
+        runtime
+          .runAction({ ...request(false), payload, registration: createRuleAction })
+          .pipe(Effect.provideContext(context));
+      const bind = <Payload>(payload: Payload) =>
+        runtime
+          .runAction({ ...request(true), payload, registration: createApplicabilityBindingAction })
+          .pipe(Effect.provideContext(context));
+      const end = <Reference>(applicabilityBindingRef: Reference, ruleRevisionId: string) =>
+        runtime
+          .runAction({
+            ...request(true),
+            payload: {
+              ...attribution,
+              applicabilityBindingRef,
+              effectiveAt: '2020-02-01T00:00:00.000Z',
+              expectedBasisFingerprint: bindingBasis(ruleRevisionId),
+            },
+            registration: endApplicabilityBindingAction,
+          })
+          .pipe(Effect.provideContext(context));
+      const { runtime: runtimeClient } = yield* testDatabaseClients;
+      const visitor = guestVisibilityFixture(
+        { runtime: yield* makeTestDatabaseFromClient(runtimeClient, coreRelations) },
+        { legalEntityId: fixture.legalEntityId, tenantId: fixture.tenantId },
+      );
+      const shown = productId();
+      const visibility = runStorefrontProductVisibility(
+        { productId: shown },
+        visibilityContext(visitor, { world: () => ownerWorld() }),
+      ).pipe(Effect.map(({ result }) => result.outcome));
 
+      // "Show all": an ALLOW ALL Rule and its whole-shop Binding.
+      const allowCode = `actions.${randomUUID()}`;
+      const allow = yield* createRule(rulePayload('ALLOW', allowCode));
+      const allowBinding = yield* bind(bindingPayload(allow.initialRuleRevisionRef));
+      expect(yield* visibility).toBe('DISCLOSABLE');
+
+      // A DENY of the same specificity leaves the Product undecided until its Binding is ended.
+      const deny = yield* createRule(rulePayload('DENY', `actions.${randomUUID()}`));
+      const denyBinding = yield* bind(bindingPayload(deny.initialRuleRevisionRef));
+      expect(yield* visibility).toBe('NOT_DISCLOSABLE');
+      expect(
+        yield* end(denyBinding.applicabilityBindingRef, deny.initialRuleRevisionRef.sourceRef.resourceId),
+      ).toMatchObject({ ended: true });
+      expect(yield* visibility).toBe('DISCLOSABLE');
+
+      // Everything outside the slice stays refused, as an unavailable owner check, and stores nothing.
+      const stored = yield* storedPolicyRows(fixture.tenantId);
+      const allowRevision = allow.initialRuleRevisionRef;
+      const marketRef = ref('commerce.market-catalog', 'commerce.market-catalog.market', randomUUID());
+      const channelRef = ref('commerce.channel', 'commerce.channel.channel', 'B2B');
+      const groupRef = ref('commerce.customer-context', 'commerce.customer-context.customer-group', randomUUID());
       const refused = yield* Effect.all(
         [
-          deployed.runtime
-            .runAction({
-              ...request(false),
-              payload: rulePayload('ALLOW', 'deployed.refused'),
-              registration: createRuleAction,
-            })
-            .pipe(Effect.provideContext(deployed.context), Effect.flip),
-          deployed.runtime
-            .runAction({
-              ...request(true),
-              payload: bindingPayload(rule.initialRuleRevisionRef),
-              registration: createApplicabilityBindingAction,
-            })
-            .pipe(Effect.provideContext(deployed.context), Effect.flip),
-          deployed.runtime
-            .runAction({
-              ...request(true),
-              payload: {
-                ...attribution,
-                applicabilityBindingRef: binding.applicabilityBindingRef,
-                effectiveAt: '2020-02-01T00:00:00.000Z',
-                expectedBasisFingerprint: bindingBasis(rule.initialRuleRevisionRef.sourceRef.resourceId),
-              },
-              registration: endApplicabilityBindingAction,
-            })
-            .pipe(Effect.provideContext(deployed.context), Effect.flip),
+          createRule(rulePayload('DENY', `actions.${randomUUID()}`, productId())).pipe(Effect.flip),
+          createRule({ ...rulePayload('ALLOW', `actions.${randomUUID()}`), purpose: 'PURCHASE' }).pipe(Effect.flip),
+          bind({
+            ...bindingPayload(allowRevision),
+            commercialScope: { ...commercialScope, commerceMarketRef: marketRef },
+          }).pipe(Effect.flip),
+          bind({ ...bindingPayload(allowRevision), commercialScope: { ...commercialScope, channelRef } }).pipe(
+            Effect.flip,
+          ),
+          bind({ ...bindingPayload(allowRevision), audience: { groupRef, kind: 'COMMERCE_CUSTOMER_GROUP' } }).pipe(
+            Effect.flip,
+          ),
         ],
         { concurrency: 1 },
       );
-      // The overlay could not prove the command's references, which Core answers as an unavailable check.
-      expect(refused.map((failure) => Schema.is(ActionPermissionCheckError)(failure))).toEqual([true, true, true]);
-      expect(yield* storedPolicyRows(fixture.tenantId)).toEqual({ bindings: 1, rules: 1 });
+      expect(refused.map((failure) => Schema.is(ActionPermissionCheckError)(failure))).toEqual(refused.map(() => true));
+      expect(yield* storedPolicyRows(fixture.tenantId)).toEqual(stored);
 
-      // A self-contained Revision and the Retirement are proven from Assortment's own records, read as the runtime role.
-      const revision = yield* deployed.runtime
+      // A new Revision changes nothing until the Binding that pins the old one is replaced.
+      const revision = yield* runtime
         .runAction({
           ...request(false),
           payload: {
             ...attribution,
-            effect: 'ALLOW',
+            effect: 'DENY',
             expectedLatestRevision: 1,
             purpose: 'VISIBILITY',
             selector: { kind: 'ALL' },
-            stableRuleRef: rule.stableRuleRef,
+            stableRuleRef: allow.stableRuleRef,
           },
           registration: createRuleRevisionAction,
         })
-        .pipe(Effect.provideContext(deployed.context));
-      expect(revision).toMatchObject({ revisionNumber: 2 });
-      const retired = yield* deployed.runtime
+        .pipe(Effect.provideContext(context));
+      expect(yield* visibility).toBe('DISCLOSABLE');
+      const replacedAt = '2020-03-01T00:00:00.000Z';
+      const replaced = yield* runtime
+        .runAction({
+          ...request(true),
+          payload: {
+            ...attribution,
+            effectiveAt: replacedAt,
+            existingBindingRef: allowBinding.applicabilityBindingRef,
+            expectedExistingBasisFingerprint: bindingBasis(allowRevision.sourceRef.resourceId),
+            proposedAudience: { kind: 'SHARED' },
+            proposedCommercialScope: commercialScope,
+            proposedEffectiveFrom: replacedAt,
+            proposedRuleRevisionRef: revision.ruleRevisionRef,
+          },
+          registration: replaceApplicabilityBindingAction,
+        })
+        .pipe(Effect.provideContext(context));
+      expect(replaced).toMatchObject({ replaced: true });
+      expect(yield* visibility).toBe('NOT_DISCLOSABLE');
+
+      // Retirement stops further use of the Rule, not the Binding that already pins it.
+      const retired = yield* runtime
         .runAction({
           ...request(false),
           payload: {
             ...attribution,
             effectiveAt: DateTime.formatIso(yield* DateTime.now),
-            expectedBasisFingerprint: ruleBasis('deployed.overlay', revision.ruleRevisionRef.sourceRef.resourceId, 2),
-            stableRuleRef: rule.stableRuleRef,
+            expectedBasisFingerprint: ruleBasis(allowCode, revision.ruleRevisionRef.sourceRef.resourceId, 2),
+            stableRuleRef: allow.stableRuleRef,
           },
           registration: retireRuleAction,
         })
-        .pipe(Effect.provideContext(deployed.context));
+        .pipe(Effect.provideContext(context));
       expect(retired).toMatchObject({ retired: true });
+      expect(yield* visibility).toBe('NOT_DISCLOSABLE');
     }),
   ).pipe(Effect.provide(nodeCryptoLayer)),
 );

@@ -1,4 +1,4 @@
-import { Context, DateTime, Effect, Layer, Match, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
 import { failClosedOwnerAuthorizationOverlay, OwnerAuthorizationOverlay } from '@app/core-runtime';
 import type {
   OperationalScope,
@@ -14,6 +14,7 @@ import type {
 } from '../../shared/domain/governed-read-contracts.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
 import { assortmentConfigurationReadSourceForScope } from './governed-configuration-read.service.ts';
+import { assortmentPolicyRecords } from './policy-records.repository.ts';
 import { importSymmyRuleActionKey } from './symmy-rule-fixture-enrollment.ts';
 
 type Configuration = AssortmentConfigurationResponse['configuration'];
@@ -25,6 +26,13 @@ export interface AssortmentRecordRef {
   readonly resourceId: string;
   readonly resourceType: string;
 }
+
+/**
+ * Where a proposed Binding applies. Staff publish only `SHOP_WIDE`: the SHARED audience of the Selling Legal Entity's
+ * B2C channel, narrowed to no Market and no Storefront. Everything else is `OTHER`.
+ */
+export const AssortmentBindingReachSchema = Schema.Literals(['OTHER', 'SHOP_WIDE']);
+export type AssortmentBindingReach = typeof AssortmentBindingReachSchema.Type;
 
 /**
  * The owner-local Current question one command or read asks about its own state.
@@ -45,11 +53,13 @@ export type AssortmentCurrentnessTarget =
   | Readonly<{
       readonly kind: 'assortment_rule';
       readonly mode: 'create';
+      readonly purpose: string;
       readonly selectorKind: string;
     }>
   | Readonly<{
       readonly kind: 'assortment_rule';
       readonly mode: 'revision_create';
+      readonly purpose: string;
       readonly selectorKind: string;
       readonly stableRule: AssortmentRecordRef;
     }>
@@ -57,6 +67,7 @@ export type AssortmentCurrentnessTarget =
   | Readonly<{
       readonly kind: 'assortment_binding';
       readonly mode: 'create';
+      readonly reach: AssortmentBindingReach;
       readonly ruleRevision: AssortmentRecordRef;
     }>
   | Readonly<{ readonly binding: AssortmentRecordRef; readonly kind: 'assortment_binding'; readonly mode: 'end' }>
@@ -64,6 +75,7 @@ export type AssortmentCurrentnessTarget =
       readonly binding: AssortmentRecordRef;
       readonly kind: 'assortment_binding';
       readonly mode: 'replace';
+      readonly reach: AssortmentBindingReach;
       readonly ruleRevision: AssortmentRecordRef;
     }>
   | Readonly<{ readonly kind: 'assortment_boundary'; readonly mode: 'create' }>
@@ -79,6 +91,8 @@ const kindKey = `${CURRENTNESS}.kind` as const;
 const modeKey = `${CURRENTNESS}.mode` as const;
 const fixtureCommandFingerprintKey = `${CURRENTNESS}.fixtureCommandFingerprint` as const;
 const selectorKindKey = `${CURRENTNESS}.selectorKind` as const;
+const purposeKey = `${CURRENTNESS}.purpose` as const;
+const reachKey = `${CURRENTNESS}.reach` as const;
 const recordModuleKey = `${CURRENTNESS}.recordModuleKey` as const;
 const recordTypeKey = `${CURRENTNESS}.recordType` as const;
 const recordIdKey = `${CURRENTNESS}.recordId` as const;
@@ -101,7 +115,12 @@ const bindingFacts = (
   value: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_binding' }>,
 ): OwnerAccessFacts => {
   if (value.mode === 'create') {
-    return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.ruleRevision) };
+    return {
+      [kindKey]: value.kind,
+      [modeKey]: value.mode,
+      [reachKey]: value.reach,
+      ...recordFacts(value.ruleRevision),
+    };
   }
   if (value.mode === 'end') {
     return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.binding) };
@@ -109,6 +128,7 @@ const bindingFacts = (
   return {
     [kindKey]: value.kind,
     [modeKey]: value.mode,
+    [reachKey]: value.reach,
     ...recordFacts(value.binding),
     ...secondaryRecordFacts(value.ruleRevision),
   };
@@ -124,18 +144,16 @@ const boundaryFacts = (
 const ruleFacts = (
   value: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_rule' }>,
 ): OwnerAccessFacts => {
-  if (value.mode === 'create') {
-    return { [kindKey]: value.kind, [modeKey]: value.mode, [selectorKindKey]: value.selectorKind };
-  }
   if (value.mode === 'retire') {
     return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.stableRule) };
   }
-  return {
+  const meaning = {
     [kindKey]: value.kind,
     [modeKey]: value.mode,
+    [purposeKey]: value.purpose,
     [selectorKindKey]: value.selectorKind,
-    ...recordFacts(value.stableRule),
   };
+  return value.mode === 'create' ? meaning : { ...meaning, ...recordFacts(value.stableRule) };
 };
 
 /** The owner facts a descriptor declares so the overlay can ask its own Current question (O70). */
@@ -174,35 +192,48 @@ const secondaryRecordFromFacts = (facts: OwnerAccessFacts): AssortmentRecordRef 
 const ruleTargetFromFacts = (
   facts: OwnerAccessFacts,
   mode: string | undefined,
-  selectorKind: string,
 ): AssortmentCurrentnessTarget | undefined => {
-  if (mode === 'create') {
-    return { kind: 'assortment_rule', mode, selectorKind };
-  }
   const stableRule = recordFromFacts(facts);
-  if (stableRule === undefined) {
+  if (mode === 'retire') {
+    return stableRule === undefined ? undefined : { kind: 'assortment_rule', mode, stableRule };
+  }
+  const purpose = facts[purposeKey];
+  const selectorKind = facts[selectorKindKey];
+  if (purpose === undefined || selectorKind === undefined) {
     return undefined;
   }
-  if (mode === 'retire') {
-    return { kind: 'assortment_rule', mode, stableRule };
+  if (mode === 'create') {
+    return { kind: 'assortment_rule', mode, purpose, selectorKind };
   }
-  return mode === 'revision_create' ? { kind: 'assortment_rule', mode, selectorKind, stableRule } : undefined;
+  return mode === 'revision_create' && stableRule !== undefined
+    ? { kind: 'assortment_rule', mode, purpose, selectorKind, stableRule }
+    : undefined;
 };
+
+const reachFromFacts = (facts: OwnerAccessFacts): AssortmentBindingReach | undefined =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(AssortmentBindingReachSchema)(facts[reachKey]));
 
 const bindingTargetFromFacts = (
   facts: OwnerAccessFacts,
   mode: string | undefined,
 ): AssortmentCurrentnessTarget | undefined => {
   const primary = recordFromFacts(facts);
-  if (mode === 'create') {
-    return primary === undefined ? undefined : { kind: 'assortment_binding', mode, ruleRevision: primary };
+  if (primary === undefined) {
+    return undefined;
   }
   if (mode === 'end') {
-    return primary === undefined ? undefined : { binding: primary, kind: 'assortment_binding', mode };
+    return { binding: primary, kind: 'assortment_binding', mode };
+  }
+  const reach = reachFromFacts(facts);
+  if (reach === undefined) {
+    return undefined;
+  }
+  if (mode === 'create') {
+    return { kind: 'assortment_binding', mode, reach, ruleRevision: primary };
   }
   const ruleRevision = secondaryRecordFromFacts(facts);
-  return mode === 'replace' && primary !== undefined && ruleRevision !== undefined
-    ? { binding: primary, kind: 'assortment_binding', mode, ruleRevision }
+  return mode === 'replace' && ruleRevision !== undefined
+    ? { binding: primary, kind: 'assortment_binding', mode, reach, ruleRevision }
     : undefined;
 };
 
@@ -222,7 +253,7 @@ const boundaryTargetFromFacts = (
 
 /**
  * The Current question a request asks, decoded fail-safe: a fact bag that does not name one exact
- * target answers no question, so the caller keeps whatever the gate alone decided.
+ * target decodes to nothing. The overlay refuses such a bag when it is an Assortment one.
  */
 export const assortmentCurrentnessTargetFromFacts = (
   facts?: OwnerAccessFacts,
@@ -232,7 +263,7 @@ export const assortmentCurrentnessTargetFromFacts = (
     return undefined;
   }
   const mode = facts[modeKey];
-  const selectorKind = facts[selectorKindKey] ?? 'ALL';
+  const selectorKind = facts[selectorKindKey];
   if (kind === 'assortment_decision') {
     return { kind };
   }
@@ -245,7 +276,7 @@ export const assortmentCurrentnessTargetFromFacts = (
     return resource === undefined ? undefined : { kind, resource };
   }
   if (kind === 'assortment_rule') {
-    return ruleTargetFromFacts(facts, mode, selectorKind);
+    return ruleTargetFromFacts(facts, mode);
   }
   if (kind === 'assortment_binding') {
     return bindingTargetFromFacts(facts, mode);
@@ -265,7 +296,7 @@ export const configurationCurrentnessFacts = (request: AssortmentConfigurationRe
 export const decisionExplanationCurrentnessFacts = () => ({ [kindKey]: 'assortment_decision' });
 
 export type AssortmentAuthorizationCurrentResult =
-  | Readonly<{ readonly configuration: Configuration; readonly status: 'CURRENT' }>
+  | Readonly<{ readonly status: 'CURRENT' }>
   | Readonly<{
       readonly reason: 'resource_ended' | 'resource_not_yet_effective' | 'rule_retired';
       readonly status: 'NOT_CURRENT';
@@ -310,10 +341,7 @@ const resourceNotYetEffective = (): AssortmentAuthorizationCurrentResult => ({
   status: 'NOT_CURRENT',
 });
 const ruleRetired = (): AssortmentAuthorizationCurrentResult => ({ reason: 'rule_retired', status: 'NOT_CURRENT' });
-const current = (configuration: Configuration): AssortmentAuthorizationCurrentResult => ({
-  configuration,
-  status: 'CURRENT',
-});
+const current = (): AssortmentAuthorizationCurrentResult => ({ status: 'CURRENT' });
 
 const resourceFor = (
   resource: AssortmentRecordRef,
@@ -334,32 +362,79 @@ const readConfiguration = (
     Effect.map((response) => response.configuration),
   );
 
-const currentnessForConfiguration = (
-  configuration: Configuration,
-  foreignDependenciesPresent: boolean,
+/*
+ * Staff administer only the policy anonymous browsing reads: VISIBILITY Rules and Revisions and the SHARED Bindings
+ * that pin them (#700, #701). Everything else has no proof here and stays unavailable.
+ */
+type PolicyRecords = ReturnType<typeof assortmentPolicyRecords>;
+type RevisionKey = Parameters<PolicyRecords['findRuleRevision']>[0];
+
+/** Whether the Revision under this key, the latest one under a Stable Rule key, is a VISIBILITY one. */
+const isVisibilityRevision = (records: PolicyRecords, key: RevisionKey): Effect.Effect<boolean, Failure> =>
+  records
+    .findRuleRevision(key)
+    .pipe(Effect.map(Option.exists(({ purpose }) => String(purpose) === 'VISIBILITY')), Effect.mapError(unavailable));
+
+const provenWhen = (proven: boolean): AssortmentAuthorizationCurrentResult =>
+  proven ? current() : foreignCurrentnessUnavailable();
+
+/**
+ * Whether a Rule meaning can be published on Assortment's own state. A Product or Category selector cannot: nothing
+ * here proves its target exists in Catalog.
+ */
+const publishableMeaning = (purpose: string, selectorKind: string): AssortmentAuthorizationCurrentResult =>
+  provenWhen(purpose === 'VISIBILITY' && selectorKind === 'ALL');
+
+/** Whether anonymous browsing reads a Binding of this audience that pins this Revision. */
+const isBrowsedBinding = (
+  records: PolicyRecords,
+  shared: boolean,
+  ruleRevisionId: string,
+): Effect.Effect<boolean, Failure> =>
+  shared ? isVisibilityRevision(records, { ruleRevisionId }) : Effect.succeed(false);
+
+/** The verdict of a period that does not contain the trusted operation time, if it does not. */
+const periodVerdict = (
   operationAt: DateTime.Utc,
-): AssortmentAuthorizationCurrentResult => {
-  if (configuration.kind === 'BOUNDARY' || configuration.kind === 'BINDING') {
-    const operationEpoch = DateTime.toEpochMillis(operationAt);
-    if (DateTime.toEpochMillis(configuration.value.effectiveFrom) > operationEpoch) {
-      return resourceNotYetEffective();
-    }
-    if (
-      configuration.value.effectiveTo !== undefined &&
-      DateTime.toEpochMillis(configuration.value.effectiveTo) <= operationEpoch
-    ) {
-      return resourceEnded();
-    }
+  effectiveFrom: number,
+  effectiveTo: number | undefined,
+): AssortmentAuthorizationCurrentResult | undefined => {
+  const operationEpoch = DateTime.toEpochMillis(operationAt);
+  if (effectiveFrom > operationEpoch) {
+    return resourceNotYetEffective();
   }
-  if (
-    configuration.kind === 'RULE' &&
+  return effectiveTo !== undefined && effectiveTo <= operationEpoch ? resourceEnded() : undefined;
+};
+
+const lifecycleVerdict = (
+  configuration: Configuration,
+  operationAt: DateTime.Utc,
+): AssortmentAuthorizationCurrentResult | undefined => {
+  if (configuration.kind === 'BOUNDARY' || configuration.kind === 'BINDING') {
+    const { effectiveFrom, effectiveTo } = configuration.value;
+    return periodVerdict(
+      operationAt,
+      DateTime.toEpochMillis(effectiveFrom),
+      effectiveTo === undefined ? undefined : DateTime.toEpochMillis(effectiveTo),
+    );
+  }
+  return configuration.kind === 'RULE' &&
     configuration.value.retiredAt !== undefined &&
     DateTime.toEpochMillis(configuration.value.retiredAt) <= DateTime.toEpochMillis(operationAt)
-  ) {
-    return ruleRetired();
-  }
-  return foreignDependenciesPresent ? foreignCurrentnessUnavailable() : current(configuration);
+    ? ruleRetired()
+    : undefined;
 };
+
+const isStaffReadable = (records: PolicyRecords, configuration: Configuration): Effect.Effect<boolean, Failure> =>
+  Match.value(configuration).pipe(
+    Match.discriminatorsExhaustive('kind')({
+      BINDING: ({ value }) =>
+        isBrowsedBinding(records, value.audience.kind === 'SHARED', value.ruleRevision.sourceRef.resourceId),
+      BOUNDARY: () => Effect.succeed(false),
+      REVISION: ({ value }) => Effect.succeed(value.decisionPurpose === 'VISIBILITY'),
+      RULE: ({ value }) => isVisibilityRevision(records, { stableRuleId: value.stableRuleRef.resourceId }),
+    }),
+  );
 
 /** Current meaning of one exact configuration record, as the removed configuration target read it. */
 const configurationCurrentness = (
@@ -369,12 +444,11 @@ const configurationCurrentness = (
   resource: AssortmentRecordRef,
 ): Effect.Effect<AssortmentAuthorizationCurrentResult> =>
   readConfiguration(transaction, scope, resource).pipe(
-    Effect.map((configuration) => {
-      const foreignDependenciesPresent =
-        configuration.kind === 'BOUNDARY' ||
-        configuration.kind === 'BINDING' ||
-        (configuration.kind === 'REVISION' && configuration.value.selector.kind !== 'ALL');
-      return currentnessForConfiguration(configuration, foreignDependenciesPresent, operationAt);
+    Effect.flatMap((configuration) => {
+      const lifecycle = lifecycleVerdict(configuration, operationAt);
+      return lifecycle === undefined
+        ? isStaffReadable(assortmentPolicyRecords(transaction), configuration).pipe(Effect.map(provenWhen))
+        : Effect.succeed(lifecycle);
     }),
     Effect.orElseSucceed(() => localCurrentnessUnavailable()),
   );
@@ -386,37 +460,78 @@ const ruleTargetCurrentness = (
   target: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_rule' }>,
 ): Effect.Effect<AssortmentAuthorizationCurrentResult> => {
   if (target.mode === 'create') {
-    return Effect.succeed(localCurrentnessUnavailable());
+    return Effect.succeed(publishableMeaning(target.purpose, target.selectorKind));
   }
   return readConfiguration(transaction, scope, target.stableRule).pipe(
-    Effect.map((configuration) => {
+    Effect.flatMap((configuration) => {
       if (configuration.kind !== 'RULE') {
-        return localCurrentnessUnavailable();
+        return Effect.succeed(localCurrentnessUnavailable());
       }
-      if (
-        configuration.value.retiredAt !== undefined &&
-        DateTime.toEpochMillis(configuration.value.retiredAt) <= DateTime.toEpochMillis(operationAt)
-      ) {
-        return ruleRetired();
+      const retired = lifecycleVerdict(configuration, operationAt);
+      if (retired !== undefined) {
+        return Effect.succeed(retired);
       }
-      const foreignSelector = target.mode === 'revision_create' && target.selectorKind !== 'ALL';
-      return foreignSelector ? foreignCurrentnessUnavailable() : current(configuration);
+      const records = assortmentPolicyRecords(transaction);
+      return isVisibilityRevision(records, { stableRuleId: target.stableRule.resourceId }).pipe(
+        Effect.map((visibilityRule) =>
+          visibilityRule && target.mode === 'revision_create'
+            ? publishableMeaning(target.purpose, target.selectorKind)
+            : provenWhen(visibilityRule),
+        ),
+      );
     }),
     Effect.orElseSucceed(() => localCurrentnessUnavailable()),
   );
 };
 
+/** A new Binding reaches the whole shop and pins a VISIBILITY Revision that needs no other owner's proof. */
 const bindingCreateCurrentness = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
+  reach: AssortmentBindingReach,
   ruleRevision: AssortmentRecordRef,
 ): Effect.Effect<AssortmentAuthorizationCurrentResult> =>
   readConfiguration(transaction, scope, ruleRevision).pipe(
-    Effect.map((configuration) =>
-      configuration.kind === 'REVISION' ? foreignCurrentnessUnavailable() : localCurrentnessUnavailable(),
-    ),
+    Effect.map((configuration) => {
+      if (configuration.kind !== 'REVISION') {
+        return localCurrentnessUnavailable();
+      }
+      const { decisionPurpose, selector } = configuration.value;
+      return reach === 'SHOP_WIDE'
+        ? publishableMeaning(decisionPurpose, selector.kind)
+        : foreignCurrentnessUnavailable();
+    }),
     Effect.orElseSucceed(() => localCurrentnessUnavailable()),
   );
+
+/**
+ * Whether one stored Binding is Current and anonymous browsing reads it. Revocation asks nothing about its stored scope
+ * or selector, so a Binding those reads cannot compare can still be ended.
+ */
+const storedBindingCurrentness = (
+  transaction: ScopedTransactionExecutor,
+  operationAt: DateTime.Utc,
+  binding: AssortmentRecordRef,
+): Effect.Effect<AssortmentAuthorizationCurrentResult> =>
+  Effect.gen(function* assessStoredBinding() {
+    const records = assortmentPolicyRecords(transaction);
+    const key = { applicabilityBindingId: binding.resourceId };
+    const found = yield* records.findBinding(key);
+    if (Option.isNone(found)) {
+      return localCurrentnessUnavailable();
+    }
+    const { bindingKind, effectiveFrom, ruleRevisionId } = found.value;
+    const end = yield* records.findBindingEnd(key);
+    const outOfPeriod = periodVerdict(
+      operationAt,
+      effectiveFrom.getTime(),
+      Option.getOrUndefined(end)?.effectiveAt.getTime(),
+    );
+    if (outOfPeriod !== undefined) {
+      return outOfPeriod;
+    }
+    return provenWhen(yield* isBrowsedBinding(records, String(bindingKind) === 'SHARED', ruleRevisionId));
+  }).pipe(Effect.orElseSucceed(() => localCurrentnessUnavailable()));
 
 /** Every part of a conjunction must be CURRENT: one unprovable alternative cannot borrow another's state. */
 const conjunction = (
@@ -432,12 +547,12 @@ const replacementCurrentness = (
   operationAt: DateTime.Utc,
   target: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_binding'; readonly mode: 'replace' }>,
 ): Effect.Effect<AssortmentAuthorizationCurrentResult> =>
-  // A replacement must end a live Binding and pin a Revision that is not itself unverified foreign
-  // state: the same conjunction the removed end + create permission targets demanded.
+  // A replacement must end a live Binding and create one that could be created on its own: the same
+  // conjunction the removed end + create permission targets demanded.
   Effect.all(
     [
-      configurationCurrentness(transaction, scope, operationAt, target.binding),
-      bindingCreateCurrentness(transaction, scope, target.ruleRevision),
+      storedBindingCurrentness(transaction, operationAt, target.binding),
+      bindingCreateCurrentness(transaction, scope, target.reach, target.ruleRevision),
     ] as const,
     { concurrency: 1 },
   ).pipe(Effect.map(conjunction));
@@ -462,7 +577,7 @@ const boundaryReplacementCurrentness = (
 const recordTarget = (target: AssortmentCurrentnessTarget): AssortmentRecordRef | null =>
   Match.value(target).pipe(
     Match.discriminatorsExhaustive('kind')({
-      assortment_binding: (value) => (value.mode === 'create' ? null : value.binding),
+      assortment_binding: () => null,
       assortment_boundary: (value) => (value.mode === 'create' ? null : value.boundary),
       assortment_configuration: (value) => value.resource,
       assortment_decision: () => null,
@@ -473,9 +588,9 @@ const recordTarget = (target: AssortmentCurrentnessTarget): AssortmentRecordRef 
 
 /**
  * Reads only Assortment-owned Current meaning inside Core's operation transaction. Temporal facts
- * are evaluated against Core's trusted transaction start instant. A CURRENT result is limited to
- * targets with no unverified foreign references; other live local records remain unavailable
- * until their referenced owners publish matching Current contracts.
+ * are evaluated against Core's trusted transaction start instant. A CURRENT result needs no foreign
+ * proof: a self-contained proposal, a revocation, or a read of Assortment's own record. Everything
+ * else stays unavailable until the referenced owner publishes a matching Current contract.
  */
 export const assortmentAuthorizationCurrentForTransaction = (
   transaction: ScopedTransactionExecutor,
@@ -491,19 +606,16 @@ export const assortmentAuthorizationCurrentForTransaction = (
       return ruleTargetCurrentness(transaction, scope, operationAt, target);
     }
     if (target.kind === 'assortment_fixture') {
-      // The atomic fixture has no recorded revision yet. Its proposed binding requires
-      // the same independent Current owner facts as ordinary binding creation.
-      return ruleTargetCurrentness(transaction, scope, operationAt, {
-        kind: 'assortment_rule',
-        mode: 'create',
-        selectorKind: target.selectorKind,
-      }).pipe(Effect.map((rule) => conjunction([rule, foreignCurrentnessUnavailable()])));
+      // The atomic fixture is proved only by its own enrolled owner check, installed beside this service.
+      return Effect.succeed(localCurrentnessUnavailable());
     }
-    if (target.kind === 'assortment_binding' && target.mode === 'create') {
-      return bindingCreateCurrentness(transaction, scope, target.ruleRevision);
-    }
-    if (target.kind === 'assortment_binding' && target.mode === 'replace') {
-      return replacementCurrentness(transaction, scope, operationAt, target);
+    if (target.kind === 'assortment_binding') {
+      if (target.mode === 'create') {
+        return bindingCreateCurrentness(transaction, scope, target.reach, target.ruleRevision);
+      }
+      return target.mode === 'end'
+        ? storedBindingCurrentness(transaction, operationAt, target.binding)
+        : replacementCurrentness(transaction, scope, operationAt, target);
     }
     if (target.kind === 'assortment_boundary' && target.mode === 'replace') {
       return boundaryReplacementCurrentness(transaction, scope, operationAt, target);
@@ -545,6 +657,10 @@ const makeAssortmentOwnerAuthorizationOverlay = (
   authorize: (transaction, input) => {
     const target = assortmentCurrentnessTargetFromFacts(input.ownerFacts);
     if (target === undefined) {
+      // An Assortment question that cannot be read is never answered by the gate alone.
+      if (input.ownerFacts?.[kindKey] !== undefined) {
+        return Effect.succeed('unavailable' as const);
+      }
       // No Assortment Current question: the entrypoint gate alone answers this operation. Anything the
       // owner cannot place (a leftover owner-held target) keeps the Core fail-closed default.
       return input.targets.length === 0
