@@ -1,9 +1,10 @@
+import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
 import { makeContentActions } from '../support/actions.fixture.ts';
-import { contentModel } from '../support/model.fixture.ts';
+import { contentModel, storefrontAnswers } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { publicationReads } from '../support/publication.fixture.ts';
 
@@ -16,7 +17,7 @@ const newModel = Effect.fnUntraced(function* newModel() {
 type PublicationModel = Effect.Success<ReturnType<typeof newModel>>;
 
 /*
- * The #1451 scenarios over what the Content Actions store, decided by the resolution rules every later read uses.
+ * The #1451 scenarios over what the Content Actions store, answered by the published read through Core's read runtime.
  * Permission scenarios run over the production HTTP assembly; concurrency has its own suite.
  */
 
@@ -143,12 +144,23 @@ describe('#1451 draft, publication and withdrawal', () => {
         contentId: chosen.contentId,
         scope: { channel: 'B2C', kind: 'CHANNEL' },
       });
-      yield* model.select({ choice: 'VARIANT', variantId: chosen.variantId });
+      const shop = {
+        channel: 'B2C' as const,
+        kind: 'STOREFRONT' as const,
+        storefrontAppId: StorefrontApplicationIdSchema.make('shop-cz'),
+      };
+      const verified = { storefront: 'ELIGIBLE' as const, target: shop };
+      yield* model.select({
+        choice: 'VARIANT',
+        target: shop,
+        variantId: chosen.variantId,
+        verifier: storefrontAnswers('ELIGIBLE'),
+      });
       const selections = yield* model.selections;
 
       yield* model.withdraw(chosen, 1);
 
-      expect(yield* model.read({})).toEqual({
+      expect(yield* model.read(verified)).toEqual({
         contentId: chosen.contentId,
         outcome: 'SELECTED_WITHDRAWN',
         variantId: chosen.variantId,
@@ -156,8 +168,13 @@ describe('#1451 draft, publication and withdrawal', () => {
       expect(yield* model.selections).toEqual(selections);
       expect((yield* model.variantRow(other.variantId))?.publishedRevisionId).toBe(other.revisionId);
       // Only an explicit later determination changes what the use shows.
-      yield* model.select({ choice: 'NONE', expectedVersion: 1 });
-      expect(yield* model.read({})).toEqual({ outcome: 'NO_SELECTION' });
+      yield* model.select({
+        choice: 'NONE',
+        expectedVersion: 1,
+        target: shop,
+        verifier: storefrontAnswers('ELIGIBLE'),
+      });
+      expect(yield* model.read(verified)).toEqual({ outcome: 'NO_SELECTION' });
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

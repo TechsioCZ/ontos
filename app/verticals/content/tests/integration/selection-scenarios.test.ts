@@ -10,9 +10,9 @@ import { contentModel, storefrontAnswers } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 
 /*
- * The #1450 scenarios over what the Content Actions store, decided by the resolution rules every later read uses.
- * The published read itself does not exist yet and the Storefront answer is scripted: none of this is evidence of
- * a working Storefront Registry call.
+ * The #1450 scenarios over what the Content Actions store, answered by the published read through Core's read runtime.
+ * Permission is scripted to allow, and so is the Storefront answer: none of this is evidence of a working Storefront
+ * Registry call.
  */
 
 const channel: ContentScope = { channel: 'B2C', kind: 'CHANNEL' };

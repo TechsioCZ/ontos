@@ -6,10 +6,9 @@ import { contentModel } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 
 /*
- * The #1452 and 1450-S12 scenarios about a text that is not there, over what the Content Actions store, decided by the
- * resolution rules every later read uses. A consumer that needs a text gets a reason and no text, and can stop its own
- * step. The published read itself does not exist yet. Whether a Privacy Notice Version applies is Privacy's answer,
- * which nothing here asks for or stands in for.
+ * The #1452 and 1450-S12 scenarios about a text that is not there, over what the Content Actions store, answered by the
+ * published read through Core's read runtime. A consumer that needs a text gets a reason and no text, and can stop its
+ * own step. Whether a Privacy Notice Version applies is Privacy's answer, which nothing here asks for or stands in for.
  */
 
 const newContentModel = Effect.fnUntraced(function* newContentModel() {

@@ -1,6 +1,5 @@
 import type { ContentKind } from '@app/content-contracts/content';
 import type { ContentScope } from '@app/content-contracts/scope';
-import { subjectKeyOf } from '@app/content-contracts/subject';
 import type { ProductSubject } from '@app/content-contracts/subject';
 import { asc, eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
@@ -11,15 +10,9 @@ import { createVariantAction } from '../../src/actions/create-variant.action.ts'
 import { publishRevisionAction } from '../../src/actions/publish-revision.action.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { withdrawPublicationAction } from '../../src/actions/withdraw-publication.action.ts';
-import { contentVariants, selectionEvents, useSelections } from '../../src/database/schema.ts';
-import { scopeOfColumns } from '../../src/database/scope-columns.ts';
-import { resolveUse } from '../../src/domain/resolution.ts';
-import type {
-  Determination,
-  ResolutionInput,
-  StorefrontVerification,
-  VariantPublication,
-} from '../../src/domain/resolution.ts';
+import { publishedContentRead } from '../../src/api/published-content.read.ts';
+import { selectionEvents, useSelections } from '../../src/database/schema.ts';
+import type { StorefrontVerification } from '../../src/domain/resolution.ts';
 import {
   StorefrontContextVerifier,
   UnapprovedStorefrontContextVerifierLive,
@@ -68,45 +61,65 @@ interface ReadInput {
   readonly useKey?: string;
 }
 
-type VariantRow = typeof contentVariants.$inferSelect;
-type SelectionRow = typeof useSelections.$inferSelect;
-
-const publicationOf = (row: VariantRow): VariantPublication => {
-  if (row.publishedRevisionId !== null) {
-    return { revisionId: row.publishedRevisionId, state: 'PUBLISHED' };
+/** The request context whose exact target this is. */
+const contextOf = (target: SelectionTarget) => {
+  if (target.kind === 'TENANT') {
+    return {};
   }
-  return { state: row.publicationState === 'WITHDRAWN' ? 'WITHDRAWN' : 'NEVER_PUBLISHED' };
+  return target.kind === 'CHANNEL'
+    ? { channel: target.channel }
+    : { channel: target.channel, storefrontAppId: target.storefrontAppId };
 };
 
-const determinationOf = Effect.fnUntraced(function* determinationOf(
-  row: SelectionRow,
-  variants: readonly VariantRow[],
-) {
-  const target = yield* scopeOfColumns({
-    channel: row.channel,
-    scopeKind: row.targetKind,
-    storefrontAppId: row.storefrontAppId,
-  });
-  const variant = variants.find((candidate) => candidate.id === row.variantId);
-  const determination: Determination =
-    variant === undefined
-      ? { choice: row.choice === 'UNSET' ? 'UNSET' : 'NONE', target }
-      : {
-          choice: 'VARIANT',
-          target,
-          variant: { contentId: variant.contentId, publication: publicationOf(variant), variantId: variant.id },
-        };
-  return determination;
-});
+type PublishedAnswer = Effect.Success<ReturnType<typeof publishedAnswer>>;
 
-const expectedOf = (contentId: string, variants: readonly VariantRow[]): NonNullable<ResolutionInput['expected']> => {
-  const held = variants
-    .filter((row) => row.contentId === contentId)
-    .map((row) => ({ language: row.language, publicationState: publicationOf(row).state }));
-  return { content: held.length === 0 ? undefined : { variants: held }, contentId };
+/** The published read of `published-content`, run through Core's read runtime as the fixture's manager. */
+const publishedAnswer = (actions: ContentActions, input: ReadInput) => {
+  const {
+    expectedContentId,
+    language = 'cs',
+    storefront = 'OWNER_UNAVAILABLE',
+    subject,
+    target = { kind: 'TENANT' },
+    useKey = 'about-us',
+  } = input;
+  const context = contextOf(target);
+  const use = subject === undefined ? { useKey } : { subject, useKey };
+  const asked = { context, language, use };
+  return actions
+    .read(
+      publishedContentRead,
+      expectedContentId === undefined
+        ? asked
+        : {
+            ...asked,
+            expectedContentRef: {
+              moduleId: 'commerce.content',
+              resourceId: expectedContentId,
+              resourceType: 'commerce.content.content',
+              tenantId: actions.tenantId,
+            },
+          },
+    )
+    .pipe(Effect.provide(storefrontAnswers(storefront)));
 };
 
-/** Content as the Actions store it for one Tenant, with the resolution rules applied to the stored rows. */
+/** What a published answer shows, by the ids the Actions returned. */
+const shownBy = (answer: PublishedAnswer) => {
+  if (answer.outcome === 'PUBLISHED') {
+    return {
+      contentId: answer.contentRef.resourceId,
+      outcome: answer.outcome,
+      revisionId: answer.revisionRef.resourceId,
+      variantId: answer.variantRef.resourceId,
+    };
+  }
+  return answer.outcome === 'SELECTED_NOT_PUBLISHED' || answer.outcome === 'SELECTED_WITHDRAWN'
+    ? { contentId: answer.contentRef.resourceId, outcome: answer.outcome, variantId: answer.variantRef.resourceId }
+    : { outcome: answer.outcome };
+};
+
+/** Content as the Actions store it for one Tenant, read back through the published read. */
 export const contentModel = (actions: ContentActions, database: ContentTestDatabase) => {
   const { tenantId } = actions;
 
@@ -183,35 +196,19 @@ export const contentModel = (actions: ContentActions, database: ContentTestDatab
       .where(eq(selectionEvents.tenantId, tenantId))
       .orderBy(asc(selectionEvents.changePosition)),
   );
-  const variantRows = database.inTenant(tenantId, (transaction) =>
-    transaction.select().from(contentVariants).where(eq(contentVariants.tenantId, tenantId)),
-  );
-
-  /** The resolution rules over the rows the Actions stored for one use, language and context target. */
-  const read = Effect.fn('ContentTest.read')(function* readUse(input: ReadInput) {
-    const {
-      expectedContentId,
-      language = 'cs',
-      storefront,
-      subject,
-      target = { kind: 'TENANT' },
-      useKey = 'about-us',
-    } = input;
-    const variants = yield* variantRows;
-    const subjectKey = subjectKeyOf(subject);
-    const rows = (yield* selectionsOf).filter(
-      (row) => row.useKey === useKey && row.language === language && row.subjectKey === subjectKey,
+  /**
+   * What the published read answers for one use, language and context. A Storefront the owner cannot confirm is the
+   * read's retryable failure, named here by its outcome.
+   */
+  const read = (input: ReadInput) =>
+    publishedAnswer(actions, input).pipe(
+      Effect.map(shownBy),
+      Effect.catchTag('ReadHandlerUnavailable', (failure) =>
+        input.target?.kind === 'STOREFRONT' && (input.storefront ?? 'OWNER_UNAVAILABLE') === 'OWNER_UNAVAILABLE'
+          ? Effect.succeed({ outcome: 'OWNER_UNAVAILABLE' as const })
+          : Effect.fail(failure),
+      ),
     );
-    const determinations = yield* Effect.all(
-      rows.map((row) => determinationOf(row, variants)),
-      { concurrency: 1 },
-    );
-    const stated = { determinations, language, target };
-    const verified = storefront === undefined ? stated : { ...stated, storefront };
-    return resolveUse(
-      expectedContentId === undefined ? verified : { ...verified, expected: expectedOf(expectedContentId, variants) },
-    );
-  });
 
   return {
     actions,
