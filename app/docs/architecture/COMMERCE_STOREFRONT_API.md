@@ -479,10 +479,20 @@ language is substituted.
   deadline, counted from the start of the request. The first page is always examined, so a traversal
   moves on. A later page slower than predicted can still time out the request, and an owner failure on
   any examined page answers the whole request with that failure. Catalog may end a summary answer early
-  when the call's budget of 200 Variant assessments, shared by its up to 25 Products, is spent; the candidate page then ends at the last Product Catalog
-  examined and counts as one. When the budget ends while Catalog still has candidates and no further
-  Product to list was found, the page lists what it found, possibly nothing, and carries `nextCursor`
-  after the last candidate examined; the next page may list nothing and end.
+  when the call's assessment budget is spent (next item); the candidate page then ends at the last
+  Product Catalog examined and counts as one. When the budget ends while Catalog still has candidates and
+  no further Product to list was found, the page lists what it found, possibly nothing, and carries
+  `nextCursor` after the last candidate examined; the next page may list nothing and end.
+- **Assessment budget.** At most 200 Variant assessments count towards one Product's readiness, and each
+  5 Products a summary call asks about, or part of 5, share a further 200, up to 1,000 for a call. So a
+  call of 25 reaches as far as five calls of 5 would, and one request counts at most 2,000 assessments
+  per candidate page, 8,000 in all. A Product that spends its own 200 undecided is left out and counts
+  as examined. When the shared budget runs out, the answer ends before the Product it could not decide.
+  Catalog assesses first Variants, and later ones up to five at a time, before their turn, so a call can
+  also perform up to four assessments per Product asked about that count towards nothing. If such an
+  early load fails unexpectedly, it is logged and dropped and each Variant is assessed on its own turn.
+  An unreadable database still fails the call. A Catalog with many not-ready Variants has not been
+  measured for duration.
 - **Cost and deadline.** A candidate page costs one Catalog candidate read, one Assortment listing and
   one Catalog summary read per 25 disclosable Products asked about; `maxOwnerAttempts` of
   `products.list` must be at least 49 (the registry call, and 4 pages of 12 calls: a summary call may
@@ -506,10 +516,17 @@ language is substituted.
   assessment locked, for each outcome. The Product, assignment, Type and revision rows of every Product
   of a call are now taken together at its start, and the whole read is shorter: on the machine measured
   one summary call lasted about 0.2 s, where each of the five calls of a default page lasted 0.7 to 1 s.
-  Variant reactivation locks the Variant before its Product, the reverse of the assessment, so the two
-  can deadlock and PostgreSQL then aborts one of them. That order is older than this loading, but the
-  time between a call's Product and Variant locks now spans its whole first load, not one Product's
-  assessment.
+  Each Product's Variants are locked only when its assessment gets there, and GTIN, SKU and Unit target
+  writes and Variant reactivation hold a Variant while they ask for its Product. Waiting for each other,
+  the two would deadlock and PostgreSQL could abort the staff write. The anonymous summary and detail
+  reads therefore do not wait for a Variant row another transaction holds for writing (`NOWAIT`): the
+  whole call fails and the route answers a retryable 503, never a page without that Product. This holds
+  for any write of a Variant row in progress at that moment, where the read formerly waited for it.
+  Locking Variants before Products instead would deadlock with the writes that take the Product first;
+  locking them earlier would lock rows of Products whose assessment ends before it needs them; and
+  without row locks a decision could be answered after a write it did not see. Other Catalog assessments,
+  staff Actions included, still wait for the Variant, so a deadlock with those writers remains possible
+  among them.
 - **What the budget still reveals.** Such a page (fewer than `limit` Products with a `nextCursor`, or
   a full one with nothing visible behind it) shows that the candidates examined held no more listed
   Products than it lists. When the page budget ended it, that bounds from below how many candidates
