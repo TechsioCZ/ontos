@@ -20,7 +20,7 @@ import { privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { unusable, usableWithMask } from '../unit/support/recipient-fixtures.ts';
 import type { usable } from '../unit/support/recipient-fixtures.ts';
 import { historyOf, intentHistoryOf } from '../support/history-world.ts';
-import { forgedPin, forgedReading } from '../support/forged-reading.ts';
+import { forgedPin, forgedReading, forgedRevisions } from '../support/forged-reading.ts';
 import type { ForgedAnswer } from '../support/forged-reading.ts';
 import type { World } from '../support/history-world.ts';
 import { faithfulReleaseOf, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
@@ -151,6 +151,15 @@ const STOPS: readonly PreparationStop[] = [
     proven: true,
     reading: forgedPin((pin) => ({ ...pin, language: 'en' })),
     shown: 'PINNED_TEMPLATE_IDENTITY_MISMATCH',
+  },
+  {
+    arrange: () => Effect.void,
+    category: 'TEMPLATE_PIN',
+    cause: 'pinned_template_content_mismatch',
+    name: 'the pinned text no longer matches its digest',
+    proven: true,
+    reading: forgedRevisions((revision) => ({ ...revision, subject: 'altered' })),
+    shown: 'PINNED_TEMPLATE_CONTENT_MISMATCH',
   },
   {
     arrange: () => Effect.void,

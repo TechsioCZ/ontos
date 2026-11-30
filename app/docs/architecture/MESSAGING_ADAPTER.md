@@ -86,16 +86,24 @@ Proof: `packages/email-delivery/tests/unit`, and for redirects through the real 
 Communications prepares and releases; the adapter validates and submits. The published types are in
 `@app/communications-contracts/prepared-submission`; the published answer is `MessageHandoffResult`.
 
-1. Communications asks every Current gate, then the source owner's protected release for the original
-   address and the owner's own values for exactly the next attempt id and template content digest.
-2. It checks the release against the bound recipient and endpoint, renders the pinned revision and
-   fills the owner slots. A refusal, a mismatch or an incomplete release is a pre-handoff stop: no
-   attempt exists and the transport is never asked.
-3. `MessageTransport.bind` takes the `PreparedSubmission` without I/O and returns either a `submit`
-   handle bound to that content, or `NOT_SUBMITTED` with its result. Communications records the
-   attempt first; a `NOT_SUBMITTED` result is recorded in the same transaction.
-4. `submit` takes only Tenant, intent and attempt. Other identities reach no provider
-   (`NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`).
+1. Communications verifies the pinned Template Revision (identity, content digest, unsafe
+   invalidation) and the Current language mode, and renders it with a stand-in for each value the
+   source owner supplies. It then asks every Current gate, and the source owner's protected release
+   for the original address, the owner slots and the supplied values for exactly the next attempt id
+   and template content digest (#1631).
+2. In the transaction that begins the attempt it verifies the pin and the language mode again, holds
+   the content to the digest the release was asked for, checks the release against the bound
+   recipient and endpoint, renders the pinned revision and fills the owner slots. A refusal, a
+   mismatch or an incomplete message is a pre-handoff stop: no attempt exists and the transport is
+   never asked.
+
+The recomputed digest must equal the one stored with the revision and, when the pin has one, the
+pinned one (`pinned_template_content_mismatch`). A pin without a digest uses the verified stored one
+and is never rewritten. Only a `text` placeholder marked `ownerSupplied` gets a value from the source
+owner, and only when the pinned revision declares it. No approved type marks one today. 3. `MessageTransport.bind` takes the `PreparedSubmission` without I/O and returns either a `submit`
+handle bound to that content, or `NOT_SUBMITTED` with its result. Communications records the
+attempt first; a `NOT_SUBMITTED` result is recorded in the same transaction. 4. `submit` takes only Tenant, intent and attempt. Other identities reach no provider
+(`NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`).
 
 The prepared input is protected content in memory. It has no Schema and must never reach an outbox,
 Action, HTTP payload, stored row, log, span or error. It carries documents as link references only; a

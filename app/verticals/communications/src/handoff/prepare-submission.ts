@@ -19,7 +19,8 @@ import { ProtectedRelease, ProtectedReleaseAnswer } from '../domain/handoff/prot
 import type { ProtectedReleaseCase, ProtectedReleaseRequest } from '../domain/handoff/protected-release.ts';
 import type { ProtectedReleaseUnavailable } from '../domain/handoff/protected-release-errors.ts';
 import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE, releaseStopOf } from '../domain/handoff/release-checks.ts';
-import { renderPinnedRevision } from '../domain/language/handoff-render.ts';
+import { ownerSuppliedNames, renderPinnedRevision } from '../domain/language/handoff-render.ts';
+import type { RenderRefusal } from '../domain/language/interpolation.ts';
 import { fillOwnerSlots } from '../domain/language/owner-slots.ts';
 import type { CompletedContent } from '../domain/language/owner-slots.ts';
 import type { SelectedLanguageDecision } from '../domain/language/vocabulary.ts';
@@ -64,15 +65,14 @@ interface AskedRelease {
 const releaseRequestOf = (content: AttemptContent, boundEndpoint: BoundEndpoint): ProtectedReleaseRequest => {
   const { attemptId, binding, decisionRequest, intentId, revision, tenantId, type } = content;
   const { legalEntityId } = content.request.scope;
+  const contract = templateContractOf(type);
   const request = {
     binding: { attemptId, intentId, templateContentDigest: revision.contentDigest },
     boundEndpoint,
     occurrence: decisionRequest.occurrence,
-    ownerSlots: templateContractOf(type).placeholders.flatMap(({ kind, name }) =>
-      kind === 'owner-rendered' ? [name] : [],
-    ),
-    // no placeholder of a contract is marked as supplied by the source owner, so no generic value is asked for
-    ownerValueNames: [],
+    ownerSlots: contract.placeholders.flatMap(({ kind, name }) => (kind === 'owner-rendered' ? [name] : [])),
+    // exactly what the pinned revision declares: a value it does not declare would refuse the render
+    ownerValueNames: ownerSuppliedNames(contract, revision),
     purpose: decisionRequest.purpose,
     recipientRef: binding.recipientRef,
     sourceModule: decisionRequest.source.moduleKey,
@@ -139,6 +139,12 @@ export interface SubmissionPreparation {
   readonly slotValues: Extract<DocumentVerdict, { readonly kind: 'CLEARED' }>['slotValues'];
 }
 
+/** The render refusals that say a value is absent. */
+const MISSING_VALUE: ReadonlySet<RenderRefusal['code']> = new Set([
+  'optional_omission_not_approved',
+  'required_value_missing',
+]);
+
 /**
  * The content of the attempt, or the one reason there is none: the release is checked first, the pinned revision is then
  * rendered with the released values and every owner slot is filled. Pure.
@@ -177,10 +183,10 @@ const preparedContentOf = ({
   });
   if (Result.isFailure(rendered)) {
     const { code } = rendered.failure;
+    // the revision rendered with a value for every owner-supplied placeholder before the owner was asked, so a value that is
+    // missing now is one the release left out
     return Result.fail(
-      code === 'required_value_missing'
-        ? RELEASE_INCOMPLETE
-        : { category: 'TEMPLATE_CONTENT', cause: code, proven: true },
+      MISSING_VALUE.has(code) ? RELEASE_INCOMPLETE : { category: 'TEMPLATE_CONTENT', cause: code, proven: true },
     );
   }
   const completed = fillOwnerSlots(

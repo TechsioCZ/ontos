@@ -27,7 +27,7 @@ import { attemptIdOf } from '../domain/intake/identity.ts';
 import { decodeIntakeInput } from '../domain/intake/intake-input.ts';
 import { MessageTypeCatalog } from '../domain/intake/message-type-catalog.ts';
 import { SourceOccurrenceAuthority } from '../domain/intake/source-authority.ts';
-import { renderPinnedRevision } from '../domain/language/handoff-render.ts';
+import { ownerSuppliedNames, renderPinnedRevision } from '../domain/language/handoff-render.ts';
 import { SelectedLanguageDecisionSchema } from '../domain/language/vocabulary.ts';
 import { decideMessageHandoffs } from '../domain/privacy/handoff-decision.ts';
 import { ProcessingScopeSchema } from '../domain/privacy/processing-scope.ts';
@@ -65,7 +65,7 @@ import type { AttemptContent, SubmissionPreparation } from './prepare-submission
 import { withOwnerReading } from '../integrations/owner-reading.ts';
 import { languagePolicyPortOverRoutines, readTemplatePortOverRoutines } from '../persistence/snapshot-ports.ts';
 import { verifyLanguageForHandoff } from '../services/language-selection.service.ts';
-import type { TemplateReadPortContract, TemplateRevisionRecord } from '../services/template-revision-port.service.ts';
+import type { TemplateRevisionRecord } from '../services/template-revision-port.service.ts';
 import { pinnedTemplateText } from '../services/template-revision-domain.service.ts';
 
 /**
@@ -373,36 +373,41 @@ interface Cleared {
 
 type GateVerdict = { readonly cleared: Cleared } | { readonly reasons: readonly StopReason[] };
 
+/** Stands for a value the source owner supplies while only the structure of the revision is checked. */
+const OWNER_VALUE_STAND_IN = { kind: 'text', value: 'owner-supplied' } as const;
+
 /**
  * The pinned revision rendered against the approved type's template contract (#1399): a missing required value, a value of
  * the wrong kind, a link outside the owner's policy, a secret slot in the subject or a required secret slot that never
- * reaches the message each stop the handoff with their own closed cause. Nothing is sent and nothing is stored here; the
+ * reaches the message each stop the handoff with their own closed cause. The values the source owner supplies are only
+ * asked for with the release (#1631), so a stand-in takes their place here. Nothing is sent and nothing is stored; the
  * checked revision is what the preparation of the attempt renders.
  */
-const renderGate = Effect.fn('Communications.renderGate')(function* checkRender(
-  templates: TemplateReadPortContract,
+const renderGate = (
   type: TransactionalMessageType,
   language: typeof SelectedLanguageDecisionSchema.Type,
-) {
-  const revision = yield* pinnedTemplateText(templates, language.pin);
-  if (Option.isNone(revision)) {
-    return Result.fail(own('TEMPLATE_PIN', 'pinned_template_revision_unavailable', true));
-  }
+  revision: TemplateRevisionRecord,
+) => {
+  const contract = templateContractOf(type);
   const rendered = renderPinnedRevision({
-    contract: templateContractOf(type),
+    contract,
     language: language.language,
-    revision: revision.value,
+    revision,
+    values: Object.fromEntries(ownerSuppliedNames(contract, revision).map((name) => [name, OWNER_VALUE_STAND_IN])),
   });
   return Result.isFailure(rendered)
     ? Result.fail(own('TEMPLATE_CONTENT', rendered.failure.code, true))
-    : Result.succeed(revision.value);
-});
+    : Result.succeed(revision);
+};
 
-/** The language and template pin, verified over one consistent snapshot read in this scope, then rendered safely. */
+/**
+ * The pinned revision, or why it may not be used NOW, over one consistent snapshot read in this scope: its identity, the
+ * digest of its content, its unsafe invalidation and the Current language mode (#1398, #1399, #1631). It is asked before the
+ * owner calls and again after them, and it never offers another revision or language.
+ */
 const languageGate = Effect.fn('Communications.languageGate')(function* checkLanguage(
   invoker: ScopedRoutineInvoker,
   language: typeof SelectedLanguageDecisionSchema.Type,
-  type: TransactionalMessageType,
 ) {
   const templates = yield* readTemplatePortOverRoutines(
     invoker,
@@ -412,7 +417,14 @@ const languageGate = Effect.fn('Communications.languageGate')(function* checkLan
   return yield* verifyLanguageForHandoff(templates, languagePolicyPortOverRoutines(invoker), language).pipe(
     Effect.flatMap((result) =>
       result.outcome === 'proceed'
-        ? renderGate(templates, type, language)
+        ? pinnedTemplateText(templates, language.pin).pipe(
+            Effect.map(
+              Option.match({
+                onNone: () => Result.fail(own('TEMPLATE_PIN', 'pinned_template_revision_unavailable', true)),
+                onSome: (revision) => Result.succeed(revision),
+              }),
+            ),
+          )
         : Effect.succeed(
             Result.fail(own('LANGUAGE_GATE', result.reason, result.reason !== 'language_policy_unreadable')),
           ),
@@ -472,7 +484,8 @@ const localGates = Effect.fn('Communications.localGates')(function* gates(
   if (Option.isNone(pins)) {
     return { reasons: [own('PIN_UNREADABLE', 'STORED_PIN_INVALID', true)] } satisfies LocalGate;
   }
-  const revision = yield* languageGate(invoker, pins.value.language, type.value);
+  const pinned = yield* languageGate(invoker, pins.value.language);
+  const revision = Result.isFailure(pinned) ? pinned : renderGate(type.value, pins.value.language, pinned.success);
   return Result.isFailure(revision)
     ? ({ reasons: [revision.failure] } satisfies LocalGate)
     : ({ open: { ...pins.value, revision: revision.success, type: type.value } } satisfies LocalGate);
@@ -876,8 +889,9 @@ interface AttemptPlan {
 }
 
 /**
- * Phase 1c (scoped, short): the release is checked and the message prepared and bound, then the stop or the next attempt of a
- * message every gate cleared is recorded; the routine re-checks everything transactional. Nothing here does I/O but the store.
+ * Phase 1c (scoped, short): the pin and the language mode are verified again, because the owner calls took time, then the
+ * release is checked and the message prepared and bound, then the stop or the next attempt of a message every gate cleared is
+ * recorded; the routine re-checks everything transactional. Nothing here does I/O but the store.
  */
 const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
   invoker: ScopedRoutineInvoker,
@@ -885,7 +899,15 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
   plan: AttemptPlan,
 ) {
   const { attemptNumber, continuation, preparation } = plan;
-  const { attemptId, intentId } = preparation.content;
+  const { attemptId, intentId, language, revision } = preparation.content;
+  // held to the digest the release was asked for, also for a pin that was stored without one
+  const current = yield* languageGate(invoker, {
+    ...language,
+    pin: { ...language.pin, contentDigest: revision.contentDigest },
+  });
+  if (Result.isFailure(current)) {
+    return (yield* stopIntent(invoker, document, [current.failure])) satisfies Prepared;
+  }
   // the content is fixed in the bound handle before anything is committed
   const prepared = yield* bindPreparedSubmission(preparation);
   if (Result.isFailure(prepared)) {

@@ -147,6 +147,10 @@ describe('Activation compares a revision with its approved message type (T2-04)'
         decoded({ placeholders: [{ kind: 'owner-rendered', name: 'a', omission: 'omit-paragraph', required: false }] }),
       ),
     ).toBe(true);
+    // the source owner supplies a generic text value only: a secret slot is already its own, the other kinds are not stood in
+    const supplied = (kind: string) =>
+      Result.isSuccess(decoded({ placeholders: [{ kind, name: 'a', ownerSupplied: true, required: true }] }));
+    expect(['text', 'date', 'link', 'money', 'owner-rendered'].filter(supplied)).toEqual(['text']);
   });
 });
 

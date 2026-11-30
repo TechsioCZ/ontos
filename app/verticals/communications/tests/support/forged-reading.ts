@@ -2,7 +2,10 @@ import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 
 import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
-import { workerReadIntentRoutine } from '../../src/persistence/communications-routines.ts';
+import {
+  workerReadIntentRoutine,
+  workerReadTemplateSnapshotRoutine,
+} from '../../src/persistence/communications-routines.ts';
 import { scopedIn } from './history-world.ts';
 import type { World } from './history-world.ts';
 
@@ -17,6 +20,7 @@ import type { World } from './history-world.ts';
 const FieldsSchema = Schema.Record(Schema.String, Schema.Unknown);
 type Fields = typeof FieldsSchema.Type;
 const fieldsOf = Schema.decodeUnknownSync(FieldsSchema);
+const decodeObjects = Schema.decodeUnknownSync(Schema.Array(FieldsSchema));
 const RowSchema = Schema.Struct({ result: FieldsSchema });
 const decodeRow = Schema.decodeUnknownSync(RowSchema);
 
@@ -38,16 +42,32 @@ const forgingInvoker = (invoker: ScopedRoutineInvoker, { change, routineKey }: F
   },
 });
 
-export const forgedReading = (world: World, forged: ForgedAnswer): ScopedRunner => {
+const forgingAll = (invoker: ScopedRoutineInvoker, faults: readonly ForgedAnswer[]) => {
+  let forging = invoker;
+  for (const fault of faults) {
+    forging = forgingInvoker(forging, fault);
+  }
+  return forging;
+};
+
+/** The scoped runner of one delivery whose store answers as the given faults say; faults of one read apply in order. */
+export const forgedReading = (world: World, forged: ForgedAnswer | readonly ForgedAnswer[]): ScopedRunner => {
   const real = scopedIn(world);
+  const faults = [forged].flat();
   let transaction = 0;
   return (program) =>
     Effect.suspend(() => {
       transaction += 1;
-      const forging = transaction >= (forged.fromTransaction ?? 1);
-      return real((invoker) => program(forging ? forgingInvoker(invoker, forged) : invoker));
+      const due = faults.filter(({ fromTransaction = 1 }) => transaction >= fromTransaction);
+      return real((invoker) => program(forgingAll(invoker, due)));
     });
 };
+
+/** The template snapshot with other revisions than the stored ones: `change` gets each stored one. */
+export const forgedRevisions = (change: (revision: Fields) => Fields): ForgedAnswer => ({
+  change: (snapshot) => ({ ...snapshot, revisions: decodeObjects(snapshot['revisions']).map(change) }),
+  routineKey: workerReadTemplateSnapshotRoutine.routineKey,
+});
 
 /** The intent document with another pin than the stored one: `change` gets the stored pin and answers the forged one. */
 export const forgedPin = (change: (pin: Fields) => Fields): ForgedAnswer => ({
