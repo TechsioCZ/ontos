@@ -1402,13 +1402,23 @@ it.live(
         );
         const futureCheckpoint = yield* readDeliveryCheckpoint(admin, futureDeliveryId);
         expect(Math.round(futureCheckpoint.next_claim_ms)).toBe(future.due_ms);
-        yield* Effect.logInfo('Actual future INITIAL Price deferred before owner dispatch', {
+        yield* restarted.child.kill();
+        yield* restarted.child.exitCode;
+        // Prove the exited worker left this delivery untouched for its replacement, even if due has passed.
+        const stoppedWorkerCheckpoint = yield* observeFuturePrice;
+        expect(stoppedWorkerCheckpoint.delivery_id).toEqual(Option.some(futureDeliveryId));
+        expect(stoppedWorkerCheckpoint.delivery_status).toEqual(Option.some('pending'));
+        expect(stoppedWorkerCheckpoint.available_ms).toEqual(Option.some(future.due_ms));
+        expect(stoppedWorkerCheckpoint.state).toBe('planned');
+        expect(stoppedWorkerCheckpoint.no_pins).toBe(true);
+        expect(stoppedWorkerCheckpoint.prices).toBe(0);
+        expect(stoppedWorkerCheckpoint.define_calls).toBe(future.define_calls);
+        yield* Effect.logInfo('Actual future INITIAL Price deferred before owner dispatch and worker handoff', {
           dueAt: future.due_at,
           durableWake,
           futureCheckpoint,
+          stoppedWorkerCheckpoint,
         });
-        yield* restarted.child.kill();
-        yield* restarted.child.exitCode;
         const dueWorker = yield* startProductWorker(workerArtifact, {
           ...environment,
           ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_PRODUCT_FUTURE_DUE_PROCESS',
