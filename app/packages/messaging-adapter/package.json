@@ -6,7 +6,8 @@
   "type": "module",
   "exports": {
     "./configuration": "./src/configuration.ts",
-    "./provider-reference": "./src/provider-reference.ts"
+    "./provider-reference": "./src/provider-reference.ts",
+    "./transport": "./src/transport.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
