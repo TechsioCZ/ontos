@@ -1,4 +1,7 @@
-/* How far the assessment budget of one Product list summaries call reaches over several Products. */
+/*
+ * The summaries one Product list call answers over several Products at once: how far its assessment budget reaches, and
+ * how its row locks meet a staff writer.
+ */
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -7,7 +10,7 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { PgClient } from '@effect/sql-pg';
 import { CustomerProductIdSchema } from '@app/catalog-customer-product-contracts/customer-product';
 import type { CustomerProductId } from '@app/catalog-customer-product-contracts/customer-product';
-import { Array as EffectArray, Context, DateTime, Effect, Layer, Redacted } from 'effect';
+import { Array as EffectArray, Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Redacted } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -117,6 +120,74 @@ it.live(
         items: [listed(ready.productId)],
         view: 'SUMMARIES',
       });
+    }).pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)),
+  240_000,
+);
+
+/** Returns once this many sessions of the isolated database wait for a lock, and fails after thirty seconds. */
+const lockWaiters = (admin: PgClient.PgClient, count: number) =>
+  admin.unsafe(`do $$ begin
+    for attempt in 1..1500 loop
+      perform pg_stat_clear_snapshot();
+      if (select count(distinct l.pid) from pg_locks l join pg_stat_activity a on a.pid = l.pid
+          where not l.granted and a.datname = current_database()) >= ${count} then
+        return;
+      end if;
+      perform pg_sleep(0.02);
+    end loop;
+    raise exception 'fewer than ${count} sessions wait for a lock';
+  end $$`);
+
+it.live(
+  'lets a staff writer of a listed Variant and its Product through in either lock order',
+  () =>
+    Effect.gen(function* summariesBesideWriters() {
+      const { admin, summaries, targets } = yield* catalogWith(2);
+      const [first, second] = targets;
+      assert(first !== undefined && second !== undefined);
+      const lockVariant = `select 1 from catalog.product_variants where variant_id = '${second.variantId}' for update`;
+      const lockProduct = `select 1 from catalog.products where product_id = '${second.productId}' for update`;
+      const asked = [first.productId, second.productId] as const;
+      const both = { examinedThrough: second.productId, items: asked.map(listed), view: 'SUMMARIES' };
+
+      /**
+       * Holds a call between the locks on its Products and the assessment of any of them, lets a writer take its first
+       * lock and ask for its second, and then lets the call go on.
+       */
+      const meet = Effect.fn('CustomerProductSummaries.meet')(function* meet(statements: readonly string[]) {
+        const closed = yield* Deferred.make<boolean>();
+        const open = yield* Deferred.make<boolean>();
+        // The call reads the Configurations after it locked its Products and before it assesses any.
+        const gate = yield* admin
+          .withTransaction(
+            admin
+              .unsafe(`lock table catalog.product_configuration_definitions in access exclusive mode`)
+              .pipe(Effect.andThen(Deferred.succeed(closed, true)), Effect.andThen(Deferred.await(open))),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(closed);
+        const read = yield* summaries(asked).pipe(Effect.exit, Effect.forkChild);
+        yield* lockWaiters(admin, 1);
+        const write = yield* admin
+          .withTransaction(Effect.forEach(statements, (statement) => admin.unsafe(statement), { concurrency: 1 }))
+          .pipe(Effect.exit, Effect.forkChild);
+        yield* lockWaiters(admin, 2);
+        yield* Deferred.succeed(open, true);
+        yield* Fiber.join(gate);
+        return { read: yield* Fiber.join(read), write: yield* Fiber.join(write) };
+      });
+
+      // Most writers take the Product first: they wait for the call and the call answers.
+      const productFirst = yield* meet([lockProduct, lockVariant]);
+      expect(Exit.isSuccess(productFirst.write)).toBe(true);
+      expect(productFirst.read).toStrictEqual(Exit.succeed(both));
+
+      // The GTIN, SKU and Unit target writers and Variant reactivation take the Variant first. The call does not wait
+      // for the Variant they hold: it gives way, answering no page at all rather than one without the Product.
+      const variantFirst = yield* meet([lockVariant, lockProduct]);
+      expect(Exit.isSuccess(variantFirst.write)).toBe(true);
+      expect(Exit.isFailure(variantFirst.read)).toBe(true);
+      expect(yield* summaries(asked)).toEqual(both);
     }).pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)),
   240_000,
 );

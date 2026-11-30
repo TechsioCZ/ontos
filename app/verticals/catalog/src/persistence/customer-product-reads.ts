@@ -281,7 +281,10 @@ export const customerProductReadsForScope = (
   scope: OperationalScope,
 ): CustomerProductReads => {
   const { tenantId } = scope;
-  const evidence = catalogSelectionEvidenceForScope(transaction, scope);
+  // A call holds share locks on its Products long before it locks the Variants of each. GTIN, SKU and Unit target
+  // writers and Variant reactivation hold a Variant while they ask for its Product, so waiting for it here would
+  // deadlock with them, and PostgreSQL would then abort their write. These anonymous reads give way instead.
+  const evidence = catalogSelectionEvidenceForScope(transaction, scope, undefined, { noWait: true });
   // Held for this one answer only.
   const candidates = new Map<string, Candidate | null>();
   let summaryRows: { readonly locale: string; readonly rows: CatalogRows } | undefined;

@@ -23,6 +23,7 @@ import {
   catalogSelectionValidityCovers,
   sameCatalogSelectionValiditySourceToken,
 } from '../../shared/domain/catalog-selection-validity.ts';
+import type { CatalogVariantLockWait } from './catalog-rows.ts';
 import { catalogSelectionCurrentBasisForScope } from './catalog-selection-current-basis.ts';
 import { loadCatalogSelectionRows } from './catalog-selection-rows-load.ts';
 import type { CatalogPersistenceUnavailable } from './errors.ts';
@@ -294,10 +295,11 @@ export const catalogSelectionEvidenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
   injectedOwnerEvidence?: CatalogSelectionInjectedOwnerEvidence,
+  variantLockWait?: CatalogVariantLockWait,
 ) =>
   catalogSelectionEvidenceFromSource(
     (requests) =>
-      loadCatalogSelectionRows(transaction, scope, requests).pipe(
+      loadCatalogSelectionRows(transaction, scope, requests, variantLockWait).pipe(
         Effect.map((rows) => catalogSelectionCurrentBasisForScope(transaction, scope, rows)),
       ),
     injectedOwnerEvidence,

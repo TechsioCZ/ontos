@@ -44,7 +44,7 @@ import {
 } from '../database/schema.ts';
 import { catalogRowLoads } from './catalog-rows.ts';
 import { requestProblem } from './catalog-selection-current-basis.ts';
-import type { CatalogRowLoads } from './catalog-rows.ts';
+import type { CatalogRowLoads, CatalogVariantLockWait } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -619,6 +619,7 @@ export const loadCatalogSelectionRows = Effect.fn('CatalogSelectionRows.loadSele
     transaction: ScopedTransaction,
     scope: OperationalScope,
     requests: readonly CatalogSelectionRowsRequest[],
+    variantLockWait?: CatalogVariantLockWait,
   ) {
     const { tenantId } = scope;
     const loads = catalogRowLoads(tenantId);
@@ -626,7 +627,7 @@ export const loadCatalogSelectionRows = Effect.fn('CatalogSelectionRows.loadSele
     const own = requests.filter(({ purpose, selection }) => requestProblem(selection, purpose, tenantId) === null);
     const observedAt = yield* DateTime.now;
     yield* load({ loads, tenantId, transaction }, own);
-    return loads.rows(observedAt);
+    return { ...loads.rows(observedAt), variantLockWait };
   },
   Effect.mapError(unavailable),
 );

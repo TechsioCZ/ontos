@@ -266,7 +266,7 @@ export const productTypeReadinessSourceForScope = (
                 })
                 .from(productVariants)
                 .where(condition)
-                .for('share'),
+                .for('share', catalogRows.variantLockWait),
             wholeRow,
           )
           .pipe(Effect.mapError(unavailable)),

@@ -87,6 +87,14 @@ export type CatalogRowMatch<Name extends CatalogRowTable> = {
   readonly [Key in keyof CatalogRow<Name>]?: Extract<CatalogRow<Name>[Key], Value> | readonly Value[];
 } & { readonly tenantId: string };
 
+/**
+ * How the rules' share lock on a Product's Variants meets a row another transaction holds for writing: absent, it waits
+ * for it; `noWait` fails the read instead.
+ */
+export interface CatalogVariantLockWait {
+  readonly noWait: true;
+}
+
 export interface CatalogRows {
   /** The instant the loaded rows were asked for. Absent when every question runs its own query. */
   readonly observedAt?: DateTime.Utc;
@@ -100,6 +108,8 @@ export interface CatalogRows {
     query: (condition: SQL | undefined) => Effect.Effect<Selected[], Failure, Requirements>,
     fromLoaded: (row: CatalogRow<Name>) => Selected,
   ) => Effect.Effect<Selected[], Failure, Requirements>;
+  /** For the one locking question on `productVariants`, which always runs its own query. */
+  readonly variantLockWait?: CatalogVariantLockWait | undefined;
 }
 
 /** For a question whose query selects whole rows. */
