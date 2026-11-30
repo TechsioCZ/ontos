@@ -7,13 +7,14 @@ Related: [roll-ups and per-issue verdicts](rollups.md), [downstream handoff](han
 
 ## Pinned revision and limits of this evidence
 
-- Branch `feat/d24-commerce-storefront-api`, last code commit `541cbf6211`, rebased onto
+- Branch `feat/d24-commerce-storefront-api`, last code commit `4597eebacb`, rebased onto
   `origin/main` at `c1d2d0440c` on 29 November 2026. No upstream, pull request, CI run or deployment.
   There is **no deployment snapshot**.
-- The matrix rows were written over several revisions. "Final tree runs" at the end of the run
-  sections states what was repeated on `cf99765a64`, and
-  [the latency section](#anonymous-product-list-latency-30-november-2026) what was repeated on
-  `541cbf6211`; rows resting on other tests keep their earlier run.
+- The matrix rows were written over several revisions. "Final tree runs" states what was repeated on
+  `cf99765a64`, [the latency section](#anonymous-product-list-latency-30-november-2026) on
+  `541cbf6211` and
+  [staff visibility administration](#staff-visibility-administration-30-november-2026) on
+  `4597eebacb`; rows resting on other tests keep their earlier run.
 - Integration results are local developer runs whose logs are not committed. They were read, not
   repeated, while writing this document.
 - The composed test is not a deployed environment. Shell runs in-process with a staff-authentication
@@ -29,7 +30,8 @@ of it is asserted; the gap is named. `NOT RUN` — no composed test; unit or stu
 
 | Key     | Test                                                                                                                                 | Last recorded local run (CET)      |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
-| E2E     | [composed edge](../../../apps/shell-super-app/tests/integration/commerce-storefront-api-context.test.ts)                             | pass, 28 Nov 06:01                 |
+| E2E     | [composed edge](../../../apps/shell-super-app/tests/integration/commerce-storefront-api-context.test.ts)                             | pass, 28 Nov 06:01; changed since² |
+| STAFF   | [composed staff](../../../apps/shell-super-app/tests/integration/commerce-storefront-staff-visibility.test.ts)                       | pass, 30 Nov²                      |
 | TOKEN   | [token endpoint](../../../apps/shell-super-app/tests/integration/storefront-client-token.test.ts)                                    | pass, 28 Nov 04:51                 |
 | EXT     | [external identity](../../../apps/shell-super-app/tests/integration/external-identity-http.test.ts)                                  | pass, 28 Nov 04:51; changed since¹ |
 | SESSION | [portal verification](../../../verticals/commerce-customer-context/tests/integration/portal-auth-verification-http.test.ts)          | pass, 28 Nov 06:03                 |
@@ -39,6 +41,9 @@ of it is asserted; the gap is named. `NOT RUN` — no composed test; unit or stu
 | CAT     | [Catalog customer reads](../../../verticals/catalog/tests/integration/customer-product-reads-postgres.test.ts)                       | pass, 27 Nov 23:03                 |
 
 ¹ Repeated on the final tree, see below.
+
+² Repeated on `4597eebacb`, see
+[staff visibility administration](#staff-visibility-administration-30-november-2026).
 
 ## Later runs
 
@@ -78,9 +83,8 @@ because the runtime role cannot write them (see below); retired and draft states
   integration 7/7; Customer Context Retail grants integration 1/1; edge (92), edge contracts (18) and
   Assortment (215) unit tests; generator, local environment and Zerops script tests; the full
   `pnpm check` and the database checks.
-- **Open gap, also on `main`:** staff cannot create Assortment rules through Actions, because the
-  runtime database role has no privilege on the policy tables. The routes work only with rules
-  written outside the supported path.
+- Gap at that revision: staff could not create Assortment rules through Actions. Closed for the
+  whole shop by [staff visibility administration](#staff-visibility-administration-30-november-2026).
 - Not run: the full `test:unit`, `test:scripts` and `test:integration`, any deployment.
 
 ### Anonymous Product hardening, 30 November 2026
@@ -131,12 +135,10 @@ PostgreSQL and a throwaway SpiceDB; logs are not committed.
   (`8c1c6992bc`) were removed again before publication. They are deferred and kept on the unpublished
   branch `d24/assortment-policy-routines`. Earlier runs on a tree that contained them do not describe
   the delivered code where they concern policy administration.
-- **Open gap, also on `main`:** staff cannot create, replace, end or retire Assortment visibility
-  policy in a deployment. The policy Actions have no database write path for the runtime role, and
-  Assortment's owner Current check answers "unavailable"
-  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-assortment-visibility)).
-- The composed test's rules are written by Assortment's persistence with the administrative login,
-  outside the supported path. No test publishes policy through an Action under the runtime role.
+- Gap at that revision: staff could not create, replace, end or retire Assortment visibility policy.
+  Closed for the whole shop by
+  [staff visibility administration](#staff-visibility-administration-30-november-2026); the routines
+  were restored there.
 - The Binding configuration read answers the Market and Storefront identities that writes require,
   except for a historical fixture. Proven by unit and persistence tests with the administrative
   login; the runtime role cannot execute that read.
@@ -211,6 +213,61 @@ Code commits `378f9f10f8` and `541cbf6211`, local developer runs; logs are not c
 - Not run: the full `test:unit`, `test:scripts` and `test:integration`, database checks (no database
   change), `pnpm build`, CI, any deployment or load test.
 - A local `.env` that states `products.list` `maxOwnerAttempts` below 49 now answers every route 503.
+
+### Staff visibility administration, 30 November 2026
+
+Code commits `04222cec10` to `4597eebacb`, local developer runs against a throwaway PostgreSQL and
+SpiceDB; logs are not committed.
+
+- Passed: `pnpm check` (with ignored build output moved aside), `db:check`, `db:verify` also after the
+  integration runs; Assortment unit 236/236 and integration 27/27; Catalog Assortment and customer
+  product read integration 5/5; composed edge and composed staff; access administration real gate and
+  HTTP, external identity and Storefront token integration. The throwaway SpiceDB ran out of memory
+  once; the two suites it failed passed after it was restarted.
+- Not run: the full `test:unit`, `test:scripts` and `test:integration`, `pnpm build`, CI, any
+  deployment or load test.
+
+- Staff publish and revoke shop-wide `ALL`, Product and Category visibility over HTTP: owner
+  routines, a local Current check, Catalog existence proofs for Product and Category selectors,
+  readable basis fingerprints, no scheduled instants, and an HTTP transport that accepts real
+  requests ([design](../../architecture/COMMERCE_STOREFRONT_API.md#staff-administration-of-visibility-rules)).
+  Before that last repair every staff Action endpoint answered 400 to any ordinary request, also on
+  `main`; the earlier Action tests called the runtime directly.
+- Composed, through the real access gate, with one staff person holding only the policy roles and
+  their own API key; no other writer touched the policy tables. The anonymous list was: 503 before
+  any rule; all three Products after "show all"; without the hidden Product; without the hidden
+  Category's Product; unchanged by two refused scheduled commands; restored by each End; unchanged by
+  a new Revision, changed by Replace; unchanged by Retire; 503 again after the last `ALLOW` ended.
+  Refused without publishing: no role (403), no Catalog permission (403), unknown Product or Category
+  (403), another company (403), a retired Rule's Revision (409).
+- Staff sign-in is not part of that proof: the staff person's API key is seeded as the other
+  credentials are. Key self-issue, role assignment through Access administration and Adoption were
+  not run.
+
+#### Anonymous list with many hide rules
+
+One developer machine (10 processors), the composed test processes, a temporary uncommitted probe,
+one seller, three listed Products and one `ALLOW` `ALL` rule plus the stated number of Product `DENY`
+Bindings, published through the staff commands. Milliseconds, median of 9 warm requests, range in
+brackets. "Not candidates": the hidden Products are drafts, so only the policy grows. "200
+candidates walked": the same 200 Products are active, not Catalog-ready candidates in every variant,
+hidden by a rule or not, and the page ends on its scan budget with a cursor. Load average about 6
+falling to 4.
+
+| `DENY` rules | List, not candidates | Detail        | List, 200 candidates walked |
+| ------------ | -------------------- | ------------- | --------------------------- |
+| 0            | 895 (853–991)        | 628 (605–797) | 3288 (3236–3347)            |
+| 200          | 940 (866–1025)       | 681 (671–693) | 3403 (3380–3437)            |
+
+- 200 hide rules added about 50 ms to a short list page and to a detail, and about 115 ms to a page
+  that walks 200 candidates.
+- An earlier, busier run (load average about 5, 18 over 15 minutes) also measured 50 rules: list 991,
+  918 and 1044 ms and detail 721, 716 and 758 ms at 0, 50 and 200 rules; one list sample at 200 rules
+  with candidates walked took 18.7 s and is not explained. A run under load averages of 23 to 52 was
+  up to 60 % slower throughout.
+- Not load evidence: sequential requests, one seller, nothing above 200 rules.
+- Publishing is one `create-rule` and one Binding per Product, one after another: 200 Products took
+  66 s in the quiet run.
 
 ## Matrix
 

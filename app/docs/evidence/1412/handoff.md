@@ -1,7 +1,7 @@
 # D24 downstream handoff
 
-Pinned as in the [acceptance evidence](acceptance.md). Development input only: no route is accepted,
-deployed or ready for production exposure.
+Pinned as in the [acceptance evidence](acceptance.md), code commit `4597eebacb`. Development input
+only: no route is accepted, deployed or ready for production exposure.
 
 ## Published routes
 
@@ -48,20 +48,20 @@ are absent from the inventory are not mounted.
 
 ## Blocked scope
 
-| Scope                                  | Blocked on                                                                                                  | Who decides or delivers             |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Publishing Assortment rules by staff   | No database write path for the policy Actions; the owner Current check also answers unavailable             | Assortment and referenced owners    |
-| Signed-in customer browsing            | Customer-specific visibility is undecided; public routes refuse a session                                   | PO, Assortment                      |
-| Price, Guest Quotation                 | Pricing adoption, Purchasing Context and Guest evidence authority                                           | #895                                |
-| Availability                           | Protected owner read                                                                                        | #874                                |
-| Content and media                      | Published owner contract is not consumed                                                                    | #1460/#1462                         |
-| Consent                                | Cross-module customer grant; delegation cannot revalidate a customer session for a second owner hop         | PO, Privacy, Customer Context, Core |
-| Payment terms and preference           | Not mounted; the current-payment-terms read does not admit the edge; second-hop rule above where it applies | Payment Term Catalog, #332          |
-| B2B profile, access, addresses         | Not mounted; no owner work here                                                                             | #328                                |
-| Invitations                            | Lifecycle and real delivery                                                                                 | #326, #1405                         |
-| Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                             | Their owners, #327                  |
-| Enrolling a real client outside stage  | No operator API to register or revoke the workload bindings                                                 | Core, #1417                         |
-| Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                              | Owner issues, PO                    |
+| Scope                                  | Blocked on                                                                                                                                                                                              | Who decides or delivers             |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Staff policy beyond the whole shop     | Market, Storefront, `B2B` and subject or group audiences, `PURCHASE`, closed Boundaries, list reads, scheduling and a staff screen are not built; whole-shop `VISIBILITY` rules are published over HTTP | Assortment, referenced owners, PO   |
+| Signed-in customer browsing            | Customer-specific visibility is undecided; public routes refuse a session                                                                                                                               | PO, Assortment                      |
+| Price, Guest Quotation                 | Pricing adoption, Purchasing Context and Guest evidence authority                                                                                                                                       | #895                                |
+| Availability                           | Protected owner read                                                                                                                                                                                    | #874                                |
+| Content and media                      | Published owner contract is not consumed                                                                                                                                                                | #1460/#1462                         |
+| Consent                                | Cross-module customer grant; delegation cannot revalidate a customer session for a second owner hop                                                                                                     | PO, Privacy, Customer Context, Core |
+| Payment terms and preference           | Not mounted; the current-payment-terms read does not admit the edge; second-hop rule above where it applies                                                                                             | Payment Term Catalog, #332          |
+| B2B profile, access, addresses         | Not mounted; no owner work here                                                                                                                                                                         | #328                                |
+| Invitations                            | Lifecycle and real delivery                                                                                                                                                                             | #326, #1405                         |
+| Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                                                                                         | Their owners, #327                  |
+| Enrolling a real client outside stage  | No operator API to register or revoke the workload bindings                                                                                                                                             | Core, #1417                         |
+| Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                                                                                          | Owner issues, PO                    |
 
 ## Deployment prerequisites
 
@@ -72,9 +72,10 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
 1. Rebase, pass CI, and run the runbook's pre-deployment query: Principals with the storefront
    workload become token-only. Follow its rollback step before ever rolling Shell back.
 2. Apply the six new Customer Context migrations (Permission grants with backfill, reconciliation,
-   the customer's profile list and its index) and the seven new Assortment migrations (guest browse
+   the customer's profile list and its index) and the eight new Assortment migrations (guest browse
    context, candidate read, decision evidence write, evidence identity and reuse, candidate read
-   without lock) before the new Assortment build starts; it needs them all. A not yet replaced
+   without lock, policy administration routines) before the new Assortment build starts; it needs them
+   all. A not yet replaced
    deployment refuses a Binding with a narrowed Permission set during rollout. In a Tenant that
    already has the Retail portal role, adopt its new capabilities
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-signed-in-customer-routes)).
@@ -94,8 +95,9 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `commerce.storefront-api`; register the application, Channels and Market association; give
    administrators the Retail grant and revoke permissions where needed. Product browsing also needs
    `commerce.storefront-registry`, `commerce.market-catalog`, `commerce.catalog` and
-   `commerce.assortment` active, and visibility rules, which have no supported publishing path yet
-   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#anonymous-product-routes)).
+   `commerce.assortment` active, and visibility rules with at least one `ALLOW`. Staff publish them
+   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#staff-publish-and-revoke-visibility-rules));
+   an existing Tenant must first adopt the new Catalog permissions into a Role.
 7. Provide request-rate and concurrency limiting in front of the edge, verify the trusted proxy hop
    count, and replace placeholder limits with measured values.
 
@@ -108,6 +110,10 @@ Stated without reproduction detail; the repository is public.
 
 - A customer assertion names no channel actor, so owners cannot limit a protected call to the edge's
   routes ([design](../../architecture/COMMERCE_STOREFRONT_API.md#session-handoff)).
+- Any holder of the shared runtime database login can call the Assortment policy routines, and so
+  change visibility policy of any Tenant outside the policy Actions' controls
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#residual-database-risk-of-the-policy-routines)).
+  The repository is public.
 - The edge enforces no request rate or concurrency limit; token endpoint counters are per instance.
   One anonymous Product list request may cost up to 44 Catalog reads and 4 Assortment listings, each
   listing with Assortment's own owner reads. Size any front limiter from these figures.
@@ -169,3 +175,13 @@ Current-user profiles (`GET /storefront/v1/me`):
 18. For a profile in an open reconciliation case `/me` answers `PROFILE_RECONCILIATION_REQUIRED`,
     while the per-profile routes answer `PROFILE_ACCESS_DENIED` (the owner gate refuses first), although
     the inventory lists the former for the profile read. Which meaning should those routes give?
+
+Staff visibility administration
+([design](../../architecture/COMMERCE_STOREFRONT_API.md#staff-administration-of-visibility-rules)):
+
+19. Accept the shared-database-login risk of the policy routines, or fund a dedicated Assortment
+    database identity?
+20. #682 permits a later start and a scheduled End. Staff commands refuse both, because neither could
+    be cancelled. Is scheduling needed, together with a way to cancel it?
+21. Is "this shop" the seller's `B2C` channel across all storefronts, or one storefront application?
+22. Is operating without a staff screen and without a list of Rules and Bindings acceptable?

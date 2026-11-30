@@ -549,31 +549,57 @@ proof identifies the browse context, the rules and the fence generation, not the
 ### Staff administration of visibility rules
 
 _Implemented_ for the whole shop only, meaning the company's `B2C` channel across all its
-storefronts:
+storefronts, over HTTP and without a staff screen
+([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#staff-publish-and-revoke-visibility-rules)):
 
-- Create Rule and Create Rule Revision with purpose `VISIBILITY` and selector `ALL`.
+- Create Rule and Create Rule Revision with purpose `VISIBILITY` and selector `ALL`, `PRODUCT` or
+  `CATEGORY`. A Product or Category selector is published only after Catalog, asked as the staff
+  person, says the target exists: an unknown target or a Catalog refusal is 403, and a Catalog that
+  does not answer within three seconds is 503. Nothing asks again later; a target that vanishes
+  matches nothing.
 - Create and Replace Binding with the `SHARED` audience, Channel `B2C`, no Market and no Storefront,
   pinning such a Revision.
 - End and Replace of any live `SHARED` `VISIBILITY` Binding of the company, whatever scope or
   selector it stores, so a Binding that fails anonymous requests can be revoked.
 - Retire of a Rule whose latest Revision is `VISIBILITY`.
-- Configuration reads of those Rules, Revisions and `SHARED` Bindings. A Binding, and a Rule that is
-  not retired, answer `basisFingerprint`: the basis End, Replace and Retire require.
+- Configuration reads of those Rules, of those Revisions with any of the three selectors and of
+  `SHARED` Bindings that pin them. A Binding and a Rule answer `basisFingerprint`, the basis End,
+  Replace and Retire require. Only a Current record is read: an ended or not yet effective Binding and
+  a retired Rule are 403.
 
-"Show all" is an `ALLOW` `ALL` Rule plus its Binding. Ending a Binding revokes it. A Revision changes
-nothing until the Binding is replaced, because a Binding pins one Revision. Retirement refuses further
-Revisions and Bindings of the Rule and leaves an existing Binding in force. Two Bindings with opposite
-effects at the same specificity are accepted and leave Products undecided.
+"Show all" is an `ALLOW` `ALL` Rule plus its Binding; "hide" is a `DENY` Rule plus its Binding.
+Ending a Binding revokes it. A Revision changes nothing until the Binding is replaced, because a
+Binding pins one Revision. Retirement leaves an existing Binding in force. A Rule with any retirement
+fact, also one effective later, answers no `basisFingerprint` and refuses new Revisions and Bindings
+at once. Two Bindings with opposite effects at the same specificity are accepted and leave Products
+undecided. Ending the last applicable `ALLOW` makes both anonymous Product routes 503, not an empty
+list.
+
+**Staff commands do not schedule.** Create, End and Replace Binding refuse an effective instant later
+than the Action's transaction time (409). #682 permits a later start and a scheduled End, and
+Assortment still stores and evaluates such periods, but a Binding that is not yet effective cannot be
+ended and one with an End fact cannot be ended or replaced again, so a later instant could not be
+taken back. Offering scheduling needs a way to cancel it first.
 
 **Not available:**
 
-- Product and Category selectors. Nothing yet proves that the target exists in Catalog, so staff
-  cannot hide one Product or Category.
 - Other audiences, `B2B`, Market or Storefront narrowing, `PURCHASE`, closed Boundaries.
 - A list of Rules or Bindings: the client keeps the references the Actions return.
-- Ending a Binding that is not yet effective.
-- An end-to-end proof over HTTP through Shell. The Actions and their Current check are proved under
-  the runtime role with a scripted access gate.
+- Scheduled changes, and ending a stored Binding that is not yet effective.
+- A browser session for Rule commands: a session's gateway assertion carries the selected company,
+  which those tenant-wide Actions refuse. Use the staff person's own API key.
+- The closed Boundary and Commitment Confirmation Action endpoints over real HTTP: their contracts
+  still declare the header codec that made the six staff endpoints refuse every ordinary request
+  (400). They are outside this slice, not repaired and not separately exercised.
+
+`commerce-storefront-staff-visibility.test.ts` proves the flow over HTTP: the real access gate, a
+staff person holding only these roles, their own API key, Shell gateway contexts and module
+transport, and the Assortment and Catalog processes, with the anonymous list asserted after each
+step.
+
+Every anonymous request loads every current `SHARED` Binding of the company, so its cost grows with
+the number of hide rules
+([measured figures](../evidence/1412/acceptance.md#anonymous-list-with-many-hide-rules)).
 
 ### Residual database risk of the policy routines
 
@@ -590,8 +616,10 @@ policy, and the routines cannot state the fixture scope version. Only a dedicate
 identity would remove the risk; it is not built. See
 [Database Trust Boundaries](DATABASE_TRUST_BOUNDARIES.md).
 
-The tables force row-level security and have no policy for their owner, so the migration identity that
-owns the routines must be able to bypass it (superuser or `BYPASSRLS`).
+The tables force row-level security and have no policy that lets their owner read them; the only
+policies for the owner's routines are the fixture-only `INSERT` policies of the C14 import on Stable
+Rules, Revisions and Bindings. The migration identity that owns the policy routines must therefore be
+able to bypass row-level security (superuser or `BYPASSRLS`).
 
 ## Required owner registrations
 
