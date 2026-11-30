@@ -153,6 +153,8 @@ interface CustomerCase {
   readonly principal?: Readonly<Record<string, string | null>>;
   /** The assertion presented as registered-workload evidence instead of a live request. */
   readonly registeredAssertion?: boolean;
+  /** The admitted release moved on since the assertion was issued. */
+  readonly releaseMoved?: boolean;
   readonly scope?: 'binding-revoked' | 'company-denied' | 'unavailable';
   readonly sourceAct?: boolean;
   readonly storefront?: {
@@ -504,7 +506,13 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
       ),
       Effect.provideService(AuthenticationNamespaceRegistry, staffRegistry),
       Effect.provideService(ConfigProvider.ConfigProvider, provider),
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
+      Effect.provideService(ShellInstalledModuleCatalog, {
+        load: Effect.succeed(
+          input.releaseMoved === true
+            ? { ...installed, composition: { ...installed.composition, revision: 'f'.repeat(64) } }
+            : installed,
+        ),
+      }),
       Effect.provideService(AuthDatabase, { adapter, executor }),
       Effect.provideService(PrincipalResolver, principalResolver(input, subjectReads)),
       Effect.provideService(StorefrontClientAdmission, storefrontAdmission(input)),
@@ -794,6 +802,17 @@ it.effect('keeps staff sessions on the Shell’s own revalidation while customer
 it.effect('never admits a customer assertion as registered-workload evidence', () =>
   Effect.gen(function* registeredAssertion() {
     yield* expectRefusals({ 'a registered assertion': { registeredAssertion: true } }, 'forbidden', {
+      commerceAsked: false,
+    });
+  }),
+);
+
+it.effect('asks nothing for a release that moved on, and only a granted customer learns to reload', () =>
+  Effect.gen(function* movedRelease() {
+    yield* expectRefusals({ 'a granted customer': { releaseMoved: true } }, 'reload_required', {
+      commerceAsked: false,
+    });
+    yield* expectRefusals({ 'without a grant': { grants: [storefrontGrant], releaseMoved: true } }, 'forbidden', {
       commerceAsked: false,
     });
   }),

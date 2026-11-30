@@ -268,10 +268,11 @@ export const admitExternalSessionDelegation = (request: {
       return yield* delegationForbidden();
     }
     const customer = relayable.value;
+    // The opt-in comes first: without a grant a customer is refused exactly as any session Shell does not own.
+    const { configuration, grant } = yield* requireOptIn({ audience, tenantId: customer.tenantId });
     if (installed.composition.revision !== request.compositionRevision) {
       return yield* new GatewayDelegationError({ code: 'reload_required' });
     }
-    const { configuration, grant } = yield* requireOptIn({ audience, tenantId: customer.tenantId });
     const authority = yield* Effect.serviceOption(DelegatedExternalSessionAuthority);
     if (Option.isNone(authority)) {
       return yield* delegationUnavailable();
