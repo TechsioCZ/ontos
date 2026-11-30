@@ -62,7 +62,7 @@ const resolved = Effect.fnUntraced(function* resolved(
     return resolveUse(stated);
   }
   const { resourceId } = expectedContentRef;
-  const languages = yield* answerableOrUnavailable(services.languages([resourceId]));
+  const languages = yield* answerableOrUnavailable(services.languages([resourceId], target));
   return resolveUse({ ...stated, expected: expectedContent(resourceId, languages) });
 });
 
@@ -90,7 +90,12 @@ const publishedText = Effect.fnUntraced(function* publishedText(
               useKeys: targets.contentLinks.map(({ useKey }) => useKey),
             }),
           ),
-          languages: yield* answerableOrUnavailable(services.languages(targets.contentLinks.map((l) => l.contentId))),
+          languages: yield* answerableOrUnavailable(
+            services.languages(
+              targets.contentLinks.map((l) => l.contentId),
+              asked.target,
+            ),
+          ),
         };
   const allowedHosts =
     targets.hosts.length === 0 ? [] : yield* answerableOrUnavailable(services.allowedHosts(targets.hosts));

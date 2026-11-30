@@ -167,6 +167,64 @@ describe('the published read over the production HTTP assembly', () => {
   );
 
   it.live(
+    '1460-S03 counts a missing language only among publications written for a scope that fits the context',
+    () =>
+      Effect.gen(function* fittingLanguages() {
+        const content = yield* publishedTenant(makeContentApiRuntime);
+        const { changes, contentRef, editor, published, publishedVariant, select, shown } = content;
+        const business = { channel: 'B2B', kind: 'CHANNEL' } as const;
+        const hidden = yield* publishedVariant('PAGE', text('Nur fuer Firmen'), { language: 'de', scope: business });
+        const page = yield* publishedVariant(
+          'PAGE',
+          text(
+            'Linking',
+            paragraph('p', linkTo({ contentRef: contentRef(hidden.contentId), type: 'content', useKey: 'offer' })),
+          ),
+        );
+        yield* select(page);
+        const expecting = (
+          language: string,
+          context: { readonly channel?: string } = {},
+          principal = content.storefront,
+        ) =>
+          published(
+            { ...asked('offer', language), context, expectedContentRef: contentRef(hidden.contentId) },
+            principal,
+          ).pipe(Effect.map(({ outcome }) => outcome));
+        const linkReason = shown().pipe(Effect.map((answer) => (answer.outcome === 'PUBLISHED' ? answer.blocks : [])));
+        const tenantAnswers = Effect.all([expecting('de'), expecting('fr'), expecting('cs')], { concurrency: 1 });
+
+        // The Tenant context learns nothing about a publication no Tenant reader could be shown: not by the language
+        // asked, not by a link that names the Content.
+        expect(yield* tenantAnswers).toEqual(['NO_SELECTION', 'NO_SELECTION', 'NO_SELECTION']);
+        expect(yield* linkReason).toMatchObject([
+          { spans: [{ link: { target: { reason: 'NO_SELECTION', usable: false } } }] },
+        ]);
+        // The context the publication was written for does; another channel does not.
+        expect(yield* expecting('fr', { channel: 'B2B' }, editor)).toBe('LANGUAGE_MISSING');
+        expect(yield* expecting('fr', { channel: 'B2C' }, editor)).toBe('NO_SELECTION');
+
+        // So no answer moves without a change the same context is told of.
+        const { nextPosition } = yield* changes({ after: 0, context: {} });
+        yield* publishedVariant('PAGE', text('Verbraucher'), {
+          contentId: hidden.contentId,
+          language: 'de',
+          scope: { channel: 'B2C', kind: 'CHANNEL' },
+        });
+        expect((yield* changes({ after: nextPosition, context: {} })).changes).toEqual([]);
+        expect(yield* tenantAnswers).toEqual(['NO_SELECTION', 'NO_SELECTION', 'NO_SELECTION']);
+
+        const forEveryone = yield* publishedVariant('PAGE', text('Pro vsechny'), { contentId: hidden.contentId });
+        expect((yield* changes({ after: nextPosition, context: {} })).changes).toContainEqual(
+          expect.objectContaining({ kind: 'PUBLICATION_CHANGED', variantId: forEveryone.variantId }),
+        );
+        expect(yield* tenantAnswers).toEqual(['LANGUAGE_MISSING', 'LANGUAGE_MISSING', 'NO_SELECTION']);
+        expect(yield* linkReason).toMatchObject([{ spans: [{ link: { target: { reason: 'NO_SELECTION' } } }] }]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
     '1460-R3 reads only the exact stated context, admits the storefront client to the Tenant context alone',
     () =>
       Effect.gen(function* contexts() {

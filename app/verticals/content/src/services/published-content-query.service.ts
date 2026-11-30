@@ -277,8 +277,15 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
         .from(contentRevisions)
         .where(and(eq(contentRevisions.tenantId, tenantId), inArray(contentRevisions.id, [...revisionIds])));
     }, withContentPersistenceFailure),
-    /** Every language each named Content was ever written in, with where its publication stands. */
-    languages: Effect.fn('PublishedContent.languages')(function* languages(contentIds: readonly string[]) {
+    /**
+     * The languages of each named Content's variants whose scope fits the context, each with where its publication
+     * stands. The same rule bounds the change feed, so a context is told no more than it can be shown, and every change
+     * of the answer reaches its feed. A Content the Tenant holds keeps one row also when no variant of it fits.
+     */
+    languages: Effect.fn('PublishedContent.languages')(function* languages(
+      contentIds: readonly string[],
+      target: ContentScope,
+    ) {
       const rows = yield* transaction
         .select({
           contentId: contents.id,
@@ -288,7 +295,11 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
         .from(contents)
         .leftJoin(
           contentVariants,
-          and(eq(contentVariants.tenantId, contents.tenantId), eq(contentVariants.contentId, contents.id)),
+          and(
+            eq(contentVariants.tenantId, contents.tenantId),
+            eq(contentVariants.contentId, contents.id),
+            fitting(target),
+          ),
         )
         .where(and(eq(contents.tenantId, tenantId), inArray(contents.id, [...contentIds])))
         .groupBy(contents.id, contentVariants.language, contentVariants.publicationState);

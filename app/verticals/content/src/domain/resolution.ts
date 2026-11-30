@@ -30,7 +30,10 @@ export type Determination =
 
 export interface ResolutionInput {
   readonly determinations: readonly Determination[];
-  /** The Content the caller expects to read, with every variant the Tenant holds of it; absent when there is none. */
+  /**
+   * The Content the caller expects to read, with its variants whose scope fits the context; no `content` when the Tenant
+   * holds no such Content.
+   */
   readonly expected?: {
     readonly content:
       | {
@@ -50,8 +53,8 @@ export interface ResolutionInput {
 }
 
 /**
- * The Content a caller or a link expects, from one row per language and publication state its variants hold. A Content
- * without variants has one row without a variant; one the Tenant does not hold has none.
+ * The Content a caller or a link expects, from one row per language and publication state of its variants that fit the
+ * context. A Content without such a variant has one row without a variant; one the Tenant does not hold has none.
  */
 export const expectedContent = (
   contentId: string,
@@ -83,8 +86,8 @@ const storefrontRefusal = ({ storefront = 'OWNER_UNAVAILABLE', target }: Resolut
 };
 
 /**
- * Why nothing was determined. Only publications that happened count towards a missing language, so unpublished drafts
- * are never revealed.
+ * Why nothing was determined. Only publications that happened, of variants whose scope fits the context, count towards
+ * a missing language, so neither a draft nor another context's publication is revealed.
  */
 const undetermined = ({ expected, language }: ResolutionInput): Resolution => {
   const publishedLanguages = (expected?.content?.variants ?? []).flatMap((variant) =>
