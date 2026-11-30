@@ -167,6 +167,7 @@ interface CustomerCase {
   };
   readonly verifier?: {
     readonly disabledKey?: boolean;
+    readonly keyUnreadable?: boolean;
     readonly moduleCredential?: boolean;
     readonly noKey?: boolean;
     readonly storefrontClient?: boolean;
@@ -195,6 +196,9 @@ const principalResolver = (input: CustomerCase, subjectReads: string[]): Princip
     resolveBetterAuthApiKey: (keyId) => {
       if (keyId === 'privacy-module-key' || keyId === 'catalog-module-key') {
         return Effect.succeed(identity(modulePrincipalId, '10000000-0000-4000-8000-000000000009'));
+      }
+      if (input.verifier?.keyUnreadable === true) {
+        return Effect.fail(new PrincipalResolverUnavailableError({ reason: 'Controlled resolver outage' }));
       }
       return keyId === 'revalidation-key'
         ? Effect.succeed(identity(verifierPrincipalId, verifierBindingId))
@@ -668,9 +672,14 @@ it.effect('signs verification only as a Principal dedicated to it, never as anot
       'forbidden',
       { commerceAsked: false },
     );
-    yield* expectRefusals({ 'its identity is unreadable': { verifier: { unavailable: true } } }, 'unavailable', {
-      commerceAsked: false,
-    });
+    yield* expectRefusals(
+      {
+        'its identity is unreadable': { verifier: { unavailable: true } },
+        'its key cannot be checked': { verifier: { keyUnreadable: true } },
+      },
+      'unavailable',
+      { commerceAsked: false },
+    );
   }),
 );
 
@@ -718,6 +727,9 @@ it.effect('refuses once any Current fact behind the session no longer holds', ()
         'a company the storefront does not sell for': { principal: { legalEntityId: otherCompany } },
         'another customer claims the session': { principal: { principalId: otherCustomerPrincipalId } },
         'a storefront the deployment does not bind': { principal: { trustedStorefrontId: 'shop-sk' } },
+        'only another workload holds a gateway-context grant for the module': {
+          grants: [...revalidationGrants, workloadGrant('gateway-context', modulePrincipalId, 'privacy')],
+        },
         'the company is inactive': { storefront: { companyInactive: true } },
         'the customer binding was revoked': { customerBinding: 'revoked' },
         'the same session in another Tenant': { principal: { tenantId: otherTenantId } },

@@ -1,18 +1,12 @@
-import {
-  AuthenticationNamespaceRegistry,
-  makeAuthenticationNamespaceRegistryEffect,
-} from '@app/core-runtime/auth/external-identity-admission';
-import { delegationUnavailable } from './auth/gateway-delegation-errors.ts';
+import { AuthenticationNamespaceRegistry } from '@app/core-runtime/auth/external-identity-admission';
 import { authenticationRequestId, isValidRequestId } from './auth/observability.ts';
 import { withShellGatewayReleaseDiagnostic } from './auth/gateway-release-diagnostic.ts';
 import { GatewayDelegationVerificationLive } from './auth/gateway-delegation-verification.ts';
-import {
-  staffAuthenticationNamespaceRegistration,
-  STAFF_AUTHENTICATION_NAMESPACE_ID,
-} from '@app/core-runtime/auth/staff-authentication-namespace';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { GatewayDelegationExchangeLedgerLive } from './auth/gateway-delegation-exchanges.service.ts';
 import { issueDelegatedGatewayContextAssertion } from './auth/gateway-delegation-issuer.ts';
-import { admitIntegrationCredential, loadGatewayModuleCredentialBindings } from './auth/gateway-delegation-policy.ts';
+import { admitIntegrationCredential } from './auth/gateway-delegation-policy.ts';
+import { delegationNamespaceRegistryEffect } from './auth/gateway-delegation-namespaces.ts';
 import {
   acquireSymmyRouteScopeProof,
   issueSymmyRouteScopeAssertion,
@@ -2029,16 +2023,6 @@ const requireGatewayRelease = Effect.fn('ShellGateway.requireRelease')(function*
   }
   return catalog.composition.revision;
 });
-
-/** The staff namespace is registered for exactly the source apps the module credentials are enrolled for. */
-const delegationNamespaceRegistryEffect = loadGatewayModuleCredentialBindings.pipe(
-  Effect.flatMap((bindings) =>
-    staffAuthenticationNamespaceRegistration([...new Set(bindings.map((binding) => binding.sourceAppId))]).pipe(
-      Effect.flatMap((registration) => makeAuthenticationNamespaceRegistryEffect([registration])),
-    ),
-  ),
-  Effect.mapError(delegationUnavailable),
-);
 
 /**
  * A storefront client's API key is accepted only by the token endpoint, so its secret can neither reach an owner nor

@@ -86,6 +86,16 @@ references; `pnpm env:local:ensure` writes local defaults.
   A release that adds routes needs their keys in this value **before or with** the release, here
   `products.list` and `products.detail`. A missing key stops every route, not only the new ones.
 
+- `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT`: optional positive whole number, default `32`: the most
+  requests one Storefront Client (one application of one Tenant, with all its Sellers) may have in
+  flight **on one instance** of the edge. N instances admit up to N times as many together. A request
+  over it answers 429 `REQUEST_LIMIT_EXCEEDED` with `Retry-After: 1` and calls no owner; the edge log
+  then has `Commerce storefront client limit reached`, which tells it apart from other 429 answers.
+  An absent value uses the default; `0` or any other unusable value answers every route 503.
+  `zerops.yaml` does not declare it, so a deployment there runs on the default until the variable is
+  set on the edge service. The default is not measured: size it from load measurement, together with
+  the number of instances and the owners' capacity. Limit request rates at the ingress.
+
 - `ONTOS_STOREFRONT_CURSOR_KEY`: secret, 32 random bytes in base64 (`openssl rand -base64 32`), no
   default. It seals the anonymous Product list cursor. Set it before or with the release; without a
   usable value the Product list answers 503 and the other routes work. In Zerops it is a `migrator`
@@ -316,6 +326,9 @@ every Principal the query above lists, whether or not it is still in
 
 Roll back only then. After rolling forward again, issue new keys.
 
+Also **remove every `delegation-revalidate` grant** from the external identity deployment before rolling
+back past the release that added it: an older Shell does not know the operation and does not start.
+
 ## Provision a client
 
 1. In the Tenant, run `core.identity.create-non-human-principal`
@@ -381,7 +394,8 @@ Each of these stops the next request, including requests with an unexpired token
 - disable the Principal (`POST /shell-super-app-api/auth/identity/principal-status`; the client);
 - deactivate `commerce.storefront-api` for the Tenant;
 - suspend the application or withdraw a Channel in Storefront Registry. The edge enforces this;
-  Shell does not ask the Registry, so the token endpoint still issues tokens.
+  Shell does not ask the Registry, so the token endpoint still issues tokens, and a delegated second
+  hop for a signed-in customer is not refused for this reason within the source assertion's window.
 
 Revoking the `commerce.storefront-client` workload binding would also stop the client, but there is
 **no operator path** to do it. Revoke the key or disable the Principal instead.

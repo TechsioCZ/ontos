@@ -284,6 +284,23 @@ it.live('resolves an exact external user binding and a service Principal’s key
       yield* refusalOf(resolver.resolveServicePrincipalApiKeys({ ...service, principalId: delegationCustomer })),
     ).toBe('PrincipalBindingMissingError');
 
+    // The Principal kind decides, not which bindings it holds: a person with an API key and a service with a user
+    // binding are both refused.
+    yield* database.insert(principalAuthBindings).values([
+      {
+        authenticationNamespaceId: staffAuthenticationNamespaceId,
+        principalId: delegationCustomer,
+        provider: 'better_auth',
+        providerSubjectId: `${serviceKey}-of-a-person`,
+        status: 'active',
+        subjectType: 'api_key',
+        tenantId: delegationTenant,
+      },
+    ]);
+    expect(
+      yield* refusalOf(resolver.resolveServicePrincipalApiKeys({ ...service, principalId: delegationCustomer })),
+    ).not.toBe('PrincipalBindingMissingError');
+
     const bothRefuse = Effect.fn(function* bothRefuse(reason: string) {
       expect(yield* refusalOf(resolver.resolveExternalUserBindingSubject(customer))).toBe(reason);
       expect(yield* refusalOf(resolver.resolveServicePrincipalApiKeys(service))).toBe(reason);

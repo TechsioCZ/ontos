@@ -21,7 +21,8 @@ The customer's session credential is presented only on the first hop.
 ## Decision
 
 **Shell may also delegate once for a signed-in shop customer, only over a reviewed owner pair, after
-it rechecks the Current session, binding, company and storefront with their authorities.**
+it rechecks the Current session with the authentication owner, and the customer's binding and company and the
+storefront's client with Core and Shell's own configuration.**
 
 - **Dormant.** Nothing is relayed until the operator adds a `delegation-revalidate` grant for one
   Tenant and one destination.
@@ -66,6 +67,8 @@ it rechecks the Current session, binding, company and storefront with their auth
   company, edge module, active Principal key binding and `gateway-context` grant are.
 - Customer Context is both the session authority and a destination, so its outage stops these
   operations.
+- Storefront Registry is not asked on this hop. Suspending an application or withdrawing a Channel stops the
+  edge, but does not by itself stop a relay within an already issued assertion's window.
 - Each relay costs one authentication owner call.
 
 ## Considered options
