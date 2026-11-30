@@ -19,8 +19,15 @@ import { expect, it } from 'effect-rstest';
 
 import { readCustomerProductDetail } from '../../src/api/customer-product-detail.read.ts';
 import { readCustomerProductPage } from '../../src/api/customer-product-page.read.ts';
-import { catalogSelectionEvidenceForScope } from '../../src/persistence/catalog-selection-evidence-service.ts';
-import type { CatalogSelectionEvidenceServiceResult } from '../../src/persistence/catalog-selection-evidence-service.ts';
+import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/catalog-selection-current-basis.ts';
+import {
+  catalogSelectionEvidenceForScope,
+  catalogSelectionEvidenceFromCurrentReader,
+} from '../../src/persistence/catalog-selection-evidence-service.ts';
+import type {
+  CatalogSelectionEvidenceRequest,
+  CatalogSelectionEvidenceServiceResult,
+} from '../../src/persistence/catalog-selection-evidence-service.ts';
 import { customerProductReadsForScope } from '../../src/persistence/customer-product-reads.ts';
 import type { CatalogSelectionPurpose } from '../../shared/domain/catalog-selection-purpose.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -315,6 +322,7 @@ const cases: readonly Case[] = [
   },
 ];
 
+const encoded = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gu;
 
 /** One assessment without its identities and instants. */
@@ -340,6 +348,20 @@ const assessmentOf = ({ evidence, missingRoles, sourceChanged, validity }: Catal
     `changed=${sourceChanged === true}`,
     `attested=${validity !== undefined}`,
   ].join(' | ');
+};
+
+/** Everything one assessment decided, with its identities, whatever order its rows were read in. */
+const decisionOf = ({ evidence, missingRoles, sourceChanged }: CatalogSelectionEvidenceServiceResult) => {
+  if ('kind' in evidence) {
+    return [evidence.kind];
+  }
+  return [
+    evidence.status,
+    'reason' in evidence ? evidence.reason : '',
+    ...evidence.basis.map((fact) => encoded(fact)).toSorted(),
+    ...missingRoles,
+    `changed=${sourceChanged === true}`,
+  ];
 };
 
 const withSelection = (
@@ -368,8 +390,12 @@ const observe = Effect.fn('CatalogEquivalence.observe')(function* observe(
   produced: readonly Produced[],
 ) {
   const evidence = catalogSelectionEvidenceForScope(transaction, scope);
+  const asked: CatalogSelectionEvidenceRequest[] = [];
   const assess = (selection: CatalogSelection, purpose: CatalogSelectionPurpose = 'PURCHASE_ACCEPTANCE') =>
-    evidence.assess({ purpose, selection }).pipe(Effect.map(assessmentOf));
+    Effect.suspend(() => {
+      asked.push({ purpose, selection });
+      return evidence.assess({ purpose, selection }).pipe(Effect.map(assessmentOf));
+    });
   const [ready, second] = produced;
   if (ready === undefined || second === undefined) {
     return yield* Effect.die('The equivalence fixture needs at least two Products');
@@ -404,6 +430,14 @@ const observe = Effect.fn('CatalogEquivalence.observe')(function* observe(
     withSelection(ready.selected, { productId: ready.selected.productRef.resourceId.toUpperCase() }),
   );
 
+  // The same rules reading one row at a time answer every request as one load of all of them does.
+  const oneRowAtATime = catalogSelectionEvidenceFromCurrentReader(
+    catalogSelectionCurrentBasisForScope(transaction, scope),
+  );
+  const queried = yield* Effect.forEach(asked, oneRowAtATime.assess, { concurrency: 1 });
+  const loaded = yield* evidence.assessMany(asked);
+  expect(loaded.map(decisionOf)).toStrictEqual(queried.map(decisionOf));
+
   const reads = customerProductReadsForScope(transaction, scope);
   const customer: Record<string, string> = {};
   for (const [index, { name }] of cases.entries()) {
@@ -421,6 +455,82 @@ const observe = Effect.fn('CatalogEquivalence.observe')(function* observe(
     customer[name] = `ready=${readiness} detail=${detail}`;
   }
   return { assessments, customer };
+});
+
+/** The queries one assessment of these cases issues, all assessed VALID. */
+const queriesToAssess = Effect.fn('CatalogEquivalence.queries')(function* queriesToAssess(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  selections: readonly CatalogSelection[],
+) {
+  let issued = 0;
+  const counting: ScopedTransactionExecutor = {
+    ...transaction,
+    get select() {
+      issued += 1;
+      return transaction.select;
+    },
+  };
+  const results = yield* catalogSelectionEvidenceForScope(counting, scope).assessMany(
+    selections.map((selection) => ({ purpose: 'PURCHASE_ACCEPTANCE' as const, selection })),
+  );
+  expect(results.map(({ evidence }) => ('status' in evidence ? evidence.status : evidence.kind))).toStrictEqual(
+    selections.map(() => 'VALID'),
+  );
+  return issued;
+});
+
+/** The stored rows of one Product that another transaction cannot take for writing. */
+const lockedRows = Effect.fn('CatalogEquivalence.lockedRows')(function* lockedRows(
+  admin: PgClient.PgClient,
+  { productId, tenantId }: { readonly productId: string; readonly tenantId: string },
+) {
+  const product = `tenant_id = '${tenantId}' and product_id = '${productId}'`;
+  const type = `product_type_id in (select product_type_id from catalog.product_type_assignments where ${product})`;
+  const probes = {
+    categoryHierarchy: `catalog.product_category_hierarchy_revisions where tenant_id = '${tenantId}'`,
+    product: `catalog.products where ${product}`,
+    productType: `catalog.product_types where ${type}`,
+    productTypeRevision: `catalog.product_type_revisions where ${type}`,
+    typeAssignment: `catalog.product_type_assignments where ${product}`,
+    variants: `catalog.product_variants where ${product}`,
+  };
+  const locked: string[] = [];
+  for (const [name, rows] of Object.entries(probes)) {
+    // A transaction of its own, so a row the probe does take is released at once.
+    const taken = yield* admin.withTransaction(admin.unsafe(`select 1 from ${rows} for update nowait`)).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!taken) {
+      locked.push(name);
+    }
+  }
+  return locked;
+});
+
+/** Assesses the selections one way or the other and answers what each of their Products then has locked. */
+const locksAfterAssessing = Effect.fn('CatalogEquivalence.locks')(function* locksAfterAssessing(
+  admin: PgClient.PgClient,
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  selections: readonly CatalogSelection[],
+  loadedInSets: boolean,
+) {
+  const requests = selections.map((selection) => ({ purpose: 'PRICING' as const, selection }));
+  if (loadedInSets) {
+    yield* catalogSelectionEvidenceForScope(transaction, scope).assessMany(requests);
+  } else {
+    const oneRowAtATime = catalogSelectionEvidenceFromCurrentReader(
+      catalogSelectionCurrentBasisForScope(transaction, scope),
+    );
+    yield* Effect.forEach(requests, oneRowAtATime.assess, { concurrency: 1 });
+  }
+  return yield* Effect.forEach(
+    selections,
+    ({ productRef }) => lockedRows(admin, { productId: productRef.resourceId, tenantId: productRef.tenantId }),
+    { concurrency: 1 },
+  );
 });
 
 /** The Product list's summaries of the named cases in one request. */
@@ -540,6 +650,40 @@ it.live(
           .pipe(Effect.provideContext(accessContext));
       }
       expect({ ...observed, pages }).toStrictEqual(recorded);
+
+      const answers = new Map(Object.entries(recorded.assessments));
+      const valid = cases.flatMap(({ name }, index) => {
+        const selected = produced[index]?.selected;
+        return selected !== undefined && answers.get(name)?.startsWith('VALID') === true ? [selected] : [];
+      });
+      // One with a Product Type and one without need every query; the others need no further ones.
+      const untypedAt = cases.findIndex(({ name }) => name === 'confirmed untyped');
+      const both = [produced[0]?.selected, produced[untypedAt]?.selected].flatMap((selected) =>
+        selected === undefined ? [] : [selected],
+      );
+      expect(valid.length).toBeGreaterThan(both.length + 3);
+      const queries = yield* Effect.forEach(
+        [both, valid],
+        (selections) =>
+          fixture
+            .prepareOwner((transaction, scope) => queriesToAssess(transaction, scope, selections))
+            .pipe(Effect.provideContext(accessContext)),
+        { concurrency: 1 },
+      );
+      // Assessing more selections reads more rows, not more often.
+      expect(queries[1]).toBe(queries[0]);
+
+      // Loading in sets leaves the same rows locked, for the same Products, as reading one row at a time.
+      const draft = produced[cases.findIndex(({ name }) => name === 'draft Product')]?.selected;
+      const probed = [produced[0]?.selected, draft].flatMap((selected) => (selected === undefined ? [] : [selected]));
+      const locksOf = (loadedInSets: boolean) =>
+        fixture
+          .prepareOwner((transaction, scope) => locksAfterAssessing(admin, transaction, scope, probed, loadedInSets))
+          .pipe(Effect.provideContext(accessContext));
+      const oneRowAtATimeLocks = yield* locksOf(false);
+      expect(oneRowAtATimeLocks[0]).toContain('product');
+      expect(oneRowAtATimeLocks[1]).not.toContain('product');
+      expect(yield* locksOf(true)).toStrictEqual(oneRowAtATimeLocks);
     }).pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)),
   240_000,
 );

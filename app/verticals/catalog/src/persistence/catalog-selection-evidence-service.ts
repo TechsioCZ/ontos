@@ -1,5 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import type { CatalogSelectionCurrentFacts } from '../../shared/domain/catalog-selection-assessment.ts';
@@ -24,6 +24,7 @@ import {
   sameCatalogSelectionValiditySourceToken,
 } from '../../shared/domain/catalog-selection-validity.ts';
 import { catalogSelectionCurrentBasisForScope } from './catalog-selection-current-basis.ts';
+import { loadCatalogSelectionRows } from './catalog-selection-rows-load.ts';
 import type { CatalogPersistenceUnavailable } from './errors.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -163,78 +164,141 @@ const samePreparedDecision = (
   return revalidatedEvidence.status !== 'VALID' && firstEvidence.reason === revalidatedEvidence.reason;
 };
 
+const preparationUnavailable = () => unavailableAssembly('Catalog Current basis is temporarily unavailable');
+
+const assembleFor = (
+  { at, purpose, selection, validUntil }: CatalogSelectionEvidenceRequest,
+  current: CatalogSelectionCurrentFacts,
+  injectedOwnerEvidence: CatalogSelectionInjectedOwnerEvidence | undefined,
+): CatalogSelectionEvidenceAssembly =>
+  assembleCatalogSelectionEvidence({
+    current,
+    injectedOwnerEvidence,
+    purpose,
+    requestedAt: at,
+    selection,
+    validUntil,
+  });
+
+/** The second assessment is released only when its decision and deciding token match the first read. */
+const releasedAssembly = (
+  { purpose, selection }: CatalogSelectionEvidenceRequest,
+  first: CatalogSelectionEvidenceAssembly,
+  revalidated: CatalogSelectionEvidenceAssembly,
+): CatalogSelectionEvidenceServiceResult => {
+  if (samePreparedDecision(first, revalidated)) {
+    return revalidated;
+  }
+  const changed: CatalogSelectionEvidence = {
+    assessedAt: revalidated.evidence.assessedAt,
+    basis: revalidated.evidence.basis,
+    purpose,
+    reason: 'Catalog Current source changed during evidence preparation; re-assessment is required',
+    selection,
+    status: 'INDETERMINATE',
+  };
+  const changedAssembly: CatalogSelectionEvidenceAssemblyDraft = {
+    evidence: changed,
+    missingRoles: revalidated.missingRoles,
+    sourceChanged: true,
+  };
+  if (revalidated.ownerEvidence !== undefined) {
+    changedAssembly.ownerEvidence = revalidated.ownerEvidence;
+  }
+  return changedAssembly;
+};
+
+/** One read of the Current source behind the given requests, from which each of them is then assessed. */
+type CatalogSelectionCurrentBasisSource = (
+  requests: readonly CatalogSelectionEvidenceRequest[],
+) => Effect.Effect<CatalogSelectionCurrentBasisReader, CatalogPersistenceUnavailable>;
+
 /**
- * Prepare evidence from an owner reader and then re-read the exact source before release. The
- * second assessment is released only when its decision and deciding token match the first read.
+ * Prepare evidence from an owner source and then re-read the exact source before release: every request is assessed
+ * from one read of the source, and then again from a second one.
  */
+const catalogSelectionEvidenceFromSource = (
+  source: CatalogSelectionCurrentBasisSource,
+  injectedOwnerEvidence?: CatalogSelectionInjectedOwnerEvidence,
+) => {
+  const assessMany = Effect.fn('CatalogSelectionEvidence.assessMany')(function* assessMany(
+    requests: readonly CatalogSelectionEvidenceRequest[],
+  ): Effect.fn.Return<readonly CatalogSelectionEvidenceServiceResult[], never, SecureRandom.SecureRandom> {
+    /** `none` stands for an unavailable read. */
+    const assessFrom = (
+      reader: Option.Option<CatalogSelectionCurrentBasisReader>,
+      request: CatalogSelectionEvidenceRequest,
+    ) =>
+      Option.isNone(reader)
+        ? Effect.succeedNone
+        : reader.value.read({ purpose: request.purpose, selection: request.selection }).pipe(
+            Effect.map((current) => Option.some(assembleFor(request, current, injectedOwnerEvidence))),
+            Effect.catchTag('CatalogPersistenceUnavailable', () => Effect.succeedNone),
+          );
+    const sourceFor = (wanted: readonly CatalogSelectionEvidenceRequest[]) =>
+      wanted.length === 0
+        ? Effect.succeedNone
+        : source(wanted).pipe(
+            Effect.map(Option.some),
+            Effect.catchTag('CatalogPersistenceUnavailable', () => Effect.succeedNone),
+          );
+    const firstSource = yield* sourceFor(requests);
+    const firsts = yield* Effect.forEach(
+      requests,
+      (request) => assessFrom(firstSource, request).pipe(Effect.map((first) => ({ first, request }))),
+      { concurrency: 1 },
+    );
+    const secondSource = yield* sourceFor(
+      firsts.flatMap(({ first, request }) => (Option.isSome(first) ? [request] : [])),
+    );
+    return yield* Effect.forEach(
+      firsts,
+      ({ first, request }) =>
+        Option.isNone(first)
+          ? Effect.succeed(preparationUnavailable())
+          : assessFrom(secondSource, request).pipe(
+              Effect.map((revalidated) =>
+                Option.isNone(revalidated)
+                  ? preparationUnavailable()
+                  : releasedAssembly(request, first.value, revalidated.value),
+              ),
+            ),
+      { concurrency: 1 },
+    );
+  });
+  return {
+    assess: Effect.fn('CatalogSelectionEvidence.assess')(function* assess(
+      input: CatalogSelectionEvidenceRequest,
+    ): Effect.fn.Return<CatalogSelectionEvidenceServiceResult, never, SecureRandom.SecureRandom> {
+      const [result] = yield* assessMany([input]);
+      return result ?? preparationUnavailable();
+    }),
+    assessMany,
+  };
+};
+
+/** The same preparation over a reader that reads its source again at every `read`. */
 export const catalogSelectionEvidenceFromCurrentReader = (
   currentBasis: CatalogSelectionCurrentBasisReader,
   injectedOwnerEvidence?: CatalogSelectionInjectedOwnerEvidence,
-) => ({
-  assess: Effect.fn('CatalogSelectionEvidence.assess')(function* assess(
-    input: CatalogSelectionEvidenceRequest,
-  ): Effect.fn.Return<CatalogSelectionEvidenceServiceResult, never, SecureRandom.SecureRandom> {
-    const { at, purpose, selection, validUntil } = input;
-    return yield* Effect.gen(function* prepareAndRevalidate() {
-      const request = { purpose, selection };
-      const firstCurrent = yield* currentBasis.read(request);
-      const first = assembleCatalogSelectionEvidence({
-        current: firstCurrent,
-        injectedOwnerEvidence,
-        purpose,
-        requestedAt: at,
-        selection,
-        validUntil,
-      });
-      const revalidatedCurrent = yield* currentBasis.read(request);
-      const revalidated = assembleCatalogSelectionEvidence({
-        current: revalidatedCurrent,
-        injectedOwnerEvidence,
-        purpose,
-        requestedAt: at,
-        selection,
-        validUntil,
-      });
-      if (samePreparedDecision(first, revalidated)) {
-        return revalidated;
-      }
-      const changed: CatalogSelectionEvidence = {
-        assessedAt: revalidated.evidence.assessedAt,
-        basis: revalidated.evidence.basis,
-        purpose,
-        reason: 'Catalog Current source changed during evidence preparation; re-assessment is required',
-        selection,
-        status: 'INDETERMINATE',
-      };
-      const changedAssembly: CatalogSelectionEvidenceAssemblyDraft = {
-        evidence: changed,
-        missingRoles: revalidated.missingRoles,
-        sourceChanged: true,
-      };
-      if (revalidated.ownerEvidence !== undefined) {
-        changedAssembly.ownerEvidence = revalidated.ownerEvidence;
-      }
-      return changedAssembly;
-    }).pipe(
-      Effect.catchTag('CatalogPersistenceUnavailable', () =>
-        Effect.succeed(unavailableAssembly('Catalog Current basis is temporarily unavailable')),
-      ),
-    );
-  }),
-});
+) => catalogSelectionEvidenceFromSource(() => Effect.succeed(currentBasis), injectedOwnerEvidence);
 
 /**
  * The one Catalog entry point for issuing selection evidence. It composes the owner Current read,
  * the pure assessment, and the purpose minimalisation; it reads no foreign owner and treats no
  * cache, event, or timestamp as validity. An unavailable owner read is a typed operational
- * outcome, never a reused earlier VALID.
+ * outcome, never a reused earlier VALID. The rows behind all requested selections are loaded together, once for the
+ * assessment and once more for its revalidation.
  */
 export const catalogSelectionEvidenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
   injectedOwnerEvidence?: CatalogSelectionInjectedOwnerEvidence,
 ) =>
-  catalogSelectionEvidenceFromCurrentReader(
-    catalogSelectionCurrentBasisForScope(transaction, scope),
+  catalogSelectionEvidenceFromSource(
+    (requests) =>
+      loadCatalogSelectionRows(transaction, scope, requests).pipe(
+        Effect.map((rows) => catalogSelectionCurrentBasisForScope(transaction, scope, rows)),
+      ),
     injectedOwnerEvidence,
   );

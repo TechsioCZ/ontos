@@ -67,6 +67,7 @@ const catalog = (options: {
         }
         return Effect.succeed(options.products.includes(productId) && options.notReady?.includes(productId) !== true);
       }),
+    prepare: () => Effect.void,
     recordedVariantIds: () => options.variants ?? Effect.succeed([largeVariant, smallVariant]),
     summary: (productId, locale) =>
       Effect.succeed<CustomerProductSummary>(

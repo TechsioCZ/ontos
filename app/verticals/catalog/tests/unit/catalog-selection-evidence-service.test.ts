@@ -92,7 +92,8 @@ const observedFacts = (input: {
 });
 
 const failingLimit = () => Effect.fail(new Error('database offline'));
-const failingWhere = () => ({ limit: failingLimit });
+// The set-based load awaits the condition or its ordering; a single-row read limits it.
+const failingWhere = () => Object.assign(failingLimit(), { limit: failingLimit, orderBy: failingLimit });
 const failingFrom = () => ({ where: failingWhere });
 const unavailableOwnerTransaction = { select: () => ({ from: failingFrom }) };
 const untouchedTransaction = {

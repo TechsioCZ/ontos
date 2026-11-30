@@ -52,6 +52,7 @@ const summaries = Effect.fn('CustomerProductPageRead.summaries')(function* summa
   input: Extract<Question, { readonly view: 'SUMMARIES' }>,
   services: CustomerProductReads,
 ): Effect.fn.Return<CustomerProductPageResponse, ReadHandlerUnavailable, SecureRandom.SecureRandom> {
+  yield* services.prepare(input.productIds, input.locale).pipe(Effect.mapError(unavailable));
   const { items, last } = yield* Effect.reduce(
     input.productIds,
     (): PageWalk => ({ ended: false, items: [] }),

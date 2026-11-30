@@ -1,5 +1,4 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, eq, inArray } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -41,6 +40,8 @@ import {
   productVariants,
   products,
 } from '../database/schema.ts';
+import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
+import type { CatalogRows } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
@@ -262,28 +263,27 @@ const decodeDefinition = (
 };
 
 const readCurrentDefinition = Effect.fn('EffectiveAttributeValueReads.readCurrentDefinition')(
-  function* readCurrentDefinition(transaction: ScopedTransaction, tenantId: string, definitionId: string) {
-    const [definition] = yield* transaction
-      .select()
-      .from(attributeDefinitions)
-      .where(
-        and(eq(attributeDefinitions.tenantId, tenantId), eq(attributeDefinitions.attributeDefinitionId, definitionId)),
-      )
-      .limit(1);
+  function* readCurrentDefinition(
+    transaction: ScopedTransaction,
+    tenantId: string,
+    definitionId: string,
+    catalogRows: CatalogRows,
+  ) {
+    const [definition] = yield* catalogRows.read(
+      'attributeDefinitions',
+      { attributeDefinitionId: definitionId, tenantId },
+      (condition) => transaction.select().from(attributeDefinitions).where(condition).limit(1),
+      wholeRow,
+    );
     if (definition === undefined) {
       return Option.none<DefinitionRow>();
     }
-    const [revision] = yield* transaction
-      .select()
-      .from(attributeDefinitionRevisions)
-      .where(
-        and(
-          eq(attributeDefinitionRevisions.tenantId, tenantId),
-          eq(attributeDefinitionRevisions.attributeDefinitionId, definitionId),
-          eq(attributeDefinitionRevisions.revision, definition.currentRevision),
-        ),
-      )
-      .limit(2);
+    const [revision] = yield* catalogRows.read(
+      'attributeDefinitionRevisions',
+      { attributeDefinitionId: definitionId, revision: definition.currentRevision, tenantId },
+      (condition) => transaction.select().from(attributeDefinitionRevisions).where(condition).limit(2),
+      wholeRow,
+    );
     if (
       revision === undefined ||
       !isDeepStrictEqual(definitionRuleFields(definition), definitionRuleFields(revision)) ||
@@ -325,6 +325,7 @@ const decodeItem = Effect.fn('EffectiveAttributeValueReads.decodeItem')(function
   definitionId: string,
   controlledKind: string | null,
   item: ValueItemRow,
+  catalogRows: CatalogRows,
 ) {
   if (item.valueKind !== 'CONTROLLED') {
     return decodePlainItem(item);
@@ -332,17 +333,17 @@ const decodeItem = Effect.fn('EffectiveAttributeValueReads.decodeItem')(function
   if (item.controlledAttributeValueId === null) {
     return Option.none<AttributeValue>();
   }
-  const [controlled] = yield* transaction
-    .select()
-    .from(controlledAttributeValues)
-    .where(
-      and(
-        eq(controlledAttributeValues.tenantId, tenantId),
-        eq(controlledAttributeValues.attributeDefinitionId, definitionId),
-        eq(controlledAttributeValues.controlledAttributeValueId, item.controlledAttributeValueId),
-      ),
+  const [controlled] = yield* catalogRows
+    .read(
+      'controlledAttributeValues',
+      {
+        attributeDefinitionId: definitionId,
+        controlledAttributeValueId: item.controlledAttributeValueId,
+        tenantId,
+      },
+      (condition) => transaction.select().from(controlledAttributeValues).where(condition).limit(1),
+      wholeRow,
     )
-    .limit(1)
     .pipe(Effect.mapError(unavailable));
   if (
     controlled === undefined ||
@@ -366,35 +367,26 @@ const readControlledDependency = Effect.fn('EffectiveAttributeValueReads.readCon
     tenantId: string,
     definitionId: string,
     controlledId: string | null,
+    catalogRows: CatalogRows,
   ) {
     if (controlledId === null) {
       return Option.none<string>();
     }
-    const [value] = yield* transaction
-      .select()
-      .from(controlledAttributeValues)
-      .where(
-        and(
-          eq(controlledAttributeValues.tenantId, tenantId),
-          eq(controlledAttributeValues.attributeDefinitionId, definitionId),
-          eq(controlledAttributeValues.controlledAttributeValueId, controlledId),
-        ),
-      )
-      .limit(1);
+    const [value] = yield* catalogRows.read(
+      'controlledAttributeValues',
+      { attributeDefinitionId: definitionId, controlledAttributeValueId: controlledId, tenantId },
+      (condition) => transaction.select().from(controlledAttributeValues).where(condition).limit(1),
+      wholeRow,
+    );
     if (value === undefined) {
       return Option.none<string>();
     }
-    const [revision] = yield* transaction
-      .select()
-      .from(controlledAttributeValueRevisions)
-      .where(
-        and(
-          eq(controlledAttributeValueRevisions.tenantId, tenantId),
-          eq(controlledAttributeValueRevisions.controlledAttributeValueId, controlledId),
-          eq(controlledAttributeValueRevisions.revision, value.currentRevision),
-        ),
-      )
-      .limit(1);
+    const [revision] = yield* catalogRows.read(
+      'controlledAttributeValueRevisions',
+      { controlledAttributeValueId: controlledId, revision: value.currentRevision, tenantId },
+      (condition) => transaction.select().from(controlledAttributeValueRevisions).where(condition).limit(1),
+      wholeRow,
+    );
     if (
       revision === undefined ||
       revision.attributeDefinitionId !== definitionId ||
@@ -415,35 +407,30 @@ const readValidityEntry = Effect.fn('EffectiveAttributeValueReads.readValidityEn
   transaction: ScopedTransaction,
   tenantId: string,
   set: ValueSetRow,
+  catalogRows: CatalogRows,
 ) {
-  const definition = yield* readCurrentDefinition(transaction, tenantId, set.attributeDefinitionId);
+  const definition = yield* readCurrentDefinition(transaction, tenantId, set.attributeDefinitionId, catalogRows);
   if (Option.isNone(definition) || (set.currentState !== 'SET' && set.currentState !== 'REMOVED')) {
     return Option.none<AttributeValueSetValidityEntry>();
   }
   const [records, items] = yield* Effect.all(
     [
-      transaction
-        .select()
-        .from(attributeValueRevisions)
-        .where(
-          and(
-            eq(attributeValueRevisions.tenantId, tenantId),
-            eq(attributeValueRevisions.attributeValueSetId, set.attributeValueSetId),
-            eq(attributeValueRevisions.revision, set.currentRevision),
-          ),
+      catalogRows
+        .read(
+          'attributeValueRevisions',
+          { attributeValueSetId: set.attributeValueSetId, revision: set.currentRevision, tenantId },
+          (condition) => transaction.select().from(attributeValueRevisions).where(condition).limit(2),
+          wholeRow,
         )
-        .limit(2)
         .pipe(Effect.mapError(unavailable)),
-      transaction
-        .select()
-        .from(attributeValueItems)
-        .where(
-          and(
-            eq(attributeValueItems.tenantId, tenantId),
-            eq(attributeValueItems.attributeValueSetId, set.attributeValueSetId),
-          ),
+      catalogRows
+        .read(
+          'attributeValueItems',
+          { attributeValueSetId: set.attributeValueSetId, tenantId },
+          (condition) =>
+            transaction.select().from(attributeValueItems).where(condition).orderBy(attributeValueItems.ordinal),
+          wholeRow,
         )
-        .orderBy(attributeValueItems.ordinal)
         .pipe(Effect.mapError(unavailable)),
     ],
     { concurrency: 2 },
@@ -460,7 +447,13 @@ const readValidityEntry = Effect.fn('EffectiveAttributeValueReads.readValidityEn
   const dependencies = yield* Effect.forEach(
     items.filter((item) => item.valueKind === 'CONTROLLED'),
     (item) =>
-      readControlledDependency(transaction, tenantId, set.attributeDefinitionId, item.controlledAttributeValueId),
+      readControlledDependency(
+        transaction,
+        tenantId,
+        set.attributeDefinitionId,
+        item.controlledAttributeValueId,
+        catalogRows,
+      ),
     { concurrency: 1 },
   );
   if (dependencies.some(Option.isNone)) {
@@ -468,7 +461,15 @@ const readValidityEntry = Effect.fn('EffectiveAttributeValueReads.readValidityEn
   }
   const decoded = yield* Effect.forEach(
     items,
-    (item) => decodeItem(transaction, tenantId, set.attributeDefinitionId, definition.value.controlledValueKind, item),
+    (item) =>
+      decodeItem(
+        transaction,
+        tenantId,
+        set.attributeDefinitionId,
+        definition.value.controlledValueKind,
+        item,
+        catalogRows,
+      ),
     { concurrency: 1 },
   );
   if (decoded.some(Option.isNone)) {
@@ -518,6 +519,7 @@ const query = <A, E>(effect: Effect.Effect<A, E>) => effect.pipe(Effect.mapError
 export const effectiveAttributeValueReadsForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
+  catalogRows: CatalogRows = queriedCatalogRows,
 ): Effect.Effect<EffectiveAttributeValueReads> =>
   Effect.succeed({
     readDefinitionCurrent: Effect.fn('EffectiveAttributeValueReads.readDefinitionCurrent')(
@@ -530,7 +532,7 @@ export const effectiveAttributeValueReadsForScope = (
         ) {
           return { attributeDefinitionId, complete: false, revision: null, tenantId };
         }
-        const current = yield* readCurrentDefinition(transaction, tenantId, attributeDefinitionId);
+        const current = yield* readCurrentDefinition(transaction, tenantId, attributeDefinitionId, catalogRows);
         return {
           attributeDefinitionId,
           complete: Option.isSome(current),
@@ -556,16 +558,20 @@ export const effectiveAttributeValueReadsForScope = (
         }
         const [subjects, sets] = yield* Effect.all(
           [
-            transaction
-              .select({ productId: products.productId })
-              .from(products)
-              .where(and(eq(products.tenantId, tenantId), inArray(products.productId, [...productIds])))
+            catalogRows
+              .read(
+                'products',
+                { productId: productIds, tenantId },
+                (condition) => transaction.select({ productId: products.productId }).from(products).where(condition),
+                wholeRow,
+              )
               .pipe(Effect.mapError(unavailable)),
-            transaction
-              .select()
-              .from(attributeValueSets)
-              .where(
-                and(eq(attributeValueSets.tenantId, tenantId), inArray(attributeValueSets.productId, [...productIds])),
+            catalogRows
+              .read(
+                'attributeValueSets',
+                { productId: productIds, tenantId },
+                (condition) => transaction.select().from(attributeValueSets).where(condition),
+                wholeRow,
               )
               .pipe(Effect.mapError(unavailable)),
           ],
@@ -574,9 +580,13 @@ export const effectiveAttributeValueReadsForScope = (
         if (subjects.length !== productIds.length) {
           return invalidBasis();
         }
-        const loaded = yield* Effect.forEach(sets, (set) => readValidityEntry(transaction, tenantId, set), {
-          concurrency: 1,
-        });
+        const loaded = yield* Effect.forEach(
+          sets,
+          (set) => readValidityEntry(transaction, tenantId, set, catalogRows),
+          {
+            concurrency: 1,
+          },
+        );
         if (loaded.some(Option.isNone)) {
           return invalidBasis();
         }
@@ -595,26 +605,22 @@ export const effectiveAttributeValueReadsForScope = (
       const [[product], [variant], currentDefinition] = yield* Effect.all(
         [
           query(
-            transaction
-              .select()
-              .from(products)
-              .where(and(eq(products.tenantId, tenantId), eq(products.productId, productId)))
-              .limit(1),
+            catalogRows.read(
+              'products',
+              { productId, tenantId },
+              (condition) => transaction.select().from(products).where(condition).limit(1),
+              wholeRow,
+            ),
           ),
           query(
-            transaction
-              .select()
-              .from(productVariants)
-              .where(
-                and(
-                  eq(productVariants.tenantId, tenantId),
-                  eq(productVariants.productId, productId),
-                  eq(productVariants.variantId, variantId),
-                ),
-              )
-              .limit(1),
+            catalogRows.read(
+              'productVariants',
+              { productId, tenantId, variantId },
+              (condition) => transaction.select().from(productVariants).where(condition).limit(1),
+              wholeRow,
+            ),
           ),
-          readCurrentDefinition(transaction, tenantId, definitionId),
+          readCurrentDefinition(transaction, tenantId, definitionId, catalogRows),
         ],
         { concurrency: 3 },
       );
@@ -623,87 +629,73 @@ export const effectiveAttributeValueReadsForScope = (
       }
       const definition = currentDefinition.value;
       const [assignment] = yield* query(
-        transaction
-          .select()
-          .from(productTypeAssignments)
-          .where(and(eq(productTypeAssignments.tenantId, tenantId), eq(productTypeAssignments.productId, productId)))
-          .limit(1),
+        catalogRows.read(
+          'productTypeAssignments',
+          { productId, tenantId },
+          (condition) => transaction.select().from(productTypeAssignments).where(condition).limit(1),
+          wholeRow,
+        ),
       );
       if (assignment === undefined) {
         return invalid('Current Product Type assignment is missing');
       }
       const [productType] = yield* query(
-        transaction
-          .select()
-          .from(productTypes)
-          .where(and(eq(productTypes.tenantId, tenantId), eq(productTypes.productTypeId, assignment.productTypeId)))
-          .limit(1),
+        catalogRows.read(
+          'productTypes',
+          { productTypeId: assignment.productTypeId, tenantId },
+          (condition) => transaction.select().from(productTypes).where(condition).limit(1),
+          wholeRow,
+        ),
       );
       if (productType === undefined) {
         return invalid('Current Product Type is missing');
       }
       const [revision] = yield* query(
-        transaction
-          .select()
-          .from(productTypeRevisions)
-          .where(
-            and(
-              eq(productTypeRevisions.tenantId, tenantId),
-              eq(productTypeRevisions.productTypeId, assignment.productTypeId),
-              eq(productTypeRevisions.revision, productType.currentRevision),
-            ),
-          )
-          .limit(1),
+        catalogRows.read(
+          'productTypeRevisions',
+          { productTypeId: assignment.productTypeId, revision: productType.currentRevision, tenantId },
+          (condition) => transaction.select().from(productTypeRevisions).where(condition).limit(1),
+          wholeRow,
+        ),
       );
       if (revision === undefined) {
         return invalid('Current Product Type revision is missing');
       }
       const rules = yield* query(
-        transaction
-          .select()
-          .from(productTypeRevisionAttributes)
-          .where(
-            and(
-              eq(productTypeRevisionAttributes.tenantId, tenantId),
-              eq(productTypeRevisionAttributes.productTypeId, assignment.productTypeId),
-              eq(productTypeRevisionAttributes.revision, productType.currentRevision),
-              eq(productTypeRevisionAttributes.attributeDefinitionId, definitionId),
-            ),
-          ),
+        catalogRows.read(
+          'productTypeRevisionAttributes',
+          {
+            attributeDefinitionId: definitionId,
+            productTypeId: assignment.productTypeId,
+            revision: productType.currentRevision,
+            tenantId,
+          },
+          (condition) => transaction.select().from(productTypeRevisionAttributes).where(condition),
+          wholeRow,
+        ),
       );
       const decodedDefinition = decodeDefinition(definition, input.attributeDefinitionRef);
       if (Option.isNone(decodedDefinition)) {
         return invalid('Current Attribute Definition is malformed');
       }
       const [applicability] = yield* query(
-        transaction
-          .select()
-          .from(productAttributeApplicability)
-          .where(
-            and(
-              eq(productAttributeApplicability.tenantId, tenantId),
-              eq(productAttributeApplicability.productId, productId),
-              eq(productAttributeApplicability.attributeDefinitionId, definitionId),
-            ),
-          )
-          .limit(1),
+        catalogRows.read(
+          'productAttributeApplicability',
+          { attributeDefinitionId: definitionId, productId, tenantId },
+          (condition) => transaction.select().from(productAttributeApplicability).where(condition).limit(1),
+          wholeRow,
+        ),
       );
       if (applicability === undefined) {
         return invalid('Attribute is not declared for this Product at Variant level');
       }
       const [applicabilityRevision] = yield* query(
-        transaction
-          .select()
-          .from(productAttributeApplicabilityRevisions)
-          .where(
-            and(
-              eq(productAttributeApplicabilityRevisions.tenantId, tenantId),
-              eq(productAttributeApplicabilityRevisions.productId, productId),
-              eq(productAttributeApplicabilityRevisions.attributeDefinitionId, definitionId),
-              eq(productAttributeApplicabilityRevisions.revision, applicability.currentRevision),
-            ),
-          )
-          .limit(1),
+        catalogRows.read(
+          'productAttributeApplicabilityRevisions',
+          { attributeDefinitionId: definitionId, productId, revision: applicability.currentRevision, tenantId },
+          (condition) => transaction.select().from(productAttributeApplicabilityRevisions).where(condition).limit(1),
+          wholeRow,
+        ),
       );
       if (!validApplicability(applicability, applicabilityRevision, tenantId, productId, definitionId)) {
         return invalid('Current Product attribute applicability is malformed');
@@ -733,16 +725,12 @@ export const effectiveAttributeValueReadsForScope = (
         return invalid('Current Product Type basis is malformed');
       }
       const allSets = yield* query(
-        transaction
-          .select()
-          .from(attributeValueSets)
-          .where(
-            and(
-              eq(attributeValueSets.tenantId, tenantId),
-              eq(attributeValueSets.productId, productId),
-              eq(attributeValueSets.attributeDefinitionId, definitionId),
-            ),
-          ),
+        catalogRows.read(
+          'attributeValueSets',
+          { attributeDefinitionId: definitionId, productId, tenantId },
+          (condition) => transaction.select().from(attributeValueSets).where(condition),
+          wholeRow,
+        ),
       );
       const sets = allSets.filter((set) => set.variantId === null || set.variantId === variantId);
       const loadSet = Effect.fn('EffectiveAttributeValueReads.loadSet')(function* loadSet(
@@ -754,29 +742,21 @@ export const effectiveAttributeValueReadsForScope = (
         const [records, items] = yield* Effect.all(
           [
             query(
-              transaction
-                .select()
-                .from(attributeValueRevisions)
-                .where(
-                  and(
-                    eq(attributeValueRevisions.tenantId, tenantId),
-                    eq(attributeValueRevisions.attributeValueSetId, set.attributeValueSetId),
-                    eq(attributeValueRevisions.revision, set.currentRevision),
-                  ),
-                )
-                .limit(2),
+              catalogRows.read(
+                'attributeValueRevisions',
+                { attributeValueSetId: set.attributeValueSetId, revision: set.currentRevision, tenantId },
+                (condition) => transaction.select().from(attributeValueRevisions).where(condition).limit(2),
+                wholeRow,
+              ),
             ),
             query(
-              transaction
-                .select()
-                .from(attributeValueItems)
-                .where(
-                  and(
-                    eq(attributeValueItems.tenantId, tenantId),
-                    eq(attributeValueItems.attributeValueSetId, set.attributeValueSetId),
-                  ),
-                )
-                .orderBy(attributeValueItems.ordinal),
+              catalogRows.read(
+                'attributeValueItems',
+                { attributeValueSetId: set.attributeValueSetId, tenantId },
+                (condition) =>
+                  transaction.select().from(attributeValueItems).where(condition).orderBy(attributeValueItems.ordinal),
+                wholeRow,
+              ),
             ),
           ],
           { concurrency: 2 },
@@ -786,7 +766,7 @@ export const effectiveAttributeValueReadsForScope = (
         }
         const decoded = yield* Effect.forEach(
           items,
-          (item) => decodeItem(transaction, tenantId, definitionId, definition.controlledValueKind, item),
+          (item) => decodeItem(transaction, tenantId, definitionId, definition.controlledValueKind, item, catalogRows),
           { concurrency: 1 },
         );
         if (decoded.some(Option.isNone)) {

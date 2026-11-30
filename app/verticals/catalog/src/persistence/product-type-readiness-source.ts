@@ -1,5 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { and, desc, eq } from 'drizzle-orm';
+import { desc } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import {
@@ -35,6 +35,8 @@ import {
   productTypes,
   products,
 } from '../database/schema.ts';
+import { queriedCatalogRows, wholeRow } from './catalog-rows.ts';
+import type { CatalogRows } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import { effectiveAttributeValueReadsForScope } from './effective-attribute-value-reads.ts';
 import type {
@@ -232,6 +234,7 @@ const readVariantSnapshot = Effect.fn('ProductTypeReadinessSource.readVariantSna
 export const productTypeReadinessSourceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
+  catalogRows: CatalogRows = queriedCatalogRows,
 ): ProductTypeReadinessService => ({
   evaluate: Effect.fn('ProductTypeReadinessSource.evaluate')(function* evaluate(
     productRef: ProductRef,
@@ -240,27 +243,32 @@ export const productTypeReadinessSourceForScope = (
   ) {
     const [source, reads] = yield* Effect.all(
       [
-        productTypeReadinessSourceForScope(transaction, scope).load(productRef, evaluatedAt),
-        effectiveAttributeValueReadsForScope(transaction, scope),
+        productTypeReadinessSourceForScope(transaction, scope, catalogRows).load(productRef, evaluatedAt),
+        effectiveAttributeValueReadsForScope(transaction, scope, catalogRows),
       ],
       { concurrency: 2 },
     );
     const [inventory, variantRows] = yield* Effect.all(
       [
         reads.readProductTypeValidity([productRef.resourceId]),
-        transaction
-          .select({
-            currentRevision: productVariants.currentRevision,
-            lifecycleState: productVariants.lifecycleState,
-            productId: productVariants.productId,
-            tenantId: productVariants.tenantId,
-            variantId: productVariants.variantId,
-          })
-          .from(productVariants)
-          .where(
-            and(eq(productVariants.tenantId, scope.tenantId), eq(productVariants.productId, productRef.resourceId)),
+        catalogRows
+          .read(
+            'productVariants',
+            { productId: productRef.resourceId, tenantId: scope.tenantId },
+            (condition) =>
+              transaction
+                .select({
+                  currentRevision: productVariants.currentRevision,
+                  lifecycleState: productVariants.lifecycleState,
+                  productId: productVariants.productId,
+                  tenantId: productVariants.tenantId,
+                  variantId: productVariants.variantId,
+                })
+                .from(productVariants)
+                .where(condition)
+                .for('share'),
+            wholeRow,
           )
-          .for('share')
           .pipe(Effect.mapError(unavailable)),
       ],
       { concurrency: 1 },
@@ -312,53 +320,69 @@ export const productTypeReadinessSourceForScope = (
     );
     let confirmedUntypedDecisionRevision: number | undefined;
     if (source.status === 'UNTYPED') {
-      const axes = yield* transaction
-        .select({ attributeDefinitionId: productVariantAxes.attributeDefinitionId })
-        .from(productVariantAxes)
-        .where(
-          and(eq(productVariantAxes.tenantId, scope.tenantId), eq(productVariantAxes.productId, productRef.resourceId)),
+      const axes = yield* catalogRows
+        .read(
+          'productVariantAxes',
+          { productId: productRef.resourceId, tenantId: scope.tenantId },
+          (condition) =>
+            transaction
+              .select({ attributeDefinitionId: productVariantAxes.attributeDefinitionId })
+              .from(productVariantAxes)
+              .where(condition)
+              .for('share'),
+          wholeRow,
         )
-        .for('share')
         .pipe(Effect.mapError(unavailable));
       if (axes.length > 0) {
         return { reason: 'Untyped Product still has Variant Axes', status: 'INDETERMINATE' };
       }
       const [productRows, decisions, axisEvents] = yield* Effect.all(
         [
-          transaction
-            .select({
-              currentRevision: products.currentRevision,
-              productId: products.productId,
-              tenantId: products.tenantId,
-            })
-            .from(products)
-            .where(and(eq(products.tenantId, scope.tenantId), eq(products.productId, productRef.resourceId)))
-            .for('share')
-            .limit(1)
-            .pipe(Effect.mapError(unavailable)),
-          transaction
-            .select()
-            .from(productTypeUntypedDecisions)
-            .where(
-              and(
-                eq(productTypeUntypedDecisions.tenantId, scope.tenantId),
-                eq(productTypeUntypedDecisions.productId, productRef.resourceId),
-              ),
+          catalogRows
+            .read(
+              'products',
+              { productId: productRef.resourceId, tenantId: scope.tenantId },
+              (condition) =>
+                transaction
+                  .select({
+                    currentRevision: products.currentRevision,
+                    productId: products.productId,
+                    tenantId: products.tenantId,
+                  })
+                  .from(products)
+                  .where(condition)
+                  .for('share')
+                  .limit(1),
+              wholeRow,
             )
-            .orderBy(desc(productTypeUntypedDecisions.decisionRevision))
-            .limit(1)
             .pipe(Effect.mapError(unavailable)),
-          transaction
-            .select()
-            .from(productVariantAxisEvents)
-            .where(
-              and(
-                eq(productVariantAxisEvents.tenantId, scope.tenantId),
-                eq(productVariantAxisEvents.productId, productRef.resourceId),
-              ),
+          catalogRows
+            .read(
+              'productTypeUntypedDecisions',
+              { productId: productRef.resourceId, tenantId: scope.tenantId },
+              (condition) =>
+                transaction
+                  .select()
+                  .from(productTypeUntypedDecisions)
+                  .where(condition)
+                  .orderBy(desc(productTypeUntypedDecisions.decisionRevision))
+                  .limit(1),
+              wholeRow,
             )
-            .orderBy(desc(productVariantAxisEvents.axisRevision))
-            .limit(1)
+            .pipe(Effect.mapError(unavailable)),
+          catalogRows
+            .read(
+              'productVariantAxisEvents',
+              { productId: productRef.resourceId, tenantId: scope.tenantId },
+              (condition) =>
+                transaction
+                  .select()
+                  .from(productVariantAxisEvents)
+                  .where(condition)
+                  .orderBy(desc(productVariantAxisEvents.axisRevision))
+                  .limit(1),
+              wholeRow,
+            )
             .pipe(Effect.mapError(unavailable)),
         ],
         { concurrency: 1 },
@@ -407,24 +431,25 @@ export const productTypeReadinessSourceForScope = (
     if (!validProductReference(productRef, tenantId) || !DateTime.isDateTime(evaluatedAt)) {
       return yield* invalid('Invalid Product or evaluation instant');
     }
-    const [product] = yield* transaction
-      .select({ productId: products.productId })
-      .from(products)
-      .where(and(eq(products.tenantId, tenantId), eq(products.productId, productRef.resourceId)))
-      .for('share')
-      .limit(1)
+    const [product] = yield* catalogRows
+      .read(
+        'products',
+        { productId: productRef.resourceId, tenantId },
+        (condition) =>
+          transaction.select({ productId: products.productId }).from(products).where(condition).for('share').limit(1),
+        wholeRow,
+      )
       .pipe(Effect.mapError(unavailable));
     if (product === undefined) {
       return yield* invalid('Product not found in Tenant');
     }
-    const [assignment] = yield* transaction
-      .select()
-      .from(productTypeAssignments)
-      .where(
-        and(eq(productTypeAssignments.tenantId, tenantId), eq(productTypeAssignments.productId, productRef.resourceId)),
+    const [assignment] = yield* catalogRows
+      .read(
+        'productTypeAssignments',
+        { productId: productRef.resourceId, tenantId },
+        (condition) => transaction.select().from(productTypeAssignments).where(condition).for('share').limit(1),
+        wholeRow,
       )
-      .for('share')
-      .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (assignment === undefined) {
       return { productRef, status: 'UNTYPED' } as const;
@@ -432,28 +457,24 @@ export const productTypeReadinessSourceForScope = (
     if (!validAssignment(assignment, productRef, tenantId)) {
       return yield* invalid('Product Type assignment is malformed');
     }
-    const [type] = yield* transaction
-      .select()
-      .from(productTypes)
-      .where(and(eq(productTypes.tenantId, tenantId), eq(productTypes.productTypeId, assignment.productTypeId)))
-      .for('share')
-      .limit(1)
+    const [type] = yield* catalogRows
+      .read(
+        'productTypes',
+        { productTypeId: assignment.productTypeId, tenantId },
+        (condition) => transaction.select().from(productTypes).where(condition).for('share').limit(1),
+        wholeRow,
+      )
       .pipe(Effect.mapError(unavailable));
     if (type === undefined || type.tenantId !== tenantId || type.productTypeId !== assignment.productTypeId) {
       return yield* invalid('Assigned Product Type is missing');
     }
-    const [revision] = yield* transaction
-      .select()
-      .from(productTypeRevisions)
-      .where(
-        and(
-          eq(productTypeRevisions.tenantId, tenantId),
-          eq(productTypeRevisions.productTypeId, type.productTypeId),
-          eq(productTypeRevisions.revision, type.currentRevision),
-        ),
+    const [revision] = yield* catalogRows
+      .read(
+        'productTypeRevisions',
+        { productTypeId: type.productTypeId, revision: type.currentRevision, tenantId },
+        (condition) => transaction.select().from(productTypeRevisions).where(condition).for('share').limit(1),
+        wholeRow,
       )
-      .for('share')
-      .limit(1)
       .pipe(Effect.mapError(unavailable));
     if (
       revision === undefined ||
@@ -463,15 +484,12 @@ export const productTypeReadinessSourceForScope = (
     ) {
       return yield* invalid('Current Product Type revision is missing');
     }
-    const rules = yield* transaction
-      .select()
-      .from(productTypeRevisionAttributes)
-      .where(
-        and(
-          eq(productTypeRevisionAttributes.tenantId, tenantId),
-          eq(productTypeRevisionAttributes.productTypeId, type.productTypeId),
-          eq(productTypeRevisionAttributes.revision, type.currentRevision),
-        ),
+    const rules = yield* catalogRows
+      .read(
+        'productTypeRevisionAttributes',
+        { productTypeId: type.productTypeId, revision: type.currentRevision, tenantId },
+        (condition) => transaction.select().from(productTypeRevisionAttributes).where(condition),
+        wholeRow,
       )
       .pipe(Effect.mapError(unavailable));
     if (
@@ -597,8 +615,9 @@ const readProductValueValidity = Effect.fn('CatalogSelectionCurrentBasis.readPro
     scope: OperationalScope,
     productId: string,
     variantId: string,
+    catalogRows: CatalogRows,
   ) {
-    const reads = yield* effectiveAttributeValueReadsForScope(transaction, scope);
+    const reads = yield* effectiveAttributeValueReadsForScope(transaction, scope, catalogRows);
     const validity = yield* reads.readProductTypeValidity([productId]).pipe(Effect.orElseSucceed(() => null));
     if (validity === null || !validity.complete || validity.tenantId !== scope.tenantId) {
       return { reason: 'Current Product Attribute value inventory is unavailable', status: 'INDETERMINATE' as const };
@@ -664,8 +683,9 @@ const verifyProductTypeReadiness = Effect.fn('CatalogSelectionCurrentBasis.verif
     selection: CatalogSelection,
     now: DateTime.Utc,
     source: { readonly rulesRevision: number; readonly status: 'VERIFIED' } | { readonly status: 'UNTYPED' },
+    catalogRows: CatalogRows,
   ) {
-    const readiness = yield* productTypeReadinessSourceForScope(transaction, scope)
+    const readiness = yield* productTypeReadinessSourceForScope(transaction, scope, catalogRows)
       .evaluate(selection.productRef, now, selection.variantRef)
       .pipe(Effect.orElseSucceed(() => null));
     if (readiness === null || readiness.status === 'INDETERMINATE') {
@@ -778,8 +798,9 @@ const readSelectionAxisBasis = Effect.fn('ProductTypeReadinessSource.readSelecti
     selection: CatalogSelection,
     typeSource: ProductTypeReadinessSource,
     basis: CatalogSelectionCurrentFacts['basis'][number][],
+    catalogRows: CatalogRows,
   ) {
-    const axisReader = variantAxisPersistenceForScope(transaction, scope);
+    const axisReader = variantAxisPersistenceForScope(transaction, scope, catalogRows);
     const axes = yield* axisReader.readCurrent(selection.productRef).pipe(Effect.orElseSucceed(() => null));
     if (axes === null || axes.productId !== selection.productRef.resourceId) {
       return { reason: 'Current Variant axes are unavailable', status: 'INDETERMINATE' as const };
@@ -817,6 +838,7 @@ const readSelectionAxisBasis = Effect.fn('ProductTypeReadinessSource.readSelecti
 export const productSelectionTypeValueAxisBasisForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
+  catalogRows: CatalogRows = queriedCatalogRows,
 ) => ({
   read: Effect.fn('ProductTypeReadinessSource.readSelectionBasis')(function* readSelectionBasis(
     selection: CatalogSelection,
@@ -824,7 +846,7 @@ export const productSelectionTypeValueAxisBasisForScope = (
   ) {
     const basis: CatalogSelectionCurrentFacts['basis'][number][] = [];
     const unknown = (reason: string) => ({ basis, reason, status: 'INDETERMINATE' as const });
-    const typeSource = yield* productTypeReadinessSourceForScope(transaction, scope)
+    const typeSource = yield* productTypeReadinessSourceForScope(transaction, scope, catalogRows)
       .load(selection.productRef, now)
       .pipe(Effect.orElseSucceed(() => null));
     if (typeSource === null) {
@@ -848,6 +870,7 @@ export const productSelectionTypeValueAxisBasisForScope = (
       scope,
       selection.productRef.resourceId,
       selection.variantRef.resourceId,
+      catalogRows,
     );
     if (productValues !== null && !Array.isArray(productValues)) {
       return { basis, ...productValues };
@@ -856,13 +879,20 @@ export const productSelectionTypeValueAxisBasisForScope = (
     if (valueProblem !== null) {
       return unknown(valueProblem);
     }
-    const axisProblem = yield* readSelectionAxisBasis(transaction, scope, selection, typeSource, basis);
+    const axisProblem = yield* readSelectionAxisBasis(transaction, scope, selection, typeSource, basis, catalogRows);
     if (axisProblem !== null) {
       return { basis, ...axisProblem };
     }
 
     if (typeSource.status === 'UNTYPED') {
-      const readiness = yield* verifyProductTypeReadiness(transaction, scope, selection, now, { status: 'UNTYPED' });
+      const readiness = yield* verifyProductTypeReadiness(
+        transaction,
+        scope,
+        selection,
+        now,
+        { status: 'UNTYPED' },
+        catalogRows,
+      );
       if (readiness.reason !== null) {
         return { basis, reason: readiness.reason, status: readiness.status };
       }
@@ -877,10 +907,14 @@ export const productSelectionTypeValueAxisBasisForScope = (
     }
 
     if (typeSource.status === 'VERIFIED') {
-      const readiness = yield* verifyProductTypeReadiness(transaction, scope, selection, now, {
-        rulesRevision: typeSource.basis.revision,
-        status: 'VERIFIED',
-      });
+      const readiness = yield* verifyProductTypeReadiness(
+        transaction,
+        scope,
+        selection,
+        now,
+        { rulesRevision: typeSource.basis.revision, status: 'VERIFIED' },
+        catalogRows,
+      );
       if (readiness.reason !== null) {
         return { basis, reason: readiness.reason, status: readiness.status };
       }
