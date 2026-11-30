@@ -115,6 +115,18 @@ const MALFORMED_DOCUMENTS: readonly (readonly [string, Schema.Json])[] = [
     withBlocks({ assetRef: asJson(assetRef()), blockId: 'm', type: 'mediaPlacement', url: 'https://example.org' }),
   ],
   [
+    'a file version inside the asset reference',
+    withBlocks({ assetRef: asJson({ ...assetRef(), version: 2 }), blockId: 'm', type: 'mediaPlacement' }),
+  ],
+  [
+    'an address inside the asset reference',
+    withBlocks({
+      assetRef: asJson({ ...assetRef(), url: 'https://example.org/a.png' }),
+      blockId: 'm',
+      type: 'mediaPlacement',
+    }),
+  ],
+  [
     'another owner as the asset',
     withBlocks({
       assetRef: { ...assetRef(), moduleId: 'commerce.content' },

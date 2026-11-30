@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { coreOperations } from '@app/core-runtime/sdk/core';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -102,6 +103,37 @@ describe('Content owner dependency guard', () => {
     expect(new Set(fromCatalog)).toEqual(CATALOG_IDENTITY_SCHEMAS);
     expect(foreignPaths).toEqual([]);
     expect(catalogStatements.map(({ file }) => file)).toEqual([]);
+  });
+
+  /*
+   * Content may not call Core Media: its operation admits the Catalog caller only, and adding Content is a product-owner
+   * decision that has not been given. So nothing here declares, imports or imitates such a read.
+   */
+  it('declares, registers and spells no Core Media call', () => {
+    const { provider, route } = coreOperations.assetCurrent;
+    const spellings = [
+      '@app/core-runtime/sdk/core',
+      'core.media.api.asset-current',
+      'core.media.asset-current',
+      '/core/operations/asset-current',
+      'assetCurrent',
+    ];
+    const spelled = ({ source }: { readonly source: string }) => spellings.filter((name) => source.includes(name));
+    // Were Core to rename the operation, these spellings would no longer be its own and the guard would see nothing.
+    expect(route).toMatchObject({ path: '/core/operations/asset-current' });
+    expect(provider.entrypointKey).toBe('core.media.api.asset-current');
+    expect(spelled({ source: "import { coreOperations } from '@app/core-runtime/sdk/core';" })).not.toEqual([]);
+
+    expect(deliveredSources.filter((source) => spelled(source).length > 0).map(({ file }) => file)).toEqual([]);
+    // The only thing Content takes from Core Media is the identity of an asset.
+    expect(new Set(importedPackages.filter((specifier) => /media|asset-current/u.test(specifier)))).toEqual(
+      new Set(['@app/core-runtime/resources/media-asset']),
+    );
+    expect(contentManifest.requirements).toMatchObject({ coreCapabilities: [], operations: [] });
+    expect(contentManifest.publicSurface.shellContributions.mediaAttachments).toEqual([]);
+    const served = Object.keys(contentManifest.publicSurface.api);
+    expect(served.length).toBeGreaterThan(0);
+    expect(served.filter((name) => name.includes('media'))).toEqual([]);
   });
 
   it('declares no module requirement on those owners', () => {
