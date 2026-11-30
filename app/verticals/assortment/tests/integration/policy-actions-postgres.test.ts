@@ -5,6 +5,7 @@ import type { StorefrontVisibilityProductId } from '@app/assortment-storefront-c
 import {
   ActionPayloadValidationError,
   ActionPermissionCheckError,
+  ActionPermissionDenied,
   ActionRuntime,
   allowOwnerAuthorizationOverlay,
   OwnerAuthorizationOverlay,
@@ -23,6 +24,7 @@ import {
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { loadDatabaseConnectionPair } from '../../../../packages/core-runtime/src/db/config.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import { withAssortmentOwnerAuthorizationOverlay } from '../../api/index.ts';
 import { createApplicabilityBindingAction } from '../../src/actions/create-applicability-binding.action.ts';
 import { createRuleRevisionAction } from '../../src/actions/create-rule-revision.action.ts';
 import { createRuleAction } from '../../src/actions/create-rule.action.ts';
@@ -39,6 +41,8 @@ import { assortmentConfigurationReadSourceForScope } from '../../src/services/go
 import { assortmentRegistration } from '../../vertical.registration.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import { relayingScope, selectorOwnerNetwork } from '../support/selector-owner-network.ts';
+import type { SelectorOwnerWorld } from '../support/selector-owner-network.ts';
 import { ownerWorld, visibilityContext } from '../support/storefront-visibility-owners.ts';
 
 /*
@@ -108,12 +112,6 @@ const policyTenant = Effect.fn('PolicyActionsTest.policyTenant')(function* polic
     (resource) => resource.close().pipe(Effect.orDie),
   );
   const { legalEntityId, manager, tenantId } = fixture;
-  const under = Effect.fn('PolicyActionsTest.under')(function* under(overlay: OwnerAuthorizationOverlayService) {
-    const context = yield* Layer.build(
-      fixture.layer.pipe(Layer.provide(Layer.succeed(OwnerAuthorizationOverlay, overlay))),
-    );
-    return { context, runtime: Context.get(context, ActionRuntime) };
-  });
   /** One staff request; a company Action names the Seller, a tenant-wide one must not. */
   const request = (company: boolean) => ({
     principal: company ? { ...manager, legalEntityId } : manager,
@@ -148,10 +146,52 @@ const policyTenant = Effect.fn('PolicyActionsTest.policyTenant')(function* polic
     ruleRevisionRef,
   });
 
+  const under = Effect.fn('PolicyActionsTest.under')(function* under(overlay: OwnerAuthorizationOverlayService) {
+    const context = yield* Layer.build(
+      fixture.layer.pipe(Layer.provide(Layer.succeed(OwnerAuthorizationOverlay, overlay))),
+    );
+    const runtime = Context.get(context, ActionRuntime);
+    /** Binds one Rule Revision to the whole shop as a company staff request. */
+    const bindShopWide = <Reference>(ruleRevisionRef: Reference) =>
+      runtime
+        .runAction({
+          ...request(true),
+          payload: bindingPayload(ruleRevisionRef),
+          registration: createApplicabilityBindingAction,
+        })
+        .pipe(Effect.provideContext(context));
+    return { bindShopWide, context, runtime };
+  });
   return { bindingPayload, commercialScope, fixture, ref, request, rulePayload, under };
 });
 
 const productId = () => Schema.decodeSync(StorefrontVisibilityProductIdSchema)(randomUUID());
+
+/** What anonymous browsing of this seller answers about single Products, through the runtime role. */
+const anonymousShop = Effect.fn('PolicyActionsTest.anonymousShop')(function* anonymousShop(seller: {
+  readonly legalEntityId: string;
+  readonly tenantId: string;
+}) {
+  const { runtime } = yield* testDatabaseClients;
+  const visitor = guestVisibilityFixture(
+    { runtime: yield* makeTestDatabaseFromClient(runtime, coreRelations) },
+    { legalEntityId: seller.legalEntityId, tenantId: seller.tenantId },
+  );
+  const visibility = (id: StorefrontVisibilityProductId) =>
+    runStorefrontProductVisibility({ productId: id }, visibilityContext(visitor, { world: () => ownerWorld() })).pipe(
+      Effect.map(({ result }) => result.outcome),
+    );
+  return { visibility, visitor };
+});
+
+class DeployedOverlay extends Context.Service<DeployedOverlay, OwnerAuthorizationOverlayService>()(
+  'assortment.tests/DeployedOverlay',
+) {}
+
+/** The owner overlay exactly as the deployed Assortment process composes it, with its real owner checks. */
+const deployedOwnerOverlayOf = DeployedOverlay.pipe(
+  Effect.provide(withAssortmentOwnerAuthorizationOverlay(Layer.effect(DeployedOverlay, OwnerAuthorizationOverlay))),
+);
 
 const storedPolicyRows = Effect.fn('PolicyActionsTest.storedRows')(function* storedRows(tenantId: string) {
   const { admin } = yield* testDatabaseClients;
@@ -169,7 +209,7 @@ it.live('configures and revokes anonymous visibility through the Actions, their 
   Effect.scoped(
     Effect.gen(function* configureThroughActions() {
       const { bindingPayload, commercialScope, fixture, ref, request, rulePayload, under } = yield* policyTenant();
-      const { context, runtime } = yield* under(allowOwnerAuthorizationOverlay);
+      const { bindShopWide: bind, context, runtime } = yield* under(allowOwnerAuthorizationOverlay);
       const createRule = (effect: 'ALLOW' | 'DENY', stableCode: string, hiddenProductId?: string) =>
         runtime
           .runAction({
@@ -178,26 +218,9 @@ it.live('configures and revokes anonymous visibility through the Actions, their 
             registration: createRuleAction,
           })
           .pipe(Effect.provideContext(context));
-      const bind = <Reference>(ruleRevisionRef: Reference) =>
-        runtime
-          .runAction({
-            ...request(true),
-            payload: bindingPayload(ruleRevisionRef),
-            registration: createApplicabilityBindingAction,
-          })
-          .pipe(Effect.provideContext(context));
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const visitor = guestVisibilityFixture(
-        { runtime: yield* makeTestDatabaseFromClient(runtimeClient, coreRelations) },
-        { legalEntityId: fixture.legalEntityId, tenantId: fixture.tenantId },
-      );
+      const { visibility, visitor } = yield* anonymousShop(fixture);
       const shown = productId();
       const hidden = productId();
-      const visibility = (id: StorefrontVisibilityProductId) =>
-        runStorefrontProductVisibility(
-          { productId: id },
-          visibilityContext(visitor, { world: () => ownerWorld() }),
-        ).pipe(Effect.map(({ result }) => result.outcome));
       const both = Effect.all([visibility(shown), visibility(hidden)], { concurrency: 1 });
 
       // A reference from another identity space is refused before anything is stored.
@@ -307,13 +330,13 @@ it.live('configures and revokes anonymous visibility through the Actions, their 
 
 /*
  * The same Actions under the owner Current overlay the deployment composes. What staff publish here needs no other
- * owner, so the overlay has no fixture check and no HTTP client; everything outside it is refused and stores nothing.
+ * owner; everything outside what staff may publish is refused and stores nothing.
  */
 it.live('publishes and revokes shop-wide visibility under the deployed owner Current question', () =>
   Effect.scoped(
     Effect.gen(function* deployedOwnerOverlay() {
       const { bindingPayload, commercialScope, fixture, ref, request, rulePayload, under } = yield* policyTenant();
-      const { context, runtime } = yield* under(assortmentOwnerAuthorizationOverlay);
+      const { context, runtime } = yield* under(yield* deployedOwnerOverlayOf);
       const createRule = <Payload>(payload: Payload) =>
         runtime
           .runAction({ ...request(false), payload, registration: createRuleAction })
@@ -366,7 +389,6 @@ it.live('publishes and revokes shop-wide visibility under the deployed owner Cur
       const groupRef = ref('commerce.customer-context', 'commerce.customer-context.customer-group', randomUUID());
       const refused = yield* Effect.all(
         [
-          createRule(rulePayload('DENY', `actions.${randomUUID()}`, productId())).pipe(Effect.flip),
           createRule({ ...rulePayload('ALLOW', `actions.${randomUUID()}`), purpose: 'PURCHASE' }).pipe(Effect.flip),
           bind({
             ...bindingPayload(allowRevision),
@@ -435,6 +457,122 @@ it.live('publishes and revokes shop-wide visibility under the deployed owner Cur
         .pipe(Effect.provideContext(context));
       expect(retired).toMatchObject({ retired: true });
       expect(yield* visibility).toBe('NOT_DISCLOSABLE');
+    }),
+  ).pipe(Effect.provide(nodeCryptoLayer)),
+);
+
+/*
+ * Hiding one Product asks Catalog whether it exists, through the real delegation and Catalog clients over a stand-in
+ * network. A saved reply is answered without asking again.
+ */
+it.live('hides one Product only when Catalog proves it, and asks no owner again for a replay', () =>
+  Effect.scoped(
+    Effect.gen(function* hideOneProduct() {
+      const { fixture, ref, request, rulePayload, under } = yield* policyTenant();
+      const { bindShopWide: bind, context, runtime } = yield* under(yield* deployedOwnerOverlayOf);
+      const shown = productId();
+      const hidden = productId();
+      const missing = productId();
+      const reachable: SelectorOwnerWorld = { absent: new Set([missing]), tenantId: fixture.tenantId };
+      let world = reachable;
+      const network = selectorOwnerNetwork(() => world);
+      /** A tenant-wide staff request whose principal still carries the assertion Catalog is asked with. */
+      const staffRequest = () => {
+        const { principal, transport } = request(false);
+        return { principal: relayingScope(principal), transport };
+      };
+      const createRule = <Payload>(payload: Payload, asked = staffRequest()) =>
+        network.over(
+          runtime
+            .runAction({ ...asked, payload, registration: createRuleAction, savedReply: 'answer' })
+            .pipe(Effect.provideContext(context)),
+        );
+      const { visibility, visitor } = yield* anonymousShop(fixture);
+      const both = Effect.all([visibility(shown), visibility(hidden)], { concurrency: 1 });
+      const allow = yield* createRule(rulePayload('ALLOW', `actions.${randomUUID()}`));
+      yield* bind(allow.initialRuleRevisionRef);
+      expect(network.calls).toEqual([]);
+
+      // An unknown Product, a staff person Catalog refuses and an unreachable Catalog publish nothing.
+      const stored = yield* storedPolicyRows(fixture.tenantId);
+      const hide = (id: string) => rulePayload('DENY', `actions.${randomUUID()}`, id);
+      const unknown = yield* createRule(hide(missing)).pipe(Effect.flip);
+      expect(Schema.is(ActionPermissionDenied)(unknown)).toBe(true);
+      world = { ...reachable, catalog: 'FORBIDDEN' };
+      const forbidden = yield* createRule(hide(hidden)).pipe(Effect.flip);
+      expect(Schema.is(ActionPermissionDenied)(forbidden)).toBe(true);
+      world = { ...reachable, catalog: 'DOWN' };
+      const unreachable = yield* createRule(hide(hidden)).pipe(Effect.flip);
+      expect(Schema.is(ActionPermissionCheckError)(unreachable)).toBe(true);
+      world = reachable;
+
+      // A selector of another Tenant is refused before any owner is asked.
+      const asked = network.calls.length;
+      const foreign = hide(hidden);
+      const crossTenant = yield* createRule({
+        ...foreign,
+        selector: {
+          kind: 'PRODUCT',
+          productRef: { ...ref('commerce.catalog', 'commerce.catalog.product', hidden), tenantId: randomUUID() },
+        },
+      }).pipe(Effect.flip);
+      expect(Schema.is(ActionPermissionCheckError)(crossTenant)).toBe(true);
+      expect(network.calls).toHaveLength(asked);
+      expect(yield* storedPolicyRows(fixture.tenantId)).toEqual(stored);
+
+      // The proved Product is hidden once its Rule is bound; Binding asks nobody again.
+      const original = staffRequest();
+      const payload = hide(hidden);
+      const deny = yield* createRule(payload, original);
+      expect(network.calls.length).toBe(asked + 2);
+      expect(yield* both).toEqual(['DISCLOSABLE', 'DISCLOSABLE']);
+      const denyBinding = yield* bind(deny.initialRuleRevisionRef);
+      expect(yield* both).toEqual(['DISCLOSABLE', 'NOT_DISCLOSABLE']);
+      expect(network.calls.length).toBe(asked + 2);
+
+      // The same command repeated after the Product vanished and Catalog went away answers its saved reply.
+      world = { absent: new Set([hidden]), catalog: 'DOWN', tenantId: fixture.tenantId };
+      expect(yield* createRule(payload, original)).toEqual(deny);
+      expect(network.calls.length).toBe(asked + 2);
+      world = reachable;
+
+      // A new Revision that selects an unknown Product is refused the same way.
+      const revise = (id: string) =>
+        network.over(
+          runtime
+            .runAction({
+              ...staffRequest(),
+              payload: {
+                ...attribution,
+                effect: 'DENY',
+                expectedLatestRevision: 1,
+                purpose: 'VISIBILITY',
+                selector: { kind: 'PRODUCT', productRef: ref('commerce.catalog', 'commerce.catalog.product', id) },
+                stableRuleRef: deny.stableRuleRef,
+              },
+              registration: createRuleRevisionAction,
+            })
+            .pipe(Effect.provideContext(context)),
+        );
+      expect(Schema.is(ActionPermissionDenied)(yield* revise(missing).pipe(Effect.flip))).toBe(true);
+      expect(yield* revise(shown)).toMatchObject({ created: true, revisionNumber: 2 });
+
+      // Unhiding is ending the Binding, and ending asks nobody.
+      const calls = network.calls.length;
+      yield* runtime
+        .runAction({
+          ...request(true),
+          payload: {
+            ...attribution,
+            applicabilityBindingRef: denyBinding.applicabilityBindingRef,
+            effectiveAt: '2020-02-01T00:00:00.000Z',
+            expectedBasisFingerprint: yield* basisOf(visitor, denyBinding.applicabilityBindingRef),
+          },
+          registration: endApplicabilityBindingAction,
+        })
+        .pipe(Effect.provideContext(context));
+      expect(yield* both).toEqual(['DISCLOSABLE', 'DISCLOSABLE']);
+      expect(network.calls).toHaveLength(calls);
     }),
   ).pipe(Effect.provide(nodeCryptoLayer)),
 );

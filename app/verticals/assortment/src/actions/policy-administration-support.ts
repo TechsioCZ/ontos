@@ -46,6 +46,12 @@ const selectorRef = (selector: Exclude<CreateRulePayload['selector'], { readonly
     }),
   );
 
+/** What a proposed Rule selects. The owner Current question needs the target's identity to prove it exists. */
+const selectorFacts = (selector: CreateRulePayload['selector']) =>
+  selector.kind === 'ALL'
+    ? { selectorKind: selector.kind }
+    : { selectorKind: selector.kind, selectorTargetId: selectorRef(selector).resourceId };
+
 const refsForAudience = (audience: AssortmentBindingAudience): readonly TenantResourceRefLike[] => {
   if (audience.kind === 'SHARED') {
     return [];
@@ -97,7 +103,7 @@ export const createRuleCurrentnessTarget = (
   scope: OperationalScope,
 ): AssortmentCurrentnessTarget => {
   assertTrustedRefs(scope, payload.selector.kind === 'ALL' ? [] : [selectorRef(payload.selector)]);
-  return { kind: 'assortment_rule', mode: 'create', purpose: payload.purpose, selectorKind: payload.selector.kind };
+  return { kind: 'assortment_rule', mode: 'create', purpose: payload.purpose, ...selectorFacts(payload.selector) };
 };
 
 export const createRuleRevisionCurrentnessTarget = (
@@ -113,7 +119,7 @@ export const createRuleRevisionCurrentnessTarget = (
     kind: 'assortment_rule',
     mode: 'revision_create',
     purpose: payload.purpose,
-    selectorKind: payload.selector.kind,
+    ...selectorFacts(payload.selector),
     stableRule: toResourceAccessTarget(payload.stableRuleRef),
   };
 };

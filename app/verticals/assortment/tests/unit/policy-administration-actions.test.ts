@@ -29,6 +29,8 @@ import {
 import type { AssortmentPolicyPersistence } from '../../src/services/policy-administration.service.ts';
 import {
   createBindingCurrentnessTarget,
+  createRuleCurrentnessTarget,
+  createRuleRevisionCurrentnessTarget,
   replaceBindingCurrentnessTarget,
 } from '../../src/actions/policy-administration-support.ts';
 import { handleCreateRule } from '../../src/actions/create-rule.action.ts';
@@ -500,6 +502,31 @@ const reachOf = <Audience, CommercialScope>(audience: Audience, commercialScope:
   );
   return target.kind === 'assortment_binding' && target.mode === 'create' ? target.reach : undefined;
 };
+
+it('names the selected record of a Rule command so its owner can be asked about it', () => {
+  const productRef = referenceOf('commerce.catalog', 'commerce.catalog.product');
+  const selector = { kind: 'PRODUCT', productRef };
+  const selected = { selectorKind: 'PRODUCT', selectorTargetId: productRef.resourceId };
+  const attribution = { provenanceRef: 'test:selected-record', reason: 'Hide one Product' };
+  const create = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+    ...attribution,
+    effect: 'DENY',
+    purpose: 'VISIBILITY',
+    selector,
+    stableCode: 'hide-one-product',
+  });
+  const revise = Schema.decodeUnknownSync(CreateRuleRevisionPayloadSchema)({
+    ...attribution,
+    effect: 'DENY',
+    expectedLatestRevision: 1,
+    purpose: 'VISIBILITY',
+    selector,
+    stableRuleRef: referenceOf('commerce.assortment', 'commerce.assortment.stable-rule'),
+  });
+  expect(createRuleCurrentnessTarget(create, scope)).toMatchObject(selected);
+  expect(createRuleRevisionCurrentnessTarget(revise, scope)).toMatchObject(selected);
+  expect(createRuleCurrentnessTarget(createRulePayload, scope)).not.toHaveProperty('selectorTargetId');
+});
 
 it('states a whole-shop reach only for the unnarrowed SHARED audience of the B2C channel', () => {
   const marketRef = referenceOf('commerce.market-catalog', 'commerce.market-catalog.market');

@@ -34,6 +34,20 @@ export interface AssortmentRecordRef {
 export const AssortmentBindingReachSchema = Schema.Literals(['OTHER', 'SHOP_WIDE']);
 export type AssortmentBindingReach = typeof AssortmentBindingReachSchema.Type;
 
+/** The one record a Rule selector names in another owner, whose existence that owner has to prove. */
+export const AssortmentSelectorTargetKindSchema = Schema.Literals(['PRODUCT']);
+export type AssortmentSelectorTarget = Readonly<{
+  readonly kind: typeof AssortmentSelectorTargetKindSchema.Type;
+  readonly targetId: string;
+}>;
+
+/** What a proposed Rule means: its purpose and the selector, with the selected record's identity unless `ALL`. */
+type ProposedRuleMeaning = Readonly<{
+  readonly purpose: string;
+  readonly selectorKind: string;
+  readonly selectorTargetId?: string;
+}>;
+
 /**
  * The owner-local Current question one command or read asks about its own state.
  *
@@ -50,19 +64,13 @@ export type AssortmentCurrentnessTarget =
       readonly kind: 'assortment_fixture';
       readonly selectorKind: 'PRODUCT';
     }>
-  | Readonly<{
-      readonly kind: 'assortment_rule';
-      readonly mode: 'create';
-      readonly purpose: string;
-      readonly selectorKind: string;
-    }>
-  | Readonly<{
-      readonly kind: 'assortment_rule';
-      readonly mode: 'revision_create';
-      readonly purpose: string;
-      readonly selectorKind: string;
-      readonly stableRule: AssortmentRecordRef;
-    }>
+  | (ProposedRuleMeaning & Readonly<{ readonly kind: 'assortment_rule'; readonly mode: 'create' }>)
+  | (ProposedRuleMeaning &
+      Readonly<{
+        readonly kind: 'assortment_rule';
+        readonly mode: 'revision_create';
+        readonly stableRule: AssortmentRecordRef;
+      }>)
   | Readonly<{ readonly kind: 'assortment_rule'; readonly mode: 'retire'; readonly stableRule: AssortmentRecordRef }>
   | Readonly<{
       readonly kind: 'assortment_binding';
@@ -91,6 +99,7 @@ const kindKey = `${CURRENTNESS}.kind` as const;
 const modeKey = `${CURRENTNESS}.mode` as const;
 const fixtureCommandFingerprintKey = `${CURRENTNESS}.fixtureCommandFingerprint` as const;
 const selectorKindKey = `${CURRENTNESS}.selectorKind` as const;
+const selectorTargetIdKey = `${CURRENTNESS}.selectorTargetId` as const;
 const purposeKey = `${CURRENTNESS}.purpose` as const;
 const reachKey = `${CURRENTNESS}.reach` as const;
 const recordModuleKey = `${CURRENTNESS}.recordModuleKey` as const;
@@ -147,12 +156,14 @@ const ruleFacts = (
   if (value.mode === 'retire') {
     return { [kindKey]: value.kind, [modeKey]: value.mode, ...recordFacts(value.stableRule) };
   }
-  const meaning = {
+  const selected = {
     [kindKey]: value.kind,
     [modeKey]: value.mode,
     [purposeKey]: value.purpose,
     [selectorKindKey]: value.selectorKind,
   };
+  const meaning =
+    value.selectorTargetId === undefined ? selected : { ...selected, [selectorTargetIdKey]: value.selectorTargetId };
   return value.mode === 'create' ? meaning : { ...meaning, ...recordFacts(value.stableRule) };
 };
 
@@ -202,11 +213,13 @@ const ruleTargetFromFacts = (
   if (purpose === undefined || selectorKind === undefined) {
     return undefined;
   }
+  const selectorTargetId = facts[selectorTargetIdKey];
+  const selector = selectorTargetId === undefined ? { selectorKind } : { selectorKind, selectorTargetId };
   if (mode === 'create') {
-    return { kind: 'assortment_rule', mode, purpose, selectorKind };
+    return { kind: 'assortment_rule', mode, purpose, ...selector };
   }
   return mode === 'revision_create' && stableRule !== undefined
-    ? { kind: 'assortment_rule', mode, purpose, selectorKind, stableRule }
+    ? { kind: 'assortment_rule', mode, purpose, ...selector, stableRule }
     : undefined;
 };
 
@@ -298,7 +311,7 @@ export const decisionExplanationCurrentnessFacts = () => ({ [kindKey]: 'assortme
 export type AssortmentAuthorizationCurrentResult =
   | Readonly<{ readonly status: 'CURRENT' }>
   | Readonly<{
-      readonly reason: 'resource_ended' | 'resource_not_yet_effective' | 'rule_retired';
+      readonly reason: 'resource_ended' | 'resource_not_yet_effective' | 'rule_retired' | 'selector_target_refused';
       readonly status: 'NOT_CURRENT';
     }>
   | Readonly<{
@@ -341,6 +354,10 @@ const resourceNotYetEffective = (): AssortmentAuthorizationCurrentResult => ({
   status: 'NOT_CURRENT',
 });
 const ruleRetired = (): AssortmentAuthorizationCurrentResult => ({ reason: 'rule_retired', status: 'NOT_CURRENT' });
+const selectorTargetRefused = (): AssortmentAuthorizationCurrentResult => ({
+  reason: 'selector_target_refused',
+  status: 'NOT_CURRENT',
+});
 const current = (): AssortmentAuthorizationCurrentResult => ({ status: 'CURRENT' });
 
 const resourceFor = (
@@ -362,6 +379,13 @@ const readConfiguration = (
     Effect.map((response) => response.configuration),
   );
 
+/** Another owner's answer for whether a selector's target exists in the Tenant of the scope. */
+export type AssortmentSelectorTargetCheck = (
+  scope: OperationalScope,
+  operationAt: DateTime.Utc,
+  target: AssortmentSelectorTarget,
+) => Effect.Effect<OwnerAuthorizationDecision>;
+
 /*
  * Staff administer only the policy anonymous browsing reads: VISIBILITY Rules and Revisions and the SHARED Bindings
  * that pin them (#700, #701). Everything else has no proof here and stays unavailable.
@@ -378,12 +402,32 @@ const isVisibilityRevision = (records: PolicyRecords, key: RevisionKey): Effect.
 const provenWhen = (proven: boolean): AssortmentAuthorizationCurrentResult =>
   proven ? current() : foreignCurrentnessUnavailable();
 
+const selectorTargetKind = Schema.decodeUnknownOption(AssortmentSelectorTargetKindSchema);
+
 /**
- * Whether a Rule meaning can be published on Assortment's own state. A Product or Category selector cannot: nothing
- * here proves its target exists in Catalog.
+ * Whether a proposed Rule meaning can be published. `ALL` needs nothing outside Assortment; a Product selector needs
+ * its owner to say that the target exists, so that a mistyped `DENY` cannot succeed and hide nothing.
  */
-const publishableMeaning = (purpose: string, selectorKind: string): AssortmentAuthorizationCurrentResult =>
-  provenWhen(purpose === 'VISIBILITY' && selectorKind === 'ALL');
+const proposedMeaning = (
+  scope: OperationalScope,
+  operationAt: DateTime.Utc,
+  { purpose, selectorKind, selectorTargetId }: ProposedRuleMeaning,
+  checkSelectorTarget: AssortmentSelectorTargetCheck | undefined,
+): Effect.Effect<AssortmentAuthorizationCurrentResult> => {
+  if (purpose !== 'VISIBILITY') {
+    return Effect.succeed(foreignCurrentnessUnavailable());
+  }
+  if (selectorKind === 'ALL') {
+    return Effect.succeed(current());
+  }
+  const kind = selectorTargetKind(selectorKind);
+  if (Option.isNone(kind) || selectorTargetId === undefined || checkSelectorTarget === undefined) {
+    return Effect.succeed(foreignCurrentnessUnavailable());
+  }
+  return checkSelectorTarget(scope, operationAt, { kind: kind.value, targetId: selectorTargetId }).pipe(
+    Effect.map((decision) => (decision === 'denied' ? selectorTargetRefused() : provenWhen(decision === 'allowed'))),
+  );
+};
 
 /** Whether anonymous browsing reads a Binding of this audience that pins this Revision. */
 const isBrowsedBinding = (
@@ -458,9 +502,10 @@ const ruleTargetCurrentness = (
   scope: OperationalScope,
   operationAt: DateTime.Utc,
   target: Extract<AssortmentCurrentnessTarget, { readonly kind: 'assortment_rule' }>,
+  checkSelectorTarget: AssortmentSelectorTargetCheck | undefined,
 ): Effect.Effect<AssortmentAuthorizationCurrentResult> => {
   if (target.mode === 'create') {
-    return Effect.succeed(publishableMeaning(target.purpose, target.selectorKind));
+    return proposedMeaning(scope, operationAt, target, checkSelectorTarget);
   }
   return readConfiguration(transaction, scope, target.stableRule).pipe(
     Effect.flatMap((configuration) => {
@@ -473,10 +518,10 @@ const ruleTargetCurrentness = (
       }
       const records = assortmentPolicyRecords(transaction);
       return isVisibilityRevision(records, { stableRuleId: target.stableRule.resourceId }).pipe(
-        Effect.map((visibilityRule) =>
+        Effect.flatMap((visibilityRule) =>
           visibilityRule && target.mode === 'revision_create'
-            ? publishableMeaning(target.purpose, target.selectorKind)
-            : provenWhen(visibilityRule),
+            ? proposedMeaning(scope, operationAt, target, checkSelectorTarget)
+            : Effect.succeed(provenWhen(visibilityRule)),
         ),
       );
     }),
@@ -484,7 +529,10 @@ const ruleTargetCurrentness = (
   );
 };
 
-/** A new Binding reaches the whole shop and pins a VISIBILITY Revision that needs no other owner's proof. */
+/**
+ * A new Binding reaches the whole shop and pins a VISIBILITY Revision of a staff selector. The Rule command proved
+ * the selector's target, and one that has vanished since matches nothing, so no owner is asked again.
+ */
 const bindingCreateCurrentness = (
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
@@ -497,9 +545,11 @@ const bindingCreateCurrentness = (
         return localCurrentnessUnavailable();
       }
       const { decisionPurpose, selector } = configuration.value;
-      return reach === 'SHOP_WIDE'
-        ? publishableMeaning(decisionPurpose, selector.kind)
-        : foreignCurrentnessUnavailable();
+      return provenWhen(
+        reach === 'SHOP_WIDE' &&
+          decisionPurpose === 'VISIBILITY' &&
+          (selector.kind === 'ALL' || Option.isSome(selectorTargetKind(selector.kind))),
+      );
     }),
     Effect.orElseSucceed(() => localCurrentnessUnavailable()),
   );
@@ -587,13 +637,15 @@ const recordTarget = (target: AssortmentCurrentnessTarget): AssortmentRecordRef 
   );
 
 /**
- * Reads only Assortment-owned Current meaning inside Core's operation transaction. Temporal facts
- * are evaluated against Core's trusted transaction start instant. A CURRENT result needs no foreign
- * proof: a self-contained proposal, a revocation, or a read of Assortment's own record. Everything
- * else stays unavailable until the referenced owner publishes a matching Current contract.
+ * Reads Assortment-owned Current meaning inside Core's operation transaction. Temporal facts are
+ * evaluated against Core's trusted transaction start instant. A CURRENT result needs no foreign
+ * proof (a self-contained proposal, a revocation, or a read of Assortment's own record) or the one
+ * `checkSelectorTarget` gives for a new selector. Everything else stays unavailable until the
+ * referenced owner publishes a matching Current contract.
  */
 export const assortmentAuthorizationCurrentForTransaction = (
   transaction: ScopedTransactionExecutor,
+  checkSelectorTarget?: AssortmentSelectorTargetCheck,
 ): AssortmentAuthorizationCurrentService => ({
   assess: ({ operationAt, scope, target }) => {
     if (transaction.scope.tenantId !== scope.tenantId || transaction.scope.legalEntityId !== scope.legalEntityId) {
@@ -603,7 +655,7 @@ export const assortmentAuthorizationCurrentForTransaction = (
       return Effect.succeed(localCurrentnessUnavailable());
     }
     if (target.kind === 'assortment_rule') {
-      return ruleTargetCurrentness(transaction, scope, operationAt, target);
+      return ruleTargetCurrentness(transaction, scope, operationAt, target, checkSelectorTarget);
     }
     if (target.kind === 'assortment_fixture') {
       // The atomic fixture is proved only by its own enrolled owner check, installed beside this service.
@@ -646,14 +698,20 @@ type FixtureCurrentnessCheck = (
   fingerprint: string,
 ) => Effect.Effect<OwnerAuthorizationDecision>;
 
-export class AssortmentFixtureOwnerCurrentness extends Context.Service<
-  AssortmentFixtureOwnerCurrentness,
-  { readonly check: FixtureCurrentnessCheck }
->()('@app/assortment/services/assortment-currentness/AssortmentFixtureOwnerCurrentness') {}
+interface AssortmentOwnerChecks {
+  readonly checkFixture: FixtureCurrentnessCheck;
+  readonly checkSelectorTarget: AssortmentSelectorTargetCheck;
+}
 
-const makeAssortmentOwnerAuthorizationOverlay = (
-  checkFixture?: FixtureCurrentnessCheck,
-): OwnerAuthorizationOverlayService => ({
+/** The questions only another owner can answer, supplied by the deployment that composes the overlay. */
+export class AssortmentOwnerCurrentness extends Context.Service<AssortmentOwnerCurrentness, AssortmentOwnerChecks>()(
+  '@app/assortment/services/assortment-currentness/AssortmentOwnerCurrentness',
+) {}
+
+const makeAssortmentOwnerAuthorizationOverlay = ({
+  checkFixture,
+  checkSelectorTarget,
+}: Partial<AssortmentOwnerChecks> = {}): OwnerAuthorizationOverlayService => ({
   authorize: (transaction, input) => {
     const target = assortmentCurrentnessTargetFromFacts(input.ownerFacts);
     if (target === undefined) {
@@ -683,7 +741,7 @@ const makeAssortmentOwnerAuthorizationOverlay = (
     ) {
       return checkFixture(input.scope, input.operationAt, target.commandFingerprint);
     }
-    const currentService = assortmentAuthorizationCurrentForTransaction(transaction);
+    const currentService = assortmentAuthorizationCurrentForTransaction(transaction, checkSelectorTarget);
     return currentService
       .assess({ operationAt: input.operationAt, scope: input.scope, target })
       .pipe(Effect.map((result) => ownerDecisionFor(result.status)));
@@ -694,5 +752,5 @@ export const assortmentOwnerAuthorizationOverlay = makeAssortmentOwnerAuthorizat
 
 export const assortmentOwnerAuthorizationOverlayLive = Layer.effect(
   OwnerAuthorizationOverlay,
-  AssortmentFixtureOwnerCurrentness.pipe(Effect.map(({ check }) => makeAssortmentOwnerAuthorizationOverlay(check))),
+  AssortmentOwnerCurrentness.pipe(Effect.map(makeAssortmentOwnerAuthorizationOverlay)),
 );
