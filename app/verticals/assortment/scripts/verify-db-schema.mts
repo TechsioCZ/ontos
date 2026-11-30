@@ -37,7 +37,10 @@ interface InfrastructureRow extends Readonly<Record<string, boolean | number>> {
   readonly table_count: number;
 }
 
-/** Every owner routine the runtime role may execute, by exact signature. */
+/*
+ * Every owner routine the runtime role may execute, by exact signature, except `import_c14_rule_fixture`: it pins a
+ * different search path, so the fixture checks below verify it on their own.
+ */
 const runtimeRoutines = [
   'lock_decision_set_fence(uuid)',
   ...[
