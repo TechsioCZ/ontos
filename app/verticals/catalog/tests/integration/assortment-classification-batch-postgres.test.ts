@@ -16,12 +16,7 @@ import type {
   AssortmentClassificationBatchV1OperationRequest,
   AssortmentProductClassificationBatchV1Response,
 } from '../../shared/apis/assortment-product-classification-batch-v1.ts';
-import {
-  catalogRelations,
-  productCategories,
-  productCategoryHierarchyRevisions,
-  products,
-} from '../../src/database/schema.ts';
+import { catalogRelations, productCategories, products } from '../../src/database/schema.ts';
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
 import {
   assortmentProductClassificationBatchV1SourceForScope,
@@ -163,11 +158,11 @@ it.live('proves per-Product category chains under one Tenant fence and detects l
       expect(byProduct(proven).get(absent)?.status).toBe('NOT_FOUND');
       expect(yield* verify(proven)).toEqual({ operation: 'VERIFY_CURRENT', status: 'CURRENT' });
 
-      // A retired category makes only the Products that depend on it unavailable.
-      yield* admin
-        .update(productCategories)
-        .set({ lifecycleState: 'RETIRED' })
-        .where(eq(productCategories.categoryId, retired));
+      // A retired category makes only the Products that depend on it unavailable. No Category command retires an
+      // assigned Category, so the row is written directly and restored, as the schema verifier compares it with events.
+      const writeLifecycle = (lifecycleState: 'ACTIVE' | 'RETIRED') =>
+        admin.update(productCategories).set({ lifecycleState }).where(eq(productCategories.categoryId, retired));
+      yield* Effect.acquireRelease(writeLifecycle('RETIRED'), () => writeLifecycle('ACTIVE').pipe(Effect.orDie));
       expect(yield* verify(proven)).toEqual({ operation: 'VERIFY_CURRENT', status: 'STALE' });
       const afterRetirement = yield* observe(categorised, underRetired);
       expect(observation(afterRetirement).classification.state).toBe('PROVEN');
@@ -201,21 +196,29 @@ it.live('never blocks a Category write and discards a read that a write cut acro
           tenant.tenantId,
           assortmentProductClassificationBatchV1SourceForScope(transaction, tenant),
         );
-      const createCategory = (name: string) =>
-        runScoped((transaction) =>
+      const createCategory = (name: string) => {
+        const categoryId = randomUUID();
+        return runScoped((transaction) =>
           Effect.flatMap(categoryPersistenceForScope(transaction, tenant), (categories) =>
             categories.createCategory({
               actionInvocationId: randomUUID(),
-              categoryId: randomUUID(),
+              categoryId,
               name,
               principalId,
               reason: 'Classification batch fixture',
               tenantId: tenant.tenantId,
             }),
           ),
-        );
+        ).pipe(Effect.as(categoryId));
+      };
       const id = productId();
-      yield* createCategory('First');
+      yield* admin.insert(products).values({
+        createdByActionInvocationId: randomUUID(),
+        createdByPrincipalId: principalId,
+        productId: id,
+        tenantId: tenant.tenantId,
+      });
+      const first = yield* createCategory('First');
 
       // A write commits while a reading transaction is still open.
       const read = yield* Deferred.make<boolean>();
@@ -235,12 +238,14 @@ it.live('never blocks a Category write and discards a read that a write cut acro
       expect(before?.classification).toMatchObject({ revision: { hierarchy: 1 } });
       expect(after?.classification).toMatchObject({ revision: { hierarchy: 2 } });
 
-      // A write that commits between the fence read and the facts is seen: the read is taken again.
+      // A write that commits between the fence read and the facts is seen: the read is taken again. The write is one
+      // real assignment, holding the facts until the reader waits for them.
       const locked = yield* Deferred.make<boolean>();
-      const writer = yield* admin
+      const writer = yield* runtime
         .transaction((transaction) =>
-          Effect.gen(function* holdFactsThenAdvance() {
+          Effect.gen(function* holdFactsThenAssign() {
             yield* transaction.execute(sql`set local statement_timeout = '10s'`);
+            const scoped = yield* installOperationalScope(transaction, tenant);
             yield* transaction.execute(sql`lock table catalog.product_category_assignments in access exclusive mode`);
             yield* Deferred.succeed(locked, true);
             // Commit only once the reader, past its first fence read, waits for the facts.
@@ -249,10 +254,15 @@ it.live('never blocks a Category write and discards a read that a write cut acro
                 where relation = 'catalog.product_category_assignments'::regclass and not granted)
               loop perform pg_catalog.pg_sleep(0.02); end loop;
             end $$`);
-            yield* transaction
-              .update(productCategoryHierarchyRevisions)
-              .set({ assignmentRevision: sql`${productCategoryHierarchyRevisions.assignmentRevision} + 1` })
-              .where(eq(productCategoryHierarchyRevisions.tenantId, tenant.tenantId));
+            const categories = yield* categoryPersistenceForScope(scoped, tenant);
+            yield* categories.addAssignment({
+              actionInvocationId: randomUUID(),
+              categoryId: first,
+              principalId,
+              productId: id,
+              reason: 'Classification batch fixture',
+              tenantId: tenant.tenantId,
+            });
           }),
         )
         .pipe(Effect.forkChild);
