@@ -61,6 +61,12 @@ const article = (edition: string) => ({
 
 const asked = (useKey: string, language = 'cs') => ({ context: {}, language, use: { useKey } });
 
+/** A page whose heading and title say the same. */
+const headed = (heading: string) => ({
+  blocks: [{ blockId: 'h', level: 2, text: heading, type: 'heading' }],
+  title: heading,
+});
+
 describe('the published read over the production HTTP assembly', () => {
   it.live(
     '1460-S01/1450-S03 shows no variant while the Tenant chose none, to the storefront client and to staff',
@@ -124,6 +130,38 @@ describe('the published read over the production HTTP assembly', () => {
         for (const absent of ['Draft', 'PRIVATE NOTE', 'editorialNote', 'principal', third, first]) {
           expect(response.text).not.toContain(absent);
         }
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '1448-S01 keeps the identity of a page whose heading changed, and gives the page no address',
+    () =>
+      Effect.gen(function* changedHeading() {
+        const content = yield* publishedTenant(makeContentApiRuntime);
+        const { publish, publishedVariant, save, select, shown } = content;
+        const page = yield* publishedVariant('PAGE', headed('O nás'));
+        yield* select(page);
+        const before = yield* shown();
+
+        const renamed = yield* save(page, headed('Kdo jsme'), page.revisionId);
+        yield* publish(page, renamed, 1);
+        const after = yield* shown();
+
+        expect(after).toMatchObject({
+          blocks: [{ text: 'Kdo jsme' }],
+          contentRef: content.contentRef(page.contentId),
+          revisionRef: { resourceId: renamed },
+          title: 'Kdo jsme',
+          use: { useKey: 'about-us' },
+          variantRef: content.variantRef(page.variantId),
+        });
+        expect(before).toMatchObject({ contentRef: content.contentRef(page.contentId), title: 'O nás' });
+        // The same members before and after, and none of them an address of the page.
+        expect(Object.keys(after).toSorted()).toEqual(Object.keys(before).toSorted());
+        expect(Object.keys(after).filter((name) => /url|slug|canonical|permalink|path|redirect/iu.test(name))).toEqual(
+          [],
+        );
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );
