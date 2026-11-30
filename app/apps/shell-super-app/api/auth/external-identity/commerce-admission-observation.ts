@@ -1,5 +1,7 @@
 import {
+  AuthenticationNamespaceRegistry,
   externalIdentityFailure,
+  makeAuthenticationNamespaceRegistry,
   TrustedAdmissionObservation,
 } from '@app/core-runtime/auth/external-identity-admission';
 import type {
@@ -10,7 +12,9 @@ import type {
 } from '@app/core-runtime/auth/external-identity-admission';
 import {
   AuthenticationAdmissionObservationSchema,
+  AuthenticationNamespaceRegistrationSchema,
   ExternalSubjectAdmissionObservationSchema,
+  PrincipalIdSchema,
 } from '@app/core-runtime/auth/external-identity-contracts';
 import type {
   AuthenticationAdmissionObservation,
@@ -25,10 +29,14 @@ import {
   CommercePortalAuthVerificationRequestSchema,
 } from '@app/commerce-customer-context/portal-auth/verification';
 import { CommercePortalAuthVerificationClient } from '@app/commerce-customer-context/portal-auth/verification/client';
-import { DateTime, Effect, Layer, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import type { CommerceExternalIdentityConfiguration } from '../commerce-external-identity.ts';
-import { ExternalIdentityHttpWorkloadContext } from './request-context.ts';
+import { DelegatedSessionUnreadable } from './delegated-session-unreadable.ts';
+import { DelegatedExternalSessionAuthority } from './delegated-session.ts';
+import type { DelegatedSessionQuestion } from './delegated-session.ts';
+import { ExternalIdentityHttpWorkloadContext, provideExternalIdentityHttpWorkload } from './request-context.ts';
 import type { ExternalIdentityHttpWorkloadContextValue } from './request-context.ts';
 
 type CommercePortalAuthVerificationClientPort = CommercePortalAuthVerificationClient['Service'];
@@ -184,7 +192,7 @@ const makeProviderRequest = (input: {
   ).pipe(Effect.mapError((cause) => invalid('The Commerce provider request is malformed', cause)));
 };
 
-export const matchesProviderResult = (
+const matchesProviderResult = (
   result: Extract<VerifyExternalAuthenticationResult, { readonly outcome: 'ALLOWED' }>,
   request: CommercePortalAuthVerificationRequest,
 ): boolean =>
@@ -319,4 +327,90 @@ export const commerceAdmissionObservationLive = (configuration: CommerceExternal
       const client = yield* CommercePortalAuthVerificationClient;
       return makeCommerceAdmissionObservationService(client, configuration);
     }),
+  );
+
+/*
+ * The same owner, asked about a session outside the person's own request, before Shell delegates it (see
+ * `delegated-session.ts`). It admits nothing here: no admission observation is made from it.
+ */
+
+const sessionUnreadable = (cause?: unknown) =>
+  cause === undefined
+    ? new DelegatedSessionUnreadable({ reason: 'Commerce session verification is unavailable' })
+    : new DelegatedSessionUnreadable({ cause, reason: 'Commerce session verification is unavailable' });
+
+/**
+ * Shell receivers of this subject: the calling module only, and without operation admission, because this
+ * registration exists only after the session was just verified for this request.
+ */
+const revalidatedSubjectContext = (configuration: CommerceExternalIdentityConfiguration, receivingAudience: string) =>
+  Schema.decodeEffect(AuthenticationNamespaceRegistrationSchema)({
+    allowedAudiences: [receivingAudience],
+    authenticationNamespaceId: configuration.authenticationNamespaceId,
+    provider: 'better-auth',
+    requiresOperationAdmission: false,
+    reservationPrincipalKind: 'human',
+    subjectTypes: ['user'],
+    trustedAttesterPrincipalIds: [PrincipalIdSchema.make(configuration.attesterPrincipalId)],
+  }).pipe(
+    Effect.map((registration) =>
+      Context.make(AuthenticationNamespaceRegistry, makeAuthenticationNamespaceRegistry([registration])),
+    ),
+    Effect.mapError(sessionUnreadable),
+  );
+
+const makeRevalidate = Effect.fn('CommerceDelegatedSession.make')(function* makeRevalidate(
+  configuration: CommerceExternalIdentityConfiguration,
+) {
+  const client = yield* CommercePortalAuthVerificationClient;
+  const crypto = yield* SecureRandom.SecureRandom;
+  return Effect.fn('CommerceDelegatedSession.revalidate')(function* revalidate(question: DelegatedSessionQuestion) {
+    const [nonce, operationRef] = yield* Effect.all([crypto.uuidV4(), Effect.suspend(() => crypto.uuidV4())], {
+      concurrency: 1,
+    }).pipe(Effect.mapError(sessionUnreadable));
+    // No session credential: this proves nothing about who is asking, only whether the named session is live.
+    const request = yield* Schema.decodeEffect(CommercePortalAuthVerificationRequestSchema)({
+      audience: configuration.providerEndpointAudience,
+      authenticationNamespaceId: configuration.authenticationNamespaceId,
+      nonce,
+      operation: COMMERCE_PORTAL_AUTH_VERIFY_OPERATION,
+      operationRef,
+      providerSubjectId: question.providerSubjectId,
+      sessionRef: question.sessionRef,
+      subjectType: 'user',
+      tenantId: question.tenantId,
+    }).pipe(Effect.mapError(sessionUnreadable));
+    // The workload context lives for this one provider call; its grant is rechecked before anything is signed.
+    const result = yield* provideExternalIdentityHttpWorkload(
+      {
+        authenticationRef: question.sessionRef,
+        compositionRevision: question.compositionRevision,
+        operation: 'delegation-revalidate',
+        principal: question.verifier,
+        providerSubjectId: question.providerSubjectId,
+        targetAudience: question.destinationAudience,
+        targetAuthenticationNamespaceId: configuration.authenticationNamespaceId,
+      },
+      client.verify(request, { requestCorrelation: operationRef }),
+    ).pipe(
+      Effect.mapError(sessionUnreadable),
+      Effect.timeoutOrElse({
+        duration: COMMERCE_ADMISSION_DEADLINE_MS,
+        orElse: () => Effect.fail(sessionUnreadable()),
+      }),
+    );
+    if (result.outcome === 'REJECTED') {
+      return Option.none();
+    }
+    if (result.outcome === 'UNAVAILABLE' || !matchesProviderResult(result, request)) {
+      return yield* sessionUnreadable();
+    }
+    return Option.some(yield* revalidatedSubjectContext(configuration, question.receivingAudience));
+  });
+});
+
+export const commerceDelegatedSessionAuthorityLive = (configuration: CommerceExternalIdentityConfiguration) =>
+  Layer.effect(
+    DelegatedExternalSessionAuthority,
+    makeRevalidate(configuration).pipe(Effect.map((revalidate) => ({ revalidate }))),
   );

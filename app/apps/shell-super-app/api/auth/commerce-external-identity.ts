@@ -30,8 +30,10 @@ import {
   ExternalIdentityHttpConfigurationSchema,
   ExternalIdentityHttpConfigurationService,
 } from './external-identity/configuration.ts';
-import { commerceAdmissionObservationLive } from './external-identity/commerce-admission-observation.ts';
-import { commerceDelegatedSessionAuthorityLive } from './external-identity/commerce-delegated-session.ts';
+import {
+  commerceAdmissionObservationLive,
+  commerceDelegatedSessionAuthorityLive,
+} from './external-identity/commerce-admission-observation.ts';
 import { ExternalIdentityHttpWorkloadContext } from './external-identity/request-context.ts';
 import type { ExternalIdentityHttpWorkloadContextValue } from './external-identity/request-context.ts';
 import { ExternalIdentityWorkloadAuthorization } from './external-identity/workload-authorization.ts';
