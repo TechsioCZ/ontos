@@ -28,6 +28,7 @@ export const CONTENT_CAPABILITIES = [
   'commerce.content.selection.change',
   'commerce.content.selection.read',
   'commerce.content.variant.create',
+  'commerce.content.wording.read',
 ] as const;
 
 /** Grants each named Principal of the Tenant exactly the listed capabilities, through the access-admin writer. */

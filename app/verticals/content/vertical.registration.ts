@@ -13,6 +13,7 @@ import { contentRevisionPreviewRead } from './src/api/content-revision-preview.r
 import { contentSelectionListRead } from './src/api/content-selection-list.read.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
+import { publishedWordingRead } from './src/api/published-wording.read.ts';
 import { publishRevisionAction } from './src/actions/publish-revision.action.ts';
 import { renameContentAction } from './src/actions/rename-content.action.ts';
 import { saveRevisionAction } from './src/actions/save-revision.action.ts';
@@ -40,6 +41,7 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
       'content-management-list': () => import('@app/content-contracts/content-management-list/client'),
       'content-revision-preview': () => import('@app/content-contracts/content-revision-preview/client'),
       'content-selection-list': () => import('@app/content-contracts/content-selection-list/client'),
+      'published-wording': () => import('@app/content-contracts/published-wording/client'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -72,6 +74,7 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
     contentManagementListRead,
     contentRevisionPreviewRead,
     contentSelectionListRead,
+    publishedWordingRead,
     // </generated-module-registration-reads>
   ],
 });

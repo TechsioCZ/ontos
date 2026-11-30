@@ -15,6 +15,7 @@ import { contentManagementDetailRead } from '../../src/api/content-management-de
 import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
 import { contentRevisionPreviewRead } from '../../src/api/content-revision-preview.read.ts';
 import { contentSelectionListRead } from '../../src/api/content-selection-list.read.ts';
+import { publishedWordingRead } from '../../src/api/published-wording.read.ts';
 
 /** Every staff read, with the capability and record selector design section 7 gives it. */
 const READS = [
@@ -24,6 +25,7 @@ const READS = [
   [contentHistoryRead, 'commerce.content.history.read', ['all']],
   [contentSelectionListRead, 'commerce.content.selection.read', []],
   [contentExternalDomainsRead, 'commerce.content.external-domain.read', []],
+  [publishedWordingRead, 'commerce.content.wording.read', ['all']],
 ] as const;
 
 const ACTIONS = [
@@ -98,6 +100,11 @@ describe('Content staff read declarations', () => {
         recordKey: contentId,
       });
     }
+    // The wording of one variant is decided on that variant, whatever revision or moment is asked for.
+    expect(publishedWordingRead.descriptor.accessTarget?.({ atPosition: 1, contentId, variantId }, scope)).toEqual({
+      moduleKey: 'commerce.content',
+      recordKey: variantId,
+    });
     expect(contentManagementListRead.descriptor.accessTarget).toBeUndefined();
     expect(contentSelectionListRead.descriptor.accessTarget).toBeUndefined();
     expect(contentExternalDomainsRead.descriptor.accessTarget).toBeUndefined();

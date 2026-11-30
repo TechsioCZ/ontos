@@ -43,6 +43,7 @@
     "@modern-js/plugin-bff": "catalog:ultramodern",
     "@modern-js/plugin-bff-extensions": "catalog:ultramodern",
     "@module-federation/runtime": "npm:@bleedingdev/mf-runtime@2.9.5",
+    "@noble/hashes": "2.2.0",
     "drizzle-orm": "1.0.0-rc.5-ab785fc",
     "effect": "4.1.4"
   },

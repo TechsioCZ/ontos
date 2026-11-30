@@ -28,6 +28,8 @@
     "./identity": "./src/domain/identity.ts",
     "./language": "./src/domain/language.ts",
     "./published-content": "./src/public/published-content.ts",
+    "./published-wording": "./src/apis/published-wording.ts",
+    "./published-wording/client": "./src/api/published-wording-client.ts",
     "./resolution": "./src/domain/resolution.ts",
     "./resources/content": "./src/resources/content.ts",
     "./resources/content-revision": "./src/resources/content-revision.ts",
@@ -63,7 +65,8 @@
       "content-management-detail",
       "content-management-list",
       "content-revision-preview",
-      "content-selection-list"
+      "content-selection-list",
+      "published-wording"
     ],
     "moduleId": "commerce.content",
     "packageName": "@app/content"

@@ -42,6 +42,7 @@ import { contentRevisionPreviewReadApiLive } from './content-revision-preview-re
 import { contentSelectionListReadApiLive } from './content-selection-list-read-server.ts';
 import { createContentActionApiLive } from './create-content-action-server.ts';
 import { createVariantActionApiLive } from './create-variant-action-server.ts';
+import { publishedWordingReadApiLive } from './published-wording-read-server.ts';
 import { publishRevisionActionApiLive } from './publish-revision-action-server.ts';
 import { renameContentActionApiLive } from './rename-content-action-server.ts';
 import { saveRevisionActionApiLive } from './save-revision-action-server.ts';
@@ -164,6 +165,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   contentSelectionListReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   createContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createVariantActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  publishedWordingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publishRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   renameContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   saveRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

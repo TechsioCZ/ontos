@@ -2165,6 +2165,9 @@ importers:
       '@module-federation/runtime':
         specifier: npm:@bleedingdev/mf-runtime@2.9.5
         version: '@bleedingdev/mf-runtime@2.9.5'
+      '@noble/hashes':
+        specifier: 2.2.0
+        version: 2.2.0
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
         version: 1.0.0-rc.5-ab785fc(patch_hash=bbddba81996ca4b2cc7b90ce3f34474c3a59b03d0e8d340a0f593a38af34f54a)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)

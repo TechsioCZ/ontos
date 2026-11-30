@@ -97,5 +97,6 @@ export const staffOperations = (
     query('commerce.content.history.read', 'content-history', { contentId }),
     query('commerce.content.selection.read', 'content-selection-list', {}),
     query('commerce.content.external-domain.read', 'content-external-domains', {}),
+    query('commerce.content.wording.read', 'published-wording', { contentId, variantId }),
   ];
 };

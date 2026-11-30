@@ -6778,6 +6778,34 @@
             "role": "action",
             "scope": "tenant"
           }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.content.wording.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "wording",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.content.api.published-wording",
+            "moduleKey": "commerce.content",
+            "role": "api",
+            "scope": "tenant"
+          }
         }
       ],
       "moduleId": "commerce.content"

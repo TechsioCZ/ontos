@@ -21,6 +21,8 @@ import { contentSelectionListRead } from './src/api/content-selection-list.read.
 import { contentVariantResourceDescriptor } from './shared/resources/content-variant.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
+import { PublishedWordingApi } from '@app/content-contracts/published-wording';
+import { publishedWordingRead } from './src/api/published-wording.read.ts';
 import { publishRevisionAction } from './src/actions/publish-revision.action.ts';
 import { renameContentAction } from './src/actions/rename-content.action.ts';
 import { saveRevisionAction } from './src/actions/save-revision.action.ts';
@@ -61,6 +63,7 @@ export const contentManifest = defineOntosModuleManifest({
       'content-management-list': ContentManagementListApi,
       'content-revision-preview': ContentRevisionPreviewApi,
       'content-selection-list': ContentSelectionListApi,
+      'published-wording': PublishedWordingApi,
       // </generated-module-manifest-apis>
     },
     components: {
@@ -96,6 +99,7 @@ export const contentManifest = defineOntosModuleManifest({
         operationKey: 'contentSelectionList.execute',
         registration: contentSelectionListRead,
       },
+      { apiKey: 'published-wording', operationKey: 'publishedWording.execute', registration: publishedWordingRead },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [
