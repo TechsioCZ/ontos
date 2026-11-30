@@ -444,11 +444,13 @@ describe('the published wording over the production HTTP assembly', () => {
   );
 
   it.live(
-    '1452-S04/S09 publishing and reading a text writes nothing in Privacy and keeps no second copy of it',
+    '1449-S09/1452-S04/S09 publishing, opening and reading a legal page writes nothing in Privacy and keeps no second copy of it',
     () =>
       Effect.gen(function* boundary() {
-        const { administrator, answered, fixture, newVariant, publish, read, save } = yield* editorial();
-        const { manager, tenantId } = fixture;
+        const content = yield* editorial();
+        const { administrator, answered, fixture, makeWorkload, newVariant, post, publish, read, save } = content;
+        const { manager, reader: storefront, tenantId } = fixture;
+        yield* makeWorkload(storefront, 'commerce.storefront-client');
         const page = yield* newVariant('LEGAL_PAGE');
         const sentinel = `soukromi-${randomUUID()}`;
         const revisionId = yield* save(page, terms(`Informace o zpracování údajů ${sentinel}`));
@@ -456,6 +458,23 @@ describe('the published wording over the production HTTP assembly', () => {
         expect((yield* answered(page)).wording).toContain(sentinel);
         const preview = yield* read(manager, 'content-revision-preview', { ...page, revisionId });
         expect(preview.status, preview.text).toBe(200);
+        // The page is then opened as a storefront opens it: chosen for a use and read through the published read.
+        const selected = yield* post(manager, 'change-selection', {
+          choice: 'VARIANT',
+          expectedVersion: 0,
+          language: 'cs',
+          target: { kind: 'TENANT' },
+          use: { useKey: 'privacy' },
+          variantId: page.variantId,
+        });
+        expect(selected.status, selected.text).toBe(200);
+        const opened = yield* read(storefront, 'published-content', {
+          context: {},
+          language: 'cs',
+          use: { useKey: 'privacy' },
+        });
+        expect(opened.body, opened.text).toMatchObject({ outcome: 'PUBLISHED' });
+        expect(opened.text).toContain(sentinel);
 
         // The wording is stored once, in Content's own immutable revision, and nowhere else.
         expect(yield* tablesHolding(administrator, [sentinel])).toEqual(['content.content_revision']);
