@@ -156,6 +156,16 @@ describe('the public form of a published revision', () => {
     expect(byId.get('intro')).toMatchObject({ subjects: [] });
   });
 
+  it('1448-S27/1457-S10 states the product of a question whose answer alone links it', () => {
+    const asked = {
+      answer: [words('See '), linkTo(toProduct(1))],
+      blockId: 'faq',
+      question: 'Which one?',
+      type: 'questionAnswer',
+    };
+    expect(blocksOf(document(asked))).toMatchObject([{ subjects: [productRef(1)] }]);
+  });
+
   it.each([
     ['its main link', { link: { target: toProduct(1), text: 'See it' } }],
     ['a link in its text', { text: [linkTo(toProduct(1))] }],

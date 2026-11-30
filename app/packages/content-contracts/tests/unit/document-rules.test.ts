@@ -178,6 +178,18 @@ describe('subjects of each unit', () => {
     expect(ids(blockSubjects(block(blockId)))).toEqual(expected);
   });
 
+  it('1455-R6/1457-R5 binds a product that only the answer of a question links', () => {
+    const { blocks } = decode(
+      document({
+        answer: [words('See '), linkTo(toProduct(1))],
+        blockId: 'faq',
+        question: 'Which one?',
+        type: 'questionAnswer',
+      }),
+    );
+    expect(blocks.map((candidate) => ids(blockSubjects(candidate)))).toEqual([[1]]);
+  });
+
   it('keeps each table row separable from the table and from the other rows', () => {
     expect(tableOf(block('compare')).rows.map((row) => ids(tableRowSubjects(row)))).toEqual([[19, 18], []]);
   });

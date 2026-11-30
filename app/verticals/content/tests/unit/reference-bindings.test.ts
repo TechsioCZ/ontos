@@ -61,6 +61,15 @@ describe('what a published text references', () => {
       },
     ],
     [
+      'a product that only a question’s answer links (1455-R6, 1457-R5)',
+      withBlock({
+        answer: [link({ productRef: product(2), type: 'product' as const })],
+        blockId: 'q',
+        question: 'Which one?',
+        type: 'questionAnswer',
+      }),
+    ],
+    [
       'a table column product',
       withBlock({
         blockId: 't',
