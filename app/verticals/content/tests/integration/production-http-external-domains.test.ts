@@ -42,6 +42,12 @@ const linksOf = (answer: PublishedContentResponse) =>
       })
     : [];
 
+/** The judged targets of a collection's entries. */
+const entryTargetsOf = (answer: PublishedContentResponse) =>
+  answer.outcome === 'PUBLISHED'
+    ? answer.blocks.flatMap((block) => (block.type === 'collectionItem' ? [block.target] : []))
+    : [];
+
 const domainsTenant = Effect.fnUntraced(function* domainsTenant() {
   const content = yield* publishedTenant(makeContentApiRuntime);
   const { editor, post, publishedVariant, read, select } = content;
@@ -78,14 +84,22 @@ describe('external hosts over the production HTTP assembly', () => {
     () =>
       Effect.gen(function* allowAndRevoke() {
         const content = yield* domainsTenant();
-        const { changed, changes, chosenBanner, domains, editor, read, shown } = content;
+        const { changed, changes, chosenBanner, domains, editor, publishedVariant, read, select, shown } = content;
         const url = 'https://example.org/pruvodce';
         const banner = yield* chosenBanner(url);
+        const sources = yield* publishedVariant('COLLECTION', {
+          blocks: [{ blockId: 'source', label: 'Care at the source', target: toUrl(url), type: 'collectionItem' }],
+          title: 'Sources',
+        });
+        yield* select(sources, { useKey: 'sources' });
+        const entries = shown({ useKey: 'sources' }).pipe(Effect.map(entryTargetsOf));
         const stored = yield* storedDocumentOf(content, banner.variantId);
 
         const refused = { target: { type: 'external', usable: false }, text: 'How to care for oak' };
         const before = yield* shown({ useKey: 'home-banner' });
         expect(linksOf(before)).toEqual([refused]);
+        // A collection's entry is judged like any other link.
+        expect(yield* entries).toEqual([refused.target]);
 
         // Any spelling of the host decides the one canonical host.
         const allowed = yield* changed({ allowed: true, expectedVersion: 0, host: 'Example.ORG.' });
@@ -95,12 +109,14 @@ describe('external hosts over the production HTTP assembly', () => {
         expect(linksOf(usable)).toEqual([
           { target: { type: 'external', url, usable: true }, text: 'How to care for oak' },
         ]);
+        expect(yield* entries).toEqual([{ type: 'external', url, usable: true }]);
 
         const revoked = yield* changed({ allowed: false, expectedVersion: 1, host: 'example.org' });
         expect(revoked).toEqual({ changePosition: expect.any(Number), version: 2 });
         const after = yield* shown({ useKey: 'home-banner' });
         // The same published revision, with no address and none in its place.
         expect(linksOf(after)).toEqual([refused]);
+        expect(yield* entries).toEqual([refused.target]);
         expect(after).toMatchObject({ revisionRef: { resourceId: banner.revisionId } });
         expect(yield* storedDocumentOf(content, banner.variantId)).toEqual(stored);
         const preview = yield* read(editor, 'content-revision-preview', {

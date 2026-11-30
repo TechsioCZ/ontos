@@ -114,7 +114,22 @@ export const makeContentDatabase = Effect.fn('ContentTest.database')(function* c
       Effect.repeat({ schedule: Schedule.spaced(Duration.millis(20)), times: 500, until: (rows) => rows.length > 0 }),
       Effect.flatMap((rows) => (rows.length > 0 ? Effect.void : Effect.die(`Nothing waited for ${table}`))),
     );
-  return { blockedOn, inOwnerTransaction, inTenant, ownerAttempt, ownerStatement, runtimeStatement, unscopedStatement };
+  /** Waits until some other transaction is blocked on a lock the backend of this process id holds. */
+  const waitedFor = (backend: string) =>
+    ownerStatement(sql`select 1 from pg_stat_activity where ${backend}::int = any(pg_blocking_pids(pid))`).pipe(
+      Effect.repeat({ schedule: Schedule.spaced(Duration.millis(20)), times: 500, until: (rows) => rows.length > 0 }),
+      Effect.flatMap((rows) => (rows.length > 0 ? Effect.void : Effect.die(`Nothing waited for backend ${backend}`))),
+    );
+  return {
+    blockedOn,
+    inOwnerTransaction,
+    inTenant,
+    ownerAttempt,
+    ownerStatement,
+    runtimeStatement,
+    unscopedStatement,
+    waitedFor,
+  };
 });
 
 export type ContentTestDatabase = Effect.Success<ReturnType<typeof makeContentDatabase>>;

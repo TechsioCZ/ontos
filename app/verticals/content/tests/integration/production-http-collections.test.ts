@@ -241,6 +241,84 @@ describe('banners, collections and navigation links over the production HTTP ass
   );
 
   it.live(
+    '1455-R5/E02 offers no link to a guide never published or published in another language only, until it is',
+    () =>
+      Effect.gen(function* unpublishedTargets() {
+        const content = yield* collectionsTenant();
+        const { contentRef, newVariant, publish, publishedVariant, save, select, shown } = content;
+        const guideText = { blocks: [paragraph('p', words('Oil it.'))], title: 'Care' };
+        const draft = yield* newVariant('ARTICLE');
+        const draftRevisionId = yield* save(draft, guideText);
+        yield* select(draft, { useKey: 'oil-guide' });
+        const german = yield* publishedVariant('ARTICLE', guideText, { language: 'de' });
+        yield* select(german, { language: 'de', useKey: 'wax-guide' });
+        const toGuide = (contentId: string, useKey: string) => ({
+          contentRef: contentRef(contentId),
+          type: 'content' as const,
+          useKey,
+        });
+        const toDraft = toGuide(draft.contentId, 'oil-guide');
+        const toGerman = toGuide(german.contentId, 'wax-guide');
+        const collection = yield* publishedVariant('COLLECTION', {
+          blocks: [item('oil', 'Oiling oak', toDraft), item('wax', 'Waxing oak', toGerman)],
+          title: 'Guides',
+        });
+        yield* select(collection, { useKey: 'guides' });
+        const targets = shown({ useKey: 'guides' }).pipe(Effect.map(targetsOf));
+
+        expect(yield* targets).toEqual([
+          { reason: 'SELECTED_NOT_PUBLISHED', type: 'content', usable: false },
+          { reason: 'LANGUAGE_MISSING', type: 'content', usable: false },
+        ]);
+
+        // Each is offered from the next read once its own use shows it in the asked language.
+        yield* publish(draft, draftRevisionId);
+        const czech = yield* publishedVariant('ARTICLE', guideText, { contentId: german.contentId });
+        yield* select(czech, { useKey: 'wax-guide' });
+        expect(yield* targets).toEqual([
+          { ...toDraft, usable: true },
+          { ...toGerman, usable: true },
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '1455-R5 judges a content link for the Channel that reads, never by what the Tenant context shows',
+    () =>
+      Effect.gen(function* channelLinks() {
+        const content = yield* collectionsTenant();
+        const { contentRef, editor, published, publishedVariant, select, shown } = content;
+        const channel = { channel: 'B2C', kind: 'CHANNEL' } as const;
+        const guide = yield* publishedVariant('ARTICLE', { blocks: [paragraph('p', words('Oil it.'))], title: 'Care' });
+        yield* select(guide, { useKey: 'care-guide' });
+        const toGuide = { contentRef: contentRef(guide.contentId), type: 'content', useKey: 'care-guide' };
+        const collection = yield* publishedVariant('COLLECTION', {
+          blocks: [item('guide', 'How to care for oak', toGuide)],
+          title: 'Guides',
+        });
+        yield* select(collection, { useKey: 'guides' });
+        yield* select(collection, { target: channel, useKey: 'guides' });
+        const asked = { context: { channel: 'B2C' }, language: 'cs', use: { useKey: 'guides' } };
+        const inChannel = published(asked, editor).pipe(Effect.map(targetsOf));
+        const inTenant = shown({ useKey: 'guides' }).pipe(Effect.map(targetsOf));
+        const offered = { ...toGuide, usable: true };
+        const refused = { reason: 'NO_SELECTION', type: 'content', usable: false };
+
+        // Chosen for the Tenant context only: nothing falls back to it for the Channel.
+        expect(yield* inTenant).toEqual([offered]);
+        expect(yield* inChannel).toEqual([refused]);
+
+        yield* select(guide, { target: channel, useKey: 'care-guide' });
+        expect(yield* inChannel).toEqual([offered]);
+        yield* select('NONE', { expectedVersion: 1, useKey: 'care-guide' });
+        expect(yield* inTenant).toEqual([refused]);
+        expect(yield* inChannel).toEqual([offered]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
     '1455-E01/R6/R7 hands over which product every part of a two-product comparison is about, and filters nothing',
     () =>
       Effect.gen(function* disclosure() {
