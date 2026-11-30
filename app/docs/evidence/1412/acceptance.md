@@ -7,11 +7,12 @@ Related: [roll-ups and per-issue verdicts](rollups.md), [downstream handoff](han
 
 ## Pinned revision and limits of this evidence
 
-- Branch `feat/d24-commerce-storefront-api` at `833d5ccd4f`, rebased onto `origin/main` at `c49606f601`
-  on 28 November 2026. No upstream, pull request, CI run or deployment. There is **no deployment
-  snapshot**.
-- The matrix was written before the rebase and the last fixes. The runs listed under "Later runs"
-  repeat part of it on the final tree; rows resting on other tests keep their earlier run.
+- Branch `feat/d24-commerce-storefront-api`, last code commit `cf99765a64`, rebased onto
+  `origin/main` at `c1d2d0440c` on 29 November 2026. No upstream, pull request, CI run or deployment.
+  There is **no deployment snapshot**.
+- The matrix rows were written over several revisions. "Final tree runs" at the end of the run
+  sections states what was repeated on the last code commit; rows resting on other tests keep their
+  earlier run.
 - Integration results are local developer runs whose logs are not committed. They were read, not
   repeated, while writing this document.
 - The composed test is not a deployed environment. Shell runs in-process with a staff-authentication
@@ -141,6 +142,19 @@ PostgreSQL and a throwaway SpiceDB; logs are not committed.
 - Passed: `pnpm check`; `db:check`; Assortment database verifier; database trust audit (0 unaccepted);
   Assortment unit 217/217 and integration 18/18; composed edge 1/1.
 - Not run: the full `test:unit`, `test:scripts` and `test:integration`, any deployment.
+
+### Final tree runs, 30 November 2026
+
+Code commit `cf99765a64`, local developer runs against a throwaway PostgreSQL and SpiceDB; logs are
+not committed.
+
+- Passed: `pnpm check`, `db:check`, 236 generator tests, component and type tests, composed edge,
+  token endpoint and external identity integration tests.
+- Unit tests: 14239 pass, 13 fail. 11 Customer Context and 1 Tax test read absent build outputs;
+  1 Core S3 adapter test timed out under load and passes alone.
+- Script tests: 3351 pass, 2 fail. One runs this machine's global git hook inside its temporary
+  repository; one module entrypoint test failed under load and passes alone.
+- Not run: the full `test:integration`, `pnpm build`, CI, any deployment or load test.
 
 ## Matrix
 
