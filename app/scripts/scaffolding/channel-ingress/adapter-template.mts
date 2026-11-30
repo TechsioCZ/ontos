@@ -60,6 +60,7 @@ import { HttpApiError } from 'effect/http-api';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } from './channel-admission.ts';
+import { ChannelClientSlots, clientInFlightLimit } from './channel-concurrency.ts';
 import { ChannelRouteLimitsSchema, channelRouteKeys, channelRoutes } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 import { recordChannelRequest } from './channel-telemetry.ts';
@@ -70,6 +71,7 @@ import { sanitizeChannelDefect } from './http-error-seam.ts';
 import { mapOwnerChangeFailure, mapOwnerDeadline, mapOwnerReadFailure } from './owner-outcome-mapping.ts';
 import {
   ChannelRequestIdentity,
+  annotateWithRequestIdentity,
   channelHeaderRedaction,
   resolveChannelRequestIdentity,
 } from './request-identity-seam.ts';
@@ -459,6 +461,13 @@ type RequestFacts = Pick<
   | 'tenantId'
 >;
 
+/** A client over its in-flight limit: the retryable limit, with the shortest delay a response can state. */
+const refuseSaturatedClient = (refuse: Refuse) =>
+  addResponseHeader('retry-after', '1').pipe(
+    Effect.andThen(annotateWithRequestIdentity(Effect.logWarning('Commerce storefront client limit reached'))),
+    Effect.andThen(refuse({ code: 'REQUEST_LIMIT_EXCEEDED' })),
+  );
+
 /** The endpoint the boundary wraps: its handler needs the admitted request; its own errors stay opaque. */
 type Operation = Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled, StorefrontChannelRequest>;
 
@@ -514,8 +523,8 @@ const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: Channe
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 
 /**
- * Admission of one route in the design's order: size and token before anything is decoded, module state, Channel,
- * Current application, and the customer session of a customer route.
+ * Admission of one route in the design's order: size and token before anything is decoded, the client's in-flight
+ * limit, module state, Channel, Current application, and the customer session of a customer route.
  */
 const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* applyBoundary(
   entrypoint: ChannelEntrypoint,
@@ -544,16 +553,13 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     const route = channelRoutes[routeKey];
     const sent = yield* Ref.make(false);
 
-    const run = Effect.gen(function* runRoute() {
-      yield* admitChannelBodyLength(limits.maxBodyBytes, request.headers);
-      const token = yield* verifyStorefrontToken(Redacted.make(request.headers['authorization']), fail);
-      yield* Ref.update(facts, (current) => ({
-        ...current,
-        clientPrincipalId: token.clientPrincipalId,
-        compositionRevision: token.compositionRevision,
-        storefrontAppId: token.storefrontAppId,
-        tenantId: token.tenantId,
-      }));
+    const inFlightLimit = yield* clientInFlightLimit.pipe(
+      Effect.catchTag('ConfigError', () => fail(authorizationUnavailable)),
+    );
+    const slots = yield* ChannelClientSlots;
+
+    /** What costs more than verifying the token, so it runs in a slot of the verified application. */
+    const serve = Effect.fnUntraced(function* serveClient(token: VerifiedToken) {
       yield* requireModuleState(entrypoint, token.tenantId, fail);
       const { channel, idempotencyKey } = yield* admitChannelRequestHeaders(routeKey, request.headers);
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
@@ -589,6 +595,21 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
           HttpApiError.HttpApiSchemaError.is(error) ? fail({ code: 'REQUEST_INVALID' }) : Effect.fail(error),
         ),
         Effect.provideContext(channelBodyLimit(limits.maxBodyBytes)),
+      );
+    });
+
+    const run = Effect.gen(function* runRoute() {
+      yield* admitChannelBodyLength(limits.maxBodyBytes, request.headers);
+      const token = yield* verifyStorefrontToken(Redacted.make(request.headers['authorization']), fail);
+      yield* Ref.update(facts, (current) => ({
+        ...current,
+        clientPrincipalId: token.clientPrincipalId,
+        compositionRevision: token.compositionRevision,
+        storefrontAppId: token.storefrontAppId,
+        tenantId: token.tenantId,
+      }));
+      return yield* serve(token).pipe(
+        slots.withSlot({ client: token, limit: inFlightLimit, refused: refuseSaturatedClient(fail) }),
       );
     });
 
@@ -629,7 +650,9 @@ export const storefrontChannelBoundaryLive = (entrypoint: ChannelEntrypoint) =>
       const composition = yield* ActiveApplicationCompositionService;
       const verification = yield* GatewayPrincipalVerifierConfiguration;
       const crypto = yield* SecureRandom.SecureRandom;
+      const slots = yield* ChannelClientSlots;
       const host = Context.make(ModuleStateGate, gate).pipe(
+        Context.add(ChannelClientSlots, slots),
         Context.add(ActiveApplicationCompositionService, composition),
         Context.add(GatewayPrincipalVerifierConfiguration, verification),
         Context.add(SecureRandom.SecureRandom, crypto),

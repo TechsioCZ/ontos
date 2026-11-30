@@ -159,7 +159,8 @@ const withGatewayDependencies = (source: string, verticalPascal: string): string
     )
     .replace(
       observability,
-      'Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, channelGatewayDependencies)',
+      // One count of requests in flight per instance, shared by every route group.
+      'Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, channelGatewayDependencies, ChannelClientSlotsLive)',
     );
 };
 
@@ -198,8 +199,14 @@ const withoutBatching = (source: string): string => {
 };
 
 const patchApiRuntime = (source: string, names: ChannelIngressGroupNames, verticalPascal: string): string => {
-  const support = addSlotEntry(
+  const slots = addSlotEntry(
     source,
+    GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START,
+    GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_END,
+    "import { ChannelClientSlotsLive } from './ingress/channel-concurrency.ts';",
+  );
+  const support = addSlotEntry(
+    slots,
     GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START,
     GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_END,
     "import { channelOutboundTransport } from './ingress/channel-gateway.ts';",

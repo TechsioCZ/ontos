@@ -20,6 +20,7 @@ import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { FetchHttpClient } from 'effect/http';
 
 // <generated-governed-http-handler-support-imports>
+import { ChannelClientSlotsLive } from './ingress/channel-concurrency.ts';
 import { channelOutboundTransport } from './ingress/channel-gateway.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
@@ -117,7 +118,14 @@ export const makeCommerceStorefrontApiApiRuntime = (
     layer: HttpApiBuilder.layer(commerceStorefrontApiApi).pipe(
       Layer.provide(
         apiHandlersLive.pipe(
-          Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, channelGatewayDependencies)),
+          Layer.provide(
+            Layer.mergeAll(
+              runtimeObservabilityLive,
+              RequestSchemaProblemLive,
+              channelGatewayDependencies,
+              ChannelClientSlotsLive,
+            ),
+          ),
           Layer.orDie,
         ),
       ),

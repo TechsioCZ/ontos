@@ -23,6 +23,7 @@ const ignored = ['node_modules'];
 
 const seamModules = [
   'channel-admission.ts',
+  'channel-concurrency.ts',
   'channel-routes.ts',
   'channel-telemetry.ts',
   'customer-session.ts',
@@ -65,7 +66,10 @@ const pristineRuntime = (source: string) =>
       "import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';\nimport { $<names> }",
     )
     .replace(/ = \(\s*channelGatewayDependencies[\s\S]*?\) =>/u, ' = () =>')
-    .replace(/,\s*channelGatewayDependencies\)/u, ')');
+    .replace(
+      /Layer\.mergeAll\(\s*runtimeObservabilityLive,\s*RequestSchemaProblemLive,\s*channelGatewayDependencies[^)]*\)/u,
+      'Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive)',
+    );
 
 const writePristineVertical = Effect.fn(function* writePristineVertical(root: string) {
   yield* write(root, 'package.json', '{ "name": "fixture", "private": true }\n');

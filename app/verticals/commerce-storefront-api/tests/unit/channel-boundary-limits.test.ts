@@ -1,0 +1,622 @@
+import { StorefrontChannelBoundary } from '@app/commerce-storefront-api-contracts/channel-boundary';
+import { StorefrontChannelRequest } from '@app/commerce-storefront-api-contracts/channel-request';
+import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts';
+import { ModuleStateGateLive, TenantModuleStateService, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import {
+  ActiveApplicationCompositionService,
+  makeActiveApplicationCompositionService,
+} from '@app/core-runtime/modules/active-application-composition';
+import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
+import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
+import { Clock, ConfigProvider, Context, Deferred, Effect, Fiber, Layer, Queue, Schema, Struct } from 'effect';
+import { TestClock } from 'effect/testing';
+import { describe, expect, it } from 'effect-rstest';
+import { FetchHttpClient, HttpRouter, HttpServer, HttpServerRequest } from 'effect/http';
+import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+
+import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
+import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
+import { storefrontChannelBoundaryLive } from '../../api/ingress/channel-gateway.ts';
+import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
+import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+
+/*
+ * The whole edge boundary over HTTP, with a signed storefront token, a controlled clock and a Shell whose answers the
+ * test gives. Each probe route has the key of a published route, and so its limits and admission; its handler is the
+ * test's own.
+ */
+
+const issuer = 'https://shell.example.test';
+const shellBaseUrl = `${issuer}/shell-super-app-api`;
+const frozenMillis = 1_700_000_000_000;
+const deadlineMillis = 5000;
+const maxBodyBytes = 8;
+const maxOwnerAttempts = 3;
+const probeText = Schema.String;
+
+const probeGroup = <const Name extends 'context' | 'me'>(name: Name) =>
+  HttpApiGroup.make(name)
+    .add(HttpApiEndpoint.post('read', `/${name}`, { success: probeText }))
+    .middleware(StorefrontChannelBoundary);
+const probeApi = HttpApi.make('ChannelBoundaryProbe').add(probeGroup('context')).add(probeGroup('me'));
+
+type Handle = (
+  channel: StorefrontChannelRequestContext,
+) => Effect.Effect<string, StorefrontProblem, HttpServerRequest.HttpServerRequest>;
+
+const answer = (handle: Handle) => () => StorefrontChannelRequest.pipe(Effect.flatMap(handle));
+
+const entrypoint = (group: string) =>
+  defineTenantModuleEntrypoint({
+    access: 'read',
+    authorization: { kind: 'authenticated_principal' },
+    entrypointKey: `commerce.storefront-api.api.${group}`,
+    moduleKey: 'commerce.storefront-api',
+    role: 'api',
+  });
+
+const routeLimitsOf = (millis: number) =>
+  JSON.stringify(
+    Object.fromEntries(
+      Struct.keys(channelRoutes).map((routeKey) => [
+        routeKey,
+        {
+          deadlineMillis: millis,
+          maxBodyBytes,
+          maxOwnerAttempts: Math.max(maxOwnerAttempts, channelRouteOwnerAttempts(routeKey)),
+        },
+      ]),
+    ),
+  );
+
+interface ClientIdentity {
+  readonly principalId: string;
+  readonly sellingLegalEntityId: string;
+  readonly storefrontAppId: string;
+  readonly tenantId: string;
+}
+
+const shopA: ClientIdentity = {
+  principalId: '40000000-0000-4000-8000-000000000001',
+  sellingLegalEntityId: '70000000-0000-4000-8000-000000000001',
+  storefrontAppId: 'shop-a',
+  tenantId: '50000000-0000-4000-8000-000000000001',
+};
+const shopB: ClientIdentity = {
+  ...shopA,
+  principalId: '40000000-0000-4000-8000-000000000002',
+  storefrontAppId: 'shop-b',
+};
+
+const json = (status: number, body: Schema.JsonObject) =>
+  Response.json(body, {
+    headers: { 'content-type': status < 400 ? 'application/json' : 'application/problem+json' },
+    status,
+  });
+
+/**
+ * Shell and Storefront Registry. While held, every delegation waits; `release` answers the waiting ones as a Shell
+ * outage and stops holding. Otherwise the credential is issued and the application is Current.
+ */
+const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: string, issuedMillis: number) {
+  const arrivals = yield* Queue.unbounded<number>();
+  const waiting: ((response: Response) => void)[] = [];
+  const state = { delegations: 0, holding: false };
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (new URL(request.url).pathname.endsWith('/auth/delegated/gateway-context')) {
+      state.delegations += 1;
+      if (state.holding) {
+        const held = Promise.withResolvers<Response>();
+        waiting.push(held.resolve);
+        Queue.offerUnsafe(arrivals, state.delegations);
+        return await held.promise;
+      }
+      return json(200, {
+        apiBaseUrl: '/storefront-registry-api',
+        compositionRevision,
+        expiresAt: Math.floor(issuedMillis / 1000) + 60,
+        token: 'delegated',
+      });
+    }
+    const asked = Schema.decodeUnknownSync(CurrentStorefrontApplicationRequestSchema)(await request.json());
+    return json(200, {
+      ...asked,
+      allowedChannels: ['B2C', 'B2B'],
+      effectiveInterval: { effectiveFrom: '2020-01-01T00:00:00.000Z' },
+      lifecycle: 'ACTIVE',
+      observedAt: asked.effectiveAt,
+      outcome: 'CURRENT',
+      ownerRevision: '1',
+    });
+  };
+  return {
+    hold: () => {
+      state.holding = true;
+    },
+    release: () => {
+      state.holding = false;
+      for (const resolve of waiting.splice(0)) {
+        resolve(json(503, { status: 503, title: 'unavailable' }));
+      }
+    },
+    state,
+    /** The outbound transport of the edge under test. */
+    transport: Layer.succeed(FetchHttpClient.Fetch, fetch),
+    /** Waits until `count` further delegations are held. */
+    waitingFor: (count: number) => Queue.takeN(arrivals, count),
+  };
+});
+
+interface EdgeOptions {
+  readonly environment?: Readonly<Record<string, string>>;
+  readonly handle?: Handle;
+}
+
+/** What the edge's host composes and what it calls: a signing Shell, an active module and the owners above. */
+const makeWorld = Effect.fnUntraced(function* makeWorld() {
+  const nowMillis = yield* Clock.currentTimeMillis;
+  const issuedAt = Math.floor(nowMillis / 1000);
+  const composition = yield* makeApplicationCompositionSnapshotFixture(
+    ['commerce-storefront-api'],
+    ultramodernApiMarker.buildMarker,
+  );
+  const { privateKey, publicKey } = yield* Effect.promise(async () => await generateKeyPair('Ed25519'));
+  const jwk = {
+    ...(yield* Effect.promise(async () => await exportJWK(publicKey))),
+    alg: 'EdDSA',
+    kid: 'edge',
+    use: 'sig',
+  };
+  const owners = yield* makeOwners(composition.composition.revision, nowMillis);
+  const stateReads: string[] = [];
+
+  const gateLive = ModuleStateGateLive.pipe(
+    Layer.provide(
+      Layer.succeed(TenantModuleStateService, {
+        getTenantModuleStates: (tenantId) =>
+          Effect.sync(() => {
+            stateReads.push(tenantId);
+            return [{ moduleKey: 'commerce.storefront-api', state: 'active' as const }];
+          }),
+        listActiveTenantModules: () => Effect.die('not used'),
+        listTenantModuleStates: () => Effect.die('not used'),
+      }),
+    ),
+  );
+  const hostLive = Layer.mergeAll(
+    gateLive,
+    Layer.succeed(
+      ActiveApplicationCompositionService,
+      makeActiveApplicationCompositionService(Effect.succeed(composition)),
+    ),
+    makeGatewayPrincipalVerifierLayer(
+      ConfigProvider.fromUnknown({
+        ONTOS_GATEWAY_ISSUER: issuer,
+        ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({ keys: [jwk] }),
+      }),
+    ),
+    nodeCryptoLayer,
+  );
+
+  const token = Effect.fnUntraced(function* sign(client: ClientIdentity, key: typeof privateKey = privateKey) {
+    return yield* Effect.promise(
+      async () =>
+        await new SignJWT({
+          compositionRevision: composition.composition.revision,
+          principal: {
+            authBindingId: '30000000-0000-4000-8000-000000000001',
+            authContextRef: 'storefront-key',
+            authenticationNamespaceId: 'ontos.identity.better-auth.v1',
+            authMethod: 'api_key',
+            legalEntityId: client.sellingLegalEntityId,
+            principalId: client.principalId,
+            tenantId: client.tenantId,
+            trustedStorefrontId: client.storefrontAppId,
+          },
+          targetBuildMarker: ultramodernApiMarker.buildMarker,
+          tokenUse: STOREFRONT_ACCESS_TOKEN_USE,
+          ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
+        })
+          .setProtectedHeader({ alg: 'EdDSA', kid: 'edge', typ: 'JWT' })
+          .setIssuer(issuer)
+          .setAudience('commerce-storefront-api')
+          .setSubject(client.principalId)
+          .setIssuedAt(issuedAt)
+          .setExpirationTime(issuedAt + 300)
+          .setJti('60000000-0000-4000-8000-000000000001')
+          .sign(key),
+    );
+  });
+
+  return { hostLive, owners, stateReads, token };
+});
+
+const environmentOf = (environment: Readonly<Record<string, string>>) =>
+  ConfigProvider.fromUnknown({
+    ONTOS_GATEWAY_MODULE_API_KEY: 'module-key',
+    ONTOS_SHELL_GATEWAY_BASE_URL: shellBaseUrl,
+    ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsOf(deadlineMillis),
+    ...environment,
+  });
+
+const makeEdge = Effect.fnUntraced(function* makeEdge({
+  environment = {},
+  handle = () => Effect.succeed('served'),
+}: EdgeOptions = {}) {
+  yield* TestClock.setTime(frozenMillis);
+  const { hostLive, owners, stateReads, token } = yield* makeWorld();
+  const clock = yield* Clock.Clock;
+  const groupsLive = Layer.mergeAll(
+    HttpApiBuilder.group(probeApi, 'context', (handlers) => handlers.handle('read', answer(handle))).pipe(
+      Layer.provide(storefrontChannelBoundaryLive(entrypoint('context'))),
+    ),
+    HttpApiBuilder.group(probeApi, 'me', (handlers) => handlers.handle('read', answer(handle))).pipe(
+      Layer.provide(storefrontChannelBoundaryLive(entrypoint('me'))),
+    ),
+  );
+  const web = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      HttpRouter.toWebHandler(
+        HttpApiBuilder.layer(probeApi).pipe(
+          // As in the runtime: every route group shares the one count of requests in flight.
+          Layer.provide(groupsLive.pipe(Layer.provide(Layer.mergeAll(hostLive, ChannelClientSlotsLive)))),
+          Layer.provide(HttpServer.layerServices),
+          Layer.provide(nodeCryptoLayer),
+        ),
+        { disableLogger: true },
+      ),
+    ),
+    (resource) =>
+      Effect.promise(async () => {
+        owners.release();
+        await resource.dispose();
+      }),
+  );
+
+  const requestContext = Context.merge(
+    yield* Layer.build(owners.transport),
+    Context.make(Clock.Clock, clock).pipe(Context.add(ConfigProvider.ConfigProvider, environmentOf(environment))),
+  );
+
+  interface Sent {
+    readonly body?: BodyInit;
+    readonly group?: 'context' | 'me';
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly signal?: AbortSignal;
+    readonly token?: string;
+  }
+
+  /** Starts one request and answers its response once there is one. */
+  const send = Effect.fnUntraced(function* send(client: ClientIdentity, sent: Sent = {}) {
+    const bearer = sent.token ?? (yield* token(client));
+    const init: RequestInit & { readonly duplex: 'half' } = {
+      body: sent.body ?? null,
+      duplex: 'half',
+      headers: { authorization: `Bearer ${bearer}`, 'ontos-channel': 'B2C', ...sent.headers },
+      method: 'POST',
+      signal: sent.signal ?? null,
+    };
+    const request = new Request(`https://edge.example.test/${sent.group ?? 'context'}`, init);
+    const response = web.handler(request, requestContext);
+    return Effect.promise(async () => {
+      const received = await response;
+      return {
+        cacheControl: received.headers.get('cache-control'),
+        retryAfter: received.headers.get('retry-after'),
+        status: received.status,
+        text: await received.text(),
+      };
+    });
+  });
+
+  const get = (client: ClientIdentity, sent?: Sent) => send(client, sent).pipe(Effect.flatten);
+
+  /** Starts requests that stay in flight at their first owner call. */
+  const occupy = Effect.fnUntraced(function* occupy(client: ClientIdentity, count: number, sent: Sent = {}) {
+    owners.hold();
+    const pending = yield* Effect.forEach(Array.from({ length: count }), () => send(client, sent));
+    yield* owners.waitingFor(count);
+    return pending;
+  });
+
+  return { get, occupy, owners, send, stateReads, token };
+});
+
+const limitVariable = 'ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT';
+
+const edgeWithLimit = (limit: number, options: EdgeOptions = {}) =>
+  makeEdge({ ...options, environment: { [limitVariable]: String(limit), ...options.environment } });
+
+const saturated = { cacheControl: 'no-store', retryAfter: '1', status: 429 };
+
+describe('Commerce Storefront requests in flight per client', () => {
+  it.effect('refuses the request over the limit before any owner or module call, as the retryable limit', () =>
+    Effect.gen(function* overTheLimit() {
+      const edge = yield* edgeWithLimit(2);
+      edge.owners.hold();
+      const first = yield* edge.send(shopA);
+      const second = yield* edge.send(shopA);
+      yield* edge.owners.waitingFor(2);
+      const stateReads = edge.stateReads.length;
+      const refused = yield* edge.get(shopA);
+      expect(refused).toMatchObject(saturated);
+      expect(JSON.parse(refused.text)).toMatchObject({
+        code: 'REQUEST_LIMIT_EXCEEDED',
+        messageKey: 'storefront.request.limitExceeded',
+        retryable: true,
+        status: 429,
+      });
+      expect(edge.owners.state.delegations).toBe(2);
+      expect(edge.stateReads).toHaveLength(stateReads);
+      edge.owners.release();
+      expect([(yield* first).status, (yield* second).status]).toEqual([503, 503]);
+    }),
+  );
+
+  it.effect('counts by the verified application and Tenant only, across every route of the edge', () =>
+    Effect.gen(function* keyedByIdentity() {
+      const edge = yield* edgeWithLimit(1);
+      edge.owners.hold();
+      const held = yield* edge.send(shopA);
+      yield* edge.owners.waitingFor(1);
+      // Another route, seller, principal, Channel or caller-stated header is the same client.
+      for (const sent of [
+        { group: 'me' as const },
+        { headers: { 'ontos-channel': 'B2B', 'x-correlation-id': 'shop-b', 'x-forwarded-for': '203.0.113.9' } },
+      ]) {
+        expect(yield* edge.get(shopA, sent)).toMatchObject(saturated);
+      }
+      const otherSeller = { ...shopA, sellingLegalEntityId: '70000000-0000-4000-8000-000000000002' };
+      expect(yield* edge.get({ ...otherSeller, principalId: shopB.principalId })).toMatchObject(saturated);
+      // Another application, or the same one of another Tenant, has its own allowance.
+      const others = [
+        yield* edge.send(shopB),
+        yield* edge.send({ ...shopA, tenantId: '50000000-0000-4000-8000-000000000002' }),
+      ];
+      yield* edge.owners.waitingFor(2);
+      edge.owners.release();
+      for (const response of [held, ...others]) {
+        expect((yield* response).status).toBe(503);
+      }
+    }),
+  );
+
+  it.effect('lets an unauthenticated or invalid request take and learn nothing of an allowance', () =>
+    Effect.gen(function* unauthenticated() {
+      const edge = yield* edgeWithLimit(2);
+      edge.owners.hold();
+      const first = yield* edge.send(shopA);
+      yield* edge.owners.waitingFor(1);
+      const foreign = yield* Effect.promise(async () => await generateKeyPair('Ed25519'));
+      const forged = yield* edge.token(shopA, foreign.privateKey);
+      const attempts = [forged, 'not-a-token', ''];
+      for (const token of attempts) {
+        expect(yield* edge.get(shopA, { token })).toMatchObject({ retryAfter: null, status: 401 });
+      }
+      // The second slot is still free.
+      const second = yield* edge.send(shopA);
+      yield* edge.owners.waitingFor(1);
+      // A saturated client's forged twin is still told only that it is unauthenticated.
+      expect(yield* edge.get(shopA, { token: forged })).toMatchObject({ retryAfter: null, status: 401 });
+      edge.owners.release();
+      expect([(yield* first).status, (yield* second).status]).toEqual([503, 503]);
+    }),
+  );
+
+  it.effect('frees the slot after a success, a refusal and a defect', () =>
+    Effect.gen(function* freed() {
+      const outcomes: Handle[] = [
+        () => Effect.succeed('served'),
+        (channel) => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' }),
+        () => Effect.die('handler defect'),
+        () => Effect.succeed('served'),
+      ];
+      const edge = yield* edgeWithLimit(1, {
+        handle: (channel) => (outcomes.shift() ?? (() => Effect.succeed('served')))(channel),
+      });
+      const statuses: number[] = [];
+      for (let request = 0; request < 4; request += 1) {
+        statuses.push((yield* edge.get(shopA)).status);
+      }
+      expect(statuses).toEqual([200, 503, 500, 200]);
+    }),
+  );
+
+  it.effect('frees the slot when the route deadline ends the request', () =>
+    Effect.gen(function* timedOut() {
+      const edge = yield* edgeWithLimit(1);
+      const [held] = yield* edge.occupy(shopA, 1);
+      expect(yield* edge.get(shopA)).toMatchObject(saturated);
+      yield* TestClock.adjust(deadlineMillis);
+      expect(held === undefined ? undefined : (yield* held).status).toBe(504);
+      edge.owners.release();
+      expect((yield* edge.get(shopA)).status).toBe(200);
+    }),
+  );
+
+  it.effect('frees the slot when the request is interrupted', () =>
+    Effect.gen(function* interrupted() {
+      const edge = yield* edgeWithLimit(1);
+      const abort = new AbortController();
+      const [held] = yield* edge.occupy(shopA, 1, { signal: abort.signal });
+      abort.abort();
+      if (held !== undefined) {
+        yield* held;
+      }
+      edge.owners.release();
+      expect((yield* edge.get(shopA)).status).toBe(200);
+    }),
+  );
+
+  it.effect('admits 32 requests of one client without configuration and refuses the next', () =>
+    Effect.gen(function* byDefault() {
+      const edge = yield* makeEdge();
+      const held = yield* edge.occupy(shopA, 32);
+      expect(edge.owners.state.delegations).toBe(32);
+      expect(yield* edge.get(shopA)).toMatchObject(saturated);
+      edge.owners.release();
+      yield* Effect.all(held);
+    }),
+  );
+
+  it.effect('answers unavailable for a stated limit that is not a positive whole number', () =>
+    Effect.gen(function* unusableLimit() {
+      const edge = yield* makeEdge({ environment: { [limitVariable]: '0' } });
+      const response = yield* edge.get(shopA);
+      expect(response.status).toBe(503);
+      expect(response.text).toContain('AUTHORIZATION_UNAVAILABLE');
+      expect(edge.owners.state.delegations).toBe(0);
+    }),
+  );
+});
+
+describe('Commerce Storefront runtime', () => {
+  // The runtime keeps the real clock, so the held request gets a deadline no load can reach within this test.
+  it.live('holds one allowance per client for all of its published routes', () =>
+    Effect.gen(function* publishedRoutes() {
+      const { hostLive, owners, token } = yield* makeWorld();
+      const runtime = makeCommerceStorefrontApiApiRuntime(hostLive);
+      const environment = environmentOf({
+        [limitVariable]: '1',
+        ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsOf(600_000),
+      });
+      const web = yield* Effect.acquireRelease(
+        Effect.promise(
+          async () =>
+            await createEffectBffTestHandler({
+              module: {
+                default: defineEffectBff({
+                  ...runtime,
+                  layer: runtime.layer.pipe(
+                    Layer.provideMerge(ConfigProvider.layer(environment)),
+                    Layer.provideMerge(owners.transport),
+                  ),
+                }),
+              },
+              prefix: '/commerce-storefront-api-api',
+            }),
+        ),
+        (resource) =>
+          Effect.promise(async () => {
+            owners.release();
+            await resource.dispose();
+          }),
+      );
+      const bearer = yield* token(shopA);
+      const send = async (path: string) =>
+        await web.handler(
+          new Request(`https://edge.example.test/commerce-storefront-api-api/storefront/v1${path}`, {
+            headers: { authorization: `Bearer ${bearer}`, 'ontos-channel': 'B2C' },
+          }),
+        );
+      owners.hold();
+      const held = send('/context');
+      yield* owners.waitingFor(1);
+      for (const path of ['/context', '/me', '/products', '/retail-profiles/11111111-1111-4111-8111-111111111111']) {
+        const refused = yield* Effect.promise(async () => await send(path));
+        expect([path, refused.status, refused.headers.get('retry-after')]).toEqual([path, 429, '1']);
+      }
+      expect(owners.state.delegations).toBe(1);
+      owners.release();
+      expect((yield* Effect.promise(async () => await held)).status).toBe(503);
+    }),
+  );
+});
+
+const declared = (length: number) => ({ headers: { 'content-length': String(length) } });
+
+const readBodyLength: Handle = () =>
+  HttpServerRequest.HttpServerRequest.pipe(
+    Effect.flatMap((request) => Effect.orDie(request.arrayBuffer)),
+    Effect.map((body) => String(body.byteLength)),
+  );
+
+/** A body of `length` bytes that declares no length. */
+const streamed = (length: number) =>
+  new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      controller.enqueue(new Uint8Array(length));
+      controller.close();
+    },
+  });
+
+describe('Commerce Storefront request budgets', () => {
+  it.effect('admits a declared body at the size limit and refuses one byte over before the token is read', () =>
+    Effect.gen(function* declaredSize() {
+      const edge = yield* makeEdge();
+      expect((yield* edge.get(shopA, declared(maxBodyBytes))).status).toBe(200);
+      const { delegations } = edge.owners.state;
+      const over = yield* edge.get(shopA, { ...declared(maxBodyBytes + 1), token: 'not-a-token' });
+      expect(over.status).toBe(413);
+      expect(over.text).toContain('REQUEST_TOO_LARGE');
+      expect(edge.owners.state.delegations).toBe(delegations);
+    }),
+  );
+
+  it.effect('reads an undeclared body at the size limit and refuses one byte over', () =>
+    Effect.gen(function* streamedSize() {
+      const edge = yield* makeEdge({ handle: readBodyLength });
+      const within = yield* edge.get(shopA, { body: streamed(maxBodyBytes) });
+      expect([within.status, within.text]).toEqual([200, JSON.stringify(String(maxBodyBytes))]);
+      const over = yield* edge.get(shopA, { body: streamed(maxBodyBytes + 1) });
+      expect(over.status).toBe(413);
+      expect(over.text).toContain('REQUEST_TOO_LARGE');
+    }),
+  );
+
+  it.effect('makes owner attempts up to the budget and refuses the next without calling anyone', () =>
+    Effect.gen(function* attempts() {
+      // Admission takes one attempt itself: asking the Current application.
+      let further = maxOwnerAttempts - 1;
+      const edge = yield* makeEdge({
+        handle: (channel) =>
+          Effect.suspend(() =>
+            Effect.forEach(Array.from({ length: further }), () => channel.delegate('commerce-catalog'), {
+              discard: true,
+            }),
+          ).pipe(Effect.as('served')),
+      });
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      expect(edge.owners.state.delegations).toBe(maxOwnerAttempts);
+      further = maxOwnerAttempts;
+      const over = yield* edge.get(shopA);
+      expect(over.status).toBe(429);
+      expect(over.text).toContain('REQUEST_LIMIT_EXCEEDED');
+      expect(edge.owners.state.delegations).toBe(2 * maxOwnerAttempts);
+    }),
+  );
+
+  it.effect('answers a request that ends within its deadline and times out one that reaches it', () =>
+    Effect.gen(function* deadline() {
+      let millis = deadlineMillis - 1;
+      let started = yield* Deferred.make<boolean>();
+      const edge = yield* makeEdge({
+        handle: () =>
+          Deferred.succeed(started, true).pipe(
+            Effect.andThen(Effect.suspend(() => Effect.sleep(millis))),
+            Effect.as('served'),
+          ),
+      });
+      const within = yield* Effect.forkChild(edge.get(shopA));
+      yield* Deferred.await(started);
+      yield* TestClock.adjust(millis);
+      expect((yield* Fiber.join(within)).status).toBe(200);
+
+      millis = deadlineMillis + 1;
+      started = yield* Deferred.make<boolean>();
+      const over = yield* Effect.forkChild(edge.get(shopA));
+      yield* Deferred.await(started);
+      yield* TestClock.adjust(deadlineMillis);
+      const answered = yield* Fiber.join(over);
+      expect(answered.status).toBe(504);
+      expect(answered.text).toContain('OWNER_SERVICE_TIMEOUT');
+    }),
+  );
+});
