@@ -1,7 +1,7 @@
 /*
  * Owner facts of the anonymous Product proof in one case database: Catalog-ready Products made by Catalog's own
- * producer, and Assortment rules written by the owner's own persistence under the runtime role, through its owner
- * routines and in the canonical spelling its writes require.
+ * producer, and Assortment rules written by the owner's own persistence with the administrative login, in the
+ * canonical spelling its anonymous reads require.
  */
 import type { OperationalScope } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
@@ -88,6 +88,7 @@ export const assortmentPolicyOf = Effect.fn(function* assortmentPolicyOf(
   accessCase: AccessAdminCase,
   identities: Required<GuestVisibilityIdentities>,
 ) {
+  const admin = yield* caseDatabase(accessCase.databases.admin.connectionString);
   const runtime = yield* caseDatabase(accessCase.databases.runtime.connectionString);
-  return guestVisibilityFixture({ runtime }, identities).bind;
+  return guestVisibilityFixture({ admin, runtime }, identities).bind;
 });

@@ -1,8 +1,10 @@
-import { defineScopedRoutine, ScopedRoutineInvocationError } from '@app/core-runtime';
+import { defineScopedRoutine, findPostgresFailure } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
 import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
+import { and, desc, eq } from 'drizzle-orm';
 import type {
   AssortmentBindingAudience,
   CreateApplicabilityBindingPayload,
@@ -15,16 +17,15 @@ import type {
 } from '../../shared/actions/policy-administration.ts';
 import { projectSymmyRuleFixtureDatabaseCommand } from '../../shared/actions/policy-administration.ts';
 import { assortmentMeaningFingerprint, ruleMeaning } from '../../shared/domain/policy-fingerprint.ts';
-import type {
+import {
   applicabilityBindingEndFacts,
   applicabilityBindings,
   ruleRetirementFacts,
   ruleRevisions,
   stableRules,
 } from '../database/schema.ts';
-import { assortmentPolicyRecords } from './policy-records.repository.ts';
-import type { AssortmentPolicyRecordFailure } from './policy-records.repository.ts';
 import {
+  AssortmentPolicyConflictKindSchema,
   AssortmentPolicyPersistenceUnavailable,
   AssortmentSymmyFixtureAccessDenied,
 } from '../../shared/domain/policy-errors.ts';
@@ -64,6 +65,10 @@ export const bindingRef = (tenantId: string, resourceId: string) => ({
 export { assortmentMeaningFingerprint } from '../../shared/domain/policy-fingerprint.ts';
 
 export type PolicyConflict = Readonly<{ readonly conflict: AssortmentPolicyConflictKind; readonly kind: 'conflict' }>;
+const PolicyConflictSchema = Schema.Struct({
+  conflict: AssortmentPolicyConflictKindSchema,
+  kind: Schema.Literal('conflict'),
+});
 export type PolicyNotFound = Readonly<{ readonly kind: 'not_found' }>;
 export type PolicyStale = Readonly<{ readonly kind: 'stale_basis' }>;
 export type PolicyLifecycle = Readonly<{ readonly kind: 'lifecycle_conflict' }>;
@@ -168,36 +173,26 @@ const policyWriteConflictConstraints = {
   assortment_stable_rules_code_uk: 'BUSINESS_CODE',
   assortment_stable_rules_idempotency_uk: 'IDEMPOTENCY_REUSED',
 } satisfies Readonly<Record<PolicyWriteConstraintName, AssortmentPolicyConflictKind>>;
-const conflictOf = (failure: AssortmentPolicyRecordFailure): AssortmentPolicyConflictKind | undefined => {
-  if (
-    !Schema.is(ScopedRoutineInvocationError)(failure) ||
-    Option.getOrUndefined(failure.postgresCode) !== uniqueViolationSqlState
-  ) {
-    return undefined;
-  }
-  const constraint = Option.getOrUndefined(failure.constraint);
-  return constraint === undefined || !Schema.is(PolicyWriteConstraintNameSchema)(constraint)
-    ? undefined
-    : policyWriteConflictConstraints[constraint];
-};
-
-/** An append: a unique constraint of this write is its domain conflict, anything else is unavailability. */
 const mutation = <Value>(
-  effect: Effect.Effect<Option.Option<Value>, AssortmentPolicyRecordFailure>,
+  effect: Effect.Effect<Value, EffectDrizzleQueryError>,
+  constraints: Readonly<Record<string, AssortmentPolicyConflictKind>> = policyWriteConflictConstraints,
 ): Effect.Effect<Value | PolicyConflict, PersistenceUnavailable> =>
   effect.pipe(
-    Effect.matchEffect({
-      onFailure: (failure) => {
-        const conflict = conflictOf(failure);
-        return conflict === undefined
-          ? Effect.fail(unavailable(failure))
-          : Effect.succeed<PolicyConflict>({ conflict, kind: 'conflict' });
-      },
-      onSuccess: Option.match({
-        onNone: () => Effect.fail(unavailable()),
-        onSome: (value: Value) => Effect.succeed(value),
-      }),
+    Effect.mapError((failure) => {
+      const metadata = findPostgresFailure(
+        failure,
+        ({ code, constraint }) =>
+          code === uniqueViolationSqlState && constraint !== undefined && constraint in constraints,
+      );
+      const constraint = Option.isSome(metadata) ? metadata.value.constraint : undefined;
+      const conflict = constraint === undefined ? undefined : constraints[constraint];
+      return conflict === undefined ? unavailable(failure) : { conflict, kind: 'conflict' as const };
     }),
+    Effect.catchIf(
+      (failure: PersistenceUnavailable | PolicyConflict): failure is PolicyConflict =>
+        Schema.is(PolicyConflictSchema)(failure),
+      Effect.succeed,
+    ),
   );
 
 const selectorTargetAll = () => ({ id: null, ownerModuleId: null, type: null });
@@ -527,83 +522,139 @@ const trustedReplacementInput = (
   scope.legalEntityId === input.legalEntityId &&
   input.proposedCommercialScope.sellingLegalEntityRef.resourceId === input.legalEntityId;
 
-/** Who appended a record and why; the Action invocation is also its idempotency key. */
-const attributionOf = (
-  input: Readonly<{ actionInvocationId: string; actorPrincipalId: string; provenanceRef: string; reason: string }>,
-) => ({
-  actionInvocationId: input.actionInvocationId,
-  actorPrincipalId: input.actorPrincipalId,
-  idempotencyKey: input.actionInvocationId,
-  provenanceRef: input.provenanceRef,
-  reason: input.reason,
-});
-
 export const assortmentPolicyPersistenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
 ): AssortmentPolicyPersistence => {
-  const records = assortmentPolicyRecords(transaction);
-
   const createRule: AssortmentPolicyPersistence['createRule'] = Effect.fn(
     'assortmentPolicyPersistenceForScope.createRule',
   )(function* createRuleEffect(input) {
     if (!trustedTenant(scope, input.tenantId, [selectorTenant(input.selector)])) {
       return yield* unavailable();
     }
-    const byInvocation = yield* query(records.findStableRule({ idempotencyKey: input.actionInvocationId }));
-    if (Option.isSome(byInvocation)) {
-      const { stableRuleId } = byInvocation.value;
+    const byInvocation = yield* query(
+      transaction
+        .select({
+          actionInvocationId: stableRules.actionInvocationId,
+          actorPrincipalId: stableRules.actorPrincipalId,
+          idempotencyKey: stableRules.idempotencyKey,
+          provenanceRef: stableRules.provenanceRef,
+          reason: stableRules.reason,
+          stableCode: stableRules.stableCode,
+          stableRuleId: stableRules.stableRuleId,
+        })
+        .from(stableRules)
+        .where(and(eq(stableRules.tenantId, input.tenantId), eq(stableRules.idempotencyKey, input.actionInvocationId)))
+        .limit(1),
+    );
+    if (byInvocation[0] !== undefined) {
       const revision = yield* query(
-        records.findRuleRevision({ idempotencyKey: input.actionInvocationId, stableRuleId }),
+        transaction
+          .select({
+            actionInvocationId: ruleRevisions.actionInvocationId,
+            actorPrincipalId: ruleRevisions.actorPrincipalId,
+            idempotencyKey: ruleRevisions.idempotencyKey,
+            provenanceRef: ruleRevisions.provenanceRef,
+            reason: ruleRevisions.reason,
+            revisionNumber: ruleRevisions.revisionNumber,
+            ruleRevisionId: ruleRevisions.ruleRevisionId,
+            semanticFingerprint: ruleRevisions.semanticFingerprint,
+            stableRuleId: ruleRevisions.stableRuleId,
+          })
+          .from(ruleRevisions)
+          .where(
+            and(
+              eq(ruleRevisions.tenantId, input.tenantId),
+              eq(ruleRevisions.stableRuleId, byInvocation[0].stableRuleId),
+              eq(ruleRevisions.idempotencyKey, input.actionInvocationId),
+            ),
+          )
+          .limit(1),
       );
-      if (Option.isNone(revision)) {
+      const [existingRevision] = revision;
+      if (existingRevision === undefined) {
         return yield* unavailable();
       }
-      if (!matchesCreateRuleReplay(byInvocation.value, revision.value, input)) {
+      if (!matchesCreateRuleReplay(byInvocation[0], existingRevision, input)) {
         return { conflict: 'IDEMPOTENCY_REUSED' as const, kind: 'conflict' as const };
       }
       return {
         created: false,
-        initialRevisionNumber: revision.value.revisionNumber,
-        initialRuleRevisionId: revision.value.ruleRevisionId,
-        meaningFingerprint: revision.value.semanticFingerprint,
-        stableRuleId,
+        initialRevisionNumber: existingRevision.revisionNumber,
+        initialRuleRevisionId: existingRevision.ruleRevisionId,
+        meaningFingerprint: existingRevision.semanticFingerprint,
+        stableRuleId: byInvocation[0].stableRuleId,
       };
     }
-    const duplicate = yield* query(records.findStableRule({ stableCode: input.stableCode }));
-    if (Option.isSome(duplicate)) {
+    const duplicate = yield* query(
+      transaction
+        .select({ stableRuleId: stableRules.stableRuleId })
+        .from(stableRules)
+        .where(and(eq(stableRules.tenantId, input.tenantId), eq(stableRules.stableCode, input.stableCode)))
+        .limit(1),
+    );
+    const [duplicateRow] = duplicate;
+    if (duplicateRow !== undefined) {
       return { conflict: 'BUSINESS_CODE' as const, kind: 'conflict' };
     }
-    const row = yield* mutation(records.appendStableRule({ ...attributionOf(input), stableCode: input.stableCode }));
-    if ('kind' in row) {
-      return row;
+    const rows = yield* mutation(
+      transaction
+        .insert(stableRules)
+        .values({
+          actionInvocationId: input.actionInvocationId,
+          actorPrincipalId: input.actorPrincipalId,
+          idempotencyKey: input.actionInvocationId,
+          provenanceRef: input.provenanceRef,
+          reason: input.reason,
+          stableCode: input.stableCode,
+          tenantId: input.tenantId,
+        })
+        .returning({ stableRuleId: stableRules.stableRuleId }),
+    );
+    if ('kind' in rows) {
+      return rows;
+    }
+    const [row] = rows;
+    if (row === undefined) {
+      return yield* unavailable();
     }
     const target = selectorTarget(input.selector);
     const meaningFingerprint = assortmentMeaningFingerprint(ruleMeaning(input));
-    const revision = yield* mutation(
-      records.appendRuleRevision({
-        ...attributionOf(input),
-        effect: input.effect,
-        purpose: input.purpose,
-        revisionNumber: 1,
-        selectorKind: input.selector.kind,
-        selectorTargetOwnerModuleId: target.ownerModuleId,
-        selectorTargetResourceId: target.id,
-        selectorTargetResourceType: target.type,
-        semanticFingerprint: meaningFingerprint,
-        stableRuleId: row.stableRuleId,
-      }),
+    const revisions = yield* mutation(
+      transaction
+        .insert(ruleRevisions)
+        .values({
+          actionInvocationId: input.actionInvocationId,
+          actorPrincipalId: input.actorPrincipalId,
+          effect: input.effect,
+          idempotencyKey: input.actionInvocationId,
+          provenanceRef: input.provenanceRef,
+          purpose: input.purpose,
+          reason: input.reason,
+          revisionNumber: 1,
+          selectorKind: input.selector.kind,
+          selectorTargetOwnerModuleId: target.ownerModuleId,
+          selectorTargetResourceId: target.id,
+          selectorTargetResourceType: target.type,
+          semanticFingerprint: meaningFingerprint,
+          stableRuleId: row.stableRuleId,
+          tenantId: input.tenantId,
+        })
+        .returning({ revisionNumber: ruleRevisions.revisionNumber, ruleRevisionId: ruleRevisions.ruleRevisionId }),
     );
-    if ('kind' in revision) {
-      return revision;
+    if ('kind' in revisions) {
+      return revisions;
     }
-    return {
-      created: true,
-      initialRevisionNumber: revision.revisionNumber,
-      initialRuleRevisionId: revision.ruleRevisionId,
-      meaningFingerprint,
-      stableRuleId: row.stableRuleId,
-    };
+    const [revision] = revisions;
+    return revision === undefined
+      ? yield* unavailable()
+      : {
+          created: true,
+          initialRevisionNumber: revision.revisionNumber,
+          initialRuleRevisionId: revision.ruleRevisionId,
+          meaningFingerprint,
+          stableRuleId: row.stableRuleId,
+        };
   });
 
   const createRuleRevision: AssortmentPolicyPersistence['createRuleRevision'] = Effect.fn(
@@ -612,56 +663,112 @@ export const assortmentPolicyPersistenceForScope = (
     if (!trustedTenant(scope, input.tenantId, [input.stableRuleRef.tenantId, selectorTenant(input.selector)])) {
       return yield* unavailable();
     }
-    const replay = yield* query(records.findRuleRevision({ idempotencyKey: input.actionInvocationId }));
-    if (Option.isSome(replay)) {
-      if (!matchesRuleRevisionReplay(replay.value, input)) {
+    const replay = yield* query(
+      transaction
+        .select({
+          actionInvocationId: ruleRevisions.actionInvocationId,
+          actorPrincipalId: ruleRevisions.actorPrincipalId,
+          idempotencyKey: ruleRevisions.idempotencyKey,
+          provenanceRef: ruleRevisions.provenanceRef,
+          reason: ruleRevisions.reason,
+          revisionNumber: ruleRevisions.revisionNumber,
+          ruleRevisionId: ruleRevisions.ruleRevisionId,
+          semanticFingerprint: ruleRevisions.semanticFingerprint,
+          stableRuleId: ruleRevisions.stableRuleId,
+        })
+        .from(ruleRevisions)
+        .where(
+          and(eq(ruleRevisions.tenantId, input.tenantId), eq(ruleRevisions.idempotencyKey, input.actionInvocationId)),
+        )
+        .limit(1),
+    );
+    if (replay[0] !== undefined) {
+      if (!matchesRuleRevisionReplay(replay[0], input)) {
         return { conflict: 'IDEMPOTENCY_REUSED' as const, kind: 'conflict' as const };
       }
       return {
         created: false,
-        meaningFingerprint: replay.value.semanticFingerprint,
-        revisionNumber: replay.value.revisionNumber,
-        ruleRevisionId: replay.value.ruleRevisionId,
+        meaningFingerprint: replay[0].semanticFingerprint,
+        revisionNumber: replay[0].revisionNumber,
+        ruleRevisionId: replay[0].ruleRevisionId,
       };
     }
-    const { resourceId: stableRuleId } = input.stableRuleRef;
-    const stable = yield* query(records.findStableRule({ lock: true, stableRuleId }));
-    if (Option.isNone(stable)) {
+    const stable = yield* query(
+      transaction
+        .select({ stableRuleId: stableRules.stableRuleId })
+        .from(stableRules)
+        .where(
+          and(eq(stableRules.tenantId, input.tenantId), eq(stableRules.stableRuleId, input.stableRuleRef.resourceId)),
+        )
+        .for('update')
+        .limit(1),
+    );
+    if (stable[0] === undefined) {
       return { kind: 'not_found' as const };
     }
-    if (Option.isSome(yield* query(records.findRuleRetirement({ stableRuleId })))) {
+    const retirement = yield* query(
+      transaction
+        .select({ stableRuleId: ruleRetirementFacts.stableRuleId })
+        .from(ruleRetirementFacts)
+        .where(
+          and(
+            eq(ruleRetirementFacts.tenantId, input.tenantId),
+            eq(ruleRetirementFacts.stableRuleId, input.stableRuleRef.resourceId),
+          ),
+        )
+        .limit(1),
+    );
+    if (retirement[0] !== undefined) {
       return { conflict: 'LIFECYCLE' as const, kind: 'conflict' as const };
     }
-    const latest = yield* query(records.findRuleRevision({ stableRuleId }));
-    const latestNumber = Option.match(latest, { onNone: () => 0, onSome: ({ revisionNumber }) => revisionNumber });
+    const latest = yield* query(
+      transaction
+        .select({ revisionNumber: ruleRevisions.revisionNumber })
+        .from(ruleRevisions)
+        .where(
+          and(
+            eq(ruleRevisions.tenantId, input.tenantId),
+            eq(ruleRevisions.stableRuleId, input.stableRuleRef.resourceId),
+          ),
+        )
+        .orderBy(desc(ruleRevisions.revisionNumber))
+        .limit(1),
+    );
+    const latestNumber = latest[0]?.revisionNumber ?? 0;
     if (input.expectedLatestRevision !== latestNumber) {
       return { kind: 'stale_basis' as const };
     }
     const target = selectorTarget(input.selector);
     const meaningFingerprint = assortmentMeaningFingerprint(ruleMeaning(input));
-    const row = yield* mutation(
-      records.appendRuleRevision({
-        ...attributionOf(input),
-        effect: input.effect,
-        purpose: input.purpose,
-        revisionNumber: latestNumber + 1,
-        selectorKind: input.selector.kind,
-        selectorTargetOwnerModuleId: target.ownerModuleId,
-        selectorTargetResourceId: target.id,
-        selectorTargetResourceType: target.type,
-        semanticFingerprint: meaningFingerprint,
-        stableRuleId,
-      }),
+    const rows = yield* mutation(
+      transaction
+        .insert(ruleRevisions)
+        .values({
+          actionInvocationId: input.actionInvocationId,
+          actorPrincipalId: input.actorPrincipalId,
+          effect: input.effect,
+          idempotencyKey: input.actionInvocationId,
+          provenanceRef: input.provenanceRef,
+          purpose: input.purpose,
+          reason: input.reason,
+          revisionNumber: latestNumber + 1,
+          selectorKind: input.selector.kind,
+          selectorTargetOwnerModuleId: target.ownerModuleId,
+          selectorTargetResourceId: target.id,
+          selectorTargetResourceType: target.type,
+          semanticFingerprint: meaningFingerprint,
+          stableRuleId: input.stableRuleRef.resourceId,
+          tenantId: input.tenantId,
+        })
+        .returning({ revisionNumber: ruleRevisions.revisionNumber, ruleRevisionId: ruleRevisions.ruleRevisionId }),
     );
-    if ('kind' in row) {
-      return row;
+    if ('kind' in rows) {
+      return rows;
     }
-    return {
-      created: true,
-      meaningFingerprint,
-      revisionNumber: row.revisionNumber,
-      ruleRevisionId: row.ruleRevisionId,
-    };
+    const [row] = rows;
+    return row === undefined
+      ? yield* unavailable()
+      : { created: true, meaningFingerprint, revisionNumber: row.revisionNumber, ruleRevisionId: row.ruleRevisionId };
   });
 
   const retireRule: AssortmentPolicyPersistence['retireRule'] = Effect.fn(
@@ -670,41 +777,90 @@ export const assortmentPolicyPersistenceForScope = (
     if (!trustedTenant(scope, input.tenantId, [input.stableRuleRef.tenantId])) {
       return yield* unavailable();
     }
-    const replay = yield* query(records.findRuleRetirement({ idempotencyKey: input.actionInvocationId }));
-    if (Option.isSome(replay)) {
-      if (!matchesRetirementReplay(replay.value, input)) {
+    const replay = yield* query(
+      transaction
+        .select()
+        .from(ruleRetirementFacts)
+        .where(
+          and(
+            eq(ruleRetirementFacts.tenantId, input.tenantId),
+            eq(ruleRetirementFacts.idempotencyKey, input.actionInvocationId),
+          ),
+        )
+        .limit(1),
+    );
+    if (replay[0] !== undefined) {
+      if (!matchesRetirementReplay(replay[0], input)) {
         return { conflict: 'IDEMPOTENCY_REUSED' as const, kind: 'conflict' as const };
       }
       return { retired: false };
     }
-    const { resourceId: stableRuleId } = input.stableRuleRef;
-    const stable = yield* query(records.findStableRule({ lock: true, stableRuleId }));
-    if (Option.isNone(stable)) {
+    const stable = yield* query(
+      transaction
+        .select({ stableCode: stableRules.stableCode, stableRuleId: stableRules.stableRuleId })
+        .from(stableRules)
+        .where(
+          and(eq(stableRules.tenantId, input.tenantId), eq(stableRules.stableRuleId, input.stableRuleRef.resourceId)),
+        )
+        .for('update')
+        .limit(1),
+    );
+    if (stable[0] === undefined) {
       return { kind: 'not_found' as const };
     }
-    const latest = yield* query(records.findRuleRevision({ stableRuleId }));
-    if (Option.isNone(latest)) {
+    const latest = yield* query(
+      transaction
+        .select({ revisionNumber: ruleRevisions.revisionNumber, ruleRevisionId: ruleRevisions.ruleRevisionId })
+        .from(ruleRevisions)
+        .where(
+          and(
+            eq(ruleRevisions.tenantId, input.tenantId),
+            eq(ruleRevisions.stableRuleId, input.stableRuleRef.resourceId),
+          ),
+        )
+        .orderBy(desc(ruleRevisions.revisionNumber))
+        .limit(1),
+    );
+    const [latestRevision] = latest;
+    if (latestRevision === undefined) {
       return yield* unavailable();
     }
     if (
       input.expectedBasisFingerprint !==
       assortmentMeaningFingerprint({
-        latestRevisionId: latest.value.ruleRevisionId,
-        latestRevisionNumber: latest.value.revisionNumber,
+        latestRevisionId: latestRevision.ruleRevisionId,
+        latestRevisionNumber: latestRevision.revisionNumber,
         retired: false,
-        stableCode: stable.value.stableCode,
+        stableCode: stable[0].stableCode,
       })
     ) {
       return { kind: 'stale_basis' as const };
     }
-    if (Option.isSome(yield* query(records.findRuleRetirement({ stableRuleId })))) {
+    const existing = yield* query(
+      transaction
+        .select({ stableRuleId: ruleRetirementFacts.stableRuleId })
+        .from(ruleRetirementFacts)
+        .where(
+          and(
+            eq(ruleRetirementFacts.tenantId, input.tenantId),
+            eq(ruleRetirementFacts.stableRuleId, input.stableRuleRef.resourceId),
+          ),
+        )
+        .limit(1),
+    );
+    if (existing[0] !== undefined) {
       return { conflict: 'LIFECYCLE' as const, kind: 'conflict' as const };
     }
     const inserted = yield* mutation(
-      records.appendRuleRetirement({
-        ...attributionOf(input),
-        effectiveAt: input.effectiveAt,
-        stableRuleId,
+      transaction.insert(ruleRetirementFacts).values({
+        actionInvocationId: input.actionInvocationId,
+        actorPrincipalId: input.actorPrincipalId,
+        effectiveAt: DateTime.toDateUtc(input.effectiveAt),
+        idempotencyKey: input.actionInvocationId,
+        provenanceRef: input.provenanceRef,
+        reason: input.reason,
+        stableRuleId: input.stableRuleRef.resourceId,
+        tenantId: input.tenantId,
       }),
     );
     if ('kind' in inserted) {
@@ -731,41 +887,92 @@ export const assortmentPolicyPersistenceForScope = (
     ) {
       return yield* unavailable();
     }
-    const byInvocation = yield* query(records.findBinding({ idempotencyKey: input.actionInvocationId }));
-    if (Option.isSome(byInvocation)) {
-      if (!matchesBindingReplay(byInvocation.value, input)) {
+    const byInvocation = yield* query(
+      transaction
+        .select()
+        .from(applicabilityBindings)
+        .where(
+          and(
+            eq(applicabilityBindings.tenantId, input.tenantId),
+            eq(applicabilityBindings.legalEntityId, input.legalEntityId),
+            eq(applicabilityBindings.idempotencyKey, input.actionInvocationId),
+          ),
+        )
+        .limit(1),
+    );
+    if (byInvocation[0] !== undefined) {
+      if (!matchesBindingReplay(byInvocation[0], input)) {
         return { conflict: 'IDEMPOTENCY_REUSED' as const, kind: 'conflict' as const };
       }
-      return { bindingId: byInvocation.value.applicabilityBindingId, created: false };
+      return { bindingId: byInvocation[0].applicabilityBindingId, created: false };
     }
     const revision = yield* query(
-      records.findRuleRevision({ ruleRevisionId: input.ruleRevisionRef.sourceRef.resourceId }),
+      transaction
+        .select({ ruleRevisionId: ruleRevisions.ruleRevisionId, stableRuleId: ruleRevisions.stableRuleId })
+        .from(ruleRevisions)
+        .where(
+          and(
+            eq(ruleRevisions.tenantId, input.tenantId),
+            eq(ruleRevisions.ruleRevisionId, input.ruleRevisionRef.sourceRef.resourceId),
+          ),
+        )
+        .limit(1),
     );
-    if (Option.isNone(revision)) {
+    if (revision[0] === undefined) {
       return { kind: 'not_found' as const };
     }
-    const { stableRuleId } = revision.value;
-    if (Option.isNone(yield* query(records.findStableRule({ lock: true, stableRuleId })))) {
+    const stable = yield* query(
+      transaction
+        .select({ stableRuleId: stableRules.stableRuleId })
+        .from(stableRules)
+        .where(and(eq(stableRules.tenantId, input.tenantId), eq(stableRules.stableRuleId, revision[0].stableRuleId)))
+        .for('update')
+        .limit(1),
+    );
+    if (stable[0] === undefined) {
       return { kind: 'not_found' as const };
     }
-    if (Option.isSome(yield* query(records.findRuleRetirement({ stableRuleId })))) {
+    const retirement = yield* query(
+      transaction
+        .select({ stableRuleId: ruleRetirementFacts.stableRuleId })
+        .from(ruleRetirementFacts)
+        .where(
+          and(
+            eq(ruleRetirementFacts.tenantId, input.tenantId),
+            eq(ruleRetirementFacts.stableRuleId, revision[0].stableRuleId),
+          ),
+        )
+        .limit(1),
+    );
+    if (retirement[0] !== undefined) {
       return { conflict: 'LIFECYCLE' as const, kind: 'conflict' as const };
     }
-    const row = yield* mutation(
-      records.appendBinding({
-        ...audienceColumns(input.audience),
-        ...attributionOf(input),
-        channelResourceId: input.commercialScope.channelRef.resourceId,
-        effectiveFrom: input.effectiveFrom,
-        marketResourceId: input.commercialScope.commerceMarketRef?.resourceId ?? null,
-        ruleRevisionId: input.ruleRevisionRef.sourceRef.resourceId,
-        storefrontResourceId: input.commercialScope.storefrontRef?.resourceId ?? null,
-      }),
+    const audience = audienceColumns(input.audience);
+    const rows = yield* mutation(
+      transaction
+        .insert(applicabilityBindings)
+        .values({
+          ...audience,
+          actionInvocationId: input.actionInvocationId,
+          actorPrincipalId: input.actorPrincipalId,
+          channelResourceId: input.commercialScope.channelRef.resourceId,
+          effectiveFrom: DateTime.toDateUtc(input.effectiveFrom),
+          idempotencyKey: input.actionInvocationId,
+          legalEntityId: input.legalEntityId,
+          marketResourceId: input.commercialScope.commerceMarketRef?.resourceId ?? null,
+          provenanceRef: input.provenanceRef,
+          reason: input.reason,
+          ruleRevisionId: input.ruleRevisionRef.sourceRef.resourceId,
+          storefrontResourceId: input.commercialScope.storefrontRef?.resourceId ?? null,
+          tenantId: input.tenantId,
+        })
+        .returning({ applicabilityBindingId: applicabilityBindings.applicabilityBindingId }),
     );
-    if ('kind' in row) {
-      return row;
+    if ('kind' in rows) {
+      return rows;
     }
-    return { bindingId: row.applicabilityBindingId, created: true };
+    const [row] = rows;
+    return row === undefined ? yield* unavailable() : { bindingId: row.applicabilityBindingId, created: true };
   });
 
   const endBinding: AssortmentPolicyPersistence['endBinding'] = Effect.fn(
@@ -777,29 +984,73 @@ export const assortmentPolicyPersistenceForScope = (
     ) {
       return yield* unavailable();
     }
-    const replay = yield* query(records.findBindingEnd({ idempotencyKey: input.actionInvocationId }));
-    if (Option.isSome(replay)) {
-      if (!matchesBindingEndReplay(replay.value, input)) {
+    const replay = yield* query(
+      transaction
+        .select()
+        .from(applicabilityBindingEndFacts)
+        .where(
+          and(
+            eq(applicabilityBindingEndFacts.tenantId, input.tenantId),
+            eq(applicabilityBindingEndFacts.legalEntityId, input.legalEntityId),
+            eq(applicabilityBindingEndFacts.idempotencyKey, input.actionInvocationId),
+          ),
+        )
+        .limit(1),
+    );
+    if (replay[0] !== undefined) {
+      if (!matchesBindingEndReplay(replay[0], input)) {
         return { conflict: 'IDEMPOTENCY_REUSED' as const, kind: 'conflict' as const };
       }
       return { ended: false };
     }
-    const { resourceId: applicabilityBindingId } = input.applicabilityBindingRef;
-    const binding = yield* query(records.findBinding({ applicabilityBindingId, lock: true }));
-    if (Option.isNone(binding)) {
+    const binding = yield* query(
+      transaction
+        .select()
+        .from(applicabilityBindings)
+        .where(
+          and(
+            eq(applicabilityBindings.tenantId, input.tenantId),
+            eq(applicabilityBindings.legalEntityId, input.legalEntityId),
+            eq(applicabilityBindings.applicabilityBindingId, input.applicabilityBindingRef.resourceId),
+          ),
+        )
+        .for('update')
+        .limit(1),
+    );
+    const [row] = binding;
+    if (row === undefined) {
       return { kind: 'not_found' as const };
     }
-    if (input.expectedBasisFingerprint !== bindingFingerprint(binding.value)) {
+    if (input.expectedBasisFingerprint !== bindingFingerprint(row)) {
       return { kind: 'stale_basis' as const };
     }
-    if (Option.isSome(yield* query(records.findBindingEnd({ applicabilityBindingId })))) {
+    const existing = yield* query(
+      transaction
+        .select({ applicabilityBindingEndFactId: applicabilityBindingEndFacts.applicabilityBindingEndFactId })
+        .from(applicabilityBindingEndFacts)
+        .where(
+          and(
+            eq(applicabilityBindingEndFacts.tenantId, input.tenantId),
+            eq(applicabilityBindingEndFacts.legalEntityId, input.legalEntityId),
+            eq(applicabilityBindingEndFacts.applicabilityBindingId, input.applicabilityBindingRef.resourceId),
+          ),
+        )
+        .limit(1),
+    );
+    if (existing[0] !== undefined) {
       return { kind: 'lifecycle_conflict' as const };
     }
     const inserted = yield* mutation(
-      records.appendBindingEnd({
-        ...attributionOf(input),
-        applicabilityBindingId,
-        effectiveAt: input.effectiveAt,
+      transaction.insert(applicabilityBindingEndFacts).values({
+        actionInvocationId: input.actionInvocationId,
+        actorPrincipalId: input.actorPrincipalId,
+        applicabilityBindingId: input.applicabilityBindingRef.resourceId,
+        effectiveAt: DateTime.toDateUtc(input.effectiveAt),
+        idempotencyKey: input.actionInvocationId,
+        legalEntityId: input.legalEntityId,
+        provenanceRef: input.provenanceRef,
+        reason: input.reason,
+        tenantId: input.tenantId,
       }),
     );
     if ('kind' in inserted) {
@@ -811,74 +1062,176 @@ export const assortmentPolicyPersistenceForScope = (
   const replaceBinding: AssortmentPolicyPersistence['replaceBinding'] = Effect.fn(
     'assortmentPolicyPersistenceForScope.replaceBinding',
   )(function* replaceBindingEffect(input) {
+    const { legalEntityId } = input;
     if (!trustedReplacementInput(scope, input)) {
       return yield* unavailable();
     }
-    const replay = yield* query(records.findBinding({ idempotencyKey: input.actionInvocationId }));
-    if (Option.isSome(replay)) {
-      const replayEnd = yield* query(records.findBindingEnd({ idempotencyKey: input.actionInvocationId }));
-      if (Option.isNone(replayEnd) || !matchesReplacementReplay(replay.value, replayEnd.value, input)) {
+    const replay = yield* query(
+      transaction
+        .select()
+        .from(applicabilityBindings)
+        .where(
+          and(
+            eq(applicabilityBindings.tenantId, input.tenantId),
+            eq(applicabilityBindings.legalEntityId, legalEntityId),
+            eq(applicabilityBindings.idempotencyKey, input.actionInvocationId),
+          ),
+        )
+        .limit(1),
+    );
+    if (replay[0] !== undefined) {
+      const replayEnds = yield* query(
+        transaction
+          .select()
+          .from(applicabilityBindingEndFacts)
+          .where(
+            and(
+              eq(applicabilityBindingEndFacts.tenantId, input.tenantId),
+              eq(applicabilityBindingEndFacts.legalEntityId, legalEntityId),
+              eq(applicabilityBindingEndFacts.idempotencyKey, input.actionInvocationId),
+            ),
+          )
+          .limit(1),
+      );
+      const [replayEnd] = replayEnds;
+      if (replayEnd === undefined) {
+        return { conflict: 'IDEMPOTENCY_REUSED' as const, kind: 'conflict' as const };
+      }
+      if (!matchesReplacementReplay(replay[0], replayEnd, input)) {
         return { conflict: 'IDEMPOTENCY_REUSED' as const, kind: 'conflict' as const };
       }
       return {
-        createdBindingId: replay.value.applicabilityBindingId,
-        endedBindingId: replayEnd.value.applicabilityBindingId,
+        createdBindingId: replay[0].applicabilityBindingId,
+        endedBindingId: replayEnd.applicabilityBindingId,
         replaced: false,
       };
     }
-    const { resourceId: applicabilityBindingId } = input.existingBindingRef;
-    const old = yield* query(records.findBinding({ applicabilityBindingId, lock: true }));
-    if (Option.isNone(old)) {
+    const existing = yield* query(
+      transaction
+        .select()
+        .from(applicabilityBindings)
+        .where(
+          and(
+            eq(applicabilityBindings.tenantId, input.tenantId),
+            eq(applicabilityBindings.legalEntityId, legalEntityId),
+            eq(applicabilityBindings.applicabilityBindingId, input.existingBindingRef.resourceId),
+          ),
+        )
+        .for('update')
+        .limit(1),
+    );
+    const [old] = existing;
+    if (old === undefined) {
       return { kind: 'not_found' as const };
     }
-    if (input.expectedExistingBasisFingerprint !== bindingFingerprint(old.value)) {
+    if (input.expectedExistingBasisFingerprint !== bindingFingerprint(old)) {
       return { kind: 'stale_basis' as const };
     }
-    if (Option.isSome(yield* query(records.findBindingEnd({ applicabilityBindingId })))) {
+    const existingEnd = yield* query(
+      transaction
+        .select({ id: applicabilityBindingEndFacts.applicabilityBindingEndFactId })
+        .from(applicabilityBindingEndFacts)
+        .where(
+          and(
+            eq(applicabilityBindingEndFacts.tenantId, input.tenantId),
+            eq(applicabilityBindingEndFacts.legalEntityId, legalEntityId),
+            eq(applicabilityBindingEndFacts.applicabilityBindingId, input.existingBindingRef.resourceId),
+          ),
+        )
+        .limit(1),
+    );
+    if (existingEnd[0] !== undefined) {
       return { kind: 'lifecycle_conflict' as const };
     }
     const revision = yield* query(
-      records.findRuleRevision({ ruleRevisionId: input.proposedRuleRevisionRef.sourceRef.resourceId }),
+      transaction
+        .select({ id: ruleRevisions.ruleRevisionId, stableRuleId: ruleRevisions.stableRuleId })
+        .from(ruleRevisions)
+        .where(
+          and(
+            eq(ruleRevisions.tenantId, input.tenantId),
+            eq(ruleRevisions.ruleRevisionId, input.proposedRuleRevisionRef.sourceRef.resourceId),
+          ),
+        )
+        .limit(1),
     );
-    if (Option.isNone(revision)) {
+    if (revision[0] === undefined) {
       return { kind: 'not_found' as const };
     }
-    const { stableRuleId } = revision.value;
-    if (Option.isNone(yield* query(records.findStableRule({ lock: true, stableRuleId })))) {
+    const stable = yield* query(
+      transaction
+        .select({ stableRuleId: stableRules.stableRuleId })
+        .from(stableRules)
+        .where(and(eq(stableRules.tenantId, input.tenantId), eq(stableRules.stableRuleId, revision[0].stableRuleId)))
+        .for('update')
+        .limit(1),
+    );
+    if (stable[0] === undefined) {
       return { kind: 'not_found' as const };
     }
-    if (Option.isSome(yield* query(records.findRuleRetirement({ stableRuleId })))) {
+    const retirement = yield* query(
+      transaction
+        .select({ stableRuleId: ruleRetirementFacts.stableRuleId })
+        .from(ruleRetirementFacts)
+        .where(
+          and(
+            eq(ruleRetirementFacts.tenantId, input.tenantId),
+            eq(ruleRetirementFacts.stableRuleId, revision[0].stableRuleId),
+          ),
+        )
+        .limit(1),
+    );
+    if (retirement[0] !== undefined) {
       return { conflict: 'LIFECYCLE' as const, kind: 'conflict' as const };
     }
     const insertedEnd = yield* mutation(
-      records.appendBindingEnd({
-        ...attributionOf(input),
-        applicabilityBindingId: old.value.applicabilityBindingId,
-        effectiveAt: input.effectiveAt,
+      transaction.insert(applicabilityBindingEndFacts).values({
+        actionInvocationId: input.actionInvocationId,
+        actorPrincipalId: input.actorPrincipalId,
+        applicabilityBindingId: old.applicabilityBindingId,
+        effectiveAt: DateTime.toDateUtc(input.effectiveAt),
+        idempotencyKey: input.actionInvocationId,
+        legalEntityId,
+        provenanceRef: input.provenanceRef,
+        reason: input.reason,
+        tenantId: input.tenantId,
       }),
     );
     if ('kind' in insertedEnd) {
       return insertedEnd;
     }
-    const created = yield* mutation(
-      records.appendBinding({
-        ...audienceColumns(input.proposedAudience),
-        ...attributionOf(input),
-        channelResourceId: input.proposedCommercialScope.channelRef.resourceId,
-        effectiveFrom: input.proposedEffectiveFrom,
-        marketResourceId: input.proposedCommercialScope.commerceMarketRef?.resourceId ?? null,
-        ruleRevisionId: input.proposedRuleRevisionRef.sourceRef.resourceId,
-        storefrontResourceId: input.proposedCommercialScope.storefrontRef?.resourceId ?? null,
-      }),
+    const audience = audienceColumns(input.proposedAudience);
+    const rows = yield* mutation(
+      transaction
+        .insert(applicabilityBindings)
+        .values({
+          ...audience,
+          actionInvocationId: input.actionInvocationId,
+          actorPrincipalId: input.actorPrincipalId,
+          channelResourceId: input.proposedCommercialScope.channelRef.resourceId,
+          effectiveFrom: DateTime.toDateUtc(input.proposedEffectiveFrom),
+          idempotencyKey: input.actionInvocationId,
+          legalEntityId,
+          marketResourceId: input.proposedCommercialScope.commerceMarketRef?.resourceId ?? null,
+          provenanceRef: input.provenanceRef,
+          reason: input.reason,
+          ruleRevisionId: input.proposedRuleRevisionRef.sourceRef.resourceId,
+          storefrontResourceId: input.proposedCommercialScope.storefrontRef?.resourceId ?? null,
+          tenantId: input.tenantId,
+        })
+        .returning({ applicabilityBindingId: applicabilityBindings.applicabilityBindingId }),
     );
-    if ('kind' in created) {
-      return created;
+    if ('kind' in rows) {
+      return rows;
     }
-    return {
-      createdBindingId: created.applicabilityBindingId,
-      endedBindingId: old.value.applicabilityBindingId,
-      replaced: true,
-    };
+    const [created] = rows;
+    return created === undefined
+      ? yield* unavailable()
+      : {
+          createdBindingId: created.applicabilityBindingId,
+          endedBindingId: old.applicabilityBindingId,
+          replaced: true,
+        };
   });
 
   return Object.freeze({

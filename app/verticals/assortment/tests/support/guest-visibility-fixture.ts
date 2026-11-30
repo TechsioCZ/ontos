@@ -32,7 +32,9 @@ const productType = 'commerce.catalog.product';
 const fixtureReason = 'Guest visibility fixture';
 
 export interface GuestVisibilityDatabases {
-  /** The shared runtime role, which holds no Assortment table privilege and writes and reads through owner routines. */
+  /** The administrative login, which writes policy as the owner's own persistence does. */
+  readonly admin: TestDatabaseFromClient<typeof coreRelations>;
+  /** The shared runtime role, which holds no Assortment table privilege. */
   readonly runtime: TestDatabaseFromClient<typeof coreRelations>;
 }
 
@@ -47,7 +49,7 @@ const installed = <Value, Failure, Requirements>(
 ) => installOperationalScope(transaction, scope).pipe(Effect.flatMap(operation));
 
 const transactionsOf =
-  (database: GuestVisibilityDatabases['runtime'], scope: OperationalScope) =>
+  (database: GuestVisibilityDatabases['admin'], scope: OperationalScope) =>
   <Value, Failure, Requirements>(operation: ScopedOperation<Value, Failure, Requirements>) =>
     database.transaction((transaction) =>
       // A write a reader held back fails here instead of hanging the test that expects it to proceed.
@@ -78,7 +80,7 @@ export interface GuestVisibilityIdentities {
   readonly tenantId?: string;
 }
 
-/** One isolated Tenant and Seller. Policy writes and every read under test run through the runtime role. */
+/** One isolated Tenant and Seller. Every read under test runs through `asRuntime`. */
 export const guestVisibilityFixture = (
   databases: GuestVisibilityDatabases,
   identities: GuestVisibilityIdentities = {},
@@ -99,6 +101,7 @@ export const guestVisibilityFixture = (
   const marketId = identities.marketId ?? randomUUID();
   const storefrontApplicationId = identities.storefrontApplicationId ?? randomUUID();
 
+  const asOwnerWriter = transactionsOf(databases.admin, scope);
   const asRuntime = transactionsOf(databases.runtime, scope);
 
   const ref = (moduleId: string, resourceType: string, resourceId: string) => ({
@@ -153,7 +156,7 @@ export const guestVisibilityFixture = (
       stableCode: `guest.${randomUUID()}`,
     });
     const rule = binding.legacy === true ? { ...decodedRule, selector } : decodedRule;
-    const created = yield* asRuntime((transaction) =>
+    const created = yield* asOwnerWriter((transaction) =>
       assortmentPolicyPersistenceForScope(transaction, scope).createRule({
         ...rule,
         actionInvocationId: randomUUID(),
@@ -187,7 +190,7 @@ export const guestVisibilityFixture = (
             commercialScope: Schema.decodeUnknownSync(AssortmentCommercialScopeSchema)(commercialScope),
           }
         : decodedInput;
-    const bound = yield* asRuntime((transaction) =>
+    const bound = yield* asOwnerWriter((transaction) =>
       assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
         ...input,
         actionInvocationId: randomUUID(),
@@ -221,7 +224,7 @@ export const guestVisibilityFixture = (
           provenanceRef: 'guest-visibility:end',
           reason: fixtureReason,
         });
-        return asRuntime((transaction) =>
+        return asOwnerWriter((transaction) =>
           assortmentPolicyPersistenceForScope(transaction, scope).endBinding({
             ...end,
             actionInvocationId: randomUUID(),
