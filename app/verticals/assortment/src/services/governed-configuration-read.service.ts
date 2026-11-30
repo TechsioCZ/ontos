@@ -2,6 +2,7 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { DateTime, Effect, Match, Schema } from 'effect';
 import { and, eq } from 'drizzle-orm';
 import { AssortmentConfigurationResponseSchema } from '../../shared/domain/governed-read-contracts.ts';
+import { ASSORTMENT_CANONICAL_REFERENCES } from '../../shared/domain/canonical-references.ts';
 import type { AssortmentCatalogSelectorKind } from '../../shared/domain/decision-contracts.ts';
 import {
   AssortmentCatalogSelectorKindSchema,
@@ -251,25 +252,27 @@ const configurationSourceForScope = (
           };
         }
         const canonicalFixture = row.fixtureScopeVersion === 'C14_CANONICAL_V1';
+        // A historical fixture, written with its own Rule Revision in one invocation before canonical scopes, keeps
+        // the Market and Storefront spaces it was written in. Every other Binding answers the ones writes require.
+        const historicalFixture = !canonicalFixture && row.actionInvocationId === revision.actionInvocationId;
+        const scopeRef = (space: 'channel' | 'market' | 'storefront', resourceId: string) => {
+          const { moduleId, resourceType } = ASSORTMENT_CANONICAL_REFERENCES[space];
+          return ref(resourceType, resourceId, tenant, moduleId);
+        };
         const commercialScope = {
-          channelRef: ref('commerce.channel.channel', row.channelResourceId, tenant, 'commerce.channel'),
+          channelRef: scopeRef('channel', row.channelResourceId),
           sellingLegalEntityRef: canonicalFixture
             ? ref('core.identity.legal-entity', legalEntityId, tenant, 'core.identity')
             : ref('party.registry.legal-entity', legalEntityId, tenant, PARTY_REGISTRY_MODULE_ID),
           ...(row.marketResourceId !== null && {
-            commerceMarketRef: canonicalFixture
-              ? ref('commerce.market-catalog.market', row.marketResourceId, tenant, 'commerce.market-catalog')
-              : ref('commerce.market.market', row.marketResourceId, tenant, 'commerce.market'),
+            commerceMarketRef: historicalFixture
+              ? ref('commerce.market.market', row.marketResourceId, tenant, 'commerce.market')
+              : scopeRef('market', row.marketResourceId),
           }),
           ...(row.storefrontResourceId !== null && {
-            storefrontRef: canonicalFixture
-              ? ref(
-                  'commerce.storefront-registry.storefront-application',
-                  row.storefrontResourceId,
-                  tenant,
-                  'commerce.storefront-registry',
-                )
-              : ref('commerce.storefront.storefront', row.storefrontResourceId, tenant, 'commerce.storefront'),
+            storefrontRef: historicalFixture
+              ? ref('commerce.storefront.storefront', row.storefrontResourceId, tenant, 'commerce.storefront')
+              : scopeRef('storefront', row.storefrontResourceId),
           }),
         };
         const ends = yield* transaction

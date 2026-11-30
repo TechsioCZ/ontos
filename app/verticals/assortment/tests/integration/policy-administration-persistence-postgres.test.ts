@@ -19,6 +19,7 @@ import {
   ReplaceApplicabilityBindingPayloadSchema,
   RetireRulePayloadSchema,
 } from '../../shared/actions/policy-administration.ts';
+import { AssortmentConfigurationRequestSchema } from '../../shared/domain/governed-read-contracts.ts';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import {
   assortmentRelations,
@@ -28,6 +29,7 @@ import {
   ruleRevisions,
   stableRules,
 } from '../../src/database/schema.ts';
+import { assortmentConfigurationReadSourceForScope } from '../../src/services/governed-configuration-read.service.ts';
 import {
   assortmentMeaningFingerprint,
   assortmentPolicyPersistenceForScope,
@@ -287,9 +289,25 @@ it.live(
             tenantId,
           },
         } as const;
+        const commercialScope = {
+          channelRef,
+          commerceMarketRef: {
+            moduleId: 'commerce.market-catalog',
+            resourceId: randomUUID(),
+            resourceType: 'commerce.market-catalog.market',
+            tenantId,
+          },
+          sellingLegalEntityRef,
+          storefrontRef: {
+            moduleId: 'commerce.storefront-registry',
+            resourceId: randomUUID(),
+            resourceType: 'commerce.storefront-registry.storefront-application',
+            tenantId,
+          },
+        };
         const createBindingInput = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
           audience: { kind: 'SHARED' },
-          commercialScope: { channelRef, sellingLegalEntityRef },
+          commercialScope,
           effectiveFrom: DateTime.formatIso(at),
           provenanceRef: 'acceptance:create-binding',
           reason: 'Create the acceptance binding',
@@ -345,6 +363,28 @@ it.live(
           resourceType: 'commerce.assortment.applicability-binding',
           tenantId,
         } as const;
+
+        // What the configuration read answers for this Binding is what a write accepts and stored.
+        const { resource } = Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
+          resource: oldBindingRef,
+        });
+        const { configuration } = yield* runScoped(ownerDatabase, (transaction) =>
+          assortmentConfigurationReadSourceForScope(transaction, scope).resolve(resource, scope),
+        );
+        if (configuration.kind !== 'BINDING') {
+          throw new Error('Expected the Binding configuration');
+        }
+        expect(configuration.value.commercialScope).toEqual(commercialScope);
+        expect(
+          Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+            audience: configuration.value.audience,
+            commercialScope: configuration.value.commercialScope,
+            effectiveFrom: DateTime.formatIso(configuration.value.effectiveFrom),
+            provenanceRef: 'acceptance:round-trip',
+            reason: 'Write what the configuration read answered',
+            ruleRevisionRef: configuration.value.ruleRevision,
+          }).commercialScope,
+        ).toEqual(createBindingInput.commercialScope);
         const [oldBinding] = yield* admin
           .select()
           .from(applicabilityBindings)
