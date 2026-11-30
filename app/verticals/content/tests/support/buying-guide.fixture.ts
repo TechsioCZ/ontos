@@ -125,7 +125,7 @@ export const buyingGuide = (records: GuideRecords, { intro = 'Která termoska ud
       entries: [
         { field: 'title', text: 'Jak vybrat termosku' },
         { field: 'description', text: 'Srovnání dvou termosek podle vlastního měření.' },
-        { field: 'summary', text: 'Alfa drží teplo déle, Beta je lehčí.' },
+        { field: 'summary', subjects: [first, second], text: 'Alfa drží teplo déle, Beta je lehčí.' },
         { field: 'description', subjects: [second], text: 'Beta: lehká termoska na krátké túry.' },
       ],
       publisher: { about: 'Prodejna outdoorového vybavení', name: 'Dílna a spol.' },

@@ -344,6 +344,60 @@ describe('Content SEO and provenance inputs over the production HTTP assembly', 
   );
 
   it.live(
+    '1462-S15/R2 reads one guide revision whole beside a newer draft, then the change, and no text once withdrawn',
+    () =>
+      Effect.gen(function* guideLifecycle() {
+        const content = yield* seoTenant();
+        const { askPublished, askSet, page, publish, publishedVariant, save, select, tenantId, withdraw } = content;
+        const records = {
+          chartAssetId: randomUUID(),
+          firstProductId: randomUUID(),
+          secondProductId: randomUUID(),
+          tenantId,
+        };
+        const guide = yield* publishedVariant('ARTICLE', buyingGuide(records));
+        yield* select(guide, { useKey: 'thermos-guide' });
+        const asked = { context: {}, language: 'cs', use: { useKey: 'thermos-guide' } };
+        const published = yield* page({ useKey: 'thermos-guide' });
+
+        const { attribution, ...rest } = buyingGuide(records, { intro: 'Přepsaný úvod z rozpracované verze' });
+        const rewritten = { ...rest, attribution: { ...attribution, method: 'Metoda z rozpracované verze' } };
+        const draft = yield* save(guide, rewritten, guide.revisionId);
+
+        // The draft changes nothing: the answer is still the whole published revision and holds nothing newer.
+        const beside = yield* askPublished(asked);
+        expect(yield* page({ useKey: 'thermos-guide' })).toEqual(published);
+        expect(published.revisionRef.resourceId).toBe(guide.revisionId);
+        expect(published.attribution?.method).toBe(attribution.method);
+        expect(beside.text).not.toContain('rozpracované');
+        expect(beside.text).not.toContain(draft);
+
+        // Published, the change replaces the revision whole.
+        yield* publish(guide, draft, 1);
+        const changed = yield* askPublished(asked);
+        const after = yield* page({ useKey: 'thermos-guide' });
+        expect(after.revisionRef.resourceId).toBe(draft);
+        expect(after.attribution?.method).toBe('Metoda z rozpracované verze');
+        expect(changed.text).toContain('Přepsaný úvod');
+        expect(changed.text).not.toContain(attribution.method);
+        expect(changed.text).not.toContain(guide.revisionId);
+
+        yield* withdraw(guide, 2);
+
+        const withdrawn = yield* askPublished(asked);
+        const listed = yield* askSet({ context: {} });
+        expect(withdrawn.body, withdrawn.text).toMatchObject({ outcome: 'SELECTED_WITHDRAWN' });
+        expect(listed.status, listed.text).toBe(200);
+        for (const { text: raw } of [withdrawn, listed]) {
+          for (const word of ['Termoska', 'úvod', 'Dílenský', 'Jana Nováková', 'Jak vybrat']) {
+            expect(raw).not.toContain(word);
+          }
+        }
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
     '1457-R3 keeps the editors’ note about who asked out of every public answer, history and signal',
     () =>
       Effect.gen(function* privateNote() {
@@ -604,11 +658,11 @@ describe('Content SEO and provenance inputs over the production HTTP assembly', 
           testedOn: OWN_TEST.testedOn,
         });
 
-        // A text for search about one product names it; the others are about no single one.
+        // A text for search that is about a product names it, as the summary does both; the others are about none.
         expect(seo?.entries.map(({ field, subjects }) => [field, subjects])).toEqual([
           ['title', []],
           ['description', []],
-          ['summary', []],
+          ['summary', [first, second]],
           ['description', [second]],
         ]);
         expect(answer.catalogVerification).toBe('NOT_VERIFIED_BY_CONTENT');
