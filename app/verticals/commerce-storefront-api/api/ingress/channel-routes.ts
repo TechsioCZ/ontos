@@ -64,10 +64,12 @@ const productVisibility = 'commerce.assortment.api.storefront-product-visibility
 export const PRODUCT_SCAN_PAGE_SIZE = 50;
 /** The most candidate pages one request examines. */
 export const PRODUCT_SCAN_PAGE_BUDGET = 4;
-/** The most Products of one Catalog summary call, which assesses each of them. */
-export const PRODUCT_SUMMARY_BATCH_SIZE = 5;
-/** One candidate page costs its Catalog and Assortment calls and, at most, a summary of every candidate. */
-const productScanPageCalls = 2 + Math.ceil(PRODUCT_SCAN_PAGE_SIZE / PRODUCT_SUMMARY_BATCH_SIZE);
+/** Catalog is asked to summarize Products in multiples of this, as far as a page needs them. */
+export const PRODUCT_SUMMARY_STEP = 5;
+/** The most Products of one Catalog summary call, which assesses them together. */
+export const PRODUCT_SUMMARY_BATCH_SIZE = 25;
+/** One candidate page costs its Catalog and Assortment calls and, at most, one summary call per step of candidates. */
+const productScanPageCalls = 2 + Math.ceil(PRODUCT_SCAN_PAGE_SIZE / PRODUCT_SUMMARY_STEP);
 
 /** The routes the design marks publishable; blocked and deferred operations have no entry. */
 export const channelRoutes = {

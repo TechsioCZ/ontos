@@ -146,7 +146,19 @@ describe('Product list scan', () => {
       // One candidate page decided, and 25 summaries: the 24 listed and the one that proves a next page.
       expect(decided).toHaveLength(1);
       expect(summarized.flat()).toStrictEqual(shownIndexes(catalogue).slice(0, 25));
-      expect(summarized.every((batch) => batch.length <= PRODUCT_SUMMARY_BATCH_SIZE)).toBe(true);
+      // They fit one call.
+      expect(summarized).toHaveLength(1);
+    }),
+  );
+
+  it.effect('splits the summaries of a long page into calls no larger than one batch', () =>
+    Effect.gen(function* longPage() {
+      const { source, summarized } = owners(shown(PRODUCT_SCAN_PAGE_SIZE));
+      yield* scanProducts({ finishBy, limit: 50, source });
+      expect(summarized.map((batch) => batch.length)).toStrictEqual([
+        PRODUCT_SUMMARY_BATCH_SIZE,
+        PRODUCT_SCAN_PAGE_SIZE - PRODUCT_SUMMARY_BATCH_SIZE,
+      ]);
     }),
   );
 

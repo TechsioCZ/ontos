@@ -8,13 +8,10 @@ import type { CustomerProductId } from '@app/catalog-customer-product-contracts/
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { Array as EffectArray, Clock, Effect, Schema } from 'effect';
 
-import { PRODUCT_SCAN_PAGE_BUDGET, PRODUCT_SUMMARY_BATCH_SIZE } from './channel-routes.ts';
+import { PRODUCT_SCAN_PAGE_BUDGET, PRODUCT_SUMMARY_BATCH_SIZE, PRODUCT_SUMMARY_STEP } from './channel-routes.ts';
 
-/**
- * The summary calls of one request that run at a time. They are independent reads, and Catalog spends most of one
- * waiting for its database.
- */
-const SUMMARY_CONCURRENCY = 5;
+/** The summary calls of one request that run at a time. They are independent reads. */
+const SUMMARY_CONCURRENCY = 2;
 
 /** The owner answers one traversal is filled from. */
 interface ProductScanSource<Failure, Requirements> {
@@ -85,7 +82,7 @@ interface Summaries {
 
 /**
  * Summaries of the disclosable Products of one candidate page, in their order, until `wanted` are listed or none is
- * left. Whole batches are asked for, so a candidate page costs no more calls than its size has batches.
+ * left. Whole steps are asked for, so a candidate page costs no more calls than its size has steps.
  */
 const summarizeUntil = <Failure, Requirements>(
   summarize: ProductScanSource<Failure, Requirements>['summarize'],
@@ -96,8 +93,8 @@ const summarizeUntil = <Failure, Requirements>(
   if (listed.length >= wanted || disclosable.length === 0) {
     return Effect.succeed({ endedAt: null, items: listed });
   }
-  const batchCount = Math.ceil((wanted - listed.length) / PRODUCT_SUMMARY_BATCH_SIZE);
-  const asked = disclosable.slice(0, batchCount * PRODUCT_SUMMARY_BATCH_SIZE);
+  const steps = Math.ceil((wanted - listed.length) / PRODUCT_SUMMARY_STEP);
+  const asked = disclosable.slice(0, steps * PRODUCT_SUMMARY_STEP);
   return Effect.forEach(
     EffectArray.chunksOf(asked, PRODUCT_SUMMARY_BATCH_SIZE),
     (batch) => summarize(batch).pipe(Effect.map((answer) => ({ answer, batch }))),
