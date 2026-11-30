@@ -297,7 +297,7 @@ describe('publication and withdrawal on native PostgreSQL', () => {
           topic: kind === 'PUBLICATION_CHANGED' ? PUBLICATION_TOPIC : BINDING_TOPIC,
         })),
       );
-      // Each history row names the publication change of its own variant and revision (D23-G18).
+      // Each history row names the publication change of its own variant and revision.
       expect(
         (yield* model.publicationsOf(variant.variantId)).map(({ changePosition, revisionId }) => [
           changePosition,
@@ -340,7 +340,7 @@ describe('publication and withdrawal on native PostgreSQL', () => {
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('never publishes a variant that has no head revision (D23-G18)', () =>
+  it.live('never publishes a variant that has no head revision', () =>
     Effect.gen(function* headless() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();

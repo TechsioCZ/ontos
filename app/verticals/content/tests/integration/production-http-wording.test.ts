@@ -347,7 +347,7 @@ describe('the published wording over the production HTTP assembly', () => {
   );
 
   it.live(
-    '1452-R7/D23-G25 names the files, purpose and context of a text beside its wording, which holds no file',
+    '1452-R7 names the files, purpose and context of a text beside its wording, which holds no file',
     () =>
       Effect.gen(function* attachments() {
         const { answered, fixture, newVariant, publish, save } = yield* editorial();
@@ -497,7 +497,7 @@ describe('the published wording over the production HTTP assembly', () => {
   );
 
   it.live(
-    'D23-G11 states the whole wording and flags what a Privacy Notice Version cannot hold',
+    'states the whole wording and flags what a Privacy Notice Version cannot hold',
     () =>
       Effect.gen(function* oversized() {
         const { answered, newVariant, publish, save } = yield* editorial();

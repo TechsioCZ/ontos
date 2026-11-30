@@ -81,7 +81,7 @@ describe('#1450 explicit optional Content', () => {
       yield* model.select({ choice: 'VARIANT', target: shopCz, variantId: common.variantId, verifier: eligible });
 
       expect(yield* model.read({ storefront: 'ELIGIBLE', target: shopCz })).toEqual(published(common));
-      // The determination covers its exact target only (D23-G01).
+      // The determination covers its exact target only.
       expect(yield* model.read({})).toEqual({ outcome: 'NO_SELECTION' });
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

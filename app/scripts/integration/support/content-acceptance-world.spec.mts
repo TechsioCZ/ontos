@@ -424,6 +424,16 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   const beginCase = (name: string) =>
     Ref.set(currentCase, name).pipe(Effect.andThen(fs.remove(`${artifacts}/exchanges/${name}.jsonl`, { force: true })));
 
+  /** What a published Content client takes for one call: the actor's fresh authorization and the server's address. */
+  const clientAccess = (actor: Actor) =>
+    assertionOf(actor, 'content', false).pipe(
+      Effect.map(({ token }) => ({
+        authorization: `Bearer ${token}`,
+        baseUrl: content.baseUrl,
+        compositionRevision,
+      })),
+    );
+
   /** One request to a built owner server under a fresh Shell-issued assertion. */
   const send = Effect.fn('ContentAcceptance.send')(function* send(
     actor: Actor,
@@ -511,6 +521,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     admin,
     beginCase,
     call,
+    clientAccess,
     composition: snapshot.composition.modules.map(({ deployment }) => deployment),
     databaseRelay,
     dispatch,

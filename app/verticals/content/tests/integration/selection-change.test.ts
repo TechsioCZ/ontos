@@ -357,7 +357,7 @@ describe('selection change on native PostgreSQL', () => {
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('refuses to determine a Storefront target while its owner cannot be asked (D23-G13)', () =>
+  it.live('refuses to determine a Storefront target while its owner cannot be asked', () =>
     Effect.gen(function* blocked() {
       const model = yield* newContentModel();
       const common = yield* model.variantOf();

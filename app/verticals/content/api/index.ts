@@ -188,7 +188,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
-  // No Storefront context can be confirmed until the call to Storefront Registry is approved (D23-G13).
+  // No Storefront context can be confirmed until the call to Storefront Registry is approved.
   GovernedReadLayer.provide(UnapprovedStorefrontContextVerifierLive),
   // Every Read and Action handler of this owner runs in the Core-owned Read runtime composed above.
   GovernedReadLayer.provide(governedReadRuntimeLive),

@@ -19,7 +19,7 @@ export class StorefrontContextVerifier extends Context.Service<
 >()('@app/content/integrations/storefront-context-verifier/StorefrontContextVerifier') {}
 
 /**
- * The production adapter while the call to Storefront Registry is not approved (D23-G13): no Storefront context can be
+ * The production adapter while the call to Storefront Registry is not approved: no Storefront context can be
  * confirmed, so none is. Nothing is called and no module requirement is declared.
  */
 export const UnapprovedStorefrontContextVerifierLive = Layer.succeed(StorefrontContextVerifier, {

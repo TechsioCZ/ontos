@@ -80,7 +80,7 @@ describe('Content Actions over the production HTTP assembly', () => {
           ),
         ).toEqual({ changePosition: 1, version: 1 });
 
-        // D23-G13: the production assembly confirms no Storefront, and removing needs no confirmation.
+        // The production assembly confirms no Storefront, and removing needs no confirmation.
         const storefront = { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'shop-cz' };
         const blocked = yield* post(manager, 'change-selection', { ...selection, choice: 'NONE', target: storefront });
         expect([blocked.status, blocked.body]).toEqual([

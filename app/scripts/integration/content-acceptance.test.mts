@@ -21,12 +21,15 @@ import { ContentRevisionPreviewResponseSchema } from '../../packages/content-con
 import { PublishedWordingResponseSchema } from '../../packages/content-contracts/src/apis/published-wording.ts';
 import { ContentAssetRefSchema } from '../../packages/content-contracts/src/document/blocks/media-placement.ts';
 import {
+  ChangeExternalDomainResultSchema,
+  ChangeSelectionResultSchema,
   PublishRevisionResultSchema,
   SaveRevisionResultSchema,
 } from '../../verticals/content/shared/action-contracts.ts';
 import { buyingGuide, guideRefs } from '../../verticals/content/tests/support/buying-guide.fixture.ts';
 import type { Signal } from '../../verticals/content/tests/support/reference-consumer.ts';
 
+import { publishedClientRoundTrip } from './support/content-acceptance-clients.spec.mts';
 import {
   accepted,
   journeys,
@@ -89,6 +92,68 @@ const TERMS_USE = 'c405-terms';
 const FOREIGN_USE = 'c402-foreign';
 const DELIVERY_USE = 'c402-delivery';
 const ABOUT_USE = 'c401-about';
+
+/**
+ * One change of each published kind, then one pass of the worker entry: every topic arrives once, with the ids and the
+ * change position that the Action answered.
+ */
+const announcesEachChange = Effect.fnUntraced(function* announcesEachChange(j: Effect.Success<typeof journeys>) {
+  const { dispatch, tenantId } = j.world;
+  const useKey = 'c404-signals';
+  const host = 'signals.example';
+  const variant = yield* j.newVariant('PAGE');
+  const { contentId, variantId } = variant;
+  const revisionId = yield* j.save(variant, {
+    blocks: [
+      paragraph('linked', {
+        link: { target: { type: 'external', url: `https://${host}/news` }, text: 'Více' },
+        type: 'link',
+      }),
+    ],
+    title: 'Oznámení',
+  });
+  const published = yield* j.publish(variant, revisionId);
+  const selected = yield* accepted(
+    ChangeSelectionResultSchema,
+    yield* j.action('editor', CHANGE_SELECTION, {
+      choice: 'VARIANT',
+      expectedVersion: 0,
+      language: 'cs',
+      target: { kind: 'TENANT' },
+      use: { useKey },
+      variantId,
+    }),
+  );
+  const decided = yield* accepted(
+    ChangeExternalDomainResultSchema,
+    yield* j.action('editor', 'change-external-domain', { allowed: true, expectedVersion: 0, host }),
+  );
+  const delivered: Signal[] = [];
+  yield* dispatch((signal) => Effect.sync(() => delivered.push(signal)).pipe(Effect.asVoid));
+  const publication = { changePosition: published.changePosition, contentId, revisionId, tenantId, variantId };
+  expect(delivered.toSorted((left, right) => left.topic.localeCompare(right.topic))).toEqual([
+    {
+      payloadJson: { changePosition: decided.changePosition, hostKey: sha256(host), tenantId },
+      topic: 'commerce.content.external-domain-changed.v1',
+    },
+    { payloadJson: publication, topic: 'commerce.content.publication-changed.v1' },
+    { payloadJson: publication, topic: 'commerce.content.reference-binding-changed.v1' },
+    {
+      payloadJson: {
+        changePosition: selected.changePosition,
+        contentId,
+        language: 'cs',
+        subjectKey: '',
+        target: { kind: 'TENANT' },
+        tenantId,
+        useKey,
+        variantId,
+      },
+      topic: 'commerce.content.selection-changed.v1',
+    },
+  ]);
+  yield* j.world.record({ delivered });
+});
 
 const statuses = (exchanges: readonly { readonly status: number }[]) =>
   exchanges.map(({ status }) => status).toSorted((left, right) => left - right);
@@ -309,40 +374,55 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         expect((yield* j.shown(useKey)).outcome).toBe('NO_SELECTION');
         const version = yield* j.select(czech, { useKey });
         expect(yield* j.shownText(useKey)).toMatchObject({ language: 'cs', variantRef: j.variantRef(czech.variantId) });
+        const inChannel = (channel: 'B2B' | 'B2C') =>
+          j.published({ context: { channel }, language: 'cs', use: { useKey } }, 'editor');
+        // A channel with no determination of its own never borrows the Tenant's.
+        expect((yield* inChannel('B2C')).outcome).toBe('NO_SELECTION');
         expect((yield* j.shown(useKey, 'de')).outcome).toBe('NO_SELECTION');
         const expected = { context: {}, expectedContentRef: j.contentRef(czech.contentId), language: 'de' };
         expect((yield* j.published({ ...expected, use: { useKey } })).outcome).toBe('LANGUAGE_MISSING');
         yield* j.select('NONE', { expectedVersion: version, useKey });
         expect((yield* j.shown(useKey)).outcome).toBe('NO_SELECTION');
 
-        // Two other targets; one of them is switched and cleared at once from the same expected state.
+        // Two other targets; one of them is switched, then switched and cleared at once from the same expected state.
         const retail = { channel: 'B2C', kind: 'CHANNEL' } as const;
         const business = { channel: 'B2B', kind: 'CHANNEL' } as const;
         const retailVersion = yield* j.select(czech, { target: retail, useKey });
         yield* j.select(czech, { target: business, useKey });
-        const stated = { expectedVersion: retailVersion, language: 'cs', target: retail, use: { useKey } };
+        const switchedVersion = yield* j.select(channelText, {
+          expectedVersion: retailVersion,
+          target: retail,
+          useKey,
+        });
+        expect(yield* inChannel('B2C')).toMatchObject({
+          outcome: 'PUBLISHED',
+          variantRef: j.variantRef(channelText.variantId),
+        });
+        const stated = { expectedVersion: switchedVersion, language: 'cs', target: retail, use: { useKey } };
         const race = yield* Effect.all(
           [
-            j.action('editor', CHANGE_SELECTION, { ...stated, choice: 'VARIANT', variantId: channelText.variantId }),
+            j.action('editor', CHANGE_SELECTION, { ...stated, choice: 'VARIANT', variantId: czech.variantId }),
             j.action('editor', CHANGE_SELECTION, { ...stated, choice: 'UNSET' }),
           ],
           { concurrency: 2 },
         );
         expect(statuses(race)).toEqual([200, 409]);
-        const inChannel = (channel: 'B2B' | 'B2C') =>
-          j.published({ context: { channel }, language: 'cs', use: { useKey } }, 'editor');
         expect(yield* inChannel('B2B')).toMatchObject({
           outcome: 'PUBLISHED',
           variantRef: j.variantRef(czech.variantId),
         });
-        const switched = race[0].status === 200;
-        expect((yield* inChannel('B2C')).outcome).toBe(switched ? 'PUBLISHED' : 'NO_SELECTION');
+        // Whichever won is what the channel shows now.
+        const winning =
+          race[0].status === 200
+            ? { outcome: 'PUBLISHED', variantRef: j.variantRef(czech.variantId) }
+            : { outcome: 'NO_SELECTION' };
+        expect(yield* inChannel('B2C')).toMatchObject(winning);
 
-        // The storefront client reads the Tenant context only (D23-G16).
+        // The storefront client reads the Tenant context only: its credential names no channel.
         expect((yield* j.askPublished({ context: { channel: 'B2B' }, language: 'cs', use: { useKey } })).status).toBe(
           403,
         );
-        // A Storefront target needs the Storefront Registry, which admits no Content caller (D23-G13): blocked, not proven.
+        // A Storefront target needs the Storefront Registry, which admits no Content caller: blocked, not proven.
         const storefrontTarget = { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: randomUUID() };
         const blocked = yield* j.action('editor', CHANGE_SELECTION, {
           choice: 'VARIANT',
@@ -379,6 +459,13 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         );
         expect(Exit.isFailure(lost)).toBe(true);
         expect(yield* losingContent.answersLost).toBe(1);
+        // The first attempt itself saved: this is read before anything repeats it.
+        const publicationsOf = j
+          .history(page.contentId)
+          .pipe(Effect.map(({ events }) => events.filter(({ type }) => type === 'PUBLICATION')));
+        const saved = yield* publicationsOf;
+        expect(saved).toMatchObject([{ kind: 'PUBLISHED', revisionId: first }]);
+        expect(yield* j.shownText(useKey)).toMatchObject({ revisionRef: { resourceId: first } });
         const retried = yield* accepted(
           PublishRevisionResultSchema,
           yield* j.action('editor', PUBLISH, intent, { idempotencyKey: key }),
@@ -388,8 +475,9 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
           yield* j.action('editor', PUBLISH, intent, { idempotencyKey: key }),
         );
         expect(again).toEqual(retried);
-        const publications = (yield* j.history(page.contentId)).events.filter(({ type }) => type === 'PUBLICATION');
-        expect(publications).toHaveLength(1);
+        // The repeats added nothing and the answer is the one the first attempt recorded.
+        expect(yield* publicationsOf).toEqual(saved);
+        expect(retried).toMatchObject({ publicationVersion: 1, revisionId: first });
         // One audited execution under that key, by that person, and no draft text in its evidence.
         const audited = yield* admin`select i.status, a.outcome, a.principal_id::text as actor,
             coalesce(a.evidence_json::text, '') as evidence
@@ -435,6 +523,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
 
         // Core's Outbox delivers to the reference consumer. Everything written before this case is drained first.
         yield* dispatch();
+        yield* announcesEachChange(j);
         const consumer = j.consumer();
         expect(yield* consumer.bootstrap()).toEqual({ proved: true });
         const heldRevision = () => consumer.served(useKey)?.revisionRef.resourceId;
@@ -665,13 +754,17 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         const interrupted = yield* Effect.exit(createNotice(losingPrivacy.baseUrl));
         expect(Exit.isFailure(interrupted)).toBe(true);
         expect(yield* losingPrivacy.answersLost).toBe(1);
-        const repeated = yield* createNotice();
-        expect([200, 409], `${repeated.status} ${repeated.text}`).toContain(repeated.status);
-        const versions = yield* admin`select legal_entity_id::text as company, notice_record as record
+        const storedNotices = admin`select legal_entity_id::text as company, notice_record as record
           from privacy.notice_versions where tenant_id = ${tenantId} and notice_id = ${noticeId}`.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(NoticeRowSchema)),
         );
-        expect(versions).toHaveLength(1);
+        // The first attempt itself saved: this is read before anything repeats it.
+        const saved = yield* storedNotices;
+        expect(saved).toHaveLength(1);
+        const repeated = yield* createNotice();
+        expect(repeated.status, repeated.text).toBe(200);
+        const versions = yield* storedNotices;
+        expect(versions).toEqual(saved);
         expect(versions[0]?.company).toBe(legalEntityId);
         expect(versions[0]?.record).toMatchObject({
           contentIdentity: notice.input.contentIdentity,
@@ -828,6 +921,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         expect(placement).toMatchObject({
           alt: 'Schéma údržby termosky ve třech krocích.',
           assetRef: mediaAssetRef,
+          caption: [words('Údržba termosky')],
           type: 'mediaPlacement',
         });
         expect(memberNames(placement).filter((name) => /url|href|download|available|status/iu.test(name))).toEqual([]);
@@ -928,11 +1022,12 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
   );
 
   suite.effect(
-    'C4-10 and C4-11 (D23 share) read a static page with no price or stock owner deployed and no earlier visit',
+    'C4-10 and C4-11 (D23 share) read a static page: no price or stock owner is deployed and the read takes no session or cart',
     () =>
       Effect.gen(function* staticPage() {
         const j = yield* openCase('C4-10');
         const { composition } = j.world;
+        // A property of this suite's composition, kept in the record; no product behaviour makes it fail.
         const deployed = composition.map(({ appId }) => appId);
         expect(deployed).toContain('content');
         expect(
@@ -940,7 +1035,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         ).toEqual([]);
         const page = yield* j.publishedVariant('SERVICE_PAGE', textPage('Doprava a platba', 'Doručujeme po celé ČR.'));
         yield* j.select(page, { useKey: 'c410-delivery' });
-        // The storefront client's own key is its whole context: no guest, cart or session exists before this read.
+        // The read takes no session or cart: the storefront client's own key is its whole context.
         const response = yield* j.askPublished({ context: {}, language: 'cs', use: { useKey: 'c410-delivery' } });
         expect(response.status, response.text).toBe(200);
         expect(response.body).toMatchObject({ outcome: 'PUBLISHED', title: 'Doprava a platba' });
@@ -948,6 +1043,16 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
           memberNames(response.body).filter((name) => /price|stock|availab|amount|currency|visib/iu.test(name)),
         ).toEqual([]);
         yield* j.world.record({ deployed });
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'Published clients: every client function that takes an explicit authorization works against the built server',
+    () =>
+      Effect.gen(function* publishedClients() {
+        const j = yield* openCase('CLIENTS');
+        yield* j.world.record(yield* publishedClientRoundTrip);
       }).pipe(Effect.scoped),
     CASE_TIMEOUT,
   );
@@ -967,9 +1072,11 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         // The storefront client's admission is its workload binding in the database; a person's is decided by the engine.
         const staffAsk = j.askPublished({ context: {}, language: 'cs', use: { useKey: CONTACT_USE } }, 'editor');
         expect((yield* staffAsk).status).toBe(200);
+        // The storefront read does not ask the authorization engine, so only the staff read is probed without it.
         for (const [dependency, relay, probe] of [
-          ['database', databaseRelay, ask],
-          ['authorization engine', engineRelay, staffAsk],
+          ['database, storefront client', databaseRelay, ask],
+          ['database, staff', databaseRelay, staffAsk],
+          ['authorization engine, staff', engineRelay, staffAsk],
         ] as const) {
           const down = yield* relay.cut.pipe(Effect.andThen(probe), Effect.ensuring(relay.restore));
           expect(down.status, `${dependency}: ${down.text}`).toBe(503);

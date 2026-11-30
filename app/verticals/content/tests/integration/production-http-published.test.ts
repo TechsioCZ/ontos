@@ -17,7 +17,7 @@ import type { PublishedTenant } from '../support/published.fixture.ts';
 /*
  * The published read of #1460 over the module's production HTTP assembly with real SpiceDB decisions and native
  * PostgreSQL, asked by the storefront client and by staff. Storefront Registry is not called: its production adapter
- * confirms nothing (D23-G13), so a Storefront context is only proved to answer unavailable.
+ * confirms nothing, so a Storefront context is only proved to answer unavailable.
  */
 
 const sha256 = (value: string) => createHash('sha256').update(value, 'utf-8').digest('hex');
@@ -300,7 +300,7 @@ describe('the published read over the production HTTP assembly', () => {
         );
         expect(refused.filter(({ text: body }) => body.includes('Channel text'))).toEqual([]);
 
-        // D23-G13: no Storefront can be confirmed, which is a retryable failure and no empty answer.
+        // No Storefront can be confirmed, which is a retryable failure and no empty answer.
         const storefront = { channel: 'B2C', storefrontAppId: 'shop-cz' };
         const unverified = yield* answers([
           askPublished({ ...asked('about-us'), context: storefront }, editor),

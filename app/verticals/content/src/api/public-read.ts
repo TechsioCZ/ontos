@@ -32,7 +32,7 @@ export interface AdmittedContext {
  * Which context may be answered, decided before anything is looked up, so a refusal is the same for existing and
  * missing targets.
  *
- * The machine client's credential is bound to a Tenant only, so it is admitted for the Tenant context alone (D23-G16).
+ * The machine client's credential is bound to a Tenant only, so it is admitted for the Tenant context alone.
  * A Storefront context is answered only while its owner confirms it, asked with no transaction open; the answer is
  * what the resolution rules take, and an owner that cannot answer is a retryable failure and never an empty one.
  */
