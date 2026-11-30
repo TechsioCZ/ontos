@@ -1,10 +1,15 @@
 import type { MessageHandoffResult } from '@app/communications-contracts/message-handoff';
-import type { BindResult, PreparedSubmission } from '@app/communications-contracts/prepared-submission';
+import type {
+  BindResult,
+  MessageTransport,
+  PreparedSubmission,
+} from '@app/communications-contracts/prepared-submission';
 import { OntosModuleIdSchema } from '@app/core-runtime/modules/manifest';
 import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import { Cause, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { HttpClientError } from 'effect/http';
 
 import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import type { CommunicationDecisionRequest } from '../../src/domain/catalog/decision-request.ts';
@@ -46,6 +51,8 @@ import {
 import type { ProviderEvidenceCase, ReleaseScript } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld, requestFor, templateBase } from '../support/intake-world.ts';
 import { attemptsOf, stepWith, stopsOf } from '../support/recovery-world.ts';
+import { providerAnswering, resendAdapter, senderOf, sentText, variablesOf } from '../support/resend-adapter-world.ts';
+import type { ProviderSide } from '../support/resend-adapter-world.ts';
 import { adminOne, fictionalDraft } from '../support/template-fixtures.ts';
 
 /**
@@ -57,10 +64,11 @@ import { adminOne, fictionalDraft } from '../support/template-fixtures.ts';
  * every Communications and Core table, every log line of every level, every span and the process output is scanned for each
  * canary in any letter case and encoding (`diagnostics-scan.test.ts` shows what that search finds).
  *
- * LABELLED doubles: the owners, the protected release and the Messaging Adapter. Communications' REAL adapters of Portal Auth's
- * source and release Reads also run here, over a scripted transport that dies or answers what throws (#1632, #1633). All copy
- * and values are fictional. It shows what Communications and Core keep, never what a real adapter or its HTTP client records
- * (plan 06).
+ * LABELLED doubles: the owners, the protected release and, in most cases, the Messaging Adapter. The REAL Messaging Adapter
+ * with its Resend transport runs the `realAdapter` cases over a TEST DOUBLE of the provider's HTTP side, so its logs, spans
+ * and stored answers are scanned too (design 2.6). Communications' REAL adapters of Portal Auth's source and release Reads
+ * also run here, over a scripted transport that dies or answers what throws (#1632, #1633). All copy and values are
+ * fictional.
  */
 
 const SLOT = 'one_time_code';
@@ -70,6 +78,7 @@ const LINK_VALUE = 'https://portal.example.test/reset?token=LEAK-RESET-TOKEN&flo
 const COMPANY = 'LEAK-PERSONAL-SUBJECT';
 const EXCEPTION = 'LEAK-EXCEPTION-TEXT';
 const RAW = 'LEAK-RAW-PROVIDER-PAYLOAD';
+const CREDENTIAL = 're_LEAK-PROVIDER-CREDENTIAL';
 /** Anything protected: a canary of this suite or the original address. */
 const PROTECTED = ['LEAK-', 'puvodni@'];
 
@@ -191,6 +200,42 @@ const adapter = (
   return { bound: [], calls, layer };
 };
 
+/** The bound handle, noting each message it is asked to submit. */
+const noting = (bound: BindResult, message: PreparedSubmission, calls: PreparedSubmission[]): BindResult =>
+  bound.kind === 'BOUND'
+    ? {
+        ...bound,
+        submit: (call) =>
+          Effect.suspend(() => {
+            calls.push(message);
+            return bound.submit(call);
+          }),
+      }
+    : bound;
+
+const recording = (handle: MessageTransport, calls: PreparedSubmission[]): MessageTransport => ({
+  bind: (message) => handle.bind(message).pipe(Effect.map((bound) => noting(bound, message, calls))),
+});
+
+/**
+ * The REAL Messaging Adapter of the case's Tenant over a double of the provider's HTTP side. `calls` records what the
+ * adapter was asked to submit and `received` the request bodies that reached the double.
+ */
+const realAdapter = (tenantId: string, provider: (held: string) => ProviderSide) => {
+  const calls: PreparedSubmission[] = [];
+  const received: string[] = [];
+  const http = resendAdapter((request) => {
+    const held = `${RAW} ${sentText(request)}`;
+    received.push(held);
+    return provider(held)(request);
+  });
+  const layer = Layer.effect(
+    MessageHandoff,
+    MessageHandoff.pipe(Effect.map((handle) => recording(handle, calls))),
+  ).pipe(Layer.provide(http.deployed(variablesOf(senderOf(tenantId, { apiKey: CREDENTIAL })))));
+  return { bound: [], calls, layer, received };
+};
+
 const answering = (outcome: ProviderEvidenceCase) => (message: PreparedSubmission) =>
   Effect.succeed(handoffResultOf(message, outcome));
 const accepted = { kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: 'ref-1' } as const;
@@ -217,6 +262,8 @@ interface Case {
   readonly name: string;
   /** An owner that replaces the world's own for the delivery. */
   readonly owner?: Layer.Layer<never>;
+  /** The provider side of the REAL adapter, which then replaces the double; `held` is what it received. */
+  readonly realAdapter?: (held: string) => ProviderSide;
   readonly stops?: readonly string[];
 }
 
@@ -562,6 +609,43 @@ const cases = (): readonly Case[] => [
     ...heldUnavailable,
   },
   {
+    attempts: [['ACCEPTED']],
+    calls: 1,
+    delivery: 'done',
+    name: 'the real adapter: an acceptance whose id is the address',
+    realAdapter: () => providerAnswering(200, { id: ORIGINAL_ADDRESS }),
+  },
+  {
+    attempts: [['UNAVAILABLE', 'provider_unavailable']],
+    calls: 1,
+    delivery: 'done',
+    name: 'the real adapter: a conflict that quotes the request',
+    realAdapter: (held) => providerAnswering(409, { message: held, name: 'invalid_idempotent_request' }),
+  },
+  {
+    attempts: [['REJECTED', 'provider_rejected']],
+    calls: 1,
+    delivery: 'done',
+    name: 'the real adapter: a refusal that quotes the request',
+    realAdapter: (held) => providerAnswering(422, { message: held, name: 'validation_error' }),
+  },
+  {
+    logged: 'PROVIDER_SUBMISSION_DEFECT',
+    name: 'the real adapter: an HTTP client that dies with the request',
+    realAdapter: (held) => () => Effect.die(broken(held)),
+    ...lostCall,
+  },
+  {
+    name: 'the real adapter: a lost connection that quotes the request',
+    realAdapter: (held) => (request) =>
+      Effect.fail(
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({ cause: broken(held), request }),
+        }),
+      ),
+    ...lostCall,
+  },
+  {
     adapter: adapter(answering(accepted)),
     attempts: [['PREPARED']],
     calls: 1,
@@ -586,7 +670,8 @@ const storedAnswer = ({ evidence, state }: Effect.Success<ReturnType<typeof atte
 const deliver = Effect.fn('ProtectedEvidenceCanary.deliver')(function* deliver(core: CoreWorld, one: Case) {
   const { intentId, outboxMessageId, requestId, tenantId, world } = yield* decidedTenant(core, one.document === true);
   one.arrange?.(world);
-  const transport = one.adapter ?? adapter(answering(accepted));
+  const real = one.realAdapter === undefined ? undefined : realAdapter(tenantId, one.realAdapter);
+  const transport = real ?? one.adapter ?? adapter(answering(accepted));
   const ports = Layer.mergeAll(world.portsFor(world.types), transport.layer, NodeCrypto.layer);
   const composed = one.owner === undefined ? ports : Layer.provideMerge(one.owner, ports);
   let status = 'pending';
@@ -606,6 +691,7 @@ const deliver = Effect.fn('ProtectedEvidenceCanary.deliver')(function* deliver(c
     attempts,
     delivery: status,
     identities: [tenantId, intentId, yield* attemptIdOf(intentId, 1)],
+    received: real?.received,
     sent: transport.calls,
     shown: [history, ...serialized],
     stopCauses: [...new Set(causes)],
@@ -659,6 +745,14 @@ describe('no address, token or personalized content reaches ordinary evidence (#
                 expect(contentOf(message)).toContain(LINK_VALUE);
                 expect(message.documents.map(({ form }) => form)).toEqual(one.document === true ? ['LINK'] : []);
               }
+              // the premise of a real adapter case: the message and its release really reached the provider side
+              if (left.received !== undefined) {
+                expect([one.name, left.received.length]).toEqual([one.name, one.calls]);
+                for (const held of left.received) {
+                  expect(held).toContain(ORIGINAL_ADDRESS);
+                  expect(held).toContain(SLOT_VALUE);
+                }
+              }
               const { logged } = one;
               if (logged !== undefined) {
                 const lines = seen.logs.slice(logsBefore).filter((line) => line.includes(logged));
@@ -710,6 +804,8 @@ describe('no address, token or personalized content reaches ordinary evidence (#
         ).toEqual([]);
         expect(leaksIn(PROTECTED, seen.logs)).toEqual([]);
         expect(leaksIn(PROTECTED, seen.spans)).toEqual([]);
+        // the provider call is made without the client's own span, which would record its URL and idempotency key
+        expect(seen.spans.filter((line) => line.startsWith('http.client'))).toEqual([]);
         expect(leaksIn(PROTECTED, seen.output)).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
     { timeout: 300_000 },
