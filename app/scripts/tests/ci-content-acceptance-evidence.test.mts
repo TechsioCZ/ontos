@@ -19,6 +19,7 @@ const CASES = [
   'C4-08a ',
   'C4-09 ',
   'C4-10 and C4-11 ',
+  'Published clients: ',
   'Outage: ',
 ];
 
@@ -42,9 +43,15 @@ const run = (results: readonly (readonly [string, string])[]): RunInput => {
   };
 };
 const everyCase = (result = 'pass') => CASES.map((name) => [name, result] as const);
+const COMMIT = 'a'.repeat(40);
+const builtFrom = (...revisions: readonly (string | null)[]) => ({
+  commit: COMMIT,
+  compiledServers: revisions.map((sourceRevision) => ({ sourceRevision })),
+});
+const evidenceOf = (runs: readonly RunInput[]) => contentAcceptanceEvidence(runs, builtFrom(COMMIT, COMMIT));
 
 it('passes only when every executed case of the matrix ran and passed', () => {
-  const evidence = contentAcceptanceEvidence([run(everyCase())]);
+  const evidence = evidenceOf([run(everyCase())]);
   expect(evidence.status).toBe('PASS');
   // The cases this suite cannot execute stay listed, and never as passed.
   const unexecuted = evidence.cases.filter((entry) => 'reason' in entry);
@@ -56,10 +63,17 @@ it('never passes a case that is missing, skipped or failed', () => {
   const missing = everyCase().filter(([name]) => name !== ALLOW_LIST_CASE);
   const skipped = everyCase().map(([name, result]) => [name, name === ALLOW_LIST_CASE ? 'skip' : result] as const);
   for (const results of [missing, skipped]) {
-    const evidence = contentAcceptanceEvidence([run(results)]);
+    const evidence = evidenceOf([run(results)]);
     expect(evidence.status).toBe(NOT_VERIFIED);
     expect(evidence.cases).toContainEqual(expect.objectContaining({ caseId: 'C4-07', status: NOT_VERIFIED }));
   }
-  expect(contentAcceptanceEvidence([run(everyCase('fail'))]).status).toBe('FAIL');
-  expect(contentAcceptanceEvidence([]).status).toBe(NOT_VERIFIED);
+  expect(evidenceOf([run(everyCase('fail'))]).status).toBe('FAIL');
+  expect(evidenceOf([]).status).toBe(NOT_VERIFIED);
+});
+
+it('never passes a run whose compiled servers were not built from the recorded commit', () => {
+  const runs = [run(everyCase())];
+  for (const builds of [builtFrom(COMMIT, 'b'.repeat(40)), builtFrom(null, COMMIT), builtFrom()]) {
+    expect(contentAcceptanceEvidence(runs, builds).status).toBe(NOT_VERIFIED);
+  }
 });

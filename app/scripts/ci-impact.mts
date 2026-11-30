@@ -408,6 +408,11 @@ export const planCiChecks = (input: {
           'packages/core-runtime',
           'verticals/content',
           'verticals/privacy',
+          // Their published deployment documents are part of the composition the suite seals.
+          'verticals/commerce-customer-context',
+          'verticals/communications',
+          'verticals/party-registry',
+          'verticals/symmy-integration',
         ].some((directory) => affectedDirectories.has(directory));
       }
       if (task.startsWith('whole:')) {

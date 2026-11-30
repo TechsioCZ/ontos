@@ -71,7 +71,7 @@
     "local:initialize": "node ./scripts/initialize-local-development.mts",
     "local:enrol-integrity": "node ./scripts/enrol-local-integrity-principal.mts",
     "test:unit": "pnpm -r --no-sort --if-present run test:unit && pnpm -r --no-sort --if-present run test:component && pnpm --filter @app/shared-contracts test:types",
-    "test:integration": "rstest --project integration --pool.maxWorkers 1 && pnpm -r --no-sort --workspace-concurrency 1 --if-present run test:integration --pool.maxWorkers 1",
+    "test:integration": "rstest --project integration --pool.maxWorkers 1 --exclude scripts/integration/content-acceptance.test.mts && pnpm -r --no-sort --workspace-concurrency 1 --if-present run test:integration --pool.maxWorkers 1",
     "test:scripts": "rstest --project scripts --pool.maxWorkers 4",
     "test:scripts:timings": "rstest --project scripts --pool.maxWorkers 1 --reporters verbose",
     "test:lint-rules": "rstest --project lint-rules",

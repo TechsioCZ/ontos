@@ -22,22 +22,27 @@ const EXECUTED_CASES = [
   { caseId: 'C4-08 (a)', name: 'C4-08a ' },
   { caseId: 'C4-09', name: 'C4-09 ' },
   { caseId: 'C4-10 and C4-11 (D23 share)', name: 'C4-10 and C4-11 ' },
+  { caseId: 'Published clients', name: 'Published clients: ' },
   { caseId: 'Content read unavailable', name: 'Outage: ' },
 ] as const;
 
 const NOT_EXECUTED_CASES = [
   {
     caseId: 'C4-03 (Storefront targets)',
-    reason: 'D23-G13: the Storefront Registry read admits no Content caller; the suite shows the refusal only',
+    reason: 'The Storefront Registry read admits no Content caller yet; the suite shows the refusal only',
     status: 'BLOCKED_UPSTREAM',
   },
   { caseId: 'C4-06 (filtered customer result)', reason: 'D24 #1422', status: 'BLOCKED_UPSTREAM' },
   {
     caseId: 'C4-08 (b)',
-    reason: 'D23-G04: Core Media asset-current admits no Content caller',
+    reason: 'Core Media asset-current admits no Content caller yet',
     status: 'BLOCKED_UPSTREAM',
   },
-  { caseId: 'C4-08 (c)', reason: 'D23-G04 and a real object store provider; Core Media', status: 'BLOCKED_UPSTREAM' },
+  {
+    caseId: 'C4-08 (c)',
+    reason: 'Needs the Content read of C4-08 (b) and a real object store provider; Core Media',
+    status: 'BLOCKED_UPSTREAM',
+  },
   { caseId: 'C4-08 (d)', reason: 'D25 #1574/#1577 own public delivery', status: 'NOT_RUN' },
   {
     caseId: 'C4-11 (product price and availability)',
@@ -58,7 +63,13 @@ const verdictOf = (failed: boolean, passed: boolean): Verdict => {
   return passed ? PASS : NOT_VERIFIED;
 };
 
-export const contentAcceptanceEvidence = (runs: readonly RunInput[]) => {
+/** The commit a run records, and the commit each compiled server it ran says it was built from. */
+interface Builds {
+  readonly commit: string;
+  readonly compiledServers: readonly { readonly sourceRevision: string | null }[];
+}
+
+export const contentAcceptanceEvidence = (runs: readonly RunInput[], { commit, compiledServers }: Builds) => {
   const evidence = coreMediaEvidence(runs);
   const tests = evidence.runs.flatMap((run) => run.files.flatMap((file) => file.tests));
   const executed = EXECUTED_CASES.map(({ caseId, name }) => {
@@ -69,9 +80,12 @@ export const contentAcceptanceEvidence = (runs: readonly RunInput[]) => {
     );
     return { caseId, status, tests: cases };
   });
+  // A server of another or unreadable revision proves nothing about the recorded commit.
+  const builtFromCommit =
+    compiledServers.length > 0 && compiledServers.every(({ sourceRevision }) => sourceRevision === commit);
   const status = verdictOf(
     evidence.status === FAIL || executed.some((entry) => entry.status === FAIL),
-    evidence.status === PASS && executed.every((entry) => entry.status === PASS),
+    builtFromCommit && evidence.status === PASS && executed.every((entry) => entry.status === PASS),
   );
   return { cases: [...executed, ...NOT_EXECUTED_CASES], status, totals: evidence.totals };
 };
@@ -104,10 +118,11 @@ const cli = Command.make(
   ({ commit, output, runs }) =>
     Effect.gen(function* writeEvidence() {
       const fs = yield* FileSystem.FileSystem;
-      const evidence = contentAcceptanceEvidence(yield* readRuns(runs));
+      const compiledServers = yield* builtFrom;
+      const evidence = contentAcceptanceEvidence(yield* readRuns(runs), { commit, compiledServers });
       const record = {
         commit,
-        compiledServers: yield* builtFrom,
+        compiledServers,
         environment: {
           fixtures:
             'Tenants, Principals, bindings, grants and module states are seeded; the Application Composition is sealed from the published deployment documents; the one Outbox consumer is the suite’s reference consumer; the object store is configured and never contacted, so no file byte is stored.',

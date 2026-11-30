@@ -2425,7 +2425,7 @@ it('covers every integration file exactly once across the owner rows', () => {
   const { scripts } = readRootScripts();
   // The rows run exactly what the root script runs, split by file.
   expect(scripts['test:integration']).toBe(
-    'rstest --project integration --pool.maxWorkers 1 && pnpm -r --no-sort --workspace-concurrency 1 --if-present run test:integration --pool.maxWorkers 1',
+    'rstest --project integration --pool.maxWorkers 1 --exclude scripts/integration/content-acceptance.test.mts && pnpm -r --no-sort --workspace-concurrency 1 --if-present run test:integration --pool.maxWorkers 1',
   );
   const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
   expect(new Set(tasks).size).toBe(tasks.length);
