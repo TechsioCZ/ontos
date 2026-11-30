@@ -7,12 +7,13 @@ Related: [roll-ups and per-issue verdicts](rollups.md), [downstream handoff](han
 
 ## Pinned revision and limits of this evidence
 
-- Branch `feat/d24-commerce-storefront-api`, last code commit `cf99765a64`, rebased onto
+- Branch `feat/d24-commerce-storefront-api`, last code commit `541cbf6211`, rebased onto
   `origin/main` at `c1d2d0440c` on 29 November 2026. No upstream, pull request, CI run or deployment.
   There is **no deployment snapshot**.
 - The matrix rows were written over several revisions. "Final tree runs" at the end of the run
-  sections states what was repeated on the last code commit; rows resting on other tests keep their
-  earlier run.
+  sections states what was repeated on `cf99765a64`, and
+  [the latency section](#anonymous-product-list-latency-30-november-2026) what was repeated on
+  `541cbf6211`; rows resting on other tests keep their earlier run.
 - Integration results are local developer runs whose logs are not committed. They were read, not
   repeated, while writing this document.
 - The composed test is not a deployed environment. Shell runs in-process with a staff-authentication
@@ -156,6 +157,61 @@ not committed.
   repository; one module entrypoint test failed under load and passes alone.
 - Not run: the full `test:integration`, `pnpm build`, CI, any deployment or load test.
 
+### Anonymous Product list latency, 30 November 2026
+
+Code commits `378f9f10f8` and `541cbf6211`, local developer runs; logs are not committed.
+
+- The list now has Catalog assess only the Products Assortment names, as far as the page needs them
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)), and
+  Assortment repeats its three owner reads at the same time. No permission, visibility decision,
+  revalidation, Decision Evidence or cache rule changed. Core records a data access event per admitted
+  read as before, so a list request records more of them, and the one of the candidate read counts
+  Product ids that were not yet assessed. Catalog's list read changed its request and answer; the
+  public routes did not.
+- Machine: one developer machine, 10 processors, PostgreSQL 18 and an in-memory SpiceDB in Docker,
+  Node 26. The composed test processes (Shell in the test process, edge and owners as built
+  processes) with a temporary, uncommitted probe. 60 active Catalog-ready Products with one Variant
+  each, one ALLOW rule, one Product DENY and one Category DENY, both within the first 25 Products.
+  Other work ran on the machine throughout.
+- Comparison with other containers idle and load average between 5 and 12. Milliseconds, median with
+  the range in brackets. "Before" is `c94dab3eb7` with a 60 s list deadline, so no scan was cut short;
+  "after" is `541cbf6211` with the 10 s local deadline.
+
+  | Request                | Before (6 repeats) | After (10 repeats) |
+  | ---------------------- | ------------------ | ------------------ |
+  | Default page (24)      | 6529 (6453–6793)   | 1304 (1270–1818)   |
+  | `limit=20`             | 3361 (3274–3483)   | 1438 (1325–1577)   |
+  | `limit=50`             | 8789 (7666–9588)   | 3195 (3058–3902)   |
+  | Detail                 | 870 (828–930)      | 635 (589–878)      |
+  | First request, default | 9083               | 2250               |
+  | Second, `limit=50`     | 10205              | 3647               |
+
+  "First request" is the first one to freshly started edge and owner processes, once. Three further
+  after runs under load averages of 7 to 25 had default page medians of 1368 to 1599 ms.
+
+- One default request runs 6361 SQL statements across all processes instead of 12047, and Catalog
+  assesses 25 Products instead of 50.
+- Where a warm default page spends its 1.3 s: the edge's storefront check 65 ms, Catalog candidate
+  ids 55 ms, the Assortment listing 370 ms (six delegated owner reads, three of them together), and
+  five concurrent Catalog summary calls 740 ms. Each owner call costs about 20 ms for its Shell
+  delegation. Catalog needs about 200 SQL statements, one after another, to assess one Product: the
+  Current basis is read and read again, and its parts re-read themselves, by design.
+- Concurrent default requests, all answered 200 with a 60 s deadline: 4 at once finished in 3.7 s
+  (before 10.4 to 13.1 s), 8 at once in 7.1 to 7.8 s (before 13.9 to 14.0 s). One list request now
+  holds up to five Catalog connections of that process's pool of ten; further reads wait for one.
+- **The deadline is still reachable under load.** With a load average above 40 from other work, the
+  default page took 2.6 to 9.6 s and 8 of 10 `limit=50` requests were 504. Before the change, at a
+  load average near 20 and the 10 s deadline, 5 of 8 default requests were 504.
+- Production mode without instrumentation in the owner processes was not faster. The
+  Shell ran inside the test process, and PostgreSQL behind Docker's port forwarding (about 0.4 ms a
+  round trip); a deployment has its own values for both.
+- Passed: composed edge 1/1; edge (103), Assortment (217), Catalog (1833) and Catalog customer
+  contract (5) unit tests; Assortment integration 19/19; Catalog customer reads integration 1/1; local
+  environment script tests; the full `pnpm check`.
+- Not run: the full `test:unit`, `test:scripts` and `test:integration`, database checks (no database
+  change), `pnpm build`, CI, any deployment or load test.
+- A local `.env` that states `products.list` `maxOwnerAttempts` below 49 now answers every route 503.
+
 ## Matrix
 
 ### Identity and context
@@ -233,6 +289,6 @@ asserts: the owner gate refuses before their Read.
 | H4 E2E report           | This document; no committed run output, so expected/observed evidence per route is incomplete.                                       |
 | H5 Dependencies         | Owner gates above and [blocked scope](handoff.md#blocked-scope).                                                                     |
 | H6 Deployment snapshot  | Missing.                                                                                                                             |
-| H7 Cache/load/privacy   | No edge cache, `no-store`. No measurements, load limits unproven, no retention or diagnostic-access inventory.                       |
+| H7 Cache/load/privacy   | No edge cache, `no-store`. Local latency figures only; load limits unproven, no retention or diagnostic-access inventory.            |
 | H8 Handoff              | [Handoff](handoff.md); not yet linked from #1427.                                                                                    |
 | H9 Completion gate      | **Not met.**                                                                                                                         |

@@ -71,8 +71,8 @@ references; `pnpm env:local:ensure` writes local defaults.
   dropped before authentication whatever the value says.
 
   A missing or incomplete value answers every route 503. `maxOwnerAttempts` is at least the route's
-  declared owner calls, and for `products.list`, which repeats two of them while it fills a page, at
-  least 17 (the registry call and 8 candidate pages of 2 calls). A smaller value also answers every
+  declared owner calls, and for `products.list`, which repeats them while it fills a page, at
+  least 49 (the registry call and 4 candidate pages of 12 calls). A smaller value also answers every
   route 503. An existing value with a smaller number must be raised **before or with** the release; a
   local `.env` keeps its old value until you change it. Set numbers from measurement; `pnpm env:local:ensure` writes local ones.
 

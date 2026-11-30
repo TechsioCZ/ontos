@@ -425,11 +425,15 @@ language is substituted.
 - **Identifiers.** `productId` and `marketId` are lower-case UUIDs with a UUID version and variant, as
   Catalog and Assortment define them. Anything else is 400 `REQUEST_INVALID` before any owner is
   asked about a Product.
-- **List**: Catalog pages of up to 25 candidates (`customer-product-page`: active, Catalog-ready
-  Products only), each followed by one Assortment listing answer; only the ids Assortment names are
-  projected. The candidate page size does not depend on `limit`. Assortment is asked even when a
-  Catalog page lists nothing, so a refused Market or missing visibility configuration never depends on
-  the page's content. All candidate pages of one request must be decided for one Market.
+- **List**: one candidate page is 50 Product ids from Catalog (`customer-product-page`, view
+  `CANDIDATES`: ACTIVE Products, not yet assessed), one Assortment listing answer for all of them, and
+  Catalog summaries (view `SUMMARIES`, which assesses and lists only Catalog-ready Products) of the ids
+  Assortment names, and no others. The edge asks for summaries in batches of 5, at most 5 at a time,
+  until the page holds one Product more than it lists or the candidate page has no disclosable id
+  left. The candidate page size does not depend on `limit`. Assortment is asked even when Catalog has
+  no candidate, so a refused Market or missing visibility configuration never depends on the page's
+  content. All candidate pages of one request must be decided for one Market. A candidate id never
+  leaves the edge unless it is listed.
 - **Detail**: Assortment first (`storefront-product-visibility`), Catalog only for a disclosable
   Product. A hidden, absent, draft or retired Product answers the same 404
   `PRODUCT_NOT_FOUND_OR_VISIBLE`.
@@ -441,28 +445,35 @@ language is substituted.
   the next one is read, which then lists nothing.
 - **No total and no completeness.** The list states `listing: "NOT_EXHAUSTIVE"` on every page and
   never a total or an omitted count.
-- **Scan budget.** One request examines at most 8 candidate pages (200 candidates; fewer when Catalog
-  ends a page early), and starts a further one only when a page lasting as long as the last would end
-  within three quarters of the route deadline, counted from the start of the request. The first page is
-  always examined, so a traversal moves on. A later page slower than predicted can still time out the
-  request, and an owner failure on any examined page answers the whole request with that failure. When the budget ends while Catalog still has
-  candidates and no further visible Product was found, the page lists what it found, possibly
-  nothing, and carries `nextCursor` after the last candidate examined; the next page may list nothing
-  and end.
-- **Cost and deadline.** Catalog assesses every candidate, so one request costs up to 8 Catalog and 8
-  Assortment reads, and the route's `maxOwnerAttempts` must be at least 17. Measured locally on one
-  developer machine with Catalog-ready Products and the 10 s local deadline: a default page (one
-  candidate page) answered in 4.2 to 5.0 s, and `limit=50` returned 50 Products with a cursor in 6.1
-  to 6.9 s. This is not load evidence, and the default page is close to half that deadline.
+- **Scan budget.** One request examines at most 4 candidate pages (200 candidates), and starts a
+  further one only when a page lasting as long as the last would end within three quarters of the route
+  deadline, counted from the start of the request. The first page is always examined, so a traversal
+  moves on. A later page slower than predicted can still time out the request, and an owner failure on
+  any examined page answers the whole request with that failure. Catalog may end a summary answer early
+  when a request's assessment budget is spent; the candidate page then ends at the last Product Catalog
+  examined and counts as one. When the budget ends while Catalog still has candidates and no further
+  Product to list was found, the page lists what it found, possibly nothing, and carries `nextCursor`
+  after the last candidate examined; the next page may list nothing and end.
+- **Cost and deadline.** A candidate page costs one Catalog candidate read, one Assortment listing and
+  one Catalog summary read per 5 disclosable Products asked about; `maxOwnerAttempts` of
+  `products.list` must be at least 49 (the registry call, and 4 pages of 12 calls). A default page over
+  a mostly visible Catalog makes 8 calls. Catalog's assessment of one Product is the dominant cost
+  (about 200 SQL statements, one at a time on one connection), and concurrent batches share one Catalog
+  process: the 25 summaries of a default page took about 0.75 s of its 1.3 s on the machine measured. Figures and machine
+  conditions are in the
+  [D24 evidence](../evidence/1412/acceptance.md#anonymous-product-list-latency-30-november-2026).
+  They are not load evidence, and concurrent visitors compete for the same Catalog processor and
+  database connections.
 - **What the budget still reveals.** Such a page (fewer than `limit` Products with a `nextCursor`, or
-  a full one with nothing visible behind it) shows that the candidates examined held no more visible
+  a full one with nothing visible behind it) shows that the candidates examined held no more listed
   Products than it lists. When the page budget ended it, that bounds from below how many candidates
   in that stretch are not listed, never which or why: hidden, not Catalog-ready and undecided ones
   are not told apart. The time bound can end a scan with no hidden candidate at all (slow owners or a
-  large `limit`), so a short page alone is not proof of hidden Products. Response time also grows
-  with the candidate pages read. This is bounded, not eliminated. While every request finds
-  `limit + 1` visible Products or the end of the candidates within its budget, page shape is that of a
-  Catalog holding only the visible Products.
+  large `limit`), so a short page alone is not proof of hidden Products. Response time grows with the
+  candidate pages read and the disclosable Products assessed; a hidden Product is not assessed by
+  Catalog. This is bounded, not eliminated. While every request finds `limit + 1` Products to list or
+  the end of the candidates within its budget, page shape is that of a Catalog holding only those
+  Products.
 - **Cursor.** Its position is a Product id: the last listed one, or the last candidate examined, which
   may be a Product the visitor may not see. The edge never passes it through: it is sealed with
   AES-256-GCM under
@@ -492,9 +503,11 @@ with its fence generation in one snapshot, classifies the Products with Catalog,
 what survives final revalidation of all of those, with one bounded retry.
 
 Neither Assortment's policy read nor Catalog's classification read locks, so anonymous traffic cannot
-hold back a staff change. Assortment reads again before publishing and discards an attempt whose
-generation or rules differ; Catalog compares its fence revision before and after its facts. A change
-that commits after that final read belongs to later requests.
+hold back a staff change. Assortment asks Storefront Registry, Market Catalog and Catalog again, at
+the same time, after every Product is decided; then it reads its policy again in the publishing
+transaction and discards an attempt whose generation or rules differ. Catalog compares its fence
+revision before and after its facts. A change that commits after that final read belongs to later
+requests, which includes the Catalog summaries a list request reads afterwards.
 
 The request's applicable rules are materialized and proved once and shared by all its Products. The
 proof identifies the browse context, the rules and the fence generation, not the request time.
@@ -513,7 +526,8 @@ proof identifies the browse context, the rules and the fence generation, not the
   decision), and how often or how recently the same facts were decided. Growth follows Products,
   contexts and fact changes, not request count. This bounds the Assortment ledger only: Core still
   writes its own `core.data_access_events` row for every admitted read, so those grow per request,
-  and a list request makes at least two admitted reads per candidate page.
+  and a list request makes at least two admitted reads per candidate page and one more per summary
+  batch.
 - Anything that concerns the whole request fails it as unavailable: an owner outage, no applicable
   SHARED VISIBILITY rule, an unprovable classification while a CATEGORY rule applies, or facts that
   keep changing.

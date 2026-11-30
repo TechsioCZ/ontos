@@ -85,7 +85,7 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `ONTOS_STOREFRONT_ROUTE_LIMITS`, with an entry for **every declared** route, mounted or not, and
    the new secret `ONTOS_STOREFRONT_CURSOR_KEY`. New route keys (`products.list`, `products.detail`)
    must be in the value before or with the release: a missing key stops every route. `products.list`
-   needs `maxOwnerAttempts` of at least 17, and its deadline also bounds its candidate scan
+   needs `maxOwnerAttempts` of at least 49, and its deadline also bounds its candidate scan
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
 5. For customer routes also set the Commerce Portal realm (`COMMERCE_PORTAL_AUTH_*`),
    `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` and `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`.
