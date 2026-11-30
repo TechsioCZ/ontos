@@ -490,9 +490,15 @@ const ownersStillCurrent = Effect.fn('StorefrontVisibility.ownersStillCurrent')(
   marketId: string | undefined,
   owners: AssortmentGuestBrowseFacts,
 ) {
-  const registry = applicationFacts(yield* currentApplication(context, storefront, operationTime));
-  const market = marketFacts(yield* resolveMarket(context, storefront, operationTime, marketId), storefront, marketId);
-  const answered = Option.all([registry, market]);
+  // Both facts were established before, so neither answer now decides whether the other is asked.
+  const [application, resolved] = yield* Effect.all(
+    [
+      currentApplication(context, storefront, operationTime),
+      resolveMarket(context, storefront, operationTime, marketId),
+    ],
+    { concurrency: 2 },
+  );
+  const answered = Option.all([applicationFacts(application), marketFacts(resolved, storefront, marketId)]);
   if (Option.isNone(answered)) {
     return false;
   }
@@ -655,12 +661,13 @@ const evaluateOnce = Effect.fn('StorefrontVisibility.evaluateOnce')(function* ev
   );
   const decided = decisions.flatMap(Option.toArray);
 
+  // Independent re-reads after every decision was made; all of them still precede the publishing transaction.
   const stillCurrent = yield* Effect.all(
     [
       ownersStillCurrent(context, storefront, operationTime, marketId, owners),
       classificationStillCurrent(context, classified.observation),
     ],
-    { concurrency: 1 },
+    { concurrency: 2 },
   );
   if (stillCurrent.includes(false)) {
     return Option.none<StorefrontVisibilityAnswer>();

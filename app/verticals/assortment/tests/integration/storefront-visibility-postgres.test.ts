@@ -374,6 +374,39 @@ const retriesOnce = (
     expect(yield* refusalOf(detail(fixture, changingAlways(change), id))).toBe('UNAVAILABLE');
   });
 
+/** Each revalidation call is answered only once all three are waiting, so asking them in turn would never end. */
+const answeringRevalidationTogether = (all: Deferred.Deferred<true>): VisibilityContextOptions => {
+  const world = ownerWorld();
+  const waiting = new Set<string>();
+  return {
+    onCall: (owner, previous) => {
+      const revalidates = owner === 'classification-verify' || (owner !== 'classification-observe' && previous === 1);
+      if (!revalidates) {
+        return Effect.void;
+      }
+      waiting.add(owner);
+      return (waiting.size === 3 ? Deferred.succeed(all, true) : Effect.void).pipe(
+        Effect.andThen(Deferred.await(all)),
+        Effect.asVoid,
+      );
+    },
+    world: () => world,
+  };
+};
+
+it.live('revalidates its three owner facts at once', () =>
+  Effect.scoped(
+    Effect.gen(function* concurrentRevalidation() {
+      const databases = yield* connections;
+      const fixture = guestVisibilityFixture(databases);
+      const id = productId();
+      yield* fixture.bind({ effect: 'ALLOW' });
+      const together = answeringRevalidationTogether(yield* Deferred.make<true>());
+      expect(yield* listing(fixture, together, [id])).toMatchObject({ disclosableProductIds: [id] });
+    }),
+  ),
+);
+
 it.live('discards an attempt whose proofs changed and publishes nothing it cannot revalidate', () =>
   Effect.scoped(
     Effect.gen(function* concurrentChange() {
