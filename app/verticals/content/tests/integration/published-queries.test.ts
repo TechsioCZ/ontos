@@ -105,6 +105,14 @@ const asked = (model: Model, expectedContentId?: string) => {
   };
 };
 
+/** The whole set as asked for the Tenant context. */
+const tenantSet = (model: Model) => ({
+  input: { context: {} },
+  predicateRef: 'p',
+  target: { kind: 'TENANT' as const },
+  tenantId: model.tenantId,
+});
+
 const place = (model: Model, blockId: string, variantId: string) => ({
   blockId,
   blockVariantRef: {
@@ -209,17 +217,7 @@ describe('the statements of the published reads', () => {
           yield* model.select({ choice: 'VARIANT', useKey: `listed-${index}`, variantId: block.variantId });
         }
         yield* model.select({ choice: 'VARIANT', useKey: 'listed-page', variantId: page.variantId });
-        const whole = yield* model.queried((services) =>
-          answerPublishedContentSet(
-            {
-              input: { context: {} },
-              predicateRef: 'p',
-              target: { kind: 'TENANT' },
-              tenantId: model.tenantId,
-            },
-            services,
-          ),
-        );
+        const whole = yield* model.queried((services) => answerPublishedContentSet(tenantSet(model), services));
         // Position twice, the rows, the page texts, their placed blocks and those texts.
         expect(whole.statements).toBe(6);
         expect(whole.value.entries).toHaveLength(7);
@@ -262,6 +260,41 @@ describe('the statements of the published reads', () => {
           answerPublishedContent(asked(model), overtakenBy(services, [editor.within(draft)])),
         );
         expect(drafted.value).toMatchObject({ outcome: 'PUBLISHED', title: 'Page' });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '1460-S11/R5 rebuilds a set page a publication overtook, and answers none while it keeps moving',
+    () =>
+      Effect.gen(function* overtakenPage() {
+        const model = yield* newModel();
+        const { editor, page } = yield* editedPage(model);
+        const set = (work: readonly Effect.Effect<void>[]) =>
+          model.queried((services) => answerPublishedContentSet(tenantSet(model), overtakenBy(services, work)));
+        const position = model.queried((services) => services.position()).pipe(Effect.map(({ value }) => value));
+
+        // The page, its entries and its proof all come from the moment after the publication.
+        const { value: once } = yield* set([editor.republishBlock]);
+        const published = yield* position;
+        expect(once.changePosition).toBe(published);
+        expect(once.completeness?.ownerRevision).toBe(`commerce.content.published:v1:position:${published}`);
+
+        const withdrawal = model.withdraw(page, 1).pipe(Effect.orDie, Effect.asVoid);
+        const { value: withdrawn } = yield* set([editor.within(withdrawal)]);
+        expect(withdrawn.entries).toMatchObject([{ outcome: 'SELECTED_WITHDRAWN' }]);
+        expect(withdrawn.changePosition).toBe(yield* position);
+        yield* model.publish(page, page.revisionId, 2);
+
+        const { value: moving } = yield* model.queried((services) =>
+          Effect.flip(
+            answerPublishedContentSet(
+              tenantSet(model),
+              overtakenBy(services, [editor.republishBlock, editor.republishBlock]),
+            ),
+          ),
+        );
+        expect(Schema.is(ReadHandlerUnavailable)(moving)).toBe(true);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

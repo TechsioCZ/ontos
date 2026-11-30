@@ -197,6 +197,65 @@ describe('the published set and change feed over the production HTTP assembly', 
   );
 
   it.live(
+    '1460-R4/R5 never splits one use key wrongly: every language and product of it is paged once, under its subject',
+    () =>
+      Effect.gen(function* oneUseKey() {
+        const content = yield* publishedTenant(makeContentApiRuntime);
+        const { changes, publishedVariant, select, set, tenantId } = content;
+        const product = (resourceId: string) => ({
+          moduleId: 'commerce.catalog',
+          resourceId,
+          resourceType: 'commerce.catalog.product',
+          tenantId,
+        });
+        const useKey = 'product-guide';
+        const first = product('00000000-0000-4000-8000-00000000000a');
+        const second = product('00000000-0000-4000-8000-00000000000b');
+        const guide = yield* publishedVariant(
+          'MARKETING_COPY',
+          text('Guide', { blockId: 'copy', headline: 'Guide', type: 'marketing' }),
+          { subject: first },
+        );
+        yield* select(guide, { subject: first, useKey });
+        yield* select('NONE', { language: 'de', subject: first, useKey });
+        yield* select('NONE', { subject: second, useKey });
+        yield* select('NONE', { language: 'de', subject: second, useKey });
+        yield* select('NONE', { useKey });
+        yield* select('NONE', { language: 'de', useKey });
+        const keys = [
+          { language: 'cs', use: { useKey } },
+          { language: 'de', use: { useKey } },
+          { language: 'cs', use: { subject: first, useKey } },
+          { language: 'de', use: { subject: first, useKey } },
+          { language: 'cs', use: { subject: second, useKey } },
+          { language: 'de', use: { subject: second, useKey } },
+        ];
+
+        const paged: unknown[] = [];
+        let cursor: PublishedContentSetCursor | undefined;
+        let finished = false;
+        while (!finished) {
+          const page = yield* set(cursor === undefined ? { context: {}, limit: 1 } : { context: {}, cursor, limit: 1 });
+          paged.push(...page.entries.map(({ language, use }) => ({ language, use })));
+          cursor = page.nextCursor;
+          finished = page.traversalFinished;
+          expect(paged.length).toBeLessThanOrEqual(keys.length);
+        }
+        expect(paged).toEqual(keys);
+        expect((yield* set({ context: {} })).entries).toContainEqual(
+          expect.objectContaining({ outcome: 'PUBLISHED', use: { subject: first, useKey } }),
+        );
+
+        // A change of a determination names the product it is about, so the entry it invalidates can be told apart.
+        const selected = (yield* changes({ after: 0, context: {} })).changes.flatMap((change) =>
+          change.kind === 'SELECTION_CHANGED' ? [{ language: change.language, use: change.use }] : [],
+        );
+        expect(selected).toEqual([keys[2], keys[3], keys[4], keys[5], keys[0], keys[1]]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
     '1460-R6 tells each context the changes that can concern it, as ids and keys, and passes the others',
     () =>
       Effect.gen(function* feed() {
