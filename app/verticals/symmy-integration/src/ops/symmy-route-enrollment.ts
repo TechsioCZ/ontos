@@ -57,6 +57,7 @@ import {
   categoryAssignmentOperation,
   provisionStockItemOperation,
   readinessOperations,
+  confirmGtinOperation,
   createProductOperation,
   createVariantOperation,
   updateProductOperation,
@@ -449,6 +450,10 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
         executor(createVariantOperation, { entityKind: 'VARIANT', reads: [catalogSourceProducts] }),
         executor(variantFactsOperation, { entityKind: 'VARIANT', reads: [catalogSourceProducts] }),
         executor(variantSkuOperation, { entityKind: 'VARIANT' }),
+        executor(confirmGtinOperation, {
+          entityKind: 'VARIANT',
+          reads: [catalogSourceProducts, read('commerce.catalog.api.gtin-current')],
+        }),
         executor(priceOperation, { entityKind: 'PRICE' }),
         shellRead(priceGroupModule, priceGroupAssociations.entrypointKey, 'optional'),
       ],

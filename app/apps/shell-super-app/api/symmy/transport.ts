@@ -292,7 +292,7 @@ export interface SymmyIngressDispatch {
   readonly submit: FixtureDispatch<
     FixtureSubmit,
     typeof SymmyFixtureJobIdSchema.Type,
-    SymmyIngressProblem | typeof symmyFixtureIntentConflictProblem
+    SymmyIngressProblem | typeof symmyFixtureIntentConflictProblem | Schema.SchemaError
   >;
 }
 
@@ -746,6 +746,7 @@ const handleSubmit = handle(SymmyFixtureAdmissionSchema, (ingress, input: Fixtur
         : Effect.void,
     ),
     Effect.map((jobId) => ({ jobId, status: 'queued' as const })),
+    Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
   ),
 );
 const handlePoll = handle(SymmyFixtureJobStatusSchema, (ingress, input: FixtureInput<FixturePoll>) =>
@@ -956,11 +957,16 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
       }),
     )
     .handle('productsBatch', ({ headers, payload }) =>
-      handleSubmit({
-        idempotencyKey: headers['idempotency-key'],
-        products: mapSymmyProductsBatchRequest(payload),
-        route: 'productsBatch',
-      }),
+      mapSymmyProductsBatchRequest(payload).pipe(
+        Effect.flatMap((products) =>
+          handleSubmit({
+            idempotencyKey: headers['idempotency-key'],
+            products,
+            route: 'productsBatch',
+          }),
+        ),
+        Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
+      ),
     ),
 );
 export const SymmyIngressSchemaErrorLive = HttpApiMiddleware.layerSchemaErrorTransform(SymmySchemaError, () =>

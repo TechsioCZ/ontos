@@ -1,4 +1,5 @@
 import { AssignSkuPayloadSchema } from '@app/catalog/api/assign-sku-action';
+import { ConfirmGtinPayloadSchema } from '@app/catalog/api/confirm-gtin-action';
 import { SetVariantLocalizedFactsPayloadSchema } from '@app/catalog/api/set-variant-localized-facts-action';
 import { ProductDescriptionSchema, ProductNameSchema } from '@app/catalog/domain/product';
 import { ProductCategoryRefSchema } from '@app/catalog/resources/product-category';
@@ -6,6 +7,7 @@ import { DefinePricePayloadSchema } from '@app/pricing/actions/define-price';
 import { Schema } from 'effect';
 
 import { SymmyPriceGroupRefSchema } from './symmy-price-batch.ts';
+import { SymmyGtinCandidateJsonSchema } from './symmy-gtin-candidate.ts';
 
 const price = DefinePricePayloadSchema.fields;
 const identity = price.identityKey.fields;
@@ -68,6 +70,12 @@ const SymmyProductPriceSchema = Schema.Struct({
 });
 
 const SymmyProductVariantSchema = Schema.Struct({
+  gtin: Schema.optionalKey(
+    Schema.Struct({
+      candidateJson: SymmyGtinCandidateJsonSchema,
+      effectiveAt: ConfirmGtinPayloadSchema.fields.effectiveAt,
+    }),
+  ),
   identifier: Schema.optionalKey(
     Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: identifierValue }),
   ),
@@ -112,6 +120,7 @@ interface SizedProduct {
   readonly lifecycle?: 'DRAFT' | 'ACTIVE' | 'RETIRED' | undefined;
   readonly localized?: readonly unknown[] | undefined;
   readonly variants: readonly {
+    readonly gtin?: unknown;
     readonly localized?: readonly unknown[] | undefined;
     readonly prices?: readonly unknown[] | undefined;
     readonly sku?: unknown;
@@ -131,8 +140,10 @@ export const symmyProductPlanSize = ({ categories, lifecycle, localized: product
   );
   const prices = variants.reduce((total, variant) => total + (variant.prices?.length ?? 0), 0);
   const skus = variants.filter((variant) => variant.sku !== undefined).length;
+  const gtins = variants.filter((variant) => variant.gtin !== undefined).length;
   const variantItems = variants.filter(
-    (variant, index) => index > 0 || (variant.localized?.length ?? 0) > 0 || variant.sku !== undefined,
+    (variant, index) =>
+      index > 0 || (variant.localized?.length ?? 0) > 0 || variant.sku !== undefined || variant.gtin !== undefined,
   ).length;
   return {
     effects:
@@ -142,6 +153,7 @@ export const symmyProductPlanSize = ({ categories, lifecycle, localized: product
       (variants.length - 1) +
       texts +
       skus +
+      gtins +
       prices,
     items: 1 + variantItems + prices,
   };
@@ -169,6 +181,7 @@ export const SymmyProductPlanSizeSchema = Schema.Array(
     localized: Schema.optionalKey(Schema.Array(Schema.Unknown)),
     variants: Schema.Array(
       Schema.Struct({
+        gtin: Schema.optionalKey(Schema.Unknown),
         localized: Schema.optionalKey(Schema.Array(Schema.Unknown)),
         prices: Schema.optionalKey(Schema.Array(Schema.Unknown)),
         sku: Schema.optionalKey(Schema.Unknown),

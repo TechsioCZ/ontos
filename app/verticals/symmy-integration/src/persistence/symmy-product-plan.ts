@@ -41,6 +41,11 @@ export const categoryAssignmentOperation = {
   moduleId: catalogModule,
   schemaVersion: '1',
 } as const;
+export const confirmGtinOperation = {
+  entrypointKey: 'commerce.catalog.confirm-gtin',
+  moduleId: catalogModule,
+  schemaVersion: '1',
+} as const;
 export const variantFactsOperation = {
   entrypointKey: 'commerce.catalog.set-variant-localized-facts',
   moduleId: catalogModule,
@@ -122,6 +127,9 @@ const catalogSource = (rows: SymmyProductRows, template: SymmyFixtureExecutionPl
     ...(further ? [enrolledItem(template, 'VARIANT', createVariantOperation)] : []),
     ...(texts ? [enrolledItem(template, 'VARIANT', variantFactsOperation)] : []),
     ...(skus ? [enrolledItem(template, 'VARIANT', variantSkuOperation)] : []),
+    ...(variants.some(({ gtin }) => gtin !== undefined)
+      ? [enrolledItem(template, 'VARIANT', confirmGtinOperation)]
+      : []),
   ];
   return Option.isSome(product) &&
     required.every((item) => Option.isSome(item) && sameSource(item.value.source, product.value.source))
@@ -382,13 +390,14 @@ const buildPriceItem = Effect.fn('SymmyProductPlan.price')(function* buildPriceI
 const buildVariantItem = (
   facts: Pick<ProductFacts<never>, 'enrollment' | 'index' | 'idempotencyKey'> & {
     readonly evidenceRefs: readonly [string, ...string[]];
+    readonly lifecycleDependency: { readonly effectKey: string; readonly itemKey: string } | undefined;
     readonly parent: { readonly effectKey: string; readonly itemKey: string };
     readonly position: number;
     readonly productRecord: string;
     readonly variant: PlannedVariant;
   },
 ) => {
-  const { enrollment, evidenceRefs, index, parent, position, productRecord, variant } = facts;
+  const { enrollment, evidenceRefs, index, lifecycleDependency, parent, position, productRecord, variant } = facts;
   const { mappingRevision, routeScope, source } = enrollment;
   const correlation = (recordId: string) => ({
     issuerId: source.issuerId,
@@ -467,13 +476,35 @@ const buildVariantItem = (
             operation: variantSkuOperation,
           },
         ];
+  const gtin =
+    variant.row.gtin === undefined
+      ? []
+      : [
+          {
+            dependsOn: [
+              ...(created ? [parent, variantCreateKey] : [parent]),
+              ...(lifecycleDependency === undefined ? [] : [lifecycleDependency]),
+            ],
+            effectKey: 'variant-gtin',
+            intent: {
+              _tag: 'CatalogProductDependentEffect',
+              parent,
+              request: {
+                _tag: 'ConfirmVariantGtin',
+                payload: { ...variant.row.gtin, attributionEvidenceRef: evidenceRefs[0], reason: SYMMY_PRODUCT_REASON },
+              },
+              ...present('variantParent', created ? own[0] : undefined),
+            },
+            operation: confirmGtinOperation,
+          },
+        ];
   return {
     created: own,
     item:
-      create.length + texts.length + sku.length === 0
+      create.length + texts.length + sku.length + gtin.length === 0
         ? Option.none()
         : Option.some({
-            effects: [...create, ...texts, ...sku],
+            effects: [...create, ...texts, ...sku, ...gtin],
             itemKey: `product-${index}-variant-${position}`,
             source: {
               entityKind: 'VARIANT',
@@ -509,6 +540,20 @@ const readinessIneligibleFor = (row: SymmyProductRow, policy: Enrollment['catalo
 
 const lifecycleUpdatesProduct = (lifecycle: SymmyProductRow['lifecycle']) =>
   lifecycle === 'ACTIVE' || lifecycle === 'RETIRED';
+
+const productLifecycleDependency = (
+  ready: Enrollment['catalogReadiness'],
+  updates: boolean,
+  itemKey: string,
+): Option.Option<{ readonly effectKey: string; readonly itemKey: string }> => {
+  if (ready !== undefined) {
+    return Option.some({ effectKey: 'readiness-activate', itemKey });
+  }
+  if (updates) {
+    return Option.some({ effectKey: productUpdateKey, itemKey });
+  }
+  return Option.none();
+};
 
 const categoryAssignmentEffects = (
   categories: SymmyProductRow['categories'],
@@ -579,13 +624,23 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   if (initial === undefined) {
     return Option.none();
   }
-  const variantItems = variants.map((variant, position) =>
-    buildVariantItem({ ...facts, enrollment, evidenceRefs, parent, position, productRecord, variant }),
-  );
   const productTexts = productTextEffects(row.localized, parent, evidenceRefs);
   const readinessIneligible = readinessIneligibleFor(row, enrollment.catalogReadiness);
   const updates = !readinessIneligible && lifecycleUpdatesProduct(row.lifecycle);
   const ready = row.lifecycle === 'ACTIVE' && !readinessIneligible ? enrollment.catalogReadiness : undefined;
+  const lifecycleDependency = Option.getOrUndefined(productLifecycleDependency(ready, updates, productItemKey));
+  const variantItems = variants.map((variant, position) =>
+    buildVariantItem({
+      ...facts,
+      enrollment,
+      evidenceRefs,
+      lifecycleDependency,
+      parent,
+      position,
+      productRecord,
+      variant,
+    }),
+  );
   // The axis-free policy confirms the initial Variant, activates the Product and decides it needs no Product Type.
   // Catalog holds one ACTIVE Variant per axis combination (variant-persistence.ts duplicate_combination), so a product
   // with several Variants is activated with its initial one: the further Variants stay WORK_IN_PROGRESS until a Product

@@ -201,7 +201,7 @@ export const ShellNativeTenantSetupGatewayRequestSchema = Schema.Struct({
 export const ShellNativeSetupGatewayRequestSchema = Schema.Union([
   ShellNativeTenantSetupGatewayRequestSchema,
   Schema.Struct({
-    audience: Schema.Literals([marketAppId, 'pricing', 'privacy', 'party-registry', customerContextAppId]),
+    audience: Schema.Literals([marketAppId, 'catalog', 'pricing', 'privacy', 'party-registry', customerContextAppId]),
     legalEntityId: SwitchLegalEntityPayloadSchema.fields.legalEntityId,
   }),
 ]);

@@ -27,6 +27,7 @@ export const createProductOperation = operation(catalogModule, 'commerce.catalog
 export const createVariantOperation = operation(catalogModule, 'commerce.catalog.create-variant', '2');
 export const updateProductOperation = operation(catalogModule, 'commerce.catalog.update-product', '1');
 export const variantFactsOperation = operation(catalogModule, 'commerce.catalog.set-variant-localized-facts', '1');
+export const confirmGtinOperation = operation(catalogModule, 'commerce.catalog.confirm-gtin', '1');
 export const definePriceOperation = operation('commerce.pricing', 'commerce.pricing.define-price', '2');
 
 const enrolled = (entityKind: string, ...operations: readonly ReturnType<typeof operation>[]) => ({
@@ -67,7 +68,7 @@ export const makeInternalC14ProductRouteTemplate = (input: {
 }) => ({
   items: [
     enrolled('PRODUCT', createProductOperation, updateProductOperation),
-    enrolled('VARIANT', createVariantOperation, variantFactsOperation),
+    enrolled('VARIANT', createVariantOperation, variantFactsOperation, confirmGtinOperation),
     enrolled('PRICE', definePriceOperation),
   ],
   priceSource: internalProductPriceSource(input),

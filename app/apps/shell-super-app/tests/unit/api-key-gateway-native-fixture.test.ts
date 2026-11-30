@@ -262,6 +262,15 @@ it('bounds fixture setup assertions to finite audiences and their declared scope
   };
   expect(Result.isSuccess(decode(companyPricing))).toBe(true);
   expect(Schema.is(ShellNativeTenantSetupGatewayRequestSchema)(companyPricing)).toBe(false);
+  const companyCatalog = { ...companyPricing, audience: 'catalog' };
+  expect(Result.isSuccess(decode(companyCatalog))).toBe(true);
+  expect(Schema.is(ShellNativeTenantSetupGatewayRequestSchema)(companyCatalog)).toBe(false);
+  expect(
+    Schema.is(ShellNativeSessionGatewayCommandSchema)({
+      _tag: 'session-gateway',
+      request: { ...companyCatalog, compositionRevision: 'a'.repeat(64) },
+    }),
+  ).toBe(true);
   expect(Result.isFailure(decode({ ...companyPricing, legalEntityId: 'invalid' }))).toBe(true);
   expect(
     Result.isSuccess(
@@ -286,7 +295,7 @@ it('bounds fixture setup assertions to finite audiences and their declared scope
     { audience: 'symmy-integration', legalEntityId: '33333333-3333-4333-8333-333333333333' },
     { audience: 'commerce-market-catalog' },
     { audience: 'commerce-market-catalog', legalEntityId: 'invalid' },
-    { audience: 'catalog', legalEntityId: '33333333-3333-4333-8333-333333333333' },
+    { audience: 'catalog', legalEntityId: 'invalid' },
     { audience: 'catalog', compositionRevision: 'a'.repeat(64) },
     { audience: 'catalog', principalId: '33333333-3333-4333-8333-333333333333' },
     { audience: 'catalog', cookie: 'caller-selected' },

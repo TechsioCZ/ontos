@@ -18,6 +18,9 @@ import { updateProductRecoveryRead } from '../../src/api/update-product-recovery
 import { correctProductRecoveryRead } from '../../src/api/correct-product-recovery.read.ts';
 import { addProductCategoryAssignmentRecoveryRead } from '../../src/api/add-product-category-assignment-recovery.read.ts';
 import { addProductCategoryAssignmentAction } from '../../src/actions/add-product-category-assignment.action.ts';
+import { confirmGtinAction } from '../../src/actions/confirm-gtin.action.ts';
+import { confirmGtinRecoveryRead } from '../../src/api/confirm-gtin-recovery.read.ts';
+import { gtinCurrentRead } from '../../src/api/gtin-current.read.ts';
 import { governVariantAxesAction } from '../../src/actions/govern-variant-axes.action.ts';
 import { confirmVariantCombinationAction } from '../../src/actions/confirm-variant-combination.action.ts';
 import { setProductUnitTargetDivisibilityAction } from '../../src/actions/set-product-unit-target-divisibility.action.ts';
@@ -44,6 +47,9 @@ import { productPageRead } from '../../src/api/product-page.read.ts';
 
 /** The published API aliases and operation names must bind these original native registrations. */
 const providerBindings = [
+  ['confirm-gtin-action', 'confirmGtinAction.execute', confirmGtinAction],
+  ['confirm-gtin-recovery', 'confirmGtinRecovery.execute', confirmGtinRecoveryRead],
+  ['gtin-current', 'gtinCurrent.execute', gtinCurrentRead],
   [
     'add-product-category-assignment-action',
     'addProductCategoryAssignmentAction.execute',

@@ -1,10 +1,10 @@
-import { OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
+import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { Deferred, Effect, Fiber, Layer, Option, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Fiber, Layer, Option, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { SymmyJobNotification, SymmyJobNotificationError } from '../../src/services/symmy-job-notification.service.ts';
@@ -20,7 +20,10 @@ import type {
   SymmyOwnerReceipt,
 } from '../../shared/domain/symmy-job-execution.ts';
 import type { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
-import { projectSymmyExecutionJob } from '../../src/persistence/symmy-job-execution-store.ts';
+import {
+  projectSymmyExecutionJob,
+  SymmyJobExecutionStoreError,
+} from '../../src/persistence/symmy-job-execution-store.ts';
 import {
   makeSymmyJobWorker,
   SymmyJobWorkerError,
@@ -73,6 +76,95 @@ const pinned = (id: string, effectKey: string) => ({
     routeRevision: 'route-1',
   },
 });
+const priceOperation = {
+  entrypointKey: 'commerce.pricing.define-price',
+  moduleId: 'commerce.pricing',
+  schemaVersion: '2',
+};
+const futureAt = '2026-11-29T20:41:51.057Z';
+const priceFixtureRef = (moduleId: string, resourceType: string, resourceId: string) => ({
+  moduleId,
+  resourceId,
+  resourceType,
+  tenantId,
+});
+const priceEffect = (id = effectId, key = 'effect') => {
+  const unitRef = priceFixtureRef(
+    'commerce.catalog',
+    'commerce.catalog.product-unit',
+    '10000000-0000-4000-8000-000000000024',
+  );
+  const amount = { amount: '25', currencyCode: 'CZK' };
+  const unitBasis = { quantity: '1', unitRef };
+  return {
+    ...pinned(id, key),
+    intent: {
+      _tag: 'PriceDefine',
+      payload: {
+        effectiveFrom: futureAt,
+        identityKey: {
+          catalogSelection: {
+            productRef: priceFixtureRef(
+              'commerce.catalog',
+              'commerce.catalog.product',
+              '10000000-0000-4000-8000-000000000021',
+            ),
+            variantRef: priceFixtureRef(
+              'commerce.catalog',
+              'commerce.catalog.variant',
+              '10000000-0000-4000-8000-000000000022',
+            ),
+          },
+          commercialScope: {
+            channelId: 'B2C',
+            marketId: 'internal-market',
+            sellingLegalEntityId: '10000000-0000-4000-8000-000000000023',
+          },
+          currencyCode: 'CZK',
+          priceGroupSelector: {
+            kind: 'PRICE_GROUP',
+            priceGroupRef: priceFixtureRef(
+              'pricing.price-group-catalog',
+              'pricing.price-group-catalog.price-group',
+              '10000000-0000-4000-8000-000000000020',
+            ),
+          },
+          unitBasis,
+        },
+        monetaryAmount: amount,
+        priceRef: priceFixtureRef('commerce.pricing', 'commerce.pricing.price', '10000000-0000-4000-8000-000000000026'),
+        reason: 'Internal selected Price Group proof',
+        sourceAssertion: {
+          lineage: { kind: 'INITIAL' },
+          mapping: { mappingContractRef: 'internal-contract', mappingContractVersion: 'internal-1' },
+          originalAssertion: { monetaryAmount: amount, monetaryBoundary: 'PRE_TAX', unitBasis },
+          sourceAssertionId: '10000000-0000-4000-8000-000000000025',
+          sourceAuthority: { sourceAuthorityRef: 'internal-owner-grant', sourceAuthorityVersion: '1' },
+          sourceRecord: {
+            sourceChangeCorrelation: 'internal-price-1',
+            sourceRecordRef: 'price-1',
+            sourceRecordVersion: '1',
+            sourceSystem: { ownerModuleId: 'external.internal-fixture', sourceSystemRef: 'governed-price-source' },
+          },
+          timing: {
+            importedAt: '2026-11-29T20:39:52.000Z',
+            ownerBusinessEffectiveAt: futureAt,
+            sourceEffectiveAt: futureAt,
+          },
+        },
+      },
+    },
+    ref: {
+      ...pinned(id, key).ref,
+      operation: priceOperation,
+      originalTarget: priceFixtureRef(
+        'commerce.pricing',
+        'commerce.pricing.price',
+        '10000000-0000-4000-8000-000000000026',
+      ),
+    },
+  };
+};
 const parseJob = Schema.decodeUnknownSync(SymmyExecutionJobSchema, { onExcessProperty: 'error' });
 const initialJob = parseJob({
   effects: [
@@ -149,6 +241,8 @@ const harness = () => {
   let routeEligible = true;
   let notified = 0;
   let notificationFails = false;
+  let outageAfterExecutions: number | undefined;
+  const claimed: string[] = [];
   const executed: SymmyPinnedEffect[] = [];
   const recovered: SymmyPinnedEffect[] = [];
   let execute: (
@@ -173,6 +267,7 @@ const harness = () => {
     canExecute: () => Effect.sync(() => routeEligible),
     claim: (_jobId: string, claimedId: string): Effect.Effect<SymmyEffectClaim> =>
       Effect.sync(() => {
+        claimed.push(claimedId);
         const entry = job.effects.find(({ effect }) => effect.ref.effectId === claimedId);
         if (entry === undefined) {
           return { effect: Option.none(), mode: 'blocked', version: 0 };
@@ -187,7 +282,12 @@ const harness = () => {
         };
         return { effect: Option.some(entry.effect), mode, version };
       }),
-    load: () => Effect.succeed(jobPresent ? Option.some(job) : Option.none()),
+    load: () =>
+      Effect.suspend(() =>
+        outageAfterExecutions !== undefined && executed.length >= outageAfterExecutions
+          ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
+          : Effect.succeed(jobPresent ? Option.some(job) : Option.none()),
+      ),
     markBlocked: (_jobId: string, markedId: string) =>
       Effect.sync(() => {
         job = {
@@ -372,7 +472,7 @@ const harness = () => {
         ? Effect.fail(new SymmyJobNotificationError({ code: 'notification_retry' }))
         : Effect.succeed('delivered' as const);
     });
-  const makeWorker = (adapters: readonly SymmyEffectAdapter[] = [adapter]) =>
+  const makeWorker = (adapters: readonly SymmyEffectAdapter[] = [adapter, { ...adapter, operation: priceOperation }]) =>
     Effect.succeed({
       execute: (payload: { readonly jobId: string }, workerContext: OutboxWorkerHandlerContext) =>
         makeSymmyJobWorker.pipe(
@@ -392,6 +492,7 @@ const harness = () => {
         ),
     });
   return {
+    claimed,
     execute: (value: typeof execute) => {
       execute = value;
     },
@@ -407,6 +508,9 @@ const harness = () => {
     notified: () => notified,
     originalEligible: (value: boolean) => {
       originalEligible = value;
+    },
+    outageAfterExecutions: (count: number) => {
+      outageAfterExecutions = count;
     },
     recover: (value: typeof recover) => {
       recover = value;
@@ -455,6 +559,258 @@ describe('Symmy durable execution and original-effect recovery', () => {
       expect(projection.items[0]?.effects.map(({ status }) => status)).toEqual(['accepted_change', 'denied']);
     }),
   );
+  it.effect('defers an unattempted future initial price until its original effective time', () =>
+    Effect.gen(function* futureInitialPrice() {
+      const fixture = harness();
+      const price = priceEffect();
+      fixture.replaceJob(
+        parseJob({
+          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          effects: [{ effect: price, outcome: null, state: 'planned', version: 0 }],
+          plan: { items: [{ effects: [price], itemId, itemKey: 'item' }] },
+        }),
+      );
+      const due = DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt));
+      yield* TestClock.setTime(due - 2 * 86_400_000);
+      const worker = yield* fixture.makeWorker();
+      const longWait = yield* Effect.flip(worker.execute({ jobId }, context));
+      expect(longWait).toMatchObject({ wakeAtMs: due - 86_400_000 });
+      yield* TestClock.setTime(due - 60_000);
+      const result = yield* Effect.result(worker.execute({ jobId }, context));
+      expect(fixture.claimed).toEqual([]);
+      expect(fixture.executed).toEqual([]);
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(Schema.is(OutboxWorkerDeferred)(result.failure)).toBe(true);
+        expect(result.failure).toMatchObject({ wakeAtMs: due });
+      }
+      expect(fixture.job().effects[0]).toMatchObject({ state: 'planned', version: 0 });
+      yield* TestClock.setTime(due);
+      yield* worker.execute({ jobId }, context);
+      expect(fixture.executed).toEqual([fixture.job().effects[0]?.effect]);
+      expect(fixture.job().effects[0]?.state).toBe('settled');
+    }),
+  );
+  it.effect('defers dependent price forms while allowing independent dependency waves to finish', () =>
+    Effect.gen(function* dependentPrices() {
+      const base = priceEffect();
+      const { catalogSelection: _selection, ...dependentIdentity } = base.intent.payload.identityKey;
+      const { priceGroupRef: _group, ...selector } = base.intent.payload.identityKey.priceGroupSelector;
+      const variants = [
+        {
+          _tag: 'PriceDefineFromGroupEffect',
+          fromPriceGroupEffect: { effectKey: 'parent', itemKey: 'item' },
+          payload: {
+            ...base.intent.payload,
+            identityKey: { ...base.intent.payload.identityKey, priceGroupSelector: selector },
+          },
+        },
+        {
+          _tag: 'CatalogProductDependentEffect',
+          parent: { effectKey: 'parent', itemKey: 'item' },
+          request: { _tag: 'DefinePrice', payload: { ...base.intent.payload, identityKey: dependentIdentity } },
+        },
+      ];
+      const now = DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt)) - 60_000;
+      yield* TestClock.setTime(now);
+      for (const intent of variants) {
+        const fixture = harness();
+        const parent = pinned(siblingId, 'parent');
+        const price = { ...base, dependsOn: ['parent'], intent };
+        fixture.replaceJob(
+          parseJob({
+            ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+            effects: [
+              { effect: price, outcome: null, state: 'planned', version: 0 },
+              { effect: parent, outcome: null, state: 'planned', version: 0 },
+            ],
+            plan: { items: [{ effects: [price, parent], itemId, itemKey: 'item' }] },
+          }),
+        );
+        const result = yield* Effect.result((yield* fixture.makeWorker()).execute({ jobId }, context));
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(result.failure).toMatchObject({ wakeAtMs: now + 60_000 });
+        }
+        expect(fixture.claimed).toEqual([siblingId]);
+        expect(fixture.job().effects.map(({ state }) => state)).toEqual(['planned', 'settled']);
+      }
+    }),
+  );
+
+  it.effect('does not defer future corrections or supersessions in any Define form', () =>
+    Effect.gen(function* nonInitialDefinitions() {
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt)) - 60_000);
+      for (const lineage of [
+        {
+          correctedSourceAssertionId: '10000000-0000-4000-8000-000000000027',
+          kind: 'CORRECTION',
+          reason: 'Correct source assertion',
+        },
+        {
+          kind: 'SUPERSESSION',
+          reason: 'Supersede source assertion',
+          supersededSourceAssertionId: '10000000-0000-4000-8000-000000000027',
+        },
+      ]) {
+        const base = priceEffect();
+        const payload = {
+          ...base.intent.payload,
+          sourceAssertion: { ...base.intent.payload.sourceAssertion, lineage },
+        };
+        const { catalogSelection: _selection, ...dependentIdentity } = payload.identityKey;
+        const { priceGroupRef: _group, ...selector } = payload.identityKey.priceGroupSelector;
+        for (const intent of [
+          { _tag: 'PriceDefine', payload },
+          {
+            _tag: 'PriceDefineFromGroupEffect',
+            fromPriceGroupEffect: { effectKey: 'parent', itemKey: 'item' },
+            payload: { ...payload, identityKey: { ...payload.identityKey, priceGroupSelector: selector } },
+          },
+          {
+            _tag: 'CatalogProductDependentEffect',
+            parent: { effectKey: 'parent', itemKey: 'item' },
+            request: { _tag: 'DefinePrice', payload: { ...payload, identityKey: dependentIdentity } },
+          },
+        ]) {
+          const fixture = harness();
+          const parent = pinned(siblingId, 'parent');
+          const price = { ...base, dependsOn: ['parent'], intent };
+          fixture.replaceJob(
+            parseJob({
+              ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+              effects: [
+                { effect: price, outcome: null, state: 'planned', version: 0 },
+                { effect: parent, outcome: null, state: 'planned', version: 0 },
+              ],
+              plan: { items: [{ effects: [price, parent], itemId, itemKey: 'item' }] },
+            }),
+          );
+          yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+          expect(fixture.claimed).toEqual([siblingId, effectId]);
+          expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId, effectId]);
+          expect(fixture.job().effects.map(({ state }) => state)).toEqual(['settled', 'settled']);
+        }
+      }
+    }),
+  );
+
+  it.effect('keeps the earliest price wake without hiding sibling or refresh failures', () =>
+    Effect.gen(function* priceWakeAndFailure() {
+      const due = DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt));
+      yield* TestClock.setTime(due - 120_000);
+      const earlier = {
+        ...priceEffect(siblingId, 'earlier'),
+        intent: {
+          ...priceEffect().intent,
+          payload: {
+            ...priceEffect().intent.payload,
+            effectiveFrom: '2026-11-29T20:41:01.057Z',
+            sourceAssertion: {
+              ...priceEffect().intent.payload.sourceAssertion,
+              timing: {
+                ...priceEffect().intent.payload.sourceAssertion.timing,
+                ownerBusinessEffectiveAt: '2026-11-29T20:41:01.057Z',
+                sourceEffectiveAt: '2026-11-29T20:41:01.057Z',
+              },
+            },
+          },
+        },
+      };
+      const later = priceEffect();
+      const fixture = harness();
+      fixture.replaceJob(
+        parseJob({
+          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          effects: [later, earlier].map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
+          plan: { items: [{ effects: [later, earlier], itemId, itemKey: 'item' }] },
+        }),
+      );
+      const result = yield* Effect.flip((yield* fixture.makeWorker()).execute({ jobId }, context));
+      expect(result).toMatchObject({ wakeAtMs: due - 50_000 });
+      expect(fixture.claimed).toEqual([]);
+      for (const refreshFails of [false, true]) {
+        const mixed = harness();
+        const sibling = pinned(siblingId, 'sibling');
+        mixed.replaceJob(
+          parseJob({
+            ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+            effects: [
+              { effect: later, outcome: null, state: 'planned', version: 0 },
+              { effect: sibling, outcome: null, state: 'planned', version: 0 },
+            ],
+            plan: { items: [{ effects: [later, sibling], itemId, itemKey: 'item' }] },
+          }),
+        );
+        if (refreshFails) {
+          mixed.outageAfterExecutions(1);
+        } else {
+          mixed.execute(loseAcknowledgement);
+        }
+        const failure = yield* Effect.flip((yield* mixed.makeWorker()).execute({ jobId }, context));
+        expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(false);
+        expect(Schema.is(SymmyJobWorkerError)(failure)).toBe(true);
+        expect(failure).toMatchObject({ code: 'symmy_job_worker_unavailable' });
+        expect(mixed.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId]);
+        expect(mixed.job().effects[0]).toMatchObject({ state: 'planned', version: 0 });
+      }
+    }),
+  );
+
+  it.effect('immediately recovers uncertain prices and settles prices whose parent was rejected', () =>
+    Effect.gen(function* recoveryAndRejection() {
+      const now = DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt)) - 60_000;
+      yield* TestClock.setTime(now);
+      for (const state of ['attempting', 'indeterminate'] as const) {
+        const fixture = harness();
+        const price = priceEffect();
+        fixture.replaceJob(
+          parseJob({
+            ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+            effects: [{ effect: price, outcome: null, state, version: 1 }],
+            plan: { items: [{ effects: [price], itemId, itemKey: 'item' }] },
+          }),
+        );
+        yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+        expect(fixture.recovered).toHaveLength(1);
+      }
+      const pinnedFixture = harness();
+      const pinnedPrice = priceEffect();
+      pinnedFixture.replaceJob(
+        parseJob({
+          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          effects: [
+            { effect: pinnedPrice, outcome: null, ownerExecutorPrincipalId: systemId, state: 'planned', version: 0 },
+          ],
+          plan: { items: [{ effects: [pinnedPrice], itemId, itemKey: 'item' }] },
+        }),
+      );
+      yield* (yield* pinnedFixture.makeWorker()).execute({ jobId }, context);
+      expect(pinnedFixture.claimed).toEqual([effectId]);
+      const fixture = harness();
+      const parent = pinned(siblingId, 'parent');
+      const price = { ...priceEffect(), dependsOn: ['parent'] };
+      fixture.replaceJob(
+        parseJob({
+          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          effects: [
+            { effect: price, outcome: null, state: 'planned', version: 0 },
+            {
+              effect: parent,
+              outcome: { effectId: siblingId, owner: 'integration.symmy', status: 'denied' },
+              state: 'settled',
+              version: 1,
+            },
+          ],
+          plan: { items: [{ effects: [price, parent], itemId, itemKey: 'item' }] },
+        }),
+      );
+      yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+      expect(fixture.claimed).toEqual([effectId]);
+      expect(Option.getOrUndefined(fixture.job().effects[0]?.outcome ?? Option.none())?.status).toBe('unsupported');
+    }),
+  );
+
   it.effect('refuses an absent stored job before any owner effect or notification', () =>
     Effect.gen(function* absentStoredJob() {
       const fixture = harness();

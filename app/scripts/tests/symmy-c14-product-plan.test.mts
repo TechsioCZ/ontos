@@ -37,7 +37,7 @@ it.effect('admits the original category-free Product recovery fixture without Ca
       priceGroups: [],
       receivedAt: DateTime.makeUnsafe('2026-11-22T12:00:00.000Z'),
       route: { mappingVersion: 'INTERNAL_C14_MAPPING_V1', routeId: '55555555-5555-4555-8555-555555555555' },
-      rows: mapSymmyProductsBatchRequest(body),
+      rows: yield* mapSymmyProductsBatchRequest(body),
       template,
       tenantId,
     } satisfies Parameters<typeof buildSymmyProductPlan>[0];

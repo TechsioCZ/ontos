@@ -2922,6 +2922,45 @@ it.effect('rejects missing, invalid and wrong-kind API keys before dispatch', ()
   }),
 );
 
+it.effect('maps a typed submit payload SchemaError to HTTP 400 after authenticating a valid batch', () =>
+  Effect.gen(function* submitPayloadSchemaError() {
+    let submits = 0;
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          dispatch: {
+            apply: () => Effect.die('A submit regression cannot apply effects'),
+            poll: () => Effect.die('A submit regression cannot poll jobs'),
+            read: () => Effect.die('A submit regression cannot read owner data'),
+            submit: () =>
+              Effect.gen(function* invalidMappedPayload() {
+                submits += 1;
+                return yield* Schema.decodeUnknownEffect(SymmyFixtureJobIdSchema)(null);
+              }),
+          },
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const response = yield* Effect.promise(() =>
+      server.request(SYMMY_ROUTES.productsBatch.path, {
+        body: JSON.stringify({ products: [{ name: 'Schema boundary', variants: [{}] }] }),
+        headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey },
+        method: 'POST',
+      }),
+    );
+    expect(submits).toBe(1);
+    expect(server.authAttempts).toEqual([validKey]);
+    expect(server.admissionRoutes).toEqual(['productsBatch']);
+    expect(response.status).toBe(400);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({
+      status: 400,
+      type: 'https://ontos.dev/problems/symmy-invalid',
+    });
+  }),
+);
+
 it.effect('authenticates and admits the caller of every route before decoding or mapping its request', () =>
   Effect.gen(function* authenticatesBeforeDecoding() {
     const forwarded: SymmyIngressRequest[] = [];

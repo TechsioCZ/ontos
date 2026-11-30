@@ -1,5 +1,6 @@
+import { encodeSymmyGtinCandidate } from '@app/symmy-integration/symmy-internal-contracts';
 import type { SymmyProductHintKind, SymmyProductRows } from '@app/symmy-integration/symmy-internal-contracts';
-import { DateTime } from 'effect';
+import { DateTime, Effect } from 'effect';
 import type { Types } from 'effect';
 
 import type { SymmyProductsBatchRequest } from './products-batch-request-contract.ts';
@@ -33,7 +34,7 @@ const unsupportedGroups = (product: Product): readonly SymmyProductHintKind[] =>
       (product.localized ?? []).some((text) => !hasText(text)) ||
         product.sku !== undefined ||
         product.gtin !== undefined ||
-        variants.some(({ gtin, localized }) => gtin !== undefined || (localized ?? []).some((text) => !hasText(text))),
+        variants.some(({ localized }) => (localized ?? []).some((text) => !hasText(text))),
     ],
     [
       'ClassificationHint',
@@ -79,7 +80,7 @@ const mapPrice = (price: Price): PriceRow => {
   return mapped;
 };
 
-const mapVariant = (variant: Variant): VariantRow => {
+const mapVariant = Effect.fn('SymmyProductsBatch.mapVariant')(function* mapVariant(variant: Variant) {
   const mapped: Types.Mutable<VariantRow> = {
     localized: (variant.localized ?? []).filter(hasText),
     prices: (variant.prices ?? []).map(mapPrice),
@@ -91,15 +92,24 @@ const mapVariant = (variant: Variant): VariantRow => {
   if (variant.sku !== undefined) {
     mapped.sku = variant.sku;
   }
+  if (variant.gtin !== undefined) {
+    mapped.gtin = {
+      candidateJson: yield* encodeSymmyGtinCandidate(variant.gtin.code),
+      effectiveAt: DateTime.formatIso(variant.gtin.effectiveAt),
+    };
+  }
   return mapped;
-};
+});
 
-const mapProduct = (product: Product): ProductRow => {
+const mapProduct = Effect.fn('SymmyProductsBatch.mapProduct')(function* mapProduct(product: Product) {
   const [initial, ...further] = product.variants;
   const mapped: Types.Mutable<ProductRow> = {
     name: product.name,
     unsupported: unsupportedGroups(product),
-    variants: [mapVariant(initial), ...further.map(mapVariant)],
+    variants: [
+      yield* mapVariant(initial),
+      ...(yield* Effect.forEach(further, (variant) => mapVariant(variant), { concurrency: 1 })),
+    ],
   };
   if (product.categories !== undefined) {
     mapped.categories = product.categories;
@@ -118,14 +128,20 @@ const mapProduct = (product: Product): ProductRow => {
     mapped.localized = texts;
   }
   return mapped;
-};
+});
 
 /**
  * The public products as the owner admission receives them. The route never sends a reason, an evidence
  * reference, an identity, a source fact or a version: the route enrollment and the admission derive those.
  * The first variant stays first, because it is the initial variant created with the product.
  */
-export const mapSymmyProductsBatchRequest = ({ products }: SymmyProductsBatchRequest): SymmyProductRows => {
+export const mapSymmyProductsBatchRequest = Effect.fn('SymmyProductsBatch.mapRequest')(function* mapRequest({
+  products,
+}: SymmyProductsBatchRequest) {
   const [first, ...rest] = products;
-  return [mapProduct(first), ...rest.map(mapProduct)];
-};
+  const rows: SymmyProductRows = [
+    yield* mapProduct(first),
+    ...(yield* Effect.forEach(rest, (product) => mapProduct(product), { concurrency: 1 })),
+  ];
+  return rows;
+});

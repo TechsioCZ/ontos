@@ -17,7 +17,10 @@ import {
   PriceNonNegativeDecimalSchema,
   PricePositiveDecimalSchema,
 } from '@app/pricing-contracts/domain/price-definition';
-import { SymmyProductPlanSizeSchema } from '@app/symmy-integration/symmy-internal-contracts';
+import {
+  SymmyGtinCandidateCodeSchema,
+  SymmyProductPlanSizeSchema,
+} from '@app/symmy-integration/symmy-internal-contracts';
 import { Schema } from 'effect';
 
 const text = (maximum: number) => Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maximum));
@@ -42,7 +45,7 @@ const EffectivePeriodSchema = Schema.Struct({
   effectiveFrom: Schema.optionalKey(instant),
   effectiveTo: Schema.optionalKey(instant),
 });
-const GtinSchema = Schema.Struct({ code: text(64), effectiveAt: instant });
+const GtinSchema = Schema.Struct({ code: SymmyGtinCandidateCodeSchema, effectiveAt: instant });
 /** The texts and the locale are the owner's own, so what Catalog cannot store is refused here with 400. */
 const LocalizedSchema = Schema.Struct({
   description: localizedFacts.facts.fields.description,
@@ -103,6 +106,7 @@ const PriceSchema = Schema.Struct({
 
 const VariantSchema = Schema.Struct({
   attributes: Schema.optionalKey(Schema.Array(AttributeSchema)),
+  /** Exact Variant trade-item GTIN. Catalog requires an active Product and Variant and a company-scoped route. */
   gtin: Schema.optionalKey(GtinSchema),
   identifier: Schema.optionalKey(
     Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'variantId']), value: text(300) }),
@@ -118,6 +122,7 @@ const SymmyProductSchema = Schema.Struct({
   brand: Schema.optionalKey(BrandSchema),
   categories: Schema.optionalKey(Schema.Array(ProductCategoryRefSchema)),
   description: Schema.optionalKey(ProductDescriptionSchema),
+  /** Unsupported: Catalog has no Product GTIN target. Put an exact trade-item GTIN on its Variant instead. */
   gtin: Schema.optionalKey(GtinSchema),
   identifier: Schema.optionalKey(Schema.Struct({ type: Schema.Literals(['sku', 'ean', 'erpId']), value: text(300) })),
   lifecycle: Schema.optionalKey(Schema.Literals(['DRAFT', 'ACTIVE', 'RETIRED'])),

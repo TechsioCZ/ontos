@@ -1,6 +1,7 @@
 import { AssignSkuPayloadSchema } from '@app/catalog/api/assign-sku-action';
 import { BindInitialVariantSourcePayloadSchema } from '@app/catalog/api/bind-initial-variant-source-action';
 import { AddProductCategoryAssignmentPayloadSchema } from '@app/catalog/api/add-product-category-assignment-action';
+import { ConfirmGtinPayloadSchema } from '@app/catalog/api/confirm-gtin-action';
 import { CorrectProductPayloadSchema } from '@app/catalog/api/correct-product-action';
 import { CreateProductPayloadSchema } from '@app/catalog/api/create-product-action';
 import { CreateVariantPayloadSchema } from '@app/catalog/api/create-variant-action';
@@ -31,6 +32,7 @@ import { Schema } from 'effect';
 
 import { SymmyInventorySourceSchema } from './symmy-stock-batch.ts';
 import { SymmyPriceGroupRefSchema } from './symmy-price-batch.ts';
+import { SymmyGtinCandidateJsonSchema } from './symmy-gtin-candidate.ts';
 
 const localizedEvidenceRequired = 'Localized source facts require evidence';
 const dependencyKey = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/u));
@@ -116,6 +118,14 @@ const productDependentRequest = Schema.Union([
       expectedRevision: updatedProduct.expectedRevision,
       reason: updatedProduct.reason,
       targetLifecycle: updatedProduct.targetLifecycle,
+    }),
+  }),
+  Schema.TaggedStruct('ConfirmVariantGtin', {
+    payload: Schema.Struct({
+      attributionEvidenceRef: ConfirmGtinPayloadSchema.fields.attributionEvidenceRef,
+      candidateJson: SymmyGtinCandidateJsonSchema,
+      effectiveAt: ConfirmGtinPayloadSchema.fields.effectiveAt,
+      reason: ConfirmGtinPayloadSchema.fields.reason,
     }),
   }),
   Schema.TaggedStruct('SetVariantLocalizedFacts', { payload: localizedTextRequest }),
@@ -245,6 +255,7 @@ export const SymmyCatalogPricingInventoryIntentSchema = Schema.Union([
   Schema.TaggedStruct('CatalogReadinessUnit', { payload: SetProductUnitTargetDivisibilityPayloadSchema }),
   Schema.TaggedStruct('CatalogReadinessUntyped', { payload: DecideProductTypeUnnecessaryPayloadSchema }),
   Schema.TaggedStruct('CatalogAddProductCategoryAssignment', { payload: AddProductCategoryAssignmentPayloadSchema }),
+  Schema.TaggedStruct('CatalogConfirmGtin', { payload: ConfirmGtinPayloadSchema, productRef: ProductRefSchema }),
   Schema.TaggedStruct('CatalogSetProductLocalizedFacts', {
     payload: SetProductLocalizedFactsPayloadSchema.check(
       Schema.makeFilter(({ evidenceRefs }) => evidenceRefs.length > 0 || localizedEvidenceRequired),
