@@ -507,7 +507,9 @@ hold back a staff change. Assortment asks Storefront Registry, Market Catalog an
 the same time, after every Product is decided; then it reads its policy again in the publishing
 transaction and discards an attempt whose generation or rules differ. Catalog compares its fence
 revision before and after its facts. A change that commits after that final read belongs to later
-requests, which includes the Catalog summaries a list request reads afterwards.
+requests. This holds also while the edge is still reading Catalog for the same request: a list or
+detail answers Assortment's decision as it was at that read, and the list reads its Catalog summaries
+after it (about 0.75 s for a default page on the machine measured).
 
 The request's applicable rules are materialized and proved once and shared by all its Products. The
 proof identifies the browse context, the rules and the fence generation, not the request time.
