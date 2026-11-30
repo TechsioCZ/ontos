@@ -16,7 +16,7 @@ import {
   ForeignTenantReference,
   StaleRevision,
 } from '../../shared/content-errors.ts';
-import { documentReferences, isPlaceableBlock, kindIssueCode } from '../domain/draft-rules.ts';
+import { documentReferences, isLinkableKind, isPlaceableBlock, kindIssueCode } from '../domain/draft-rules.ts';
 import { contentAuthoringService } from '../services/content-authoring.service.ts';
 import {
   MODULE_KEY,
@@ -67,7 +67,7 @@ const requireStorable = Effect.fn('SaveRevisionAction.requireStorable')(function
     return yield* new ContentReferenceRejected({ code: 'named_block_not_usable' });
   }
   const linked = yield* services.linkedContents(linkedContentIds);
-  if (linked.length !== linkedContentIds.length || linked.some(({ kind }) => kind === 'MARKETING_COPY')) {
+  if (linked.length !== linkedContentIds.length || !linked.every(({ kind }) => isLinkableKind(kind))) {
     return yield* new ContentReferenceRejected({ code: 'content_link_not_usable' });
   }
   return yield* Effect.void;

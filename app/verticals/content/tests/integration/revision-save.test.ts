@@ -331,21 +331,33 @@ describe('save revision on native PostgreSQL', () => {
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('links only an existing Content of the Tenant that is not marketing copy', () =>
+  it.live('1455-R2/R5 links only an existing Content of the Tenant whose kind has a page of its own', () =>
     Effect.gen(function* links() {
       const { linkTo, revisionsOf, save, variantOf } = yield* setup();
       const page = yield* variantOf();
-      const linked = yield* variantOf();
-      const copy = yield* variantOf('MARKETING_COPY');
-      const refused = yield* Effect.forEach([copy.contentId, yield* nextId], (contentId) =>
-        Effect.flip(save(page, documentOf('Stránka', linkTo('link', contentId)))),
+      // A banner, a collection, a named block and marketing copy are shown inside a page and have none of their own.
+      const withoutPage = yield* Effect.forEach(
+        ['BANNER', 'COLLECTION', 'NAMED_BLOCK', 'MARKETING_COPY'] as const,
+        (kind) => variantOf(kind),
+        { concurrency: 1 },
       );
-      expect(refused.map((failure) => Schema.is(ContentReferenceRejected)(failure) && failure.code)).toEqual([
-        'content_link_not_usable',
-        'content_link_not_usable',
-      ]);
+      const refused = yield* Effect.forEach(
+        [...withoutPage.map(({ contentId }) => contentId), yield* nextId],
+        (contentId) => Effect.flip(save(page, documentOf('Stránka', linkTo('link', contentId)))),
+        { concurrency: 1 },
+      );
+      expect(refused.map((failure) => Schema.is(ContentReferenceRejected)(failure) && failure.code)).toEqual(
+        Array.from({ length: 5 }, () => 'content_link_not_usable'),
+      );
       expect(yield* revisionsOf(page.variantId)).toEqual([]);
-      expect((yield* save(page, documentOf('Stránka', linkTo('link', linked.contentId)))).sequence).toBe(1);
+
+      const withPage = yield* Effect.forEach(
+        ['PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE'] as const,
+        (kind) => variantOf(kind),
+        { concurrency: 1 },
+      );
+      const linked = withPage.map(({ contentId }, index) => linkTo(`link-${index}`, contentId));
+      expect((yield* save(page, documentOf('Stránka', ...linked))).sequence).toBe(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
