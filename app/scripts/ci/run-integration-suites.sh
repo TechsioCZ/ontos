@@ -17,6 +17,8 @@ if [[ "${1:-}" == --shell-shard ]]; then
       kill -TERM -- "-$task_pid" 2>/dev/null || true
       timeout --kill-after=1s 3s tail --pid="$task_pid" -f /dev/null || true
       kill -KILL -- "-$task_pid" 2>/dev/null || true
+      # Reap our owned child before reporting timeout; SIGKILL delivery alone does not mean it has exited.
+      wait "$task_pid" 2>/dev/null || true
     fi
     exit 124
   }

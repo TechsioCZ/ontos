@@ -3,7 +3,7 @@ import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { catalogSourceProductPageForScope } from '../../src/persistence/catalog-source-correlation.ts';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ProductSchema } from '../../shared/domain/product.ts';
 import { readCatalogSourceProductPage } from '../../src/api/catalog-source-product-page.read.ts';
@@ -146,6 +146,6 @@ it.effect('fails unavailable rather than selecting the first of contradictory Cu
       { code: 'SKU-A', productId, variantId },
       { code: 'SKU-B', productId, variantId },
     ]).pipe(Effect.result);
-    expect(result._tag).toBe('Failure');
+    expect(Result.isFailure(result)).toBe(true);
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
