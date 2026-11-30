@@ -270,7 +270,8 @@ export const publicDocument = (
   const project = pageBlock(projection, judge);
   return Option.all(blocks.map((block) => Option.fromNullOr(project(block)))).pipe(
     Option.map((published) => {
-      const text = { blocks: published, title, titleSubjects };
+      // Every Catalog reference of the answer, the subjects as much as the links, is the stored one only.
+      const text = { blocks: published, catalogVerification: unverified, title, titleSubjects };
       const attributed = stating(text, 'attribution', attribution, judge.attribution);
       const legally = stating(attributed, 'legal', legal, (stated) => stated);
       return stating(legally, 'seo', seo, publicSeo);

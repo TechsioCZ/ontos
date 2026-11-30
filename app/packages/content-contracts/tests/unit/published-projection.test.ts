@@ -74,6 +74,7 @@ const published = {
       type: 'blockReference',
     },
   ],
+  catalogVerification: 'NOT_VERIFIED_BY_CONTENT',
   changePosition: 3,
   contentRef: contentRef(),
   dependencies: {
@@ -191,6 +192,13 @@ describe('public projection', () => {
 
   it('carries a published revision with judged links and resolved named blocks', () => {
     expect(encode(decode(published))).toEqual(published);
+  });
+
+  it('always says that no Catalog reference in it was verified, and can say nothing else about one', () => {
+    const { catalogVerification, ...unstated } = published;
+    expect(catalogVerification).toBe('NOT_VERIFIED_BY_CONTENT');
+    expect(rejects(unstated)).toBe(true);
+    expect(rejects({ ...published, catalogVerification: 'VERIFIED' })).toBe(true);
   });
 
   it('cannot carry an editorial note, however it was built', () => {

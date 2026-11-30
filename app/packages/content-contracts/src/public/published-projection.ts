@@ -147,9 +147,15 @@ export const PublishedDependenciesSchema = Schema.Struct({
 });
 export type PublishedDependencies = typeof PublishedDependenciesSchema.Type;
 
+/**
+ * `subject` binds the whole text to one Product, Variant or Product Category, beside what each unit states. It and every
+ * other Catalog reference here is the stored identity only: `catalogVerification` says Content never asked Catalog, so
+ * none of them is a statement that the thing exists, is current, visible or offered.
+ */
 export const PublishedContentSchema = Schema.Struct({
   attribution: Schema.optionalKey(publishedAttribution),
   blocks: Schema.Array(PublishedBlockSchema),
+  catalogVerification: unverified,
   changePosition: ChangePositionSchema,
   contentRef: ContentRefSchema,
   dependencies: PublishedDependenciesSchema,
