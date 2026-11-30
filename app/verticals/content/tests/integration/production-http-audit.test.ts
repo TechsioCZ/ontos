@@ -101,8 +101,19 @@ describe('Content audit over the production HTTP assembly', () => {
 
         const created = yield* act(manager, 'create-content', { internalName: NAME, kind: 'PAGE' });
         const { contentId } = yield* acceptedBody(CreateContentResultSchema, created);
-        const added = yield* act(manager, 'create-variant', { contentId, language: 'cs', scope: { kind: 'TENANT' } });
+        const rename = (expectedVersion: number) => ({ contentId, expectedVersion, internalName: `${NAME} renamed` });
+        const renamed = yield* act(manager, 'rename-content', rename(1));
+        const staleRename = yield* act(manager, 'rename-content', rename(1));
+        const refusedRename = yield* act(reader, 'rename-content', rename(2));
+        const variant = { contentId, language: 'cs', scope: { kind: 'TENANT' } };
+        const added = yield* act(manager, 'create-variant', variant);
         const { variantId } = yield* acceptedBody(CreateVariantResultSchema, added);
+        const refusedVariant = yield* act(reader, 'create-variant', { ...variant, language: 'de' });
+        // A second variant the same use can be determined to, to see a switch from one variant to another.
+        const otherCreated = yield* act(manager, 'create-content', { internalName: NAME, kind: 'PAGE' });
+        const { contentId: otherContentId } = yield* acceptedBody(CreateContentResultSchema, otherCreated);
+        const otherAdded = yield* act(manager, 'create-variant', { ...variant, contentId: otherContentId });
+        const { variantId: otherVariantId } = yield* acceptedBody(CreateVariantResultSchema, otherAdded);
         const draft = (title: string, expectedHeadRevisionId?: string) => {
           const payload = { contentId, document: { blocks: [], title }, editorialNote: NOTE, variantId };
           return expectedHeadRevisionId === undefined ? payload : { ...payload, expectedHeadRevisionId };
@@ -112,6 +123,7 @@ describe('Content audit over the production HTTP assembly', () => {
         const savedSecond = yield* act(manager, 'save-revision', draft(`${TITLE} 2`, first));
         const { revisionId: second } = yield* acceptedBody(SaveRevisionResultSchema, savedSecond);
         const staleSave = yield* act(manager, 'save-revision', draft(`${TITLE} lost`, first));
+        const refusedSave = yield* act(reader, 'save-revision', draft(`${TITLE} refused`, second));
 
         const publish = (revisionId: string, expectedPublicationVersion: number) => ({
           contentId,
@@ -125,6 +137,13 @@ describe('Content audit over the production HTTP assembly', () => {
         const replaced = yield* act(manager, 'publish-revision', publish(second, 1));
         yield* acceptedBody(PublishRevisionResultSchema, replaced);
         const stalePublish = yield* act(manager, 'publish-revision', publish(first, 1));
+        const withdrawal = (expectedPublicationVersion: number) => ({
+          contentId,
+          expectedPublicationVersion,
+          variantId,
+        });
+        const refusedWithdrawal = yield* act(reader, 'withdraw-publication', withdrawal(2));
+        const staleWithdrawal = yield* act(manager, 'withdraw-publication', withdrawal(1));
 
         const selection = {
           choice: 'VARIANT',
@@ -140,21 +159,42 @@ describe('Content audit over the production HTTP assembly', () => {
         const clear = { ...emptiedKey, choice: 'NONE', expectedVersion: 1 };
         const refusedSelection = yield* act(reader, 'change-selection', clear);
         const staleSelection = yield* act(manager, 'change-selection', { ...clear, expectedVersion: 0 });
-
-        const withdrawn = yield* act(manager, 'withdraw-publication', {
-          contentId,
-          expectedPublicationVersion: 2,
-          variantId,
+        const staleSwitch = yield* act(manager, 'change-selection', { ...selection, variantId: otherVariantId });
+        const switched = yield* act(manager, 'change-selection', {
+          ...selection,
+          expectedVersion: 1,
+          variantId: otherVariantId,
         });
+        yield* acceptedBody(ChangeSelectionResultSchema, switched);
+        const emptied = yield* act(manager, 'change-selection', { ...clear, expectedVersion: 2 });
+        yield* acceptedBody(ChangeSelectionResultSchema, emptied);
+
+        const withdrawn = yield* act(manager, 'withdraw-publication', withdrawal(2));
         yield* acceptedBody(WithdrawPublicationResultSchema, withdrawn);
+        const notPublished = yield* act(manager, 'withdraw-publication', withdrawal(3));
         const target = { contentId, revisionId: second, variantId };
         const previewed = yield* read(manager, 'content-revision-preview', target).pipe(Effect.map(keep));
         const refusedPreview = yield* read(reader, 'content-revision-preview', target).pipe(Effect.map(keep));
         expect(
-          [staleSave, refusedPublish, stalePublish, refusedSelection, staleSelection, previewed, refusedPreview].map(
-            ({ status }) => status,
-          ),
-        ).toEqual([409, 403, 409, 403, 409, 200, 403]);
+          [
+            renamed,
+            staleRename,
+            refusedRename,
+            refusedVariant,
+            staleSave,
+            refusedSave,
+            refusedPublish,
+            stalePublish,
+            refusedWithdrawal,
+            staleWithdrawal,
+            refusedSelection,
+            staleSelection,
+            staleSwitch,
+            notPublished,
+            previewed,
+            refusedPreview,
+          ].map(({ status }) => status),
+        ).toEqual([200, 409, 403, 403, 409, 403, 403, 409, 403, 409, 403, 409, 409, 409, 200, 403]);
 
         const evidence = yield* fixture.evidence;
         const by = (
@@ -175,7 +215,32 @@ describe('Content audit over the production HTTP assembly', () => {
         const record = { contentId, variantId };
         const selectionScope = 'about-us|||cs|TENANT||';
 
+        expect(auditsOf(evidence, renamed)).toEqual(applied(contentId, { contentId, version: 2 }));
+        expect(auditsOf(evidence, staleRename)).toEqual(stale(contentId, { contentId, version: 2 }));
+        expect(auditsOf(evidence, refusedRename)).toEqual(
+          refused(contentId, 'commerce.content.rename-content', { contentId }),
+        );
         expect(auditsOf(evidence, added)).toEqual(applied(contentId, record));
+        expect(auditsOf(evidence, refusedVariant)).toEqual(
+          refused(contentId, 'commerce.content.create-variant', { contentId }),
+        );
+        expect(auditsOf(evidence, refusedSave)).toEqual(
+          refused(variantId, 'commerce.content.save-revision', { ...record, baseRevisionId: second }),
+        );
+        expect(auditsOf(evidence, refusedWithdrawal)).toEqual(
+          refused(variantId, 'commerce.content.withdraw-publication', record),
+        );
+        expect(auditsOf(evidence, staleWithdrawal)).toEqual(
+          stale(variantId, { ...record, previousRevisionId: second, publicationVersion: 2 }),
+        );
+        // Nothing was Current, so there is no source revision to name.
+        expect(auditsOf(evidence, notPublished)).toEqual(
+          by(manager.principalId, variantId, 'succeeded', {
+            ...record,
+            outcome: 'NOT_PUBLISHED',
+            publicationVersion: 3,
+          }),
+        );
         expect(auditsOf(evidence, savedFirst)).toEqual(
           applied(variantId, { ...record, revisionId: first, sequence: 1 }),
         );
@@ -215,8 +280,38 @@ describe('Content audit over the production HTTP assembly', () => {
             version: 1,
           }),
         );
+        // A stale attempt names what was asked for and what is determined instead.
         expect(auditsOf(evidence, staleSelection)).toEqual(
-          stale(selectionScope, { choice: 'NONE', selectionScope, version: 1 }),
+          stale(selectionScope, { choice: 'NONE', previousVariantId: variantId, selectionScope, version: 1 }),
+        );
+        expect(auditsOf(evidence, staleSwitch)).toEqual(
+          stale(selectionScope, {
+            choice: 'VARIANT',
+            previousVariantId: variantId,
+            selectionScope,
+            variantId: otherVariantId,
+            version: 1,
+          }),
+        );
+        expect(auditsOf(evidence, switched)).toEqual(
+          applied(selectionScope, {
+            changePosition: expect.any(Number),
+            choice: 'VARIANT',
+            contentId: otherContentId,
+            previousVariantId: variantId,
+            selectionScope,
+            variantId: otherVariantId,
+            version: 2,
+          }),
+        );
+        expect(auditsOf(evidence, emptied)).toEqual(
+          applied(selectionScope, {
+            changePosition: expect.any(Number),
+            choice: 'NONE',
+            previousVariantId: otherVariantId,
+            selectionScope,
+            version: 3,
+          }),
         );
         expect(auditsOf(evidence, refusedPublish)).toEqual(
           refused(variantId, 'commerce.content.publish-revision', { ...record, revisionId: second }),

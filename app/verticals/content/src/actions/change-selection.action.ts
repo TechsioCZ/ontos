@@ -140,7 +140,14 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
   const version = Option.match(current, { onNone: () => 0, onSome: (row) => row.version });
   const selectionScope = selectionScopeKey({ language, target, use });
   const stale = Effect.gen(function* rejectStale() {
-    yield* context.recordAuditEvidence({ choice, outcome: 'STALE', selectionScope, version });
+    // What was asked for, and what is determined instead.
+    yield* context.recordAuditEvidence({
+      choice,
+      ...determinedIds({ previousVariantId: previous.variantId, variantId }),
+      outcome: 'STALE',
+      selectionScope,
+      version,
+    });
     return commitActionThenReject(new StaleVersion({ code: 'stale_version' }));
   });
   if (version !== expectedVersion) {

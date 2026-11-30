@@ -14,6 +14,7 @@ import {
   applyPublication,
   publicationDomainEvents,
   referencesChange,
+  replacedRevision,
 } from './publication-support.ts';
 import type { PublicationServices } from './publication-support.ts';
 import { createWithdrawPublicationCommerceContentPublicationChangedV1OutboxMessage as publicationChanged } from './withdraw-publication-commerce-content-publication-changed-v1.outbox-message.ts';
@@ -37,7 +38,12 @@ const handleWithdrawPublication = Effect.fn('WithdrawPublicationAction.handle')(
   const { publicationState, publicationVersion, publishedRevisionId: revisionId } = variant;
   const target = { contentId, variantId };
   if (publicationVersion !== expectedPublicationVersion) {
-    yield* context.recordAuditEvidence({ ...target, outcome: 'STALE', publicationVersion });
+    yield* context.recordAuditEvidence({
+      ...target,
+      ...replacedRevision(variant),
+      outcome: 'STALE',
+      publicationVersion,
+    });
     return commitActionThenReject(new StaleVersion({ code: 'stale_version' }));
   }
   if (publicationState !== 'PUBLISHED' || revisionId === null) {
