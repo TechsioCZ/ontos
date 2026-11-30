@@ -217,11 +217,29 @@ const transportFailure = () => new EmailDeliveryAcceptanceIndeterminate({ reason
 const timedOut = () => new EmailDeliveryAcceptanceIndeterminate({ reason: 'timeout' });
 const invalidResponseFailure = () => Effect.fail(invalidResponse());
 
-const classifyRejected = (status: number): EmailDeliveryError =>
-  new EmailDeliveryRejected({
-    reason: status === 429 ? 'rate_limited' : 'provider_rejected',
-    status,
-  });
+/**
+ * The statuses Resend documents as refusals of a send (https://resend.com/docs/api-reference/errors, read 2026-11-30).
+ * Only they, with 429, prove that nothing was accepted. Every other 4xx or 5xx proves nothing: a 409 idempotency answer
+ * can exist beside an accepted original request.
+ */
+const classifyRefused = (status: number): EmailDeliveryError => {
+  switch (status) {
+    case 400:
+    case 401:
+    case 403:
+    case 404:
+    case 405:
+    case 422: {
+      return new EmailDeliveryRejected({ reason: 'provider_rejected', status });
+    }
+    case 429: {
+      return new EmailDeliveryRejected({ reason: 'rate_limited', status });
+    }
+    default: {
+      return new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status });
+    }
+  }
+};
 
 const sendWithResend = (
   httpClient: HttpClient.HttpClient,
@@ -263,9 +281,7 @@ const sendWithResend = (
           new EmailDeliveryAcceptanceIndeterminate({ reason: 'response_invalid', status: response.status }),
         );
       }
-      return response.status >= 500
-        ? Effect.fail(new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: response.status }))
-        : Effect.fail(classifyRejected(response.status));
+      return Effect.fail(classifyRefused(response.status));
     }),
     Effect.catchTag('HttpClientError', () => Effect.fail(transportFailure())),
     Effect.timeoutOrElse({

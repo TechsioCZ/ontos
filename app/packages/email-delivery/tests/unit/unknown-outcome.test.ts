@@ -33,6 +33,35 @@ describe('a server error after the provider received the submission (#1616)', ()
   );
 });
 
+// [#1649] Only the statuses Resend documents as refusals of a send are refusals. Everything else says nothing about whether
+// the message was accepted: both documented 409 idempotency answers can exist beside an accepted original request.
+describe('a status that documents no refusal (#1649)', () => {
+  it.live.each([
+    [402, 'payment_required'],
+    [406, 'not_acceptable'],
+    [408, 'request_timeout'],
+    [409, 'invalid_idempotent_request'],
+    [409, 'concurrent_idempotent_requests'],
+    [409, 'resource_locked'],
+    [410, 'gone'],
+    [413, 'payload_too_large'],
+    [418, 'teapot'],
+    [421, 'misdirected_request'],
+    [425, 'too_early'],
+    [451, 'unavailable_for_legal_reasons'],
+    [499, 'client_closed_request'],
+    [599, 'unknown'],
+  ] as const)('HTTP %s %s is one request and an unavailable provider with its status', ([status, name]) =>
+    Effect.gen(function* undocumented() {
+      const provider = providerDouble(json(status, { message: 'not a refusal', name }));
+      const failure = failureOf(yield* sendOnce(provider));
+      expect(Schema.is(EmailDeliveryUnavailable)(failure)).toBe(true);
+      expect(failure).toMatchObject({ reason: 'provider_unavailable', status });
+      expect(provider.requests).toHaveLength(1);
+    }),
+  );
+});
+
 describe('a lost or unreadable answer (#1616)', () => {
   const answers: readonly (readonly [string, Respond, 'response_invalid' | 'timeout' | 'transport'])[] = [
     [

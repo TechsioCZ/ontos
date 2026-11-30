@@ -10,8 +10,7 @@ import { configuration, json, message, providerDouble, sendOnce } from '../suppo
 /**
  * [#1613] The contract D22 takes over from `@app/email-delivery`: one `send` is at most one provider submission, a receipt
  * says the provider accepted that submission and nothing more, and nothing is submitted without a usable configuration and
- * message. The unknown outcomes are in `unknown-outcome.test.ts`. HTTP 408 and 409 are deliberately absent: their current
- * mapping is a recorded gap (#1649, `docs/architecture/MESSAGING_ADAPTER.md`) and is not locked in here.
+ * message. The unknown outcomes, with every status that documents no refusal (#1649), are in `unknown-outcome.test.ts`.
  */
 
 const failureOf = <Value, Failure>(result: Result.Result<Value, Failure>) =>
