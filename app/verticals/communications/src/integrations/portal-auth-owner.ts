@@ -25,6 +25,7 @@ import type { SecureRandom } from 'effect/crypto';
 
 import { sourceVerdictStateKey } from '../domain/catalog/approved-registry.ts';
 import { CommunicationResourceRefSchema, SourceStateKeySchema } from '../domain/catalog/vocabulary.ts';
+import { containDefect } from '../domain/handoff/defect-containment.ts';
 import { ProtectedRelease, ProtectedReleaseAnswer } from '../domain/handoff/protected-release.ts';
 import type {
   ProtectedReleaseCase,
@@ -123,6 +124,9 @@ const unanswered = (cause: unknown) => failedBecause(new OwnerAnswerUnavailable(
 /**
  * One ask: the request the published contract accepts, the answer it publishes, or nothing. A refused request names no issuance
  * Auth could know; an answer that does not decode names no fact. Neither is ever read as a verdict.
+ *
+ * A defect of the transport or of its answer may hold the request or what Auth said, and a span keeps the cause it ends with,
+ * so it is contained here, inside every span of this adapter and of the reading (#1636).
  */
 const askAuth = Effect.fn('CommunicationsPortalAuthOwner.ask')(function* ask(
   transport: PortalAuthOwnerTransport,
@@ -149,9 +153,13 @@ const askAuth = Effect.fn('CommunicationsPortalAuthOwner.ask')(function* ask(
         duration: settings.checkTimeout,
         orElse: () => Effect.fail(new OwnerAnswerUnavailable()),
       }),
+      containDefect('SOURCE_OWNER_DEFECT', () => new OwnerAnswerUnavailable()),
     ),
   ).pipe(Effect.mapError((cause) => askFailed('OWNER_UNAVAILABLE', cause)));
-  const response = decodeResponse(answer);
+  // reading the answer is where a hostile one would throw
+  const response = yield* Effect.sync(() => decodeResponse(answer)).pipe(
+    containDefect('SOURCE_OWNER_DEFECT', () => askFailed('OWNER_UNAVAILABLE')),
+  );
   return Option.isNone(response) ? yield* askFailed('OWNER_UNAVAILABLE') : response.value;
 });
 
@@ -328,8 +336,9 @@ const echoedRef = (resourceType: string, resourceId: string) =>
 /**
  * What Auth released, as the port states it. Every identity comes from what AUTH ECHOES, never from the request, so a release
  * for another issuance, account, attempt or slot reaches the D21 release checks as what it is. This adapter refuses nothing.
+ * It has no span of its own: one would end with a defect of reading the answer before the release contains it.
  */
-const releasedOf = Effect.fn('CommunicationsPortalAuthOwner.released')(function* released(
+const releasedOf = Effect.fnUntraced(function* released(
   request: ProtectedReleaseRequest,
   response: Extract<PortalAuthProtectedReleaseResponse, { readonly kind: 'RELEASED' }>,
 ) {
@@ -352,9 +361,18 @@ const releasedOf = Effect.fn('CommunicationsPortalAuthOwner.released')(function*
   });
 });
 
+/** Auth's answer as the port's own case. */
+const releaseCaseOf = (request: ProtectedReleaseRequest, answer: PortalAuthProtectedReleaseResponse) =>
+  Match.value(answer).pipe(
+    Match.when({ kind: 'REFUSED' }, ({ reason }) => Effect.succeed(ProtectedReleaseAnswer.Refused({ reason }))),
+    Match.when({ kind: 'RELEASED' }, (response) => releasedOf(request, response)),
+    Match.exhaustive,
+  );
+
 /**
  * Auth's protected release of ONE attempt (#1632, #1633), asked only under the authority of the handoff delivery and bounded by
  * its own deadline. A refusal carries Auth's own closed reason; an Auth that cannot answer is unavailable, never a refusal.
+ * A defect of the transport or of its answer is contained before the span of the release ends: it may hold either (#1636).
  */
 export const portalAuthProtectedReleaseOver = (
   settings: PortalAuthOwnerSettings,
@@ -368,17 +386,16 @@ export const portalAuthProtectedReleaseOver = (
     if (Option.isNone(call) || !call.value.mayAsk('AUTH_PROTECTED_RELEASE') || Option.isNone(question)) {
       return yield* releaseUnavailable();
     }
-    const answer = yield* transport(question.value, call.value).pipe(
+    return yield* Effect.suspend(() => transport(question.value, call.value)).pipe(
       Effect.timeoutOption(settings.checkTimeout),
       Effect.mapError(releaseUnavailable),
-    );
-    if (Option.isNone(answer)) {
-      return yield* releaseUnavailable();
-    }
-    return yield* Match.value(answer.value).pipe(
-      Match.when({ kind: 'REFUSED' }, ({ reason }) => Effect.succeed(ProtectedReleaseAnswer.Refused({ reason }))),
-      Match.when({ kind: 'RELEASED' }, (response) => releasedOf(request, response)),
-      Match.exhaustive,
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.fail(releaseUnavailable()),
+          onSome: (answer) => releaseCaseOf(request, answer),
+        }),
+      ),
+      containDefect('PROTECTED_RELEASE_DEFECT', () => releaseUnavailable()),
     );
   }),
 });

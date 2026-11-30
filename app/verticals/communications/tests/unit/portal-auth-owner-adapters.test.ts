@@ -1,5 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { Duration, Effect, Fiber, Schema } from 'effect';
+import { Duration, Effect, Fiber, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -23,6 +23,7 @@ import {
 import type { PortalAuthOwnerTransport } from '../../src/integrations/portal-auth-owner.ts';
 import { actionOwnerCall, underOwnerCall } from '../../src/integrations/owner-call.ts';
 import { withOwnerReading } from '../../src/integrations/owner-reading.ts';
+import { diagnostics, leaksIn } from '../support/diagnostics.ts';
 import { FIXTURE_TENANT_ID } from './support/catalog-fixtures.ts';
 import { fixtureScope } from './support/recipient-fixtures.ts';
 
@@ -268,6 +269,50 @@ describe('The Portal Auth source occurrence authority (#1394 BR-05, #1401 I-07)'
       });
       expect(asked).toHaveLength(0);
     }),
+  );
+
+  it.live(
+    'a defect of the transport or of the answer is contained before any span or log of the adapter holds it',
+    () =>
+      Effect.gen(function* defects() {
+        const held = 'holder@example.test fictional-token';
+        const throwingAnswer = () =>
+          Object.defineProperty({}, 'kind', {
+            enumerable: true,
+            get: (): never => {
+              throw new Error(held);
+            },
+          });
+        const transports: readonly PortalAuthOwnerTransport[] = [
+          () => Effect.die(new Error(held)),
+          () => {
+            throw new Error(held);
+          },
+          () => Effect.sync(throwingAnswer),
+        ];
+        const seen = diagnostics();
+        // in a reading too, so the shared ask of the reading ends with nothing of it either
+        const failures = yield* seen.capture(
+          Effect.forEach(
+            transports,
+            (transport) =>
+              Effect.all([Effect.flip(readSource(transport)), Effect.flip(checkGate(transport))], {
+                concurrency: 1,
+              }).pipe(inReading()),
+            { concurrency: 1 },
+          ),
+        );
+        // every one is the port's own typed failure: of the source for the first, of the recipient authority for the second
+        expect(
+          failures.map(([source, gate]) => [
+            Predicate.isTagged('SourceOccurrenceUnavailable')(source),
+            Predicate.isTagged('RecipientAuthorityUnavailable')(gate),
+          ]),
+        ).toEqual(transports.map(() => [true, true]));
+        expect(seen.spans.some((line) => line.startsWith('CommunicationsPortalAuthOwner.ask'))).toBe(true);
+        expect(leaksIn(['holder@', 'fictional-token'], [...seen.spans, ...seen.logs, ...seen.output])).toEqual([]);
+        expect(seen.logs.join('\n')).toContain('SOURCE_OWNER_DEFECT');
+      }),
   );
 
   it.effect('an owner past the deadline is an unavailable owner', () =>

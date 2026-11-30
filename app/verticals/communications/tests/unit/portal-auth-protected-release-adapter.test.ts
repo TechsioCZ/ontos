@@ -24,6 +24,7 @@ import { actionOwnerCall, underOwnerCall, workerOwnerCall } from '../../src/inte
 import type { OwnerCall } from '../../src/integrations/owner-call.ts';
 import { portalAuthProtectedReleaseOver } from '../../src/integrations/portal-auth-owner.ts';
 import type { PortalAuthReleaseTransport } from '../../src/integrations/portal-auth-owner.ts';
+import { diagnostics, leaksIn } from '../support/diagnostics.ts';
 import { FIXTURE_TENANT_ID } from './support/catalog-fixtures.ts';
 
 /**
@@ -193,7 +194,7 @@ describe("Communications' adapter of Auth's protected release (#1632, #1633)", (
     }),
   );
 
-  it.effect('an outage, a defect of the answer and an owner past the deadline are unavailable, never a refusal', () =>
+  it.effect('an outage, a failed answer and an owner past the deadline are unavailable, never a refusal', () =>
     Effect.gen(function* unavailable() {
       const down = scripted(() => Effect.fail(new Error(`owner down ${SECRET}`)));
       const failure = yield* Effect.flip(release(down.transport));
@@ -204,6 +205,38 @@ describe("Communications' adapter of Auth's protected release (#1632, #1633)", (
       yield* TestClock.adjust(Duration.seconds(6));
       expect(Predicate.isTagged('ProtectedReleaseUnavailable')(yield* Fiber.join(fiber))).toBe(true);
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.live(
+    'a defect of the transport or of the answer is contained before any span or log of the adapter holds it',
+    () =>
+      Effect.gen(function* defects() {
+        const held = `${ADDRESS} ${SECRET}`;
+        const throwingAnswer = (): PortalAuthProtectedReleaseResponse =>
+          Object.defineProperty(answered(wire()), 'kind', {
+            enumerable: true,
+            get: (): never => {
+              throw new Error(held);
+            },
+          });
+        const transports: readonly PortalAuthReleaseTransport[] = [
+          () => Effect.die(new Error(held)),
+          () => {
+            throw new Error(held);
+          },
+          () => Effect.sync(throwingAnswer),
+        ];
+        const seen = diagnostics();
+        const failures = yield* seen.capture(
+          Effect.forEach(transports, (transport) => Effect.flip(release(transport)), { concurrency: 1 }),
+        );
+        expect(failures.map((failure) => Predicate.isTagged('ProtectedReleaseUnavailable')(failure))).toEqual(
+          transports.map(() => true),
+        );
+        expect(seen.spans.some((line) => line.startsWith('CommunicationsPortalAuthOwner.release'))).toBe(true);
+        expect(leaksIn(['holder@', 'fictional-token'], [...seen.spans, ...seen.logs, ...seen.output])).toEqual([]);
+        expect(seen.logs.join('\n')).toContain('PROTECTED_RELEASE_DEFECT');
+      }),
   );
 
   it.effect("of two live reset links, never releases one for the other's occurrence", () =>

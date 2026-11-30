@@ -196,6 +196,7 @@ and `call-boundary-redelivery.test.ts`.
 - A defect of a source owner, release, document owner or binding is replaced where the port is
   called by that port's own typed failure, before a span of Communications ends with it. A defect of
   `submit` is `INDETERMINATE` / `transport`. A binding that dies records nothing and is redelivered.
+  The Portal Auth adapter contains a defect of its own transport or answer inside its own spans.
 - A released refusal reason outside the closed vocabulary is read as an unavailable owner.
 - A released answer is read once, where its defects are contained, so a value that throws when it is
   read is a defect of the release owner. A shutdown while a port runs stays a shutdown: what the

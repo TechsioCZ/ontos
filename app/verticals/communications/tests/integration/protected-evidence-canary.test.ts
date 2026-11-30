@@ -1,14 +1,21 @@
 import type { MessageHandoffResult } from '@app/communications-contracts/message-handoff';
 import type { BindResult, PreparedSubmission } from '@app/communications-contracts/prepared-submission';
+import { OntosModuleIdSchema } from '@app/core-runtime/modules/manifest';
 import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import { Cause, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
+import type { CommunicationDecisionRequest } from '../../src/domain/catalog/decision-request.ts';
 import type { TemplateContract } from '../../src/domain/catalog/template-contract.ts';
+import {
+  CommunicationOccurrenceIdSchema,
+  CommunicationPurposeKeySchema,
+  CommunicationResourceIdSchema,
+} from '../../src/domain/catalog/vocabulary.ts';
 import { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
-import { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
+import { ProtectedRelease, ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
 import type { ProtectedReleaseCase } from '../../src/domain/handoff/protected-release.ts';
 import { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-release-errors.ts';
 import { DocumentOwnerUnavailable } from '../../src/domain/documents/document-owner-errors.ts';
@@ -16,6 +23,11 @@ import { DocumentLinkOwner } from '../../src/domain/documents/document-owner.ts'
 import { attemptIdOf } from '../../src/domain/intake/identity.ts';
 import { SourceOccurrenceAuthority } from '../../src/domain/intake/source-authority.ts';
 import { SourceOccurrenceUnavailable } from '../../src/domain/intake/source-authority-errors.ts';
+import {
+  portalAuthProtectedReleaseOver,
+  portalAuthSourceOccurrenceAuthorityOver,
+} from '../../src/integrations/portal-auth-owner.ts';
+import type { PortalAuthOwnerTransport, PortalAuthReleaseTransport } from '../../src/integrations/portal-auth-owner.ts';
 import { activateRevision, prepareRevision } from '../../src/services/template-revision-domain.service.ts';
 import { fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
@@ -45,8 +57,10 @@ import { adminOne, fictionalDraft } from '../support/template-fixtures.ts';
  * every Communications and Core table, every log line of every level, every span and the process output is scanned for each
  * canary in any letter case and encoding (`diagnostics-scan.test.ts` shows what that search finds).
  *
- * LABELLED doubles: the owners, the protected release and the Messaging Adapter. All copy and values are fictional. It shows
- * what Communications and Core keep, never what a real adapter or its HTTP client records (plan 06).
+ * LABELLED doubles: the owners, the protected release and the Messaging Adapter. Communications' REAL adapters of Portal Auth's
+ * source and release Reads also run here, over a scripted transport that dies or answers what throws (#1632, #1633). All copy
+ * and values are fictional. It shows what Communications and Core keep, never what a real adapter or its HTTP client records
+ * (plan 06).
  */
 
 const SLOT = 'one_time_code';
@@ -215,6 +229,53 @@ const released = (change: (release: ReturnType<typeof releaseOf>) => ProtectedRe
 const ownerText = `${EXCEPTION} ${ORIGINAL_ADDRESS} ${SLOT_VALUE}`;
 const sourceOwner = (read: () => Effect.Effect<never, SourceOccurrenceUnavailable>) =>
   Layer.succeed(SourceOccurrenceAuthority, { read });
+/** The source and recipient names of Auth, so that its REAL adapter asks its transport about the fixture's message. */
+const AUTH = 'commerce.customer-context';
+const AUTH_ISSUANCE = 'pa-canary';
+const AUTH_SETTINGS = { checkTimeout: '5 seconds' } as const;
+const asAuthOccurrence = <Request extends Pick<CommunicationDecisionRequest, 'occurrence'>>({
+  occurrence,
+}: Request) => ({ ...occurrence, occurrenceId: CommunicationOccurrenceIdSchema.make(AUTH_ISSUANCE) });
+const authSourceOver = (transport: PortalAuthOwnerTransport) => {
+  const adapterOfAuth = portalAuthSourceOccurrenceAuthorityOver(AUTH_SETTINGS, transport);
+  return Layer.succeed(SourceOccurrenceAuthority, {
+    read: (request) =>
+      adapterOfAuth.read({
+        ...request,
+        occurrence: asAuthOccurrence(request),
+        source: { ...request.source, moduleKey: OntosModuleIdSchema.make(AUTH) },
+      }),
+  });
+};
+const authReleaseOver = (transport: PortalAuthReleaseTransport) => {
+  const adapterOfAuth = portalAuthProtectedReleaseOver(AUTH_SETTINGS, transport);
+  return Layer.succeed(ProtectedRelease, {
+    release: (request) =>
+      adapterOfAuth.release({
+        ...request,
+        boundEndpoint: {
+          ...request.boundEndpoint,
+          contactRef: {
+            ...request.boundEndpoint.contactRef,
+            resourceId: CommunicationResourceIdSchema.make(AUTH_ISSUANCE),
+          },
+        },
+        occurrence: asAuthOccurrence(request),
+        ownerSlots: [LINK_SLOT],
+        purpose: CommunicationPurposeKeySchema.make(`${AUTH}.portal-auth.reset-password`),
+        sourceModule: OntosModuleIdSchema.make(AUTH),
+      }),
+  });
+};
+/** An answer of Auth's transport that holds the message and throws it once it is read. */
+const hostileAnswer = () =>
+  Object.defineProperty({ kind: 'REFUSED' as const, reason: 'SOURCE_EXPIRED' as const }, 'kind', {
+    enumerable: true,
+    get: (): never => {
+      throw broken(ownerText);
+    },
+  });
+
 const documentOwner = (resolve: () => Effect.Effect<never, DocumentOwnerUnavailable>) =>
   Layer.succeed(DocumentLinkOwner, { resolve });
 
@@ -433,6 +494,25 @@ const cases = (): readonly Case[] => [
     ...releaseUnavailable,
   },
   {
+    logged: 'SOURCE_OWNER_DEFECT',
+    name: "a defect inside Auth's source adapter",
+    owner: authSourceOver(() => Effect.die(broken(ownerText))),
+    stops: ['OWNER_UNAVAILABLE'],
+    ...heldUnavailable,
+  },
+  {
+    logged: 'PROTECTED_RELEASE_DEFECT',
+    name: "a defect inside Auth's release adapter",
+    owner: authReleaseOver(() => Effect.die(broken(ownerText))),
+    ...releaseUnavailable,
+  },
+  {
+    logged: 'PROTECTED_RELEASE_DEFECT',
+    name: "an answer to Auth's release adapter that throws when read",
+    owner: authReleaseOver(() => Effect.sync(hostileAnswer)),
+    ...releaseUnavailable,
+  },
+  {
     arrange: released(() =>
       Object.assign(ProtectedReleaseAnswer.Refused({ reason: 'SOURCE_EXPIRED' }), { reason: ownerText }),
     ),
@@ -614,6 +694,8 @@ describe('no address, token or personalized content reaches ordinary evidence (#
         for (const span of [
           'Communications.callHandoff',
           'Communications.askProtectedRelease',
+          'CommunicationsPortalAuthOwner.ask',
+          'CommunicationsPortalAuthOwner.release',
           'OutboxWorker.handle',
         ]) {
           expect(seen.spans.some((line) => line.startsWith(span))).toBe(true);
