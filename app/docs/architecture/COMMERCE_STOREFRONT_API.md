@@ -479,7 +479,8 @@ proof identifies the browse context, the rules and the fence generation, not the
   proof, including any policy write in the Tenant, is a new record, and no earlier one is updated.
   Not recorded: the operation and record time of a repeat (a record keeps those of its first
   decision), and how often or how recently the same facts were decided. Growth follows Products,
-  contexts and fact changes, not request count. Core's own read evidence per request is unchanged.
+  contexts and fact changes, not request count. This bounds the Assortment ledger only: Core still
+  writes its own `core.data_access_events` row for every admitted read, so those grow per request.
 - Anything that concerns the whole request fails it as unavailable: an owner outage, no applicable
   SHARED VISIBILITY rule, an unprovable classification while a CATEGORY rule applies, or facts that
   keep changing.
