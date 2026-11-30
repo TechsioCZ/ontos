@@ -8,10 +8,6 @@ import { HttpApiMiddleware } from 'effect/http-api';
 import { RetireRulePayloadSchema, RetireRuleResultSchema } from '../actions/retire-rule.ts';
 
 export { RetireRulePayloadSchema } from '../actions/retire-rule.ts';
-const RetireRuleActionHeadersSchema = Schema.Struct({
-  'idempotency-key': Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
-});
-
 export const RetireRuleActionInvalidProblemSchema = makeProblemDetailsSchema('RetireRuleActionInvalidProblem', 400);
 export const RetireRuleActionAuthenticationProblemSchema = makeProblemDetailsSchema(
   'RetireRuleActionAuthenticationProblem',
@@ -124,7 +120,6 @@ export const RetireRuleActionApi = HttpApi.make('RetireRuleActionApi').add(
     .add(
       HttpApiEndpoint.post('execute', '/assortment/actions/retire-rule', {
         error: actionErrors,
-        headers: RetireRuleActionHeadersSchema,
         payload: Schema.toEncoded(RetireRulePayloadSchema),
         success: [ActionProposalAcceptedSchema, RetireRuleResultSchema],
       }),

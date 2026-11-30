@@ -8,10 +8,6 @@ import { HttpApiMiddleware } from 'effect/http-api';
 import { CreateRuleRevisionPayloadSchema, CreateRuleRevisionResultSchema } from '../actions/create-rule-revision.ts';
 
 export { CreateRuleRevisionPayloadSchema } from '../actions/create-rule-revision.ts';
-const CreateRuleRevisionActionHeadersSchema = Schema.Struct({
-  'idempotency-key': Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
-});
-
 export const CreateRuleRevisionActionInvalidProblemSchema = makeProblemDetailsSchema(
   'CreateRuleRevisionActionInvalidProblem',
   400,
@@ -136,7 +132,6 @@ export const CreateRuleRevisionActionApi = HttpApi.make('CreateRuleRevisionActio
     .add(
       HttpApiEndpoint.post('execute', '/assortment/actions/create-rule-revision', {
         error: actionErrors,
-        headers: CreateRuleRevisionActionHeadersSchema,
         payload: Schema.toEncoded(CreateRuleRevisionPayloadSchema),
         success: [ActionProposalAcceptedSchema, CreateRuleRevisionResultSchema],
       }),

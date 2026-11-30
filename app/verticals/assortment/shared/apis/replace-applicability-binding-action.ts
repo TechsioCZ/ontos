@@ -11,10 +11,6 @@ import {
 } from '../actions/replace-applicability-binding.ts';
 
 export { ReplaceApplicabilityBindingPayloadSchema } from '../actions/replace-applicability-binding.ts';
-const ReplaceApplicabilityBindingActionHeadersSchema = Schema.Struct({
-  'idempotency-key': Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
-});
-
 export const ReplaceApplicabilityBindingActionInvalidProblemSchema = makeProblemDetailsSchema(
   'ReplaceApplicabilityBindingActionInvalidProblem',
   400,
@@ -140,7 +136,6 @@ export const ReplaceApplicabilityBindingActionApi = HttpApi.make('ReplaceApplica
     .add(
       HttpApiEndpoint.post('execute', '/assortment/actions/replace-applicability-binding', {
         error: actionErrors,
-        headers: ReplaceApplicabilityBindingActionHeadersSchema,
         payload: Schema.toEncoded(ReplaceApplicabilityBindingPayloadSchema),
         success: [ActionProposalAcceptedSchema, ReplaceApplicabilityBindingResultSchema],
       }),

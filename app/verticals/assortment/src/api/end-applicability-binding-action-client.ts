@@ -44,6 +44,7 @@ const makeClient = ({ credential, options, requestCorrelation }: MakeClientOptio
       api: EndApplicabilityBindingActionApi,
       credential,
       defaultApiPrefix: '/assortment-api',
+      idempotencyKey: options.idempotencyKey,
       intent: options.intent,
       requestCorrelation,
     },
@@ -57,12 +58,7 @@ export const executeEndApplicabilityBindingWithAuthorization = (
   Schema.encodeUnknownEffect(EndApplicabilityBindingPayloadSchema)(payload).pipe(
     Effect.flatMap((encoded) =>
       makeClient({ credential: Redacted.make(credential), options, requestCorrelation }).pipe(
-        Effect.flatMap((client) =>
-          client.endApplicabilityBindingAction.execute({
-            headers: { 'idempotency-key': options.idempotencyKey },
-            payload: encoded,
-          }),
-        ),
+        Effect.flatMap((client) => client.endApplicabilityBindingAction.execute({ payload: encoded })),
       ),
     ),
   );
