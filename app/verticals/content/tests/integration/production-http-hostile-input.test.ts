@@ -199,6 +199,26 @@ describe('Content hostile input over the production HTTP assembly', () => {
         );
         expect(malformed.map(statusOf)).toEqual(malformed.map(() => 400));
 
+        // A character the database cannot hold is a malformed request, never an outage that invites a retry.
+        const nul = String.fromCodePoint(0);
+        const unstorable = yield* Effect.forEach(
+          [
+            read(manager, 'content-selection-list', { subjectKey: `a${nul}|b` }),
+            read(manager, 'content-selection-list', {
+              subjectKey: `commerce.catalog.product|${randomUUID()}${nul}`,
+            }),
+            read(manager, 'content-selection-list', { useKey: `about${nul}` }),
+            read(manager, 'content-selection-list', { language: `cs${nul}` }),
+            read(manager, 'content-selection-list', {
+              target: { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: `shop${nul}` },
+            }),
+            read(manager, 'content-external-domains', { afterHost: `example${nul}.org` }),
+          ],
+          refused,
+          { concurrency: 1 },
+        );
+        expect(unstorable.map(statusOf)).toEqual(unstorable.map(() => 400));
+
         // Another Tenant's record is refused wherever a reference can be written, before anything is stored.
         const foreign = <Reference extends { readonly tenantId: string }>(reference: Reference) =>
           asJson({ ...reference, tenantId: otherTenantId });

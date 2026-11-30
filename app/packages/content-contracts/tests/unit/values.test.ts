@@ -8,6 +8,7 @@ import { SelectionChoiceSchema, selectionScopeKey } from '../../src/domain/selec
 import {
   ProductCategoryRefSchema,
   ProductSubjectSchema,
+  SubjectKeySchema,
   subjectKeyOf,
   subjectOfKey,
 } from '../../src/domain/subject.ts';
@@ -154,6 +155,29 @@ describe('use and subject', () => {
       expect(yield* subjectOfKey(tenantId, key)).toEqual(Option.some(subject));
     }),
   );
+
+  it('takes as a subject key only what a subject can have as its key', () => {
+    expect(accepts(SubjectKeySchema, '')).toBe(true);
+    for (const type of ['product', 'variant', 'product-category']) {
+      expect(accepts(SubjectKeySchema, `commerce.catalog.${type}|${resourceId}`), type).toBe(true);
+    }
+    const product = `commerce.catalog.product|${resourceId}`;
+    for (const key of [
+      'a|b',
+      `commerce.catalog.brand|${resourceId}`,
+      'commerce.catalog.product|SKU-1',
+      'commerce.catalog.product|AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA',
+      `${product}|x`,
+      // A character PostgreSQL cannot hold, and ill-formed text, never reach a query.
+      `${product}${String.fromCodePoint(0)}`,
+      `commerce.catalog.product${String.fromCodePoint(0)}|${resourceId}`,
+      `a${String.fromCodePoint(0)}|b`,
+      `${product}\n`,
+      `${product}${String.fromCodePoint(0xd8_00)}`,
+    ]) {
+      expect(accepts(SubjectKeySchema, key), JSON.stringify(key)).toBe(false);
+    }
+  });
 
   it.effect('uses the empty key for no subject and refuses a malformed one', () =>
     Effect.gen(function* emptyKey() {
