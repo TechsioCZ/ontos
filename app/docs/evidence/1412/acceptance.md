@@ -7,12 +7,13 @@ Related: [roll-ups and per-issue verdicts](rollups.md), [downstream handoff](han
 
 ## Pinned revision and limits of this evidence
 
-- Branch `feat/d24-commerce-storefront-api`, last code commit `4597eebacb`, rebased onto
+- Branch `feat/d24-commerce-storefront-api`, last code commit `0a74896646`, rebased onto
   `origin/main` at `c1d2d0440c` on 29 November 2026. No upstream, pull request, CI run or deployment.
   There is **no deployment snapshot**.
 - The matrix rows were written over several revisions. "Final tree runs" states what was repeated on
   `cf99765a64`, [the latency section](#anonymous-product-list-latency-30-november-2026) on
-  `541cbf6211` and
+  `541cbf6211`, [set-based assessment](#set-based-catalog-assessment-30-november-2026) on
+  `0a74896646` and
   [staff visibility administration](#staff-visibility-administration-30-november-2026) on
   `4597eebacb`; rows resting on other tests keep their earlier run.
 - Integration results are local developer runs whose logs are not committed. They were read, not
@@ -213,6 +214,65 @@ Code commits `378f9f10f8` and `541cbf6211`, local developer runs; logs are not c
 - Not run: the full `test:unit`, `test:scripts` and `test:integration`, database checks (no database
   change), `pnpm build`, CI, any deployment or load test.
 - A local `.env` that states `products.list` `maxOwnerAttempts` below 49 now answers every route 503.
+- [Set-based Catalog assessment](#set-based-catalog-assessment-30-november-2026) replaces the
+  statement counts, call shape and timings of this section.
+
+### Set-based Catalog assessment, 30 November 2026
+
+Code commits `e77f551b16` to `0a74896646`, local developer runs; logs are not committed.
+
+- Catalog's selection rules are unchanged; they are answered from rows loaded in sets for all asked
+  Products, the customer reads read candidates and localized facts in sets, and the edge asks about up
+  to 25 Products in one summary call
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)). No
+  permission, visibility decision, revalidation, response, route limit or cache rule changed. Each
+  admitted read still records its data access event, so a list request, which makes fewer summary
+  reads, records fewer. The edge asks about the same Products as before; Catalog now assesses each
+  one's first Variant, and later ones five at a time, before it walks them, so it can assess some that
+  one at a time would have left out.
+- Equivalence: [a PostgreSQL suite](../../../verticals/catalog/tests/integration/catalog-selection-readiness-equivalence-postgres.test.ts)
+  holds the assessments, customer readiness, detail and summary pages of 36 stored situations and
+  their variations. Its expected answers were recorded, and passed, on the code before the change. It
+  also compares the loaded assessment with the same rules reading one row at a time, the rows each
+  leaves locked for nine situations and two purposes, and the number of queries as Products are added.
+  Not covered: Core Media (no input of the assessment), a selected Configuration or Set (still read row
+  by row; their own suites ran), and a controlled vocabulary value that is allowed.
+- Same machine and fixture as the latency section above, other sessions' work running throughout. A
+  default request runs 961 SQL statements across all processes instead of 6361, of them 103 on Catalog
+  tables instead of 3502. The assessment of one Product runs about 50 statements instead of about 200,
+  of 25 Products about 100.
+- Milliseconds, median with the range in brackets, 10 sequential warm repeats. "Before" is the source
+  of `6ddfcb2139` for Catalog and the edge. The two sides were run alternately, twice each; load
+  averages are those of a ten-processor machine, and no round was quiet.
+
+  | Request                  | Before, load 6–18 | After, load 6–12 | Before, load 15–22 | After, load 15–22 |
+  | ------------------------ | ----------------- | ---------------- | ------------------ | ----------------- |
+  | Default page (24)        | 3218 (2049–6268)¹ | 857 (805–1063)   | 2208 (1973–3748)   | 1630 (848–2954)   |
+  | `limit=20`               | 3575 (1963–6244)  | 895 (821–1025)   | 2466 (1987–6053)   | 1239 (929–2079)   |
+  | `limit=50`               | 4855 (3860–8045)  | 1525 (1457–1666) | 4417 (3621–6412)   | 2103 (1848–4597)  |
+  | Detail                   | 836 (767–1298)    | 643 (603–748)    | 661 (638–812)      | 772 (689–1014)    |
+  | 4 default pages at once² | 5792              | 1791             | 4476               | 2316              |
+  | 8 default pages at once² | 7272              | 2913             | 8082               | 5341              |
+  | First request, default   | 3279              | 1722             | 3151               | 1998              |
+  | Second, `limit=50`       | 6851              | 1744             | 4575               | 2071              |
+  | First detail             | 2335              | 647              | 965                | 840               |
+
+  ¹ One further request of that round was 504. ² Time until all answered, mean of two rounds.
+
+- An earlier "before" run at load 6–12 had default 1812, `limit=50` 3616, detail 707, 4 at once 3459
+  and 8 at once 7023. **The default page is under 1 s only while the machine is not heavily loaded.**
+- Of a warm default page of about 0.86 s: the Assortment listing about 0.46 s (six delegated owner
+  reads), Catalog's candidate and summary reads about 0.27 s, the edge's storefront check and the
+  Shell delegations the rest. A detail is mostly the Assortment decision.
+- Passed: Catalog (1836), storefront edge (104) and local environment value (14) unit tests; all
+  Catalog integration suites but one, 32 passed and 6 skipped; composed edge and composed staff; the
+  full `pnpm check`.
+- Five Catalog receiver suites (10 tests) cannot start without built Module Federation manifests, here
+  and on the unchanged code. They passed with a temporary, uncommitted change of the composition
+  fixture that states the shared singletons. `catalog-media-ordering-postgres` needs a build and was
+  not run.
+- Not run: the full `test:unit`, `test:scripts` and `test:integration`, database checks (no database
+  change), `pnpm build`, CI, any deployment or load test.
 
 ### Staff visibility administration, 30 November 2026
 

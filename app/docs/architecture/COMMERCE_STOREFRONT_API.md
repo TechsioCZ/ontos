@@ -428,7 +428,8 @@ language is substituted.
 - **List**: one candidate page is 50 Product ids from Catalog (`customer-product-page`, view
   `CANDIDATES`: ACTIVE Products, not yet assessed), one Assortment listing answer for all of them, and
   Catalog summaries (view `SUMMARIES`, which assesses and lists only Catalog-ready Products) of the ids
-  Assortment names, and no others. The edge asks for summaries in batches of 5, at most 5 at a time,
+  Assortment names, and no others. The edge asks about them in multiples of 5, at most 25 per call and
+  2 calls at a time,
   until the page holds one Product more than it lists or the candidate page has no disclosable id
   left. The candidate page size does not depend on `limit`. Assortment is asked even when Catalog has
   no candidate, so a refused Market or missing visibility configuration never depends on the page's
@@ -450,20 +451,37 @@ language is substituted.
   deadline, counted from the start of the request. The first page is always examined, so a traversal
   moves on. A later page slower than predicted can still time out the request, and an owner failure on
   any examined page answers the whole request with that failure. Catalog may end a summary answer early
-  when a request's assessment budget is spent; the candidate page then ends at the last Product Catalog
+  when the call's budget of 200 Variant assessments, shared by its up to 25 Products, is spent; the candidate page then ends at the last Product Catalog
   examined and counts as one. When the budget ends while Catalog still has candidates and no further
   Product to list was found, the page lists what it found, possibly nothing, and carries `nextCursor`
   after the last candidate examined; the next page may list nothing and end.
 - **Cost and deadline.** A candidate page costs one Catalog candidate read, one Assortment listing and
-  one Catalog summary read per 5 disclosable Products asked about; `maxOwnerAttempts` of
-  `products.list` must be at least 49 (the registry call, and 4 pages of 12 calls). A default page over
-  a mostly visible Catalog makes 8 calls. Catalog's assessment of one Product is the dominant cost
-  (about 200 SQL statements, one at a time on one connection), and concurrent batches share one Catalog
-  process: the 25 summaries of a default page took about 0.75 s of its 1.3 s on the machine measured. Figures and machine
-  conditions are in the
-  [D24 evidence](../evidence/1412/acceptance.md#anonymous-product-list-latency-30-november-2026).
-  They are not load evidence, and concurrent visitors compete for the same Catalog processor and
-  database connections.
+  one Catalog summary read per 25 disclosable Products asked about; `maxOwnerAttempts` of
+  `products.list` must be at least 49 (the registry call, and 4 pages of 12 calls: a summary call may
+  ask about as few as 5 Products). A default page over a mostly visible Catalog makes 4 calls. Most of
+  a warm request is now the Assortment listing and the Shell delegation of each call. Figures and
+  machine conditions are in the
+  [D24 evidence](../evidence/1412/acceptance.md#set-based-catalog-assessment-30-november-2026). They
+  are not load evidence, and concurrent visitors compete for the same processors and database
+  connections.
+- **How Catalog assesses many Products.** The selection rules ask the same questions for one Product
+  as for many, and are answered from rows loaded in sets: about two dozen queries for each read of the
+  source, however many Products the call assesses, and one more per Product for the locking read of its
+  Variants. The source is still read twice per assessment and compared. A question the load is not
+  complete for runs its own query. Every assessment in Catalog, not only the customer reads, goes
+  through this loading. A selected Configuration or Set, and the Category classification of the
+  purposes that need it, are still read row by row.
+- **Locks of the Catalog reads.** The summary and detail reads hold shared row locks until they answer:
+  on each assessed ACTIVE Product and, where it has one, its Product Type assignment, Type and Type
+  revision, and on all Variants of a Product whose assessment gets as far as its Type requirements. A
+  staff write to one of those rows waits for the read. These are the rows that one-row-at-a-time
+  assessment locked, for each outcome. The Product, assignment, Type and revision rows of every Product
+  of a call are now taken together at its start, and the whole read is shorter: on the machine measured
+  one summary call lasted about 0.2 s, where each of the five calls of a default page lasted 0.7 to 1 s.
+  Variant reactivation locks the Variant before its Product, the reverse of the assessment, so the two
+  can deadlock and PostgreSQL then aborts one of them. That order is older than this loading, but the
+  time between a call's Product and Variant locks now spans its whole first load, not one Product's
+  assessment.
 - **What the budget still reveals.** Such a page (fewer than `limit` Products with a `nextCursor`, or
   a full one with nothing visible behind it) shows that the candidates examined held no more listed
   Products than it lists. When the page budget ended it, that bounds from below how many candidates
@@ -503,13 +521,14 @@ with its fence generation in one snapshot, classifies the Products with Catalog,
 what survives final revalidation of all of those, with one bounded retry.
 
 Neither Assortment's policy read nor Catalog's classification read locks, so anonymous traffic cannot
-hold back a staff change. Assortment asks Storefront Registry, Market Catalog and Catalog again, at
+hold back a staff change of visibility. (Catalog's readiness reads do lock Product rows while they
+answer, as stated above.) Assortment asks Storefront Registry, Market Catalog and Catalog again, at
 the same time, after every Product is decided; then it reads its policy again in the publishing
 transaction and discards an attempt whose generation or rules differ. Catalog compares its fence
 revision before and after its facts. A change that commits after that final read belongs to later
 requests. This holds also while the edge is still reading Catalog for the same request: a list or
 detail answers Assortment's decision as it was at that read, and the list reads its Catalog summaries
-after it (about 0.75 s for a default page filled from one candidate page, on the machine measured). A
+after it (about 0.2 s for a default page filled from one candidate page, on the machine measured). A
 list that reads further candidate pages does not ask again about Products found on earlier ones, so
 their decision is as old as the rest of the scan, bounded only by the route deadline.
 
@@ -531,7 +550,7 @@ proof identifies the browse context, the rules and the fence generation, not the
   contexts and fact changes, not request count. This bounds the Assortment ledger only: Core still
   writes its own `core.data_access_events` row for every admitted read, so those grow per request,
   and a list request makes at least two admitted reads per candidate page and one more per summary
-  batch.
+  call.
 - Anything that concerns the whole request fails it as unavailable: an owner outage, no applicable
   SHARED VISIBILITY rule, an unprovable classification while a CATEGORY rule applies, or facts that
   keep changing.
