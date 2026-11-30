@@ -135,7 +135,7 @@ const release = (transport: PortalAuthReleaseTransport, request = releaseRequest
 
 const stopOf = (released: Effect.Success<ReturnType<typeof release>>, asked = releaseRequest()) =>
   ProtectedReleaseAnswer.$is('Released')(released)
-    ? releaseStopOf(released, { asked, boundEndpoint, originalContact })
+    ? releaseStopOf(released, { asked, boundEndpoint, originalContact, storedMask: boundEndpoint.mask })
     : undefined;
 
 describe("Communications' adapter of Auth's protected release (#1632, #1633)", () => {

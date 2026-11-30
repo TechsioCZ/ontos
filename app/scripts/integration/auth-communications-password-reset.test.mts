@@ -591,7 +591,7 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
         expect(world.mailbox).toHaveLength(0);
         expect(yield* attemptsOf(world)).toHaveLength(0);
         const [held] = (yield* (yield* historyReads(world)).list()).items;
-        expect(held?.headline.reasonCodes).toEqual(['SOURCE_AUTHORITY_UNAVAILABLE']);
+        expect(held?.headline.reasonCodes).toEqual(['PROTECTED_RELEASE_UNAVAILABLE']);
 
         world.releaseOutage.current = false;
         expect((yield* step(world, world.messageHandoff, intentId)).kind).toBe('HANDED_OFF');
