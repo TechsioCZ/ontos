@@ -996,8 +996,7 @@ peer selects or changes the route (#1681). Nothing here approves a production sw
 Without the realm nothing of this is composed. "Blocked" sends no e-mail, replays no enrollment and
 creates no enrollment account. "Auth's outbox is empty" means `commerce_auth.communication_request_outbox`
 has no row of `COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID` (of any Tenant when that is not set); it is
-asked at every send. On Zerops an unset operator value must reach the process as unset or blank, not
-as the unresolved reference, or the route reads as invalid.
+asked at every send. Do not rely on "not set": create the variable before the deploy (below).
 
 An enrollment operation keeps the route it started on. The realm writes it to `commerce_auth."user".email_route`
 in the insert that creates the account. A replay or the enrollment continuation on another route sends
@@ -1006,10 +1005,16 @@ from before this column counts as `COMMUNICATIONS` when Auth holds its issuance 
 otherwise. Password reset and one-time code are new user decisions each time and follow the current
 route.
 
-**Before the upgrade.** A deployment that already names the relay credential, or has rows in the
-outbox, must set `COMMUNICATIONS` (or `DIRECT` if it has left it) first: the running release ignores
-the variable, the new one blocks without it. Apply the Auth migration that adds `email_route` before
-the new API starts.
+**Before the deploy.** Create `COMMERCE_PORTAL_AUTH_EMAIL_ROUTE` explicitly in every environment,
+also where Communications is not used: set `DIRECT` there. A deployment that already names the relay
+credential, or has rows in the outbox, sets `COMMUNICATIONS`, or `DIRECT` if it has left it: the
+running release ignores the variable, the new one blocks without it. On Zerops it is a `migrator`
+service variable (not a secret) that `commerce-customer-context`, `commerce-customer-context-worker`
+and `outbox-worker-host` reference as `${migrator_COMMERCE_PORTAL_AUTH_EMAIL_ROUTE}`; create it
+before the first deploy that carries the reference. This repository does not show what Zerops passes
+for a reference to a variable that does not exist, and any value other than blank, `DIRECT` or
+`COMMUNICATIONS` blocks Portal Auth e-mail and enrollment account creation. Apply the Auth migration
+that adds `email_route` before the new API starts.
 
 **Turning Communications on.** Confirm that Communications, Privacy and the relay's four bases and
 credential are configured for the flows you mean to send. Set `COMMUNICATIONS` on the worker host,
