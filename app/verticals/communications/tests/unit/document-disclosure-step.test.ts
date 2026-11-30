@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationResourceRefSchema, RecipientRoleSchema } from '../../src/domain/catalog/vocabulary.ts';
@@ -12,7 +12,13 @@ import { requestFingerprintOf } from '../../src/domain/intake/identity.ts';
 import { discloseDocuments } from '../../src/handoff/document-disclosure-step.ts';
 import type { DocumentStepInput } from '../../src/handoff/document-disclosure-step.ts';
 import { diagnostics, rendered } from '../support/diagnostics.ts';
-import { assetRef, documentOwnerDouble, documentRef } from '../support/document-owner-double.ts';
+import {
+  assetRef,
+  documentOwnerDouble,
+  documentRef,
+  LINK_CANARY,
+  openLinkOf,
+} from '../support/document-owner-double.ts';
 import { communicationRequest, originalRecipient } from '../support/intake-fixtures.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { FIXTURE_TENANT_ID, fixtureType } from './support/catalog-fixtures.ts';
@@ -35,7 +41,10 @@ const reference = (id: string) =>
     recipientScope: 'ORIGINAL_RECIPIENT',
   });
 const stepInput = (overrides: Partial<DocumentStepInput> = {}): DocumentStepInput => ({
+  attemptId: 'fixture-attempt-1',
   documents: [reference('doc-1')],
+  intentId: 'fixture-intent-1',
+  linkSlot: 'document_link',
   pinned: [],
   policy,
   recipient: { recipientRef, role: RecipientRoleSchema.make('original-recipient') },
@@ -68,55 +77,37 @@ const pinOf = (assetId: string, position = 0): DocumentPin =>
   });
 
 describe('the document step asks the owner only for named documents and never repoints a pin', () => {
-  it.effect('an attachment is cleared only while the caller-read gates stay clear after the owner call', () =>
-    Effect.gen(function* attachmentGates() {
-      const owner = documentOwnerDouble();
-      owner.assign('doc-1', assetRef('asset-1'));
-      const clear = { privacy: 'ALLOWED', recipient: 'CURRENT' } as const;
-      const cleared = yield* discloseDocuments(
-        stepInput({
-          documents: [attachmentReference('doc-1')],
-          policy: withAttachment,
-          readGates: Effect.succeed(clear),
-        }),
-      ).pipe(Effect.provide(owner.layer));
-      expect(cleared).toMatchObject({ kind: 'CLEARED', toPin: [{ form: 'ATTACHMENT' }] });
-      // Privacy turns NOT_ALLOWED right after the owner approved: nothing travels and the reason is the truthful one
-      let privacyTurned = false;
-      owner.afterNextResolve(
-        Effect.sync(() => {
-          privacyTurned = true;
-        }),
-      );
-      const stopped = yield* discloseDocuments(
-        stepInput({
-          documents: [attachmentReference('doc-1')],
-          policy: withAttachment,
-          readGates: Effect.sync(() =>
-            privacyTurned ? ({ privacy: 'NOT_ALLOWED', recipient: 'CURRENT' } as const) : clear,
-          ),
-        }),
-      ).pipe(Effect.provide(owner.layer));
-      expect(stopped).toEqual({
-        kind: 'STOPPED',
-        reasons: [{ category: 'DOCUMENT_PRIVACY_NOT_ALLOWED', cause: 'DOCUMENT_PRIVACY_NOT_ALLOWED', proven: true }],
-      });
-    }),
-  );
-
-  it.effect('an attachment whose gates the caller did not read is held as not established and never cleared', () =>
-    Effect.gen(function* unreadGates() {
-      const owner = documentOwnerDouble();
-      owner.assign('doc-1', assetRef('asset-1'));
-      const verdict = yield* discloseDocuments(
-        stepInput({ documents: [attachmentReference('doc-1')], policy: withAttachment }),
-      ).pipe(Effect.provide(owner.layer));
-      expect(verdict).toMatchObject({
-        kind: 'STOPPED',
-        reasons: [{ category: 'DOCUMENT_RECIPIENT_UNKNOWN', proven: false }],
-      });
-      expect(owner.asked).toEqual([]);
-    }),
+  it.effect(
+    '[#1666] the links fill the one link slot, one per line in their order, and are no part of what is pinned',
+    () =>
+      Effect.gen(function* linkValues() {
+        const owner = documentOwnerDouble();
+        owner.assign('doc-1', assetRef('asset-1'));
+        owner.assign('doc-2', assetRef('asset-2'));
+        const verdict = yield* discloseDocuments(
+          stepInput({ documents: [reference('doc-1'), reference('doc-2')] }),
+        ).pipe(Effect.provide(owner.layer));
+        const filled = verdict.kind === 'CLEARED' ? verdict.slotValues : [];
+        expect(filled?.map(({ slot, value }) => [slot, Redacted.value(value)])).toEqual([
+          [
+            'document_link',
+            [openLinkOf('asset-1', 'fixture-attempt-1'), openLinkOf('asset-2', 'fixture-attempt-1')].join('\n'),
+          ],
+        ]);
+        expect(JSON.stringify([verdict.toPin, verdict.existing, verdict])).not.toContain(LINK_CANARY);
+        // the owner was asked about exactly this attempt of this intent for the original recipient
+        expect(
+          owner.queries.map(({ attemptId, intentId, recipient }) => [attemptId, intentId, recipient.recipientRef]),
+        ).toEqual([
+          ['fixture-attempt-1', 'fixture-intent-1', recipientRef],
+          ['fixture-attempt-1', 'fixture-intent-1', recipientRef],
+        ]);
+        // an attachment that was approved carries no link at all
+        const attachment = yield* discloseDocuments(
+          stepInput({ documents: [attachmentReference('doc-1')], policy: withAttachment }),
+        ).pipe(Effect.provide(owner.layer));
+        expect(attachment).toMatchObject({ kind: 'CLEARED', slotValues: [], toPin: [{ form: 'ATTACHMENT' }] });
+      }),
   );
 
   it.effect('a defect of the document owner holds the document and keeps its text out of logs and spans (#1636)', () =>
@@ -140,7 +131,7 @@ describe('the document step asks the owner only for named documents and never re
     Effect.gen(function* none() {
       const owner = documentOwnerDouble();
       const verdict = yield* discloseDocuments(stepInput({ documents: [] })).pipe(Effect.provide(owner.layer));
-      expect(verdict).toEqual({ existing: [], kind: 'CLEARED', toPin: [] });
+      expect(verdict).toEqual({ existing: [], kind: 'CLEARED', slotValues: [], toPin: [] });
       expect(owner.asked).toEqual([]);
     }),
   );

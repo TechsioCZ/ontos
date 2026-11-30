@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Redacted, Schema } from 'effect';
 
 import { CommunicationResourceRefSchema } from '../../src/domain/catalog/vocabulary.ts';
 import type { CommunicationResourceRef } from '../../src/domain/catalog/vocabulary.ts';
@@ -29,36 +29,57 @@ export const foreignDocumentRef = (id: string): CommunicationResourceRef =>
 export const documentRef = (id: string): CommunicationResourceRef =>
   decodeRef({ moduleId: 'fixture.documents', resourceId: id, resourceType: 'fixture.documents.document' });
 
+/** The text every fictional open link carries, so a stored, logged or shown copy of one can be found. */
+export const LINK_CANARY = 'CANARY-DOCUMENT-LINK';
+/** The fictional protected link the double prepares for an Asset and one attempt. */
+export const openLinkOf = (assetId: string, attemptId: string) =>
+  `https://documents.invalid/${LINK_CANARY}/${assetId}/${attemptId}`;
+
 export interface Assignment {
   asset: CommunicationResourceRef;
   /** The revision the owner CLAIMS; only 1 is a Current Media revision. */
   claimedRevision: number;
   disclosure: 'APPROVED' | 'FORBIDDEN';
+  /** What the owner prepares to be opened: the link of the Asset by default, `NONE` for an approval without one. */
+  link: 'NONE' | 'PREPARED' | { readonly raw: string };
   media: 'AVAILABLE' | 'UNAVAILABLE';
+  /** The only recipient the owner disclosed the document to; every recipient when absent. */
+  onlyRecipient?: string | undefined;
 }
 
-const resolutionOf = (assignment: Assignment | undefined): DocumentResolutionCase => {
-  if (assignment === undefined || assignment.disclosure === 'FORBIDDEN') {
+const resolutionOf = (assignment: Assignment | undefined, query: DocumentResolveQuery): DocumentResolutionCase => {
+  const otherRecipient =
+    assignment?.onlyRecipient !== undefined && assignment.onlyRecipient !== query.recipient.recipientRef.resourceId;
+  if (assignment === undefined || assignment.disclosure === 'FORBIDDEN' || otherRecipient) {
     return DocumentResolution.DisclosureForbidden();
   }
-  return assignment.media === 'UNAVAILABLE'
-    ? DocumentResolution.MediaUnavailable()
-    : DocumentResolution.Approved({ asset: { ref: assignment.asset, revision: assignment.claimedRevision } });
+  if (assignment.media === 'UNAVAILABLE') {
+    return DocumentResolution.MediaUnavailable();
+  }
+  const approved = { asset: { ref: assignment.asset, revision: assignment.claimedRevision } };
+  if (assignment.link === 'NONE' || query.form !== 'LINK') {
+    return DocumentResolution.Approved(approved);
+  }
+  const link =
+    assignment.link === 'PREPARED' ? openLinkOf(assignment.asset.resourceId, query.attemptId) : assignment.link.raw;
+  return DocumentResolution.Approved({ ...approved, link: Redacted.make(link) });
 };
 
 export const documentOwnerDouble = () => {
   const assignments = new Map<string, Assignment>();
   const state = { afterResolve: Effect.void, outage: false };
   const asked: { readonly kind: 'resolve'; readonly subject: string }[] = [];
+  const queries: DocumentResolveQuery[] = [];
   const resolve = (query: DocumentResolveQuery) =>
     Effect.suspend((): Effect.Effect<DocumentResolutionCase, DocumentOwnerUnavailable> => {
       asked.push({ kind: 'resolve', subject: `${query.form}:${query.document.resourceId}` });
+      queries.push(query);
       const assignment = assignments.get(query.document.resourceId);
       if (state.outage) {
         return Effect.fail(new DocumentOwnerUnavailable({ reason: 'OWNER_UNAVAILABLE' }));
       }
       // a concurrent evaluation may act between the owner's answer and the caller's next step (the first-write race of a pin)
-      return state.afterResolve.pipe(Effect.as(resolutionOf(assignment)));
+      return state.afterResolve.pipe(Effect.as(resolutionOf(assignment, query)));
     });
   return {
     asked,
@@ -72,11 +93,14 @@ export const documentOwnerDouble = () => {
         asset,
         claimedRevision: 1,
         disclosure: 'APPROVED',
+        link: 'PREPARED',
         media: 'AVAILABLE',
         ...overrides,
       });
     },
     layer: Layer.succeed(DocumentLinkOwner, { resolve }),
+    /** Every question as it was asked, with the identities and the recipient it named. */
+    queries,
     /** Runs `action` right after the owner answered a resolve and before the caller goes on, once; the next answers are plain. */
     afterNextResolve: (action: Effect.Effect<void>) => {
       state.afterResolve = action.pipe(

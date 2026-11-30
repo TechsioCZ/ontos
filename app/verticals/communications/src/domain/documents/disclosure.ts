@@ -1,6 +1,6 @@
-import { Data, Effect, Match, Option, Schema } from 'effect';
+import { Data, Effect, Match, Option, Redacted, Schema } from 'effect';
 
-import type { CommunicationResourceRef, MessageTypeId, PrivacyEvidence, RecipientRole } from '../catalog/vocabulary.ts';
+import type { CommunicationResourceRef, MessageTypeId, RecipientRole } from '../catalog/vocabulary.ts';
 import { containDefect } from '../handoff/defect-containment.ts';
 import { DocumentOwnerUnavailable } from './document-owner-errors.ts';
 import {
@@ -14,17 +14,19 @@ import { formAllowedByPolicy } from './document-policy.ts';
 import type { DisclosureRecipientScope, DocumentForm, DocumentPolicy } from './document-policy.ts';
 
 /**
- * The disclosure decision of a document of a message (#1409). It runs before the last stoppable handoff and answers with
- * either the exact pinned link or one TRUTHFUL stop reason; it never sends, stores or deletes anything, and a retry is the
- * same decision asked again with every Current gate asked again, so a retry can never bypass one (ACC-09).
+ * The disclosure decision of ONE document of a message (#1409, #1667). It answers with either the exact pinned reference and
+ * the owner's transient link, or one TRUTHFUL stop reason; it never sends, stores or deletes anything, and a retry is the
+ * same decision asked again, so a retry can never bypass it (ACC-09).
  *
  * Order matters and is part of the contract: the type's own approval is checked first, so an unapproved form never even asks
  * an owner; then the policy is enforced end to end against what is being disclosed (the document owner, the owner's
  * classification and the recipient scope must each equal what the type approved), so a document the type never approved is a
- * proven stop that asks no owner; an ATTACHMENT (irreversible) also needs the Current recipient and Privacy before the owner is asked,
- * and needs them AGAIN after the owner answered, because the owner call takes time and the last reading before a disclosure is the
- * one that counts (ACC-07); only then the owner's approval of the exact Asset discloses. A fact that is PROVEN against the disclosure stops it for good; a
- * fact that could not be established holds it, with its reason, for a new evaluation: nothing is ever delivered on a guess.
+ * proven stop that asks no owner, as is a link the message has no body slot for; only then the owner's approval of the exact
+ * Asset discloses. A fact that is PROVEN against the disclosure stops it for good; a fact that could not be established holds
+ * it, with its reason, for a new evaluation: nothing is ever delivered on a guess.
+ *
+ * The Current recipient, source and Privacy questions are NOT asked here: every document of a message shares the one
+ * pre-reading and the one final reading of its evaluation, and their refusals keep their own reasons (D22-R5).
  */
 
 export const DocumentStopReasonSchema = Schema.Literals([
@@ -33,33 +35,29 @@ export const DocumentStopReasonSchema = Schema.Literals([
   // the prepared transport input carries link references only, so an attachment is never handed off, dropped or converted
   'DOCUMENT_ATTACHMENT_UNSUPPORTED',
   'DOCUMENT_CLASSIFICATION_MISMATCH',
+  // a link has no body slot to travel in: the policy names none, or the pinned text does not carry it
+  'DOCUMENT_FORM_UNSUPPORTED',
   'DOCUMENT_MEDIA_UNAVAILABLE',
   'DOCUMENT_NOT_APPROVED_FOR_TYPE',
   'DOCUMENT_OWNER_FORBIDDEN',
   'DOCUMENT_OWNER_MISMATCH',
   'DOCUMENT_OWNER_UNAVAILABLE',
   'DOCUMENT_PIN_NOT_CURRENT',
-  'DOCUMENT_PRIVACY_INDETERMINATE',
-  'DOCUMENT_PRIVACY_NOT_ALLOWED',
-  'DOCUMENT_RECIPIENT_NOT_CURRENT',
   'DOCUMENT_RECIPIENT_SCOPE_MISMATCH',
-  'DOCUMENT_RECIPIENT_UNKNOWN',
   'DOCUMENT_REVISION_NOT_CURRENT',
 ]);
 export type DocumentStopReason = typeof DocumentStopReasonSchema.Type;
 
 /** A reason that only could not be established holds the document; every other one is proven and final for this decision. */
-const UNPROVEN = new Set<DocumentStopReason>([
-  'DOCUMENT_MEDIA_UNAVAILABLE',
-  'DOCUMENT_OWNER_UNAVAILABLE',
-  'DOCUMENT_PRIVACY_INDETERMINATE',
-  'DOCUMENT_RECIPIENT_UNKNOWN',
-]);
+const UNPROVEN = new Set<DocumentStopReason>(['DOCUMENT_MEDIA_UNAVAILABLE', 'DOCUMENT_OWNER_UNAVAILABLE']);
 export const stopIsProven = (reason: DocumentStopReason) => !UNPROVEN.has(reason);
 
 export type DocumentDisclosureCase = Data.TaggedEnum<{
-  /** The document may be disclosed in this form, as exactly this pinned link. */
-  Disclose: { readonly form: DocumentForm; readonly link: ExactDocumentLink };
+  /**
+   * The document may be disclosed in this form, as exactly this pinned reference. `openLink` is the owner's transient link of
+   * a LINK disclosure; it is never stored.
+   */
+  Disclose: { readonly form: DocumentForm; readonly link: ExactDocumentLink; readonly openLink?: Redacted.Redacted };
   /** Nothing is disclosed. `proven` is false when only an unavailable fact stopped it. */
   Stop: { readonly proven: boolean; readonly reason: DocumentStopReason };
 }>;
@@ -67,27 +65,16 @@ export const DocumentDisclosure = Data.taggedEnum<DocumentDisclosureCase>();
 
 const stopped = (reason: DocumentStopReason) => DocumentDisclosure.Stop({ proven: stopIsProven(reason), reason });
 
-/** What the Current recipient gate (d21-03) reported about the ORIGINAL recipient and endpoint just now. */
-export const RecipientCurrentnessSchema = Schema.Literals(['CURRENT', 'NOT_CURRENT', 'UNKNOWN']);
-export type RecipientCurrentness = typeof RecipientCurrentnessSchema.Type;
-
-/** What the Current recipient and Privacy gates reported when they were read. */
-export interface DocumentGates {
-  readonly privacy: PrivacyEvidence;
-  readonly recipient: RecipientCurrentness;
-}
-
 export interface DocumentDisclosureQuery {
+  readonly attemptId: string;
   readonly classification: NonNullable<DocumentPolicy>['classification'];
   readonly document: CommunicationResourceRef;
   readonly form: DocumentForm;
+  readonly intentId: string;
   readonly legalEntityId?: string;
+  /** The body slot of the pinned text a link fills; absent when the type or its text has none. */
+  readonly linkSlot?: string | undefined;
   readonly policy: DocumentPolicy | undefined;
-  /**
-   * Reads the Current recipient and Privacy gates NOW, never a remembered answer. An irreversible attachment reads them before
-   * the owner is asked and again after it answered; a link is reversible at every open and reads none.
-   */
-  readonly readGates: Effect.Effect<DocumentGates>;
   readonly recipient: { readonly recipientRef: CommunicationResourceRef; readonly role: RecipientRole };
   /** What the handoff is disclosing to: only the ORIGINAL recipient is ever approved (ACC-04, ACC-13). */
   readonly recipientScope: DisclosureRecipientScope;
@@ -112,21 +99,6 @@ const policyMismatch = (policy: DocumentPolicy, query: DocumentDisclosureQuery):
     : Option.some('DOCUMENT_RECIPIENT_SCOPE_MISMATCH');
 };
 
-const attachmentGateStop = (gates: DocumentGates): Option.Option<DocumentStopReason> =>
-  Match.value(gates.recipient).pipe(
-    Match.when('NOT_CURRENT', () => Option.some<DocumentStopReason>('DOCUMENT_RECIPIENT_NOT_CURRENT')),
-    Match.when('UNKNOWN', () => Option.some<DocumentStopReason>('DOCUMENT_RECIPIENT_UNKNOWN')),
-    Match.when('CURRENT', () =>
-      Match.value(gates.privacy).pipe(
-        Match.when('NOT_ALLOWED', () => Option.some<DocumentStopReason>('DOCUMENT_PRIVACY_NOT_ALLOWED')),
-        Match.when('INDETERMINATE', () => Option.some<DocumentStopReason>('DOCUMENT_PRIVACY_INDETERMINATE')),
-        Match.when('ALLOWED', () => Option.none<DocumentStopReason>()),
-        Match.exhaustive,
-      ),
-    ),
-    Match.exhaustive,
-  );
-
 /** The reason an owner that could not answer holds the document: what it could not establish, never a guess. */
 const stopReasonOfOwnerFailure = ({ reason }: DocumentOwnerUnavailable): DocumentStopReason =>
   Match.value(reason).pipe(
@@ -135,9 +107,11 @@ const stopReasonOfOwnerFailure = ({ reason }: DocumentOwnerUnavailable): Documen
   );
 
 interface ResolveQueryDraft {
+  attemptId: DocumentResolveQuery['attemptId'];
   classification: DocumentResolveQuery['classification'];
   document: DocumentResolveQuery['document'];
   form: DocumentResolveQuery['form'];
+  intentId: DocumentResolveQuery['intentId'];
   legalEntityId?: string;
   recipient: DocumentResolveQuery['recipient'];
   tenantId: string;
@@ -146,9 +120,11 @@ interface ResolveQueryDraft {
 
 const resolveQueryOf = (query: DocumentDisclosureQuery): DocumentResolveQuery => {
   const resolve: ResolveQueryDraft = {
+    attemptId: query.attemptId,
     classification: query.classification,
     document: query.document,
     form: query.form,
+    intentId: query.intentId,
     recipient: query.recipient,
     tenantId: query.tenantId,
     typeId: query.typeId,
@@ -159,20 +135,36 @@ const resolveQueryOf = (query: DocumentDisclosureQuery): DocumentResolveQuery =>
   return resolve;
 };
 
+/** One bare https URL: nothing that could add text, a second link or markup to the body it is put into. */
+const isOneHttpsLink = (value: string) =>
+  !/[\s\p{Cc}\p{Cf}<>"{}]/u.test(value) && URL.canParse(value) && new URL(value).protocol === 'https:';
+
+/** What the exact Asset V1 an owner approved discloses: the reference, and for a LINK also the link the recipient opens. */
+const disclosureOfApproval = (
+  query: DocumentDisclosureQuery,
+  link: ExactDocumentLink,
+  openLink: Redacted.Redacted | undefined,
+) => {
+  if (query.form !== 'LINK') {
+    return DocumentDisclosure.Disclose({ form: query.form, link });
+  }
+  // an approval without a usable link is not an answer to the question: nothing is invented in its place
+  return openLink !== undefined && isOneHttpsLink(Redacted.value(openLink))
+    ? DocumentDisclosure.Disclose({ form: query.form, link, openLink })
+    : stopped('DOCUMENT_OWNER_UNAVAILABLE');
+};
+
 /** The disclosure an owner's answer allows, or the truthful stop it forces. */
 const disclosureOfResolution = (query: DocumentDisclosureQuery, resolution: DocumentResolutionCase) =>
   DocumentResolution.$match(resolution, {
-    Approved: ({ asset }) => {
+    Approved: ({ asset, link: openLink }) => {
       // a pinned link names a Core Media Asset and nothing else: no business document, Order or foreign resource
       if (!isCoreMediaAssetRef(asset.ref)) {
         return stopped('DOCUMENT_ASSET_NOT_CORE_MEDIA');
       }
       // only V1 is Current: another claimed revision is never trusted or substituted
       return asset.revision === CURRENT_MEDIA_REVISION
-        ? DocumentDisclosure.Disclose({
-            form: query.form,
-            link: { assetRef: asset.ref, revision: CURRENT_MEDIA_REVISION },
-          })
+        ? disclosureOfApproval(query, { assetRef: asset.ref, revision: CURRENT_MEDIA_REVISION }, openLink)
         : stopped('DOCUMENT_REVISION_NOT_CURRENT');
     },
     DisclosureForbidden: () => stopped('DOCUMENT_OWNER_FORBIDDEN'),
@@ -192,25 +184,18 @@ export const assessDocumentDisclosure = Effect.fn('Communications.assessDocument
   if (Option.isSome(mismatch)) {
     return stopped(mismatch.value);
   }
-  if (query.form === 'ATTACHMENT') {
-    const gateStop = attachmentGateStop(yield* query.readGates);
-    if (Option.isSome(gateStop)) {
-      return stopped(gateStop.value);
-    }
+  if (query.form === 'LINK' && query.linkSlot === undefined) {
+    // never silently left out of the message
+    return stopped('DOCUMENT_FORM_UNSUPPORTED');
   }
   const owner = yield* DocumentLinkOwner;
-  const resolved = yield* Effect.suspend(() => owner.resolve(resolveQueryOf(query))).pipe(
+  return yield* Effect.suspend(() => owner.resolve(resolveQueryOf(query))).pipe(
+    // the answer is read inside the containment too, so a value that throws when read is a defect of the owner like any other
+    Effect.map((resolution) => disclosureOfResolution(query, resolution)),
     containDefect('DOCUMENT_OWNER_DEFECT', () => new DocumentOwnerUnavailable({ reason: 'OWNER_UNAVAILABLE' })),
-    Effect.match({
-      // an owner that could not answer holds the document; it never discloses on a guess
-      onFailure: (failure) => failure.pipe(stopReasonOfOwnerFailure, stopped),
-      onSuccess: (resolution) => disclosureOfResolution(query, resolution),
-    }),
+    // an owner that could not answer holds the document; it never discloses on a guess
+    Effect.catchTag('DocumentOwnerUnavailable', (failure) =>
+      Effect.succeed(failure.pipe(stopReasonOfOwnerFailure, stopped)),
+    ),
   );
-  if (query.form !== 'ATTACHMENT' || DocumentDisclosure.$is('Stop')(resolved)) {
-    return resolved;
-  }
-  // the owner call took time and an attachment cannot be recalled: the gates are read again and the LAST reading decides
-  const lateStop = attachmentGateStop(yield* query.readGates);
-  return Option.isSome(lateStop) ? stopped(lateStop.value) : resolved;
 });

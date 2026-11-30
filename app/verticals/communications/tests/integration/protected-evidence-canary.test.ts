@@ -38,7 +38,8 @@ import { fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
 import { coreDeliveryServices, makeCoreDeliveryWorld, MAX_DELIVERIES } from '../support/core-delivery-world.spec.ts';
 import { diagnostics, leaksIn, rendered } from '../support/diagnostics.ts';
-import { assetRef } from '../support/document-owner-double.ts';
+import { documentPolicyOf, LINK_SLOT as DOCUMENT_SLOT } from '../support/document-world.spec.ts';
+import { assetRef, LINK_CANARY } from '../support/document-owner-double.ts';
 import { historyOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import {
@@ -80,7 +81,7 @@ const EXCEPTION = 'LEAK-EXCEPTION-TEXT';
 const RAW = 'LEAK-RAW-PROVIDER-PAYLOAD';
 const CREDENTIAL = 're_LEAK-PROVIDER-CREDENTIAL';
 /** Anything protected: a canary of this suite or the original address. */
-const PROTECTED = ['LEAK-', 'puvodni@'];
+const PROTECTED = ['LEAK-', 'puvodni@', LINK_CANARY];
 
 const CONTRACT: TemplateContract = {
   placeholders: [
@@ -90,16 +91,11 @@ const CONTRACT: TemplateContract = {
   ],
 };
 const TYPE = fixtureType({ placeholderContract: CONTRACT });
-const DOCUMENT_TYPE = fixtureType({
-  documents: {
-    attachment: { kind: 'NOT_ALLOWED' },
-    classification: 'fixture.classification.customer',
-    documentOwner: 'fixture.documents',
-    link: 'ALLOWED',
-    recipientScope: 'ORIGINAL_RECIPIENT',
-  },
-  placeholderContract: CONTRACT,
-});
+/** The same message with the document link in a slot of its own, which only the document owner fills (#1666). */
+const DOCUMENT_CONTRACT: TemplateContract = {
+  placeholders: [...CONTRACT.placeholders, { kind: 'owner-rendered', name: DOCUMENT_SLOT, required: false }],
+};
+const DOCUMENT_TYPE = fixtureType({ documents: documentPolicyOf(), placeholderContract: DOCUMENT_CONTRACT });
 
 type CoreWorld = Effect.Success<ReturnType<typeof makeCoreDeliveryWorld>>;
 
@@ -121,7 +117,8 @@ const decidedTenant = Effect.fn('ProtectedEvidenceCanary.tenant')(function* tena
   const type = withDocument ? DOCUMENT_TYPE : TYPE;
   const world = yield* intakeWorld(core.database, { tenantId, types: [type], withTemplates: false });
   world.documents.assign('doc-1', assetRef('asset-1'));
-  const catalog = { contractOf: () => Option.some(CONTRACT) };
+  const catalog = { contractOf: () => Option.some(withDocument ? DOCUMENT_CONTRACT : CONTRACT) };
+  const documentSlot = withDocument ? ` {{${DOCUMENT_SLOT}}}` : '';
   yield* world.database.withPorts(tenantId, (templates) =>
     Effect.forEach(
       ['cs', 'en'] as const,
@@ -130,9 +127,9 @@ const decidedTenant = Effect.fn('ProtectedEvidenceCanary.tenant')(function* tena
           templates,
           fictionalDraft({
             ...templateBase,
-            body: `[FICTIONAL TEST COPY] {{company_name}}: {{${SLOT}}} {{${LINK_SLOT}}}`,
+            body: `[FICTIONAL TEST COPY] {{company_name}}: {{${SLOT}}} {{${LINK_SLOT}}}${documentSlot}`,
             language,
-            optionalPlaceholders: [],
+            optionalPlaceholders: withDocument ? [DOCUMENT_SLOT] : [],
             requiredPlaceholders: ['company_name', SLOT, LINK_SLOT],
             subject: '[FICTIONAL TEST COPY] {{company_name}}',
           }),
@@ -743,6 +740,8 @@ describe('no address, token or personalized content reaches ordinary evidence (#
                 expect(contentOf(message)).toContain(`to=${ORIGINAL_ADDRESS} subject=[FICTIONAL TEST COPY] ${COMPANY}`);
                 expect(contentOf(message)).toContain(SLOT_VALUE);
                 expect(contentOf(message)).toContain(LINK_VALUE);
+                // the document link is protected content too: in the body of a message with a document, and only there
+                expect(contentOf(message).includes(LINK_CANARY)).toBe(one.document === true);
                 expect(message.documents.map(({ form }) => form)).toEqual(one.document === true ? ['LINK'] : []);
               }
               // the premise of a real adapter case: the message and its release really reached the provider side

@@ -17,7 +17,8 @@ import { DocumentStopReasonSchema, stopIsProven } from '../../src/domain/documen
 import type { DocumentStopReason } from '../../src/domain/documents/disclosure.ts';
 import { fixtureRecovery, fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
-import { assetRef, foreignAssetRef } from '../support/document-owner-double.ts';
+import { assetRef, foreignAssetRef, openLinkOf } from '../support/document-owner-double.ts';
+import { documentPolicyOf, documentType, documentWorld } from '../support/document-world.spec.ts';
 import { historyOf, intentHistoryOf, intentIdAt } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
@@ -32,18 +33,13 @@ import { answers, attemptsOf, kindOf, recoveriesOf, stepWith, stopsOf } from '..
  * port, so these tests prove how Communications ASKS, pins and stops, never that a real Media Asset is stored or authorized.
  * The Messaging Adapter is a labelled double too and records every call, so "nothing was submitted" is a measured fact.
  */
-const setup = (types: readonly ReturnType<typeof fixtureType>[]) =>
+const setup = (types: readonly ReturnType<typeof fixtureType>[]) => documentWorld(types);
+/** A world whose approved text has no slot at all, for a message or a type that carries no document. */
+const plainSetup = (types: readonly ReturnType<typeof fixtureType>[]) =>
   makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database, { types })));
 
-const policy = (attachment = false) => ({
-  attachment: attachment ? { approvalKey: 'fixture.rule.attachment', kind: 'APPROVED' } : { kind: 'NOT_ALLOWED' },
-  classification: 'fixture.classification.customer',
-  documentOwner: 'fixture.documents',
-  link: 'ALLOWED',
-  recipientScope: 'ORIGINAL_RECIPIENT',
-});
-const linkType = (overrides: Parameters<typeof fixtureType>[0] = {}) =>
-  fixtureType({ documents: policy(), ...overrides });
+const policy = documentPolicyOf;
+const linkType = documentType;
 const recoverableLinkType = () => linkType({ recovery: fixtureRecovery(3) });
 
 type NamedDocument = NonNullable<Parameters<typeof communicationRequest>[0]['documents']>[number];
@@ -97,8 +93,8 @@ const sqlStateOf = (failure: Parameters<typeof findPostgresFailure>[0]) =>
 describe('a message type without documents is exactly what it always was (#1409)', () => {
   it.live('a request that names no document never asks the owner, pins nothing and hands off no document', () =>
     Effect.gen(function* noDocuments() {
-      for (const type of [fixtureType(), linkType()]) {
-        const world = yield* setup([type]);
+      for (const type of [fixtureType(), fixtureType({ documents: policy() })]) {
+        const world = yield* plainSetup([type]);
         const handoff = handoffDouble();
         const { intentId } = yield* decideWith(world, []);
         expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('HANDED_OFF');
@@ -112,7 +108,7 @@ describe('a message type without documents is exactly what it always was (#1409)
 
   it.live('a document named for a type that approved none is a proven stop, never silently dropped', () =>
     Effect.gen(function* notApproved() {
-      const world = yield* setup([fixtureType()]);
+      const world = yield* plainSetup([fixtureType()]);
       const handoff = handoffDouble();
       const { intentId } = yield* decideWith(world, [{ documentId: 'doc-1' }]);
       const processing = yield* stepWith(world, handoff, intentId);
@@ -161,8 +157,13 @@ describe('a document-bearing type end to end through the worker (#1409)', () => 
             revision: 1,
           },
         ]);
-        // nothing but references travels: no URL and no byte has a field
+        // the document list carries references only; the owner's link is in the body of this one attempt and nowhere else
         expect(JSON.stringify(handoff.calls[0]?.documents)).not.toMatch(/https?:|bytes|url/iu);
+        const [attempt] = yield* attemptsOf(world, intentId);
+        const body = openLinkOf('asset-1', attempt?.attemptId ?? 'none');
+        expect(Redacted.value(handoff.calls[0]?.text ?? Redacted.make(''))).toContain(body);
+        expect(Redacted.value(handoff.calls[0]?.html ?? Redacted.make(''))).toContain(body);
+        expect(world.release.requests[0]?.ownerSlots).toEqual([]);
         expect((yield* intentHistoryOf(world, requestId)).history.summary.status).toBe('PROVIDER_ACCEPTED');
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
@@ -272,6 +273,12 @@ const STOP_CASES: readonly StopCase[] = [
   { assign: { claimedRevision: 2 }, reason: 'DOCUMENT_REVISION_NOT_CURRENT' },
   { assign: { media: 'UNAVAILABLE' }, reason: 'DOCUMENT_MEDIA_UNAVAILABLE' },
   { outage: true, reason: 'DOCUMENT_OWNER_UNAVAILABLE' },
+  { assign: { link: 'NONE' }, reason: 'DOCUMENT_OWNER_UNAVAILABLE' },
+  {
+    reason: 'DOCUMENT_FORM_UNSUPPORTED',
+    // a link policy that names no body slot
+    type: documentType({ documents: { ...documentPolicyOf(), linkSlot: 'fixture_other_slot' } }),
+  },
 ];
 
 describe('every document stop reason is truthful, closed and visible to the source (#1409)', () => {
@@ -279,43 +286,43 @@ describe('every document stop reason is truthful, closed and visible to the sour
     expect(DocumentStopReasonSchema.literals.filter((reason) => !stopIsProven(reason)).toSorted()).toEqual([
       'DOCUMENT_MEDIA_UNAVAILABLE',
       'DOCUMENT_OWNER_UNAVAILABLE',
-      'DOCUMENT_PRIVACY_INDETERMINATE',
-      'DOCUMENT_RECIPIENT_UNKNOWN',
     ]);
   });
 
   for (const stopCase of STOP_CASES) {
-    it.live(`stops with ${stopCase.reason}, submits nothing and shows the reason in the history and the feed`, () =>
-      Effect.gen(function* stops() {
-        const world = yield* setup([stopCase.type ?? linkType()]);
-        const { asset, ...overrides } = stopCase.assign ?? {};
-        world.documents.assign('doc-1', asset ?? assetRef('asset-1'), overrides);
-        world.documents.setOutage(stopCase.outage === true);
-        const handoff = handoffDouble();
-        const { intentId, requestId } = yield* decideWith(world, [{ documentId: 'doc-1', ...stopCase.document }]);
-        const proven = stopIsProven(stopCase.reason);
-        expect(stoppedReasons(yield* stepWith(world, handoff, intentId))).toEqual([
-          `${stopCase.reason}:${String(proven)}`,
-        ]);
-        expect(handoff.calls).toEqual([]);
-        expect(yield* pinsOf(world, intentId)).toEqual([]);
-        // an unproven stop holds the message for a new evaluation; a proven one is a failure the source owner decides on
-        const record = yield* intentHistoryOf(world, requestId);
-        expect(record.history.summary.status).toBe(proven ? 'SUPPRESSED' : 'HELD_UNPROVEN');
-        const history = yield* historyOf(world, requestId);
-        const { feed, intents } = history;
-        expect(feed.messages[0]?.attention).toBe(proven ? 'FAILURE' : 'NEEDS_REEVALUATION');
-        // a stop BEFORE any attempt has no recovery evaluation: the feed still carries the stop's own closed code (#1409)
-        expect(feed.messages[0]?.reason).toBe(stopCase.reason);
-        expect(record.history.entries.flatMap(({ reasonCodes }) => reasonCodes)).toContain(stopCase.reason);
-        // the Read is derived from the same facts: it lists the very reason the source is told, with the same attention
-        const item = yield* Option.match(Option.fromNullishOr(intents[0]), {
-          onNone: () => Effect.die('the request has one intent'),
-          onSome: (intent) => projectMessageHistoryItem(history, intent, { includeEndpointMask: false }),
-        });
-        expect(item.headline.reasonCodes).toContain(stopCase.reason);
-        expect(item.headline.attention).toBe(feed.messages[0]?.attention);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    it.live(
+      `stops with ${stopCase.reason} (case ${String(STOP_CASES.indexOf(stopCase))}), submits nothing and shows the reason in the history and the feed`,
+      () =>
+        Effect.gen(function* stops() {
+          const world = yield* setup([stopCase.type ?? linkType()]);
+          const { asset, ...overrides } = stopCase.assign ?? {};
+          world.documents.assign('doc-1', asset ?? assetRef('asset-1'), overrides);
+          world.documents.setOutage(stopCase.outage === true);
+          const handoff = handoffDouble();
+          const { intentId, requestId } = yield* decideWith(world, [{ documentId: 'doc-1', ...stopCase.document }]);
+          const proven = stopIsProven(stopCase.reason);
+          expect(stoppedReasons(yield* stepWith(world, handoff, intentId))).toEqual([
+            `${stopCase.reason}:${String(proven)}`,
+          ]);
+          expect(handoff.calls).toEqual([]);
+          expect(yield* pinsOf(world, intentId)).toEqual([]);
+          // an unproven stop holds the message for a new evaluation; a proven one is a failure the source owner decides on
+          const record = yield* intentHistoryOf(world, requestId);
+          expect(record.history.summary.status).toBe(proven ? 'SUPPRESSED' : 'HELD_UNPROVEN');
+          const history = yield* historyOf(world, requestId);
+          const { feed, intents } = history;
+          expect(feed.messages[0]?.attention).toBe(proven ? 'FAILURE' : 'NEEDS_REEVALUATION');
+          // a stop BEFORE any attempt has no recovery evaluation: the feed still carries the stop's own closed code (#1409)
+          expect(feed.messages[0]?.reason).toBe(stopCase.reason);
+          expect(record.history.entries.flatMap(({ reasonCodes }) => reasonCodes)).toContain(stopCase.reason);
+          // the Read is derived from the same facts: it lists the very reason the source is told, with the same attention
+          const item = yield* Option.match(Option.fromNullishOr(intents[0]), {
+            onNone: () => Effect.die('the request has one intent'),
+            onSome: (intent) => projectMessageHistoryItem(history, intent, { includeEndpointMask: false }),
+          });
+          expect(item.headline.reasonCodes).toContain(stopCase.reason);
+          expect(item.headline.attention).toBe(feed.messages[0]?.attention);
+        }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     );
   }
 

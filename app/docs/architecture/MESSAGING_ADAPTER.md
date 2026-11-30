@@ -124,6 +124,35 @@ The prepared input is protected content in memory. It has no Schema and must nev
 Action, HTTP payload, stored row, log, span or error. It carries documents as link references only; a
 cleared attachment stops with `DOCUMENT_ATTACHMENT_UNSUPPORTED`.
 
+### Documents (#1666, #1667, #1669)
+
+A message type carries a document only when its `documents` policy says so, and a link only in the
+body slot the policy names (`linkSlot`, an owner-rendered placeholder). The source owner is never
+asked for that slot and may not fill it.
+
+- The document owner is asked for every named document of every evaluation, with the intent, the
+  attempt and the original recipient. It answers with the exact Core Media Asset (revision 1) and,
+  for a link, one https link prepared for that attempt. The link is put into the body (several
+  documents: one link per line) and is stored, logged and traced nowhere. The history keeps the pin:
+  reference, Asset, revision and form.
+- The first answer pins the Asset and form with the attempt. A later answer that names another stops
+  with `DOCUMENT_PIN_NOT_CURRENT`; it never repoints. A Technical Retry is a new evaluation: every
+  owner is asked again and a new link is prepared.
+- No slot in the policy or in the pinned text is `DOCUMENT_FORM_UNSUPPORTED` (proven). An approval
+  without a usable link is `DOCUMENT_OWNER_UNAVAILABLE` (unproven). One stopped document stops the
+  whole message.
+- The Current source, recipient and Privacy gates are read once before the documents and once after
+  them and the release, for all documents together. A refusal there keeps its own reason; there is no
+  document-specific Privacy or recipient verdict.
+- An approved attachment stops with `DOCUMENT_ATTACHMENT_UNSUPPORTED`. Attachment transport (#1668)
+  is not built.
+
+Production composes `unavailableDocumentLinkOwnerLayer`: no owner publishes the resolution of a
+document to an Asset and its link, so a message that names a document is held. Authorization of
+every later open of a link is the owner's and is not proven here. Proof, with a labelled document
+owner double: `verticals/communications/tests/integration/document-handoff.test.ts` and
+`document-disclosure.test.ts`.
+
 Proof, with labelled doubles for the transport and the release (not provider evidence):
 `verticals/communications/tests/integration/prepared-submission-handoff.test.ts`.
 
@@ -634,5 +663,5 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 | The Auth route follows the presence of the relay credential: no pinned route, no guard against a second send                                                                                                                                                 | #1681                         |
 | No provider callbacks, signature checks or event correlation                                                                                                                                                                                                 | #1651 to #1655                |
 | Nothing obtains evidence about an unknown outcome (no provider lookup or callback), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                                                  | #1622, #1651, #1657 to #1660  |
-| The neutral message has no attachment field                                                                                                                                                                                                                  | #1666 to #1669 (#1668 later)  |
+| The neutral message has no attachment field                                                                                                                                                                                                                  | #1668 (later)                 |
 | No end-to-end proof of the composed path, and no live provider evidence                                                                                                                                                                                      | #1678 to #1682                |

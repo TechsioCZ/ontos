@@ -76,7 +76,10 @@ const releaseRequestOf = (content: AttemptContent, boundEndpoint: BoundEndpoint)
     binding: { attemptId, intentId, templateContentDigest: revision.contentDigest },
     boundEndpoint,
     occurrence: decisionRequest.occurrence,
-    ownerSlots: contract.placeholders.flatMap(({ kind, name }) => (kind === 'owner-rendered' ? [name] : [])),
+    // the document link slot is the document owner's: the source owner is never asked for it, and may not fill it
+    ownerSlots: contract.placeholders.flatMap(({ kind, name }) =>
+      kind === 'owner-rendered' && name !== type.documents?.linkSlot ? [name] : [],
+    ),
     // exactly what the pinned revision declares: a value it does not declare would refuse the render
     ownerValueNames: ownerSuppliedNames(contract, revision),
     purpose: decisionRequest.purpose,

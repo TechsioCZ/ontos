@@ -33,6 +33,7 @@ import { baseIdentity, seedLanguages } from '../support/language-fixtures.ts';
 import { decideOne, ingest, intentIdAt, minutesFromNow, step, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
+import { documentType, documentWorld } from '../support/document-world.spec.ts';
 import { assetRef } from '../support/document-owner-double.ts';
 import { answers, attemptsOf, reconcileThenStep, resolutionsOf, stepWith } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
@@ -691,20 +692,12 @@ describe('Observing, evaluating and handing over change nothing (AC-05 AC-12 AC-
 });
 
 /** The tables of the recovery, reconciliation and document lanes are read by the same owner coverage (#1403, #1409). */
-const documentPolicy = {
-  attachment: { kind: 'NOT_ALLOWED' },
-  classification: 'fixture.classification.customer',
-  documentOwner: 'fixture.documents',
-  link: 'ALLOWED',
-  recipientScope: 'ORIGINAL_RECIPIENT',
-} as const;
-
 describe('Communications Owner Coverage finds the recovery, reconciliation and document records (#1403 #1409 #1410)', () => {
   it.live(
     'finds a document pin as an attachment-link reference, the part is evidenced and the pin is a reference only',
     () =>
       Effect.gen(function* documentPin() {
-        const world = yield* setup({ types: [fixtureType({ documents: documentPolicy })] });
+        const world = yield* documentWorld([documentType()]);
         world.documents.assign('doc-1', assetRef('asset-1'));
         const run = yield* world.runner.submit(
           world.tenantId,

@@ -40,6 +40,7 @@ import {
   usableWithMask,
 } from '../unit/support/recipient-fixtures.ts';
 import { RecipientGateVerdict } from '../../src/domain/recipient/current-gate.ts';
+import { activateDocumentText, documentPolicyOf, LINK_SLOT } from '../support/document-world.spec.ts';
 import { assetRef } from '../support/document-owner-double.ts';
 import { scopedIn } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
@@ -783,13 +784,22 @@ describe('original identities and pins survive (#1617 AC3 AC4, GOLD I)', () => {
   );
 });
 
-const documentPolicy = {
-  attachment: { kind: 'NOT_ALLOWED' },
-  classification: 'fixture.classification.customer',
-  documentOwner: 'fixture.documents',
-  link: 'ALLOWED',
-  recipientScope: 'ORIGINAL_RECIPIENT',
-};
+/** A type with a source slot and a document link slot, and an approved text that carries both. */
+const documentSetup = Effect.fnUntraced(function* withDocumentText() {
+  const world = yield* setup([
+    slotType({
+      documents: documentPolicyOf(),
+      placeholderContract: {
+        placeholders: [
+          { kind: 'owner-rendered', name: SLOT, required: true },
+          { kind: 'owner-rendered', name: LINK_SLOT, required: false },
+        ],
+      },
+    }),
+  ]);
+  yield* activateDocumentText(world, 'with a document', [SLOT]);
+  return world;
+});
 
 /** Records which reading each owner question of the step was asked in. */
 const readingsOf = (world: World) => {
@@ -837,7 +847,7 @@ describe('documents travel as pinned link references only, after one final readi
     'a message with documents is read twice, the second reading after the release, and carries the link tuples',
     () =>
       Effect.gen(function* twoReadings() {
-        const world = yield* setup([slotType({ documents: documentPolicy })]);
+        const world = yield* documentSetup();
         const handoff = handoffDouble();
         const intentId = yield* decideWithLink(world);
         const asked = readingsOf(world);
@@ -871,7 +881,7 @@ describe('documents travel as pinned link references only, after one final readi
 
   it.live('a final reading that answers another endpoint than the released one stops the message', () =>
     Effect.gen(function* movedEndpoint() {
-      const world = yield* setup([slotType({ documents: documentPolicy })]);
+      const world = yield* documentSetup();
       const handoff = handoffDouble();
       const intentId = yield* decideWithLink(world);
       const faithful = world.release.state.answer;
@@ -899,7 +909,7 @@ describe('documents travel as pinned link references only, after one final readi
 
   it.live('a prohibition that lands during the release stops the message at the final reading', () =>
     Effect.gen(function* lateProhibition() {
-      const world = yield* setup([slotType({ documents: documentPolicy })]);
+      const world = yield* documentSetup();
       const handoff = handoffDouble();
       const intentId = yield* decideWithLink(world);
       const faithful = world.release.state.answer;

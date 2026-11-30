@@ -457,6 +457,21 @@ type GateVerdict = { readonly cleared: Cleared } | { readonly reasons: readonly 
 /** Stands for a value the source owner supplies while only the structure of the revision is checked. */
 const OWNER_VALUE_STAND_IN = { kind: 'text', value: 'owner-supplied' } as const;
 
+/** The structure of the pinned revision under the type's template contract, with stand-ins for what the owner supplies. */
+const structureOf = (
+  type: TransactionalMessageType,
+  language: typeof SelectedLanguageDecisionSchema.Type,
+  revision: TemplateRevisionRecord,
+) => {
+  const contract = templateContractOf(type);
+  return renderPinnedRevision({
+    contract,
+    language: language.language,
+    revision,
+    values: Object.fromEntries(ownerSuppliedNames(contract, revision).map((name) => [name, OWNER_VALUE_STAND_IN])),
+  });
+};
+
 /**
  * The pinned revision rendered against the approved type's template contract (#1399): a missing required value, a value of
  * the wrong kind, a link outside the owner's policy, a secret slot in the subject or a required secret slot that never
@@ -469,13 +484,7 @@ const renderGate = (
   language: typeof SelectedLanguageDecisionSchema.Type,
   revision: TemplateRevisionRecord,
 ) => {
-  const contract = templateContractOf(type);
-  const rendered = renderPinnedRevision({
-    contract,
-    language: language.language,
-    revision,
-    values: Object.fromEntries(ownerSuppliedNames(contract, revision).map((name) => [name, OWNER_VALUE_STAND_IN])),
-  });
+  const rendered = structureOf(type, language, revision);
   return Result.isFailure(rendered)
     ? Result.fail(own('TEMPLATE_CONTENT', rendered.failure.code, true))
     : Result.succeed(revision);
@@ -1255,33 +1264,45 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
 });
 
 /**
- * The document disclosure of the step (#1409): asked only when the request names documents, with the Current gates the step has
- * just cleared. The type's own `documents` policy decides; a type that has none stops a document the source named instead of
- * dropping it silently. The document owner is never asked for a message that names none.
+ * The body slot a document link of this message fills (#1666): the one the type's policy names, only when the pinned text
+ * really leaves it for an owner in its body. Otherwise there is none, and a link is stopped instead of silently left out.
+ */
+const documentLinkSlotOf = ({ language, revision, type }: OpenPins) => {
+  const slot = type.documents?.linkSlot;
+  if (slot === undefined) {
+    return slot;
+  }
+  const rendered = structureOf(type, language, revision);
+  return Result.isSuccess(rendered) &&
+    rendered.success.ownerSlots.includes(slot) &&
+    !rendered.success.subject.includes(`{{${slot}}}`)
+    ? slot
+    : undefined;
+};
+
+/**
+ * The document disclosure of the step (#1409): asked only when the request names documents, after the Current gates the step
+ * has just cleared. The type's own `documents` policy decides; a type that has none stops a document the source named instead
+ * of dropping it silently. The document owner is never asked for a message that names none. It reads no gate itself: the one
+ * final reading of the evaluation follows it and its stop keeps the reason of whoever refused (#1667).
  */
 const documentGate = Effect.fn('Communications.documentGate')(function* gate(
   document: IntentDocument,
   pins: OpenPins,
-  group: HandoffGroup,
   cleared: Cleared,
+  { attemptId, intentId }: Pick<AttemptContent, 'attemptId' | 'intentId'>,
 ) {
   if (cleared.documentRefs.length === 0) {
     return { existing: [], kind: 'CLEARED', toPin: [] } satisfies DocumentVerdict;
   }
-  const services = yield* Effect.context<Effect.Services<ReturnType<typeof ownerGates>>>();
   return yield* discloseDocuments({
+    attemptId,
     documents: cleared.documentRefs,
+    intentId,
     legalEntityId: pins.request.scope.legalEntityId,
+    linkSlot: documentLinkSlotOf(pins),
     pinned: document.documents,
     policy: pins.type.documents,
-    readGates: ownerGates(document, pins, group).pipe(
-      Effect.provideContext(services),
-      Effect.map((verdict) =>
-        'cleared' in verdict
-          ? ({ privacy: 'ALLOWED', recipient: 'CURRENT' } as const)
-          : ({ privacy: 'INDETERMINATE', recipient: 'UNKNOWN' } as const),
-      ),
-    ),
     recipient: { recipientRef: pins.binding.recipientRef, role: pins.binding.role },
     tenantId: pins.request.scope.tenantId,
     typeId: pins.type.typeId,
@@ -1317,7 +1338,10 @@ const planAttempt = Effect.fnUntraced(function* decideAttempt(
   }
   const stop = (reasons: readonly StopReason[]) => scoped((invoker) => stopIntent(invoker, document, reasons));
   // AFTER the recipient and Privacy gates cleared and BEFORE the handoff: a message that names no document never gets here
-  const documents: DocumentVerdict = yield* documentGate(document, loaded.pins, loaded.group, verdict.cleared);
+  const documents: DocumentVerdict = yield* documentGate(document, loaded.pins, verdict.cleared, {
+    attemptId,
+    intentId: input.intentId,
+  });
   if (documents.kind === 'STOPPED') {
     return (yield* stop(documents.reasons)) satisfies Prepared;
   }
