@@ -442,8 +442,10 @@ language is substituted.
 - **No total and no completeness.** The list states `listing: "NOT_EXHAUSTIVE"` on every page and
   never a total or an omitted count.
 - **Scan budget.** One request examines at most 8 candidate pages (200 candidates; fewer when Catalog
-  ends a page early), and starts no further one once half of the route deadline has passed. The first
-  page is always examined, so a traversal moves on. When the budget ends while Catalog still has
+  ends a page early), and starts a further one only when a page lasting as long as the last would end
+  within three quarters of the route deadline, counted from the start of the request. The first page is
+  always examined, so a traversal moves on. A later page slower than predicted can still time out the
+  request, and an owner failure on any examined page answers the whole request with that failure. When the budget ends while Catalog still has
   candidates and no further visible Product was found, the page lists what it found, possibly
   nothing, and carries `nextCursor` after the last candidate examined; the next page may list nothing
   and end.

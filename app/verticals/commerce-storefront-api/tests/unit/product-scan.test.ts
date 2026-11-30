@@ -45,7 +45,7 @@ interface Page {
 }
 
 /** The test clock stays at zero, so no traversal runs out of time. */
-const furtherPagesUntil = 1;
+const finishBy = 1;
 
 /** Every page of one traversal: how much each lists and whether it continues. */
 const walk = Effect.fn(function* walk(catalogue: Catalogue, limit: number, pageSize?: number) {
@@ -54,7 +54,7 @@ const walk = Effect.fn(function* walk(catalogue: Catalogue, limit: number, pageS
   const seen: number[] = [];
   let start: { readonly after: CustomerProductId; readonly marketId: string } | undefined;
   do {
-    const { items, marketId, next } = yield* scanProducts({ furtherPagesUntil, limit, read }, start);
+    const { items, marketId, next } = yield* scanProducts({ finishBy, limit, read }, start);
     pages.push({ cursor: next !== undefined, listed: items.length });
     seen.push(...items.map((item) => Number(item.productId.slice(-12))));
     start = next === undefined ? undefined : { after: next, marketId };
@@ -111,7 +111,7 @@ describe('Product list scan', () => {
     Effect.gen(function* spentBudget() {
       const catalogue = [...hidden(budget + 5), ...shown(1)];
       const { calls, read } = owners(catalogue);
-      const first = yield* scanProducts({ furtherPagesUntil, limit: 1, read });
+      const first = yield* scanProducts({ finishBy, limit: 1, read });
       expect(calls).toHaveLength(PRODUCT_SCAN_PAGE_BUDGET);
       expect(first).toStrictEqual({ items: [], marketId: 'market', next: productId(budget - 1) });
       expect((yield* walk(catalogue, 1)).pages).toStrictEqual([
@@ -133,16 +133,17 @@ describe('Product list scan', () => {
     }),
   );
 
-  it.effect('starts no further candidate page after its time, and still moves on', () =>
+  it.effect('starts a further candidate page only when one like the last would finish in time', () =>
     Effect.gen(function* spentTime() {
       const { calls, read } = owners([...hidden(3 * PRODUCT_SCAN_PAGE_SIZE), ...shown(1)]);
       const slow = (after: CustomerProductId | undefined) =>
         read(after).pipe(Effect.tap(() => TestClock.adjust(Duration.millis(600))));
-      const first = yield* scanProducts({ furtherPagesUntil: 1000, limit: 1, read: slow });
+      // The second page ends at 1200; a third like it would end at 1800.
+      const first = yield* scanProducts({ finishBy: 1500, limit: 1, read: slow });
       expect(calls).toHaveLength(2);
       expect(first).toStrictEqual({ items: [], marketId: 'market', next: productId(2 * PRODUCT_SCAN_PAGE_SIZE - 1) });
-      // A request that starts late still reads one page.
-      yield* scanProducts({ furtherPagesUntil: 0, limit: 1, read: slow });
+      // A request with no time left still reads one page, so a traversal moves on.
+      yield* scanProducts({ finishBy: 0, limit: 1, read: slow });
       expect(calls).toHaveLength(3);
     }),
   );
@@ -151,7 +152,7 @@ describe('Product list scan', () => {
     Effect.gen(function* changedMarket() {
       const { read } = owners(shown(2));
       const refused = yield* scanProducts(
-        { furtherPagesUntil, limit: 1, read },
+        { finishBy, limit: 1, read },
         { after: productId(0), marketId: 'other' },
       ).pipe(Effect.flip);
       expect(Schema.is(ProductScanMarketChanged)(refused)).toBe(true);

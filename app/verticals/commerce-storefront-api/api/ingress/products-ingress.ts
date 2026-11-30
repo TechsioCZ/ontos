@@ -22,7 +22,7 @@ import type {
 } from '@app/commerce-storefront-api-contracts/products';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Clock, Config, Effect, Redacted, Schema } from 'effect';
+import { Config, Effect, Redacted, Schema } from 'effect';
 import { Aead } from 'effect/crypto';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
@@ -69,10 +69,9 @@ const ownerRequest = <A, I>(channel: StorefrontChannelRequestContext, schema: Sc
 
 const routeLimits = Config.schema(Schema.fromJsonString(ChannelRouteLimitsSchema), 'ONTOS_STOREFRONT_ROUTE_LIMITS');
 
-/** A further candidate page starts only in the first half of the route's deadline, so that it can still finish. */
-const furtherPagesDeadline = Effect.all([routeLimits, Clock.currentTimeMillis], { concurrency: 1 }).pipe(
-  Effect.map(([limits, now]) => now + limits['products.list'].deadlineMillis / 2),
-);
+/** The scan ends with a quarter of the route's deadline to spare, counted from the start of the request. */
+const scanFinishBy = (startedAtMillis: number) =>
+  routeLimits.pipe(Effect.map((limits) => startedAtMillis + (limits['products.list'].deadlineMillis * 3) / 4));
 
 /** One Catalog page of candidates. */
 const listCatalogPage = Effect.fnUntraced(function* listCatalogPage(
@@ -160,12 +159,12 @@ const answerList = Effect.fn('ProductsIngress.list')(function* listProducts(
       : yield* openProductCursor(key, binding, query.cursor).pipe(
           Effect.catchTag('ProductCursorRefused', () => channel.refuse({ code: 'REQUEST_INVALID' })),
         );
-  const furtherPagesUntil = yield* furtherPagesDeadline.pipe(
+  const finishBy = yield* scanFinishBy(channel.startedAtMillis).pipe(
     Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
   );
   const limit = query.limit ?? STOREFRONT_PRODUCT_PAGE_DEFAULT;
   const { items, marketId, next } = yield* scanProducts(
-    { furtherPagesUntil, limit, read: (after) => readCandidates(channel, query, after) },
+    { finishBy, limit, read: (after) => readCandidates(channel, query, after) },
     position,
   ).pipe(
     // A traversal stays in the Market it started in; a changed default needs a new first page.

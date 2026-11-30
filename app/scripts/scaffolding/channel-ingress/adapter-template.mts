@@ -566,6 +566,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         delegate,
         refuse: fail,
         sellingLegalEntityId: token.sellingLegalEntityId,
+        startedAtMillis: startedAt,
         storefrontAppId: token.storefrontAppId,
         tenantId: token.tenantId,
       };

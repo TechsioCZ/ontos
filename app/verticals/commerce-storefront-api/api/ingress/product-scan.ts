@@ -1,7 +1,7 @@
 /**
  * Fills one Product list page from Catalog pages of candidates. The candidate pages have a fixed size, so the answer
  * depends on the disclosable Products and not on how many others lie between them, until the scan budget ends: the
- * page budget, or the time after which no further page starts.
+ * page budget, or the time by which the scan has to finish.
  */
 import type { CustomerProductId } from '@app/catalog-customer-product-contracts/customer-product';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
@@ -39,8 +39,11 @@ export class ProductScanMarketChanged extends Schema.TaggedError<ProductScanMark
 ) {}
 
 interface Scan<Failure, Requirements> {
-  /** No further candidate page starts from this instant. The first one always does, so a traversal moves on. */
-  readonly furtherPagesUntil: number;
+  /**
+   * A further candidate page starts only when one lasting as long as the last would end by this instant. The first page
+   * always starts, so a traversal moves on.
+   */
+  readonly finishBy: number;
   readonly limit: number;
   readonly read: (after: CustomerProductId | undefined) => Effect.Effect<ScannedCandidates, Failure, Requirements>;
 }
@@ -54,8 +57,8 @@ const scanFrom = <Failure, Requirements>(
     readonly pagesLeft: number;
   },
 ): Effect.Effect<ScannedCandidates, Failure | ProductScanMarketChanged, Requirements> =>
-  Effect.all([scan.read(state.after), Clock.currentTimeMillis], { concurrency: 1 }).pipe(
-    Effect.flatMap(([{ items, marketId, next }, now]) => {
+  Effect.all([Clock.currentTimeMillis, scan.read(state.after), Clock.currentTimeMillis], { concurrency: 1 }).pipe(
+    Effect.flatMap(([started, { items, marketId, next }, now]) => {
       if (state.marketId !== undefined && state.marketId !== marketId) {
         return Effect.fail(new ProductScanMarketChanged());
       }
@@ -66,7 +69,7 @@ const scanFrom = <Failure, Requirements>(
         return Effect.succeed({ items: listed, marketId, next: listed.at(-1)?.productId });
       }
       // Catalog has no more candidates, or the budget is spent and the position is the last candidate examined.
-      return next === undefined || state.pagesLeft === 1 || now >= scan.furtherPagesUntil
+      return next === undefined || state.pagesLeft === 1 || now + (now - started) > scan.finishBy
         ? Effect.succeed({ items: found, marketId, next })
         : scanFrom(scan, { after: next, found, marketId, pagesLeft: state.pagesLeft - 1 });
     }),

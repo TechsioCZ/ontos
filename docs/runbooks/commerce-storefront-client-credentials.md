@@ -73,12 +73,14 @@ references; `pnpm env:local:ensure` writes local defaults.
   A missing or incomplete value answers every route 503. `maxOwnerAttempts` is at least the route's
   declared owner calls, and for `products.list`, which repeats two of them while it fills a page, at
   least 17 (the registry call and 8 candidate pages of 2 calls). A smaller value also answers every
-  route 503. Set numbers from measurement; `pnpm env:local:ensure` writes local ones.
+  route 503. An existing value with a smaller number must be raised **before or with** the release; a
+  local `.env` keeps its old value until you change it. Set numbers from measurement; `pnpm env:local:ensure` writes local ones.
 
-  The `deadlineMillis` of `products.list` also bounds its candidate scan: no further candidate page
-  starts after half of it. Set it to at least twice the measured time of one candidate page (25
-  Catalog-ready Products through Catalog and Assortment), otherwise requests time out; a short
-  deadline also makes pages with fewer than `limit` Products and a `nextCursor` more frequent.
+  The `deadlineMillis` of `products.list` also bounds its candidate scan: a further candidate page
+  starts only if one lasting as long as the last would end within three quarters of it. Set it to at
+  least twice the measured time of a whole one-page request (25 Catalog-ready Products), otherwise
+  requests time out; a short deadline also makes pages with fewer than `limit` Products and a
+  `nextCursor` more frequent.
 
   A release that adds routes needs their keys in this value **before or with** the release, here
   `products.list` and `products.detail`. A missing key stops every route, not only the new ones.

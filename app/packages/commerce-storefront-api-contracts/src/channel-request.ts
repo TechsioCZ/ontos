@@ -50,6 +50,8 @@ export class StorefrontChannelRequest extends Context.Service<
     /** The declared public answer of a refusal. */
     readonly refuse: (cause: StorefrontProblemCause) => Effect.Effect<never, StorefrontProblem>;
     readonly sellingLegalEntityId: string;
+    /** When the edge received the request; the route's deadline counts from about here. */
+    readonly startedAtMillis: number;
     readonly storefrontAppId: string;
     readonly tenantId: string;
   }

@@ -103,6 +103,7 @@ const channelOf = (marks: string[]): StorefrontChangeChannelContext => {
     refuse: (cause) =>
       makeStorefrontProblem(cause, 'support-42').pipe(Effect.flatMap((problem) => Effect.fail(problem))),
     sellingLegalEntityId: company,
+    startedAtMillis: 0,
     storefrontAppId: 'shop-cz',
     tenantId,
   };
