@@ -17,7 +17,9 @@ import {
   toContent,
   toProduct,
   toUrl,
+  toVariant,
   uuid,
+  variantRef,
   words,
 } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { publicDocument, publishedDependencies, referencedTargets } from '../../src/domain/public-projection.ts';
@@ -57,6 +59,13 @@ const placement = { blockId: 'shared', blockVariantRef: blockVariantRef(5), type
 const entryOf = (blockId: string, id: number) => ({ blockId, target: toProduct(id), type: 'collectionItem' });
 const sha256 = (value: string) => createHash('sha256').update(value, 'utf-8').digest('hex');
 
+const bannerBlock = <Carried>(blockId: string, carried: Carried) => ({
+  blockId,
+  headline: 'Shelf B is here',
+  type: 'banner',
+  ...carried,
+});
+
 describe('the public form of a published revision', () => {
   it('keeps the title, order, words, provenance and every block family', () => {
     const stored = fullDocument();
@@ -68,7 +77,8 @@ describe('the public form of a published revision', () => {
     );
     expect(result.title).toBe('Guide');
     expect(result.legal).toEqual(stored.legal);
-    expect(result.titleSubjects).toEqual(stored.titleSubjects);
+    // The fixture holds every block family, a banner among them, so its products are the title's as well.
+    expect(result.titleSubjects).toEqual([...(stored.titleSubjects ?? []), productRef(29), productRef(30)]);
     expect(result.attribution).toMatchObject({
       author: 'A. Author',
       method: 'Hands-on',
@@ -144,6 +154,28 @@ describe('the public form of a published revision', () => {
     expect(byId.get('item')).toMatchObject({ subjects: [productRef(31), productRef(32)] });
     expect(byId.get('banner')).toMatchObject({ subjects: [productRef(29), productRef(30)] });
     expect(byId.get('intro')).toMatchObject({ subjects: [] });
+  });
+
+  it.each([
+    ['its main link', { link: { target: toProduct(1), text: 'See it' } }],
+    ['a link in its text', { text: [linkTo(toProduct(1))] }],
+    ['its declared subjects', { subjects: [productRef(1)] }],
+  ])('1455-R6/S12 binds the title of a banner to the product named by %s', (_source, carrying) => {
+    expect(projected(document(bannerBlock('banner', carrying))).titleSubjects).toEqual([productRef(1)]);
+  });
+
+  it('1455-R6 adds the products of every banner block to the declared ones of the title, each once', () => {
+    const stored = {
+      ...document(
+        bannerBlock('first', { link: { target: toProduct(2), text: 'See it' }, subjects: [productRef(1)] }),
+        bannerBlock('second', { text: [linkTo(toVariant(3)), linkTo(toProduct(2))] }),
+        { ...paragraph('aside'), subjects: [productRef(4)] },
+      ),
+      titleSubjects: [productRef(1), productRef(5)],
+    };
+
+    // Only a banner block is the title's unit: another block beside it stays bound by what it states itself.
+    expect(projected(stored).titleSubjects).toEqual([productRef(1), productRef(5), productRef(2), variantRef(3)]);
   });
 
   it('keeps a media placement as stored and claims nothing about the file', () => {

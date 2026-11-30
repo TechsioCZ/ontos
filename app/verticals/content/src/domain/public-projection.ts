@@ -3,6 +3,7 @@ import type { ContentLink, ContentLinkTarget, Spans } from '@app/content-contrac
 import {
   attributionSubjects,
   blockSubjects,
+  documentTitleSubjects,
   tableColumnSubjects,
   tableRowSubjects,
 } from '@app/content-contracts/document/subjects';
@@ -204,7 +205,7 @@ const slotContent = (variant: PlacedBlockVariant, judge: Judge, tenantId: string
   if (variant.state === 'UNAVAILABLE') {
     return { reason: variant.reason, status: 'UNAVAILABLE' as const };
   }
-  const { attribution, blocks, title, titleSubjects = [] } = variant.document;
+  const { attribution, blocks, title } = variant.document;
   const project = namedBlockPart(judge);
   const parts = blocks.flatMap((block) => {
     const part = project(block);
@@ -218,7 +219,7 @@ const slotContent = (variant: PlacedBlockVariant, judge: Judge, tenantId: string
     revisionRef: contentReference('commerce.content.content-revision', variant.revisionId, tenantId),
     status: 'PUBLISHED' as const,
     title,
-    titleSubjects,
+    titleSubjects: documentTitleSubjects(variant.document),
   };
   return stating(published, 'attribution', attribution, judge.attribution);
 };
@@ -262,15 +263,14 @@ const publicSeo = ({ entries: stored, publisher }: NonNullable<ContentDocument['
  * every link judged now, and every placed block in its slot. It has no editorial member to leak. None when a placed
  * block is missing or unreadable, so no partial text is ever answered.
  */
-export const publicDocument = (
-  { attribution, blocks, legal, seo, title, titleSubjects = [] }: ContentDocument,
-  projection: Projection,
-) => {
+export const publicDocument = (document: ContentDocument, projection: Projection) => {
+  const { attribution, blocks, legal, seo, title } = document;
   const judge = judging(projection.judgements);
   const project = pageBlock(projection, judge);
   return Option.all(blocks.map((block) => Option.fromNullOr(project(block)))).pipe(
     Option.map((published) => {
       // Every Catalog reference of the answer, the subjects as much as the links, is the stored one only.
+      const titleSubjects = documentTitleSubjects(document);
       const text = { blocks: published, catalogVerification: unverified, title, titleSubjects };
       const attributed = stating(text, 'attribution', attribution, judge.attribution);
       const legally = stating(attributed, 'legal', legal, (stated) => stated);

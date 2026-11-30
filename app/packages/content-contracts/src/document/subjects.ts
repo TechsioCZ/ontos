@@ -3,7 +3,7 @@ import { Match } from 'effect';
 import { subjectKeyOf } from '../domain/subject.ts';
 import type { ProductSubject } from '../domain/subject.ts';
 import type { ComparisonColumn, ComparisonRow, ContentBlock } from './block.ts';
-import type { Attribution } from './document.ts';
+import type { Attribution, ContentDocument } from './document.ts';
 import type { ContentLinkTarget } from './inline.ts';
 import { blockOwnTargets, columnTargets, rowTargets, sourceTargets } from './traversal.ts';
 
@@ -49,3 +49,10 @@ export const tableColumnSubjects = (
 
 export const attributionSubjects = (attribution: Attribution | undefined): readonly ProductSubject[] =>
   unitSubjects(attribution?.subjects ?? [], (attribution?.sources ?? []).flatMap(sourceTargets));
+
+/** A banner's title and link are one unit, so its title is also about every product a banner block is about. */
+export const documentTitleSubjects = ({ blocks, titleSubjects = [] }: ContentDocument): readonly ProductSubject[] =>
+  unitSubjects(
+    [...titleSubjects, ...blocks.flatMap((block) => (block.type === 'banner' ? blockSubjects(block) : []))],
+    [],
+  );

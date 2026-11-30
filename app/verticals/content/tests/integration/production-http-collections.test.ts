@@ -303,7 +303,7 @@ describe('banners, collections and navigation links over the production HTTP ass
           blocks: [
             { ...banner('Shelf B is here', toProduct(b), 'See shelf B'), text: [linkTo(toUrl(maker), 'maker')] },
           ],
-          title: 'News',
+          title: 'Shelf B',
         });
         const collection = yield* publishedVariant('COLLECTION', {
           blocks: [
@@ -346,9 +346,10 @@ describe('banners, collections and navigation links over the production HTTP ass
           titleSubjects: [a, b],
         });
 
-        // Banner words, its link and the words around it are one unit about B.
+        // Banner words, its link, the words around it and the title are one unit about B.
         const news = yield* shown({ useKey: 'home-banner' });
         expect(subjectsByBlock(news)).toEqual([['banner', [b]]]);
+        expect(news).toMatchObject({ title: 'Shelf B', titleSubjects: [b] });
         // The collection keeps its written order and its independent lead: nothing is left out or moved for anyone.
         const picks = yield* shown({ useKey: 'shelves' });
         expect(subjectsByBlock(picks)).toEqual([
