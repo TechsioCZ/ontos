@@ -22,7 +22,8 @@ export const PublishedContentRequestSchema = Schema.Struct({
   /**
    * Narrows the answer to this Content and lets a missing language be told apart from no selection. A language is
    * missing only against publications written for a scope that fits the context, so what was published for another
-   * context is not told.
+   * context is not told. A `NO_SELECTION` or `LANGUAGE_MISSING` held for it is stale after a publication change that
+   * names this Content.
    */
   expectedContentRef: Schema.optionalKey(ContentRefSchema),
   language: ContentLanguageSchema,

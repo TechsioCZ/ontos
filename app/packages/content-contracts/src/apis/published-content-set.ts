@@ -67,7 +67,11 @@ export type PublishedContentSetEntry = typeof PublishedContentSetEntrySchema.Typ
  * How a consumer recovers: keep the `changePosition` of the first page, follow `nextCursor` until
  * `traversalFinished`, then apply `content-changes` after the kept position. A change invalidates every entry whose
  * use, language and target, `variantId` or any dependency it names; a selection change also invalidates every entry
- * that links to its `useKey`, and one for an unknown use and language adds an entry. Re-read what was invalidated.
+ * that links to its `useKey`, and one for an unknown use and language adds an entry. A publication change also
+ * invalidates a held `NO_SELECTION` or `LANGUAGE_MISSING` that was asked with an `expectedContentRef` of the Content it
+ * names: which of the two answers depends on what that Content has published. Re-read what was invalidated.
+ *
+ * A subject in a use is the stored Catalog identity; no entry says Content verified it.
  *
  * `completeness` is present only on the last page, only when no change was committed during the whole traversal, and
  * only if every cursor was sent back as received. A Storefront context never gets it: what the Storefront's owner says
