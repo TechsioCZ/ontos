@@ -731,7 +731,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
     }),
   );
 
-  it.effect('chooses the earliest price wake and bounds it when a sibling fails or refresh fails', () =>
+  it.effect('keeps the earliest price wake without hiding sibling or refresh failures', () =>
     Effect.gen(function* priceWakeAndFailure() {
       const due = DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt));
       yield* TestClock.setTime(due - 120_000);
@@ -783,9 +783,12 @@ describe('Symmy durable execution and original-effect recovery', () => {
         } else {
           mixed.execute(loseAcknowledgement);
         }
-        const deferred = yield* Effect.flip((yield* mixed.makeWorker()).execute({ jobId }, context));
-        expect(deferred).toMatchObject({ wakeAtMs: due - 90_000 });
+        const failure = yield* Effect.flip((yield* mixed.makeWorker()).execute({ jobId }, context));
+        expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(false);
+        expect(Schema.is(SymmyJobWorkerError)(failure)).toBe(true);
+        expect(failure).toMatchObject({ code: 'symmy_job_worker_unavailable' });
         expect(mixed.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId]);
+        expect(mixed.job().effects[0]).toMatchObject({ state: 'planned', version: 0 });
       }
     }),
   );

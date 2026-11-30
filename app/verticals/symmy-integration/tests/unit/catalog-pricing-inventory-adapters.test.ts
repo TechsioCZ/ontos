@@ -64,6 +64,8 @@ const sourceCorrelation = {
   routeScope: 'route-1',
   sourceOccurrenceId: 'occurrence-1',
 };
+const initialVariantSource = { ...sourceCorrelation, recordId: 'variant-1' };
+const additionalVariantSource = { ...sourceCorrelation, recordId: 'variant-2' };
 const effect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
   effectKey: 'catalog-create',
   intent: { _tag: 'CatalogCreateProduct', payload: { name: 'Internal Product', sourceCorrelation } },
@@ -151,6 +153,7 @@ const updateEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
 });
 
 const newVariantRef = { ...variantRef, resourceId: '10000000-0000-4000-8000-000000000009' };
+const furtherVariantRef = { ...variantRef, resourceId: '10000000-0000-4000-8000-000000000031' };
 const dependentVariantEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
   ...effect,
   dependsOn: [{ effectKey: 'catalog-create', itemKey: 'product-item' }],
@@ -718,6 +721,12 @@ const readinessMock = (request: Request, selected?: ReadinessWire) => {
       ),
     });
   }
+  if (request.url.includes('/actions/set-variant-localized-facts')) {
+    return Option.some({
+      event: 'owner-write',
+      response: Promise.resolve(Response.json({ changed: true, revision: 1 })),
+    });
+  }
   return request.url.includes('/actions/govern-variant-axes') ||
     request.url.includes('/reads/govern-variant-axes-recovery')
     ? Option.some({
@@ -748,6 +757,25 @@ const harness = (
   const receipts: SymmyOwnerReceipt[] = [];
   const resolvedEffects: SymmyPinnedEffect[] = [];
   let gatewayCount = 0;
+  // Stored fixture truth is independent of the lookup request. Product and Variant keys are not aliases.
+  const catalogBindings = [
+    { entityKind: 'PRODUCT', source: sourceCorrelation, variantRef, variants: result.product.variants },
+    { entityKind: 'VARIANT', source: initialVariantSource, variantRef, variants: result.product.variants },
+    {
+      entityKind: 'VARIANT',
+      source: additionalVariantSource,
+      variantRef: furtherVariantRef,
+      variants: [
+        ...result.product.variants,
+        {
+          lifecycle: 'WORK_IN_PROGRESS',
+          productRef,
+          variantId: furtherVariantRef.resourceId,
+          variantRef: furtherVariantRef,
+        },
+      ],
+    },
+  ];
   const fetch: typeof globalThis.fetch = (input, init) => {
     const request = new Request(input, init);
     requests.push(request);
@@ -819,27 +847,32 @@ const harness = (
           if (query.operation !== 'LOOKUP') {
             assert.fail('The owner adapter fixture expects an exact source lookup');
           }
+          const binding = catalogBindings.find(
+            (candidate) =>
+              candidate.entityKind === query.entityKind &&
+              candidate.source.issuerId === query.issuerId &&
+              candidate.source.routeScope === query.routeScope &&
+              candidate.source.recordNamespace === query.recordNamespace &&
+              candidate.source.recordId === query.recordId,
+          );
+          if (binding === undefined) {
+            return Response.json({ items: [], outcome: 'NOT_FOUND' });
+          }
           return Response.json({
             items: [
               {
-                entityKind: query.entityKind,
+                entityKind: binding.entityKind,
                 originalActionInvocationId: invocationId,
                 product: {
                   ...result.product,
                   productRef: { ...productRef, resourceId: lookupProductId },
-                  variants: result.product.variants.map((variant) => ({
+                  variants: binding.variants.map((variant) => ({
                     ...variant,
                     productRef: { ...productRef, resourceId: lookupProductId },
                   })),
                 },
-                source: {
-                  ...sourceCorrelation,
-                  issuerId: query.issuerId,
-                  recordId: query.recordId,
-                  recordNamespace: query.recordNamespace,
-                  routeScope: query.routeScope,
-                },
-                variantId,
+                source: binding.source,
+                variantId: binding.variantRef.resourceId,
                 variantSources: [],
               },
             ],
@@ -2208,7 +2241,6 @@ type ResolutionJson = typeof Schema.Json.Type;
 type ResolutionFields = Readonly<Record<string, ResolutionJson>>;
 const productParent = { effectKey: 'catalog-create', itemKey: 'product-item' };
 const variantParent = { effectKey: 'additional-variant', itemKey: 'variant-item' };
-const furtherVariantRef = { ...variantRef, resourceId: '10000000-0000-4000-8000-000000000031' };
 const variantParentState = {
   ...Schema.decodeUnknownSync(SymmyExecutionEffectStateSchema)({
     effect: dependentVariantEffect,
@@ -2251,8 +2283,8 @@ const updateEffectOf = () =>
     },
     updateOperation,
   );
-const factsEffectOf = (named: readonly (typeof productParent)[] = []) =>
-  dependentEffect(
+const factsEffectOf = (named: readonly (typeof productParent)[] = []) => {
+  const planned = dependentEffect(
     {
       _tag: 'SetVariantLocalizedFacts',
       payload: {
@@ -2266,6 +2298,21 @@ const factsEffectOf = (named: readonly (typeof productParent)[] = []) =>
     factsOperation,
     named,
   );
+  return Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...planned,
+    ref: {
+      ...planned.ref,
+      occurrence: {
+        ...planned.ref.occurrence,
+        record: {
+          ...planned.ref.occurrence.record,
+          entityKind: 'VARIANT',
+          sourceRecordId: named.length === 0 ? 'variant-1' : 'variant-2',
+        },
+      },
+    },
+  });
+};
 const priceEffectOf = () => {
   const planned = priceDefinitionEffect(priceGroupA);
   const priceIntent = Schema.decodeUnknownSync(SymmyCatalogPricingInventoryIntentSchema.members[7])(planned.intent);
@@ -2334,7 +2381,7 @@ const gtinEffectOf = (code = '4006381333931') => {
       effectId: '10000000-0000-4000-8000-000000000074',
       occurrence: {
         ...planned.ref.occurrence,
-        record: { ...planned.ref.occurrence.record, entityKind: 'VARIANT' },
+        record: { ...planned.ref.occurrence.record, entityKind: 'VARIANT', sourceRecordId: 'variant-1' },
       },
     },
   });
@@ -2437,11 +2484,11 @@ describe('Symmy commands on the Product the same job creates', () => {
   it.effect('rejects a source lookup for another qualified key before any GTIN read or write', () =>
     Effect.gen(function* rejectsOtherSourceKey() {
       for (const source of [
-        { ...sourceCorrelation, issuerId: 'other-issuer' },
-        { ...sourceCorrelation, routeScope: 'other-route' },
-        { ...sourceCorrelation, recordNamespace: 'other-namespace' },
-        { ...sourceCorrelation, recordId: 'other-record' },
-        { ...sourceCorrelation, mappingRevision: 'internal-2' },
+        { ...initialVariantSource, issuerId: 'other-issuer' },
+        { ...initialVariantSource, routeScope: 'other-route' },
+        { ...initialVariantSource, recordNamespace: 'other-namespace' },
+        { ...initialVariantSource, recordId: 'other-record' },
+        { ...initialVariantSource, mappingRevision: 'internal-2' },
       ]) {
         const selected = gtinEffectOf();
         const h = harness(
@@ -2492,6 +2539,81 @@ describe('Symmy commands on the Product the same job creates', () => {
             if (Exit.isSuccess(outcome)) {
               expect(outcome.value.status).toBe('unresolved');
             }
+          }),
+        );
+      }
+    }),
+  );
+
+  it.effect('does not alias a Product source key to the same initial Variant', () =>
+    Effect.gen(function* distinctVariantBinding() {
+      for (const example of [
+        { expected: 'accepted_no_change', gtinReads: 1, sourceRecordId: 'variant-1' },
+        { expected: 'unresolved', gtinReads: 0, sourceRecordId: 'product-1' },
+      ]) {
+        const planned = gtinEffectOf();
+        const selected = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+          ...planned,
+          ref: {
+            ...planned.ref,
+            occurrence: {
+              ...planned.ref.occurrence,
+              record: { ...planned.ref.occurrence.record, sourceRecordId: example.sourceRecordId },
+            },
+          },
+        });
+        const h = harness(
+          false,
+          selected,
+          productId,
+          priceGroupA,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          priceGroupA,
+          undefined,
+          {
+            action: '/reads/gtin-current',
+            response: {
+              attributionEvidenceRef: 'original-attribution',
+              code: '4006381333931',
+              revision: 1,
+              state: 'CONFIRMED',
+              target: { kind: 'VARIANT', tenantId, variantId },
+              targetEligible: true,
+            },
+          },
+        );
+        yield* h.provide(
+          Effect.gen(function* verifiesIndependentBinding() {
+            const adapter = yield* h.adapter;
+            const outcome = yield* adapter.execute({
+              ...h.input,
+              acceptedPlan: gtinPlan(selected),
+              dependencies: [parentState],
+              legalEntityId,
+            });
+            expect(outcome.status).toBe(example.expected);
+            const lookups = h.requests.filter((request) => request.url.includes('/reads/catalog-source-products'));
+            expect(lookups).toHaveLength(1);
+            const [lookup] = lookups;
+            assert.isDefined(lookup);
+            const query = yield* Effect.promise(() => lookup.clone().json()).pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(CatalogSourceProductsRequestSchema)),
+            );
+            expect(query).toMatchObject({
+              entityKind: 'VARIANT',
+              issuerId: 'internal-ebs',
+              operation: 'LOOKUP',
+              recordId: example.sourceRecordId,
+              recordNamespace: 'catalog',
+              routeScope: 'route-1',
+            });
+            expect(h.requests.filter((request) => request.url.includes('/reads/gtin-current'))).toHaveLength(
+              example.gtinReads,
+            );
+            expect(h.requests.some((request) => request.url.includes('/actions/'))).toBe(false);
           }),
         );
       }
@@ -2689,6 +2811,13 @@ describe('Symmy commands on the Product the same job creates', () => {
     Effect.gen(function* resolvesFacts() {
       const initial = yield* resolutionOf(factsEffectOf(), [parentState]);
       const [initialResolved] = initial.h.resolvedEffects;
+      expect(Exit.isSuccess(initial.exit)).toBe(true);
+      if (Exit.isSuccess(initial.exit)) {
+        expect(initial.exit.value.status).toBe('accepted_change');
+      }
+      expect(initial.h.requests.some((request) => request.url.includes('/actions/set-variant-localized-facts'))).toBe(
+        true,
+      );
       expect(resolvedIntentOf(initialResolved).tag).toBe('CatalogSetVariantLocalizedFacts');
       expect(resolvedIntentOf(initialResolved).payload).toMatchObject({
         facts: { name: 'Chair' },
@@ -2699,6 +2828,13 @@ describe('Symmy commands on the Product the same job creates', () => {
       expect(initialResolved?.ref.originalTarget).toEqual(variantRef);
       const further = yield* resolutionOf(factsEffectOf([variantParent]), [parentState, variantParentState]);
       const [furtherResolved] = further.h.resolvedEffects;
+      expect(Exit.isSuccess(further.exit)).toBe(true);
+      if (Exit.isSuccess(further.exit)) {
+        expect(further.exit.value.status).toBe('accepted_change');
+      }
+      expect(further.h.requests.some((request) => request.url.includes('/actions/set-variant-localized-facts'))).toBe(
+        true,
+      );
       expect(resolvedIntentOf(furtherResolved).payload).toMatchObject({ productRef, variantRef: furtherVariantRef });
       expect(furtherResolved?.ref.originalTarget).toEqual(furtherVariantRef);
     }),

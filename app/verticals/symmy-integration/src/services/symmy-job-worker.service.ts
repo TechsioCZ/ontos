@@ -791,6 +791,10 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     }),
     (state) => executeWave(context, payload.jobId, state),
   );
+  // A scheduled price must not turn a real sibling failure into budget-free retries.
+  if (!final.waiting && Option.isSome(final.firstFailure)) {
+    return yield* final.firstFailure.value;
+  }
   // A membership that waits for an earlier order of its lineage keeps the delivery alive, whatever else the job did:
   // the delivery is deferred, as for a notification not yet due, and spends none of its retry budget, so a sibling
   // that fails on the last attempt cannot leave the waiting membership without a wake. The claim bounds the wait and
@@ -800,7 +804,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     final.current.effects.some(({ state }) => state !== 'settled')
   ) {
     const now = yield* Clock.currentTimeMillis;
-    const retryWake = final.waiting || Option.isSome(final.firstFailure) ? now + membershipOrderWaitMs : Infinity;
+    const retryWake = final.waiting ? now + membershipOrderWaitMs : Infinity;
     const priceWake = final.priceWakeAtMs === null ? Infinity : Math.max(now + 1000, final.priceWakeAtMs);
     return yield* new OutboxWorkerDeferred({ wakeAtMs: Math.min(retryWake, priceWake, now + maximumPriceWaitMs) });
   }
