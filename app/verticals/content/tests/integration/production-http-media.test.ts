@@ -13,6 +13,7 @@ import {
   words,
 } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { makeContentApiRuntime } from '../../api/index.ts';
+import { PUBLISHED_ANSWER_MAX_BYTES } from '../../src/api/published-documents.ts';
 import { acceptedBody, nativeServices } from '../support/production-http.fixture.ts';
 import { BINDING_TOPIC, PUBLICATION_TOPIC } from '../support/publication.fixture.ts';
 import { asJson, publishedTenant } from '../support/published.fixture.ts';
@@ -28,13 +29,31 @@ import { contentSignals } from '../support/reference-consumer.ts';
 
 const PreviewSchema = Schema.Struct({ revision: Schema.Struct({ document: Schema.Json }), status: Schema.String });
 
-/** The raw members of an answer: a schema would drop a member the contract does not have. */
-const AnswerSchema = Schema.Struct({
+/** Every member of an answer as sent: a struct would drop a member the contract does not have. */
+const AnswerSchema = Schema.Record(Schema.String, Schema.Json);
+const AnsweredSchema = Schema.Struct({
   blocks: Schema.Array(Schema.Json),
   dependencies: Schema.Record(Schema.String, Schema.Json),
-  language: Schema.String,
-  outcome: Schema.String,
 });
+
+/** What every published page states; anything beside it and the optional members of its text would be new. */
+const STATED_MEMBERS = [
+  'blocks',
+  'catalogVerification',
+  'changePosition',
+  'contentRef',
+  'dependencies',
+  'kind',
+  'language',
+  'matchedTarget',
+  'outcome',
+  'revisionRef',
+  'scope',
+  'title',
+  'titleSubjects',
+  'use',
+  'variantRef',
+];
 
 const placement = <Words extends object>(blockId: string, assetRef: MediaAssetRef, written: Words) => ({
   assetRef,
@@ -55,6 +74,42 @@ const pickupPhoto = (assetRef: MediaAssetRef) => ({
 });
 
 const signalledSchema = Schema.Struct({ revisionId: ContentIdSchema, variantId: ContentIdSchema });
+
+const each = <Value>(count: number, make: (index: number) => Value) =>
+  Array.from({ length: count }, (_ignored, index) => make(index));
+
+/**
+ * The most products one data block can name, with the longest kind of reference: a table's declared subjects, every
+ * column, every row and every link the document may hold, and as many images of it as a document may hold.
+ */
+const widestData = (tenantId: string) => {
+  const category = () => ({
+    moduleId: 'commerce.catalog',
+    resourceId: randomUUID(),
+    resourceType: 'commerce.catalog.product-category',
+    tenantId,
+  });
+  const linked = () => linkTo({ productCategoryRef: category(), type: 'productCategory' }, 'x');
+  const table = {
+    blockId: 'data',
+    columns: each(12, (index) => ({ header: 'h', key: `column-${index}`, subject: category() })),
+    rows: each(100, (index) => ({
+      cells: { 'column-0': [linked(), linked()] },
+      label: 'l',
+      rowId: `row-${index}`,
+      subject: category(),
+    })),
+    subjects: each(50, category),
+    type: 'comparisonTable',
+  };
+  const images = each(20, (index) => ({
+    assetRef: { moduleId: 'core.media', resourceId: randomUUID(), resourceType: 'core.media.asset', tenantId },
+    blockId: `image-${index}`,
+    dataBlockId: 'data',
+    type: 'mediaPlacement',
+  }));
+  return [table, ...images];
+};
 
 const mediaTenant = Effect.fnUntraced(function* mediaTenant() {
   const content = yield* publishedTenant(makeContentApiRuntime);
@@ -77,9 +132,12 @@ const mediaTenant = Effect.fnUntraced(function* mediaTenant() {
   const answerOf = <Use>(use: Use) =>
     askPublished({ context: {}, language: 'cs', use }).pipe(
       Effect.flatMap((response) => acceptedBody(AnswerSchema, response)),
-      Effect.flatMap(({ outcome, ...answer }) =>
-        outcome === 'PUBLISHED' ? Effect.succeed(answer) : Effect.die(`not published: ${outcome}`),
-      ),
+      Effect.map((answer) => ({
+        ...Schema.decodeUnknownSync(AnsweredSchema)(answer),
+        language: answer['language'],
+        members: Object.keys(answer).toSorted(),
+        outcome: answer['outcome'],
+      })),
     );
   const previewed = (variant: Variant, revisionId: string) =>
     read(editor, 'content-revision-preview', { ...variant, revisionId }).pipe(
@@ -113,7 +171,7 @@ const topicsFor = (signals: readonly { readonly revisionId: string; readonly top
 
 describe('Content media placements over the production HTTP assembly', () => {
   it.live(
-    '1456-S01/S03/S09/R7, S02/S06 for what Content itself claims: the exact asset and Czech words, and nothing about the file',
+    '1456-S01/R7 answers the exact asset with its Czech words and states nothing about the file',
     () =>
       Effect.gen(function* czechChart() {
         const content = yield* mediaTenant();
@@ -143,7 +201,9 @@ describe('Content media placements over the production HTTP assembly', () => {
         yield* select(copy, { subject: asJson(thermos), useKey: 'product-marketing' });
 
         const answer = yield* answerOf({ subject: thermos, useKey: 'product-marketing' });
-        expect(answer.language).toBe('cs');
+        expect(answer).toMatchObject({ language: 'cs', outcome: 'PUBLISHED' });
+        // No asset list, address or state stands beside the text either: the subject is the one added member.
+        expect(answer.members).toEqual([...STATED_MEMBERS, 'subject'].toSorted());
         // Each placement is exactly what was written, plus the products it is about: no address, version, state,
         // availability or right stands beside the asset, and the chart is about its table's product too.
         expect(answer.blocks.slice(2)).toEqual([
@@ -267,7 +327,7 @@ describe('Content media placements over the production HTTP assembly', () => {
   );
 
   it.live(
-    '1456-R3/R4 hands a placed block’s new asset to the page that places it, and no other asset for a withdrawn block',
+    '1456-R3 hands a placed block’s new asset to the page that places it, and no other asset for a withdrawn block',
     () =>
       Effect.gen(function* placedBlock() {
         const content = yield* mediaTenant();
@@ -335,5 +395,48 @@ describe('Content media placements over the production HTTP assembly', () => {
         expect(disallowed.dependencies['assetRefs']).toEqual([image.assetRef]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
+  );
+
+  it.live(
+    '1456-R5 refuses a page whose answer would be too large, however small its stored text',
+    () =>
+      Effect.gen(function* widestAnswer() {
+        const content = yield* mediaTenant();
+        const { askPublished, publishedVariant, select, set, tenantId, variantRef } = content;
+        const block = yield* publishedVariant('NAMED_BLOCK', { blocks: widestData(tenantId), title: 'Data' });
+        const placing = (places: number, ...own: readonly object[]) => ({
+          blocks: [
+            ...each(places, (index) => ({
+              blockId: `place-${index}`,
+              blockVariantRef: variantRef(block.variantId),
+              type: 'blockReference',
+            })),
+            ...own,
+          ],
+          title: 'Data',
+        });
+        // The widest page the Actions accept: every block reference a document may hold, and data of its own.
+        const widest = yield* publishedVariant('PAGE', placing(20, ...widestData(tenantId)));
+        yield* select(widest, { useKey: 'widest' });
+        const fitting = yield* publishedVariant('PAGE', placing(2));
+        yield* select(fitting, { useKey: 'fitting' });
+        const over = yield* publishedVariant('PAGE', placing(3));
+        yield* select(over, { useKey: 'over' });
+        const ask = (useKey: string) => askPublished({ context: {}, language: 'cs', use: { useKey } });
+
+        const answered = yield* ask('fitting');
+        expect(answered.status).toBe(200);
+        expect(Buffer.byteLength(answered.text)).toBeLessThanOrEqual(PUBLISHED_ANSWER_MAX_BYTES);
+        for (const useKey of ['over', 'widest']) {
+          const refused = yield* ask(useKey);
+          expect(Buffer.byteLength(refused.text)).toBeLessThan(4096);
+          expect(refused.status).toBe(422);
+          expect(refused.text).toContain('PublishedContentPolicyProblem');
+        }
+        // The set states what a use is determined to show, not that it can be answered.
+        const { entries } = yield* set({ context: {} });
+        expect(entries.map(({ outcome }) => outcome)).toEqual(['PUBLISHED', 'PUBLISHED', 'PUBLISHED']);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    300_000,
   );
 });

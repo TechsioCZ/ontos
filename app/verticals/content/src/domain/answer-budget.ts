@@ -31,7 +31,7 @@ const encodedJson = Schema.encodeOption(Schema.fromJsonString(Schema.Unknown));
 const utf8 = new TextEncoder();
 
 /** The bytes a value takes in an answer; one that has no JSON form never fits. */
-const answeredBytes = <Value>(value: Value): number =>
+export const answeredBytes = <Value>(value: Value): number =>
   Option.match(encodedJson(value), {
     onNone: () => Number.POSITIVE_INFINITY,
     onSome: (json) => utf8.encode(json).length,

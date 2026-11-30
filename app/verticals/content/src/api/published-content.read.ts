@@ -12,6 +12,7 @@ import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect, Option, Schema } from 'effect';
 
+import { answeredBytes } from '../domain/answer-budget.ts';
 import {
   contentReference,
   publicDocument,
@@ -25,7 +26,7 @@ import {
 } from '../services/published-content-query.service.ts';
 import type { PublishedContentQueries } from '../services/published-content-query.service.ts';
 import { answeredFromOneMoment } from './one-moment.ts';
-import { readPublishedDocuments } from './published-documents.ts';
+import { PUBLISHED_ANSWER_MAX_BYTES, publishedContentTooLarge, readPublishedDocuments } from './published-documents.ts';
 import { admittedContext, publicReadRefused } from './public-read.ts';
 import type { AdmittedContext } from './public-read.ts';
 import { answerableOrUnavailable, contentReadUnavailable, readableResponse } from './read-failures.ts';
@@ -162,7 +163,7 @@ const answerAt = Effect.fnUntraced(function* answerAt(
     return yield* readable({ changePosition, outcome: resolution.outcome });
   }
   const text = yield* publishedText(asked, resolution, services);
-  return yield* readable({
+  const answer = yield* readable({
     ...text,
     changePosition,
     contentRef: contentReference('commerce.content.content', resolution.contentId, tenantId),
@@ -173,6 +174,10 @@ const answerAt = Effect.fnUntraced(function* answerAt(
     use: input.use,
     variantRef: contentReference('commerce.content.content-variant', resolution.variantId, tenantId),
   });
+  if (answeredBytes(answer) > PUBLISHED_ANSWER_MAX_BYTES) {
+    return yield* publishedContentTooLarge();
+  }
+  return answer;
 });
 
 /**

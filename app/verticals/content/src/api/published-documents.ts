@@ -11,11 +11,16 @@ import { publicReadRefused } from './public-read.ts';
 import { answerableOrUnavailable, contentReadUnavailable } from './read-failures.ts';
 
 /**
- * The most one answer is built from, far above any text a person reads. The published read counts the stored text, a
- * block once per place, so placing one large block many times cannot grow an answer without end. A set page counts the
- * stored text it loads, each once, and again what its entries answer, so entries repeating it cannot either.
+ * The most one answer is built from and the most it sends, far above any text a person reads. The published read counts
+ * the stored text, a block once per place, before it loads the placed blocks, and then what it would send, which can
+ * state much more than is stored: an image of data restates every product of that data. A set page counts the stored
+ * text it loads, each once, and again what its entries answer.
  */
 export const PUBLISHED_ANSWER_MAX_BYTES = 4 * 1024 * 1024;
+
+/** The publication stands and no part of it is answered. */
+export const publishedContentTooLarge = () =>
+  publicReadRefused('published_content_too_large', 422, 'The published text is too large to answer');
 
 /** The document of a stored revision, or the read stays unavailable: no partial or empty text stands in. */
 const readableDocument = (
@@ -66,7 +71,7 @@ export const readPublishedDocuments = Effect.fnUntraced(function* readDocuments(
     }
   }
   if (stated > PUBLISHED_ANSWER_MAX_BYTES) {
-    return yield* publicReadRefused('published_content_too_large', 422, 'The published text is too large to answer');
+    return yield* publishedContentTooLarge();
   }
   const texts = yield* documentsByRevision(
     services,
