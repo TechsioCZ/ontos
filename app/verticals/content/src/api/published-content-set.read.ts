@@ -12,7 +12,7 @@ import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Option, Predicate } from 'effect';
 
-import { takeWithinBudget } from '../domain/answer-budget.ts';
+import { takeAnsweredWithinBudget, takeWithinBudget } from '../domain/answer-budget.ts';
 import { publishedDependencies } from '../domain/public-projection.ts';
 import { resolveUse } from '../domain/resolution.ts';
 import { referencedBlockVariantIds } from '../domain/wording.ts';
@@ -113,12 +113,19 @@ const pageOf = Effect.fnUntraced(function* pageOf(services: PublishedContentQuer
   const revisionsPlacedBy = (row: Resolved) => placedBy(row).flatMap(blockRevisionOf);
   const blockTexts = yield* documentsByRevision(services, [...new Set(chosen.flatMap(revisionsPlacedBy))]);
   /** None when a text the entry depends on was not read. */
-  const dependenciesOf = (row: Resolved, revisionId: string) => {
+  const readDependencies = (row: Resolved, revisionId: string) => {
     const document = pages.get(revisionId);
     const texts = Array.from(revisionsPlacedBy(row), (id) => blockTexts.get(id));
     return document === undefined || !texts.every(Predicate.isNotUndefined)
       ? undefined
       : publishedDependencies(document, texts);
+  };
+  const stated = new Map<string, ReturnType<typeof readDependencies>>();
+  /** A revision many entries show is judged once. */
+  const dependenciesOf = (row: Resolved, revisionId: string) => {
+    const dependencies = stated.get(revisionId) ?? readDependencies(row, revisionId);
+    stated.set(revisionId, dependencies);
+    return dependencies;
   };
   return { chosen, dependenciesOf };
 });
@@ -155,10 +162,12 @@ const answerAt = Effect.fnUntraced(function* answerAt(
   const { cursor, language, limit = PUBLISHED_SET_PAGE_LIMIT, useKey } = input;
   const rows = yield* answerableOrUnavailable(services.setRows({ after: cursor, language, target, useKey }, limit + 1));
   const { chosen, dependenciesOf } = yield* pageOf(services, rows.slice(0, limit).map(resolvedRow(asked)));
-  const entries = yield* Effect.forEach(chosen, entryFor(asked, dependenciesOf), { concurrency: 1 });
+  const built = yield* Effect.forEach(chosen, entryFor(asked, dependenciesOf), { concurrency: 1 });
+  // Entries that show the same text repeat its dependencies, so what is answered is bounded too, not only what is read.
+  const entries = takeAnsweredWithinBudget(built, PUBLISHED_ANSWER_MAX_BYTES);
   const startedAt = cursor?.changePosition ?? changePosition;
-  const last = chosen.at(-1);
-  if (rows.length > chosen.length && last !== undefined) {
+  const last = chosen[entries.length - 1];
+  if (rows.length > entries.length && last !== undefined) {
     const nextCursor = {
       changePosition: startedAt,
       language: last.language,

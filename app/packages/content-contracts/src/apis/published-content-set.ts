@@ -13,7 +13,10 @@ import { SubjectKeySchema } from '../domain/subject.ts';
 import { ContentUseSchema, UseKeySchema } from '../domain/use.ts';
 import { PublishedDependenciesSchema } from '../public/published-projection.ts';
 
-/** Entries per page. A page of large texts may hold fewer; only `nextCursor` says whether more remain. */
+/**
+ * Entries per page. A page may hold fewer, when its texts or what its entries would answer are large; only `nextCursor`
+ * says whether more remain.
+ */
 export const PUBLISHED_SET_PAGE_LIMIT = 100;
 
 /** Where a traversal continues. A caller sends it back unchanged, with the same context and filters. */

@@ -1,3 +1,5 @@
+import { PublishedContentSetResponseSchema } from '@app/content-contracts/published-content-set';
+import type { PublishedContentSetCursor } from '@app/content-contracts/published-content-set';
 import type { ContentScope } from '@app/content-contracts/scope';
 import { DateTime, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -10,7 +12,8 @@ import {
   words,
 } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { makeContentApiRuntime } from '../../api/index.ts';
-import { nativeServices } from '../support/production-http.fixture.ts';
+import { PUBLISHED_ANSWER_MAX_BYTES } from '../../src/api/published-documents.ts';
+import { acceptedBody, nativeServices } from '../support/production-http.fixture.ts';
 import type { ContentResponse } from '../support/production-http.fixture.ts';
 import { publishedTenant } from '../support/published.fixture.ts';
 
@@ -135,6 +138,62 @@ describe('the published set and change feed over the production HTTP assembly', 
         expect(finished).not.toHaveProperty('completeness');
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
+  );
+
+  it.live(
+    '1460-R4 bounds a page by what it answers, also when many uses repeat the same dependencies',
+    () =>
+      Effect.gen(function* repeated() {
+        const content = yield* publishedTenant(makeContentApiRuntime);
+        const { askSet, publishedVariant, select, tenantId, variantRef } = content;
+        // The worst case: twenty named blocks of 400 media placements each on one page, and the page chosen for many
+        // uses. Each text is read once, but every entry states all 8000 assets again.
+        const photos = (block: number) =>
+          Array.from({ length: 400 }, (_ignored, index) => ({
+            assetRef: {
+              moduleId: 'core.media',
+              resourceId: `00000000-0000-4000-8000-${String(block * 1000 + index).padStart(12, '0')}`,
+              resourceType: 'core.media.asset',
+              tenantId,
+            },
+            blockId: `photo-${index}`,
+            type: 'mediaPlacement',
+          }));
+        const blocks = yield* Effect.forEach(
+          Array.from({ length: 20 }, (_ignored, index) => index),
+          (index) => publishedVariant('NAMED_BLOCK', text('Photos', ...photos(index))),
+          { concurrency: 4 },
+        );
+        const page = yield* publishedVariant('PAGE', {
+          blocks: blocks.map((block, index) => ({
+            blockId: `place-${index}`,
+            blockVariantRef: variantRef(block.variantId),
+            type: 'blockReference',
+          })),
+          title: 'All photos',
+        });
+        const useKeys = Array.from({ length: 10 }, (_ignored, index) => `use-${index}`);
+        yield* Effect.forEach(useKeys, (useKey) => select(page, { useKey }), { concurrency: 1 });
+
+        const seen: string[] = [];
+        let cursor: PublishedContentSetCursor | undefined;
+        let finished = false;
+        while (!finished) {
+          const response = yield* askSet(cursor === undefined ? { context: {} } : { context: {}, cursor });
+          expect(response.status).toBe(200);
+          expect(Buffer.byteLength(response.text)).toBeLessThan(PUBLISHED_ANSWER_MAX_BYTES + 4096);
+          const answer = yield* acceptedBody(PublishedContentSetResponseSchema, response);
+          for (const entry of answer.entries) {
+            expect(entry.outcome === 'PUBLISHED' ? entry.dependencies.assetRefs : []).toHaveLength(8000);
+            seen.push(entry.use.useKey);
+          }
+          cursor = answer.nextCursor;
+          finished = answer.traversalFinished;
+          expect(answer.completeness === undefined).toBe(!finished);
+        }
+        expect(seen).toEqual(useKeys);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    300_000,
   );
 
   it.live(

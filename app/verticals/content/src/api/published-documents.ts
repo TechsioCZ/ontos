@@ -11,8 +11,9 @@ import { publicReadRefused } from './public-read.ts';
 import { answerableOrUnavailable, contentReadUnavailable } from './read-failures.ts';
 
 /**
- * The most stored text one answer is built from, far above any text a person reads: a block counts once per place, so
- * placing one large block many times cannot grow an answer without end.
+ * The most one answer is built from, far above any text a person reads. The published read counts the stored text, a
+ * block once per place, so placing one large block many times cannot grow an answer without end. A set page counts the
+ * stored text it loads, each once, and again what its entries answer, so entries repeating it cannot either.
  */
 export const PUBLISHED_ANSWER_MAX_BYTES = 4 * 1024 * 1024;
 
