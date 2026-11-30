@@ -283,11 +283,6 @@ describe('what triggers a Technical Retry (#1403 review)', () => {
           ['unavailable', { types: [recoverableType()] }, answers.unavailable],
           ['unclassified', { types: [recoverableType()] }, answers.refused],
           ['no rule', {}, answers.rateLimited],
-          [
-            'no request',
-            { types: [recoverableType()] },
-            () => Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const),
-          ],
         ];
         for (const [, options, answer] of cases) {
           const world = yield* setup(options);

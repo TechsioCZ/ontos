@@ -20,7 +20,7 @@ import { templateContractOf } from '../domain/catalog/template-contract.ts';
 import { DocumentPinSchema, samePin } from '../domain/documents/document-pin.ts';
 import type { DocumentPin } from '../domain/documents/document-pin.ts';
 import type { DocumentReference } from '../domain/documents/document-reference.ts';
-import { attemptMayHaveLeft } from '../domain/history/delivery-result.ts';
+import { attemptMayHaveLeft, NO_REQUEST_MADE_REASON } from '../domain/history/delivery-result.ts';
 import { stopReasonCodeOf } from '../domain/history/timeline.ts';
 import { ProviderObservationInputSchema } from '../domain/history/provider-observation.ts';
 import { attemptIdOf } from '../domain/intake/identity.ts';
@@ -55,6 +55,7 @@ import { readHandoffGroup } from './audience-group.ts';
 import type { HandoffGroup } from './audience-group.ts';
 import { discloseDocuments, documentStopOf } from './document-disclosure-step.ts';
 import type { DocumentVerdict } from './document-disclosure-step.ts';
+import { HandoffConfigurationUnavailable } from './handoff-configuration-unavailable.ts';
 import { storeUnavailable } from './handoff-errors.ts';
 import type { HandoffStoreUnavailable } from './handoff-errors.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from './handoff-lease.ts';
@@ -90,7 +91,9 @@ import { pinnedTemplateText } from '../services/template-revision-domain.service
  * rule of the type says so; the Current gates are asked again from scratch and the history guard has the last word. An
  * unknown or contradicted effect, and an acceptance, begin nothing. See `domain/recovery/retry-eligibility.ts`. An owner that
  * could not be asked is not a retry of an attempt: it records an unproven stop and, as `requireRedeliveryWhenRetryDue` says,
- * asks Core to deliver the same message again (`OwnerUnavailableRetryDue`).
+ * asks Core to deliver the same message again (`OwnerUnavailableRetryDue`). An attempt that a broken provider configuration
+ * kept from being submitted is recorded and the delivery then fails too (`HandoffConfigurationUnavailable`, #1634), so a
+ * repaired deployment continues the same intent by a redelivery or a redrive instead of having lost the message.
  */
 
 /**
@@ -98,26 +101,35 @@ import { pinnedTemplateText } from '../services/template-revision-domain.service
  * provider PROVABLY refused, when the approved recovery rule of the type allows another attempt. It is not an error of the
  * step: everything was recorded. Core's Outbox runtime answers any declared handler failure by returning the delivery to
  * `pending` after the descriptor's own backoff (or `dead` at its maximum, which only an operator moves on), and the redelivered
- * step is a fresh evaluation that asks every Current gate again. That is the ONLY automatic trigger of a Technical Retry, and it
- * uses the one retry configuration this owner has (the worker descriptor's `retryPolicy`): no timer, queue or cadence is added.
+ * step is a fresh evaluation that asks every Current gate again. That is the ONLY automatic trigger of a Technical Retry of a
+ * submission that left, and it uses the one retry configuration this owner has (the worker descriptor's `retryPolicy`): no
+ * timer, queue or cadence is added.
  */
 export class NonAcceptanceRetryDue extends Data.TaggedError('NonAcceptanceRetryDue')<{ readonly intentId: string }> {}
 
+export { HandoffConfigurationUnavailable } from './handoff-configuration-unavailable.ts';
 export { HandoffStoreUnavailable, storeUnavailable } from './handoff-errors.ts';
 export { OwnerUnavailableRetryDue } from './owner-unavailable-retry-due.ts';
 
 /**
- * Core redelivers the message exactly when the step ended with a retry that is due (`NonAcceptanceRetryDue`) or with an owner that
- * could not be asked (`OwnerUnavailableRetryDue`); every other end is final for this delivery.
+ * Core redelivers the message exactly when the step ended with a retry that is due (`NonAcceptanceRetryDue`), with a broken
+ * provider configuration (`HandoffConfigurationUnavailable`) or with an owner that could not be asked
+ * (`OwnerUnavailableRetryDue`); every other end is final for this delivery.
  */
 export const requireRedeliveryWhenRetryDue = (
   processing: HandoffProcessing,
-): Effect.Effect<void, NonAcceptanceRetryDue | OwnerUnavailableRetryDue> => {
-  if (processing.kind === 'HANDED_OFF' && processing.followUp === 'RETRY_DUE') {
-    return Effect.fail(new NonAcceptanceRetryDue({ intentId: processing.intentId }));
+): Effect.Effect<void, HandoffConfigurationUnavailable | NonAcceptanceRetryDue | OwnerUnavailableRetryDue> => {
+  const { intentId } = processing;
+  if (processing.kind === 'HANDED_OFF') {
+    return Match.value(processing.followUp).pipe(
+      Match.when('CONFIGURATION_DUE', () => Effect.fail(new HandoffConfigurationUnavailable({ intentId }))),
+      Match.when('RETRY_DUE', () => Effect.fail(new NonAcceptanceRetryDue({ intentId }))),
+      Match.when('NONE', () => Effect.void),
+      Match.exhaustive,
+    );
   }
   return processing.kind === 'STOPPED' && isOwnerUnavailableStop(processing.reasons)
-    ? Effect.fail(new OwnerUnavailableRetryDue({ intentId: processing.intentId }))
+    ? Effect.fail(new OwnerUnavailableRetryDue({ intentId }))
     : Effect.void;
 };
 
@@ -138,12 +150,15 @@ export const SkipReasonSchema = Schema.Literals([
 export type SkipReason = typeof SkipReasonSchema.Type;
 
 /**
- * What follows an answer the provider gave, decided from the same history and approved rule the next evaluation uses:
- * - NONE: nothing more is automatic (accepted, unknown effect, no rule, limit reached, permanent refusal, nothing submitted);
+ * What follows a recorded answer of the transport, decided from the same history and approved rule the next evaluation uses:
+ * - NONE: nothing more is automatic (accepted, unknown effect, no rule, limit reached, permanent refusal, an invalid message,
+ *   no adapter in the deployment);
+ * - CONFIGURATION_DUE: a broken provider configuration made no request possible, so the delivery must stay with Core until
+ *   the configuration is repaired;
  * - RETRY_DUE: the provider PROVABLY did not accept and the type's approved recovery rule allows another attempt, so the
  *   worker asks Core to deliver the message again under its own retry policy (see `prepare-message-handoff.worker.ts`).
  */
-export const HandoffFollowUpSchema = Schema.Literals(['NONE', 'RETRY_DUE']);
+export const HandoffFollowUpSchema = Schema.Literals(['CONFIGURATION_DUE', 'NONE', 'RETRY_DUE']);
 export type HandoffFollowUp = typeof HandoffFollowUpSchema.Type;
 
 /**
@@ -1025,10 +1040,11 @@ const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* deci
 });
 
 /**
- * Whether the answer just recorded PROVES the provider did not accept the message AND the approved recovery rule allows another
- * attempt: the same evaluation the next delivery makes, over the history as it now stands. Only a provider REFUSAL qualifies. An
- * attempt that made no request (no adapter, no configuration) is a deployment condition that waiting does not change, so it is
- * left to the owner and to Core's operator redrive; an unknown effect, an acceptance, a missing rule and a reached limit never do.
+ * What the answer just recorded leaves to do. A broken configuration (no request was made) keeps the delivery and needs no
+ * recovery rule, as the next evaluation continues an attempt that provably submitted nothing. Otherwise a retry is due only for
+ * an answer that PROVES the provider did not accept the message while the approved recovery rule allows another attempt: the same
+ * evaluation the next delivery makes, over the history as it now stands. Only a provider REFUSAL qualifies; a deployment without
+ * an adapter, an unknown effect, an acceptance, a missing rule and a reached limit never do.
  */
 const followUpOf = (
   document: IntentDocument,
@@ -1043,6 +1059,9 @@ const followUpOf = (
     Match.orElse(({ reason: answered }) => Option.some<string>(answered)),
     Option.getOrUndefined,
   );
+  if (state === 'UNAVAILABLE' && reason === NO_REQUEST_MADE_REASON) {
+    return 'CONFIGURATION_DUE';
+  }
   if (state !== 'REJECTED' || !attemptMayHaveLeft({ reason, state })) {
     return 'NONE';
   }

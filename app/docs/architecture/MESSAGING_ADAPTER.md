@@ -278,12 +278,16 @@ below.
 | Communications handoff outcome                            | What it proves                | Next submission                                                       |
 | --------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------- |
 | `NOT_ATTEMPTED`                                           | Nothing was submitted         | The same intent may continue when it is evaluated again               |
-| `UNAVAILABLE` `configuration`                             | No request was made           | The same. An adapter may answer this only before any request          |
+| `UNAVAILABLE` `configuration`                             | No request was made           | The same, by Core redelivery or redrive; only before any request      |
 | `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`               | The provider was not asked    | Halted                                                                |
 | `REJECTED`                                                | The provider refused          | Only `rate_limited` under an approved recovery rule; otherwise halted |
 | `UNAVAILABLE` `provider_unavailable`, any `INDETERMINATE` | Nothing about acceptance      | None until a reconciliation proves non-acceptance                     |
 | No stored answer (attempt still `PREPARED`)               | Nothing about acceptance      | The same                                                              |
 | `ACCEPTED`                                                | The provider took the message | Never                                                                 |
+
+`UNAVAILABLE` `configuration` is recorded and the delivery then fails (#1634), so a broken deployment
+leaves it `dead` and redrivable instead of completed. An adapter may answer it only before any request.
+`NOT_ATTEMPTED` with `NO_ADAPTER_CONFIGURED` completes the delivery.
 
 A Core redelivery and an operator redrive run the same evaluation again. They are not a send approval,
 and neither an idempotency key, an SMTP `Message-ID` nor another provider changes that.

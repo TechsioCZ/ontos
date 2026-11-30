@@ -11,6 +11,7 @@ import {
 } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeService } from '@app/core-runtime/outbox/worker';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import type { MessageTransport } from '@app/communications-contracts/prepared-submission';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
@@ -29,6 +30,7 @@ import { resolveDeadOutboxDelivery } from '../../../../packages/core-runtime/src
 import { makeOutboxRepository } from '../../../../packages/core-runtime/src/outbox/repository.ts';
 import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/runtime.ts';
 import { makeNativeOutboxWorkerFixture } from '../../../../packages/core-runtime/tests/support/outbox-worker-native-fixture.ts';
+import { MessageHandoff, unavailableMessageHandoffLayer } from '../../src/domain/handoff/message-handoff.ts';
 import { prepareMessageHandoffWorker } from '../../src/workers/prepare-message-handoff.worker.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
@@ -110,6 +112,7 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
   /** One Tenant with one decided intent whose real self-outbox message Core has matched to the real worker. */
   const tenant = Effect.fn('UnknownOutcomeRedelivery.tenant')(function* tenant(
     answer: () => Effect.Effect<ProviderEvidenceCase>,
+    transport: (handoff: ReturnType<typeof handoffDouble>) => Layer.Layer<MessageHandoff> = ({ layer }) => layer,
   ) {
     const tenantId = yield* nextId;
     yield* core.executor
@@ -148,6 +151,7 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
     const outboxMessageId = (yield* Effect.fromOption(Option.fromNullishOr(stored))).id;
     yield* outbox.matchMessages({ compositionRevision: revision });
     const handoff = handoffDouble(answer);
+    const bound = transport(handoff);
     const result = decided(submitted);
     const requestId = CommunicationRequestIdSchema.make(result.requestId);
     const intentId = yield* intentIdAt(result.decision.kind === 'MESSAGE_INTENTS' ? result.decision.intents : []);
@@ -169,7 +173,7 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
             }),
           )
           .pipe(
-            Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer)),
+            Effect.provide(Layer.mergeAll(world.portsFor(world.types), bound, NodeCrypto.layer)),
             Effect.provideService(OutboxWorkerTenantScope, faultyScope(scope, fault)),
           );
       });
@@ -198,6 +202,7 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
       handoff,
       history: historyOf(world, requestId).pipe(Effect.map(({ feed }) => feed.messages)),
       redrive,
+      releases: world.release.requests,
       retryLinks: retryLinksOf(world, intentId),
     };
   });
@@ -215,6 +220,9 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
 
   return { deadThenRedriven, tenant };
 });
+
+const accepted = () =>
+  Effect.succeed({ kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: 'ref-repaired' } as const);
 
 const providerUnavailable = () => Effect.succeed({ kind: 'UNAVAILABLE', reason: 'provider_unavailable' } as const);
 
@@ -290,17 +298,28 @@ describe('Core redelivery and operator redrive after an unknown submission outco
       Effect.gen(function* control() {
         const harness = yield* makeHarness();
         // nothing submitted continues with or without a recovery rule
-        const provenNoRequest = yield* harness.tenant(() =>
-          Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const),
-        );
+        let unconfiguredAnswers = 2;
+        const provenNoRequest = yield* harness.tenant(() => {
+          unconfiguredAnswers -= 1;
+          return unconfiguredAnswers < 0
+            ? accepted()
+            : Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const);
+        });
         yield* provenNoRequest.deliver('ANSWER_STORED_ACK_LOST');
-        yield* provenNoRequest.deliver();
-        expect(provenNoRequest.handoff.calls).toHaveLength(2);
+        // a broken configuration fails the delivery after it is recorded, so Core keeps it (#1634)
+        expect(yield* provenNoRequest.deliver()).toMatchObject({ claimed: 1, retried: 1 });
+        // repaired: the delivery finishes, so it claims no later cycle of this harness
+        expect(yield* provenNoRequest.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+        expect(provenNoRequest.handoff.calls).toHaveLength(3);
         expect(yield* provenNoRequest.attempts).toMatchObject([
           { attemptNumber: 1, state: 'UNAVAILABLE' },
           { attemptNumber: 2, state: 'UNAVAILABLE' },
+          { attemptNumber: 3, state: 'ACCEPTED' },
         ]);
-        expect(yield* provenNoRequest.retryLinks).toMatchObject([{ basisKind: 'PRIOR_NOT_ATTEMPTED' }]);
+        expect(yield* provenNoRequest.retryLinks).toMatchObject([
+          { basisKind: 'PRIOR_NOT_ATTEMPTED' },
+          { basisKind: 'PRIOR_NOT_ATTEMPTED' },
+        ]);
 
         // last, because its delivery stays pending: a temporary refusal continues only under the type's approved recovery
         // rule, so the rule of the cases above is really in force
@@ -311,6 +330,94 @@ describe('Core redelivery and operator redrive after an unknown submission outco
         yield* refused.deliver();
         expect(refused.handoff.calls).toHaveLength(2);
         expect(yield* refused.retryLinks).toMatchObject([{ basisKind: 'PRIOR_REJECTED' }]);
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    { timeout: 120_000 },
+  );
+});
+
+/**
+ * A transport whose provider configuration is broken until a test repairs it, found when the message is bound: no request is
+ * possible. LABELLED double around the counting one.
+ */
+const brokenConfiguration = () => {
+  const state = { broken: true };
+  const over = (handoff: ReturnType<typeof handoffDouble>) =>
+    Layer.effect(
+      MessageHandoff,
+      MessageHandoff.pipe(
+        Effect.map((transport): MessageTransport => ({
+          bind: (message) =>
+            state.broken
+              ? Effect.succeed({
+                  kind: 'NOT_SUBMITTED',
+                  result: {
+                    attemptId: message.attemptId,
+                    intentId: message.intentId,
+                    outcome: { kind: 'UNAVAILABLE', reason: 'configuration' },
+                    tenantId: message.tenantId,
+                  },
+                })
+              : transport.bind(message),
+        })),
+      ),
+    ).pipe(Layer.provide(handoff.layer));
+  return { over, state };
+};
+
+describe('a broken provider configuration keeps the message redrivable (#1634)', () => {
+  it.live(
+    'is redelivered, goes dead with nothing sent, and a redrive after the repair makes exactly one call',
+    () =>
+      Effect.gen(function* repaired() {
+        const harness = yield* makeHarness();
+        const configuration = brokenConfiguration();
+        const one = yield* harness.tenant(accepted, configuration.over);
+        for (let delivery = 1; delivery <= MAX_DELIVERIES; delivery += 1) {
+          yield* one.deliver();
+        }
+        expect(yield* one.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
+        // every delivery was a fresh attempt with its own release, and none of them reached the provider
+        expect((yield* one.attempts).map(({ attemptNumber, state }) => [attemptNumber, state])).toEqual(
+          Array.from({ length: MAX_DELIVERIES }, (_, index) => [index + 1, 'UNAVAILABLE']),
+        );
+        expect(new Set(one.releases.map(({ binding }) => binding.attemptId)).size).toBe(MAX_DELIVERIES);
+        expect(one.handoff.calls).toEqual([]);
+        expect(yield* one.history).toMatchObject([{ attention: 'IN_PROGRESS', status: 'PREPARED' }]);
+
+        configuration.state.broken = false;
+        expect(yield* one.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
+        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+        expect(one.handoff.calls).toHaveLength(1);
+        expect(yield* one.delivery).toMatchObject([{ status: 'done' }]);
+        expect((yield* one.attempts).at(-1)).toMatchObject({ attemptNumber: MAX_DELIVERIES + 1, state: 'ACCEPTED' });
+        expect((yield* one.retryLinks).map(({ basisKind }) => basisKind)).toEqual(
+          Array.from({ length: MAX_DELIVERIES }, () => 'PRIOR_NOT_ATTEMPTED'),
+        );
+        expect(yield* one.history).toMatchObject([{ status: 'PROVIDER_ACCEPTED' }]);
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    { timeout: 120_000 },
+  );
+
+  it.live(
+    'keeps the delivery when the submission itself finds the configuration broken; no adapter at all stays final',
+    () =>
+      Effect.gen(function* atSubmission() {
+        const harness = yield* makeHarness();
+        let broken = true;
+        const one = yield* harness.tenant(() =>
+          broken ? Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const) : accepted(),
+        );
+        expect(yield* one.deliver()).toMatchObject({ claimed: 1, retried: 1 });
+        expect(yield* one.delivery).toEqual([{ attemptsCount: 1, status: 'pending' }]);
+        broken = false;
+        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+        expect((yield* one.attempts).map(({ state }) => state)).toEqual(['UNAVAILABLE', 'ACCEPTED']);
+
+        // the control: a deployment with no adapter configured at all is not waiting for a repair
+        const unconfigured = yield* harness.tenant(accepted, () => unavailableMessageHandoffLayer);
+        expect(yield* unconfigured.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+        expect(yield* unconfigured.delivery).toEqual([{ attemptsCount: 1, status: 'done' }]);
+        expect((yield* unconfigured.attempts).map(({ state }) => state)).toEqual(['NOT_ATTEMPTED']);
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 120_000 },
   );

@@ -12,6 +12,7 @@ import { Effect, Layer, Option, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  HandoffConfigurationUnavailable,
   HandoffStoreUnavailable,
   OwnerUnavailableRetryDue,
   processIntentHandoff,
@@ -30,7 +31,7 @@ import { attemptIdOf } from '../../src/domain/intake/identity.ts';
 import { CurrentOwnerReading } from '../../src/integrations/owner-reading.ts';
 import { templateRevisions } from '../../src/database/schema.ts';
 import type { MessageIntentIdSchema as IntentId } from '../../shared/communication-intake.ts';
-import { fixtureRecovery, fixtureType } from '../unit/support/catalog-fixtures.ts';
+import { fixtureRecovery } from '../unit/support/catalog-fixtures.ts';
 import { privacyAllowed, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import {
   binding as recipientBinding,
@@ -51,10 +52,11 @@ import {
   providerBindingOf,
 } from '../support/intake-fixtures.ts';
 import type { ReleaseScript } from '../support/intake-fixtures.ts';
-import { decided, intakeWorld, requestFor, templateBase } from '../support/intake-world.ts';
+import { decided } from '../support/intake-world.ts';
 import { FIXTURE_SOURCE_MODULE_KEY } from '../support/intake-runner.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
-import { companyA, domainFor, fictionalDraft } from '../support/template-fixtures.ts';
+import { activateText, BODY_MARK, decideSlotIntent, SECRET, SLOT, slotType, slotWorld } from '../support/slot-world.ts';
+import { companyA } from '../support/template-fixtures.ts';
 import {
   answers,
   attemptsOf,
@@ -73,66 +75,14 @@ import {
  * LABELLED DOUBLES that record every call, so "no request" is a measured fact. All copy, addresses and secrets are fictional.
  */
 
-/** A slot value no template, request or fixture text contains, so a stored or shown copy of it can only be a leak. */
-const SECRET = 'CANARY-SECRET-7391';
-const BODY_MARK = 'CANARY-APPROVED-BODY';
-const SLOT = 'one_time_code';
-
 const OTHER = '00000000-0000-4000-8000-0000000000ff';
 const unreadableAnswer = { kind: 'INDETERMINATE', reason: 'response_invalid' };
 
-const slotContract = { placeholders: [{ kind: 'owner-rendered', name: SLOT, required: true }] };
-const slotType = (overrides: Parameters<typeof fixtureType>[0] = {}) =>
-  fixtureType({ placeholderContract: slotContract, ...overrides });
+const setup = (types?: Parameters<typeof slotWorld>[1], recipients?: Parameters<typeof slotWorld>[2]) =>
+  makeRuntimeDatabase().pipe(Effect.flatMap((database) => slotWorld(database, types, recipients)));
 
-/** Prepares and activates one fictional revision per language whose body carries the owner's slot. */
-const activateText = (world: World, mark: string) =>
-  world.database.withPorts(world.tenantId, (templates) =>
-    Effect.gen(function* seed() {
-      const t = domainFor(templates);
-      for (const language of ['cs', 'en'] as const) {
-        const prepared = yield* t.prepare(
-          fictionalDraft({
-            ...templateBase,
-            body: `[FICTIONAL TEST COPY] ${mark}: {{${SLOT}}}`,
-            language,
-            optionalPlaceholders: [],
-            requiredPlaceholders: [SLOT],
-            subject: `[FICTIONAL TEST COPY] ${language}`,
-          }),
-        );
-        yield* t.approve(prepared.revision.revisionId);
-      }
-    }),
-  );
-
-const setup = Effect.fn('PreparedSubmissionTest.setup')(function* setupWorld(
-  types: readonly ReturnType<typeof fixtureType>[] = [slotType()],
-  recipients: readonly string[] = ['customer-1'],
-) {
-  const database = yield* makeRuntimeDatabase();
-  const world = yield* intakeWorld(database, { recipients, types, withTemplates: false });
-  yield* activateText(world, BODY_MARK);
-  world.release.state.answer = (request) =>
-    Effect.succeed(
-      ProtectedReleaseAnswer.Released({
-        ...faithfulReleaseOf(request),
-        ownerSlots: new Map(request.ownerSlots.map((name) => [name, Redacted.make(SECRET)] as const)),
-      }),
-    );
-  return world;
-});
-
-const decide = Effect.fn('PreparedSubmissionTest.decide')(function* decideOne(
-  world: World,
-  recipient = 'customer-1',
-  occurrenceId = 'fixture-occurrence-1',
-) {
-  const run = yield* world.runner.submit(world.tenantId, requestFor(world.tenantId, [recipient], occurrenceId));
-  const result = decided(run);
-  const [intent] = result.decision.kind === 'MESSAGE_INTENTS' ? result.decision.intents : [];
-  return intent === undefined ? yield* Effect.die('the fixture request must decide one intent') : intent.intentId;
-});
+const decide = (...options: Parameters<typeof decideSlotIntent>) =>
+  decideSlotIntent(...options).pipe(Effect.map(({ intentId }) => intentId));
 
 const revisionRows = (world: World) => world.read((tx) => tx.select().from(templateRevisions));
 
@@ -406,15 +356,22 @@ describe('a transport that submits nothing is finished in the transaction that b
       notSubmitting({ field: 'to', kind: 'MESSAGE_INVALID', proof: 'PROVIDER_NOT_ASKED', reason: 'invalid_format' })
         .layer,
       'MESSAGE_INVALID',
+      'NONE',
     ],
-    ['the unavailable adapter', unavailableMessageHandoffLayer, 'NOT_ATTEMPTED'],
-    ['a broken configuration', notSubmitting({ kind: 'UNAVAILABLE', reason: 'configuration' }).layer, 'UNAVAILABLE'],
+    ['the unavailable adapter', unavailableMessageHandoffLayer, 'NOT_ATTEMPTED', 'NONE'],
+    [
+      'a broken configuration',
+      notSubmitting({ kind: 'UNAVAILABLE', reason: 'configuration' }).layer,
+      'UNAVAILABLE',
+      'CONFIGURATION_DUE',
+    ],
     [
       'an answer bound to another attempt',
       notSubmitting({ kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' }, true).layer,
       'INDETERMINATE',
+      'NONE',
     ],
-  ] as const)('%s', ([, transport, state]) =>
+  ] as const)('%s', ([, transport, state, followUp]) =>
     Effect.gen(function* finishedAtBegin() {
       const world = yield* setup();
       const intentId = yield* decide(world);
@@ -422,7 +379,11 @@ describe('a transport that submits nothing is finished in the transaction that b
       const processing = yield* processIntentHandoff({ intentId, tenantId: world.tenantId }, scoped).pipe(
         Effect.provide(Layer.mergeAll(world.portsFor(world.types), transport, NodeCrypto.layer)),
       );
-      expect(processing).toMatchObject({ followUp: 'NONE', kind: 'HANDED_OFF' });
+      expect(processing).toMatchObject({ followUp, kind: 'HANDED_OFF' });
+      const redelivery = yield* Effect.flip(requireRedeliveryWhenRetryDue(processing)).pipe(Effect.option);
+      expect(Option.getOrUndefined(redelivery)).toEqual(
+        followUp === 'NONE' ? undefined : new HandoffConfigurationUnavailable({ intentId }),
+      );
       // one program to read and gate, one that begins AND finishes: no attempt is ever left PREPARED by a call never made
       expect(counter.programs).toBe(2);
       expect((yield* attemptsOf(world, intentId)).map((row) => row.state)).toEqual([state]);

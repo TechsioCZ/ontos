@@ -68,14 +68,23 @@ export interface StoredStopReason {
   readonly cause: string;
 }
 
+/** The template and language stops, whose category says only where the message stopped and whose cause says why. */
+const SHOWN_BY_CAUSE: ReadonlySet<string> = new Set(['LANGUAGE_GATE', 'TEMPLATE_CONTENT', 'TEMPLATE_PIN']);
+
 /**
  * The ONE closed code a stop is shown under, in the history, the Read and the source outcome feed alike (#1406, #1409). A source
  * lifecycle stop keeps the category `SOURCE_STALE` for the gates but is shown as its own specific reason (`SOURCE_EXPIRED`,
- * `SOURCE_CONSUMED`, `SOURCE_REVOKED`, `SOURCE_SUPERSEDED`, `SOURCE_NOT_RESUMABLE`, `SOURCE_NO_LONGER_VALID`, ...); every other
- * stop is shown as its category, which is already as specific as its reason.
+ * `SOURCE_CONSUMED`, `SOURCE_REVOKED`, `SOURCE_SUPERSEDED`, `SOURCE_NOT_RESUMABLE`, `SOURCE_NO_LONGER_VALID`, ...). A template or
+ * language stop is shown as its own cause (#1634), upper-cased because the code of a recovery evaluation is stored in a column
+ * that accepts only `^[A-Z][A-Z0-9_]{0,79}$`; the stop itself keeps its cause lower case. Every other stop is shown as its
+ * category.
  */
-export const stopReasonCodeOf = ({ category, cause }: StoredStopReason): string =>
-  category === 'SOURCE_STALE' ? cause : category;
+export const stopReasonCodeOf = ({ category, cause }: StoredStopReason): string => {
+  if (category === 'SOURCE_STALE') {
+    return cause;
+  }
+  return SHOWN_BY_CAUSE.has(category) ? cause.toUpperCase() : category;
+};
 
 export interface StopFacts {
   readonly evaluationSeq: number;
