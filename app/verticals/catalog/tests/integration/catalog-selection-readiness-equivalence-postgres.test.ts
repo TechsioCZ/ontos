@@ -509,28 +509,24 @@ const lockedRows = Effect.fn('CatalogEquivalence.lockedRows')(function* lockedRo
   return locked;
 });
 
-/** Assesses the selections one way or the other and answers what each of their Products then has locked. */
+/** Assesses one selection one way or the other and answers what its Product then has locked. */
 const locksAfterAssessing = Effect.fn('CatalogEquivalence.locks')(function* locksAfterAssessing(
   admin: PgClient.PgClient,
   transaction: ScopedTransactionExecutor,
   scope: OperationalScope,
-  selections: readonly CatalogSelection[],
+  selection: CatalogSelection | undefined,
+  purpose: CatalogSelectionPurpose,
   loadedInSets: boolean,
 ) {
-  const requests = selections.map((selection) => ({ purpose: 'PRICING' as const, selection }));
-  if (loadedInSets) {
-    yield* catalogSelectionEvidenceForScope(transaction, scope).assessMany(requests);
-  } else {
-    const oneRowAtATime = catalogSelectionEvidenceFromCurrentReader(
-      catalogSelectionCurrentBasisForScope(transaction, scope),
-    );
-    yield* Effect.forEach(requests, oneRowAtATime.assess, { concurrency: 1 });
+  if (selection === undefined) {
+    return yield* Effect.die('A lock case has no Product');
   }
-  return yield* Effect.forEach(
-    selections,
-    ({ productRef }) => lockedRows(admin, { productId: productRef.resourceId, tenantId: productRef.tenantId }),
-    { concurrency: 1 },
-  );
+  const evidence = loadedInSets
+    ? catalogSelectionEvidenceForScope(transaction, scope)
+    : catalogSelectionEvidenceFromCurrentReader(catalogSelectionCurrentBasisForScope(transaction, scope));
+  yield* evidence.assess({ purpose, selection });
+  const { resourceId, tenantId } = selection.productRef;
+  return yield* lockedRows(admin, { productId: resourceId, tenantId });
 });
 
 /** The Product list's summaries of the named cases in one request. */
@@ -670,20 +666,38 @@ it.live(
             .pipe(Effect.provideContext(accessContext)),
         { concurrency: 1 },
       );
-      // Assessing more selections reads more rows, not more often.
-      expect(queries[1]).toBe(queries[0]);
+      // Further Products add only the locking read of their own Variants, once for each of the two reads.
+      expect((queries[1] ?? 0) - (queries[0] ?? 0)).toBe(2 * (valid.length - both.length));
 
-      // Loading in sets leaves the same rows locked, for the same Products, as reading one row at a time.
-      const draft = produced[cases.findIndex(({ name }) => name === 'draft Product')]?.selected;
-      const probed = [produced[0]?.selected, draft].flatMap((selected) => (selected === undefined ? [] : [selected]));
-      const locksOf = (loadedInSets: boolean) =>
-        fixture
-          .prepareOwner((transaction, scope) => locksAfterAssessing(admin, transaction, scope, probed, loadedInSets))
-          .pipe(Effect.provideContext(accessContext));
-      const oneRowAtATimeLocks = yield* locksOf(false);
-      expect(oneRowAtATimeLocks[0]).toContain('product');
-      expect(oneRowAtATimeLocks[1]).not.toContain('product');
-      expect(yield* locksOf(true)).toStrictEqual(oneRowAtATimeLocks);
+      // Loading in sets leaves the same rows locked as reading one row at a time, whether the assessment passes the
+      // target checks or ends before or after the Variant locks.
+      const lockCases = [
+        'ready',
+        'draft Product',
+        'value differs from its recorded revision',
+        'missing applicability',
+        'no Variant with Unit divisibility',
+        'missing Product Type revision',
+        'no Category',
+        'confirmed untyped',
+        'owns an unselected Set',
+      ];
+      for (const name of lockCases) {
+        const selected = produced[cases.findIndex((entry) => entry.name === name)]?.selected;
+        for (const purpose of ['PURCHASE_ACCEPTANCE', 'PRICING'] as const) {
+          const locksOf = (loadedInSets: boolean) =>
+            fixture
+              .prepareOwner((transaction, scope) =>
+                locksAfterAssessing(admin, transaction, scope, selected, purpose, loadedInSets),
+              )
+              .pipe(Effect.provideContext(accessContext));
+          const oneRowAtATime = yield* locksOf(false);
+          expect(oneRowAtATime.includes('product'), name).toBe(
+            name !== 'draft Product' && name !== 'owns an unselected Set',
+          );
+          expect({ locks: yield* locksOf(true), name, purpose }).toStrictEqual({ locks: oneRowAtATime, name, purpose });
+        }
+      }
     }).pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)),
   240_000,
 );

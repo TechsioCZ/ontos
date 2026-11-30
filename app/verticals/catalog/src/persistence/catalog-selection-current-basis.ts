@@ -57,8 +57,7 @@ const unavailable = (cause: unknown): CatalogPersistenceUnavailable => {
   return failure;
 };
 
-/** Whether the rules read anything at all for this request. */
-export const validRequest = (selection: CatalogSelection, purpose: string, tenantId: string): boolean =>
+const validRequest = (selection: CatalogSelection, purpose: string, tenantId: string): boolean =>
   selection.productRef.tenantId === tenantId &&
   selection.variantRef.tenantId === tenantId &&
   selection.productRef.moduleId === catalogModuleId &&
@@ -74,7 +73,8 @@ const validDependentRef = (
   resourceType: string,
 ): boolean => ref.moduleId === catalogModuleId && ref.resourceType === resourceType && ref.tenantId === tenantId;
 
-const requestProblem = (
+/** Why the rules refuse a request before they read anything for it, or `null`. */
+export const requestProblem = (
   selection: CatalogSelection,
   purpose: string,
   tenantId: string,

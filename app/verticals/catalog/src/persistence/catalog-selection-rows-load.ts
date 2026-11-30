@@ -1,7 +1,10 @@
 /*
- * Loads, in a number of queries that does not grow with the number of selections, the rows the selection assessment
+ * Loads, in a number of queries that does not grow with the number of selections, most rows the selection assessment
  * reads for them. The loader decides nothing: the rules answer from these rows or query for themselves. What it must
  * get right is the locking, because a rule's `for share` question answered from loaded rows takes no lock of its own.
+ * So it locks only what every assessment that gets past the target checks locks first: the Product, its Product Type
+ * assignment, Type and Type revision. A lock the rules reach only for some outcomes stays with the rule's own query:
+ * the Product's Variants, one query for each Product, and the Category classification.
  */
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, asc, desc, eq, inArray, or } from 'drizzle-orm';
@@ -10,7 +13,6 @@ import type { PgColumn } from 'drizzle-orm/pg-core';
 import { DateTime, Effect } from 'effect';
 
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
-import { catalogSelectionPurposeRequiresCategory } from '../../shared/domain/catalog-selection-purpose.ts';
 import {
   attributeDefinitionRevisions,
   attributeDefinitions,
@@ -21,9 +23,6 @@ import {
   controlledAttributeValues,
   productAttributeApplicability,
   productAttributeApplicabilityRevisions,
-  productCategories,
-  productCategoryAssignments,
-  productCategoryHierarchyRevisions,
   productConfigurationDefinitions,
   productLocalizedFactRevisions,
   productLocalizedFacts,
@@ -44,7 +43,7 @@ import {
   variantUnitDivisibility,
 } from '../database/schema.ts';
 import { catalogRowLoads } from './catalog-rows.ts';
-import { validRequest } from './catalog-selection-current-basis.ts';
+import { requestProblem } from './catalog-selection-current-basis.ts';
 import type { CatalogRowLoads } from './catalog-rows.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 
@@ -148,35 +147,36 @@ const loadTargets = Effect.fn('CatalogSelectionRows.loadTargets')(function* load
   const variantOwners = new Map(
     variantRows.flatMap((row) => (row.lifecycleState === 'ACTIVE' ? [[row.variantId, row.productId] as const] : [])),
   );
-  // Only these go on to the locking reads; the rules stop before them for every other selection.
+  loads.add({
+    coverages: [by('variantId', variantIds)],
+    rows: variantRows,
+    table: 'productVariants',
+  });
+  // Only these go on to the Type's locking reads. A selected Configuration or Set is checked before them and may end
+  // the assessment there, so such a selection locks only through its own queries.
   const assessed = selections.filter(
-    ({ productRef, setComposition, variantRef }) =>
+    ({ configuration, productRef, setComposition, variantRef }) =>
+      configuration === undefined &&
+      setComposition === undefined &&
       activeProducts.has(productRef.resourceId) &&
       variantOwners.get(variantRef.resourceId) === productRef.resourceId &&
-      (setComposition !== undefined || !setOwners.has(productRef.resourceId)),
+      !setOwners.has(productRef.resourceId),
   );
   return {
-    productRows,
     products: identities(assessed.map(({ productRef }) => productRef.resourceId)),
-    variantIds,
-    variantRows,
     variants: identities(assessed.map(({ variantRef }) => variantRef.resourceId)),
   };
 });
 
-type Targets = Effect.Success<ReturnType<typeof loadTargets>>;
-
 /**
- * The locking reads of the assessment, in the order it takes them for one selection, over every selection at once:
- * Product, Product Type assignment, Type, Type revision, Variants and, without a Type, Variant Axes. The rows are
- * locked in identity order and stay locked until the caller's transaction ends.
+ * The first locking reads of the assessment, in the order it takes them for one selection, over every selection at
+ * once: Product, Product Type assignment, Type and Type revision. Each table's rows are locked in identity order and
+ * stay locked until the caller's transaction ends.
  */
 const loadLocked = Effect.fn('CatalogSelectionRows.loadLocked')(function* loadLocked(
   { loads, tenantId, transaction }: Load,
-  targets: Targets,
+  assessedIds: readonly string[],
 ) {
-  const assessedIds = targets.products;
-  const locked = new Set(assessedIds);
   const lockedProducts = yield* forKeys(assessedIds, (ids) =>
     transaction
       .select()
@@ -237,44 +237,7 @@ const loadLocked = Effect.fn('CatalogSelectionRows.loadLocked')(function* loadLo
     rows: revisions,
     table: 'productTypeRevisions',
   });
-  const lockedVariants = yield* forKeys(assessedIds, (ids) =>
-    transaction
-      .select()
-      .from(productVariants)
-      .where(and(eq(productVariants.tenantId, tenantId), inArray(productVariants.productId, ids)))
-      .orderBy(asc(productVariants.createdAt), asc(productVariants.variantId))
-      .for('share'),
-  );
-  loads.add({
-    coverages: [by('productId', assessedIds), by('variantId', targets.variantIds)],
-    rows: [...targets.variantRows.filter((row) => !locked.has(row.productId)), ...lockedVariants],
-    table: 'productVariants',
-  });
-  const typed = new Set(assignments.map((row) => row.productId));
-  const untypedIds = assessedIds.filter((productId) => !typed.has(productId));
-  const axes = (ids: string[]) =>
-    transaction
-      .select()
-      .from(productVariantAxes)
-      .where(and(eq(productVariantAxes.tenantId, tenantId), inArray(productVariantAxes.productId, ids)))
-      .orderBy(asc(productVariantAxes.productId), asc(productVariantAxes.ordinal));
-  const [untypedAxes, typedAxes] = yield* Effect.all(
-    [
-      forKeys(untypedIds, (ids) => axes(ids).for('share')),
-      forKeys(
-        assessedIds.filter((productId) => typed.has(productId)),
-        axes,
-      ),
-    ],
-    { concurrency: 1 },
-  );
-  const axisRows = [...untypedAxes, ...typedAxes];
-  loads.add({
-    coverages: [by('productId', assessedIds)],
-    rows: axisRows,
-    table: 'productVariantAxes',
-  });
-  return { axisRows, typeRevisions, untypedIds };
+  return { assignedIds: assignments.map((row) => row.productId), typeRevisions };
 });
 
 /** The Current values of the assessed Products, with their sets, items and vocabulary. */
@@ -369,12 +332,21 @@ const loadValues = Effect.fn('CatalogSelectionRows.loadValues')(function* loadVa
   return valueSets.map((row) => row.attributeDefinitionId);
 });
 
-/** Axis history, Product-specific allowances and applicability of the assessed Products. */
+/** Axes, their history, Product-specific allowances and applicability of the assessed Products. */
 const loadAxisFacts = Effect.fn('CatalogSelectionRows.loadAxisFacts')(function* loadAxisFacts(
   { loads, tenantId, transaction }: Load,
   productIds: readonly string[],
 ) {
   const coverages = [by('productId', productIds)];
+  const axes = yield* forKeys(productIds, (ids) =>
+    transaction
+      .select()
+      .from(productVariantAxes)
+      .where(and(eq(productVariantAxes.tenantId, tenantId), inArray(productVariantAxes.productId, ids)))
+      .orderBy(asc(productVariantAxes.productId), asc(productVariantAxes.ordinal)),
+  );
+  // An untyped Product's locking read of its axes is answered here too: it is reached only when there is none.
+  loads.add({ coverages, rows: axes, table: 'productVariantAxes' });
   const events = yield* forKeys(productIds, (ids) =>
     transaction
       .select()
@@ -475,6 +447,7 @@ const loadAxisFacts = Effect.fn('CatalogSelectionRows.loadAxisFacts')(function* 
     rows: applicabilityRevisions,
     table: 'productAttributeApplicabilityRevisions',
   });
+  return axes;
 });
 
 /** The definitions named by values, axes and rules, at their Current and axis-pinned revisions. */
@@ -561,44 +534,6 @@ const loadUnits = Effect.fn('CatalogSelectionRows.loadUnits')(function* loadUnit
   });
 });
 
-/** Classification is read last, so its shared hierarchy lock is taken after every Product-level lock. */
-const loadClassification = Effect.fn('CatalogSelectionRows.loadClassification')(function* loadClassification(
-  { loads, tenantId, transaction }: Load,
-  productIds: readonly string[],
-) {
-  if (productIds.length === 0) {
-    return;
-  }
-  const wholeTenant = [{ columns: [], keys: [[]] }];
-  const hierarchy = yield* transaction
-    .select()
-    .from(productCategoryHierarchyRevisions)
-    .where(eq(productCategoryHierarchyRevisions.tenantId, tenantId))
-    .for('share');
-  loads.add({ coverages: wholeTenant, rows: hierarchy, table: 'productCategoryHierarchyRevisions' });
-  const assignments = yield* transaction
-    .select()
-    .from(productCategoryAssignments)
-    .where(
-      and(
-        eq(productCategoryAssignments.tenantId, tenantId),
-        inArray(productCategoryAssignments.productId, [...productIds]),
-      ),
-    )
-    .orderBy(asc(productCategoryAssignments.categoryId));
-  loads.add({
-    coverages: [by('productId', productIds)],
-    rows: assignments,
-    table: 'productCategoryAssignments',
-  });
-  const categories = yield* transaction
-    .select()
-    .from(productCategories)
-    .where(eq(productCategories.tenantId, tenantId))
-    .orderBy(asc(productCategories.categoryId));
-  loads.add({ coverages: wholeTenant, rows: categories, table: 'productCategories' });
-});
-
 const load = Effect.fn('CatalogSelectionRows.load')(function* load(
   context: Load,
   requests: readonly CatalogSelectionRowsRequest[],
@@ -608,8 +543,10 @@ const load = Effect.fn('CatalogSelectionRows.load')(function* load(
     context,
     requests.map(({ selection }) => selection),
   );
-  const { axisRows, typeRevisions, untypedIds } = yield* loadLocked(context, targets);
   const productIds = targets.products;
+  const { assignedIds, typeRevisions } = yield* loadLocked(context, productIds);
+  const typed = new Set(assignedIds);
+  const untypedIds = productIds.filter((productId) => !typed.has(productId));
   const rules = yield* forKeys(typeRevisions, (pairs) =>
     transaction
       .select()
@@ -627,8 +564,11 @@ const load = Effect.fn('CatalogSelectionRows.load')(function* load(
     rows: rules,
     table: 'productTypeRevisionAttributes',
   });
-  const valueDefinitionIds = yield* loadValues(context, productIds);
-  yield* loadAxisFacts(context, productIds);
+  // One transaction connection: the reads stay sequential.
+  const [valueDefinitionIds, axisRows] = yield* Effect.all(
+    [loadValues(context, productIds), loadAxisFacts(context, productIds)],
+    { concurrency: 1 },
+  );
   yield* loadDefinitions(
     context,
     unique([
@@ -671,9 +611,6 @@ const load = Effect.fn('CatalogSelectionRows.load')(function* load(
     table: 'productConfigurationDefinitions',
   });
   yield* loadUnits(context, targets.variants);
-  if (requests.some(({ purpose }) => catalogSelectionPurposeRequiresCategory(purpose))) {
-    yield* loadClassification(context, productIds);
-  }
 });
 
 /** One load of the rows behind these selections. Loading again reads the database again. */
@@ -686,7 +623,7 @@ export const loadCatalogSelectionRows = Effect.fn('CatalogSelectionRows.loadSele
     const { tenantId } = scope;
     const loads = catalogRowLoads(tenantId);
     // A selection the rules refuse outright is not read at all.
-    const own = requests.filter(({ purpose, selection }) => validRequest(selection, purpose, tenantId));
+    const own = requests.filter(({ purpose, selection }) => requestProblem(selection, purpose, tenantId) === null);
     const observedAt = yield* DateTime.now;
     yield* load({ loads, tenantId, transaction }, own);
     return loads.rows(observedAt);
