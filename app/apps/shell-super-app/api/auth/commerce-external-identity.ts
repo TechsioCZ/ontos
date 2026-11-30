@@ -24,13 +24,14 @@ import {
 } from '@app/commerce-customer-context/portal-auth/verification/client';
 import { Effect, Layer, Redacted, Result, Schema } from 'effect';
 
-import { GatewayIssuer } from './gateway-issuer.ts';
+import { GatewayIssuer, ShellCryptoLive } from './gateway-issuer.ts';
 import type { ExternalIdentityDeploymentLayer } from './external-identity-runtime.ts';
 import {
   ExternalIdentityHttpConfigurationSchema,
   ExternalIdentityHttpConfigurationService,
 } from './external-identity/configuration.ts';
 import { commerceAdmissionObservationLive } from './external-identity/commerce-admission-observation.ts';
+import { commerceDelegatedSessionAuthorityLive } from './external-identity/commerce-delegated-session.ts';
 import { ExternalIdentityHttpWorkloadContext } from './external-identity/request-context.ts';
 import type { ExternalIdentityHttpWorkloadContextValue } from './external-identity/request-context.ts';
 import { ExternalIdentityWorkloadAuthorization } from './external-identity/workload-authorization.ts';
@@ -99,9 +100,12 @@ export const makeCommerceAuthenticationNamespaceRegistration = (
 ): AuthenticationNamespaceRegistration =>
   Result.getOrThrow(
     Schema.decodeResult(AuthenticationNamespaceRegistrationSchema)({
+      // A revalidation grant names a delegation destination, which admits nothing to the Shell's own registry.
       allowedAudiences: distinct([
         configuration.providerEndpointAudience,
-        ...configuration.grants.flatMap(({ targetAudience }) => (targetAudience === undefined ? [] : [targetAudience])),
+        ...configuration.grants.flatMap(({ operation, targetAudience }) =>
+          operation === 'delegation-revalidate' || targetAudience === undefined ? [] : [targetAudience],
+        ),
       ]),
       authenticationNamespaceId: configuration.authenticationNamespaceId,
       provider: 'better-auth',
@@ -257,6 +261,9 @@ const makeCommerceLayer = (configuration: CommerceExternalIdentityConfiguration)
     Layer.provide(makeWorkloadAssertion(configuration)),
   );
   const observationLayer = commerceAdmissionObservationLive(configuration).pipe(Layer.provide(clientLayer));
+  const delegatedSessionLayer = commerceDelegatedSessionAuthorityLive(configuration).pipe(
+    Layer.provide(Layer.merge(clientLayer, ShellCryptoLive)),
+  );
   /* oxlint-enable effect-native/no-layer-provide-in-library */
   return Layer.mergeAll(
     httpConfiguration,
@@ -275,6 +282,7 @@ const makeCommerceLayer = (configuration: CommerceExternalIdentityConfiguration)
       }),
     ),
     observationLayer,
+    delegatedSessionLayer,
   );
 };
 

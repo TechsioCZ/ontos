@@ -53,8 +53,10 @@ import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import type { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import type { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 import {
+  PORTAL_PASSWORD,
   PORTAL_TRUSTED_ORIGIN,
   externalIdentityDeployment,
+  externalIdentityGrant,
   grantCustomerRuntimePrivileges,
   portalRealmEnvironment,
   seedPortalCustomer,
@@ -201,12 +203,43 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
   yield* grantCustomerRuntimePrivileges(accessCase);
 });
 
+export interface WorldOptions {
+  /** The operator's setup for relaying a signed-in customer from Privacy: its release, enrolment and grants. */
+  readonly customerDelegation?: boolean;
+}
+
+/** What differs with that setup: the releases the Shell relays between, which need no process, and their grants. */
+const delegationSetupOf = (input: {
+  readonly privacyModule: { readonly providerKeyId: string };
+  readonly relays: boolean;
+  readonly revalidator: { readonly principalId: string; readonly tenantId: string };
+  readonly storefrontPrincipalId: string;
+}) => {
+  const { privacyModule, relays, revalidator, storefrontPrincipalId } = input;
+  if (!relays) {
+    return { grants: [], installedApps: [...owners], moduleKeys, relayingModules: [], verifiers: [] };
+  }
+  const { principalId, tenantId } = revalidator;
+  return {
+    grants: [
+      externalIdentityGrant('gateway-context', storefrontPrincipalId, tenantId, 'privacy'),
+      externalIdentityGrant('delegation-revalidate', principalId, tenantId, customerContext),
+      externalIdentityGrant('delegation-revalidate', principalId, tenantId, 'party-registry'),
+    ],
+    installedApps: [...owners, 'privacy', 'party-registry'],
+    moduleKeys: [...moduleKeys, 'privacy.core', 'party.registry'],
+    relayingModules: [{ appId: 'privacy' as const, key: privacyModule }],
+    verifiers: [revalidator],
+  };
+};
+
 const makeCompositionFor = Effect.fn(function* makeComposition(
   ports: ReadonlyMap<string, number>,
   makeSnapshot: WorldComposition['makeCompositionSnapshot'],
+  installedApps: readonly string[],
 ) {
   const contracts = yield* Effect.forEach(
-    owners,
+    installedApps,
     (vertical) => deriveOntosModuleDeploymentContract({ vertical, workspaceRoot: c14AppRoot }),
     { concurrency: 2 },
   );
@@ -394,7 +427,11 @@ const seedMarket = Effect.fn(function* seedMarket(
   return marketId;
 });
 
-export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase, composed: WorldComposition) {
+export const makeWorld = Effect.fn(function* makeWorld(
+  accessCase: AccessAdminCase,
+  composed: WorldComposition,
+  worldOptions: WorldOptions = {},
+) {
   const sql = sqlOf(accessCase);
   yield* migrateOwners(accessCase);
   const tenantA = accessCase.tenantId;
@@ -406,16 +443,6 @@ export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCa
   const tenantB = foreign?.tenant_id ?? '';
   const companyB = foreign?.legal_entity_id ?? '';
   const [companyA = '', siblingCompany = ''] = accessCase.companies;
-  for (const tenant of [tenantA, tenantB]) {
-    for (const moduleKey of moduleKeys) {
-      yield* sql(
-        `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state)
-         values (gen_random_uuid(), '${tenant}', '${moduleKey}', 'active')
-         on conflict (tenant_id, module_key) do update set state = 'active'`,
-      );
-    }
-  }
-
   const { bindKey, principal } = yield* makePrincipals(accessCase, composed.makeAuthDatabase);
   const storefront = yield* principal(tenantA, 'storefront');
   const unregistered = yield* principal(tenantA, 'storefront');
@@ -423,6 +450,24 @@ export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCa
   const edgeModule = yield* principal(tenantA, 'module');
   const customerModule = yield* principal(tenantA, 'module');
   const assortmentModule = yield* principal(tenantA, 'module');
+  const privacyModule = yield* principal(tenantA, 'module');
+  // A service Principal that exists only so the Shell can ask Commerce about a customer session.
+  const revalidator = yield* principal(tenantA, 'module');
+  const delegation = delegationSetupOf({
+    privacyModule,
+    relays: worldOptions.customerDelegation === true,
+    revalidator,
+    storefrontPrincipalId: storefront.principalId,
+  });
+  for (const tenant of [tenantA, tenantB]) {
+    for (const moduleKey of delegation.moduleKeys) {
+      yield* sql(
+        `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state)
+         values (gen_random_uuid(), '${tenant}', '${moduleKey}', 'active')
+         on conflict (tenant_id, module_key) do update set state = 'active'`,
+      );
+    }
+  }
 
   const applicationId = yield* seedStorefront(accessCase, {
     allowedChannels: '["B2C"]',
@@ -446,9 +491,14 @@ export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCa
   );
   const customerWorkloads = [storefront, foreignShop].map(({ principalId, tenantId }) => ({ principalId, tenantId }));
 
-  const ports = yield* nativePorts(owners);
+  const ports = yield* nativePorts(delegation.installedApps);
   const customerContextOrigin = `http://127.0.0.1:${ports.get(customerContext) ?? 0}`;
-  const { contracts, snapshot } = yield* makeCompositionFor(ports, composed.makeCompositionSnapshot);
+  const { contracts, snapshot } = yield* makeCompositionFor(
+    ports,
+    composed.makeCompositionSnapshot,
+    delegation.installedApps,
+  );
+  const verificationWorkloads = [...customerWorkloads, ...delegation.verifiers];
   yield* publish(accessCase, snapshot);
   const { revision } = snapshot.composition;
   const markerOf = (appId: string) =>
@@ -462,7 +512,7 @@ export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCa
   );
   const jwk = { alg: 'EdDSA', crv: 'Ed25519', kid: 'd24', kty: 'OKP', use: 'sig', x: publicJwk.x ?? '' } as const;
   const publicJwks = JSON.stringify({ keys: [jwk] });
-  const moduleBinding = (key: { readonly providerKeyId: string }, appId: Unit) => ({
+  const moduleBinding = (key: { readonly providerKeyId: string }, appId: Unit | 'privacy') => ({
     compositionRevision: revision,
     providerKeyId: key.providerKeyId,
     sourceAppId: appId,
@@ -477,6 +527,7 @@ export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCa
       moduleBinding(edgeModule, edge),
       moduleBinding(customerModule, customerContext),
       moduleBinding(assortmentModule, assortment),
+      ...delegation.relayingModules.map(({ appId, key }) => moduleBinding(key, appId)),
     ]),
     ONTOS_GATEWAY_PUBLIC_JWKS: publicJwks,
     ONTOS_STOREFRONT_CLIENT_BINDINGS: JSON.stringify([
@@ -519,7 +570,11 @@ export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCa
   const composition = makeActiveApplicationCompositionService(Effect.succeed(snapshot));
   // The production Commerce external-identity deployment, asking the real Customer Context process about sessions.
   const commerceIdentity = composed.makeCommerceExternalIdentityDeployment(
-    externalIdentityDeployment({ providerOrigin: customerContextOrigin, workloads: customerWorkloads }),
+    externalIdentityDeployment({
+      additionalGrants: delegation.grants,
+      providerOrigin: customerContextOrigin,
+      workloads: customerWorkloads,
+    }),
   );
   const runtime = composed.makeShellAuthenticationApiRuntime(
     Layer.succeed(AuthenticationService, composed.makeAuthenticationServiceDouble()),
@@ -628,7 +683,7 @@ export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCa
           ...portalRealmEnvironment({
             databaseUrl: accessCase.databases.runtime.connectionString,
             origin: customerContextOrigin,
-            workloads: customerWorkloads,
+            workloads: verificationWorkloads,
           }),
           ONTOS_GATEWAY_MODULE_API_KEY: customerModule.secret,
         }
@@ -758,6 +813,7 @@ export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCa
     customer,
     customerInvocations,
     customerModule,
+    edgeModule,
     foreignShop,
     foreignStorefront,
     markerOf,
@@ -765,7 +821,9 @@ export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCa
     otherCompanyProfile,
     otherProfile,
     portal,
+    privacyModule,
     processes,
+    revalidator,
     shellOrigin: shell.origin,
     siblingCompany,
     signed,
@@ -778,6 +836,17 @@ export const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCa
 });
 
 export type World = Effect.Success<ReturnType<typeof makeWorld>>;
+
+/** Sign-in at the realm's own route; the storefront backend keeps the session cookie it answers. */
+export const signIn = Effect.fn(function* signIn(world: World, email: string = world.customer.email) {
+  const answer = yield* world.portal('sign-in/email', { body: { email, password: PORTAL_PASSWORD } });
+  expect(answer.status, answer.text).toBe(200);
+  return answer.headers
+    .getSetCookie()
+    .map((header) => header.split(';')[0] ?? '')
+    .filter((pair) => pair.includes('session_token'))
+    .join('; ');
+});
 export type Answer = Effect.Success<ReturnType<World['context']>>;
 
 export const diagnostics = (world: World) =>

@@ -11,8 +11,10 @@ import type { SupportedGatewayContextClaims } from '@app/shared-contracts';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { jwtVerify } from 'jose';
 
+import type { RevalidatedSubjectContext } from './external-identity/delegated-session.ts';
 import { validateDelegationAuthentication } from './gateway-delegation-authentication.service.ts';
 import { GatewayDelegationError, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
+import { isExternalSessionSubject } from './gateway-delegation-external-session.ts';
 import { bindingAttestsSource } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { GatewayDelegationVerification } from './gateway-delegation-verification.ts';
@@ -138,11 +140,25 @@ export const admitStorefrontAccessToken = Effect.fn('GatewayDelegation.admitStor
   },
 );
 
+/** Rechecks a session Shell does not own, and answers what its scope may be resolved with. */
+type ExternalSessionAdmission = (
+  source: SupportedGatewayContextClaims,
+) => Effect.Effect<
+  RevalidatedSubjectContext,
+  GatewayDelegationError,
+  Effect.Services<ReturnType<typeof validateDelegationAuthentication>>
+>;
+
 /** Verifies a live request's subject assertion exactly as its source module issued it, then rechecks its authentication. */
 export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion')(function* admitAssertionSubject(
-  input: ModuleSourceAssertionInput & { readonly registeredWorkload?: boolean },
+  input: ModuleSourceAssertionInput & {
+    /** Only live delegation supplies it; without it an external session is refused like any session not Shell's. */
+    readonly externalSession?: ExternalSessionAdmission;
+    readonly registeredWorkload?: boolean;
+  },
 ) {
   const source = yield* verifyModuleSourceAssertion(input);
+  let revalidatedContext: RevalidatedSubjectContext | undefined;
   if (source.ver === 4) {
     if (input.registeredWorkload !== true) {
       return yield* delegationForbidden();
@@ -151,9 +167,13 @@ export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion
     if (input.registeredWorkload === true) {
       return yield* delegationForbidden();
     }
-    yield* source.aud === STOREFRONT_API_AUDIENCE
-      ? admitStorefrontAccessToken(source, input.now).pipe(Effect.asVoid)
-      : validateDelegationAuthentication(source.principal, input.now);
+    if (source.aud === STOREFRONT_API_AUDIENCE) {
+      yield* admitStorefrontAccessToken(source, input.now);
+    } else if (input.externalSession !== undefined && isExternalSessionSubject(source.principal)) {
+      revalidatedContext = yield* input.externalSession(source);
+    } else {
+      yield* validateDelegationAuthentication(source.principal, input.now);
+    }
   }
   const principal = Object.freeze({ ...source.principal });
   const evidence = {
@@ -171,5 +191,9 @@ export const admitAssertionSubject = Effect.fn('GatewayDelegation.admitAssertion
     sourceValidity: Object.freeze({ expiresAt: source.exp, issuedAt: source.iat }),
     workload: source.ver === 4 ? snapshotRegisteredGatewayWorkload(source.workload) : undefined,
   };
-  return { ...evidence, verifiedAssertion: new VerifiedGatewayAssertionValue(mintKey, evidence) };
+  return {
+    ...evidence,
+    revalidatedContext,
+    verifiedAssertion: new VerifiedGatewayAssertionValue(mintKey, evidence),
+  };
 });

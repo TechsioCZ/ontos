@@ -184,7 +184,7 @@ const makeProviderRequest = (input: {
   ).pipe(Effect.mapError((cause) => invalid('The Commerce provider request is malformed', cause)));
 };
 
-const matchesProviderResult = (
+export const matchesProviderResult = (
   result: Extract<VerifyExternalAuthenticationResult, { readonly outcome: 'ALLOWED' }>,
   request: CommercePortalAuthVerificationRequest,
 ): boolean =>

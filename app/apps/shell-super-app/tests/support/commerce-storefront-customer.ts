@@ -89,22 +89,37 @@ export const portalRealmEnvironment = (input: {
   RESEND_FROM_EMAIL: 'no-reply@commerce.example.test',
 });
 
+/** One operator grant of a workload, for a customer of the Commerce Portal and one audience. */
+export const externalIdentityGrant = (
+  operation: 'delegation-revalidate' | 'gateway-context',
+  principalId: string,
+  tenantId: string,
+  targetAudience: string = OWNER_AUDIENCE,
+) => ({
+  operation,
+  receivingAudience: OWNER_AUDIENCE,
+  targetAudience,
+  targetAuthenticationNamespaceId: PORTAL_NAMESPACE,
+  tenantId,
+  workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+  workloadPrincipalId: principalId,
+});
+
 /** The Shell's Commerce external-identity deployment, as an operator would configure it for this flow. */
 export const externalIdentityDeployment = (input: {
+  /** Further operator grants of the case, such as those of customer delegation. */
+  readonly additionalGrants?: readonly Schema.JsonObject[];
   readonly providerOrigin: string;
   readonly workloads: readonly { readonly principalId: string; readonly tenantId: string }[];
 }) => ({
   attesterPrincipalId: randomUUID(),
   authenticationNamespaceId: PORTAL_NAMESPACE,
-  grants: input.workloads.map(({ principalId, tenantId }) => ({
-    operation: 'gateway-context',
-    receivingAudience: OWNER_AUDIENCE,
-    targetAudience: OWNER_AUDIENCE,
-    targetAuthenticationNamespaceId: PORTAL_NAMESPACE,
-    tenantId,
-    workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-    workloadPrincipalId: principalId,
-  })),
+  grants: [
+    ...input.workloads.map(({ principalId, tenantId }) =>
+      externalIdentityGrant('gateway-context', principalId, tenantId),
+    ),
+    ...(input.additionalGrants ?? []),
+  ],
   providerEndpointAudience: OWNER_AUDIENCE,
   providerOrigin: input.providerOrigin,
 });

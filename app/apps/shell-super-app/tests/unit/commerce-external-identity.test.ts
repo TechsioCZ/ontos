@@ -582,3 +582,46 @@ it.effect('routes the production deployment client to the Commerce API prefix', 
     expect(outboundAssertions).toEqual(['Bearer commerce-workload-token']);
   }),
 );
+
+/*
+ * `delegation-revalidate` is the operator's opt-in for Shell's own question about a customer session. No HTTP request
+ * may reach it, and it must widen nothing else the deployment grants.
+ */
+const revalidationConfiguration = decode(CommerceExternalIdentityConfigurationSchema, {
+  ...rawConfiguration,
+  grants: [
+    ...rawConfiguration.grants,
+    {
+      operation: 'delegation-revalidate',
+      receivingAudience: providerEndpointAudience,
+      targetAudience: 'privacy-destination',
+      targetAuthenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+      tenantId,
+      workloadAuthenticationNamespaceId: workloadNamespaceId,
+      workloadPrincipalId,
+    },
+  ],
+});
+
+it.effect('adds no Shell receiving audience for a delegation revalidation grant', () =>
+  Effect.sync(() => {
+    expect(makeCommerceAuthenticationNamespaceRegistration(revalidationConfiguration).allowedAudiences).toEqual([
+      providerEndpointAudience,
+      gatewayAudience,
+    ]);
+  }),
+);
+
+it.effect('admits nobody through the external identity admission under the revalidation operation', () =>
+  Effect.gen(function* revalidationIsNoAdmission() {
+    const calls: CommercePortalAuthVerificationRequest[] = [];
+    const failure = yield* observeGatewayContext(
+      makeAllowedResult,
+      makeContext({ operation: 'delegation-revalidate' }),
+      calls,
+    );
+
+    expect(failure.code).toBe('identity_invalid');
+    expect(calls).toEqual([]);
+  }),
+);

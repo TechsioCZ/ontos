@@ -2,9 +2,14 @@ import { AuthenticationNamespaceIdSchema } from '@app/core-runtime/auth/external
 import { GatewayAudienceSchema } from '@app/shared-contracts';
 import { Context, Schema } from 'effect';
 
-/** The six operations are part of workload grant configuration, not request authority. */
+/**
+ * The operations are part of workload grant configuration, not request authority. `delegation-revalidate` has no HTTP
+ * route: it is the per-Tenant opt-in under which Shell itself asks the authentication owner about a customer session
+ * before it delegates that customer's request to the grant's `targetAudience`.
+ */
 const ExternalIdentityWorkloadOperationSchema = Schema.Literals([
   'activate',
+  'delegation-revalidate',
   'gateway-context',
   'read',
   'resolve',

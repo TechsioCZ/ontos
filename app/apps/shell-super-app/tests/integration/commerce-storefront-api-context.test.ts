@@ -4,7 +4,6 @@ import { expect, it } from 'effect-rstest';
 import { decodeJwt } from 'jose';
 import { StorefrontRetailAddressBookAddResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/retail-address-book.ts';
 import {
-  PORTAL_PASSWORD,
   openRetailReconciliation,
   revokeRetailBinding,
   revokeRetailPermission,
@@ -27,6 +26,7 @@ import {
   expectProblem,
   productRequests,
   expectProducts,
+  signIn,
 } from '../support/commerce-storefront-world.ts';
 import type { World, Answer } from '../support/commerce-storefront-world.ts';
 
@@ -167,17 +167,6 @@ const refusesOtherContexts = Effect.fn(function* refusesOtherContexts(world: Wor
 const AddedSchema = Schema.fromJsonString(StorefrontRetailAddressBookAddResponseSchema);
 const JsonSchema = Schema.fromJsonString(Schema.Unknown);
 const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
-
-/** Sign-in at the realm's own route; the storefront backend keeps the session cookie it answers. */
-const signIn = Effect.fn(function* signIn(world: World, email: string = world.customer.email) {
-  const answer = yield* world.portal('sign-in/email', { body: { email, password: PORTAL_PASSWORD } });
-  expect(answer.status, answer.text).toBe(200);
-  return answer.headers
-    .getSetCookie()
-    .map((header) => header.split(';')[0] ?? '')
-    .filter((pair) => pair.includes('session_token'))
-    .join('; ');
-});
 
 const expectJson = Effect.fn(function* expectJson(world: World, answer: Answer, status: number, body: Schema.Json) {
   const log = answer.status === status ? '' : yield* diagnostics(world);
