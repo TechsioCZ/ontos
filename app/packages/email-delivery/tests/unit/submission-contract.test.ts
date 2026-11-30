@@ -1,4 +1,4 @@
-import { Effect, Option, Redacted, Result, Schema } from 'effect';
+import { Effect, Match, Option, Redacted, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { parseResendEmailDeliveryConfig, ResendEmailDeliveryConfigurationError } from '../../src/resend.ts';
@@ -49,6 +49,43 @@ describe('one submission and its receipt (#1613)', () => {
         message: { subject: message.subject, text: message.text, to: message.to },
       });
       expect(provider.requests.map((request) => 'idempotency-key' in request.headers)).toStrictEqual([false]);
+    }),
+  );
+});
+
+const SentBodySchema = Schema.fromJsonString(
+  Schema.Struct({
+    tags: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.String }))),
+  }),
+);
+
+/** What the provider received as `tags`, from the request body the double was given. */
+const tagsSentFor = Effect.fn('SubmissionContract.tagsSent')(function* tags(sent: EmailDeliveryMessage) {
+  const provider = providerDouble(json(200, { id: 'ref-1' }));
+  yield* sendOnce(provider, { message: sent });
+  const [request] = provider.requests;
+  const body = Match.value(request?.body).pipe(
+    Match.when({ _tag: 'Uint8Array' }, (bytes) => new TextDecoder().decode(bytes.body)),
+    Match.orElse(() => ''),
+  );
+  return (yield* Schema.decodeUnknownEffect(SentBodySchema)(body)).tags;
+});
+
+describe('opaque correlation tags (#1643)', () => {
+  it.live('are sent as Resend name and value pairs', () =>
+    Effect.gen(function* tagged() {
+      expect(
+        yield* tagsSentFor({ ...message, tags: { ontos_attempt: 'attempt-1', ontos_intent: 'intent-1' } }),
+      ).toEqual([
+        { name: 'ontos_attempt', value: 'attempt-1' },
+        { name: 'ontos_intent', value: 'intent-1' },
+      ]);
+    }),
+  );
+
+  it.live('are absent from a message that has none', () =>
+    Effect.gen(function* untagged() {
+      expect(yield* tagsSentFor(message)).toBeUndefined();
     }),
   );
 });

@@ -191,6 +191,7 @@ interface ResendEmailPayload {
   readonly from: string;
   readonly html?: string;
   readonly subject: string;
+  readonly tags?: readonly { readonly name: string; readonly value: string }[];
   readonly text: string;
   readonly to: readonly [string];
 }
@@ -205,7 +206,10 @@ const makePayload = (
     text: Redacted.value(message.text),
     to: [message.to.trim()] as const,
   };
-  return message.html === undefined ? payload : { ...payload, html: Redacted.value(message.html) };
+  const content = message.html === undefined ? payload : { ...payload, html: Redacted.value(message.html) };
+  return message.tags === undefined
+    ? content
+    : { ...content, tags: Object.entries(message.tags).map(([name, value]) => ({ name, value })) };
 };
 
 const ResendResponseSchema = Schema.Struct({
@@ -324,19 +328,28 @@ export const ResendEmailDeliveryConfigLive = Layer.effect(
   parseConfig(ConfigProvider.fromEnv()),
 );
 
+/**
+ * The Resend transport of exactly one configuration. A deployment that holds several accounts takes one of these for each;
+ * the HTTP client stays the requirement of whoever composes it.
+ */
+export const makeResendEmailDelivery = Effect.fn('Resend.makeEmailDelivery')(function* makeResendEmailDeliveryEffect(
+  configuration: ResendEmailDeliveryConfigValue,
+): Effect.fn.Return<EmailDeliveryServiceContract, never, HttpClient.HttpClient> {
+  const httpClient = HttpClient.transformResponse(
+    yield* HttpClient.HttpClient,
+    Effect.updateContext((context: Context.Context<never>) =>
+      Context.add(context, FetchHttpClient.RequestInit, NO_REDIRECT_FOLLOWING),
+    ),
+  );
+  const service: EmailDeliveryServiceContract = {
+    send: (message) => sendWithResend(httpClient, configuration, message),
+  };
+  return service;
+});
+
 export const ResendEmailDeliveryLive = Layer.effect(
   EmailDeliveryService,
-  Effect.gen(function* makeResendEmailDeliveryEffect() {
-    const configuration = yield* ResendEmailDeliveryConfig;
-    const httpClient = HttpClient.transformResponse(
-      yield* HttpClient.HttpClient,
-      Effect.updateContext((context: Context.Context<never>) =>
-        Context.add(context, FetchHttpClient.RequestInit, NO_REDIRECT_FOLLOWING),
-      ),
-    );
-    const service: EmailDeliveryServiceContract = {
-      send: (message) => sendWithResend(httpClient, configuration, message),
-    };
-    return service;
+  Effect.gen(function* resendEmailDeliveryLive() {
+    return yield* makeResendEmailDelivery(yield* ResendEmailDeliveryConfig);
   }),
 );

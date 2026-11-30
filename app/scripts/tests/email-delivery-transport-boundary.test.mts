@@ -68,11 +68,16 @@ const IMPORTABLE = new Map<string, ReadonlyMap<string, ReadonlySet<string>>>([
     ]),
   ],
 ]);
-/** The runtime globals a module may name: no `fetch`, timer, `eval`, `require`, `process`, `Map`, `Worker` or `Bun`. */
+/**
+ * The runtime globals a module may name: no `fetch`, timer, `eval`, `require`, `process`, `Map`, `Worker` or `Bun`.
+ * `Object` is there for reading a message's tags only; like an imported name, it may be used for nothing else.
+ */
 const GLOBALS: ReadonlySet<string> = new Set(['URL', 'undefined']);
+const GLOBAL_MEMBERS = new Map<string, ReadonlySet<string>>([['Object', new Set(['entries'])]]);
 const COMPUTED = 'computed load';
 const GLOBAL_REQUIRE = 'global require';
 const EFFECT_AS_A_VALUE = 'Effect as a value';
+const PASSED_ON_EFFECT = 'effect#Effect';
 
 /** One specifier with the names taken from it; a name that is not a plain named one is `*`. */
 const violationsOfLoad = (specifier: string, names: readonly string[]): readonly string[] => {
@@ -94,13 +99,14 @@ const within = (spans: readonly Span[], node: Span) =>
   spans.some((span) => span.start <= node.start && node.end <= span.end);
 
 /**
- * What a source takes beyond the reviewed members and globals. A name imported from a package may only appear as the object
- * of a reviewed member (or in a type), so it cannot be renamed, destructured or passed on. Every other value name has to be
- * declared in the module or be a reviewed global.
+ * What a source takes beyond the reviewed members and globals. A name imported from a package, and a global listed with its
+ * members, may only appear as the object of a reviewed member (or in a type), so it cannot be renamed, destructured or
+ * passed on. Every other value name has to be declared in the module or be a reviewed global.
  */
 const violationsOfUse = (program: ReturnType<typeof parseSync>['program']): readonly string[] => {
-  const capabilities = new Map(
-    program.body.flatMap((statement) => {
+  const capabilities = new Map([
+    ...GLOBAL_MEMBERS,
+    ...program.body.flatMap((statement) => {
       if (statement.type !== 'ImportDeclaration') {
         return [];
       }
@@ -113,7 +119,7 @@ const violationsOfUse = (program: ReturnType<typeof parseSync>['program']): read
         return members === undefined ? [] : [[specifier.local.name, members] as const];
       });
     }),
-  );
+  ]);
   const identifiers: (Span & { readonly name: string })[] = [];
   const types: Span[] = [];
   /** Names that are not value references: member and property keys, import and export specifiers. */
@@ -235,10 +241,18 @@ const violationsOf = (source: string): readonly string[] => {
       entries.map(({ importName }) => importName.name ?? '*'),
     ),
   );
+  // Nothing taken from a package may be passed on: a sibling could then take any member of it from a relative path,
+  // where the members are not read.
   const reexported = module.staticExports.flatMap(({ entries }) =>
-    entries.flatMap(({ importName, moduleRequest }) =>
-      moduleRequest === null ? [] : violationsOfLoad(moduleRequest.value, [importName.name ?? '*']),
-    ),
+    entries.flatMap(({ importName, moduleRequest }) => {
+      if (moduleRequest === null) {
+        return [];
+      }
+      const name = importName.name ?? '*';
+      return moduleRequest.value.startsWith('.')
+        ? violationsOfLoad(moduleRequest.value, [name])
+        : [`${moduleRequest.value}#${name}`];
+    }),
   );
   return EffectArray.dedupe(EffectArray.sort([...imported, ...reexported, ...violationsOfUse(program)], Order.String));
 };
@@ -304,6 +318,10 @@ describe('the shared email package stays a transport (#1615)', () => {
     ["import { PersistedQueue } from 'effect/persistence';", ['effect/persistence']],
     ["import { Effect, Queue } from 'effect';", ['effect#Queue']],
     ["export { Schedule } from 'effect';", ['effect#Schedule']],
+    // a reviewed name passed on would reach a sibling module without its members being read
+    ["export { Effect } from 'effect';", [PASSED_ON_EFFECT]],
+    ["import { Effect } from 'effect';\nexport { Effect };", [PASSED_ON_EFFECT]],
+    ["import { Effect as Held } from 'effect';\nexport { Held as Again };", [PASSED_ON_EFFECT]],
     ["import {\n  Ref as Memory,\n} from 'effect';", ['effect#Ref']],
     ["import * as All from 'effect';", ['effect#*']],
     ["import 'node:net';", ['node:net']],
@@ -340,6 +358,8 @@ describe('the shared email package stays a transport (#1615)', () => {
     ["module['require']('pg');", ['global module']],
     ['eval("import(\'pg\')");', ['global eval']],
     ["export const made = new Function('return 1');", ['global Function']],
+    ['export const keep = (a: object, b: object) => Object.assign(a, b);', ['Object.assign']],
+    ['export const O = Object;', ['Object as a value']],
     ["export const worker = new Worker(new URL('../x.ts', import.meta.url));", ['global Worker', 'import.meta']],
   ])('rejects the use %s', (source, violations) => {
     expect(violationsOf(source)).toStrictEqual(violations);
