@@ -57,6 +57,11 @@ it rechecks the Current session, binding, company and storefront with their auth
 - A delegated assertion is not revoked by a later sign-out. It is single use, addressed to one owner
   and ends with the source assertion's window (at most 300 seconds); receivers trust Shell and do not
   ask the session owner again.
+- Shell does not redeem the source assertion: within its window the calling module can relay it again,
+  to either destination, and every relay rechecks the session. The binding revision seen on the first
+  hop is not carried.
+- Shell cannot prove that the revalidation Principal holds no Permission elsewhere. The operator must
+  give it none.
 - The storefront secret presented on the first hop is not rechecked. Its client binding, workload,
   company, edge module, active Principal key binding and `gateway-context` grant are.
 - Customer Context is both the session authority and a destination, so its outage stops these
