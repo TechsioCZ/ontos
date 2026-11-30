@@ -120,7 +120,7 @@ const storedSubject = ({ administrator, tenantId }: MarketingTenant, contentId: 
 
 describe('marketing copy over the production HTTP assembly', () => {
   it.live(
-    '1454-S01/S03/S07 publishes a changed slogan in its own language for the same product reference',
+    '1454-S01/S03/S06/S07 publishes a changed slogan in its own language for the same product reference',
     () =>
       Effect.gen(function* slogan() {
         const content = yield* marketingTenant();
@@ -306,12 +306,27 @@ describe('marketing copy over the production HTTP assembly', () => {
         }
         // Copy chosen for a product answers no use that names no product.
         expect(yield* content.shown({ useKey })).toMatchObject({ outcome: 'NO_SELECTION' });
+
+        // A channel's own wording is another variant of the same copy, about the same product, for that channel only.
+        const channel = { channel: 'B2C', kind: 'CHANNEL' } as const;
+        const retail = yield* newVariant('MARKETING_COPY', { contentId: productCopy.contentId, scope: channel });
+        yield* publish(retail, yield* save(retail, copy('In the shop')));
+        yield* content.select(retail, { subject: asJson(product), target: channel, useKey });
+        const asStaff = (context: { readonly channel?: string }) =>
+          content.published({ context, language: 'cs', use: { subject: product, useKey } }, editor);
+        expect(yield* asStaff({ channel: 'B2C' })).toMatchObject({
+          blocks: [{ headline: 'In the shop' }],
+          contentRef: content.contentRef(productCopy.contentId),
+          subject: product,
+        });
+        expect(yield* asStaff({ channel: 'B2B' })).toMatchObject({ outcome: 'NO_SELECTION' });
+        expect(yield* askCopy(product)).toMatchObject({ blocks: [{ headline: 'About the product' }] });
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );
 
   it.live(
-    '1454-S08/R5/R6 keeps the own test and the per-product comparison with their revision and language',
+    '1454-S08/S09/R5/R6 keeps the own test and the per-product comparison with their revision and language',
     () =>
       Effect.gen(function* provenance() {
         const content = yield* marketingTenant();
