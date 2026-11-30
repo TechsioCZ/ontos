@@ -30,11 +30,15 @@ import { endApplicabilityBindingAction } from '../../src/actions/end-applicabili
 import { replaceApplicabilityBindingAction } from '../../src/actions/replace-applicability-binding.action.ts';
 import { retireRuleAction } from '../../src/actions/retire-rule.action.ts';
 import { runStorefrontProductVisibility } from '../../src/api/storefront-product-visibility.read.ts';
-import { assortmentOwnerAuthorizationOverlay } from '../../src/services/assortment-currentness.ts';
+import { AssortmentConfigurationRequestSchema } from '../../shared/domain/governed-read-contracts.ts';
+import {
+  assortmentOwnerAuthorizationOverlay,
+  configurationCurrentnessFacts,
+} from '../../src/services/assortment-currentness.ts';
 import { assortmentConfigurationReadSourceForScope } from '../../src/services/governed-configuration-read.service.ts';
-import { assortmentMeaningFingerprint } from '../../src/services/policy-administration.service.ts';
 import { assortmentRegistration } from '../../vertical.registration.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
+import type { GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import { ownerWorld, visibilityContext } from '../support/storefront-visibility-owners.ts';
 
 /*
@@ -43,6 +47,8 @@ import { ownerWorld, visibilityContext } from '../support/storefront-visibility-
  */
 
 const effectiveFrom = '2020-01-01T00:00:00.000Z';
+/** A trusted operation time after every period these tests open or end. */
+const readAt = DateTime.makeUnsafe('2025-01-01T00:00:00.000Z');
 const attribution = { provenanceRef: 'test:policy-actions', reason: 'Policy Action proof' };
 const actionKeys = [
   createRuleAction,
@@ -53,23 +59,35 @@ const actionKeys = [
   retireRuleAction,
 ].map(({ descriptor }) => descriptor.actionKey);
 
-/** The stale-basis fingerprint of one SHARED Binding of the Seller, as a staff client states it. */
-const bindingBasis = (ruleRevisionId: string) =>
-  assortmentMeaningFingerprint({
-    bindingKind: 'SHARED',
-    channelResourceId: 'B2C',
-    customerGroupResourceId: null,
-    effectiveFrom,
-    marketResourceId: null,
-    ruleRevisionId,
-    storefrontResourceId: null,
-    subjectKind: null,
-    subjectResourceId: null,
-  });
-
-/** The stale-basis fingerprint of one unretired Rule, as a staff client states it. */
-const ruleBasis = (stableCode: string, latestRevisionId: string, latestRevisionNumber: number) =>
-  assortmentMeaningFingerprint({ latestRevisionId, latestRevisionNumber, retired: false, stableCode });
+/**
+ * The stale-basis fingerprint a staff client reads back for one Rule or Binding, after the deployed owner Current
+ * question allows that configuration read.
+ */
+const basisOf = <Reference>(reader: GuestVisibilityFixture, resourceRef: Reference) =>
+  reader.asRuntime((transaction) =>
+    Effect.gen(function* readBasis() {
+      const request = Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({ resource: resourceRef });
+      expect(
+        yield* assortmentOwnerAuthorizationOverlay.authorize(transaction, {
+          capabilityKey: 'commerce.assortment.configuration.read',
+          operation: 'read',
+          operationAt: readAt,
+          operationKey: 'commerce.assortment.api.configuration',
+          ownerFacts: configurationCurrentnessFacts(request),
+          owningModuleKey: 'commerce.assortment',
+          scope: reader.scope,
+          targets: [],
+        }),
+      ).toBe('allowed');
+      const { configuration } = yield* assortmentConfigurationReadSourceForScope(transaction, reader.scope).resolve(
+        request.resource,
+        reader.scope,
+      );
+      return configuration.kind === 'BINDING' || configuration.kind === 'RULE'
+        ? configuration.value.basisFingerprint
+        : undefined;
+    }),
+  );
 
 /**
  * One Tenant of Core's live fixture. `under` is Core's real Action runtime answering the owner's Current question with
@@ -217,7 +235,7 @@ it.live('configures and revokes anonymous visibility through the Actions, their 
             ...attribution,
             applicabilityBindingRef: denyBinding.applicabilityBindingRef,
             effectiveAt: '2020-02-01T00:00:00.000Z',
-            expectedBasisFingerprint: bindingBasis(deny.initialRuleRevisionRef.sourceRef.resourceId),
+            expectedBasisFingerprint: yield* basisOf(visitor, denyBinding.applicabilityBindingRef),
           },
           registration: endApplicabilityBindingAction,
         })
@@ -248,7 +266,7 @@ it.live('configures and revokes anonymous visibility through the Actions, their 
             ...attribution,
             effectiveAt: replacedAt,
             existingBindingRef: allowBinding.applicabilityBindingRef,
-            expectedExistingBasisFingerprint: bindingBasis(allow.initialRuleRevisionRef.sourceRef.resourceId),
+            expectedExistingBasisFingerprint: yield* basisOf(visitor, allowBinding.applicabilityBindingRef),
             proposedAudience: { kind: 'SHARED' },
             proposedCommercialScope: commercialScope,
             proposedEffectiveFrom: replacedAt,
@@ -267,7 +285,7 @@ it.live('configures and revokes anonymous visibility through the Actions, their 
           payload: {
             ...attribution,
             effectiveAt: DateTime.formatIso(yield* DateTime.now),
-            expectedBasisFingerprint: ruleBasis(allowCode, revision.ruleRevisionRef.sourceRef.resourceId, 2),
+            expectedBasisFingerprint: yield* basisOf(visitor, allow.stableRuleRef),
             stableRuleRef: allow.stableRuleRef,
           },
           registration: retireRuleAction,
@@ -304,19 +322,6 @@ it.live('publishes and revokes shop-wide visibility under the deployed owner Cur
         runtime
           .runAction({ ...request(true), payload, registration: createApplicabilityBindingAction })
           .pipe(Effect.provideContext(context));
-      const end = <Reference>(applicabilityBindingRef: Reference, ruleRevisionId: string) =>
-        runtime
-          .runAction({
-            ...request(true),
-            payload: {
-              ...attribution,
-              applicabilityBindingRef,
-              effectiveAt: '2020-02-01T00:00:00.000Z',
-              expectedBasisFingerprint: bindingBasis(ruleRevisionId),
-            },
-            registration: endApplicabilityBindingAction,
-          })
-          .pipe(Effect.provideContext(context));
       const { runtime: runtimeClient } = yield* testDatabaseClients;
       const visitor = guestVisibilityFixture(
         { runtime: yield* makeTestDatabaseFromClient(runtimeClient, coreRelations) },
@@ -338,9 +343,19 @@ it.live('publishes and revokes shop-wide visibility under the deployed owner Cur
       const deny = yield* createRule(rulePayload('DENY', `actions.${randomUUID()}`));
       const denyBinding = yield* bind(bindingPayload(deny.initialRuleRevisionRef));
       expect(yield* visibility).toBe('NOT_DISCLOSABLE');
-      expect(
-        yield* end(denyBinding.applicabilityBindingRef, deny.initialRuleRevisionRef.sourceRef.resourceId),
-      ).toMatchObject({ ended: true });
+      const ended = yield* runtime
+        .runAction({
+          ...request(true),
+          payload: {
+            ...attribution,
+            applicabilityBindingRef: denyBinding.applicabilityBindingRef,
+            effectiveAt: '2020-02-01T00:00:00.000Z',
+            expectedBasisFingerprint: yield* basisOf(visitor, denyBinding.applicabilityBindingRef),
+          },
+          registration: endApplicabilityBindingAction,
+        })
+        .pipe(Effect.provideContext(context));
+      expect(ended).toMatchObject({ ended: true });
       expect(yield* visibility).toBe('DISCLOSABLE');
 
       // Everything outside the slice stays refused, as an unavailable owner check, and stores nothing.
@@ -393,7 +408,7 @@ it.live('publishes and revokes shop-wide visibility under the deployed owner Cur
             ...attribution,
             effectiveAt: replacedAt,
             existingBindingRef: allowBinding.applicabilityBindingRef,
-            expectedExistingBasisFingerprint: bindingBasis(allowRevision.sourceRef.resourceId),
+            expectedExistingBasisFingerprint: yield* basisOf(visitor, allowBinding.applicabilityBindingRef),
             proposedAudience: { kind: 'SHARED' },
             proposedCommercialScope: commercialScope,
             proposedEffectiveFrom: replacedAt,
@@ -412,7 +427,7 @@ it.live('publishes and revokes shop-wide visibility under the deployed owner Cur
           payload: {
             ...attribution,
             effectiveAt: DateTime.formatIso(yield* DateTime.now),
-            expectedBasisFingerprint: ruleBasis(allowCode, revision.ruleRevisionRef.sourceRef.resourceId, 2),
+            expectedBasisFingerprint: yield* basisOf(visitor, allow.stableRuleRef),
             stableRuleRef: allow.stableRuleRef,
           },
           registration: retireRuleAction,

@@ -30,10 +30,8 @@ import {
   stableRules,
 } from '../../src/database/schema.ts';
 import { assortmentConfigurationReadSourceForScope } from '../../src/services/governed-configuration-read.service.ts';
-import {
-  assortmentMeaningFingerprint,
-  assortmentPolicyPersistenceForScope,
-} from '../../src/services/policy-administration.service.ts';
+import { bindingBasisFingerprint, ruleBasisFingerprint } from '../../shared/domain/policy-fingerprint.ts';
+import { assortmentPolicyPersistenceForScope } from '../../src/services/policy-administration.service.ts';
 
 const tenantId = randomUUID();
 const legalEntityId = randomUUID();
@@ -107,19 +105,6 @@ const ReplacementPersistenceSuccessSchema = Schema.Struct({
 });
 const EndPersistenceSuccessSchema = Schema.Struct({ ended: Schema.Boolean });
 const RetirementPersistenceSuccessSchema = Schema.Struct({ retired: Schema.Boolean });
-
-const bindingBasisFingerprint = (row: typeof applicabilityBindings.$inferSelect): string =>
-  assortmentMeaningFingerprint({
-    bindingKind: row.bindingKind,
-    channelResourceId: row.channelResourceId,
-    customerGroupResourceId: row.customerGroupResourceId,
-    effectiveFrom: DateTime.formatIso(DateTime.makeUnsafe(row.effectiveFrom)),
-    marketResourceId: row.marketResourceId,
-    ruleRevisionId: row.ruleRevisionId,
-    storefrontResourceId: row.storefrontResourceId,
-    subjectKind: row.subjectKind,
-    subjectResourceId: row.subjectResourceId,
-  });
 
 it.live(
   'persists the complete Assortment policy lifecycle with replay, stale-basis, conflict, and atomicity proof',
@@ -551,10 +536,9 @@ it.live(
 
         const retireInput = Schema.decodeUnknownSync(RetireRulePayloadSchema)({
           effectiveAt: DateTime.formatIso(later),
-          expectedBasisFingerprint: assortmentMeaningFingerprint({
+          expectedBasisFingerprint: ruleBasisFingerprint({
             latestRevisionId: revisionTwo.ruleRevisionId,
             latestRevisionNumber: revisionTwo.revisionNumber,
-            retired: false,
             stableCode,
           }),
           provenanceRef: 'acceptance:retire-rule',

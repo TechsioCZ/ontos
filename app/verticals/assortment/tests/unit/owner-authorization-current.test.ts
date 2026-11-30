@@ -63,8 +63,8 @@ const visibilityRevision = {
   semanticFingerprint: 'a'.repeat(64),
   stableRuleId: 'stable-rule-1',
 };
-/** The reads of one live Rule: the record, its retirement and its latest Revision. */
-const liveRuleReads = [[stableRule], [], [visibilityRevision]] as const;
+/** One live VISIBILITY Rule as stored. */
+const liveRule = { revision: [visibilityRevision], rule: [stableRule] };
 
 const query = <Rows extends readonly object[]>(rows: Rows | Effect.Effect<Rows, unknown>) => {
   const effect = (Effect.isEffect(rows) ? rows : Effect.succeed(rows)) as Effect.Effect<Rows> & {
@@ -99,9 +99,39 @@ const transaction = (
   } as unknown as ScopedTransactionExecutor;
 };
 
+interface Stored {
+  readonly binding?: readonly TestPolicyRow[];
+  readonly bindingEnd?: readonly TestPolicyRow[];
+  readonly retirement?: readonly TestPolicyRow[];
+  readonly revision?: readonly TestPolicyRow[];
+  readonly rule?: readonly TestPolicyRow[];
+}
+
+/** Stored records answered by lookup routine and key, in whatever order the owner asks. */
+const recordsOf = (records: Stored) => {
+  const lookups = new Map([
+    ['find_policy_binding', records.binding],
+    ['find_policy_binding_end', records.bindingEnd],
+    ['find_policy_rule_retirement', records.retirement],
+    ['find_policy_rule_revision', records.revision],
+    ['find_policy_stable_rule', records.rule],
+  ]);
+  return {
+    invoke: ({ name }: { readonly name: string }, [key]: readonly [TestPolicyRow]) =>
+      Effect.succeed(
+        (lookups.get(name) ?? [])
+          .filter((row) => Object.entries(key).every(([column, value]) => column === 'lock' || row[column] === value))
+          // The Revision lookup answers the latest matching Revision.
+          .toSorted((left, right) => Number(right['revisionNumber'] ?? 0) - Number(left['revisionNumber'] ?? 0))
+          .map(policyRoutineRow),
+      ),
+    scope: { legalEntityId, tenantId },
+  } as unknown as ScopedTransactionExecutor;
+};
+
 it.effect('rejects an authorization scope that differs from the installed transaction scope', () =>
   Effect.gen(function* rejectsCrossScope() {
-    const result = yield* assortmentAuthorizationCurrentForTransaction(transaction(liveRuleReads)).assess({
+    const result = yield* assortmentAuthorizationCurrentForTransaction(recordsOf(liveRule)).assess({
       operationAt,
       scope: { ...scope, tenantId: '90000000-0000-4000-8000-000000000009' },
       target: revisionTarget,
@@ -116,7 +146,7 @@ it.effect('proves a current self-contained stable Rule and ALL revision target',
       { kind: 'assortment_rule', mode: 'retire', stableRule: stableRuleTarget },
       revisionTarget,
     ] as const) {
-      const result = yield* assortmentAuthorizationCurrentForTransaction(transaction(liveRuleReads)).assess({
+      const result = yield* assortmentAuthorizationCurrentForTransaction(recordsOf(liveRule)).assess({
         operationAt,
         scope,
         target,
@@ -169,7 +199,7 @@ it.effect('evaluates Rule retirement at the trusted operation time', () =>
 
 it.effect('keeps Catalog-dependent Rule targets unavailable without foreign Currentness', () =>
   Effect.gen(function* foreignSelector() {
-    const result = yield* assortmentAuthorizationCurrentForTransaction(transaction(liveRuleReads)).assess({
+    const result = yield* assortmentAuthorizationCurrentForTransaction(recordsOf(liveRule)).assess({
       operationAt,
       scope,
       target: { ...revisionTarget, selectorKind: 'PRODUCT' },
@@ -344,7 +374,7 @@ it.effect('allows the self-contained Rule commands and reads through the overlay
       stableRule: stableRuleTarget,
     } as const;
     for (const target of [retireTarget, revisionTarget, configurationTarget]) {
-      expect(yield* assortmentOwnerAuthorizationOverlay.authorize(transaction(liveRuleReads), ownerInput(target))).toBe(
+      expect(yield* assortmentOwnerAuthorizationOverlay.authorize(recordsOf(liveRule), ownerInput(target))).toBe(
         'allowed',
       );
     }
@@ -442,36 +472,6 @@ it.effect('rejects wrong owner or installed scope and preserves the existing no-
   }),
 );
 
-interface Stored {
-  readonly binding?: readonly TestPolicyRow[];
-  readonly bindingEnd?: readonly TestPolicyRow[];
-  readonly retirement?: readonly TestPolicyRow[];
-  readonly revision?: readonly TestPolicyRow[];
-  readonly rule?: readonly TestPolicyRow[];
-}
-
-/** Stored records answered by lookup routine and key, in whatever order the owner asks. */
-const recordsOf = (records: Stored) => {
-  const lookups = new Map([
-    ['find_policy_binding', records.binding],
-    ['find_policy_binding_end', records.bindingEnd],
-    ['find_policy_rule_retirement', records.retirement],
-    ['find_policy_rule_revision', records.revision],
-    ['find_policy_stable_rule', records.rule],
-  ]);
-  return {
-    invoke: ({ name }: { readonly name: string }, [key]: readonly [TestPolicyRow]) =>
-      Effect.succeed(
-        (lookups.get(name) ?? [])
-          .filter((row) => Object.entries(key).every(([column, value]) => column === 'lock' || row[column] === value))
-          // The Revision lookup answers the latest matching Revision.
-          .toSorted((left, right) => Number(right['revisionNumber'] ?? 0) - Number(left['revisionNumber'] ?? 0))
-          .map(policyRoutineRow),
-      ),
-    scope: { legalEntityId, tenantId },
-  } as unknown as ScopedTransactionExecutor;
-};
-
 const liveBinding = {
   applicabilityBindingId: 'binding-1',
   bindingKind: 'SHARED',
@@ -505,12 +505,7 @@ const categoryRevision = {
 };
 const purchaseRevision = { ...visibilityRevision, purpose: 'PURCHASE' };
 
-const stored = (overrides: Stored = {}): Stored => ({
-  binding: [liveBinding],
-  revision: [visibilityRevision],
-  rule: [stableRule],
-  ...overrides,
-});
+const stored = (overrides: Stored = {}): Stored => ({ ...liveRule, binding: [liveBinding], ...overrides });
 
 const verdict = (target: AssortmentCurrentnessTarget, records: Stored, operation: 'action' | 'read' = 'action') =>
   assortmentOwnerAuthorizationOverlay.authorize(recordsOf(records), ownerInput(target, { operation }));
@@ -713,13 +708,11 @@ it.effect('installs the real owner overlay through the production read and actio
       const omitted = yield* InstalledOwnerRuntime.pipe(Effect.provide(runtime));
       // Without the owner adapter Core's own fail-closed default answers, and the Assortment rule is
       // the only owner-held state this module had: no adapter means no Assortment Current question.
-      expect(yield* omitted.authorize(transaction(liveRuleReads), ownerInput(revisionTarget, { operation }))).toBe(
-        'allowed',
-      );
+      expect(yield* omitted.authorize(recordsOf(liveRule), ownerInput(revisionTarget, { operation }))).toBe('allowed');
       const installed = yield* InstalledOwnerRuntime.pipe(
         Effect.provide(withAssortmentOwnerAuthorizationOverlay(runtime)),
       );
-      expect(yield* installed.authorize(transaction(liveRuleReads), ownerInput(revisionTarget, { operation }))).toBe(
+      expect(yield* installed.authorize(recordsOf(liveRule), ownerInput(revisionTarget, { operation }))).toBe(
         'allowed',
       );
       expect(yield* installed.authorize(transaction([]), ownerInput(revisionTarget, { operation }))).toBe(

@@ -27,8 +27,8 @@ import {
   stableRules,
 } from '../../src/database/schema.ts';
 import { assortmentConfigurationReadSourceForScope } from '../../src/services/governed-configuration-read.service.ts';
+import { bindingBasisFingerprint, ruleBasisFingerprint } from '../../shared/domain/policy-fingerprint.ts';
 import {
-  assortmentMeaningFingerprint,
   assortmentPolicyPersistenceForScope,
   bindingRef,
   stableRuleRef,
@@ -108,17 +108,7 @@ const endBinding = Effect.fn('PolicyRoutinesTest.endBinding')(function* endBindi
     ...attribution,
     applicabilityBindingRef: bindingRef(writer.tenantId, bindingId),
     effectiveAt: '2020-02-01T00:00:00.000Z',
-    expectedBasisFingerprint: assortmentMeaningFingerprint({
-      bindingKind: row.bindingKind,
-      channelResourceId: row.channelResourceId,
-      customerGroupResourceId: row.customerGroupResourceId,
-      effectiveFrom: DateTime.formatIso(DateTime.makeUnsafe(row.effectiveFrom)),
-      marketResourceId: row.marketResourceId,
-      ruleRevisionId: row.ruleRevisionId,
-      storefrontResourceId: row.storefrontResourceId,
-      subjectKind: row.subjectKind,
-      subjectResourceId: row.subjectResourceId,
-    }),
+    expectedBasisFingerprint: bindingBasisFingerprint(row),
   });
   return yield* writer.asRuntime((transaction) =>
     assortmentPolicyPersistenceForScope(transaction, writer.scope).endBinding({
@@ -254,10 +244,9 @@ it.live('reaches only the policy of its own Tenant and company, and keeps ended 
         ...Schema.decodeUnknownSync(RetireRulePayloadSchema)({
           ...attribution,
           effectiveAt: '2020-03-01T00:00:00.000Z',
-          expectedBasisFingerprint: assortmentMeaningFingerprint({
+          expectedBasisFingerprint: ruleBasisFingerprint({
             latestRevisionId: created.initialRuleRevisionId,
             latestRevisionNumber: 1,
-            retired: false,
             stableCode,
           }),
           stableRuleRef: stableRuleRef(owner.tenantId, created.stableRuleId),

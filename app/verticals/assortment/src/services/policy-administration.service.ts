@@ -14,7 +14,12 @@ import type {
   RetireRulePayload,
 } from '../../shared/actions/policy-administration.ts';
 import { projectSymmyRuleFixtureDatabaseCommand } from '../../shared/actions/policy-administration.ts';
-import { assortmentMeaningFingerprint, ruleMeaning } from '../../shared/domain/policy-fingerprint.ts';
+import {
+  assortmentMeaningFingerprint,
+  bindingBasisFingerprint,
+  ruleBasisFingerprint,
+  ruleMeaning,
+} from '../../shared/domain/policy-fingerprint.ts';
 import type {
   applicabilityBindingEndFacts,
   applicabilityBindings,
@@ -310,39 +315,14 @@ const bindingInputFingerprint = (input: {
   readonly commercialScope: CreateApplicabilityBindingPayload['commercialScope'];
   readonly effectiveFrom: CreateApplicabilityBindingPayload['effectiveFrom'];
   readonly ruleRevisionRef: CreateApplicabilityBindingPayload['ruleRevisionRef'];
-}) => {
-  const audience = audienceColumns(input.audience);
-  return assortmentMeaningFingerprint({
-    ...audience,
+}) =>
+  bindingBasisFingerprint({
+    ...audienceColumns(input.audience),
     channelResourceId: input.commercialScope.channelRef.resourceId,
-    effectiveFrom: DateTime.formatIso(input.effectiveFrom),
+    effectiveFrom: DateTime.toDateUtc(input.effectiveFrom),
     marketResourceId: input.commercialScope.commerceMarketRef?.resourceId ?? null,
     ruleRevisionId: input.ruleRevisionRef.sourceRef.resourceId,
     storefrontResourceId: input.commercialScope.storefrontRef?.resourceId ?? null,
-  });
-};
-
-const bindingFingerprint = (row: {
-  readonly bindingKind: string;
-  readonly channelResourceId: string;
-  readonly customerGroupResourceId: string | null;
-  readonly effectiveFrom: Date;
-  readonly marketResourceId: string | null;
-  readonly ruleRevisionId: string;
-  readonly storefrontResourceId: string | null;
-  readonly subjectKind: string | null;
-  readonly subjectResourceId: string | null;
-}) =>
-  assortmentMeaningFingerprint({
-    bindingKind: row.bindingKind,
-    channelResourceId: row.channelResourceId,
-    customerGroupResourceId: row.customerGroupResourceId,
-    effectiveFrom: DateTime.formatIso(DateTime.makeUnsafe(row.effectiveFrom)),
-    marketResourceId: row.marketResourceId,
-    ruleRevisionId: row.ruleRevisionId,
-    storefrontResourceId: row.storefrontResourceId,
-    subjectKind: row.subjectKind,
-    subjectResourceId: row.subjectResourceId,
   });
 
 type CreateRuleReplayStable = Pick<
@@ -442,7 +422,7 @@ type BindingReplayRow = Pick<
   typeof applicabilityBindings.$inferSelect,
   'actionInvocationId' | 'actorPrincipalId' | 'idempotencyKey' | 'provenanceRef' | 'reason' | 'applicabilityBindingId'
 > &
-  Parameters<typeof bindingFingerprint>[0];
+  Parameters<typeof bindingBasisFingerprint>[0];
 type BindingReplayInput = CreateApplicabilityBindingPayload &
   Readonly<{ actionInvocationId: string; actorPrincipalId: string }>;
 
@@ -453,7 +433,7 @@ export const matchesBindingReplay = (row: BindingReplayRow, input: BindingReplay
     row.idempotencyKey === input.actionInvocationId,
     row.provenanceRef === input.provenanceRef,
     row.reason === input.reason,
-    bindingFingerprint(row) === bindingInputFingerprint(input),
+    bindingBasisFingerprint(row) === bindingInputFingerprint(input),
   ].every(Boolean);
 
 type BindingEndReplayRow = Pick<
@@ -495,7 +475,7 @@ export const matchesReplacementReplay = (
     binding.idempotencyKey === input.actionInvocationId,
     binding.provenanceRef === input.provenanceRef,
     binding.reason === input.reason,
-    bindingFingerprint(binding) ===
+    bindingBasisFingerprint(binding) ===
       bindingInputFingerprint({
         audience: input.proposedAudience,
         commercialScope: input.proposedCommercialScope,
@@ -688,10 +668,9 @@ export const assortmentPolicyPersistenceForScope = (
     }
     if (
       input.expectedBasisFingerprint !==
-      assortmentMeaningFingerprint({
+      ruleBasisFingerprint({
         latestRevisionId: latest.value.ruleRevisionId,
         latestRevisionNumber: latest.value.revisionNumber,
-        retired: false,
         stableCode: stable.value.stableCode,
       })
     ) {
@@ -789,7 +768,7 @@ export const assortmentPolicyPersistenceForScope = (
     if (Option.isNone(binding)) {
       return { kind: 'not_found' as const };
     }
-    if (input.expectedBasisFingerprint !== bindingFingerprint(binding.value)) {
+    if (input.expectedBasisFingerprint !== bindingBasisFingerprint(binding.value)) {
       return { kind: 'stale_basis' as const };
     }
     if (Option.isSome(yield* query(records.findBindingEnd({ applicabilityBindingId })))) {
@@ -831,7 +810,7 @@ export const assortmentPolicyPersistenceForScope = (
     if (Option.isNone(old)) {
       return { kind: 'not_found' as const };
     }
-    if (input.expectedExistingBasisFingerprint !== bindingFingerprint(old.value)) {
+    if (input.expectedExistingBasisFingerprint !== bindingBasisFingerprint(old.value)) {
       return { kind: 'stale_basis' as const };
     }
     if (Option.isSome(yield* query(records.findBindingEnd({ applicabilityBindingId })))) {

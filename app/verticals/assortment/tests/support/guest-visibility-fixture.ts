@@ -19,8 +19,8 @@ import {
   CatalogProductRefSchema,
 } from '../../shared/domain/decision-contracts.ts';
 import type { CatalogProductRef } from '../../shared/domain/decision-contracts.ts';
+import { bindingBasisFingerprint } from '../../shared/domain/policy-fingerprint.ts';
 import {
-  assortmentMeaningFingerprint,
   assortmentPolicyPersistenceForScope,
   bindingRef,
   ruleRevisionRef,
@@ -207,11 +207,11 @@ export const guestVisibilityFixture = (
         const end = Schema.decodeUnknownSync(EndApplicabilityBindingPayloadSchema)({
           applicabilityBindingRef: bindingRef(tenantId, bound.bindingId),
           effectiveAt: endedAt,
-          expectedBasisFingerprint: assortmentMeaningFingerprint({
+          expectedBasisFingerprint: bindingBasisFingerprint({
             bindingKind: 'SHARED',
             channelResourceId: baseScope.channelRef.resourceId,
             customerGroupResourceId: null,
-            effectiveFrom: bindingStartedAt,
+            effectiveFrom: DateTime.toDateUtc(DateTime.makeUnsafe(bindingStartedAt)),
             marketResourceId: binding.market ?? null,
             ruleRevisionId: created.initialRuleRevisionId,
             storefrontResourceId: binding.storefront ?? null,

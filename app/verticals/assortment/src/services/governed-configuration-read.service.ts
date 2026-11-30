@@ -15,6 +15,7 @@ import type {
 import { closedBoundaries, closedBoundaryEndFacts } from '../database/schema.ts';
 import { assortmentPolicyRecords } from './policy-records.repository.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
+import { bindingBasisFingerprint, ruleBasisFingerprint } from '../../shared/domain/policy-fingerprint.ts';
 
 type Failure = InstanceType<typeof AssortmentPolicyPersistenceUnavailable>;
 type ConfigurationResource = AssortmentConfigurationRequest['resource'];
@@ -103,10 +104,21 @@ const configurationSourceForScope = (
           .findRuleRetirement({ stableRuleId: resource.resourceId })
           .pipe(Effect.mapError(unavailable));
         const retiredAt = Option.getOrUndefined(retirement)?.effectiveAt;
+        const latest =
+          retiredAt === undefined
+            ? yield* records.findRuleRevision({ stableRuleId: resource.resourceId }).pipe(Effect.mapError(unavailable))
+            : Option.none();
         return yield* decodeConfiguration({
           configuration: {
             kind: 'RULE',
             value: {
+              ...(Option.isSome(latest) && {
+                basisFingerprint: ruleBasisFingerprint({
+                  latestRevisionId: latest.value.ruleRevisionId,
+                  latestRevisionNumber: latest.value.revisionNumber,
+                  stableCode: row.stableCode,
+                }),
+              }),
               createdAt: instant(row.createdAt),
               ...(retiredAt !== undefined && { retiredAt: instant(retiredAt) }),
               stableCode: row.stableCode,
@@ -258,6 +270,7 @@ const configurationSourceForScope = (
             kind: 'BINDING',
             value: {
               audience,
+              basisFingerprint: bindingBasisFingerprint(row),
               bindingRef: ref(resourceTypes.binding, row.applicabilityBindingId, tenant),
               commercialScope,
               effectiveFrom: instant(row.effectiveFrom),
