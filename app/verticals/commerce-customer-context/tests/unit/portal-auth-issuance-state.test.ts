@@ -11,6 +11,7 @@ import { CommercePortalAuthRecoveryUnavailable } from '../../api/portal-auth/pro
 import type { CommercePortalAuthIssuanceLedgerState } from '../../api/portal-auth/provider/recovery/store-service.ts';
 import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
 import type { PortalAuthEmailFlow } from '../../shared/portal-auth-communications.ts';
+import { declaredEmailRouteLayer } from '../../src/portal-auth/communications/email-route.ts';
 import { CommercePortalAuthCommunicationOutcomeReader } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
 import { IssuanceCurrentnessSchema } from '../../src/portal-auth/communications/issuance.ts';
 import type { HeldIssuance, IssuanceCurrentness } from '../../src/portal-auth/communications/issuance.ts';
@@ -196,14 +197,26 @@ describe('Portal Auth issuance states and the one-time code state (#1406)', () =
       const world = Layer.mergeAll(
         handoff,
         verificationReplayLayer.pipe(
-          Layer.provide(Layer.mergeAll(handoff, reader, commercePortalAuthPlatformCryptoLive)),
+          Layer.provide(
+            Layer.mergeAll(
+              declaredEmailRouteLayer('COMMUNICATIONS'),
+              handoff,
+              reader,
+              commercePortalAuthPlatformCryptoLive,
+            ),
+          ),
         ),
       );
       return Effect.gen(function* concurrent() {
         yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
         const replay = yield* CommercePortalAuthVerificationReplay;
         const store = yield* CommercePortalAuthProtectedHandoff;
-        const begin = replay.begin({ ownerInvocationId: INVOCATION, providerSubjectId: 'subject-1', replay: true });
+        const begin = replay.begin({
+          ownerInvocationId: INVOCATION,
+          pinnedRoute: Option.some('COMMUNICATIONS'),
+          providerSubjectId: 'subject-1',
+          replay: true,
+        });
         const first = yield* begin;
         // the first creation held its issuance and submitted; the replays now race while the answer is lost
         const ref = Option.getOrThrow(yield* store.takeReservation('verify-email', 'subject-1')).issuanceRef;

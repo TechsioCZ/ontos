@@ -76,7 +76,8 @@ const setup = Effect.fn('VerifyEmailE2E.setup')(function* setupWorld(
   gateway?: { readonly withReplay: boolean },
 ) {
   const world = yield* authWorld(options ?? { mode: 'B' });
-  const realm = yield* makePostgresRealm(world, 'verify');
+  // a deployment without the Communications replay rule is a DIRECT one (#1681)
+  const realm = yield* makePostgresRealm(world, 'verify', gateway?.withReplay === false ? 'DIRECT' : 'COMMUNICATIONS');
   const enrollment = enrollmentOf(realm);
   const create = yield* makeEnrollmentGateway(world, realm, gateway ?? { withReplay: true });
   // the creation commits the account, the issuance and its request; one relay tick then submits what it committed

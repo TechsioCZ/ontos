@@ -12,6 +12,9 @@ import { isAPIError } from 'better-auth/api';
 import type { OTPOptions } from 'better-auth/plugins/two-factor';
 import { Context, DateTime, Duration, Effect, Layer, Option, Redacted, Schema, flow } from 'effect';
 
+import { CommercePortalAuthEmailRoute } from '../../../src/portal-auth/communications/email-route.ts';
+import type { PortalAuthEmailRoute } from '../../../src/portal-auth/communications/email-route.ts';
+import type { PortalAuthEmailRouteUndetermined } from '../../../src/portal-auth/communications/email-route-undetermined.ts';
 import type { CommercePortalAuthConfigValue } from './config.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY, CommercePortalAuthConfig } from './config.ts';
 import { CommercePortalAuthDatabase } from '../../../src/portal-auth/persistence/portal-auth-database.ts';
@@ -43,6 +46,11 @@ export interface CommercePortalAuthEmailDelivery {
 
 export interface CommercePortalAuthOptionsInput {
   readonly configuration: CommercePortalAuthConfigValue;
+  /**
+   * The e-mail route an enrollment account is pinned to when it is created (#1681). `CommercePortalAuthLive` always supplies
+   * it; a realm built without it creates accounts with no pin.
+   */
+  readonly currentEmailRoute?: Effect.Effect<PortalAuthEmailRoute, PortalAuthEmailRouteUndetermined> | undefined;
   /** The provider database module supplies its Better Auth adapter factory. */
   readonly databaseAdapter: CommercePortalAuthDatabaseAdapter;
   readonly emailDelivery: CommercePortalAuthEmailDelivery;
@@ -299,9 +307,20 @@ const accountCreationCorrelationOf = (
   );
 };
 
+/** An enrollment account is not created while the route it would have to keep cannot be told (#1681). */
+const routeUndeterminedApiError = (cause: unknown) =>
+  Object.defineProperty(
+    new APIError('INTERNAL_SERVER_ERROR', {
+      code: 'COMMERCE_AUTH_EMAIL_ROUTE_UNDETERMINED',
+      message: 'The Commerce portal e-mail route is not determined',
+    }),
+    'cause',
+    { configurable: true, value: cause },
+  );
+
 /**
  * Better Auth runs this hook before its adapter insert and inserts whatever data it returns, so the
- * governed invocation lands in the very statement that commits the account. There is deliberately
+ * governed invocation and the e-mail route it started on land in the very statement that commits the account. There is deliberately
  * no second write: a correlation recorded after the user transaction committed can fail on its own
  * and leave exactly the account — committed, uncorrelated — that the correlation exists to recover.
  * A call carrying no correlation header at all is an ordinary sign-up and is left untouched.
@@ -309,16 +328,30 @@ const accountCreationCorrelationOf = (
 const userCreateBeforeEffect = Effect.fn('CommercePortalAuth.userCreateBeforeEffect')(function* userCreateBeforeEffect(
   newUser: User,
   context: GenericEndpointContext | null,
-): Effect.fn.Return<boolean | { readonly data: User & { readonly enrollmentOwnerInvocationId: string } }, APIError> {
+  currentEmailRoute: CommercePortalAuthOptionsInput['currentEmailRoute'],
+): Effect.fn.Return<
+  boolean | { readonly data: User & { readonly emailRoute?: string; readonly enrollmentOwnerInvocationId: string } },
+  APIError
+> {
   const correlation = yield* accountCreationCorrelationOf(context);
-  return Option.isNone(correlation)
-    ? true
-    : { data: { ...newUser, enrollmentOwnerInvocationId: correlation.value.ownerInvocationId } };
+  if (Option.isNone(correlation)) {
+    return true;
+  }
+  const enrolled = { ...newUser, enrollmentOwnerInvocationId: correlation.value.ownerInvocationId };
+  if (currentEmailRoute === undefined) {
+    return { data: enrolled };
+  }
+  const route = yield* currentEmailRoute.pipe(Effect.mapError(routeUndeterminedApiError));
+  return { data: { ...enrolled, emailRoute: route } };
 });
 
-const userCreateBeforeHook = (runDatabaseEffect: typeof Effect.runPromise) =>
+const userCreateBeforeHook = (
+  currentEmailRoute: CommercePortalAuthOptionsInput['currentEmailRoute'],
+  runDatabaseEffect: typeof Effect.runPromise,
+) =>
   flow(
-    (newUser: User, context: GenericEndpointContext | null) => userCreateBeforeEffect(newUser, context),
+    (newUser: User, context: GenericEndpointContext | null) =>
+      userCreateBeforeEffect(newUser, context, currentEmailRoute),
     runDatabaseEffect,
   );
 
@@ -578,8 +611,14 @@ const makeCommercePortalAuthOptionsWithAdapter = (
           returned: false,
           type: 'string',
         },
-        // The governed invocation the realm's own user-creation hook stamps on the row it inserts.
-        // `input: false` keeps a caller from naming one; it is never returned to a browser.
+        // The route and the governed invocation the realm's own user-creation hook stamps on the row it inserts.
+        // `input: false` keeps a caller from naming one; neither is returned to a browser.
+        emailRoute: {
+          input: false,
+          required: false,
+          returned: false,
+          type: 'string',
+        },
         enrollmentOwnerInvocationId: {
           input: false,
           required: false,
@@ -611,7 +650,7 @@ const makeCommercePortalAuthOptionsWithAdapter = (
     },
     user: {
       create: {
-        before: userCreateBeforeHook(runDatabaseEffect),
+        before: userCreateBeforeHook(input.currentEmailRoute, runDatabaseEffect),
       },
     },
   };
@@ -647,8 +686,10 @@ export const CommercePortalAuthLive = Layer.effect(
     const configuration = yield* CommercePortalAuthConfig;
     const database = yield* CommercePortalAuthDatabase;
     const emailDelivery = yield* CommercePortalAuthEmailDeliveryService;
+    const { current: currentEmailRoute } = yield* CommercePortalAuthEmailRoute;
     return yield* makeCommercePortalAuth({
       configuration,
+      currentEmailRoute,
       databaseAdapter: database.adapter,
       emailDelivery,
     });

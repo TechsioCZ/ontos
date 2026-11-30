@@ -70,15 +70,14 @@ Proof: `packages/email-delivery/tests/unit`, and for redirects through the real 
 ### Who uses it
 
 - Commerce Portal Auth, the one live user, sends its three messages over one of two routes per
-  deployment
-  (`verticals/commerce-customer-context/src/portal-auth/communications/email-route.ts`):
-  - `DIRECT`, the default: Auth sends them itself
-    (`api/portal-auth/provider/transactional-email.ts`), without an idempotency key and without
-    Communications.
-  - `COMMUNICATIONS`, when the realm is configured and the relay credential is named (`zerops.yaml`
-    passes that credential): Auth hands them to Communications, which submits nothing today
-    (`api/portal-auth/provider/communications-email-delivery.ts`). The route follows the credential
-    (#1681).
+  deployment, declared in `COMMERCE_PORTAL_AUTH_EMAIL_ROUTE`
+  (`verticals/commerce-customer-context/src/portal-auth/communications/email-route.ts`, #1681). No
+  credential selects a route; see
+  [the route runbook](./DEPLOYMENT.md#portal-auth-e-mail-route).
+  - `DIRECT`: Auth sends them itself (`api/portal-auth/provider/transactional-email.ts`), without an
+    idempotency key and without Communications.
+  - `COMMUNICATIONS`: Auth hands them to Communications, which submits nothing today
+    (`api/portal-auth/provider/communications-email-delivery.ts`).
 - The Messaging Adapter submits through it. Communications' own sources import it for types only. The
   production composition of Communications asks Portal Auth's
   protected release, and its handoff is `unavailableMessageHandoffLayer`, which answers
@@ -605,8 +604,6 @@ What is not proven or not closed:
   recovery rule (`verticals/communications/src/domain/recovery/retry-eligibility.ts`), and since #1634 a
   broken configuration also triggers that continuation by itself. The #1616 specification names such a
   rule as a condition of every automatic Technical Retry. See the open confirmation above.
-- The Auth route follows the presence of the relay credential, so a deployment that loses it goes back
-  to the direct sender (#1681).
 - An unknown outcome stays unknown. No transport can look an outcome up, and a redelivery after a lost
   answer completes without calling anything. Obtaining the evidence, an acceptance lost between the
   call and its record, recovery limits and the unresolvable case belong to #1605 (#1657 to #1660).
@@ -641,11 +638,14 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
   verification through continuation before reconciling a committed account as successful": the first
   answer is 503 and the continuation makes the second request.
 - On the direct route a repeated creation of the same owner invocation also sends again
-  (`directVerificationReplayLayer`), locked by
+  (`verification-replay.ts`), locked by
   `tests/integration/enrollment-account-creation-correlation.test.ts`, "legacy direct delivery".
 - On the Communications route, read from the code and not covered by a test: the reconciliation does
-  not ask `CommercePortalAuthVerificationReplay`, so the callback finds no reservation and commits a
-  new issuance with a new Communication Request, although the earlier one may be unknown.
+  not ask the replay rule whether to issue, so the callback finds no reservation and commits a new
+  issuance with a new Communication Request, although the earlier one may be unknown.
+- Since #1681 the continuation sends only while the deployment is on the route its operation started
+  on, so a route switch is not a way to a second message
+  (`tests/integration/portal-auth-route-pinning.test.ts`). On that route it behaves as above.
 
 ## Gaps and their owners
 
@@ -660,7 +660,6 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 | Resend documents no scope of an idempotency key                                                                                                                                                                                                              | Provider evidence, not run    |
 | For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                            | none                          |
 | For a direct caller of the shared transport, a key or API key outside Latin-1 passes its checks: on Node no request is made and the outcome reads as unknown; on Workers the request is sent (the adapter refuses such a credential and builds an ASCII key) | none                          |
-| The Auth route follows the presence of the relay credential: no pinned route, no guard against a second send                                                                                                                                                 | #1681                         |
 | No provider callbacks, signature checks or event correlation                                                                                                                                                                                                 | #1651 to #1655                |
 | Nothing obtains evidence about an unknown outcome (no provider lookup or callback), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                                                  | #1622, #1651, #1657 to #1660  |
 | The neutral message has no attachment field                                                                                                                                                                                                                  | #1668 (later)                 |

@@ -52,6 +52,9 @@ const replayUnavailableReason = {
     'Commerce portal account creation found the previous verification link expired before it could be sent and does not reissue it',
   PREVIOUS_ISSUANCE_STOPPED:
     'Commerce portal account creation found that no verification message will leave for the previous issuance and does not repair it',
+  PREVIOUS_ROUTE_DIFFERS:
+    'Commerce portal account creation started on another e-mail route and does not send its verification on this one',
+  ROUTE_UNDETERMINED: 'Commerce portal account creation cannot send while the e-mail route is not determined',
 } as const satisfies Record<VerificationReplayUnavailable['reason'], string>;
 
 /** Private service input. The password must already be redacted by the owner boundary. */
@@ -214,9 +217,8 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
   > {
     const auth = yield* CommercePortalAuthAccountCreationProviderService;
     const accountLookup = yield* CommercePortalAuthAccountLookupService;
-    // REQUIRED, never optional (#1282): a deployment that moved the verification e-mail onto Communications installs the
-    // Communications replay rule, and one that did not installs `directVerificationReplayLayer` EXPLICITLY. A composition
-    // that installs neither does not build, so a replay can never fall open to re-issuing a link by an absent policy.
+    // REQUIRED, never optional (#1282): the one replay rule over the deployment's e-mail route and the route pinned on the
+    // operation (#1681). A composition that installs none does not build, so a replay never falls open by an absent policy.
     const verificationReplay = yield* CommercePortalAuthVerificationReplay;
     // Shared by the initial send and the correlated-replay reissue; only the failure reason differs.
     const sendAccountVerificationEmail = (verificationEmail: string, reason: string) =>
@@ -226,14 +228,15 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
           Effect.mapError((cause) => withCause(new CommercePortalAuthAccountCreationUnavailable({ reason }), cause)),
         );
     /**
-     * The verification send of one enrollment operation. Moved onto Communications, a replay of the SAME owner invocation
-     * names the SAME issuance: it correlates the previous issuance, its intent and its last outcome, and it sends or
-     * issues nothing on uncertainty (AUTH-COM-09). Only a replay with no previous submission issues the link, and only
-     * Auth itself ever issues a new one.
+     * The verification send of one enrollment operation. A replay of the SAME owner invocation stays on the route pinned on
+     * its account. On Communications it names the SAME issuance: it correlates the previous issuance, its intent and its
+     * last outcome, and it sends or issues nothing on uncertainty (AUTH-COM-09). Only a replay with no previous submission
+     * issues the link, and only Auth itself ever issues a new one.
      */
     const issueVerificationEmail = (input: {
       readonly email: string;
       readonly ownerInvocationId: string;
+      readonly pinnedRoute: Parameters<typeof verificationReplay.begin>[0]['pinnedRoute'];
       readonly providerSubjectId: string;
       readonly reason: string;
       readonly replay: boolean;
@@ -241,6 +244,7 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
       verificationReplay
         .begin({
           ownerInvocationId: input.ownerInvocationId,
+          pinnedRoute: input.pinnedRoute,
           providerSubjectId: input.providerSubjectId,
           replay: input.replay,
         })
@@ -283,9 +287,11 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
         // committed, and nothing else in this realm ever retries it. Reissuing here is what makes
         // the retry actually able to sign in, not just able to report CREATED again; a reissue
         // failure keeps the Attempt retryable instead of quietly completing without a usable link.
+        const pinnedRoute = yield* accountLookup.emailRouteOfSubject({ providerSubjectId: correlatedSubject.value });
         yield* issueVerificationEmail({
           email: normalizedEmail,
           ownerInvocationId: input.ownerInvocationId,
+          pinnedRoute,
           providerSubjectId: correlatedSubject.value,
           reason: 'Commerce portal account creation could not reissue the verification email',
           replay: true,
@@ -377,6 +383,8 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
       yield* issueVerificationEmail({
         email: normalizedEmail,
         ownerInvocationId: input.ownerInvocationId,
+        // the first send is on the deployment's current route, which the account was just pinned to
+        pinnedRoute: Option.none(),
         providerSubjectId,
         reason: 'Commerce portal account creation could not send the verification email',
         replay: false,

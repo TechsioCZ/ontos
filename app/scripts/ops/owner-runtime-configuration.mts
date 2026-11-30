@@ -173,7 +173,9 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY is the one managed API key of the Portal Auth realm's trusted Tenant
     // for the relay workload (one key per Tenant). It is optional: without it the relay is not enabled and nothing else
     // changes; once it is set, the relay requires the Shell, own-API, Communications and Privacy bases too.
-    credentialVariables: ['COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY'],
+    // COMMERCE_PORTAL_AUTH_EMAIL_ROUTE is not a secret: the operator declares DIRECT or COMMUNICATIONS for the API and the
+    // worker alike (#1681). A deployment that names the relay key must declare it, or its Portal Auth e-mail is blocked.
+    credentialVariables: ['COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY', 'COMMERCE_PORTAL_AUTH_EMAIL_ROUTE'],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(CUSTOMER_CONTEXT_UNIT),
     operatorValues: [],

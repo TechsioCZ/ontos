@@ -1,7 +1,11 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Layer, Option, Redacted, Ref } from 'effect';
 
+import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 import type { PortalAuthIssuanceRef } from '../../shared/portal-auth-communications.ts';
+import { unavailableCommunicationOutcomeReaderLayer } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
+import { declaredEmailRouteLayer } from '../../src/portal-auth/communications/email-route.ts';
+import { verificationReplayLayer } from '../../src/portal-auth/communications/verification-replay.ts';
 import { CommercePortalAuthCommunicationStore } from '../../src/portal-auth/communications/communication-store.ts';
 import type {
   ClaimedCommunicationRequest,
@@ -46,6 +50,14 @@ export interface CommunicationStoreDouble {
   readonly outbox: Ref.Ref<ReadonlyMap<string, OutboxRow>>;
   readonly service: PortalAuthCommunicationStoreService;
 }
+
+const holdsRequestOf = (tenantId: Option.Option<string>) => (rows: ReadonlyMap<string, OutboxRow>) => {
+  const tenants = Array.from(rows.values(), (row) => row.tenantId);
+  return Option.match(tenantId, {
+    onNone: () => tenants.length > 0,
+    onSome: (tenant) => tenants.includes(tenant),
+  });
+};
 
 const settled = (stored: StoredIssuance, state: IssuanceSettlement): StoredIssuance =>
   Option.isSome(stored.settled) ? stored : { ...stored, sealedValue: Option.none(), settled: Option.some(state) };
@@ -236,6 +248,7 @@ export const makeCommunicationStoreDouble = (): CommunicationStoreDouble => {
         const replaced = expired.map((stored) => [stored.issuance.issuanceRef, cleared(stored)] as const);
         return [expired.length, new Map([...all, ...replaced])] as const;
       }),
+    holdsRequest: (tenantId) => Ref.get(outbox).pipe(Effect.map(holdsRequestOf(tenantId))),
     record,
     recordDecision,
     release,
@@ -271,3 +284,18 @@ export const holdWithRequest = (handoff: ProtectedHandoffService, held: HeldIssu
 /** The protected handoff over a fresh store double (one per `Effect.provide`). */
 export const handoffOverDouble = (probe: IssuanceLedgerProbe) =>
   protectedHandoffLayer(probe).pipe(Layer.provide(communicationStoreDoubleLayer));
+
+/**
+ * The production replay rule of a `DIRECT` deployment that never held a Communications issuance: the declared route, an
+ * empty handoff over the store double and the production-default unavailable outcome Read.
+ */
+export const directReplayRuleLayer = verificationReplayLayer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      declaredEmailRouteLayer('DIRECT'),
+      handoffOverDouble(() => Effect.succeed('CURRENT')),
+      unavailableCommunicationOutcomeReaderLayer,
+      commercePortalAuthPlatformCryptoLive,
+    ),
+  ),
+);

@@ -976,6 +976,59 @@ An existing base-schema authority first receives the additive opt-in Core comple
 
 Core acquires its exclusive authority fence before requesting owner leases, matching the authority-before-owner order of public Actions. The owner lock remains held through the actual Core commit. A later owner connection/finalizer failure does not undo an already committed Core transition: retain the exact failure and independently inspect native authority before recovery, as for provider settlement failures.
 
+## Portal Auth e-mail route
+
+`COMMERCE_PORTAL_AUTH_EMAIL_ROUTE` declares where the three Portal Auth e-mails (verification,
+password reset, one-time code) go: `DIRECT` or `COMMUNICATIONS`. Set the same value for the Customer
+Context API and for the host that runs its Outbox Workers. It is not a secret. No credential, key or
+peer selects or changes the route (#1681). Nothing here approves a production switch.
+
+| Declared         | Relay credential | API                                   | Worker host                                  |
+| ---------------- | ---------------- | ------------------------------------- | -------------------------------------------- |
+| `DIRECT`         | named            | sends directly                        | relays what was committed, sweeps            |
+| `DIRECT`         | none             | sends directly                        | sweeps expired protected values only         |
+| `COMMUNICATIONS` | named            | commits issuance and request, no send | relays, sweeps                               |
+| `COMMUNICATIONS` | none             | commits issuance and request, no send | relays nothing, logs the missing key, sweeps |
+| not set          | none             | direct while Auth's outbox is empty   | composes nothing                             |
+| not set          | named            | blocked                               | blocked, logs the variable                   |
+| any other value  | any              | blocked                               | blocked, logs the variable                   |
+
+Without the realm nothing of this is composed. "Blocked" sends no e-mail, replays no enrollment and
+creates no enrollment account. "Auth's outbox is empty" means `commerce_auth.communication_request_outbox`
+has no row of `COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID` (of any Tenant when that is not set); it is
+asked at every send. On Zerops an unset operator value must reach the process as unset or blank, not
+as the unresolved reference, or the route reads as invalid.
+
+An enrollment operation keeps the route it started on. The realm writes it to `commerce_auth."user".email_route`
+in the insert that creates the account. A replay or the enrollment continuation on another route sends
+nothing and reports the operation unavailable; return to the original route to continue it. An account
+from before this column counts as `COMMUNICATIONS` when Auth holds its issuance and as `DIRECT`
+otherwise. Password reset and one-time code are new user decisions each time and follow the current
+route.
+
+**Before the upgrade.** A deployment that already names the relay credential, or has rows in the
+outbox, must set `COMMUNICATIONS` (or `DIRECT` if it has left it) first: the running release ignores
+the variable, the new one blocks without it. Apply the Auth migration that adds `email_route` before
+the new API starts.
+
+**Turning Communications on.** Confirm that Communications, Privacy and the relay's four bases and
+credential are configured for the flows you mean to send. Set `COMMUNICATIONS` on the worker host,
+then on the API. Nothing historical is sent: no account, earlier issuance or source event is
+backfilled. Today Communications submits nothing in production (see
+[the Messaging Adapter](./MESSAGING_ADAPTER.md)), so this route sends no e-mail yet.
+
+**Turning it off.** Set `DIRECT` on the API, then on the worker host. Keep the relay credential until
+the outbox has no `PENDING` row and the source worker has no delivery left, so committed requests are
+drained; removing it earlier leaves them pending until their issuance expires. Nothing pending or
+unknown is resent directly. Do not clear outbox, issuance or `email_route` rows.
+
+While the API and the worker disagree, nothing is sent twice: only the API writes the outbox, and a
+worker on either declared route only drains it.
+
+Proof, in process and without Communications or a provider:
+`verticals/commerce-customer-context/tests/integration/portal-auth-route-pinning.test.ts` and
+`tests/unit/portal-auth-email-route.test.ts`. No deployment was switched.
+
 ## Dead Outbox deliveries during a composition drain
 
 A dead delivery never finishes by itself. While publication drains the old release, a dead delivery that carries completion debt blocks the durable-work phase, and any dead delivery blocks the final Outbox phase. The publisher keeps waiting so an operator can act. It logs a warning that names each blocking delivery as the exact command arguments, for example `--tenant-id <uuid> --message-id <uuid> --worker-key commerce.order.finalize-order-work (attempts 60)`. If the drain does not finish within its freshness lease (at most 20 minutes), the publisher fails, and the timeout error names the same deliveries. Durable admission stays closed, and the old release keeps running.

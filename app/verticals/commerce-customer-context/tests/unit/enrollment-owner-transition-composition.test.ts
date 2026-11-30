@@ -62,6 +62,7 @@ const recordBinding: CommerceEnrollmentPreparedOwnerBinding = {
 };
 
 const accountLookupNeverRead: CommercePortalAuthAccountLookup = {
+  emailRouteOfSubject: () => Effect.succeedNone,
   existsByEmail: () =>
     Effect.fail(new CommercePortalAuthAccountCreationUnavailable({ reason: 'not part of this preparation' })),
   existsByProviderSubject: () =>

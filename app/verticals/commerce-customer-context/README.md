@@ -25,6 +25,10 @@ routes. Read by `api/portal-auth/provider/config.ts`.
 | `COMMERCE_PORTAL_AUTH_TRUSTED_PROXIES` | no                     | Exact peer addresses of the deployment's own proxies.     |
 | `COMMERCE_PORTAL_AUTH_NODE_ENV`        | no                     | `production` forces secure cookies.                       |
 
+`COMMERCE_PORTAL_AUTH_EMAIL_ROUTE` (`DIRECT` or `COMMUNICATIONS`) declares where the realm's e-mails
+go. A deployment that never used Communications may leave it unset; see
+[the route runbook](../../docs/architecture/DEPLOYMENT.md#portal-auth-e-mail-route).
+
 ### Core identity transport — `COMMERCE_CORE_IDENTITY_*`
 
 The provider-neutral Core endpoint enrollment reaches for a Tenant-scoped Principal Auth Binding,

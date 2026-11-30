@@ -1,10 +1,11 @@
 import { and, eq } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { Effect, Layer, Option } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 
 import { CommercePortalAuthAccountCreationUnavailable } from '../../../api/portal-auth/provider/account-creation-unavailable.ts';
 import { CommercePortalAuthAccountLookupService } from '../../../api/portal-auth/provider/account-lookup-service.ts';
 import type { CommercePortalAuthAccountLookup } from '../../../api/portal-auth/provider/account-lookup-service.ts';
+import { PortalAuthEmailRouteSchema } from '../communications/email-route.ts';
 import { normalizeCommercePortalAuthEmail } from '../email-normalization.ts';
 import { CommercePortalAuthDatabase } from './portal-auth-database.ts';
 import type { CommercePortalAuthDatabaseExecutor } from './portal-auth-database-types.ts';
@@ -45,6 +46,22 @@ const makeCommercePortalAuthAccountLookup = (
       );
 
   return {
+    emailRouteOfSubject: ({ providerSubjectId }) =>
+      database
+        .select({ emailRoute: user.emailRoute })
+        .from(user)
+        .where(eq(user.id, providerSubjectId))
+        .limit(1)
+        .pipe(
+          Effect.flatMap((rows) =>
+            Option.match(Option.fromNullishOr(rows[0]?.emailRoute), {
+              onNone: () => Effect.succeedNone,
+              onSome: (stored) =>
+                Schema.decodeUnknownEffect(PortalAuthEmailRouteSchema)(stored).pipe(Effect.map(Option.some)),
+            }),
+          ),
+          Effect.mapError(lookupUnavailable),
+        ),
     existsByEmail: ({ email }) => existsWhere(eq(user.email, normalizeCommercePortalAuthEmail(email))),
     existsByProviderSubject: ({ email, providerSubjectId }) =>
       existsWhere(

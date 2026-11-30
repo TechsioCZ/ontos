@@ -38,6 +38,12 @@ export const user = commercePortalAuthSchema.table(
     banReason: text('ban_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     email: text('email').notNull().unique(),
+    /**
+     * The e-mail route (`DIRECT` or `COMMUNICATIONS`) the enrollment operation that created this account started on (#1681),
+     * written by the same hook and insert as `enrollmentOwnerInvocationId`. A replay of that operation never changes route.
+     * NULL for every other account and for accounts created before the pin.
+     */
+    emailRoute: text('email_route'),
     emailVerified: boolean('email_verified').default(false).notNull(),
     /**
      * Which governed owner invocation created this account, written by the realm's own

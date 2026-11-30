@@ -9,6 +9,7 @@ import {
   unavailableCommunicationOutcomeReaderLayer,
 } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
 import type { PortalAuthSourceOutcome } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
+import { declaredEmailRouteLayer } from '../../src/portal-auth/communications/email-route.ts';
 import { CommercePortalAuthProtectedHandoff } from '../../src/portal-auth/communications/protected-handoff.ts';
 import {
   CommercePortalAuthVerificationReplay,
@@ -26,6 +27,9 @@ import { handoffOverDouble, holdWithRequest } from '../support/portal-auth-commu
 
 const INVOCATION = '22222222-2222-4222-8222-222222222222';
 const SUBJECT = 'subject-1';
+/** An operation that started on Communications and is replayed while the deployment is still on it. */
+const communicationsRoute = declaredEmailRouteLayer('COMMUNICATIONS');
+const pinnedRoute = Option.some('COMMUNICATIONS' as const);
 
 const replayWith = (
   outcome: PortalAuthSourceOutcome,
@@ -37,7 +41,7 @@ const replayWith = (
   });
   return Layer.mergeAll(
     handoff,
-    verificationReplayLayer.pipe(Layer.provide(Layer.mergeAll(handoff, reader, platformCrypto))),
+    verificationReplayLayer.pipe(Layer.provide(Layer.mergeAll(communicationsRoute, handoff, reader, platformCrypto))),
   );
 };
 
@@ -46,7 +50,7 @@ const replayOutcome = (layer: ReturnType<typeof replayWith>) =>
     const replay = yield* CommercePortalAuthVerificationReplay;
     const handoff = yield* CommercePortalAuthProtectedHandoff;
     const decision = yield* Effect.result(
-      replay.begin({ ownerInvocationId: INVOCATION, providerSubjectId: SUBJECT, replay: true }),
+      replay.begin({ ownerInvocationId: INVOCATION, pinnedRoute, providerSubjectId: SUBJECT, replay: true }),
     );
     const reserved = yield* handoff.takeReservation('verify-email', SUBJECT);
     return { decision, reserved };
@@ -89,14 +93,14 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
     Effect.gen(function* firstCreation() {
       const replay = yield* CommercePortalAuthVerificationReplay;
       const handoff = yield* CommercePortalAuthProtectedHandoff;
-      expect(yield* replay.begin({ ownerInvocationId: INVOCATION, providerSubjectId: SUBJECT, replay: false })).toBe(
-        'ISSUE',
-      );
+      expect(
+        yield* replay.begin({ ownerInvocationId: INVOCATION, pinnedRoute, providerSubjectId: SUBJECT, replay: false }),
+      ).toBe('ISSUE');
       const reserved = Option.getOrThrow(yield* handoff.takeReservation('verify-email', SUBJECT));
       expect(reserved.enrollmentOwnerInvocationId).toBe(INVOCATION);
       expect(reserved.issuanceRef).toBe(yield* enrollmentVerificationIssuanceRef(INVOCATION));
       // release drops a reservation nobody took, so a user-initiated resend can never borrow it
-      yield* replay.begin({ ownerInvocationId: INVOCATION, providerSubjectId: SUBJECT, replay: false });
+      yield* replay.begin({ ownerInvocationId: INVOCATION, pinnedRoute, providerSubjectId: SUBJECT, replay: false });
       yield* replay.release({ providerSubjectId: SUBJECT });
       expect(Option.isNone(yield* handoff.takeReservation('verify-email', SUBJECT))).toBe(true);
     }).pipe(Effect.provide(replayWith('NOT_SUBMITTED')), Effect.provide(commercePortalAuthPlatformCryptoLive)),
@@ -136,6 +140,7 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
         );
         const decision = yield* replay.begin({
           ownerInvocationId: INVOCATION,
+          pinnedRoute,
           providerSubjectId: SUBJECT,
           replay: true,
         });
@@ -162,7 +167,12 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
           },
           true,
         );
-        const begin = replay.begin({ ownerInvocationId: INVOCATION, providerSubjectId: SUBJECT, replay: true });
+        const begin = replay.begin({
+          ownerInvocationId: INVOCATION,
+          pinnedRoute,
+          providerSubjectId: SUBJECT,
+          replay: true,
+        });
         // while usable, the committed request is still owed: no second link
         yield* TestClock.setTime(DateTime.subtract(expiresAt, { minutes: 1 }).epochMilliseconds);
         expect(yield* begin).toBe('NO_NEW_ISSUANCE');
@@ -207,7 +217,12 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
       handoff,
       verificationReplayLayer.pipe(
         Layer.provide(
-          Layer.mergeAll(handoff, unavailableCommunicationOutcomeReaderLayer, commercePortalAuthPlatformCryptoLive),
+          Layer.mergeAll(
+            communicationsRoute,
+            handoff,
+            unavailableCommunicationOutcomeReaderLayer,
+            commercePortalAuthPlatformCryptoLive,
+          ),
         ),
       ),
     );

@@ -10,6 +10,8 @@ import {
   CommercePortalAuthAccountCreationGatewayLive,
   CommercePortalAuthAccountLookupService,
 } from '../../api/portal-auth/provider/account-create.ts';
+import { declaredEmailRouteLayer } from '../../src/portal-auth/communications/email-route.ts';
+import { directReplayRuleLayer } from '../support/portal-auth-communication-store.double.ts';
 import type { CommercePortalAuthAccountLookup } from '../../api/portal-auth/provider/account-create.ts';
 import type { CommercePortalAuthAccountCreationGateway } from '../../api/portal-auth/provider/account-creation-gateway-service.ts';
 import { CommercePortalAuthAccountCreationRejected } from '../../api/portal-auth/provider/account-creation-rejected.ts';
@@ -43,10 +45,7 @@ import { commerceEnrollmentPortalAuthOwnerReconciliationForLookup } from '../../
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 import { CommercePortalAuthCommunicationOutcomeReader } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
 import type { PortalAuthSourceOutcome } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
-import {
-  directVerificationReplayLayer,
-  verificationReplayLayer,
-} from '../../src/portal-auth/communications/verification-replay.ts';
+import { verificationReplayLayer } from '../../src/portal-auth/communications/verification-replay.ts';
 import { VerificationReplayUnavailable } from '../../src/portal-auth/communications/verification-replay-unavailable.ts';
 import { CommercePortalAuthAccountLookupLive } from '../../src/portal-auth/persistence/portal-auth-account-lookup.ts';
 import {
@@ -132,7 +131,7 @@ const makeCorrelationFixture = Effect.fn('CommerceEnrollmentAccountCorrelation.m
         ),
         lookupLive,
         // this fixture never routes through Communications: it names the direct rule explicitly (#1282)
-        directVerificationReplayLayer,
+        directReplayRuleLayer,
       ),
     ),
   );
@@ -313,6 +312,8 @@ const makeVerificationSendFixture = Effect.fn('CommerceEnrollmentAccountCorrelat
     const deliveredTokens: string[] = [];
     const auth = yield* makeCommercePortalAuth({
       configuration,
+      // the route the enrollment account is pinned to, which its replay must keep (#1681)
+      currentEmailRoute: Effect.succeed(options.replay ? ('COMMUNICATIONS' as const) : ('DIRECT' as const)),
       databaseAdapter: database.adapter,
       emailDelivery: {
         sendOTP: () => Promise.resolve(),
@@ -351,6 +352,7 @@ const makeVerificationSendFixture = Effect.fn('CommerceEnrollmentAccountCorrelat
               ),
             ),
           ),
+          declaredEmailRouteLayer('COMMUNICATIONS'),
           outcomeReader,
           commercePortalAuthPlatformCryptoLive,
         ),
@@ -367,7 +369,7 @@ const makeVerificationSendFixture = Effect.fn('CommerceEnrollmentAccountCorrelat
             Layer.provide(Layer.succeed(CommercePortalAuthInstance, auth)),
           ),
           lookupLive,
-          options.replay ? replayLive : directVerificationReplayLayer,
+          options.replay ? replayLive : directReplayRuleLayer,
         ),
       ),
     );
