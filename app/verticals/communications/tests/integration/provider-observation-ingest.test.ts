@@ -1,5 +1,5 @@
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
-import { OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
+import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
@@ -10,6 +10,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { OutboxPayloadSchema as ProviderObservationRecordedPayloadSchema } from '../../shared/outbox/communications-core-provider-observation-recorded-v1.ts';
 import { IngestProviderObservationPayloadSchema } from '../../shared/provider-observation-ingest.ts';
 import { ingestProviderObservationAction } from '../../src/actions/ingest-provider-observation.action.ts';
+import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from '../../src/handoff/handoff-lease.ts';
 import { HandoffConfigurationUnavailable } from '../../src/handoff/process-intent-handoff.ts';
 import type { ProviderObservationInput } from '../../src/domain/history/provider-observation.ts';
 import {
@@ -19,7 +20,7 @@ import {
 import { handleReconcileProviderEvidence } from '../../src/workers/reconcile-provider-evidence.worker.ts';
 import { communicationsRegistration } from '../../vertical.registration.ts';
 import { privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
-import { decideOne, intentHistoryOf, targetOf } from '../support/history-world.ts';
+import { decideOne, intentHistoryOf, minutesFromNow, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import { intakeWorld } from '../support/intake-world.ts';
@@ -28,10 +29,12 @@ import {
   answers,
   attemptsOf,
   conflictsOf,
+  crashAfterProviderCall,
   intentRowOf,
   kindOf,
   observationsOf,
   recoverableType,
+  resolutionsOf,
   retryLinksOf,
   stepWith,
   recoveriesOf,
@@ -351,6 +354,179 @@ describe('the recorded observation reaches reconciliation through the owner work
       }
       expect(next.calls).toEqual([]);
       expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+/** Longer than the 30 second call window of an attempt, measured from when it was prepared. */
+const untilPastWindowOf = (preparedAt: Date | undefined, now: DateTime.Utc) =>
+  Math.max(0, (preparedAt?.getTime() ?? 0) + PREPARE_MESSAGE_HANDOFF_LEASE_MS + 1000 - DateTime.toEpochMillis(now));
+
+describe('duplicate, reordered and conflicting observations through the public Action (#1654)', () => {
+  it.live(
+    '[AC5] a reconciliation recorded AFTER a conflict is settled by the owner worker from stored facts; every fact stays',
+    () =>
+      Effect.gen(function* settledThroughThePublicPath() {
+        const { attemptId, handoff, intentId, requestId, target, world } = yield* submitted(answers.timeout);
+        const adapter = yield* boundary(world);
+        const next = handoffDouble(answers.accepted);
+        const payload = { attemptId, intentId };
+        const first = step22Double.nonAcceptanceProven(target, { key: 'recon-1', observedAt: at(10) });
+        expect(yield* adapter.issue(first)).toEqual({ outcome: 'RECORDED' });
+        expect(
+          yield* adapter.issue(step22Double.nonAcceptanceProven(target, { key: 'recon-1', observedAt: at(11) })),
+        ).toEqual({ outcome: 'CONFLICT' });
+        // the only reconciliation was recorded BEFORE the conflict: it settles nothing and the guard stays
+        yield* deliver(world, payload, next);
+        expect(yield* resolutionsOf(world, intentId)).toEqual([]);
+        expect(next.calls).toEqual([]);
+        expect((yield* intentHistoryOf(world, requestId)).history.summary.needsReconciliation).toBe(true);
+        // an event of the provider is no reconciliation and settles nothing either
+        yield* adapter.issue(step22Double.delivered(target, { key: 'event-1', observedAt: at(12) }));
+        yield* deliver(world, payload, next);
+        expect(yield* resolutionsOf(world, intentId)).toEqual([]);
+        expect(next.calls).toEqual([]);
+        // the qualified reconciliation that follows settles the exact conflict, by one appended resolution
+        expect(
+          yield* adapter.issue(step22Double.acceptanceProven(target, { key: 'recon-2', observedAt: at(13) })),
+        ).toEqual({ outcome: 'RECORDED' });
+        yield* deliver(world, payload, next);
+        yield* deliver(world, payload, next);
+        const [conflict] = yield* conflictsOf(world, intentId);
+        const resolutions = yield* resolutionsOf(world, intentId);
+        expect(resolutions).toMatchObject([
+          { conflictId: conflict?.conflictId, reasonCode: 'RECONCILED_BY_PROVIDER_EVIDENCE' },
+        ]);
+        expect(yield* conflictsOf(world, intentId)).toHaveLength(1);
+        expect(yield* observationsOf(world, intentId)).toHaveLength(3);
+        // settling the conflict is no send authority: the evidence still contradicts itself and nothing is sent
+        expect(next.calls).toEqual([]);
+        expect(handoff.calls).toHaveLength(1);
+        const { summary } = (yield* intentHistoryOf(world, requestId)).history;
+        expect(summary).toMatchObject({ contradictory: true, needsReconciliation: false, status: 'INDETERMINATE' });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '[AC5] once settled, a proven non-acceptance lets the SAME intent continue under its approved rule, exactly once',
+    () =>
+      Effect.gen(function* settledAndContinued() {
+        const { attemptId, intentId, target, world } = yield* submitted(answers.timeout);
+        const adapter = yield* boundary(world);
+        const next = handoffDouble(answers.accepted);
+        yield* adapter.issue(step22Double.nonAcceptanceProven(target, { key: 'recon-1', observedAt: at(10) }));
+        yield* adapter.issue(step22Double.nonAcceptanceProven(target, { key: 'recon-1', observedAt: at(11) }));
+        yield* adapter.issue(step22Double.nonAcceptanceProven(target, { key: 'recon-2', observedAt: at(12) }));
+        yield* deliver(world, { attemptId, intentId }, next);
+        yield* deliver(world, { attemptId, intentId }, next);
+        expect(yield* resolutionsOf(world, intentId)).toHaveLength(1);
+        expect(next.calls).toHaveLength(1);
+        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['INDETERMINATE', 'ACCEPTED']);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    'a non-acceptance recorded inside the call window defers its delivery; after the window the attempt is closed and continues',
+    () =>
+      Effect.gen(function* insideTheWindow() {
+        const world = yield* setup({ types: [recoverableType()] });
+        const handoff = handoffDouble(answers.accepted);
+        const { intentId } = yield* decideOne(world);
+        yield* crashAfterProviderCall(world, handoff, intentId);
+        const [prepared] = yield* attemptsOf(world, intentId);
+        const attemptId = prepared?.attemptId ?? '';
+        const adapter = yield* boundary(world);
+        const next = handoffDouble(answers.accepted);
+        yield* adapter.issue(
+          step22Double.nonAcceptanceProven(targetOf(world, intentId, attemptId), {
+            key: 'recon-early',
+            observedAt: at(1),
+          }),
+        );
+        expect(yield* Effect.flip(deliver(world, { attemptId, intentId }, next))).toEqual(
+          new OutboxWorkerDeferred({
+            wakeAtMs: (prepared?.preparedAt.getTime() ?? 0) + PREPARE_MESSAGE_HANDOFF_LEASE_MS,
+          }),
+        );
+        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['PREPARED']);
+        expect(next.calls).toEqual([]);
+        yield* Effect.sleep(untilPastWindowOf(prepared?.preparedAt, yield* DateTime.now));
+        yield* deliver(world, { attemptId, intentId }, next);
+        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['INDETERMINATE', 'ACCEPTED']);
+        expect(next.calls).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    { timeout: 90_000 },
+  );
+
+  it.live('records evidence that arrives before the answer of the call: both stay and there is one submission', () =>
+    Effect.gen(function* beforeTheReceipt() {
+      const world = yield* setup({ types: [recoverableType()] });
+      const adapter = yield* boundary(world);
+      const providerRef = 'ref-early';
+      const handoff = handoffDouble((message) =>
+        adapter
+          .issue(
+            step22Double.delivered(targetOf(world, message.intentId, message.attemptId), {
+              key: 'event-before-receipt',
+              observedAt: at(1),
+              providerRef,
+            }),
+          )
+          .pipe(Effect.orDie, Effect.as({ kind: 'ACCEPTED' as const, providerKey: 'fixture-provider', providerRef })),
+      );
+      const { intentId, requestId } = yield* decideOne(world);
+      yield* stepWith(world, handoff, intentId);
+      expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['ACCEPTED']);
+      expect((yield* observationsOf(world, intentId)).map(({ kind }) => kind)).toEqual(['DELIVERY_PROVEN']);
+      expect((yield* intentHistoryOf(world, requestId)).history.summary).toMatchObject({
+        contradictory: false,
+        deliveryProven: true,
+        providerAccepted: true,
+        status: 'DELIVERED',
+      });
+      expect(handoff.calls).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('keeps a bounce when an older acceptance arrives after it, and flags the order', () =>
+    Effect.gen(function* reordered() {
+      const { handoff, intentId, requestId, target, world } = yield* submitted(answers.timeout);
+      const adapter = yield* boundary(world);
+      const earlier = yield* minutesFromNow(1);
+      const later = yield* minutesFromNow(2);
+      yield* adapter.issue(step22Double.bounced(target, { key: 'event-bounce', observedAt: later }));
+      expect(
+        yield* adapter.issue(
+          step22Double.acceptanceProven(target, { key: 'event-sent', observedAt: earlier }, 'PROVIDER_EVENT'),
+        ),
+      ).toEqual({ outcome: 'RECORDED' });
+      const { history } = yield* intentHistoryOf(world, requestId);
+      expect(history.summary).toMatchObject({ providerAccepted: true, status: 'FAILED' });
+      expect(
+        history.entries
+          .filter(({ kind }) => kind === 'PROVIDER_OBSERVED')
+          .map(({ observationKind, outOfOrder }) => `${String(observationKind)}:${String(outOfOrder)}`),
+      ).toEqual(['ACCEPTANCE_PROVEN:true', 'DELIVERY_FAILED:false']);
+      expect(kindOf(yield* stepWith(world, handoff, intentId))).toMatch(/^SKIPPED:/u);
+      expect(handoff.calls).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('never merges the same event identity of another provider account into the attempt', () =>
+    Effect.gen(function* otherAccount() {
+      const { intentId, target, world } = yield* submitted(answers.timeout);
+      const adapter = yield* boundary(world);
+      expect(
+        yield* adapter.issue(
+          step22Double.acceptanceProven(target, {
+            key: 'event-1',
+            observedAt: at(1),
+            providerKey: 'fixture-provider:other-account',
+          }),
+        ),
+      ).toEqual({ outcome: 'PROVIDER_MISMATCH' });
+      expect(yield* observationsOf(world, intentId)).toEqual([]);
+      expect(adapter.queued()).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

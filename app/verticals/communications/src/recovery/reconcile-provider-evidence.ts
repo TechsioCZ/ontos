@@ -1,9 +1,8 @@
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { evidencesPresence } from '../domain/history/delivery-result.ts';
-import { observationIdOf } from '../domain/history/provider-observation.ts';
 import type { ProviderObservationInput } from '../domain/history/provider-observation.ts';
 import { CONFLICT_RESOLUTION_REASON_CODE } from '../domain/recovery/vocabulary.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from '../handoff/handoff-lease.ts';
@@ -27,8 +26,8 @@ import {
  * - a proven ACCEPTANCE ends the doubt the other way: it is recorded, and the next evaluation never repeats the send;
  * - a proven NON-acceptance lets the SAME intent continue, but only through the next evaluation of the pre-handoff step, which
  *   asks every Current gate again and needs an approved recovery rule: this flow never begins an attempt;
- * - a conflict of provider evidence is settled by a RESOLUTION fact appended when a reconciliation of the same attempt arrived
- *   after it, never by removing the conflict;
+ * - a conflict of provider evidence is settled by a RESOLUTION fact appended when a reconciliation of the same attempt was
+ *   recorded after it, never by removing the conflict;
  * - an attempt that was begun and never answered (a crash between the call and its evidence) is closed as an unanswered
  *   INDETERMINATE once a reconciliation proved non-acceptance, so it can be the basis of a retry; it is never closed otherwise,
  *   and NEVER while its provider call may still be running (see `callLeaseMs`): such an attempt stays PREPARED and the outcome
@@ -36,8 +35,9 @@ import {
  *
  * Production entry: the Action `ingest-provider-observation` records the Messaging Adapter's evidence and queues a self-outbox
  * message, and the owner worker `reconcile-provider-evidence` runs `reconcileAndEvaluate` over what is then recorded (its
- * `evidence` is empty: the Action already appended it). There is no real step 22 yet: the evidence in the tests is the labelled
- * double. No callback endpoint, scheduler or queue is created here.
+ * `evidence` is empty: the Action already appended it), so what settles is decided from the STORED facts alone (#1654). Nothing
+ * here looks anything up at a provider or can submit: `reconcileProviderEvidence` has no Messaging Adapter. There is no real
+ * step 22 yet: the evidence in the tests is the labelled double. No callback endpoint, scheduler or queue is created here.
  */
 
 export interface ReconciliationInput {
@@ -69,31 +69,32 @@ const CloseAnswerSchema = Schema.Struct({
 
 const sumOf = (counts: readonly number[]) => counts.reduce((total, count) => total + count, 0);
 
-interface Reconciliation {
-  readonly attemptId: string;
-  readonly observationId: string;
-}
-
-/** Appends a resolution for every unresolved conflict of an attempt that a reconciliation recorded after it settles. */
+/**
+ * Appends a resolution for every unresolved conflict whose attempt has a stored reconciliation. The latest one of the attempt is
+ * offered as the basis; `worker_resolve_observation_conflict` alone decides that it was recorded at or after the conflict, so
+ * an older reconciliation, a provider event or another attempt settles nothing.
+ */
 const settleConflicts = Effect.fn('Communications.settleConflicts')(function* settle(
   invoker: ScopedRoutineInvoker,
   intentId: typeof MessageIntentIdSchema.Type,
   facts: StoredIntentFacts,
-  reconciliations: readonly Reconciliation[],
 ) {
   const settled = yield* Effect.forEach(
     facts.conflicts.filter(({ resolvedAt }) => resolvedAt === undefined),
-    (conflict) =>
-      Option.match(Option.fromNullishOr(reconciliations.find(({ attemptId }) => attemptId === conflict.attemptId)), {
-        onNone: () => Effect.succeed(0),
-        onSome: (basis) =>
-          resolveObservationConflict(invoker, {
+    (conflict) => {
+      // the observations are read in this owner's own recorded order
+      const basis = facts.observations.findLast(
+        (observation) => observation.attemptId === conflict.attemptId && observation.basis === 'RECONCILIATION',
+      );
+      return basis === undefined
+        ? Effect.succeed(0)
+        : resolveObservationConflict(invoker, {
             basisObservationId: basis.observationId,
             conflictId: conflict.conflictId,
             intentId,
             reasonCode: CONFLICT_RESOLUTION_REASON_CODE,
-          }).pipe(Effect.map((outcome) => (outcome === 'RESOLVED' ? 1 : 0))),
-      }),
+          }).pipe(Effect.map((outcome) => (outcome === 'RESOLVED' ? 1 : 0)));
+    },
     { concurrency: 1 },
   );
   return sumOf(settled);
@@ -146,21 +147,6 @@ export const reconcileProviderEvidence = Effect.fn('Communications.reconcileProv
         (observation) => ingestProviderObservation(invoker, observation),
         { concurrency: 1 },
       );
-      // the evidence that the owner bound to this intent and that is, or already was, recorded as a RECONCILIATION
-      const recorded = input.evidence.filter(
-        (observation, index) =>
-          observation.intentId === input.intentId &&
-          observation.evidence.basis === 'RECONCILIATION' &&
-          (answers[index] === 'RECORDED' || answers[index] === 'DUPLICATE'),
-      );
-      const reconciliations = yield* Effect.forEach(
-        recorded,
-        (observation) =>
-          observationIdOf(observation).pipe(
-            Effect.map((observationId): Reconciliation => ({ attemptId: observation.attemptId, observationId })),
-          ),
-        { concurrency: 1 },
-      );
       const rows = yield* invoker
         .invoke(workerReadIntentRoutine, [input.intentId])
         .pipe(Effect.mapError((cause) => storeUnavailable('The Message Intent could not be read', cause)));
@@ -170,7 +156,7 @@ export const reconcileProviderEvidence = Effect.fn('Communications.reconcileProv
       const { closed, resolvedConflicts } = yield* Effect.all(
         {
           closed: closeUnansweredAttempts(invoker, facts, input.callLeaseMs ?? PREPARE_MESSAGE_HANDOFF_LEASE_MS),
-          resolvedConflicts: settleConflicts(invoker, input.intentId, facts, reconciliations),
+          resolvedConflicts: settleConflicts(invoker, input.intentId, facts),
         },
         { concurrency: 1 },
       );
