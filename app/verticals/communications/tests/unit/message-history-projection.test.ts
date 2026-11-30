@@ -445,3 +445,63 @@ describe('The history answers which revision, who activated it, when, for which 
     }),
   );
 });
+
+const UNRESOLVED = 'EFFECT_UNKNOWN_RECONCILIATION_REQUIRED';
+const reasonsAndCapability = (facts: ReturnType<typeof factsOf>) =>
+  project(withMask, intentRecord({ facts })).pipe(
+    Effect.map(({ headline }) => ({
+      capability: headline.responsibleCapability ?? null,
+      unresolved: headline.reasonCodes.includes(UNRESOLVED),
+    })),
+  );
+
+describe('An unresolved external effect stays visible with the capability that has to find out (#1660)', () => {
+  it.effect('names it for an unknown, an unanswered, a contradicted and a disputed effect', () =>
+    Effect.gen(function* unresolved() {
+      for (const facts of [
+        factsOf({ attempts: [attempt('INDETERMINATE', { reason: 'timeout' })] }),
+        factsOf({ attempts: [attempt('UNAVAILABLE', { reason: 'provider_unavailable' })] }),
+        factsOf({ attempts: [attempt('PREPARED')] }),
+        factsOf({
+          attempts: [attempt('ACCEPTED')],
+          observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
+        }),
+        factsOf({
+          attempts: [attempt('INDETERMINATE', { reason: 'timeout' })],
+          conflicts: [conflict('NON_ACCEPTANCE_PROVEN', { observed: 4 })],
+          observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
+        }),
+      ]) {
+        expect(yield* reasonsAndCapability(facts)).toEqual({ capability: 'MESSAGING_ADAPTER', unresolved: true });
+      }
+    }),
+  );
+
+  it.effect('names nothing once the effect is known: accepted, refused, never submitted or reconciled', () =>
+    Effect.gen(function* known() {
+      for (const facts of [
+        factsOf({}),
+        factsOf({ attempts: [attempt('ACCEPTED')] }),
+        factsOf({ attempts: [attempt('REJECTED', { reason: 'rate_limited' })] }),
+        factsOf({ attempts: [attempt('NOT_ATTEMPTED')] }),
+        factsOf({ attempts: [attempt('UNAVAILABLE', { reason: 'configuration' })] }),
+        factsOf({
+          attempts: [attempt('INDETERMINATE', { reason: 'timeout' })],
+          observations: [observation('ACCEPTANCE_PROVEN', { observed: 3 })],
+        }),
+        factsOf({
+          attempts: [attempt('INDETERMINATE', { reason: 'timeout' })],
+          observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
+        }),
+        // a disputed event of a message the provider is known to have accepted leaves no doubt about the effect
+        factsOf({
+          attempts: [attempt('ACCEPTED')],
+          conflicts: [conflict('DELIVERY_PROVEN', { observed: 4 })],
+          observations: [observation('DELIVERY_PROVEN', { observed: 3 })],
+        }),
+      ]) {
+        expect(yield* reasonsAndCapability(facts)).toEqual({ capability: null, unresolved: false });
+      }
+    }),
+  );
+});

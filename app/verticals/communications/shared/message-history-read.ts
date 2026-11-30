@@ -33,6 +33,14 @@ import {
  */
 export const MESSAGE_HISTORY_MAX_PAGE_SIZE = 50;
 
+/**
+ * The closed reason of a message whose external effect is still unknown, contradicted or disputed, and the capability that has
+ * to find out (#1660). Both are derived from the stored facts on every Read; neither is stored and neither authorizes anything.
+ */
+export const EFFECT_UNKNOWN_REASON_CODE = 'EFFECT_UNKNOWN_RECONCILIATION_REQUIRED';
+export const RECONCILIATION_CAPABILITY = 'MESSAGING_ADAPTER';
+const ResponsibleCapabilitySchema = Schema.Literal(RECONCILIATION_CAPABILITY);
+
 /** Closed marker every returned template pin carries: the revision is a preview, not proof of the sent text. */
 export const TEMPLATE_PREVIEW_MARKER = 'TEMPLATE_PREVIEW_NOT_EXACT_SENT_EMAIL';
 
@@ -141,6 +149,8 @@ export const MessageHistoryHeadlineSchema = Schema.Struct({
   providerAccepted: Schema.Boolean,
   /** Closed reasons of a suppression or of a held or stopped handoff, in the order they were recorded. */
   reasonCodes: Schema.Array(ClosedCodeSchema),
+  /** Present exactly while the effect is unresolved (`EFFECT_UNKNOWN_REASON_CODE` is then among the reasons). */
+  responsibleCapability: Schema.optionalKey(ResponsibleCapabilitySchema),
   status: HistoryStatusSchema,
 });
 

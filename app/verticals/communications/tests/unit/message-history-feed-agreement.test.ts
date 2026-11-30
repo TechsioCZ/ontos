@@ -132,8 +132,8 @@ describe('the history Read and the source outcome feed agree on every recovery f
           }),
         );
         expectAgreement(retrying, { attention: 'UNKNOWN', status: 'PROVIDER_SUBMITTED' });
-        // an earlier evaluation about the earlier attempt is superseded, in both
-        expect(retrying.item.headline.reasonCodes).toEqual([]);
+        // an earlier evaluation about the earlier attempt is superseded, in both; the Read names the open effect (#1660)
+        expect(retrying.item.headline.reasonCodes).toEqual(['EFFECT_UNKNOWN_RECONCILIATION_REQUIRED']);
         expect(retrying.outcome.reason).toBeUndefined();
       }),
   );

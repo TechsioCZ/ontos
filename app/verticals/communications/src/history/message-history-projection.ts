@@ -2,11 +2,13 @@ import { OntosModuleIdSchema } from '@app/core-runtime/modules/manifest';
 import { Array as EffectArray, Data, DateTime, Effect, Option, Order, Schema } from 'effect';
 
 import {
+  EFFECT_UNKNOWN_REASON_CODE,
   EndpointMaskSchema,
   HistoryChannelSchema,
   MessageHistoryItemSchema,
   MessageHistoryRequestItemSchema,
   MessageHistoryTimelineEntrySchema,
+  RECONCILIATION_CAPABILITY,
   TEMPLATE_PREVIEW_MARKER,
 } from '../../shared/message-history-read.ts';
 import type {
@@ -18,6 +20,7 @@ import type { TemplateScope, TemplateUseAudit } from '../../shared/template-revi
 import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { messageHeadlineOf } from '../domain/history/source-outcome.ts';
 import type { HistoryEntry } from '../domain/history/timeline.ts';
+import { isEffectUnresolved } from '../domain/history/unknown-effect.ts';
 import type { IntentHistoryRecord, RequestHistoryRecord } from '../services/message-history.service.ts';
 
 /**
@@ -38,7 +41,10 @@ const isClosedCode = (code: string) => CLOSED_CODE.test(code);
 
 const uniqueInOrder = (codes: readonly string[]) => EffectArray.dedupe(codes.filter(isClosedCode));
 
-/** The closed reasons in the order they were recorded; the concrete reason recovery left (#1403) is the last one. */
+/**
+ * The closed reasons in the order they were recorded, then the derived one of an unresolved effect (#1660); the concrete reason
+ * recovery left (#1403) is the last one.
+ */
 const reasonCodesOf = (intent: IntentHistoryRecord): readonly string[] => {
   const decided = intent.decisionReason === undefined ? [] : [intent.decisionReason];
   const stopped = intent.history.entries.flatMap((entry) =>
@@ -46,8 +52,9 @@ const reasonCodesOf = (intent: IntentHistoryRecord): readonly string[] => {
       ? entry.reasonCodes
       : [],
   );
+  const unresolved = isEffectUnresolved(intent.facts) ? [EFFECT_UNKNOWN_REASON_CODE] : [];
   const recovery = intent.history.summary.recovery === undefined ? [] : [intent.history.summary.recovery.code];
-  return uniqueInOrder([...decided, ...stopped, ...recovery]);
+  return uniqueInOrder([...decided, ...stopped, ...unresolved, ...recovery]);
 };
 
 const byRecordedAt = Order.mapInput(Order.Number, (entry: HistoryEntry) => entry.recordedAt.epochMilliseconds);
@@ -97,6 +104,7 @@ interface HeadlineDraft {
   readonly needsReconciliation: boolean;
   readonly providerAccepted: boolean;
   readonly reasonCodes: readonly string[];
+  responsibleCapability?: string;
   readonly status: string;
 }
 interface SourceDraft {
@@ -329,6 +337,9 @@ export const projectMessageHistoryItem = Effect.fn('Communications.projectMessag
   }
   if (options.templateUse !== undefined) {
     item.templateUse = templateUseOf(options.templateUse);
+  }
+  if (isEffectUnresolved(intent.facts)) {
+    item.headline.responsibleCapability = RECONCILIATION_CAPABILITY;
   }
   return yield* decodeItem(item);
 });

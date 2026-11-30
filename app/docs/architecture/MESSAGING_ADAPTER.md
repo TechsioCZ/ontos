@@ -649,8 +649,9 @@ What is not proven or not closed:
   broken configuration also triggers that continuation by itself. The #1616 specification names such a
   rule as a condition of every automatic Technical Retry. See the open confirmation above.
 - An unknown outcome stays unknown. No transport can look an outcome up, and a redelivery after a lost
-  answer completes without calling anything. Obtaining the evidence, an acceptance lost between the
-  call and its record, recovery limits and the unresolvable case belong to #1605 (#1657 to #1660).
+  answer calls nothing. The history shows such a message as unresolved; what the provider can and cannot
+  tell, and what happens then, is in [Resend](../integrations/resend.md). An acceptance lost between the
+  call and its record is recovered only by the provider's own later evidence.
 - End-to-end acceptance and live provider evidence belong to #1612 (#1678 to #1682). Not run.
 
 ### Open: the enrollment continuation sends the verification e-mail again
@@ -707,6 +708,6 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 | For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                            | none                          |
 | For a direct caller of the shared transport, a key or API key outside Latin-1 passes its checks: on Node no request is made and the outcome reads as unknown; on Workers the request is sent (the adapter refuses such a credential and builds an ASCII key) | none                          |
 | No provider callbacks, signature checks or event correlation                                                                                                                                                                                                 | #1651 to #1655                |
-| Nothing obtains evidence about an unknown outcome (no provider lookup or callback), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                                                  | #1622, #1651, #1657 to #1660  |
+| Nothing obtains evidence about an unknown outcome (no provider lookup or callback), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                                                  | #1622, #1651                  |
 | The neutral message has no attachment field                                                                                                                                                                                                                  | #1668 (later)                 |
 | No end-to-end proof of the composed path, and no live provider evidence                                                                                                                                                                                      | #1678 to #1682                |
