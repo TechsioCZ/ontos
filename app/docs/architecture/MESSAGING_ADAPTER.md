@@ -5,22 +5,24 @@ transport does and does not do, and the gaps that later D22 issues (#1598) close
 shared package is fixed by [ADR-0022](../../../docs/adr/0022-optional-provider-neutral-email-delivery.md);
 domain terms are in [the Communications context](../../../docs/contexts/communications/CONTEXT.md).
 
-**No production Communications message reaches a provider today.** The email transport exists and
-Communications is not composed with it. Nothing here is evidence of provider delivery.
+**No production Communications message reaches a provider today.** The email transport and the
+[Messaging Adapter](#the-messaging-adapter-1638-1641-1643-1649-1650) exist, and the production worker
+composes neither (#1619). Nothing here is evidence of provider delivery.
 
 ## The shared transport (#1613)
 
 `@app/email-delivery` (`packages/email-delivery`) is the one mailer D22 builds on. Do not add a second
 one beside it.
 
-| Public entry | Content                                                                                                                                                                      |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `./server`   | `EmailDeliveryService.send`, `EmailDeliveryMessage`, `EmailDeliveryReceipt` and the four tagged errors                                                                       |
-| `./resend`   | `ResendEmailDeliveryLive`, `ResendEmailDeliveryConfig`, the endpoint, the environment parser, its `Layer`, key schema and types, and `ResendEmailDeliveryConfigurationError` |
+| Public entry | Content                                                                                                                                                                                                                                       |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `./server`   | `EmailDeliveryService.send`, `EmailDeliveryMessage`, `EmailDeliveryReceipt` and the four tagged errors                                                                                                                                        |
+| `./resend`   | `ResendEmailDeliveryLive`, `makeResendEmailDelivery` (one transport for one configuration), `ResendEmailDeliveryConfig`, the endpoint, the environment parser, its `Layer`, key schema and types, and `ResendEmailDeliveryConfigurationError` |
 
-A message carries one recipient (`to`), `subject`, `text`, optional `html` and an optional
-`idempotencyKey`. The sender is configuration. There is no reply-to, header, tag, metadata or
-attachment field.
+A message carries one recipient (`to`), `subject`, `text`, optional `html`, an optional
+`idempotencyKey` and optional `tags`, sent as Resend `tags`. The transport does not check tag names or
+values; Resend allows ASCII letters, digits, `_` and `-`, up to 256 characters each. The sender is
+configuration. There is no reply-to, header, metadata or attachment field.
 
 Four things that must stay apart:
 
@@ -40,20 +42,23 @@ when the caller supplies one and is not a send approval.
 
 ### What `send` through Resend answers
 
-| Situation                                                     | Answer                                                    | Request made |
-| ------------------------------------------------------------- | --------------------------------------------------------- | ------------ |
-| Unusable API key, sender or endpoint                          | `EmailDeliveryUnavailable` `configuration`                | no           |
-| Invalid recipient, subject, body or idempotency key           | `EmailDeliveryInvalidMessage`                             | no           |
-| 2xx with an id of 1 to 256 characters                         | receipt                                                   | yes          |
-| 2xx whose body cannot be read or carries no usable id         | `EmailDeliveryAcceptanceIndeterminate` `response_invalid` | yes          |
-| Connection or transport failure                               | `EmailDeliveryAcceptanceIndeterminate` `transport`        | possibly     |
-| No complete answer within the timeout (10 seconds by default) | `EmailDeliveryAcceptanceIndeterminate` `timeout`          | possibly     |
-| 5xx                                                           | `EmailDeliveryUnavailable` `provider_unavailable`         | yes          |
-| A redirect, or any other status between 2xx and 4xx           | `EmailDeliveryAcceptanceIndeterminate` `response_invalid` | yes          |
-| 429                                                           | `EmailDeliveryRejected` `rate_limited`                    | yes          |
-| Any other 4xx                                                 | `EmailDeliveryRejected` `provider_rejected`               | yes          |
+| Situation                                                     | Answer                                                          | Request made |
+| ------------------------------------------------------------- | --------------------------------------------------------------- | ------------ |
+| Unusable API key, sender or endpoint                          | `EmailDeliveryUnavailable` `configuration`                      | no           |
+| Invalid recipient, subject, body or idempotency key           | `EmailDeliveryInvalidMessage`                                   | no           |
+| 2xx with an id of 1 to 256 characters                         | receipt                                                         | yes          |
+| 2xx whose body cannot be read or carries no usable id         | `EmailDeliveryAcceptanceIndeterminate` `response_invalid`       | yes          |
+| Connection or transport failure                               | `EmailDeliveryAcceptanceIndeterminate` `transport`              | possibly     |
+| No complete answer within the timeout (10 seconds by default) | `EmailDeliveryAcceptanceIndeterminate` `timeout`                | possibly     |
+| A redirect, or any other status below 400 that is not 2xx     | `EmailDeliveryAcceptanceIndeterminate` `response_invalid`       | yes          |
+| 400, 401, 403, 404, 405, 422                                  | `EmailDeliveryRejected` `provider_rejected`                     | yes          |
+| 429 (rate limit, daily or monthly quota)                      | `EmailDeliveryRejected` `rate_limited`                          | yes          |
+| **Every other 4xx and 5xx**, 408 and 409 included             | `EmailDeliveryUnavailable` `provider_unavailable` with `status` | yes          |
 
-The last row is too wide: it includes HTTP 408 and 409, which do not prove a refusal. See the gaps.
+Only the statuses Resend documents as refusals of a send are refusals
+([errors](https://resend.com/docs/api-reference/errors), read 2026-11-30). `provider_unavailable`
+proves nothing about acceptance: both 409 idempotency answers can exist beside an accepted original
+request. The classification is shared, so the Auth direct sender reads it too.
 
 A fetch based client never follows a redirect: after a 307 or 308 it would post the message a second
 time. The adapter controls the request it makes, not another `HttpClient` implementation or a wrapper
@@ -74,7 +79,8 @@ Proof: `packages/email-delivery/tests/unit`, and for redirects through the real 
     passes that credential): Auth hands them to Communications, which submits nothing today
     (`api/portal-auth/provider/communications-email-delivery.ts`). The route follows the credential
     (#1681).
-- Communications imports the package for types only. Its production composition asks Portal Auth's
+- The Messaging Adapter submits through it. Communications' own sources import it for types only. The
+  production composition of Communications asks Portal Auth's
   protected release, and its handoff is `unavailableMessageHandoffLayer`, which answers
   `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`
   (`verticals/communications/src/composition/owner-ports.ts`). Communications declares no registered
@@ -217,14 +223,115 @@ and `call-boundary-redelivery.test.ts`.
   process that is killed writes no line at all.
 - Released values (address, owner slots, owner-supplied values) are `Redacted`.
 
-An adapter still has to keep its own spans, logs and HTTP tracing free of the message: Communications
+An adapter has to keep its own spans, logs and HTTP tracing free of the message: Communications
 cannot clean what an adapter records before it answers. It also has to build its answer from the
 declared fields only (an absent one omitted, never a transport receipt spread into it), or every send
-reads as an unknown effect. Proof, with labelled doubles:
+reads as an unknown effect. Proof, with labelled doubles and the real adapter:
 `verticals/communications/tests/integration/protected-evidence-canary.test.ts` scans every
 Communications and Core table, every log line, every span and the process output, and
 `handoff-diagnostic-lines.test.ts` shows the lines of a lost or unreadable answer. Communications
 bounds no release, source or document call itself; each owner adapter has to.
+
+## The Messaging Adapter (#1638, #1641, #1643, #1649, #1650)
+
+`@app/messaging-adapter` (`packages/messaging-adapter`) is the submission half of the adapter, a library
+that only the Communications deployment composes. It depends on the published Communications contracts
+and the email transport, and has no database, owner call, queue, ledger or retry.
+
+| Public entry           | Content                                                                               |
+| ---------------------- | ------------------------------------------------------------------------------------- |
+| `./configuration`      | The three variable names and `resolveProviderConfiguration`, which never fails        |
+| `./transport`          | `makeMessagingTransport`: the `MessageTransport` (`bind`, then the handle's `submit`) |
+| `./provider-reference` | `providerReferenceOf`, the one mapping of a provider's id to a safe reference         |
+
+`verticals/communications/src/integrations/resend/resend-submission.service.ts` builds
+`resendMessageHandoffLayer` from the variables and the host's `HttpClient`. **No production process
+composes it** and no deployment declares the variables yet (#1619).
+
+### Configuration (#1638)
+
+Provider, account, environment, endpoint, credential and sender come from the deployment's variables
+only. Nothing of a request or message can add or override one. The shared package's `RESEND_*` variables
+are not read.
+
+- `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`: a JSON list of `{tenantId, accountRef, environment,
+  configurationRef, apiKey, from, endpoint?, sharedAccount?}`, one entry for each Tenant. `accountRef`
+  and `environment` are 1 to 64 of `A-Za-z0-9._-`; the endpoint is `https` without credentials; the API
+  key is visible ASCII.
+- `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`: `{ref, key}`, the key at least 32 characters
+  ([RFC 2104](https://www.rfc-editor.org/rfc/rfc2104#section-3): not shorter than the hash output).
+- `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS`: where set, every sender's `(tenantId, accountRef,
+  environment)` must be one of its entries; further entries are allowed.
+
+Two Tenants may use one `accountRef` only when both entries say `sharedAccount: true` and name the same
+environment. One API key under two account references is refused.
+
+| State                                                                 | Outcome, with no request                         | Log code                          |
+| --------------------------------------------------------------------- | ------------------------------------------------ | --------------------------------- |
+| Sender variable unset or empty                                        | `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`, final | none                              |
+| Sender list unreadable (any entry malformed or with an unknown field) | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_UNREADABLE`     |
+| Digest key missing, unreadable or short                               | the same, every Tenant                           | `CONTENT_DIGEST_KEY_UNUSABLE`     |
+| Webhook list set and unreadable                                       | the same, every Tenant                           | `PROVIDER_WEBHOOKS_UNREADABLE`    |
+| No entry of the Tenant                                                | the same, that Tenant                            | none                              |
+| Two entries of one Tenant                                             | the same, that Tenant                            | `PROVIDER_SENDER_AMBIGUOUS`       |
+| Account used by two Tenants without both saying so                    | the same, those Tenants                          | `PROVIDER_ACCOUNT_NOT_SHARED`     |
+| Credential, sender or endpoint the transport would not use            | the same, that Tenant                            | `PROVIDER_SENDER_UNUSABLE`        |
+| Sender without its webhook entry                                      | the same, that Tenant                            | `PROVIDER_SENDER_WITHOUT_WEBHOOK` |
+
+The codes are logged when the layer is built, with the variable's name only. `UNAVAILABLE` /
+`configuration` keeps the delivery redrivable (#1634), so a repaired configuration is used by a new
+attempt. There is no default sender and no fallback to another account or to the direct sender.
+
+### Binding, key and digest (#1641, #1643)
+
+`bind` does no I/O. Its binding is stored before the call (#1656): `providerKey`
+`resend:<accountRef>:<environment>`, the account, environment and `configurationRef`, the idempotency
+key and the content digest with the digest key's name. A rotated credential of the same account changes
+none of them. A changed account, environment or sender never rewrites a stored binding and sends
+nothing; later evidence is matched against the stored `providerKey` (`PROVIDER_MISMATCH`).
+
+- The idempotency key is `ontos-attempt-<attemptId>`, always sent. One attempt has one key; an
+  authorized retry is a new attempt with a new key.
+- The content digest is HMAC-SHA256 over a length-prefixed encoding of the provider key, sender,
+  recipient, subject, text, HTML, template revision and content digest, language, documents and tags.
+  It is keyed because a one-time code is short enough to guess from an unkeyed hash. It is stored in the
+  binding only. No code calls one attempt twice; a second binding of an attempt with another digest is
+  `BINDING_CONFLICT`.
+- The tags `ontos_tenant`, `ontos_intent` and `ontos_attempt` carry the three identities, so a later
+  provider event can name its attempt before any provider id is known (#1652).
+- **Resend limits** ([idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys),
+  read 2026-11-30): a key is kept for 24 hours and has at most 256 characters. The documentation states
+  no scope (team, account or domain) for a key; that stays unproven. The key is no send permission, and
+  its expiry proves nothing.
+
+`submit` accepts only the Tenant, intent and attempt it was bound for. A document that is not a link is
+refused at `bind` as `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`; nothing is dropped or converted.
+
+### Outcomes and references (#1649, #1650)
+
+| Transport answer                                  | Handoff outcome                                                      |
+| ------------------------------------------------- | -------------------------------------------------------------------- |
+| receipt                                           | `ACCEPTED` with `providerKey` and `providerRef`                      |
+| `EmailDeliveryInvalidMessage`                     | `MESSAGE_INVALID` with `PROVIDER_NOT_ASKED`                          |
+| `EmailDeliveryRejected`                           | `REJECTED` with its reason                                           |
+| `EmailDeliveryUnavailable` `configuration`        | `UNAVAILABLE` / `configuration`                                      |
+| `EmailDeliveryUnavailable` `provider_unavailable` | `UNAVAILABLE` / `provider_unavailable` with `providerStatus`         |
+| `EmailDeliveryAcceptanceIndeterminate`            | `INDETERMINATE` with its reason                                      |
+| a defect of the call                              | `INDETERMINATE` / `transport`, log code `PROVIDER_SUBMISSION_DEFECT` |
+
+A provider id that fits the published safe identity (at most 200 of `A-Za-z0-9._:-`, starting with a
+letter or digit) and does not start with `sha256:` is the `providerRef`. Any other id of 1 to 256
+characters becomes `sha256:<64 hex>` of exactly that id; nothing is cut or replaced. The raw id is not
+kept, so such a reference cannot be used to look a message up. A later event is correlated by passing
+its id through the same function.
+
+The provider call is made with the HTTP client's tracing off, because its span would record the URL and
+the request headers, the idempotency key among them.
+
+Proof, with fictional configuration and doubles for the provider's HTTP side (none of it is evidence of
+Resend): `packages/messaging-adapter/tests/unit`, and on native PostgreSQL
+`verticals/communications/tests/integration/messaging-adapter-submission.test.ts` and
+`protected-evidence-canary.test.ts`.
 
 ## What the demo dispatcher keeps to itself (#1615)
 
@@ -276,16 +383,17 @@ Two script tests (`pnpm test:scripts`, CI Repository Tooling gate):
   (dependencies, exports, scripts, no `bin`), its top level entries, its source modules, every
   imported name with the members taken from it, and the runtime globals the modules name. A database
   or queue client, an owner package, a planner or ledger module, `Effect.retry` or a forked loop,
-  `fetch`, a timer, a `Map` or a computed load fails it.
+  `fetch`, a timer, a `Map`, a computed load or a re-export of a package name fails it.
 - `scripts/tests/communications-core-absence.test.mts` pins who depends on the package (Commerce
-  Customer Context and Communications), that no other workspace package or script loads it by name or
-  path, and that production Communications sources import its types only. A real adapter has to change
-  this on purpose.
+  Customer Context, Communications and the Messaging Adapter), that no other workspace package or
+  script loads it by name or path, and that production Communications sources import its types only. It
+  pins the Messaging Adapter too: it depends on the published contracts and the email transport alone,
+  and only Communications depends on it.
 
 The limits: both read names, not behaviour. They do not see logic built from reviewed names (a loop,
 a recursion, a second request through the injected client's own methods, state in a plain object), a
-send built on another mail library or a bare HTTP call anywhere else, or a database function in a
-migration. Review judges those.
+specifier built at run time, a send built on another mail library or a bare HTTP call anywhere else, or
+a database function in a migration. Review judges those.
 
 ## SMTP and Cloudflare transports from the demo (#1614)
 
@@ -452,10 +560,7 @@ Proof, with doubles for the provider (none of it is provider evidence):
 
 What is not proven or not closed:
 
-- No adapter joins the two halves, so no test runs from a provider answer to the stored attempt.
-- **408 and 409 read as proven refusal today (#1649).** A 409 can mean that a request with the
-  same key already exists. No automatic retry follows (`provider_rejected` halts), but the history
-  shows a failure, and an Explicit Resend of a type that allows one would be admitted.
+- The adapter is not composed into production (#1619), so no production message is submitted.
 - Communications continues an intent whose attempts provably submitted nothing without any approved
   recovery rule (`verticals/communications/src/domain/recovery/retry-eligibility.ts`), and since #1634 a
   broken configuration also triggers that continuation by itself. The #1616 specification names such a
@@ -504,22 +609,19 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 
 ## Gaps and their owners
 
-| Gap                                                                                                                                                                         | Issue                         |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| No adapter translates transport answers into `MessageHandoffOutcome`; production composes the unavailable one                                                               | #1619, #1649                  |
-| The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                    | Product owner decision, #1605 |
-| Communications declares no registered workload call for the Auth release, so production releases and prepares nothing                                                       | #1618                         |
-| No process calls the observation ingest as the adapter workload, and no credential is set for it                                                                            | #1622                         |
-| One process-wide key, sender and endpoint; no tenant or account binding                                                                                                     | #1638                         |
-| A missing sender is reported as the configuration reason `api_key`                                                                                                          | #1638                         |
-| A key or API key with a character outside Latin-1 passes the checks. On Node no request is made and the outcome reads as unknown; on Workers the request is sent            | #1643, #1649                  |
-| The stored binding is not yet part of the message history                                                                                                                   | #1641                         |
-| No attempt-scoped idempotency key and no stored digest of what was sent                                                                                                     | #1643                         |
-| The Auth route follows the presence of the relay credential: no pinned route, no guard against a second send                                                                | #1681                         |
-| 408 and 409 are answered as a proven rejection                                                                                                                              | #1649                         |
-| Resend ids may be 256 free characters; `ProviderRef` allows 200 restricted ones                                                                                             | #1650                         |
-| No provider callbacks, signature checks or event correlation                                                                                                                | #1651 to #1655                |
-| Nothing obtains evidence about an unknown outcome (no provider lookup or callback), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none | #1622, #1651, #1657 to #1660  |
-| The neutral message has no tag or metadata field to correlate a provider event                                                                                              | #1643, #1652                  |
-| The neutral message has no attachment field                                                                                                                                 | #1666 to #1669 (#1668 later)  |
-| No end-to-end proof with a real adapter, and no live provider evidence                                                                                                      | #1678 to #1682                |
+| Gap                                                                                                                                                                                                                                                          | Issue                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
+| Production composes the unavailable handoff: the adapter is not wired and the deployment declares none of its variables                                                                                                                                      | #1619                         |
+| The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                                                                                                     | Product owner decision, #1605 |
+| Communications declares no registered workload call for the Auth release, so production releases and prepares nothing                                                                                                                                        | #1618                         |
+| No process calls the observation ingest as the adapter workload, and no credential is set for it                                                                                                                                                             | #1622                         |
+| The stored binding is not yet part of the message history Read                                                                                                                                                                                               | #1672                         |
+| A hashed provider reference cannot be used to look a message up, and Resend offers no lookup by key or tag                                                                                                                                                   | #1657                         |
+| Resend documents no scope of an idempotency key                                                                                                                                                                                                              | Provider evidence, not run    |
+| For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                            | none                          |
+| For a direct caller of the shared transport, a key or API key outside Latin-1 passes its checks: on Node no request is made and the outcome reads as unknown; on Workers the request is sent (the adapter refuses such a credential and builds an ASCII key) | none                          |
+| The Auth route follows the presence of the relay credential: no pinned route, no guard against a second send                                                                                                                                                 | #1681                         |
+| No provider callbacks, signature checks or event correlation                                                                                                                                                                                                 | #1651 to #1655                |
+| Nothing obtains evidence about an unknown outcome (no provider lookup or callback), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                                                  | #1622, #1651, #1657 to #1660  |
+| The neutral message has no attachment field                                                                                                                                                                                                                  | #1666 to #1669 (#1668 later)  |
+| No end-to-end proof of the composed path, and no live provider evidence                                                                                                                                                                                      | #1678 to #1682                |
