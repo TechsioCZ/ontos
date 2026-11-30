@@ -1414,10 +1414,12 @@ type Interruptible = <Value, Failure, Requirements>(
 ) => Effect.Effect<Value, Failure, Requirements>;
 
 /**
- * Phases 1b and 1c. Only the transaction that begins the attempt is split: its statements are `interruptible` and a
- * shutdown rolls them all back, but its COMMIT is not, and neither is the way from the commit to the caller. So a shutdown
- * that arrives while the begin commits is delivered only once the caller watches the call, never between a committed attempt
- * and that watch.
+ * Phases 1b and 1c. In the transaction that begins the attempt only `beginAttempt` is `interruptible`, and a shutdown there
+ * rolls it all back. The rest ignores a shutdown until it is through: the wait for a pooled connection (no deadline of its
+ * own), BEGIN, the statements Core runs to open the Tenant scope (isolation check, composition fence lock, authority read,
+ * scope settings, Tenant read), the COMMIT and the way from it to the caller. So those delay a shutdown; one that arrives
+ * while the begin commits is delivered only once the caller watches the call, never between a committed attempt and that
+ * watch.
  */
 const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* decideAndBegin(
   input: StepInput,

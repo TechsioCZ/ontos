@@ -137,6 +137,10 @@ asked for that slot and may not fill it.
 - The first answer pins the Asset and form with the attempt. A later answer that names another stops
   with `DOCUMENT_PIN_NOT_CURRENT`; it never repoints. A Technical Retry is a new evaluation: every
   owner is asked again and a new link is prepared.
+- A released value that is left out takes its whole paragraph with it. When the link slot stood
+  there, nothing is handed over or pinned and no attempt begins: the stop is
+  `DOCUMENT_LINK_SLOT_OMITTED` (unproven), evaluated again when something else triggers the step. A
+  link slot the revision requires stops earlier, as the renderer's `required_owner_slot_missing`.
 - No slot in the policy or in the pinned text is `DOCUMENT_FORM_UNSUPPORTED` (proven). An approval
   without a usable link is `DOCUMENT_OWNER_UNAVAILABLE` (unproven). One stopped document stops the
   whole message.
@@ -191,11 +195,16 @@ database clock. `submit` is bounded by the smaller of that and what is left of t
 The one worker whose begin committed is the only one that ever holds a `submit` handle for the
 attempt: only the insert answers `BEGUN`, the attempt id is the row's key, a row is never deleted and
 the handle exists in memory only. So when it fails or is shut down before it invoked `submit`, it
-records, best effort and in a new transaction, that it made no request. A shutdown during the begin
-transaction rolls it back while its statements run; once it commits, the shutdown is delivered only
-when the worker watches the call, so the committed attempt gets that record too. Acquiring the
-connection of that one transaction does not give way to a shutdown. A lost acknowledgement of the
-begin is different: that worker cannot tell whether the attempt is its own, so it records nothing.
+records, best effort and in a new transaction, that it made no request. A shutdown while the attempt
+is prepared and recorded rolls the whole begin transaction back. The rest of that transaction does
+not give way to a shutdown: the wait for its pooled connection, `BEGIN`, the statements Core runs to
+open the Tenant scope (isolation check, composition fence lock, authority read, scope settings,
+Tenant read) and the `COMMIT`. A shutdown that arrives before the attempt is prepared takes effect
+there and rolls back; one that arrives during the `COMMIT` is delivered only when the worker watches
+the call, so the committed attempt gets that record too. The server bounds each statement by its
+30 second `statement_timeout`; the wait for a free connection has no deadline of its own, and nothing
+on this side bounds a dead network. A lost acknowledgement of the begin is different: that worker
+cannot tell whether the attempt is its own, so it records nothing.
 
 | Case                                                                       | What happens                                                                                                |
 | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |

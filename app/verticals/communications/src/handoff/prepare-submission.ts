@@ -32,6 +32,7 @@ import type { SelectedLanguageDecision } from '../domain/language/vocabulary.ts'
 import type { BoundEndpoint, OriginalRecipientBinding } from '../domain/recipient/original-binding.ts';
 import type { RecoveryStopReason } from '../domain/recovery/vocabulary.ts';
 import type { TemplateRevisionRecord } from '../services/template-revision-port.service.ts';
+import { documentStopOf } from './document-disclosure-step.ts';
 import type { DocumentVerdict } from './document-disclosure-step.ts';
 import { storeUnavailable } from './handoff-errors.ts';
 
@@ -231,6 +232,11 @@ const preparedContentOf = ({
     return Result.fail(
       MISSING_VALUE.has(code) ? RELEASE_INCOMPLETE : { category: 'TEMPLATE_CONTENT', cause: code, proven: true },
     );
+  }
+  // a value left out takes its whole paragraph, so the link is looked for in the finished text, not in the pinned one
+  const reached = new Set(rendered.success.ownerSlots);
+  if (slotValues.some(({ slot }) => !reached.has(slot))) {
+    return Result.fail(documentStopOf('DOCUMENT_LINK_SLOT_OMITTED'));
   }
   const completed = fillOwnerSlots(
     rendered.success,

@@ -37,6 +37,8 @@ export const DocumentStopReasonSchema = Schema.Literals([
   'DOCUMENT_CLASSIFICATION_MISMATCH',
   // a link has no body slot to travel in: the policy names none, or the pinned text does not carry it
   'DOCUMENT_FORM_UNSUPPORTED',
+  // a released value was left out and took the paragraph of the link slot with it, so this attempt's text has no link
+  'DOCUMENT_LINK_SLOT_OMITTED',
   'DOCUMENT_MEDIA_UNAVAILABLE',
   'DOCUMENT_NOT_APPROVED_FOR_TYPE',
   'DOCUMENT_OWNER_FORBIDDEN',
@@ -48,8 +50,15 @@ export const DocumentStopReasonSchema = Schema.Literals([
 ]);
 export type DocumentStopReason = typeof DocumentStopReasonSchema.Type;
 
-/** A reason that only could not be established holds the document; every other one is proven and final for this decision. */
-const UNPROVEN = new Set<DocumentStopReason>(['DOCUMENT_MEDIA_UNAVAILABLE', 'DOCUMENT_OWNER_UNAVAILABLE']);
+/**
+ * A reason that only could not be established, or that rests on what an owner released this time, holds the document; every
+ * other one is proven and final for this decision.
+ */
+const UNPROVEN = new Set<DocumentStopReason>([
+  'DOCUMENT_LINK_SLOT_OMITTED',
+  'DOCUMENT_MEDIA_UNAVAILABLE',
+  'DOCUMENT_OWNER_UNAVAILABLE',
+]);
 export const stopIsProven = (reason: DocumentStopReason) => !UNPROVEN.has(reason);
 
 export type DocumentDisclosureCase = Data.TaggedEnum<{
