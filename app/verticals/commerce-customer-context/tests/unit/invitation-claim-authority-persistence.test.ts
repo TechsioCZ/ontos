@@ -173,6 +173,7 @@ it('declares only the governed invitation-proof owner routines with exact scope 
   expect(invitationClaimProofRoutineAllowlist.map(({ name, routineKey }) => [name, routineKey])).toEqual([
     ['register_invitation_claim_proof', 'counterparty-invitation-proof.register'],
     ['stage_invitation_claim_proof_delivery', 'counterparty-invitation-proof.stage-delivery'],
+    ['read_invitation_proof_release', 'counterparty-invitation-proof.read-release'],
     ['redeem_invitation_claim_secret', 'counterparty-invitation-proof.redeem'],
     ['consume_invitation_claim_proof', 'counterparty-invitation-proof.consume'],
     ['verify_invitation_claim_authority', 'counterparty-invitation-proof.verify-claim-authority'],

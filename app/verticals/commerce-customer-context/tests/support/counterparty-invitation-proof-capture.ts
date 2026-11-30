@@ -1,7 +1,10 @@
 import { Effect, Layer, Redacted } from 'effect';
 
 import { CounterpartyInvitationProofSealer } from '../../shared/domain/invitation-proof-sealer.ts';
-import type { CounterpartyInvitationProofSealerService } from '../../shared/domain/invitation-proof-sealer.ts';
+import type {
+  CounterpartyInvitationProofSealBinding,
+  CounterpartyInvitationProofSealerService,
+} from '../../shared/domain/invitation-proof-sealer.ts';
 import { invitationProofSealerLayer, testInvitationSealSecret } from './invitation-proof-sealer.fixture.ts';
 
 /**
@@ -13,6 +16,8 @@ import { invitationProofSealerLayer, testInvitationSealSecret } from './invitati
  */
 
 interface CapturedCounterpartyInvitationProof {
+  /** What the owner sealed the proof as. */
+  readonly binding: CounterpartyInvitationProofSealBinding;
   readonly claimProofReference: string;
   readonly deliveryReference: string;
   readonly invitationId: string;
@@ -37,6 +42,7 @@ const noting = (
     Effect.tap(sealer.seal(binding, rawProof), () =>
       Effect.sync(() =>
         staged.push({
+          binding,
           claimProofReference: binding.proofReference,
           deliveryReference: binding.deliveryReference,
           invitationId: binding.invitationId,

@@ -11,6 +11,7 @@ import type { CommerceAuthSha256 } from '../portal-auth/sha256.ts';
 import type { SecureRandom } from 'effect/crypto';
 
 import type {
+  AccessInstant,
   CounterpartyPermissionScope,
   CounterpartyRef,
   PrincipalRef,
@@ -28,7 +29,10 @@ import type {
   CounterpartyInvitationProofLifecycleService,
   CounterpartyInvitationProofRegistrationInput,
 } from '../../shared/domain/invitation-proof-lifecycle.ts';
-import { InvitationClaimProofReferenceSchema } from '../../shared/domain/invitation-contract.ts';
+import {
+  CounterpartyAccessInvitationDeliveryMethodSchema,
+  InvitationClaimProofReferenceSchema,
+} from '../../shared/domain/invitation-contract.ts';
 import type { VerifiedInvitationClaimAttestation } from '../../shared/domain/invitation-contract.ts';
 import { CounterpartyPermissionCodeSchema } from '../../shared/domain/permission-catalog.ts';
 
@@ -123,6 +127,52 @@ const stageDeliveryRoutine = defineScopedRoutine({
   routineKey: 'counterparty-invitation-proof.stage-delivery',
   schema: 'commerce_customer_context',
 });
+
+/* oxlint-disable effect-native/no-nullable-schema-field -- The routine projects SQL NULL for every fact of a proof it does not find releasable, and none of them may be presented then. */
+const ReleaseRowSchema = Schema.Struct({
+  delivery_method: Schema.NullOr(CounterpartyAccessInvitationDeliveryMethodSchema),
+  delivery_reference: nullableText,
+  expires_at: Schema.NullOr(timestamp),
+  inviter_principal_id: nullableText,
+  sealed_delivery_material: nullableText,
+  verdict: Schema.Literals([
+    'BINDING_MISMATCH',
+    'CLAIMED',
+    'EXPIRED',
+    'RELEASABLE',
+    'REVOKED',
+    'SUPERSEDED',
+    'UNCONFIRMED',
+  ]),
+});
+/* oxlint-enable effect-native/no-nullable-schema-field */
+
+/** The owner's read-only judgement of one exact, committed invitation proof (#1662). It writes and locks nothing. */
+const readProofReleaseRoutine = defineScopedRoutine({
+  name: 'read_invitation_proof_release',
+  ownerModuleKey,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'text' },
+    { nullable: true, source: 'input', type: 'text' },
+  ],
+  resultSchema: ReleaseRowSchema,
+  routineKey: 'counterparty-invitation-proof.read-release',
+  schema: 'commerce_customer_context',
+});
+
+/** The exact invitation operation a release is asked about. Anything that differs from the stored row is refused. */
+export interface CounterpartyInvitationReleaseSubject {
+  readonly counterpartyResourceId: string;
+  readonly invitationId: string;
+  readonly issueActionInvocationId: string;
+  readonly proofReference: string;
+  readonly storefrontResourceId: string | null;
+}
 
 const RedemptionRowSchema = Schema.Struct({
   counterparty_resource_id: Schema.String,
@@ -242,6 +292,63 @@ const permissionScope = (storefrontResourceId: string | null): CounterpartyPermi
     : { kind: 'storefront', storefrontKey: storefrontResourceId };
 
 const instant = (value: Date | string): string => (Schema.is(Schema.String)(value) ? value : value.toISOString());
+
+type ReleaseRow = typeof ReleaseRowSchema.Type;
+type ProofReleaseRow =
+  | { readonly verdict: Exclude<ReleaseRow['verdict'], 'RELEASABLE'> }
+  | {
+      readonly deliveryMethod: NonNullable<ReleaseRow['delivery_method']>;
+      readonly deliveryReference: string;
+      readonly expiresAt: AccessInstant;
+      readonly inviterPrincipalId: string;
+      readonly sealed: string;
+      readonly verdict: 'RELEASABLE';
+    };
+
+/** A releasable row names all of its facts; one that does not is an owner that cannot answer, never a refusal. */
+const proofReleaseOf = (row: ReleaseRow | undefined): Effect.Effect<ProofReleaseRow, CounterpartyAccessUnavailable> => {
+  if (row === undefined) {
+    return Effect.fail(unavailable());
+  }
+  const { verdict } = row;
+  if (verdict !== 'RELEASABLE') {
+    return Effect.succeed({ verdict });
+  }
+  if (
+    row.delivery_method === null ||
+    row.delivery_reference === null ||
+    row.expires_at === null ||
+    row.inviter_principal_id === null ||
+    row.sealed_delivery_material === null
+  ) {
+    return Effect.fail(unavailable());
+  }
+  return Effect.succeed({
+    deliveryMethod: row.delivery_method,
+    deliveryReference: row.delivery_reference,
+    expiresAt: instant(row.expires_at),
+    inviterPrincipalId: row.inviter_principal_id,
+    sealed: row.sealed_delivery_material,
+    verdict,
+  });
+};
+
+export const readInvitationProofRelease = (
+  transaction: InvitationClaimScopedRoutineInvoker,
+  subject: CounterpartyInvitationReleaseSubject,
+) =>
+  transaction
+    .invoke(readProofReleaseRoutine, [
+      subject.invitationId,
+      subject.proofReference,
+      subject.issueActionInvocationId,
+      subject.counterpartyResourceId,
+      subject.storefrontResourceId,
+    ])
+    .pipe(
+      Effect.mapError(routineFailure),
+      Effect.flatMap(([row]) => proofReleaseOf(row)),
+    );
 
 const counterpartyRef = (tenantId: string, resourceId: string): CounterpartyRef => ({
   moduleId: 'party.registry',
@@ -668,6 +775,7 @@ export const counterpartyInvitationClaimRedemptionForTransaction = (
 export const invitationClaimProofRoutineAllowlist = Object.freeze([
   registerProofRoutine,
   stageDeliveryRoutine,
+  readProofReleaseRoutine,
   redeemProofRoutine,
   consumeProofRoutine,
   verifyInvitationClaimAuthorityRoutine,

@@ -63,6 +63,7 @@ import {
   counterpartyAccessPortForOwnerTransaction,
 } from '../../src/persistence/access-persistence.ts';
 import type { CounterpartyAccessScopedRoutineInvoker } from '../../src/persistence/access-persistence.ts';
+import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
 import type { EnrollmentAcceptanceFixture } from './enrollment-acceptance-fixture.ts';
 import type { CapturingCounterpartyInvitationProofSealer } from './counterparty-invitation-proof-capture.ts';
 import { seedCounterpartyInvitationCoreRealm } from './counterparty-invitation-core-realm.ts';
@@ -300,7 +301,7 @@ class InvitationOwnerDatabase extends Context.Service<
  * exactly as a governed operation installs them — the same seam `counterpartyAccessServicesForTransaction`
  * is handed in production, so every routine the invitation owner calls is the deployed one.
  */
-const counterpartyAccessOwnerRun = Effect.fnUntraced(function* counterpartyAccessOwnerRun(
+export const counterpartyAccessOwnerRun = Effect.fnUntraced(function* counterpartyAccessOwnerRun(
   realm: CounterpartyInvitationRealm,
 ) {
   const connections = yield* loadDatabaseConnectionPair();
@@ -355,25 +356,38 @@ interface IssuedCounterpartyInvitation {
   readonly secret: string;
 }
 
-/**
- * One real Counterparty Access invitation, created through the owner port the governed
- * `create-counterparty-access-invitation` Action calls, with the deployment's fail-closed proof
- * delivery replaced by the capturing one so the recipient's copy of the secret is observable.
- */
 /** Creating an invitation grants nobody anything, so its owner transaction never writes portal access. */
 const issuancePortalAccess = {
   grant: () => Effect.die('Creating an invitation writes no portal access'),
   revoke: () => Effect.die('Creating an invitation writes no portal access'),
 };
 
-export const issueCounterpartyAccessInvitation = Effect.fnUntraced(function* issueCounterpartyAccessInvitation(
+/** The inviting administrator's own request, as the governed Actions hand it to the owner port. */
+export const counterpartyInvitationOwnerRequest = (realm: CounterpartyInvitationRealm) => ({
+  actor: Schema.decodeUnknownSync(PrincipalRefSchema)({
+    principalId: realm.inviterPrincipalId,
+    tenantId: realm.tenantId,
+  }),
+  counterpartyRef: Schema.decodeUnknownSync(CounterpartyRefSchema)({
+    moduleId: 'party.registry',
+    resourceId: realm.counterpartyResourceId,
+    resourceType: 'party.registry.counterparty',
+    tenantId: realm.tenantId,
+  }),
+  legalEntityId: realm.legalEntityId,
+  scope: { kind: 'counterparty' as const },
+});
+
+/**
+ * One operation of the owner port the governed invitation Actions call, on the given owner transaction, with the given
+ * proof sealer.
+ */
+export const withCounterpartyAccessPort = <Value, Failure>(
   realm: CounterpartyInvitationRealm,
-  capture: CapturingCounterpartyInvitationProofSealer,
-  deliveryReference: string,
-  intendedPermissions: readonly [CounterpartyPermissionCode, ...CounterpartyPermissionCode[]] = [
-    COUNTERPARTY_INVITATION_PERMISSION,
-  ],
-) {
+  transaction: CounterpartyAccessScopedRoutineInvoker,
+  sealer: CapturingCounterpartyInvitationProofSealer['live'],
+  operation: (port: CounterpartyAccessPortService) => Effect.Effect<Value, Failure>,
+) => {
   const scope = {
     ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
       authBindingId: randomUUID(),
@@ -385,46 +399,47 @@ export const issueCounterpartyAccessInvitation = Effect.fnUntraced(function* iss
     correlationId: `counterparty-invitation-issue-${randomUUID()}`,
     legalEntityId: realm.legalEntityId,
   };
-  const counterpartyRef = Schema.decodeUnknownSync(CounterpartyRefSchema)({
-    moduleId: 'party.registry',
-    resourceId: realm.counterpartyResourceId,
-    resourceType: 'party.registry.counterparty',
-    tenantId: realm.tenantId,
-  });
-  const actor = Schema.decodeUnknownSync(PrincipalRefSchema)({
-    principalId: realm.inviterPrincipalId,
-    tenantId: realm.tenantId,
-  });
+  return counterpartyAccessPortForOwnerTransaction(transaction, scope, issuancePortalAccess).pipe(
+    Effect.flatMap(operation),
+    Effect.provide(
+      Layer.mergeAll(
+        sealer,
+        commercePortalAuthPlatformCryptoLive,
+        Layer.succeed(ContextAccess, openContextAccess),
+        Layer.succeed(PrincipalEligibility, eligiblePrincipals),
+      ),
+    ),
+  );
+};
+
+/**
+ * One real Counterparty Access invitation, created through the owner port the governed
+ * `create-counterparty-access-invitation` Action calls, with the real sealer under a test secret wrapped so that the
+ * recipient's copy of the secret is observable.
+ */
+export const issueCounterpartyAccessInvitation = Effect.fnUntraced(function* issueCounterpartyAccessInvitation(
+  realm: CounterpartyInvitationRealm,
+  capture: CapturingCounterpartyInvitationProofSealer,
+  deliveryReference: string,
+  intendedPermissions: readonly [CounterpartyPermissionCode, ...CounterpartyPermissionCode[]] = [
+    COUNTERPARTY_INVITATION_PERMISSION,
+  ],
+) {
   const before = capture.staged.length;
   const owner = yield* counterpartyAccessOwnerRun(realm);
-  const { run } = owner;
   const expiresAt = Schema.decodeUnknownSync(AccessInstantSchema)(yield* owner.expiryInOneDay);
-  const created = yield* run((transaction) =>
-    counterpartyAccessPortForOwnerTransaction(transaction, scope, issuancePortalAccess).pipe(
-      Effect.flatMap((port) =>
-        port.createInvitation({
-          actionInvocationId: randomUUID(),
-          actor,
-          counterpartyRef,
-          deliveryMethod: 'VERIFIED_CONTACT_POINT',
-          deliveryReference,
-          expiresAt,
-          intendedPermissions,
-          legalEntityId: realm.legalEntityId,
-          reason: 'Counterparty invitation enrollment acceptance',
-          scope: { kind: 'counterparty' },
-        }),
-      ),
-      Effect.provide(
-        Layer.mergeAll(
-          capture.live,
-          commercePortalAuthPlatformCryptoLive,
-          Layer.succeed(ContextAccess, openContextAccess),
-          Layer.succeed(PrincipalEligibility, eligiblePrincipals),
-        ),
-      ),
-      Effect.orDie,
-    ),
+  const created = yield* owner.run((transaction) =>
+    withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
+      port.createInvitation({
+        ...counterpartyInvitationOwnerRequest(realm),
+        actionInvocationId: randomUUID(),
+        deliveryMethod: 'VERIFIED_CONTACT_POINT',
+        deliveryReference,
+        expiresAt,
+        intendedPermissions,
+        reason: 'Counterparty invitation enrollment acceptance',
+      }),
+    ).pipe(Effect.orDie),
   );
   const staged = capture.staged.at(-1);
   if (created.outcome !== 'CREATED' || staged === undefined || capture.staged.length !== before + 1) {
