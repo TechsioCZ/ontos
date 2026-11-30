@@ -3,6 +3,7 @@ import type { ContentLink, ContentLinkTarget, Spans } from '@app/content-contrac
 import {
   attributionSubjects,
   blockSubjects,
+  blockSubjectsIn,
   documentTitleSubjects,
   tableColumnSubjects,
   tableRowSubjects,
@@ -119,11 +120,6 @@ const judging = (judgements: LinkJudgements) => {
       );
     },
     heading: (block: BlockOf<'heading'>) => ({ ...block, subjects: blockSubjects(block) }),
-    mediaPlacement: (block: BlockOf<'mediaPlacement'>) => {
-      const { caption, summary, transcript, ...placement } = block;
-      const captioned = stating({ ...placement, subjects: blockSubjects(block) }, 'caption', caption, spans);
-      return stating(stating(captioned, 'summary', summary, spans), 'transcript', transcript, spans);
-    },
     paragraph: (block: BlockOf<'paragraph'>) => ({
       ...block,
       spans: spans(block.spans),
@@ -150,6 +146,16 @@ const judging = (judgements: LinkJudgements) => {
     },
   };
 
+  /** A placement is read among the blocks of its revision: the data it shows can be another block of it. */
+  const mediaPlacement = (blocks: readonly Block[]) => {
+    const subjectsOf = blockSubjectsIn(blocks);
+    return (block: BlockOf<'mediaPlacement'>) => {
+      const { caption, summary, transcript, ...placement } = block;
+      const captioned = stating({ ...placement, subjects: subjectsOf(block) }, 'caption', caption, spans);
+      return stating(stating(captioned, 'summary', summary, spans), 'transcript', transcript, spans);
+    };
+  };
+
   /** The blocks only a page of their own kind holds. */
   const own = {
     banner: (block: BlockOf<'banner'>) => {
@@ -173,7 +179,7 @@ const judging = (judgements: LinkJudgements) => {
     },
   };
 
-  return { attribution, general, own };
+  return { attribution, general, mediaPlacement, own };
 };
 
 type Judge = ReturnType<typeof judging>;
@@ -189,7 +195,7 @@ export const contentReference = <Type extends string>(resourceType: Type, resour
 const noBlock = () => null;
 
 /** A block of a named block; null for one a named block cannot hold. */
-const namedBlockPart = ({ general }: Judge) =>
+const namedBlockPart = ({ general, mediaPlacement }: Judge, blocks: readonly Block[]) =>
   Match.type<Block>().pipe(
     Match.discriminatorsExhaustive('type')({
       ...general,
@@ -197,6 +203,7 @@ const namedBlockPart = ({ general }: Judge) =>
       blockReference: noBlock,
       collectionItem: noBlock,
       marketing: noBlock,
+      mediaPlacement: mediaPlacement(blocks),
     }),
   );
 
@@ -206,7 +213,7 @@ const slotContent = (variant: PlacedBlockVariant, judge: Judge, tenantId: string
     return { reason: variant.reason, status: 'UNAVAILABLE' as const };
   }
   const { attribution, blocks, title } = variant.document;
-  const project = namedBlockPart(judge);
+  const project = namedBlockPart(judge, blocks);
   const parts = blocks.flatMap((block) => {
     const part = project(block);
     return part === null ? [] : [part];
@@ -241,12 +248,13 @@ const slotOf = ({ placed, tenantId }: Projection, judge: Judge, block: BlockOf<'
       };
 };
 
-const pageBlock = (projection: Projection, judge: Judge) =>
+const pageBlock = (projection: Projection, judge: Judge, blocks: readonly Block[]) =>
   Match.type<Block>().pipe(
     Match.discriminatorsExhaustive('type')({
       ...judge.general,
       ...judge.own,
       blockReference: (block: BlockOf<'blockReference'>) => slotOf(projection, judge, block),
+      mediaPlacement: judge.mediaPlacement(blocks),
     }),
   );
 
@@ -266,7 +274,7 @@ const publicSeo = ({ entries: stored, publisher }: NonNullable<ContentDocument['
 export const publicDocument = (document: ContentDocument, projection: Projection) => {
   const { attribution, blocks, legal, seo, title } = document;
   const judge = judging(projection.judgements);
-  const project = pageBlock(projection, judge);
+  const project = pageBlock(projection, judge, blocks);
   return Option.all(blocks.map((block) => Option.fromNullOr(project(block)))).pipe(
     Option.map((published) => {
       // Every Catalog reference of the answer, the subjects as much as the links, is the stored one only.

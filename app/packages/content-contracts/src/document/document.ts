@@ -6,7 +6,7 @@ import { SubjectsSchema } from './block-base.ts';
 import { ContentBlockSchema, SourceSchema } from './block.ts';
 import { LegalContextSchema } from './legal.ts';
 import { publisherFields, seoEntryFields, seoFields } from './seo.ts';
-import { blockTargets, sourceTargets } from './traversal.ts';
+import { blockTargets, dataBlockIdOf, sourceTargets } from './traversal.ts';
 
 /**
  * The shape a stored revision document was written in. Revisions are never rewritten, so a later change of the rules
@@ -17,6 +17,7 @@ export const DOCUMENT_MAX_BYTES = 512 * 1024;
 const MAXIMUM_LINKS = 200;
 const MAXIMUM_BLOCK_REFERENCES = 20;
 const MAXIMUM_CONTENT_TARGETS = 50;
+const MAXIMUM_DATA_PLACEMENTS = 20;
 
 export const SeoSchema = Schema.Struct(
   seoFields(
@@ -48,14 +49,20 @@ const utf8 = new TextEncoder();
 const hasUniqueBlockIds = ({ blocks }: DocumentStruct): boolean =>
   new Set(blocks.map((block) => block.blockId)).size === blocks.length;
 
+/**
+ * The data an image shows is written in this revision and is not itself shown from data: its products are then known
+ * from the revision alone, without following a placed block or a chain.
+ */
 const hasResolvableDataBlocks = ({ blocks }: DocumentStruct): boolean => {
-  const blockIds = new Set(blocks.map((block) => block.blockId));
-  return blocks.every(
-    (block) =>
-      block.type !== 'mediaPlacement' ||
-      block.dataBlockId === undefined ||
-      (block.dataBlockId !== block.blockId && blockIds.has(block.dataBlockId)),
-  );
+  const byId = new Map(blocks.map((block) => [block.blockId, block]));
+  return blocks.every((block) => {
+    const dataBlockId = dataBlockIdOf(block);
+    if (dataBlockId === undefined) {
+      return true;
+    }
+    const data = byId.get(dataBlockId);
+    return data !== undefined && data !== block && data.type !== 'blockReference' && dataBlockIdOf(data) === undefined;
+  });
 };
 
 const hasBoundedLinks = ({ attribution, blocks }: DocumentStruct): boolean => {
@@ -76,7 +83,14 @@ const fitsStorage = (document: DocumentStruct): boolean =>
 export const ContentDocumentSchema = DocumentStructSchema.check(
   Schema.makeFilter((document) => hasUniqueBlockIds(document) || 'Block ids must be unique'),
   Schema.makeFilter(
-    (document) => hasResolvableDataBlocks(document) || 'A data block must be another block of this revision',
+    (document) =>
+      hasResolvableDataBlocks(document) ||
+      'A data block must be another block of this revision that holds its data itself',
+  ),
+  Schema.makeFilter(
+    ({ blocks }) =>
+      blocks.filter((block) => dataBlockIdOf(block) !== undefined).length <= MAXIMUM_DATA_PLACEMENTS ||
+      `A document holds at most ${MAXIMUM_DATA_PLACEMENTS} placements naming a data block`,
   ),
   Schema.makeFilter(
     (document) =>

@@ -9,10 +9,12 @@ import { contentDocumentKindIssues } from '../../src/document/kind-rules.ts';
 import {
   attributionSubjects,
   blockSubjects,
+  blockSubjectsIn,
   tableColumnSubjects,
   tableRowSubjects,
 } from '../../src/document/subjects.ts';
 import {
+  assetRef,
   document,
   fullDocument,
   otherTenantId,
@@ -25,6 +27,12 @@ import {
 } from '../support/document.fixture.ts';
 
 const decode = Schema.decodeUnknownSync(ContentDocumentSchema, { onExcessProperty: 'error' });
+
+const placement = (subject: number) => ({
+  assetRef: assetRef(),
+  subjects: [productRef(subject)],
+  type: 'mediaPlacement',
+});
 
 describe('kind rules', () => {
   const GENERAL = [
@@ -208,6 +216,47 @@ describe('subjects of each unit', () => {
   it('adds the products of attribution sources to the attribution', () => {
     expect(ids(attributionSubjects(full.attribution))).toEqual([41, 40]);
     expect(attributionSubjects(decode(document()).attribution)).toEqual([]);
+  });
+
+  it('gives an image that shows the data of a table every product of that table, its rows and its columns', () => {
+    const { blocks } = decode(
+      document(
+        {
+          blockId: 'data',
+          caption: [linkTo(toProduct(1))],
+          columns: [{ header: 'Thermos A', key: 'a', subject: productRef(2) }],
+          rows: [
+            { cells: { a: [linkTo(toProduct(3))] }, label: 'Heat', rowId: 'heat', subject: productRef(4) },
+            { cells: { a: [words('0.5')] }, label: 'Volume', rowId: 'volume' },
+          ],
+          type: 'comparisonTable',
+        },
+        { ...placement(5), blockId: 'chart', dataBlockId: 'data' },
+        { ...placement(6), blockId: 'photo' },
+      ),
+    );
+    const subjectsOf = blockSubjectsIn(blocks);
+
+    // The image cannot be shown in part, so none of the table's separable products may be left out of it.
+    expect(blocks.map((candidate) => ids(subjectsOf(candidate)).toSorted((a, b) => a - b))).toEqual([
+      [1],
+      [1, 2, 3, 4, 5],
+      [6],
+    ]);
+  });
+
+  it('gives an image that shows the data of another block the products of that block', () => {
+    const { blocks } = decode(
+      document(
+        { ...paragraph('findings', linkTo(toProduct(1))), subjects: [productRef(2)] },
+        { assetRef: assetRef(), blockId: 'chart', dataBlockId: 'findings', type: 'mediaPlacement' },
+      ),
+    );
+
+    expect(blocks.map((candidate) => ids(blockSubjectsIn(blocks)(candidate)))).toEqual([
+      [2, 1],
+      [2, 1],
+    ]);
   });
 
   it('names a product once however often a unit mentions it', () => {

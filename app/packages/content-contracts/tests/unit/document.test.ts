@@ -223,6 +223,13 @@ const placement = <Overrides>(overrides: Overrides) => ({
   ...overrides,
 });
 
+/** This many images of the same paragraph's data. */
+const charts = (count: number) =>
+  document(
+    paragraph('p'),
+    ...Array.from({ length: count }, (_ignored, index) => placement({ blockId: `chart-${index}`, dataBlockId: 'p' })),
+  );
+
 describe('identities within one revision', () => {
   it.each([
     ['a repeated block id', [paragraph('p'), paragraph('p')]],
@@ -253,10 +260,26 @@ describe('identities within one revision', () => {
     ['a cell of no column', [table({ rows: [{ cells: { b: [words('1')] }, label: 'L', rowId: 'r' }] })]],
     ['a data block that does not exist', [placement({ dataBlockId: 'nowhere' })]],
     ['a placement naming itself as its data', [placement({ dataBlockId: 'm' })]],
+    [
+      'a placed named block as data, whose products this revision does not hold',
+      [
+        placement({ dataBlockId: 'shared' }),
+        { blockId: 'shared', blockVariantRef: blockVariantRef(), type: 'blockReference' },
+      ],
+    ],
+    [
+      'data that is itself shown from data',
+      [placement({ dataBlockId: 'n' }), placement({ blockId: 'n', dataBlockId: 'p' }), paragraph('p')],
+    ],
     ['alt text on a decorative image', [placement({ alt: 'x', decorative: true })]],
     ['a decorative mark of false', [placement({ decorative: false })]],
   ])('refuses %s', (_name, blocks) => {
     expect(accepts(document(...blocks))).toBe(false);
+  });
+
+  it("bounds the placements showing the data of another block at 20, each repeating that data's products", () => {
+    expect(accepts(charts(20))).toBe(true);
+    expect(accepts(charts(21))).toBe(false);
   });
 
   it('accepts a placement with alt text, a decorative one, or neither', () => {

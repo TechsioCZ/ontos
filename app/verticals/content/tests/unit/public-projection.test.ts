@@ -189,6 +189,26 @@ describe('the public form of a published revision', () => {
     expect(blocksOf(document(stored))[0]).toEqual({ ...stored, subjects: [] });
   });
 
+  it("binds an image of table data to the table's products, on the page and inside a placed block", () => {
+    const charted = [
+      {
+        blockId: 'data',
+        columns: [{ header: 'Thermos A', key: 'a', subject: productRef(1) }],
+        rows: [{ cells: {}, label: 'Heat', rowId: 'heat', subject: productRef(2) }],
+        type: 'comparisonTable',
+      },
+      { assetRef: assetRef(22), blockId: 'chart', dataBlockId: 'data', type: 'mediaPlacement' },
+    ];
+    const chart = { ...charted[1], subjects: [productRef(2), productRef(1)] };
+    const placed = placedAs(uuid(5), published(document(...charted)));
+
+    expect(blocksOf(document(...charted))[1]).toEqual(chart);
+    const [slot] = blocksOf(document(placement), everythingUsable, placed);
+    expect(slot?.type === 'blockReference' && slot.content.status === 'PUBLISHED' && slot.content.blocks[1]).toEqual(
+      chart,
+    );
+  });
+
   it('puts the published wording of a placed block, with its title, into its slot', () => {
     const inner = {
       attribution: { author: 'B. Author' },

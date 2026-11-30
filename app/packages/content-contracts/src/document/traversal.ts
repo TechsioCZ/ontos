@@ -6,6 +6,10 @@ import type { ContentLinkTarget, Spans } from './inline.ts';
 const spanTargets = (spans: Spans | undefined): readonly ContentLinkTarget[] =>
   (spans ?? []).flatMap((span) => (span.type === 'link' ? [span.link.target] : []));
 
+/** The block of the revision whose data a placement shows; no other block names one. */
+export const dataBlockIdOf = (block: ContentBlock): string | undefined =>
+  block.type === 'mediaPlacement' ? block.dataBlockId : undefined;
+
 export const sourceTargets = (source: ContentSource | undefined): readonly ContentLinkTarget[] =>
   source?.link === undefined ? [] : [source.link.target];
 
