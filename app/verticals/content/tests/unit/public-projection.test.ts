@@ -177,6 +177,15 @@ describe('the public form of a published revision', () => {
     });
   });
 
+  it('keeps which products the title of a placed block is about', () => {
+    const subject = productRef();
+    const inner = { blocks: [paragraph('inner')], title: 'Doprava', titleSubjects: [subject] };
+
+    expect(blocksOf(document(placement), nothingUsable, placedAs(uuid(5), published(inner)))).toMatchObject([
+      { content: { titleSubjects: [subject] } },
+    ]);
+  });
+
   it.each(['NOT_PUBLISHED', 'WITHDRAWN'] as const)('keeps the page and says a placed block is %s', (reason) => {
     const gone = placedAs(uuid(5), { contentId: uuid(70), reason, state: 'UNAVAILABLE' });
     const blocks = blocksOf(document(paragraph('before'), placement), everythingUsable, gone);

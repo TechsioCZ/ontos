@@ -1,6 +1,6 @@
 import { ContentDocumentSchema } from '@app/content-contracts/document';
 import { ContentIdSchema } from '@app/content-contracts/identity';
-import { ReadHandlerUnavailable } from '@app/core-runtime';
+import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
@@ -13,12 +13,14 @@ import {
   words,
 } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
-import { answerPublishedContentSet } from '../../src/api/published-content-set.read.ts';
+import { contentChangesRead } from '../../src/api/content-changes.read.ts';
+import { answerPublishedContentSet, publishedContentSetRead } from '../../src/api/published-content-set.read.ts';
 import { answerPublishedContent } from '../../src/api/published-content.read.ts';
+import type { StorefrontVerification } from '../../src/domain/resolution.ts';
 import { publishedContentQueryServiceForScope } from '../../src/services/published-content-query.service.ts';
 import type { PublishedContentQueries } from '../../src/services/published-content-query.service.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
-import { contentModel, draftPayload } from '../support/model.fixture.ts';
+import { contentModel, draftPayload, storefrontAnswers } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
 
@@ -295,6 +297,71 @@ describe('the statements of the published reads', () => {
           ),
         );
         expect(Schema.is(ReadHandlerUnavailable)(moving)).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '1460-R3/R4 answers a Storefront context only while its owner confirms it, and never proves its set complete',
+    () =>
+      Effect.gen(function* storefrontContexts() {
+        const model = yield* newModel();
+        const context = { channel: 'B2C' as const, storefrontAppId: 'shop-cz' };
+        const set = (verification: StorefrontVerification) =>
+          model.actions
+            .read(publishedContentSetRead, { context })
+            .pipe(Effect.provide(storefrontAnswers(verification)));
+        const feed = (verification: StorefrontVerification) =>
+          model.actions
+            .read(contentChangesRead, { after: 0, context })
+            .pipe(Effect.provide(storefrontAnswers(verification)));
+
+        // A Storefront the owner does not confirm for the channel is no context of the set or of the feed.
+        const refused = yield* Effect.all([Effect.flip(set('NOT_ELIGIBLE')), Effect.flip(feed('NOT_ELIGIBLE'))], {
+          concurrency: 1,
+        });
+        expect(refused.map((failure) => Schema.is(ReadHandlerNotFound)(failure))).toEqual([true, true]);
+        expect(yield* feed('ELIGIBLE')).toMatchObject({ complete: true });
+
+        // What its owner says can change without any Content change, so only another context is proved complete.
+        const confirmed = yield* set('ELIGIBLE');
+        expect(confirmed).toMatchObject({ entries: [], traversalFinished: true });
+        expect(confirmed).not.toHaveProperty('completeness');
+        const tenantWide = model.actions
+          .read(publishedContentSetRead, { context: {} })
+          .pipe(Effect.provide(storefrontAnswers('OWNER_UNAVAILABLE')));
+        expect(yield* tenantWide).toHaveProperty('completeness');
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '1460-R4 ends a set page where the texts its placed blocks would load pass the budget',
+    () =>
+      Effect.gen(function* heavyBlocks() {
+        const model = yield* newModel();
+        const long = {
+          blocks: Array.from({ length: 45 }, (_ignored, index) => paragraph(`p${index}`, words('x'.repeat(10_000)))),
+          title: 'Long',
+        };
+        // Two pages of a few hundred bytes, each placing about 2.25 MB of its own blocks: together past 4 MiB.
+        for (const useKey of ['first', 'second']) {
+          const blocks = yield* Effect.forEach(
+            Array.from({ length: 5 }, (_ignored, index) => index),
+            () => model.publishing(long, { kind: 'NAMED_BLOCK' }),
+            { concurrency: 1 },
+          );
+          const page = yield* model.publishing({
+            blocks: blocks.map((block, index) => place(model, `block-${index}`, block.variantId)),
+            title: useKey,
+          });
+          yield* model.select({ choice: 'VARIANT', useKey, variantId: page.variantId });
+        }
+
+        const { value } = yield* model.queried((services) => answerPublishedContentSet(tenantSet(model), services));
+
+        expect(value.entries.map(({ use }) => use.useKey)).toEqual(['first']);
+        expect(value).toMatchObject({ nextCursor: { useKey: 'first' }, traversalFinished: false });
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

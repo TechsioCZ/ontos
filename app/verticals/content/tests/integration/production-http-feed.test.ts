@@ -340,6 +340,12 @@ describe('the published set and change feed over the production HTTP assembly', 
         expect(paged).toEqual(tenant.changes);
         expect(after).toBe(tenant.nextPosition);
         expect(yield* changes({ after, context: {} })).toEqual({ changes: [], complete: true, nextPosition: after });
+        // A range that ends in changes of another context is passed whole, not read again and again.
+        yield* publishedVariant('PAGE', text('Later business text'), { scope: { channel: 'B2B', kind: 'CHANNEL' } });
+        const passed = yield* changes({ after, context: {} });
+        expect(passed).toMatchObject({ changes: [], complete: true });
+        expect(passed.nextPosition).toBeGreaterThan(after);
+        after = passed.nextPosition;
 
         const refused = yield* Effect.all(
           [askChanges({ after: after + 1, context: {} }), askChanges({ after: 0, context: {}, limit: 501 })],
