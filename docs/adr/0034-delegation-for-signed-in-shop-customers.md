@@ -1,0 +1,75 @@
+---
+status: accepted
+---
+
+# ADR-0034: Shell may delegate a signed-in shop customer once, over reviewed owner pairs
+
+Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412): the user chose to build
+customer consent viewing and withdrawal on this rule. An independent security review of the rule has
+not happened yet. Refines [ADR-0033](0033-commerce-storefront-api-edge.md) and
+[ADR-0014](0014-authenticated-principal-session.md); it replaces neither. Mechanics:
+[Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#delegating-a-signed-in-customer).
+
+## Context
+
+An owner that serves a customer's request by calling a second owner relays the customer through Shell
+delegation. Shell delegated only for authentication it owns (staff session, support impersonation, API
+key) and for a storefront access token. A shop customer's session belongs to the Commerce
+authentication owner, so every such hop was refused, and an operation that needs one could not exist.
+The customer's session credential is presented only on the first hop.
+
+## Decision
+
+**Shell may also delegate once for a signed-in shop customer, only over a reviewed owner pair, after
+it rechecks the Current session, binding, company and storefront with their authorities.**
+
+- **Dormant.** Nothing is relayed until the operator adds a `delegation-revalidate` grant for one
+  Tenant and one destination.
+- **Reviewed pairs in code:** `privacy` to `commerce-customer-context`, and `privacy` to
+  `party-registry`. Configuration cannot add a pair.
+- **Single hop.** Only the customer's own `Assertion` is relayed, with its company and trusted
+  Storefront. A delegated assertion, a tenant-only scope, asynchronous work (`Originator`) and
+  registered workload evidence are refused.
+- **Unchanged identity.** The delegated context names the same Tenant, Principal, authentication
+  binding, session, company and storefront, within the source assertion's own validity window.
+- **The session is asked about by reference.** Shell reads the provider subject from the Current Core
+  binding and asks the authentication owner whether that session of that subject is live.
+- **A dedicated revalidation Principal.** The question is signed as a service Principal named by the
+  grant, which may hold no other external identity grant, never be a storefront client and never be a
+  module credential. Shell does not act as the storefront workload.
+- **The namespace is registered for that one resolution.** The delegation endpoint keeps its staff-only
+  registry; an external namespace exists only for the subject just revalidated.
+- **Fail closed.** A missing or withdrawn fact is refused; an authority that cannot be read is
+  unavailable (503).
+
+## Consequences and residual risk
+
+- A customer's authority can now travel between modules without the session credential.
+- Shell signs an assertion for the revalidation Principal without that Principal presenting its key.
+  Shell already signs every assertion; what is new is a code path that does so for a request
+  authenticated as another party. The path is reachable only from delegation, asks one question and
+  sends the assertion only to the authentication owner.
+- Delegation is addressed to a module, not an operation. The calling module can ask every operation of
+  the destination that admits it, and an operation admitting `identity` asks none of the customer's own
+  Permission. The reviewed list is pinned by a test in each destination module. Customer Context has
+  one `identity` entry that has not been accepted for a customer subject, so **no grant may be
+  configured until Customer Context settles it**.
+- A delegated assertion is not revoked by a later sign-out. It is single use, addressed to one owner
+  and ends with the source assertion's window (at most 300 seconds); receivers trust Shell and do not
+  ask the session owner again.
+- The storefront secret presented on the first hop is not rechecked. Its client binding, workload,
+  company, edge module, active Principal key binding and `gateway-context` grant are.
+- Customer Context is both the session authority and a destination, so its outage stops these
+  operations.
+- Each relay costs one authentication owner call.
+
+## Considered options
+
+1. **Shell acts as the storefront workload to ask the session owner.** Rejected: it would let a
+   module's request make Shell sign as a customer-facing workload with its other grants.
+2. **Carry a session proof in the assertion.** Rejected: it changes the assertion format and still
+   needs a revocation check.
+3. **Re-present the customer's cookie on the second hop.** Rejected: it hands the session credential to
+   modules.
+4. **Register the external namespace in the delegation registry.** Rejected: asynchronous work could
+   then act for a customer with no live session.

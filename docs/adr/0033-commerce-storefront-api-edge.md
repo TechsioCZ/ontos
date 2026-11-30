@@ -64,8 +64,10 @@ decides.
 
 1. **Customer-specific visibility.** A public route refuses a presented customer session; whether and
    how a signed-in customer browses is not decided.
-2. **Customer consent grant across modules.** A portal role holds only its own module's
-   capabilities, while the grant is Customer Context's and the Action is Privacy's.
+2. **Customer consent across modules.** A portal role holds only its own module's
+   capabilities, while the binding is Customer Context's and the Action is Privacy's. Delegating the
+   customer from Privacy is decided by [ADR-0034](0034-delegation-for-signed-in-shop-customers.md);
+   the owner operations, the customer's Privacy role and the routes do not exist yet.
 3. **Anonymous list page filling (implemented, pending confirmation).** The implementer's design, not
    a product owner decision: a page lists up to `limit` visible Products and continues when a further
    one was found; the owner's cursor leaves the edge only sealed; one request scans a bounded number

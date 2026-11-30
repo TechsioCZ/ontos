@@ -38,6 +38,7 @@ relevant to the task. An accepted ADR remains current unless a later ADR explici
 | [0031](0031-core-media-launch-single-version-current.md) | Core Media Launch: one Current V1 per Media Asset | Accepted |
 | [0032](0032-one-coresdk-for-platform-and-tenant-modules.md) | One CoreSDK for Platform and Tenant Modules | Proposed |
 | [0033](0033-commerce-storefront-api-edge.md) | Commerce Storefront API is a stateless channel ingress | Accepted |
+| [0034](0034-delegation-for-signed-in-shop-customers.md) | Shell may delegate a signed-in shop customer once, over reviewed owner pairs | Accepted |
 
 ## Status meanings
 
