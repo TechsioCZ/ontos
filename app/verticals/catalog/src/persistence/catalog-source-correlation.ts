@@ -1,7 +1,7 @@
 import type { OperationalScope, ReadServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { and, asc, count, eq, getTableColumns, gt, ilike, inArray, or } from 'drizzle-orm';
+import { and, asc, count, eq, getTableColumns, gt, ilike, inArray, isNull, or } from 'drizzle-orm';
 import { Effect, Schema, Struct } from 'effect';
 import { encode as encodeHex } from 'effect/encoding/Hex';
 
@@ -17,6 +17,7 @@ import { ProductPersistenceConflict } from '../../shared/domain/product-errors.t
 import {
   catalogResultSnapshots,
   catalogSourceCorrelations,
+  commercialSkuReservations,
   products,
   variantLocalizedFacts,
 } from '../database/schema.ts';
@@ -391,6 +392,43 @@ export const catalogSourceProductPageForScope = (
           .limit(input.limit)
           .offset(input.offset)
           .pipe(Effect.mapError(unavailable)),
+      // Only Current loose-Variant codes of the already-qualified source, never package or historical codes.
+      variantSkus: (input: CatalogSourceProductPageRequest, productIds: readonly string[]) =>
+        productIds.length === 0
+          ? Effect.succeed([])
+          : transaction
+              .select({
+                code: commercialSkuReservations.displayCode,
+                productId: commercialSkuReservations.productId,
+                variantId: commercialSkuReservations.variantId,
+              })
+              .from(commercialSkuReservations)
+              .innerJoin(
+                catalogSourceCorrelations,
+                and(
+                  eq(catalogSourceCorrelations.tenantId, commercialSkuReservations.tenantId),
+                  eq(catalogSourceCorrelations.productId, commercialSkuReservations.productId),
+                  eq(catalogSourceCorrelations.variantId, commercialSkuReservations.variantId),
+                ),
+              )
+              .where(
+                and(
+                  eq(commercialSkuReservations.tenantId, scope.tenantId),
+                  eq(commercialSkuReservations.state, 'CURRENT'),
+                  isNull(commercialSkuReservations.packageDefinitionId),
+                  inArray(commercialSkuReservations.productId, [...productIds]),
+                  eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
+                  eq(catalogSourceCorrelations.issuerId, input.issuerId),
+                  eq(catalogSourceCorrelations.routeScope, input.routeScope),
+                  eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
+                ),
+              )
+              .groupBy(
+                commercialSkuReservations.displayCode,
+                commercialSkuReservations.productId,
+                commercialSkuReservations.variantId,
+              )
+              .pipe(Effect.mapError(unavailable)),
       // The current names of every Variant of the page's products in one read (the primary key leads with them).
       variantNames: (productIds: readonly string[]) =>
         productIds.length === 0

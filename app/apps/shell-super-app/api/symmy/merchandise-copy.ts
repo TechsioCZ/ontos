@@ -1,4 +1,5 @@
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { normalizeSku } from '@app/catalog/domain/commercial-code';
 import type { LiveChange } from '@app/core-runtime/live/change-notification';
 import { executeImportSourceCatalogWithAuthorization } from '@app/merchandise/apis/import-source-catalog-action/client';
 import {
@@ -106,6 +107,31 @@ const merchandiseStockOf = (stockOnHand: string): Option.Option<number> => {
     : Option.none();
 };
 
+const SourceSkuRefusalSchema = Schema.Literals([
+  'MISSING_VARIANT_SKU',
+  'VARIANT_SKU_NOT_REPRESENTABLE',
+  'AMBIGUOUS_VARIANT_SKU',
+]);
+type SourceSkuRefusal = typeof SourceSkuRefusalSchema.Type;
+
+/** Identity is supplied only by Current Catalog SKU assignments, never by the shape of a source-record key. */
+const sourceSkuRefusal = (item: SourceProduct): SourceSkuRefusal | undefined => {
+  const skus = item.variantSources.flatMap(({ sku }) => (sku === undefined ? [] : [sku]));
+  if (skus.length === 0 || skus.length !== item.variantSources.length || skus.some((sku) => sku.trim() === '')) {
+    return 'MISSING_VARIANT_SKU';
+  }
+  if (skus.some((sku) => sku.length > 64 || sku !== sku.trim())) {
+    return 'VARIANT_SKU_NOT_REPRESENTABLE';
+  }
+  if (
+    new Set(skus.map(normalizeSku)).size !== skus.length ||
+    new Set(item.variantSources.map(({ variantId }) => variantId)).size !== skus.length
+  ) {
+    return 'AMBIGUOUS_VARIANT_SKU';
+  }
+  return undefined;
+};
+
 /**
  * The UpsertSourceProduct command of one Catalog product, or undefined when it has no source-correlated Variant
  * or a known Inventory balance cannot be represented by Merchandise.
@@ -117,11 +143,14 @@ export const symmyUpsertSourceProductCommand = (
 ): UpsertCommand | undefined => {
   const erpCode = symmySourceCode(item.source_record_id).slice(0, 64);
   const name = (item.product.name ?? '').trim().slice(0, 200);
+  if (sourceSkuRefusal(item) !== undefined) {
+    return undefined;
+  }
   const variants: UpsertCommand['variants'][number][] = [];
   for (const variant of item.variantSources) {
-    const sku = symmySourceCode(variant.source_record_id).slice(0, 64);
-    if (sku === '') {
-      continue;
+    const { sku } = variant;
+    if (sku === undefined) {
+      return undefined;
     }
     const catalogVariantId = variant.variantId;
     const { priceNetMinor, stockOnHand } = figures.get(catalogVariantId) ?? {};
@@ -668,6 +697,7 @@ export const copySymmyProductsToMerchandise = Effect.fn('SymmyMerchandiseCopy.co
     ['REFUSED', 0],
   ]);
   const refused: string[] = [];
+  const identityRefusals: { readonly reason: SourceSkuRefusal; readonly sourceRecordId: string }[] = [];
   const unpriced: string[] = [];
   const runId = yield* newRequestIdentifier(admission);
   yield* Effect.forEach(
@@ -678,6 +708,14 @@ export const copySymmyProductsToMerchandise = Effect.fn('SymmyMerchandiseCopy.co
       const targetedAt = targetedFiguresAt.get(item.product.productRef.resourceId);
       if (only === undefined && targetedAt !== undefined && targetedAt >= figuresAt) {
         outcomes.set('SUPERSEDED', (outcomes.get('SUPERSEDED') ?? 0) + 1);
+        return;
+      }
+      const identityRefusal = sourceSkuRefusal(item);
+      if (identityRefusal !== undefined) {
+        identityRefusals.push({ reason: identityRefusal, sourceRecordId: item.source_record_id });
+        refused.push(`${code}:${identityRefusal}`);
+        outcomes.set('REFUSED', (outcomes.get('REFUSED') ?? 0) + 1);
+        yield* Console.error(`${LOG} ${item.source_record_id} refused: ${identityRefusal}`);
         return;
       }
       const command = skipped.has(item.product.productRef.resourceId)
@@ -720,7 +758,8 @@ export const copySymmyProductsToMerchandise = Effect.fn('SymmyMerchandiseCopy.co
       `${triggerNote} ${summary}` +
       ` refused=[${refused.join(', ')}] withoutPrice=[${unpriced.join(', ')}]`,
   );
-  return { outcomes: Object.fromEntries(outcomes) } as const;
+  const result = { outcomes: Object.fromEntries(outcomes) } as const;
+  return identityRefusals.length === 0 ? result : { ...result, identityRefusals };
 });
 
 /**

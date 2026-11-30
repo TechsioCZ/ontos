@@ -188,6 +188,100 @@ it.effect('links the SKU holder while preserving its staff title and category', 
   }),
 );
 
+it.effect(
+  'preserves the DIN2642 native parent and all four existing item references while linking their own canonical variants',
+  () =>
+    Effect.gen(function* linkExistingNativeVariants() {
+      const items = [
+        { id: 'item-33637', priceMinor: 43_608, sku: '3f264228050000054' },
+        { id: 'item-33356', priceMinor: 44_571, sku: '3f264228050000603' },
+        { id: 'item-32733', priceMinor: 50_768, sku: '3f264228065000761' },
+        { id: 'item-32996', priceMinor: 60_499, sku: '3f264228080000889' },
+      ];
+      const created = yield* apply(
+        empty,
+        {
+          ...nativeProduct,
+          sku: '3f264228',
+          variants: items.map((item) => ({ ...item, attributes: '', name: item.sku })),
+        },
+        'product-32729',
+      );
+      const stocked = yield* Effect.reduce(
+        items,
+        () => created.state,
+        (state, item, index) =>
+          apply(
+            state,
+            {
+              _tag: 'RecordStockMovement',
+              delta: 1,
+              productId: 'product-32729',
+              reason: 'RECEIPT',
+              variantId: item.id,
+            },
+            `item-opening-${String(index)}`,
+          ).pipe(Effect.map((result) => result.state)),
+      );
+      const order = yield* apply(
+        stocked,
+        {
+          _tag: 'CreateOrder',
+          id: 'existing-variant-order',
+          lines: items.map(({ id }) => ({ productId: 'product-32729', quantity: 1, variantId: id })),
+          partyId: 'party-1',
+        },
+        'existing-variant-order',
+      );
+      const command = {
+        ...source,
+        erpCode: '3f264228',
+        variants: items.map((item, index) => ({
+          catalogVariantId: `catalog-variant-${String(index)}`,
+          priceNetMinor: 2000 + index,
+          sku: item.sku,
+          stockOnHand: index + 1,
+        })),
+      };
+      const linked = yield* apply(order.state, command, 'link-native-container', changedTime);
+      expect(linked.sourceUpsert?.outcome).toBe('UPDATED');
+      expect(linked.state.products).toHaveLength(1);
+      const [parent] = linked.state.products;
+      expect(parent?.id).toBe('product-32729');
+      expect(parent?.catalogProductId).toBe(source.catalogProductId);
+      expect(parent?.catalogVariantId).toBeUndefined();
+      expect(parent?.currentPriceMinor).toBe(nativeProduct.priceMinor);
+      expect(
+        parent?.variants?.map(({ catalogVariantId, id, priceMinor, sku }) => ({
+          catalogVariantId,
+          id,
+          priceMinor,
+          sku,
+        })),
+      ).toEqual(
+        items.map((item, index) => ({
+          catalogVariantId: `catalog-variant-${String(index)}`,
+          id: item.id,
+          priceMinor: 2000 + index,
+          sku: item.sku,
+        })),
+      );
+      expect(linked.state.orders).toBe(order.state.orders);
+      expect(
+        linked.state.orders[0]?.lines.map(({ productId, unitPriceMinor, variantId }) => ({
+          productId,
+          unitPriceMinor,
+          variantId,
+        })),
+      ).toEqual(
+        items.map((item) => ({ productId: 'product-32729', unitPriceMinor: item.priceMinor, variantId: item.id })),
+      );
+      const replay = yield* apply(linked.state, command, 'replay-native-container', newerTime);
+      expect(replay.sourceUpsert?.outcome).toBe('UNCHANGED');
+      expect(replay.state).toBe(linked.state);
+    }),
+);
+
 it.effect('retires the imported row and restores it when the source becomes active again', () =>
   Effect.gen(function* restoreImportedProduct() {
     const created = yield* apply(empty, source, 'first');

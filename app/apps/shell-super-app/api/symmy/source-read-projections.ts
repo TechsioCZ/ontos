@@ -207,6 +207,9 @@ export const projectSymmySourceProducts = Effect.fn('SymmyReadProjection.product
         if (variant.localizedNames !== undefined) {
           Object.assign(projected, { localizedNames: variant.localizedNames });
         }
+        if (variant.sku !== undefined) {
+          Object.assign(projected, { sku: variant.sku });
+        }
         return projected;
       }),
     })),

@@ -3,6 +3,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { CatalogSourceCorrelationSchema } from '../domain/catalog-source-correlation.ts';
+import { SkuCodeSchema } from '../actions/assign-sku.ts';
 import { ProductSchema, ProductUuidSchema } from '../domain/product.ts';
 
 /**
@@ -33,6 +34,7 @@ export const CatalogSourceProductPageResponseSchema = Schema.Struct({
           localizedNames: Schema.optionalKey(
             Schema.Array(Schema.Struct({ locale: Schema.String, name: Schema.String })),
           ),
+          sku: Schema.optionalKey(SkuCodeSchema),
           source: CatalogSourceCorrelationSchema,
           variantId: ProductUuidSchema,
         }),

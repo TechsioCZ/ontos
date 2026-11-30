@@ -17,6 +17,7 @@ import {
   SymmyQualifiedReadIdSchema,
 } from '../../api/symmy/read-projection-contracts.ts';
 import type { SymmyIngressAdmission } from '../../api/symmy/transport.ts';
+import { projectSymmySourceProducts } from '../../api/symmy/source-read-projections.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '33333333-3333-4333-8333-333333333333';
@@ -82,7 +83,14 @@ const sourceItem = () => {
           ],
         },
         source_record_id: 'product:erpId:ERP-1',
-        variantSources: [{ id: `~c14r1.${'b'.repeat(43)}`, source_record_id: 'variant:erpId:ERP-V1', variantId }],
+        variantSources: [
+          {
+            id: `~c14r1.${'b'.repeat(43)}`,
+            sku: 'ERP-V1',
+            source_record_id: 'variant:variantId:opaque-realization-1',
+            variantId,
+          },
+        ],
       },
     ],
     projection: 'products',
@@ -109,6 +117,34 @@ it('maps accepted source figures and keeps the source timestamp in its wire form
   });
 });
 
+it('copies each DIN2642 price by its own canonical Variant id, not its source-key suffix or container price', () => {
+  const variants = [
+    { priceNetMinor: 48_047, sku: '3f264228050000054', variantId: '940add05-af5e-5093-8b7a-ad4ea25feac6' },
+    { priceNetMinor: 49_108, sku: '3f264228050000603', variantId: '4baf36c6-c454-55de-bdf6-696f01aa32cd' },
+    { priceNetMinor: 55_936, sku: '3f264228065000761', variantId: 'b402674d-78f8-5dc9-95a5-a9f209c5bd54' },
+    { priceNetMinor: 66_657, sku: '3f264228080000889', variantId: '09b3d0cc-21b0-53f9-8e75-63177c1ae8ab' },
+  ];
+  const item = sourceItem();
+  const command = symmyUpsertSourceProductCommand(
+    {
+      ...item,
+      source_record_id: 'product:erpId:3f264228',
+      variantSources: variants.map(({ sku, variantId: nativeId }) => ({
+        id: SymmyQualifiedReadIdSchema.make(`~c14r1.${'c'.repeat(43)}`),
+        sku,
+        source_record_id: `variant:variantId:${sku}-V1`,
+        variantId: nativeId,
+      })),
+    },
+    new Map(variants.map(({ priceNetMinor, variantId: nativeId }) => [nativeId, { priceNetMinor }])),
+  );
+  expect(command?.variants).toEqual(
+    variants.map(({ variantId: catalogVariantId, ...fields }) => ({ ...fields, catalogVariantId })),
+  );
+  expect(command?.erpCode).toBe('3f264228');
+  expect(command).not.toHaveProperty('priceNetMinor');
+});
+
 it('omits unknown price and stock rather than inventing zeroes', () => {
   const command = symmyUpsertSourceProductCommand(sourceItem());
   expect(command?.variants[0]).toEqual({ catalogVariantId: variantId, sku: 'ERP-V1' });
@@ -120,7 +156,8 @@ const named = (id: string, code: string, name: string) => ({
     { locale: 'en', name: 'ignored' },
     { locale: 'cs', name },
   ],
-  source_record_id: `variant:variantId:${code}`,
+  sku: code,
+  source_record_id: `variant:variantId:record-${id}`,
   variantId: id,
 });
 
@@ -161,14 +198,28 @@ it('refuses a known owner balance that cannot reach Merchandise unchanged instea
   ).toEqual([{ catalogVariantId: variantId, priceNetMinor: 1234, sku: 'ERP-V1', stockOnHand: 1.23 }]);
 });
 
-it('does not create a command for an unnamed source product or an empty variant source code', () => {
+it('does not copy an unnamed source product or fabricate, truncate or partially copy a missing variant SKU', () => {
   const item = sourceItem();
   expect(symmyUpsertSourceProductCommand({ ...item, product: { ...item.product, name: '' } })).toBeUndefined();
   expect(
     symmyUpsertSourceProductCommand({
       ...item,
-      variantSources: item.variantSources.map((variant) => ({ ...variant, source_record_id: 'variant:erpId:' })),
+      variantSources: item.variantSources.map((variant) => ({ ...variant, sku: '' })),
     }),
+  ).toBeUndefined();
+  const [first] = item.variantSources;
+  assert.isOk(first);
+  const { sku: _sku, ...withoutSku } = first;
+  void _sku;
+  expect(symmyUpsertSourceProductCommand({ ...item, variantSources: [withoutSku] })).toBeUndefined();
+  expect(
+    symmyUpsertSourceProductCommand({ ...item, variantSources: [{ ...first, sku: 'x'.repeat(65) }] }),
+  ).toBeUndefined();
+  expect(
+    symmyUpsertSourceProductCommand({ ...item, variantSources: [first, { ...withoutSku, variantId: 'missing-sku' }] }),
+  ).toBeUndefined();
+  expect(
+    symmyUpsertSourceProductCommand({ ...item, variantSources: [first, { ...first, variantId: 'duplicate-sku' }] }),
   ).toBeUndefined();
 });
 
@@ -191,10 +242,39 @@ const deniedCatalogPage = () =>
     { headers: { 'content-type': 'application/problem+json' }, status: 403 },
   );
 
-const fixture = (blockFirst = false, refuseFirst = false) => {
+const catalogSkuPage = (sku?: string) => {
+  const item = sourceItem();
+  const correlation = {
+    issuerId: route.issuerId,
+    mappingRevision: 'mapping-1',
+    recordNamespace: route.sourceNamespace,
+    routeScope: route.sourceRouteId ?? route.routeId,
+  };
+  const variantSource = {
+    source: { ...correlation, recordId: 'variant:variantId:opaque-realization-1' },
+    variantId,
+  };
+  return Response.json(
+    Schema.encodeSync(CatalogSourceProductPageResponseSchema)({
+      count: 1,
+      items: [
+        {
+          entityKind: 'PRODUCT',
+          originalActionInvocationId: '99999999-9999-4999-8999-999999999999',
+          product: item.product,
+          source: { ...correlation, recordId: item.source_record_id },
+          variantId,
+          variantSources: [sku === undefined ? variantSource : { ...variantSource, sku }],
+        },
+      ],
+    }),
+  );
+};
+
+const fixture = (blockFirst = false, refuseFirst = false, catalogPage = emptyCatalogPage) => {
   const entered = Promise.withResolvers<null>();
   const released = Promise.withResolvers<Response>();
-  const firstReply = refuseFirst ? deniedCatalogPage() : emptyCatalogPage();
+  const firstReply = refuseFirst ? deniedCatalogPage() : catalogPage();
   const release = () => released.resolve(firstReply);
   const identifiers = new Map<string, number>();
   const requests: string[] = [];
@@ -219,7 +299,7 @@ const fixture = (blockFirst = false, refuseFirst = false) => {
       if (blockFirst && catalogPages === 1) {
         return released.promise;
       }
-      return Promise.resolve(refuseFirst && catalogPages === 1 ? firstReply : emptyCatalogPage());
+      return Promise.resolve(refuseFirst && catalogPages === 1 ? firstReply : catalogPage());
     }
     if (path.endsWith('/reads/external-price-source-scopes')) {
       return Promise.resolve(Response.json({ scopes: [] }));
@@ -228,6 +308,46 @@ const fixture = (blockFirst = false, refuseFirst = false) => {
   };
   return { admission, entered, fakeFetch, identifiers, pages: () => catalogPages, release, requests };
 };
+
+it.effect(
+  'carries the owner-assigned SKU through the qualified product projection without changing its source key',
+  () =>
+    Effect.gen(function* projectActualSku() {
+      const current = fixture(false, false, () => catalogSkuPage('ACTUAL-SKU'));
+      const result = yield* projectSymmySourceProducts(
+        route,
+        { limit: 100, offset: 0 },
+        current.admission('sku'),
+        Effect.succeed('sku-read'),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch));
+      expect(result.products[0]?.variantSources[0]).toMatchObject({
+        sku: 'ACTUAL-SKU',
+        source_record_id: 'variant:variantId:opaque-realization-1',
+        variantId,
+      });
+    }),
+);
+
+it.effect(
+  'returns an explicit SKU refusal without any merchandise write when canonical variant identity lacks a usable SKU',
+  () =>
+    Effect.gen(function* refuseMissingCanonicalSku() {
+      for (const [sku, reason] of [
+        [undefined, 'MISSING_VARIANT_SKU'],
+        ['x'.repeat(65), 'VARIANT_SKU_NOT_REPRESENTABLE'],
+      ] as const) {
+        const current = fixture(false, false, () => catalogSkuPage(sku));
+        const result = yield* copySymmyProductsToMerchandise(current.admission('refuse-sku')).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
+        );
+        expect(result).toEqual({
+          identityRefusals: [{ reason, sourceRecordId: 'product:erpId:ERP-1' }],
+          outcomes: { CREATED: 0, REFUSED: 1, UNCHANGED: 0, UPDATED: 0 },
+        });
+        expect(current.requests.some((path) => path.includes('import-source-catalog'))).toBe(false);
+      }
+    }),
+);
 
 it.effect('uses admitted request identifiers and stops pagination on an empty owner page', () =>
   Effect.gen(function* copyEmptyCatalog() {
