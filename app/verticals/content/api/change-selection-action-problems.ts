@@ -28,15 +28,7 @@ type ProblemOf<Tag extends ChangeSelectionActionProblem['_tag']> = Extract<
 >;
 type DomainProblemIdentity =
   | { readonly code: 'stale_version'; readonly kind: 'conflict' }
-  | {
-      readonly code:
-        | 'storefront_not_eligible'
-        | 'variant_language_differs'
-        | 'variant_scope_not_covering'
-        | 'variant_subject_differs'
-        | 'foreign_tenant_reference';
-      readonly kind: 'ineligible';
-    }
+  | { readonly code: 'storefront_not_eligible' | 'foreign_tenant_reference'; readonly kind: 'ineligible' }
   | { readonly code: 'content_record_not_found'; readonly kind: 'notFound' }
   | {
       readonly code: 'content_persistence_unavailable' | 'content_read_unavailable' | 'storefront_context_unavailable';
@@ -56,16 +48,6 @@ const problemStatus = {
   timeout: 504,
   unavailable: 503,
 } as const;
-
-const contentSelectionRejectedProblemByCode = {
-  storefront_not_eligible: { code: 'storefront_not_eligible', kind: 'ineligible' },
-  variant_language_differs: { code: 'variant_language_differs', kind: 'ineligible' },
-  variant_scope_not_covering: { code: 'variant_scope_not_covering', kind: 'ineligible' },
-  variant_subject_differs: { code: 'variant_subject_differs', kind: 'ineligible' },
-} as const satisfies Record<
-  Extract<DomainError, { readonly _tag: 'ContentSelectionRejected' }>['code'],
-  DomainProblemIdentity
->;
 
 const contentUnavailableProblemByCode = {
   content_persistence_unavailable: { code: 'content_persistence_unavailable', kind: 'unavailable' },
@@ -173,7 +155,7 @@ const mapDomainProblem = (error: DomainError): ChangeSelectionActionProblem =>
   Match.value(error).pipe(
     Match.tags({
       ContentRecordNotFound: () => changeSelectionActionProblem.notFound('content_record_not_found'),
-      ContentSelectionRejected: (failure) => mapDomainIdentity(contentSelectionRejectedProblemByCode[failure.code]),
+      ContentSelectionRejected: () => changeSelectionActionProblem.ineligible('storefront_not_eligible'),
       ContentUnavailable: (failure) => mapDomainIdentity(contentUnavailableProblemByCode[failure.code]),
       ForeignTenantReference: () => changeSelectionActionProblem.ineligible('foreign_tenant_reference'),
       StaleVersion: () => changeSelectionActionProblem.conflict('stale_version'),

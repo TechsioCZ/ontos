@@ -77,14 +77,7 @@ export const ContentReferenceRejected = Schema.TaggedError<typeof referenceRejec
   referenceRejectedFields,
 );
 
-const selectionRejectedFields = {
-  code: Schema.Literals([
-    'variant_language_differs',
-    'variant_subject_differs',
-    'variant_scope_not_covering',
-    'storefront_not_eligible',
-  ]),
-};
+const selectionRejectedFields = { code: Schema.Literal('storefront_not_eligible') };
 const selectionRejectedContract = Schema.TaggedStruct('ContentSelectionRejected', selectionRejectedFields);
 export const ContentSelectionRejected = Schema.TaggedError<typeof selectionRejectedContract.Type>()(
   'ContentSelectionRejected',

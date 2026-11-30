@@ -2,7 +2,7 @@ import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contract
 import type { ContentScope } from '@app/content-contracts/scope';
 import { describe, expect, it } from 'effect-rstest';
 
-import { selectionRuleIssue } from '../../src/domain/selection-rules.ts';
+import { isSelectable } from '../../src/domain/selection-rules.ts';
 
 const tenant: ContentScope = { kind: 'TENANT' };
 const b2c: ContentScope = { channel: 'B2C', kind: 'CHANNEL' };
@@ -42,19 +42,19 @@ const COVERAGE: readonly (readonly [scope: ContentScope, covered: readonly Conte
 describe('Content selection write rules', () => {
   it.each(COVERAGE)('lets a variant of scope %j be selected only where it fits', (scope, covered) => {
     const fitting = new Set(covered);
-    expect(SCOPES.map((target) => selectionRuleIssue({ ...variant, scope }, { ...key, target }))).toEqual(
-      SCOPES.map((target) => (fitting.has(target) ? undefined : 'variant_scope_not_covering')),
+    expect(SCOPES.map((target) => isSelectable({ ...variant, scope }, { ...key, target }))).toEqual(
+      SCOPES.map((target) => fitting.has(target)),
     );
   });
 
   it('never selects another language', () => {
-    expect(selectionRuleIssue(variant, { ...key, language: 'de' })).toBe('variant_language_differs');
-    expect(selectionRuleIssue({ ...variant, language: 'cs-CZ' }, key)).toBe('variant_language_differs');
+    expect(isSelectable(variant, { ...key, language: 'de' })).toBe(false);
+    expect(isSelectable({ ...variant, language: 'cs-CZ' }, key)).toBe(false);
   });
 
   it('selects a Content with a subject only for the same subject, and one without only for a use without', () => {
-    expect(selectionRuleIssue({ ...variant, subjectKey: product }, { ...key, subjectKey: product })).toBeUndefined();
-    expect(selectionRuleIssue({ ...variant, subjectKey: product }, key)).toBe('variant_subject_differs');
-    expect(selectionRuleIssue(variant, { ...key, subjectKey: product })).toBe('variant_subject_differs');
+    expect(isSelectable({ ...variant, subjectKey: product }, { ...key, subjectKey: product })).toBe(true);
+    expect(isSelectable({ ...variant, subjectKey: product }, key)).toBe(false);
+    expect(isSelectable(variant, { ...key, subjectKey: product })).toBe(false);
   });
 });

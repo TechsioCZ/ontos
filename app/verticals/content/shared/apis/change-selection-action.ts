@@ -46,16 +46,7 @@ export const ChangeSelectionActionConflictProblemSchema = makeProblemDetailsSche
 export const ChangeSelectionActionIneligibleProblemSchema = makeProblemDetailsSchema(
   'ChangeSelectionActionIneligibleProblem',
   422,
-  {
-    code: Schema.Literals([
-      'action_policy_denied',
-      'storefront_not_eligible',
-      'variant_language_differs',
-      'variant_scope_not_covering',
-      'variant_subject_differs',
-      'foreign_tenant_reference',
-    ]),
-  },
+  { code: Schema.Literals(['action_policy_denied', 'storefront_not_eligible', 'foreign_tenant_reference']) },
 );
 export const ChangeSelectionActionPreconditionProblemSchema = makeProblemDetailsSchema(
   'ChangeSelectionActionPreconditionProblem',

@@ -28,7 +28,7 @@ describe('Content domain errors', () => {
     [new ForeignTenantReference({ code: 'foreign_tenant_reference' }), 422],
     [new ContentKindNotAllowed({ code: 'block_not_allowed_for_kind' }), 422],
     [new ContentReferenceRejected({ code: 'named_block_not_usable' }), 422],
-    [new ContentSelectionRejected({ code: 'variant_language_differs' }), 422],
+    [new ContentSelectionRejected({ code: 'storefront_not_eligible' }), 422],
     [new ContentUnavailable({ code: 'content_persistence_unavailable' }), 503],
   ])('answers $_tag with its status', (failure, status) => {
     expect(Schema.is(ContentDomainErrorSchema)(failure)).toBe(true);

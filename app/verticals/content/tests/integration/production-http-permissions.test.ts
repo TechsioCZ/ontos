@@ -3,13 +3,18 @@ import { ContentManagementDetailResponseSchema } from '@app/content-contracts/co
 import { ContentManagementListResponseSchema } from '@app/content-contracts/content-management-list';
 import { ContentSelectionListResponseSchema } from '@app/content-contracts/content-selection-list';
 import { environmentTestAccessTarget } from '@app/core-runtime/testing/tenant-access';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
+import { linkTo, paragraph, words } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { makeTestTenantRoleAccess } from '../../../../packages/core-runtime/src/testing/tenant-access-roles.ts';
 import { makeContentApiRuntime } from '../../api/index.ts';
-import { CreateVariantResultSchema, SaveRevisionResultSchema } from '../../shared/action-contracts.ts';
+import {
+  CreateContentResultSchema,
+  CreateVariantResultSchema,
+  SaveRevisionResultSchema,
+} from '../../shared/action-contracts.ts';
 import { publishedPage, staffOperations } from '../support/content-http.fixture.ts';
 import { acceptedBody, mountContent, nativeServices } from '../support/production-http.fixture.ts';
 import type { ContentResponse, ContentTenant } from '../support/production-http.fixture.ts';
@@ -21,6 +26,7 @@ import { CONTENT_CAPABILITIES, grantContentCapabilities, insertRestrictedRole } 
  * machine callers.
  */
 
+const asJson = <Value>(value: Value) => Schema.decodeUnknownSync(Schema.Json)(value);
 const statusOf = ({ status }: ContentResponse) => status;
 /** What a refusal or a missing record tells the caller, without the request's own correlation. */
 const problemOf = ({ body, status }: ContentResponse) => ({ body, status });
@@ -217,6 +223,94 @@ describe('Content permissions over the production HTTP assembly', () => {
           { concurrency: 1 },
         );
         expect(crossedWrites.map(statusOf)).toEqual([404, 404, 404, 404]);
+        const nothingSaved = yield* post(reader, 'save-revision', { ...draft(own), contentId: randomUUID() });
+        expect(problemOf(crossedWrites[2] ?? missing)).toEqual(problemOf(nothingSaved));
+
+        /*
+         * Nothing is told about a record the grant does not cover: an id that does not fit the authorised record answers
+         * exactly like one that names nothing.
+         */
+        const created = <Result extends typeof CreateContentResultSchema | typeof CreateVariantResultSchema>(
+          result: Result,
+          action: string,
+          body: Parameters<typeof post>[2],
+        ) => post(manager, action, body).pipe(Effect.flatMap((response) => acceptedBody(result, response)));
+        const variantOfNew = Effect.fn('ContentTest.variantOfNew')(function* variantOfNew(
+          contentBody: Parameters<typeof post>[2],
+          language: string,
+          scope: Parameters<typeof post>[2],
+        ) {
+          const { contentId } = yield* created(CreateContentResultSchema, 'create-content', contentBody);
+          const { variantId } = yield* created(CreateVariantResultSchema, 'create-variant', {
+            contentId,
+            language,
+            scope,
+          });
+          return { contentId, variantId };
+        });
+        const tenantScope = { kind: 'TENANT' };
+        const subject = {
+          moduleId: 'commerce.catalog',
+          resourceId: randomUUID(),
+          resourceType: 'commerce.catalog.product',
+          tenantId,
+        };
+        const narrow = yield* variantOfNew({ internalName: 'Page', kind: 'PAGE' }, 'cs', {
+          channel: 'B2C',
+          kind: 'CHANNEL',
+        });
+        const copy = yield* variantOfNew({ internalName: 'Copy', kind: 'MARKETING_COPY', subject }, 'cs', tenantScope);
+        const germanBlock = yield* variantOfNew({ internalName: 'Block', kind: 'NAMED_BLOCK' }, 'de', tenantScope);
+
+        const choose = (variantId: string) => post(reader, 'change-selection', { ...selection, variantId });
+        const unfitting = yield* Effect.forEach(
+          [randomUUID(), sibling.variantId, narrow.variantId, copy.variantId],
+          choose,
+          { concurrency: 1 },
+        );
+        expect(unfitting.map(statusOf)).toEqual([404, 404, 404, 404]);
+        expect(unfitting.map(problemOf)).toEqual(unfitting.map(() => problemOf(unfitting[0] ?? missing)));
+
+        const saving = (block: Parameters<typeof post>[2]) =>
+          post(reader, 'save-revision', {
+            ...draft(own),
+            document: { blocks: [block], title: 'Restricted draft' },
+          });
+        const placing = (resourceId: string) =>
+          saving({
+            blockId: 'r',
+            blockVariantRef: {
+              moduleId: 'commerce.content',
+              resourceId,
+              resourceType: 'commerce.content.content-variant',
+              tenantId,
+            },
+            type: 'blockReference',
+          });
+        const contentRefOf = (resourceId: string) => ({
+          moduleId: 'commerce.content',
+          resourceId,
+          resourceType: 'commerce.content.content',
+          tenantId,
+        });
+        const linking = (resourceId: string) =>
+          saving(
+            asJson(
+              paragraph(
+                'p',
+                words('x'),
+                linkTo({ contentRef: contentRefOf(resourceId), type: 'content', useKey: 'u' }),
+              ),
+            ),
+          );
+        for (const [attempt, ids] of [
+          [placing, [randomUUID(), other.variantId, germanBlock.variantId]],
+          [linking, [randomUUID(), copy.contentId]],
+        ] as const) {
+          const refused = yield* Effect.forEach(ids, attempt, { concurrency: 1 });
+          expect(refused.map(statusOf)).toEqual(ids.map(() => 422));
+          expect(refused.map(problemOf)).toEqual(ids.map(() => problemOf(refused[0] ?? missing)));
+        }
 
         // Every operation on the granted records, each Action under a key a retry will repeat.
         const writes = [

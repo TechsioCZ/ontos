@@ -18,7 +18,7 @@ import {
 } from '../../shared/content-errors.ts';
 import { OutboxPayloadSchema, outboxTopic } from '../../shared/outbox/commerce-content-selection-changed-v1.ts';
 import type { OutboxPayload } from '../../shared/outbox/commerce-content-selection-changed-v1.ts';
-import { selectionRuleIssue } from '../domain/selection-rules.ts';
+import { isSelectable } from '../domain/selection-rules.ts';
 import { StorefrontContextVerifier } from '../integrations/storefront-context-verifier.ts';
 import { determinedIds } from '../domain/determined-ids.ts';
 import { selectionDeterminationService } from '../services/selection-determination.service.ts';
@@ -65,19 +65,18 @@ const makeChangeSelectionServices: ActionServiceFactory<SelectionServices, Store
   return { ...(yield* selectionDeterminationService(transaction)), verify };
 });
 
-/** The variant being determined, after the rules of what may be selected for this use, language and target. */
+/**
+ * The variant being determined, when it may be selected for this use, language and target. The permission is for the
+ * use, so a variant that does not fit it answers exactly like a missing one.
+ */
 const requireSelectable = Effect.fn('ChangeSelectionAction.requireSelectable')(function* selectable(
   variantId: string,
   key: DeterminationKey,
   context: Handled,
 ) {
   const variant = yield* context.services.selectableVariant(variantId);
-  if (Option.isNone(variant)) {
+  if (Option.isNone(variant) || !isSelectable(variant.value, key)) {
     return yield* new ContentRecordNotFound({ code: 'content_record_not_found' });
-  }
-  const issue = selectionRuleIssue(variant.value, key);
-  if (issue !== undefined) {
-    return yield* new ContentSelectionRejected({ code: issue });
   }
   return variant.value;
 });

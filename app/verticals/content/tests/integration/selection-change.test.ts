@@ -276,7 +276,7 @@ describe('selection change on native PostgreSQL', () => {
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('selects only a variant of the language, subject and scope asked, from the own Tenant', () =>
+  it.live('selects only a variant of the language, subject and scope asked, and answers any other like none', () =>
     Effect.gen(function* rules() {
       const model = yield* newContentModel();
       const foreignModel = yield* newContentModel();
@@ -305,20 +305,17 @@ describe('selection change on native PostgreSQL', () => {
           .pipe(Effect.provide(unreachableVerifier));
       const choose = (variantId: string) => model.select({ choice: 'VARIANT', variantId });
 
-      const otherLanguage = yield* Effect.flip(choose(german.variantId));
-      const notCovering = yield* Effect.flip(choose(narrow.variantId));
-      const otherSubject = yield* Effect.flip(withSubject(model.tenantId));
-      expect(
-        [otherLanguage, notCovering, otherSubject].map(
-          (failure) => Schema.is(ContentSelectionRejected)(failure) && failure.code,
-        ),
-      ).toEqual(['variant_language_differs', 'variant_scope_not_covering', 'variant_subject_differs']);
-
       expect(Schema.is(ForeignTenantReference)(yield* Effect.flip(withSubject(foreignModel.tenantId)))).toBe(true);
-      const theirs = yield* Effect.flip(choose(foreign.variantId));
       const missing = yield* Effect.flip(choose(yield* nextId));
-      expect(Schema.is(ContentRecordNotFound)(theirs)).toBe(true);
-      expect(theirs).toEqual(missing);
+      expect(Schema.is(ContentRecordNotFound)(missing)).toBe(true);
+      // Another language, a narrower scope, another subject or another Tenant: nothing is said about the variant.
+      const refused = [
+        yield* Effect.flip(choose(german.variantId)),
+        yield* Effect.flip(choose(narrow.variantId)),
+        yield* Effect.flip(withSubject(model.tenantId)),
+        yield* Effect.flip(choose(foreign.variantId)),
+      ];
+      expect(refused).toEqual(refused.map(() => missing));
       expect(yield* model.selectionsOf).toEqual([]);
       expect(yield* feed(model)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
@@ -352,7 +349,7 @@ describe('selection change on native PostgreSQL', () => {
           })
           .pipe(Effect.provide(unreachableVerifier));
       const without = yield* Effect.flip(determine({ useKey: 'product-marketing' }));
-      expect(Schema.is(ContentSelectionRejected)(without) && without.code).toBe('variant_subject_differs');
+      expect(Schema.is(ContentRecordNotFound)(without)).toBe(true);
       expect(yield* determine({ subject, useKey: 'product-marketing' })).toEqual({ changePosition: 1, version: 1 });
       expect(yield* model.selectionsOf).toEqual([
         expect.objectContaining({ subjectKey: `commerce.catalog.product|${subject.resourceId}` }),
