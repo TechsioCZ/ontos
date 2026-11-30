@@ -128,32 +128,48 @@ digest and its key name; no secret, URL or address) and `delivery_attempt_calls`
 
 Right before the call, one transaction checks the pinned revision and the Current language mode again
 and then asks `worker_authorize_call`, which answers in this order: `MISSING`, `ALREADY_AUTHORIZED`,
-`NOT_PREPARED`, `UNBOUND`, `BLOCKED` (an attempt of the intent is accepted, an observation evidences a
-presence, or a conflict of provider evidence is unresolved), `WINDOW_CLOSED` (the 30 second worker
-lease passed since the attempt was prepared), or it writes the permit and answers `AUTHORIZED` with
-the time left on the database clock. `submit` is bounded by the smaller of that and what is left of
-the delivery's lease.
+`NOT_PREPARED`, `UNBOUND`, `BLOCKED` (the intent is no longer pending, a proven handoff or recovery
+stop exists, an attempt of the intent is accepted, an observation evidences a presence, or a conflict
+of provider evidence is unresolved), `WINDOW_CLOSED` (the 30 second worker lease passed since the
+attempt was prepared), or it writes the permit and answers `AUTHORIZED` with the time left on the
+database clock. `submit` is bounded by the smaller of that and what is left of the delivery's lease.
 
-| Case                                                   | What happens                                                                                                |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| Gate fails, `BLOCKED`, `WINDOW_CLOSED` or no time left | No call; recorded `NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`; the delivery fails and everything is asked again |
-| `ALREADY_AUTHORIZED`, `NOT_PREPARED`                   | Nothing is touched or called                                                                                |
-| A later delivery finds `PREPARED` without a permit     | Deferred until the window passed, then failed until `dead` (redrivable); never done, never called           |
-| A later delivery finds `PREPARED` with a permit        | Skipped as an unknown effect; the delivery is done                                                          |
-| Lost acknowledgement, crash, restart or expired lease  | The attempt stays as it is. None of these proves that no request was made                                   |
+The one worker whose begin committed is the only one that ever holds a `submit` handle for the
+attempt: only the insert answers `BEGUN`, the attempt id is the row's key, a row is never deleted and
+the handle exists in memory only. So when it fails or is shut down before it invoked `submit`, it
+records, best effort and in a new transaction, that it made no request. A lost acknowledgement of the
+begin is different: that worker cannot tell whether the attempt is its own, so it records nothing.
+
+| Case                                                                       | What happens                                                                                                |
+| -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Gate fails, `BLOCKED`, `WINDOW_CLOSED` or no time left                     | No call; recorded `NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`; the delivery fails and everything is asked again |
+| Permit transaction fails, its acknowledgement is lost, or a shutdown first | The same, recorded by the holder; if that cannot be saved the attempt stays `PREPARED`                      |
+| `ALREADY_AUTHORIZED`, `NOT_PREPARED`                                       | Nothing is touched or called                                                                                |
+| `PREPARED` without evidence of a presence, with or without a permit        | The delivery is never done: deferred until the window passed, then failed until `dead` (redrivable)         |
+| The attempts changed while a delivery was about to skip or halt            | When the history now asks for more, the delivery is redelivered instead of completed                        |
+| Lost begin acknowledgement, crash, expired lease, answer not saved         | The attempt stays as it is. None of these proves that no request was made, and it is never called again     |
+
+The delivery rules hold also under a proven stop or a halted recovery. `PreparedWithoutCallPermit` and
+`PreparedCallUnresolved` are the two failures after the window; `HandoffHistoryMoved` is the one of a
+history that moved. A redrive evaluates the history again, so a refusal that the late holder recorded
+in the meantime lets the intent continue.
+
+Each refusal writes one `CALL_REFUSED` line with the attempt id and one closed cause: `TEMPLATE_GATE`,
+`BLOCKED`, `WINDOW_CLOSED`, `NO_TIME_LEFT` or `PERMIT_NOT_CONFIRMED`. `CALL_REFUSAL_NOT_SAVED` says
+that the holder could not record it.
 
 One lock order holds everywhere: the advisory lock of the intent, then of the provider observation of
 the attempt, then the attempt row. Observation ingest, the finish and close routines, retry begins and
 permits of one intent are therefore decided one after another. An observation naming another provider
 than the binding's is answered `PROVIDER_MISMATCH`.
 
-What stays open: a commit between two statements of the permit transaction is accepted; an owner that
-stalls after its permit committed, past the window, records the refusal into a delivery another worker
-already completed, so nothing continues that intent until something else triggers it; and no lock or
-lease says anything about what the provider does with a call that was made.
+What stays open: a commit between two statements of the permit transaction is accepted; an attempt
+that no holder ever records and no provider evidence settles stays unknown, with its delivery `dead`;
+and no lock or lease says anything about what the provider does with a call that was made.
 
-Proof, with labelled doubles: `verticals/communications/tests/integration/call-boundary.test.ts` and
-`call-boundary-redelivery.test.ts`.
+Proof, with labelled doubles: `verticals/communications/tests/integration/call-boundary.test.ts`,
+`call-boundary-visibility.test.ts`, `call-boundary-refusal.test.ts`, `call-boundary-guards.test.ts`
+and `call-boundary-redelivery.test.ts`.
 
 ### What an answer and a failure may leave behind (#1636)
 
@@ -169,7 +185,7 @@ Proof, with labelled doubles: `verticals/communications/tests/integration/call-b
   port's clean-up throws reaches no span.
 - The safe kind of a failure is its tag or name only when it reads as an error class (letters ending
   in `Error` or `Failure`) or is one of the handoff path's own typed failures; otherwise `unknown`.
-- The closed log codes are `DOCUMENT_OWNER_DEFECT`, `MESSAGE_BINDING_DEFECT`,
+- The closed log codes of an answer or a failure are `DOCUMENT_OWNER_DEFECT`, `MESSAGE_BINDING_DEFECT`,
   `PROTECTED_RELEASE_DEFECT`, `SOURCE_OWNER_DEFECT` and `SUBMISSION_DEFECT`, which carry the safe
   kind of the cause and never its text; `ANSWER_UNREADABLE`, written when an answer is not taken and
   carrying nothing of it; `SUBMISSION_INTERRUPTED`, a shutdown while the call was in flight; and

@@ -3,11 +3,13 @@ import { Cause, Effect, Exit, Schema } from 'effect';
 import { safeCauseSummaryOf } from '../intake/safe-cause.ts';
 
 /**
- * The closed codes the handoff logs beside identities and safe kinds (#1636). Nothing else about a failure of the prepared
+ * The closed codes the handoff logs beside identities and safe kinds (#1636, #1656). Nothing else about a failure of the prepared
  * path is ever logged: no message, stack, answer or value of an owner or of the Messaging Adapter.
  */
 const HandoffLogCodeSchema = Schema.Literals([
   'ANSWER_UNREADABLE',
+  'CALL_REFUSAL_NOT_SAVED',
+  'CALL_REFUSED',
   'DOCUMENT_OWNER_DEFECT',
   'LATE_ANSWER_NOT_RECORDED',
   'MESSAGE_BINDING_DEFECT',

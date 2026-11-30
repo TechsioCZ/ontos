@@ -1,28 +1,21 @@
 import { findPostgresFailure } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Cause, DateTime, Effect, Exit, Fiber, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { deliveryAttemptBindings, deliveryAttemptCalls, deliveryAttempts } from '../../src/database/schema.ts';
 import { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
 import {
   CallNotAuthorizedRetryDue,
-  HandoffStoreUnavailable,
   PreparedWithoutCallPermit,
-  processIntentHandoff,
   requireRedeliveryWhenRetryDue,
 } from '../../src/handoff/process-intent-handoff.ts';
-import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
 import { reconcileAndEvaluate, reconcileProviderEvidence } from '../../src/recovery/reconcile-provider-evidence.ts';
 import { ingestProviderObservation } from '../../src/history/provider-observations.ts';
 import { StoredIntentFactsSchema } from '../../src/history/stored-intent-facts.ts';
 import {
   workerAuthorizeCallRoutine,
-  workerBeginAttemptRoutine,
-  workerBindAttemptRoutine,
-  workerCloseUnansweredAttemptRoutine,
   workerFinishAttemptRoutine,
   workerReadIntentRoutine,
 } from '../../src/persistence/communications-routines.ts';
@@ -33,108 +26,45 @@ import {
   invalidateRevisionAsUnsafe,
   resolveTemplatePin,
 } from '../../src/services/template-revision-domain.service.ts';
+import {
+  ackLost,
+  ANSWER,
+  around,
+  BEGIN,
+  begunAttempt,
+  bindingsOf,
+  deliveryAfter,
+  diesBefore,
+  fixtureBinding,
+  makeStall,
+  PAST_SHORT_LEASE,
+  PERMIT,
+  permitsOf,
+  refusedEvidence,
+  routinesOf,
+  setup,
+  SHORT_LEASE_MS,
+  statesOf,
+  stepOf,
+  unknownAttemptOf,
+} from '../support/call-boundary-world.spec.ts';
 import { decideOne, historyOf, ingest, scopedIn, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { faithfulReleaseOf, handoffDouble } from '../support/intake-fixtures.ts';
-import { intakeWorld, templateBase } from '../support/intake-world.ts';
-import { actorWith, makeRuntimeDatabase, nativeServices, nextId } from '../support/persistence.fixture.ts';
-import {
-  answers,
-  attemptsOf,
-  intentRowOf,
-  kindOf,
-  observationsOf,
-  recoverableType,
-  stopsOf,
-} from '../support/recovery-world.ts';
+import { templateBase } from '../support/intake-world.ts';
+import { actorWith, makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
+import { answers, attemptsOf, intentRowOf, kindOf, observationsOf, stopsOf } from '../support/recovery-world.ts';
 import { decideSlotIntent, SECRET, slotType, slotWorld } from '../support/slot-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import { fixtureTemplateTypes } from '../support/template-fixtures.ts';
 
 /**
  * [#1656] The durable, exclusive call boundary on native PostgreSQL, through the real scoped routines and the real step, with
- * faults injected between its transactions: two workers, a stalled owner, a lost acknowledgement of the begin and of the call
- * permit, an interrupt after the call, a late acceptance, evidence racing a retry, and the pinned template changing between
+ * faults injected between its transactions: two workers, a stalled owner, a lost acknowledgement of the begin, a worker that
+ * dies before the call permit, an interrupt after the call, a late acceptance, evidence racing a retry, and the pinned template changing between
  * the begin and the permit. Every case counts the calls that REACHED the Messaging Adapter. The adapter, the owners and the
  * provider evidence are LABELLED doubles; nothing here is live provider evidence.
  */
-
-type Intent = typeof MessageIntentIdSchema.Type;
-type Handoff = ReturnType<typeof handoffDouble>;
-type Processing = Effect.Success<ReturnType<typeof processIntentHandoff>>;
-
-/** A call window short enough to let pass in a test, and long enough for the transactions inside it. */
-const SHORT_LEASE_MS = 2000;
-const PAST_SHORT_LEASE = '2200 millis';
-/** The scoped transactions of a step that calls. */
-const BEGIN = 2;
-const PERMIT = 3;
-const ANSWER = 4;
-
-/** A world of the recoverable fixture type. */
-const setup = () =>
-  makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database, { types: [recoverableType()] })));
-
-const stepOf = (
-  world: World,
-  handoff: Handoff,
-  intentId: Intent,
-  options?: { readonly callLeaseMs?: number; readonly scoped?: ScopedRunner },
-) =>
-  processIntentHandoff(
-    { callLeaseMs: options?.callLeaseMs, intentId, tenantId: world.tenantId },
-    options?.scoped ?? scopedIn(world),
-  ).pipe(Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer)));
-
-/** What Core is told after a step: the tag of the failure that keeps the delivery, or `done`. */
-const deliveryAfter = (processing: Processing) =>
-  requireRedeliveryWhenRetryDue(processing).pipe(
-    Effect.match({ onFailure: ({ _tag }) => _tag, onSuccess: () => 'done' as const }),
-  );
-
-/** A runner that does something around its `at`-th transaction. */
-const around = (
-  world: World,
-  at: number,
-  run: <Value, Requirements>(
-    transaction: Effect.Effect<Value, HandoffStoreUnavailable, Requirements>,
-  ) => Effect.Effect<Value, HandoffStoreUnavailable, Requirements>,
-): ScopedRunner => {
-  let count = 0;
-  const real = scopedIn(world);
-  return (program) =>
-    Effect.suspend(() => {
-      count += 1;
-      return count === at ? run(real(program)) : real(program);
-    });
-};
-
-/** The transaction never happens: the worker died before it. */
-const diesBefore = (world: World, at: number) =>
-  around(world, at, () => Effect.fail(new HandoffStoreUnavailable({ reason: 'injected crash' })));
-
-/** The transaction commits and its acknowledgement is lost. */
-const ackLost = (world: World, at: number) =>
-  around(world, at, (transaction) =>
-    transaction.pipe(Effect.andThen(Effect.fail(new HandoffStoreUnavailable({ reason: 'injected lost ack' })))),
-  );
-
-/** A gate a test opens: the stalled program says it arrived and waits to be released. */
-const makeStall = Effect.fnUntraced(function* stall() {
-  const arrived = yield* Deferred.make<null>();
-  const released = yield* Deferred.make<null>();
-  const here = Deferred.succeed(arrived, null).pipe(Effect.andThen(Deferred.await(released)));
-  return { arrived: Deferred.await(arrived), here, release: Deferred.succeed(released, null) };
-});
-
-const permitsOf = (world: World, intentId: string) =>
-  world.read((tx) => tx.select().from(deliveryAttemptCalls).where(eq(deliveryAttemptCalls.intentId, intentId)));
-const bindingsOf = (world: World, intentId: string) =>
-  world.read((tx) => tx.select().from(deliveryAttemptBindings).where(eq(deliveryAttemptBindings.intentId, intentId)));
-const statesOf = (world: World, intentId: string) =>
-  attemptsOf(world, intentId).pipe(Effect.map((attempts) => attempts.map(({ state }) => state)));
-
-const refusedEvidence = { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' };
 
 describe('two workers deliver the same intent (#1656 AC2)', () => {
   it.live('exactly one attempt, one permit and one call, whichever worker wins', () =>
@@ -276,7 +206,7 @@ describe('a stalled owner (#1656 AC3: a stale worker never starts a call)', () =
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('after its permit: no time is left, so nothing is called, and the other delivery had skipped it', () =>
+  it.live('after its permit: the other delivery waits, nothing is left of the time, so nothing is called', () =>
     Effect.gen(function* stalledAfterPermit() {
       const world = yield* setup();
       const handoff = handoffDouble();
@@ -290,7 +220,8 @@ describe('a stalled owner (#1656 AC3: a stale worker never starts a call)', () =
       );
       yield* stall.arrived;
       const other = yield* stepOf(world, handoff, intentId, { callLeaseMs: SHORT_LEASE_MS });
-      expect(kindOf(other)).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+      expect(other.kind).toBe('PREPARED_CALL_UNRESOLVED');
+      expect(yield* deliveryAfter(other)).toBe('OutboxWorkerDeferred');
       yield* Effect.sleep(PAST_SHORT_LEASE);
       yield* stall.release;
       expect(yield* Fiber.join(stalled)).toMatchObject({
@@ -314,8 +245,8 @@ describe('a stalled owner (#1656 AC3: a stale worker never starts a call)', () =
       const processing = yield* stepOf(world, handoff, intentId, {
         scoped: around(world, PERMIT, (transaction) => permitted.pipe(Effect.orDie, Effect.andThen(transaction))),
       });
-      expect(kindOf(processing)).toBe('SKIPPED:RECONCILIATION_REQUIRED');
-      expect(yield* deliveryAfter(processing)).toBe('done');
+      expect(processing.kind).toBe('PREPARED_CALL_UNRESOLVED');
+      expect(yield* deliveryAfter(processing)).toBe('OutboxWorkerDeferred');
       expect(handoff.calls).toEqual([]);
       expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
@@ -351,22 +282,6 @@ describe('a lost acknowledgement, a crash and an interrupt (#1656 AC2 AC3)', () 
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
-  it.live('a lost acknowledgement of the call permit calls nothing and stays an unknown effect', () =>
-    Effect.gen(function* lostPermitAck() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const lost = stepOf(world, handoff, intentId, { scoped: ackLost(world, PERMIT) });
-      expect(Exit.isFailure(yield* Effect.exit(lost))).toBe(true);
-      expect(yield* permitsOf(world, intentId)).toHaveLength(1);
-      for (let delivery = 0; delivery < 2; delivery += 1) {
-        expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
-      }
-      expect(handoff.calls).toEqual([]);
-      expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
   it.live('an interrupt after the provider call keeps the attempt unresolved: never a second call', () =>
     Effect.gen(function* interrupted() {
       const world = yield* setup();
@@ -381,7 +296,7 @@ describe('a lost acknowledgement, a crash and an interrupt (#1656 AC2 AC3)', () 
       yield* stall.arrived;
       yield* Fiber.interrupt(fiber);
       expect(handoff.calls).toHaveLength(1);
-      expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+      expect((yield* stepOf(world, handoff, intentId)).kind).toBe('PREPARED_CALL_UNRESOLVED');
       expect(handoff.calls).toHaveLength(1);
       expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
       expect(yield* permitsOf(world, intentId)).toHaveLength(1);
@@ -561,60 +476,6 @@ describe('the pinned template and the language mode are checked again at the per
   );
 });
 
-/** An attempt begun through the routines alone, with no binding yet. */
-const begunAttempt = Effect.fnUntraced(function* begun(world: World, occurrence = 'fixture-occurrence-1') {
-  const { intentId } = yield* decideOne(world, 'customer-1', occurrence);
-  const attemptId = yield* attemptIdOf(intentId, 1).pipe(Effect.provide(NodeCrypto.layer));
-  yield* world.database.inTenant(world.tenantId, (invoker) =>
-    invoker.invoke(workerBeginAttemptRoutine, [intentId, attemptId, 1]),
-  );
-  return { attemptId, intentId };
-});
-
-const binding = {
-  accountRef: 'fixture-account',
-  configurationRef: 'fixture-configuration',
-  contentDigest: 'fixture-content-digest',
-  digestKeyRef: 'fixture-digest-key',
-  environment: 'fixture',
-  idempotencyKey: 'fixture-idempotency-key',
-  providerKey: 'fixture-provider',
-};
-
-const AnswerSchema = Schema.Struct({ outcome: Schema.String, remainingMs: Schema.optionalKey(Schema.Number) });
-
-const answered = <Failure>(rows: Effect.Effect<readonly { readonly result: unknown }[], Failure>) =>
-  rows.pipe(Effect.flatMap(([row]) => Schema.decodeUnknownEffect(AnswerSchema)(row?.result)));
-
-const routinesOf = (world: World, { attemptId, intentId }: { attemptId: string; intentId: string }) => ({
-  authorize: (leaseMs: number) =>
-    answered(
-      world.database.inTenant(world.tenantId, (invoker) =>
-        invoker.invoke(workerAuthorizeCallRoutine, [intentId, attemptId, leaseMs]),
-      ),
-    ),
-  bind: (value: Record<string, string>) =>
-    answered(
-      world.database.inTenant(world.tenantId, (invoker) =>
-        invoker.invoke(workerBindAttemptRoutine, [intentId, attemptId, value]),
-      ),
-    ),
-  close: answered(
-    world.database.inTenant(world.tenantId, (invoker) =>
-      invoker.invoke(workerCloseUnansweredAttemptRoutine, [attemptId, 0]),
-    ),
-  ),
-  finish: answered(
-    world.database.inTenant(world.tenantId, (invoker) =>
-      invoker.invoke(workerFinishAttemptRoutine, [
-        attemptId,
-        'INDETERMINATE',
-        { kind: 'INDETERMINATE', reason: 'timeout' },
-      ]),
-    ),
-  ),
-});
-
 /** The PostgreSQL state under whatever wraps it. */
 const sqlStateOf = (failure: Parameters<typeof findPostgresFailure>[0]) =>
   Option.match(
@@ -628,17 +489,19 @@ describe('the routines of the call boundary (#1656 AC1)', () => {
       const world = yield* setup();
       const attempt = yield* begunAttempt(world);
       const routines = routinesOf(world, attempt);
-      const unknown = routinesOf(world, { attemptId: yield* nextId, intentId: attempt.intentId });
+      const unknown = yield* unknownAttemptOf(world, attempt.intentId);
       expect((yield* unknown.authorize(30_000)).outcome).toBe('MISSING');
-      expect((yield* unknown.bind(binding)).outcome).toBe('MISSING');
+      expect((yield* unknown.bind(fixtureBinding)).outcome).toBe('MISSING');
       expect((yield* routines.authorize(30_000)).outcome).toBe('UNBOUND');
-      expect((yield* routines.bind(binding)).outcome).toBe('BOUND');
-      expect((yield* routines.bind(binding)).outcome).toBe('BOUND');
+      expect((yield* routines.bind(fixtureBinding)).outcome).toBe('BOUND');
+      expect((yield* routines.bind(fixtureBinding)).outcome).toBe('BOUND');
       for (const changed of [{ contentDigest: 'other-digest' }, { providerKey: 'other-provider' }]) {
-        expect((yield* routines.bind({ ...binding, ...changed })).outcome).toBe('BINDING_CONFLICT');
+        expect((yield* routines.bind({ ...fixtureBinding, ...changed })).outcome).toBe('BINDING_CONFLICT');
       }
       // a field the binding does not have is refused by the routine
-      expect(Exit.isFailure(yield* Effect.exit(routines.bind({ ...binding, apiKey: 'never-stored' })))).toBe(true);
+      expect(Exit.isFailure(yield* Effect.exit(routines.bind({ ...fixtureBinding, apiKey: 'never-stored' })))).toBe(
+        true,
+      );
       expect((yield* bindingsOf(world, attempt.intentId)).map(({ contentDigest }) => contentDigest)).toEqual([
         'fixture-content-digest',
       ]);
@@ -649,7 +512,7 @@ describe('the routines of the call boundary (#1656 AC1)', () => {
       expect(permitted.remainingMs).toBeLessThanOrEqual(30_000);
       expect((yield* routines.authorize(30_000)).outcome).toBe('ALREADY_AUTHORIZED');
       yield* routines.finish;
-      expect((yield* routines.bind(binding)).outcome).toBe('NOT_PREPARED');
+      expect((yield* routines.bind(fixtureBinding)).outcome).toBe('NOT_PREPARED');
       const finished = routinesOf(world, yield* begunAttempt(world, 'another-occurrence'));
       yield* finished.finish;
       expect((yield* finished.authorize(30_000)).outcome).toBe('NOT_PREPARED');
@@ -661,8 +524,7 @@ describe('the routines of the call boundary (#1656 AC1)', () => {
       const world = yield* setup();
       const attempt = yield* begunAttempt(world);
       const routines = routinesOf(world, attempt);
-      yield* routines.bind(binding);
-      yield* routines.authorize(30_000);
+      yield* routines.bind(fixtureBinding);
       const where = and(eq(deliveryAttemptCalls.tenantId, world.tenantId));
       const writes = yield* Effect.all(
         [
@@ -692,7 +554,7 @@ describe('the routines of the call boundary (#1656 AC1)', () => {
       ).toBe('PROVIDER_MISMATCH');
       expect(yield* ingest(world, step22Double.acceptanceProven(target, { key: 'o-2', observedAt }))).toBe('RECORDED');
       // an observation of a presence blocks every later permit of the intent
-      expect((yield* routines.authorize(30_000)).outcome).toBe('ALREADY_AUTHORIZED');
+      expect((yield* routines.authorize(30_000)).outcome).toBe('BLOCKED');
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
@@ -744,7 +606,7 @@ describe('one lock order under concurrency (#1656, design 2.3)', () => {
             )
             .pipe(Effect.provide(NodeCrypto.layer));
           return [
-            failureOf(routines.bind(binding)),
+            failureOf(routines.bind(fixtureBinding)),
             failureOf(routines.authorize(30_000)),
             failureOf(routines.finish),
             failureOf(routines.close),

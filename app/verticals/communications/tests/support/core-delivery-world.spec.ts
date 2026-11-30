@@ -69,8 +69,10 @@ const FINISH_TRANSACTION = 4;
 
 /** How one cycle differs from the plain one. */
 interface CycleOptions {
+  /** Runs right after the call permit of the delivery was committed: a stalled owner of the permit waits here. */
+  readonly afterPermit?: Effect.Effect<unknown> | undefined;
   /** Runs right before the call permit of the delivery: a stalled owner waits here. */
-  readonly beforePermit?: Effect.Effect<unknown>;
+  readonly beforePermit?: Effect.Effect<unknown> | undefined;
   /** The cycle runs at the real time, so a claim lease and a deferral are Core's own. */
   readonly realTime?: true;
 }
@@ -86,7 +88,7 @@ const lostScope = Effect.fail(
 const faultyScope = (
   real: OutboxWorkerTenantScopeService,
   fault: Fault,
-  beforePermit: Effect.Effect<unknown> = Effect.void,
+  { afterPermit = Effect.void, beforePermit = Effect.void }: Pick<CycleOptions, 'afterPermit' | 'beforePermit'> = {},
 ): OutboxWorkerTenantScopeService => {
   let transaction = 0;
   return {
@@ -98,7 +100,10 @@ const faultyScope = (
         }
         const run =
           transaction === PERMIT_TRANSACTION
-            ? beforePermit.pipe(Effect.andThen(real.run(context, observe)))
+            ? beforePermit.pipe(
+                Effect.andThen(real.run(context, observe)),
+                Effect.tap(() => afterPermit),
+              )
             : real.run(context, observe);
         // the commit happened; only its acknowledgement is lost
         return (fault === 'ANSWER_STORED_ACK_LOST' && transaction === FINISH_TRANSACTION) ||
@@ -185,7 +190,7 @@ export const makeCoreDeliveryWorld = Effect.fn('CoreDeliveryWorld.make')(functio
   const cycle = <Failure, Requirements>(
     ports: Layer.Layer<Layer.Success<ReturnType<World['portsFor']>> | MessageHandoff, Failure, Requirements>,
     fault: Fault = 'NONE',
-    { beforePermit, realTime }: CycleOptions = {},
+    { afterPermit, beforePermit, realTime }: CycleOptions = {},
   ) =>
     Effect.suspend(() => {
       hours += 1;
@@ -205,7 +210,7 @@ export const makeCoreDeliveryWorld = Effect.fn('CoreDeliveryWorld.make')(functio
         )
         .pipe(
           Effect.provide(ports),
-          Effect.provideService(OutboxWorkerTenantScope, faultyScope(scope, fault, beforePermit)),
+          Effect.provideService(OutboxWorkerTenantScope, faultyScope(scope, fault, { afterPermit, beforePermit })),
         );
     });
 

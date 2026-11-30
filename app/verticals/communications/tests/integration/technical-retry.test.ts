@@ -685,7 +685,11 @@ describe('Two workers racing a retry (#1403)', () => {
         concurrency: 2,
       });
       expect(handoff.calls).toHaveLength(2);
-      expect(outcomes.map(({ kind }) => kind).toSorted()).toEqual(['HANDED_OFF', 'SKIPPED']);
+      // the other worker skips, or finds the new attempt still PREPARED and keeps its delivery (#1656)
+      expect(outcomes.filter(({ kind }) => kind === 'HANDED_OFF')).toHaveLength(1);
+      expect(['PREPARED_CALL_UNRESOLVED', 'PREPARED_WITHOUT_PERMIT', 'SKIPPED']).toContain(
+        outcomes.find(({ kind }) => kind !== 'HANDED_OFF')?.kind,
+      );
       const attempts = yield* attemptsOf(world, intentId);
       expect(attempts.map(({ attemptNumber }) => attemptNumber)).toEqual([1, 2]);
       expect(yield* retryLinksOf(world, intentId)).toHaveLength(1);
@@ -704,7 +708,7 @@ describe('Two workers racing a retry (#1403)', () => {
         yield* crashAfterProviderCall(world, handoff, intentId);
         expect(handoff.calls).toHaveLength(2);
         expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['REJECTED', 'PREPARED']);
-        expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+        expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('PREPARED_CALL_UNRESOLVED');
         expect(handoff.calls).toHaveLength(2);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

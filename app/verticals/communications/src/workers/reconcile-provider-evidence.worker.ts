@@ -30,8 +30,8 @@ import { reconcileAndEvaluate } from '../recovery/reconcile-provider-evidence.ts
  *
  * The provider call of a continuation is bounded by the same lease as the pre-handoff worker's, which is what reconciliation
  * relies on before it closes a PREPARED attempt (`handoff-lease.ts`). A retry that becomes due, a broken provider
- * configuration, a refused call, a PREPARED attempt without a call permit and an owner that could not be asked are deferred or
- * redelivered exactly as there.
+ * configuration, a refused call, a PREPARED attempt without evidence of a presence, attempts that changed under the delivery
+ * and an owner that could not be asked are deferred or redelivered exactly as there.
  */
 export const handleReconcileProviderEvidence = Effect.fn('ReconcileProviderEvidenceWorker.handle')(function* handle(
   payload: typeof OutboxPayloadSchema.Type,
@@ -69,7 +69,7 @@ export const reconcileProviderEvidenceWorker = defineOutboxWorker(
     leaseDurationMs: PREPARE_MESSAGE_HANDOFF_LEASE_MS,
     // Tenant-wide, like the pre-handoff step it continues: the pinned intent holds everything the step needs.
     legalEntityScope: 'forbidden',
-    // the one wait a delivery asks for: until the window of an attempt that was never allowed to call has passed (#1656)
+    // the one wait a delivery asks for: until the window of a PREPARED attempt without evidence of a presence passed (#1656)
     maxDeferralMs: PREPARE_MESSAGE_HANDOFF_LEASE_MS,
     payloadSchema: OutboxPayloadSchema,
     producerModuleKey: outboxProducerModuleKey,

@@ -63,11 +63,13 @@ import { CallNotAuthorizedRetryDue } from './call-not-authorized-retry-due.ts';
 import { discloseDocuments, documentStopOf } from './document-disclosure-step.ts';
 import type { DocumentVerdict } from './document-disclosure-step.ts';
 import { HandoffConfigurationUnavailable } from './handoff-configuration-unavailable.ts';
+import { HandoffHistoryMoved } from './handoff-history-moved.ts';
 import { storeUnavailable } from './handoff-errors.ts';
 import type { HandoffStoreUnavailable } from './handoff-errors.ts';
 import { withStepIdentity } from './request-identity-seam.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from './handoff-lease.ts';
 import { OwnerUnavailableRetryDue } from './owner-unavailable-retry-due.ts';
+import { PreparedCallUnresolved } from './prepared-call-unresolved.ts';
 import { PreparedWithoutCallPermit } from './prepared-without-call-permit.ts';
 import { askRelease, bindPreparedSubmission, preparedLinksOf } from './prepare-submission.ts';
 import type { AttemptContent, SubmissionPreparation } from './prepare-submission.ts';
@@ -93,10 +95,13 @@ import { pinnedTemplateText } from '../services/template-revision-domain.service
  *    that finds the attempt never calls out; an attempt without a provider answer stays unresolved until reconciliation. A
  *    transport that proves it submits nothing is recorded in the very transaction that began the attempt;
  * 6. a bound attempt is called only with its ONE call permit (#1656): a transaction of its own, committed right before the
- *    call, checks the pinned template and the language mode once more and the database checks the history and the window of
- *    this delivery. A refused call is recorded as not attempted and redelivered (`CallNotAuthorizedRetryDue`). A PREPARED
- *    attempt that never got a permit is never read as handled: the delivery is deferred until its window passed and then
- *    fails (`PreparedWithoutCallPermit`).
+ *    call, checks the pinned template and the language mode once more and the database checks the history, every proven stop
+ *    and the window of this delivery. A refused call is recorded as not attempted and redelivered
+ *    (`CallNotAuthorizedRetryDue`). The holder that fails or is shut down before it asked the transport records the same
+ *    (`recordNeverCalled`);
+ * 7. no delivery completes over a PREPARED attempt without evidence of a presence, with or without a permit: it is deferred
+ *    until the window of the attempt passed and then fails (`PreparedWithoutCallPermit`, `PreparedCallUnresolved`), and one
+ *    whose attempts changed while it was deciding is redelivered (`HandoffHistoryMoved`).
  *
  * RECOVERY (#1403). The same step is the only entry of Technical Retry, and every delivery of it is a fresh evaluation, so
  * nothing runs on a clock: Core redelivering the message (also its technical redrive, which is not a new send approval) or
@@ -124,30 +129,32 @@ export class NonAcceptanceRetryDue extends Data.TaggedError('NonAcceptanceRetryD
 
 export { CallNotAuthorizedRetryDue } from './call-not-authorized-retry-due.ts';
 export { HandoffConfigurationUnavailable } from './handoff-configuration-unavailable.ts';
+export { HandoffHistoryMoved } from './handoff-history-moved.ts';
 export { HandoffStoreUnavailable, storeUnavailable } from './handoff-errors.ts';
 export { OwnerUnavailableRetryDue } from './owner-unavailable-retry-due.ts';
+export { PreparedCallUnresolved } from './prepared-call-unresolved.ts';
 export { PreparedWithoutCallPermit } from './prepared-without-call-permit.ts';
 
 /**
- * A PREPARED attempt that was never allowed to call (#1656): before its window passes the delivery waits for exactly that,
- * without spending Core's retry budget; at or after it the delivery fails and ends `dead`, redrivable. Neither derives that
- * nothing was submitted, and neither calls anything.
+ * A PREPARED attempt without evidence of a presence (#1656): before its window passes the delivery waits for exactly that,
+ * without spending Core's retry budget; at or after it the delivery fails and ends `dead`, redrivable. Neither derives
+ * anything about what was submitted, and neither calls anything.
  */
-const requireUnpermittedStaysVisible = (intentId: string, windowEndsAtMs: number) =>
+const requireUnansweredStaysVisible = <Failure>(windowEndsAtMs: number, afterWindow: Failure) =>
   Clock.currentTimeMillis.pipe(
-    Effect.flatMap((now): Effect.Effect<never, OutboxWorkerDeferred | PreparedWithoutCallPermit> =>
+    Effect.flatMap((now): Effect.Effect<never, Failure | OutboxWorkerDeferred> =>
       now < windowEndsAtMs
         ? Effect.fail(new OutboxWorkerDeferred({ wakeAtMs: windowEndsAtMs }))
-        : Effect.fail(new PreparedWithoutCallPermit({ intentId })),
+        : Effect.fail(afterWindow),
     ),
   );
 
 /**
  * Core redelivers the message exactly when the step ended with a retry that is due (`NonAcceptanceRetryDue`), with a broken
  * provider configuration (`HandoffConfigurationUnavailable`), with a call the boundary refused
- * (`CallNotAuthorizedRetryDue`), with an owner that could not be asked (`OwnerUnavailableRetryDue`) or with a PREPARED
- * attempt that was never allowed to call (deferred, then `PreparedWithoutCallPermit`); every other end is final for this
- * delivery.
+ * (`CallNotAuthorizedRetryDue`), with an owner that could not be asked (`OwnerUnavailableRetryDue`), with a PREPARED attempt
+ * without evidence of a presence (deferred, then `PreparedWithoutCallPermit` or `PreparedCallUnresolved`) or with attempts
+ * that changed under it (`HandoffHistoryMoved`); every other end is final for this delivery.
  */
 export const requireRedeliveryWhenRetryDue = (
   processing: HandoffProcessing,
@@ -155,14 +162,22 @@ export const requireRedeliveryWhenRetryDue = (
   void,
   | CallNotAuthorizedRetryDue
   | HandoffConfigurationUnavailable
+  | HandoffHistoryMoved
   | NonAcceptanceRetryDue
   | OutboxWorkerDeferred
   | OwnerUnavailableRetryDue
+  | PreparedCallUnresolved
   | PreparedWithoutCallPermit
 > => {
   const { intentId } = processing;
   if (processing.kind === 'PREPARED_WITHOUT_PERMIT') {
-    return requireUnpermittedStaysVisible(intentId, processing.windowEndsAtMs);
+    return requireUnansweredStaysVisible(processing.windowEndsAtMs, new PreparedWithoutCallPermit({ intentId }));
+  }
+  if (processing.kind === 'PREPARED_CALL_UNRESOLVED') {
+    return requireUnansweredStaysVisible(processing.windowEndsAtMs, new PreparedCallUnresolved({ intentId }));
+  }
+  if (processing.kind === 'HISTORY_MOVED') {
+    return Effect.fail(new HandoffHistoryMoved({ intentId }));
   }
   if (processing.kind === 'HANDED_OFF') {
     return Match.value(processing.followUp).pipe(
@@ -229,8 +244,17 @@ export type HandoffProcessing =
       readonly kind: 'LATE_ANSWER';
       readonly recorded: LateAnswerRecord;
     }
-  /** A PREPARED attempt without a call permit and without evidence of a presence, and when its window ends (#1656). */
-  | { readonly intentId: string; readonly kind: 'PREPARED_WITHOUT_PERMIT'; readonly windowEndsAtMs: number }
+  /**
+   * A PREPARED attempt without evidence of a presence, with or without a call permit, and when its window ends (#1656). It
+   * replaces whatever else the delivery would have completed with.
+   */
+  | {
+      readonly intentId: string;
+      readonly kind: 'PREPARED_CALL_UNRESOLVED' | 'PREPARED_WITHOUT_PERMIT';
+      readonly windowEndsAtMs: number;
+    }
+  /** The attempts changed while this delivery was deciding to complete, and now ask for more (#1656). */
+  | { readonly intentId: string; readonly kind: 'HISTORY_MOVED' }
   /** Proven non-acceptance, but automatic recovery was not performed for this closed reason; the source owner decides. */
   | { readonly code: RecoveryHaltCode; readonly intentId: string; readonly kind: 'HALTED' }
   | { readonly intentId: string; readonly kind: 'SKIPPED'; readonly reason: SkipReason }
@@ -829,7 +853,8 @@ type Loaded =
       readonly kind: 'HALT';
     }
   | { readonly document: IntentDocument; readonly kind: 'STOP'; readonly reasons: readonly StopReason[] }
-  | { readonly kind: 'SKIP'; readonly processing: HandoffProcessing };
+  /** `document` is absent only when this Tenant has no such intent. */
+  | { readonly document?: IntentDocument; readonly kind: 'SKIP'; readonly processing: HandoffProcessing };
 
 /** The intent with every fact of its history, or none when this Tenant has no such intent. */
 const readIntentDocument = Effect.fnUntraced(function* readDocument(
@@ -844,30 +869,69 @@ const readIntentDocument = Effect.fnUntraced(function* readDocument(
     : Option.some(yield* documentOf(read, IntentDocumentSchema, 'The Message Intent document was unreadable'));
 });
 
+/** The CURRENT approved recovery rule of the type: a rule that is not approved, or a type that is gone, recovers nothing. */
+const recoveryRuleOf = Effect.fnUntraced(function* currentRule(typeId: IntentDocument['intent']['typeId']) {
+  const type = (yield* MessageTypeCatalog).byTypeId(typeId);
+  return Option.match(type, { onNone: () => ({ kind: 'NONE' }) as const, onSome: recoveryPolicyOf });
+});
+
+/** What the history of the intent and that rule allow. */
+const assessDocument = Effect.fnUntraced(function* assess(document: IntentDocument) {
+  return assessAttemptHistory(timelineFactsOfStored(document), yield* recoveryRuleOf(document.intent.typeId));
+});
+
+/** The attempts in the order the read returns them, by attempt number. */
+const attemptStatesOf = ({ attempts }: IntentDocument) =>
+  attempts.map(({ attemptId, state }) => `${attemptId}:${state}`).join(' ');
+
 /**
- * A skip because an effect is unknown is final for the delivery only when that effect may exist (#1656). A PREPARED attempt
- * without a call permit and without evidence of a presence is read again here, after whatever this step learned it from, and
- * reported as such, so its delivery is never completed.
+ * Whether a delivery may complete with `processing`, decided over the history as it stands NOW (#1656), whatever the step
+ * learned it from:
+ * - a PREPARED attempt without evidence of a presence never completes a delivery, with or without a call permit, also under
+ *   a stop or a halt: its holder may still record that it never called, and nothing else would then continue the intent;
+ * - a skip or a halt over attempts that changed since this step read them (`seen`), when the history now allows or records
+ *   something more, is not the last word either.
  */
-const unpermittedOr = Effect.fn('Communications.unpermittedAttempt')(function* unpermitted(
+const settledOutcome = Effect.fn('Communications.settledOutcome')(function* settle(
   invoker: ScopedRoutineInvoker,
   processing: HandoffProcessing,
-  { intentId, leaseMs }: { readonly intentId: typeof MessageIntentIdSchema.Type; readonly leaseMs: number },
+  {
+    intentId,
+    leaseMs,
+    seen,
+  }: {
+    readonly intentId: typeof MessageIntentIdSchema.Type;
+    readonly leaseMs: number;
+    readonly seen: IntentDocument | undefined;
+  },
 ) {
   const found = yield* readIntentDocument(invoker, intentId);
-  if (Option.isNone(found) || found.value.observations.some(({ kind }) => evidencesPresence(kind))) {
+  if (Option.isNone(found)) {
     return processing;
   }
-  const attempt = found.value.attempts.find(
-    ({ authorizedAt, state }) => state === 'PREPARED' && authorizedAt === undefined,
+  const current = found.value;
+  const unanswered = current.attempts.find(
+    ({ attemptId, state }) =>
+      state === 'PREPARED' &&
+      !current.observations.some(
+        (observation) => observation.attemptId === attemptId && evidencesPresence(observation.kind),
+      ),
   );
-  return attempt === undefined
-    ? processing
-    : ({
-        intentId,
-        kind: 'PREPARED_WITHOUT_PERMIT',
-        windowEndsAtMs: DateTime.toEpochMillis(attempt.preparedAt) + leaseMs,
-      } satisfies HandoffProcessing);
+  if (unanswered !== undefined) {
+    return {
+      intentId,
+      kind: unanswered.authorizedAt === undefined ? 'PREPARED_WITHOUT_PERMIT' : 'PREPARED_CALL_UNRESOLVED',
+      windowEndsAtMs: DateTime.toEpochMillis(unanswered.preparedAt) + leaseMs,
+    } satisfies HandoffProcessing;
+  }
+  // a stop is the verdict of the gates this step just asked; a skip or a halt only reads the attempts
+  const moved =
+    processing.kind !== 'STOPPED' &&
+    seen !== undefined &&
+    attemptStatesOf(seen) !== attemptStatesOf(current) &&
+    Option.isNone(skipOfDocument(current)) &&
+    (yield* assessDocument(current)).kind !== 'SKIP';
+  return moved ? ({ intentId, kind: 'HISTORY_MOVED' } satisfies HandoffProcessing) : processing;
 });
 
 /**
@@ -887,16 +951,11 @@ const loadAndGate = Effect.fn('Communications.loadAndGate')(function* load(
   const document = found.value;
   const skip = skipOfDocument(document);
   if (Option.isSome(skip)) {
-    return { kind: 'SKIP', processing: skipped(intentId, skip.value) } satisfies Loaded;
+    return { document, kind: 'SKIP', processing: skipped(intentId, skip.value) } satisfies Loaded;
   }
-  // the CURRENT approved rule of the type: a rule that is not approved (or a type that is gone) recovers nothing automatically
-  const type = (yield* MessageTypeCatalog).byTypeId(document.intent.typeId);
-  const assessment = assessAttemptHistory(
-    timelineFactsOfStored(document),
-    Option.match(type, { onNone: () => ({ kind: 'NONE' }) as const, onSome: recoveryPolicyOf }),
-  );
+  const assessment = yield* assessDocument(document);
   if (assessment.kind === 'SKIP') {
-    return { kind: 'SKIP', processing: skipped(intentId, assessment.reason) } satisfies Loaded;
+    return { document, kind: 'SKIP', processing: skipped(intentId, assessment.reason) } satisfies Loaded;
   }
   if (assessment.kind === 'HALT') {
     return { attemptId: assessment.attemptId, code: assessment.code, document, kind: 'HALT' } satisfies Loaded;
@@ -1030,14 +1089,29 @@ type CallPermit =
 const endingWith = (processing: HandoffProcessing): CallPermit => ({ kind: 'END', processing });
 
 /**
+ * Why a bound message is not submitted, a closed vocabulary for one log line: the pinned template or the language mode no
+ * longer allows it, the database refused the permit, no time was left, or the permit was never confirmed to the holder (its
+ * transaction failed, its acknowledgement was lost or the process is shutting down).
+ */
+const CallRefusalSchema = Schema.Literals([
+  'BLOCKED',
+  'NO_TIME_LEFT',
+  'PERMIT_NOT_CONFIRMED',
+  'TEMPLATE_GATE',
+  'WINDOW_CLOSED',
+]);
+type CallRefusal = typeof CallRefusalSchema.Type;
+
+/**
  * Closes an attempt this caller did not and will not call as NOT_ATTEMPTED / CALL_NOT_AUTHORIZED (#1656): only the one holder
  * of the bound handle calls it, so it knows no request was made. The delivery then fails and everything is evaluated again.
  */
 const refuseCall = Effect.fn('Communications.refuseCall')(function* refuse(
   invoker: ScopedRoutineInvoker,
   { attemptId, authorization }: BoundAttempt,
-  intentId: typeof MessageIntentIdSchema.Type,
+  { intentId, refusal }: { readonly intentId: typeof MessageIntentIdSchema.Type; readonly refusal: CallRefusal },
 ) {
+  yield* Effect.logWarning('CALL_REFUSED' satisfies HandoffLogCode).pipe(Effect.annotateLogs({ attemptId, refusal }));
   const refused = {
     attemptId,
     intentId,
@@ -1053,8 +1127,8 @@ const refuseCall = Effect.fn('Communications.refuseCall')(function* refuse(
 /**
  * Phase 2a (scoped, short): the last stoppable boundary. The pinned revision and the Current language mode are checked once
  * more, then the database decides over the history and the window of this delivery and, only if it allows the call, writes the
- * one permit. The call follows only after that transaction committed; a lost commit acknowledgement leaves the attempt as an
- * unknown effect and calls nothing.
+ * one permit. The call follows only after that transaction committed; a lost commit acknowledgement calls nothing and the
+ * holder records so (`recordNeverCalled`).
  */
 const authorizeCall = Effect.fn('Communications.authorizeCall')(function* authorize(
   invoker: ScopedRoutineInvoker,
@@ -1072,7 +1146,7 @@ const authorizeCall = Effect.fn('Communications.authorizeCall')(function* author
   const current = yield* languageGate(invoker, attempt.pinned);
   if (Result.isFailure(current)) {
     // not authorized: the redelivered evaluation records the real stop
-    return endingWith(yield* refuseCall(invoker, attempt, intentId));
+    return endingWith(yield* refuseCall(invoker, attempt, { intentId, refusal: 'TEMPLATE_GATE' }));
   }
   // read before the permit is asked, so the time the database states is never counted from later than it measured it
   const askedAtMs = yield* Clock.currentTimeMillis;
@@ -1087,7 +1161,7 @@ const authorizeCall = Effect.fn('Communications.authorizeCall')(function* author
     } satisfies CallPermit;
   }
   if (answer.outcome === 'BLOCKED' || answer.outcome === 'WINDOW_CLOSED') {
-    return endingWith(yield* refuseCall(invoker, attempt, intentId));
+    return endingWith(yield* refuseCall(invoker, attempt, { intentId, refusal: answer.outcome }));
   }
   if (answer.outcome === 'ALREADY_AUTHORIZED' || answer.outcome === 'NOT_PREPARED') {
     // another holder's permit or answer: nothing is touched and nothing is called
@@ -1372,76 +1446,148 @@ const submitAndRecord = (
     ),
   );
 
+/** What the call of one delivery needs: when it must be over at the latest, and what the step read before the attempt. */
+interface CallContext {
+  readonly intentId: typeof MessageIntentIdSchema.Type;
+  readonly leaseDeadlineMs: number;
+  readonly leaseMs: number;
+  readonly loaded: Loaded;
+  readonly scoped: ScopedRunner;
+}
+
+/** What a recorded answer leaves to do, over the history the step read before the attempt. */
+const withFollowUp = Effect.fnUntraced(function* decideFollowUp(
+  loaded: Loaded,
+  attemptId: typeof DeliveryAttemptIdSchema.Type,
+  finished: HandoffProcessing,
+) {
+  if (finished.kind !== 'HANDED_OFF' || loaded.kind !== 'OPEN') {
+    return finished;
+  }
+  const policy = yield* recoveryRuleOf(loaded.document.intent.typeId);
+  const attemptNumber = (latestAttemptOf(loaded.document)?.attemptNumber ?? 0) + 1;
+  return {
+    ...finished,
+    followUp: followUpOf(loaded.document, { attemptId, attemptNumber }, finished.evidence, policy, yield* DateTime.now),
+  } satisfies HandoffProcessing;
+});
+
+/**
+ * Best effort, in a transaction of its own, and only where `submit` was provably never invoked: the attempt this holder will
+ * not call is recorded as not attempted, so the intent can continue. A failure here changes nothing: it is said in one
+ * closed line and the attempt stays PREPARED, which no delivery completes over.
+ *
+ * WHY NOBODY ELSE CAN CALL IT (#1656). A callable handle of an attempt leaves `beginAttempt` only after
+ * `worker_begin_attempt` / `worker_begin_retry_attempt` answered BEGUN in a transaction that COMMITTED. Only the statement
+ * that inserted the row answers BEGUN; the attempt id is its primary key and a row is never deleted, so every other begin of
+ * the same deterministic id answers without a handle that is ever used. The handle lives in this process only. A lost
+ * acknowledgement of the BEGIN is different: this step cannot tell whether the row is its own, so nothing is recorded.
+ */
+const recordNeverCalled = (attempt: BoundAttempt, scoped: ScopedRunner, intentId: typeof MessageIntentIdSchema.Type) =>
+  scoped((invoker) => refuseCall(invoker, attempt, { intentId, refusal: 'PERMIT_NOT_CONFIRMED' })).pipe(
+    // the whole exit: whatever ends it must neither replace the failure of the delivery nor go unsaid
+    Effect.exit,
+    Effect.flatMap((exit) => (Exit.isSuccess(exit) ? Effect.void : logDefect('CALL_REFUSAL_NOT_SAVED', exit.cause))),
+  );
+
+/** Phase 2a, then the call and phase 3 only with a permit and time left. A refused call keeps its own follow-up. */
+const permitAndSubmit = Effect.fnUntraced(function* permitThenSubmit(attempt: BoundAttempt, context: CallContext) {
+  const { intentId, loaded, scoped } = context;
+  const permit = yield* scoped((invoker) => authorizeCall(invoker, attempt, context));
+  if (permit.kind === 'END') {
+    return permit.processing;
+  }
+  // the permit transaction and its commit took time too: with none left, nothing is called
+  const remainingMs = permit.deadlineMs - (yield* Clock.currentTimeMillis);
+  if (remainingMs <= 0) {
+    return yield* scoped((invoker) => refuseCall(invoker, attempt, { intentId, refusal: 'NO_TIME_LEFT' }));
+  }
+  const finished = yield* submitAndRecord(attempt, scoped, { intentId, remainingMs });
+  return yield* withFollowUp(loaded, attempt.attemptId, finished);
+});
+
+/**
+ * `permitAndSubmit`, watched: when it fails or is interrupted before `submit` was ever invoked, the holder records that it
+ * made no request. Whether it was invoked is set by the handle itself, immediately before the transport is asked.
+ */
+const callBoundAttempt = (
+  attempt: BoundAttempt,
+  context: CallContext,
+  interruptible: <Value, Failure, Requirements>(
+    effect: Effect.Effect<Value, Failure, Requirements>,
+  ) => Effect.Effect<Value, Failure, Requirements>,
+) =>
+  Effect.suspend(() => {
+    let invoked = false;
+    const watched: BoundAttempt = {
+      ...attempt,
+      bound: {
+        ...attempt.bound,
+        submit: (call) => {
+          invoked = true;
+          return attempt.bound.submit(call);
+        },
+      },
+    };
+    return interruptible(permitAndSubmit(watched, context)).pipe(
+      Effect.onError(() => (invoked ? Effect.void : recordNeverCalled(attempt, context.scoped, context.intentId))),
+      Effect.annotateLogs({ attemptId: attempt.attemptId }),
+    );
+  });
+
+const prepareAndCall = Effect.fnUntraced(function* prepareThenCall(input: StepInput, context: CallContext) {
+  const { loaded, scoped } = context;
+  // nothing may interrupt between the committed begin and the watch over its call, or a shutdown would leave an attempt
+  // this process knows it never called
+  return yield* Effect.uninterruptibleMask((restore) =>
+    restore(prepareHandoff(input, scoped, loaded)).pipe(
+      Effect.flatMap((prepared) => {
+        if (prepared.kind === 'BOUND') {
+          return callBoundAttempt(prepared, context, restore);
+        }
+        return prepared.kind === 'NOT_SUBMITTED'
+          ? restore(withFollowUp(loaded, prepared.attemptId, prepared.processing))
+          : Effect.succeed(prepared);
+      }),
+    ),
+  );
+});
+
+/** The outcomes that would end a delivery by themselves while they rest on attempts another holder may still change. */
+const restsOnHistory = ({ kind }: HandoffProcessing) => kind === 'HALTED' || kind === 'SKIPPED' || kind === 'STOPPED';
+
+/**
+ * Short scoped transactions and one call that holds none: (1a) read the intent and run the local gates, then, with NO
+ * connection held, (1b) ask the other owners, then (1c) prepare the message and record the stop or the attempt with its
+ * binding, (2a) take the one call permit, (2b) call, (3) commit what the provider answered. The attempt and then the permit
+ * are COMMITTED before the provider is asked. A second caller, a stop, evidence or an attempt that appeared between the
+ * phases is decided again by the routines, so nothing relies on the phases being atomic. An end that is no answer of this
+ * delivery's own call is looked at once more before it may complete the delivery (`settledOutcome`).
+ */
 const handOffIntent = Effect.fn('Communications.processIntentHandoff')(function* process(
   input: StepInput,
   scoped: ScopedRunner,
 ) {
-  // Short scoped transactions and one call that holds none: (1a) read the intent and run the local gates, then, with NO
-  // connection held, (1b) ask the other owners, then (1c) prepare the message and record the stop or the attempt with its
-  // binding, (2a) take the one call permit, (2b) call, (3) commit what the provider answered. The attempt and then the permit
-  // are COMMITTED before the provider is asked. A second caller, a stop, evidence or an attempt that appeared between the
-  // phases is decided again by the routines, so nothing relies on the phases being atomic.
-  //
   // The delivery has the Core worker lease and no more: the provider call is bounded by what is left of it, measured from
   // here, which is before the attempt row is stamped, and by what the permit left of it on the database clock. So a PREPARED
   // attempt older than the lease has no call that can still answer.
   const startedAt = yield* Clock.currentTimeMillis;
+  const { intentId } = input;
   const leaseMs = input.callLeaseMs ?? PREPARE_MESSAGE_HANDOFF_LEASE_MS;
   const loaded = yield* scoped((invoker) => loadAndGate(input, invoker));
-  const prepared = yield* prepareHandoff(input, scoped, loaded);
-  if (prepared.kind !== 'BOUND' && prepared.kind !== 'NOT_SUBMITTED') {
-    return prepared;
+  const processing = yield* prepareAndCall(input, {
+    intentId,
+    leaseDeadlineMs: startedAt + leaseMs,
+    leaseMs,
+    loaded,
+    scoped,
+  });
+  if (!restsOnHistory(processing)) {
+    return processing;
   }
-  let finished: HandoffProcessing;
-  if (prepared.kind === 'NOT_SUBMITTED') {
-    finished = prepared.processing;
-  } else {
-    const { intentId } = input;
-    const permit = yield* scoped((invoker) =>
-      authorizeCall(invoker, prepared, { intentId, leaseDeadlineMs: startedAt + leaseMs, leaseMs }),
-    ).pipe(Effect.annotateLogs({ attemptId: prepared.attemptId }));
-    if (permit.kind === 'END') {
-      return permit.processing;
-    }
-    // the permit transaction and its commit took time too: with none left, nothing is called
-    const remainingMs = permit.deadlineMs - (yield* Clock.currentTimeMillis);
-    if (remainingMs <= 0) {
-      return yield* scoped((invoker) => refuseCall(invoker, prepared, intentId));
-    }
-    finished = yield* submitAndRecord(prepared, scoped, { intentId, remainingMs }).pipe(
-      Effect.annotateLogs({ attemptId: prepared.attemptId }),
-    );
-  }
-  if (finished.kind !== 'HANDED_OFF' || loaded.kind !== 'OPEN') {
-    return finished;
-  }
-  const type = (yield* MessageTypeCatalog).byTypeId(loaded.document.intent.typeId);
-  const attemptNumber = (latestAttemptOf(loaded.document)?.attemptNumber ?? 0) + 1;
-  const policy = Option.match(type, { onNone: () => ({ kind: 'NONE' }) as const, onSome: recoveryPolicyOf });
-  return {
-    ...finished,
-    followUp: followUpOf(
-      loaded.document,
-      { attemptId: prepared.attemptId, attemptNumber },
-      finished.evidence,
-      policy,
-      yield* DateTime.now,
-    ),
-  } satisfies HandoffProcessing;
+  return yield* scoped((invoker) => settledOutcome(invoker, processing, { intentId, leaseMs, seen: loaded.document }));
 });
 
 /** The pre-handoff step of one Message Intent; every line it logs names its Tenant and intent (#1636). */
 export const processIntentHandoff = (input: StepInput, scoped: ScopedRunner) =>
-  handOffIntent(input, scoped).pipe(
-    Effect.flatMap((processing) =>
-      processing.kind === 'SKIPPED' && processing.reason === 'RECONCILIATION_REQUIRED'
-        ? scoped((invoker) =>
-            unpermittedOr(invoker, processing, {
-              intentId: input.intentId,
-              leaseMs: input.callLeaseMs ?? PREPARE_MESSAGE_HANDOFF_LEASE_MS,
-            }),
-          )
-        : Effect.succeed(processing),
-    ),
-    withStepIdentity(input),
-  );
+  handOffIntent(input, scoped).pipe(withStepIdentity(input));

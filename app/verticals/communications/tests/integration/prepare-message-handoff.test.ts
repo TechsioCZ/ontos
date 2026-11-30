@@ -214,7 +214,11 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         concurrency: 2,
       });
       expect(handoff.calls).toHaveLength(1);
-      expect(outcomes.map((outcome) => outcome.kind).toSorted()).toEqual(['HANDED_OFF', 'SKIPPED']);
+      // the other worker skips, or finds the attempt still PREPARED and keeps its delivery (#1656)
+      expect(outcomes.filter(({ kind }) => kind === 'HANDED_OFF')).toHaveLength(1);
+      expect(['PREPARED_CALL_UNRESOLVED', 'PREPARED_WITHOUT_PERMIT', 'SKIPPED']).toContain(
+        outcomes.find(({ kind }) => kind !== 'HANDED_OFF')?.kind,
+      );
       expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
@@ -234,7 +238,7 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         expect(prepared).toMatchObject({ state: 'PREPARED' });
         // Core delivers the message again: the intent stays unresolved and nothing is sent a second time
         const redelivered = yield* step(world, handoff, intentId);
-        expect(kindOf(redelivered)).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+        expect(kindOf(redelivered)).toBe('PREPARED_CALL_UNRESOLVED');
         expect(handoff.calls).toHaveLength(1);
         expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),

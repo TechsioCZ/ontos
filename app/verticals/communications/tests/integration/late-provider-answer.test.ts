@@ -110,7 +110,7 @@ describe('a provider answer that meets a reconciliation (#1403 review)', () => {
         expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['PREPARED']);
         // (c) the next delivery never starts attempt 2 while attempt 1 is in flight
         const next = handoffDouble();
-        expect(kindOf(yield* stepWith(world, next, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+        expect(kindOf(yield* stepWith(world, next, intentId))).toBe('PREPARED_CALL_UNRESOLVED');
         expect(next.calls).toEqual([]);
         expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
         // once the lease has elapsed the same evidence closes it and the SAME intent continues

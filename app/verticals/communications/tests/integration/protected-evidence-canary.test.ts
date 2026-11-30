@@ -485,7 +485,8 @@ const cases = (): readonly Case[] => [
     adapter: adapter(answering(accepted)),
     attempts: [['PREPARED']],
     calls: 1,
-    delivery: 'done',
+    // never done over a PREPARED attempt: failed until dead (#1656)
+    delivery: 'dead',
     fault: 'ANSWER_NOT_STORED',
     logged: 'RESULT_NOT_SAVED',
     name: 'a result that cannot be saved',

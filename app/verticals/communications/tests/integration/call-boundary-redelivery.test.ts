@@ -11,9 +11,9 @@ import { attemptsOf, recoverableType } from '../support/recovery-world.ts';
 
 /**
  * [#1656] The call boundary under Core's own outbox runtime, at the real time: its claim lease, redelivery, deferral, dead
- * letter and redrive. A worker whose begin acknowledgement is lost, and a stalled worker whose claim expires and is
- * reclaimed, never end the delivery as done while no call was permitted, and no case reaches the adapter twice. It waits the
- * real worker lease (30 s) once per case.
+ * letter and redrive. A worker whose begin acknowledgement is lost, and a stalled worker, before or after its permit, whose
+ * claim expires and is reclaimed, never end the delivery as done while the attempt is PREPARED, and no case reaches the
+ * adapter twice. It waits the real worker lease (30 s) once per case.
  *
  * LABELLED doubles: the Messaging Adapter (`handoffDouble`, which counts every call that reaches it) and the owners.
  */
@@ -48,7 +48,7 @@ const PAST_FIRST_BACKOFF = '1500 millis';
 
 const statesOf = (attempts: readonly { readonly state: string }[]) => attempts.map(({ state }) => state);
 
-describe('Core redelivery of an attempt that never got a call permit (#1656)', () => {
+describe('Core redelivery of an attempt that stays PREPARED (#1656)', () => {
   it.live(
     'a lost begin acknowledgement: deferred inside the window without spending the budget, then dead and redrivable, zero calls',
     () =>
@@ -128,6 +128,41 @@ describe('Core redelivery of an attempt that never got a call permit (#1656)', (
         one.world.release.state.answer = (request) =>
           Effect.succeed(ProtectedReleaseAnswer.Released(faithfulReleaseOf(request)));
         // the next delivery continues the intent by a new attempt with its own permit
+        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+        expect(one.handoff.calls).toHaveLength(1);
+        expect(statesOf(yield* one.attempts)).toEqual(['NOT_ATTEMPTED', 'ACCEPTED']);
+        expect(yield* one.delivery).toMatchObject([{ status: 'done' }]);
+      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
+    { timeout: 120_000 },
+  );
+
+  it.live(
+    'a stall after the committed permit: the reclaimed delivery is not done, and the intent continues when the owner wakes',
+    () =>
+      Effect.gen(function* stalledAfterPermit() {
+        const one = yield* makeTenant();
+        const arrived = yield* Deferred.make<null>();
+        const released = yield* Deferred.make<null>();
+        const stalled = yield* Effect.forkChild(
+          one.deliver('NONE', {
+            afterPermit: Deferred.succeed(arrived, null).pipe(Effect.andThen(Deferred.await(released))),
+            realTime: true,
+          }),
+        );
+        yield* Deferred.await(arrived);
+        const [attempt] = yield* one.attempts;
+        // past the claim of the stalled owner and past the window of its attempt
+        yield* Effect.sleep(untilPastWindowOf(attempt?.preparedAt, yield* DateTime.now));
+        const reclaimed = yield* one.deliver('NONE', { realTime: true });
+        const failed = yield* one.delivery;
+        // the owner is released before anything is asserted, so a failing case never leaves it stalled
+        yield* Deferred.succeed(released, null);
+        expect(reclaimed).toMatchObject({ claimed: 1, failed: 1, succeeded: 0 });
+        expect(failed).toEqual([{ attemptsCount: 2, status: 'pending' }]);
+        // the owner wakes with no time left: it records that it never called, into a claim that is no longer its own
+        yield* Effect.exit(Fiber.join(stalled));
+        expect(one.handoff.calls).toEqual([]);
+        expect(statesOf(yield* one.attempts)).toEqual(['NOT_ATTEMPTED']);
         expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
         expect(one.handoff.calls).toHaveLength(1);
         expect(statesOf(yield* one.attempts)).toEqual(['NOT_ATTEMPTED', 'ACCEPTED']);

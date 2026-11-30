@@ -132,11 +132,16 @@ describe('Core redelivery and operator redrive after an unknown submission outco
           expect(yield* redriven.retryLinks).toEqual([]);
         }
 
-        // the worker lost the answer altogether: the attempt stays PREPARED, which is just as unknown
+        // the worker lost the answer altogether: the attempt stays PREPARED, which is just as unknown and never done (#1656):
+        // the delivery ends dead and visible, and a redrive finds it just so
         const unrecorded = yield* harness.tenant(providerUnavailable);
         expect(yield* unrecorded.deliver('ANSWER_NOT_STORED')).toMatchObject({ claimed: 1, retried: 1 });
-        yield* harness.deadThenRedriven(unrecorded);
-        expect(yield* unrecorded.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+        for (let delivery = 2; delivery <= MAX_DELIVERIES; delivery += 1) {
+          expect(yield* unrecorded.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
+        }
+        expect(yield* unrecorded.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
+        expect(yield* unrecorded.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
+        expect(yield* unrecorded.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
         expect(unrecorded.handoff.calls).toHaveLength(1);
         expect(yield* unrecorded.attempts).toMatchObject([{ attemptNumber: 1, state: 'PREPARED' }]);
         expect(yield* unrecorded.retryLinks).toEqual([]);
