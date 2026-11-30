@@ -211,6 +211,8 @@ it.live(
           'integration.symmy-poll',
           'commerce.catalog.symmy-product-import',
           'commerce.catalog.symmy-product-read',
+          'commerce.catalog.symmy-variant-gtin',
+          'commerce.catalog.symmy-variant-gtin-read',
           'commerce.catalog.symmy-variant-localized-facts',
           'commerce.pricing.source-write',
           'commerce.market-catalog.source-read',
@@ -220,6 +222,9 @@ it.live(
         const executorWorkloads = [
           'commerce.catalog.symmy-product-import',
           'commerce.catalog.symmy-product-read',
+          'commerce.catalog.symmy-variant-gtin',
+          'commerce.catalog.symmy-variant-gtin-read',
+          'commerce.catalog.symmy-variant-gtin-recovery',
           'commerce.catalog.symmy-variant-localized-facts',
           'commerce.catalog.symmy-variant-localized-facts-recovery',
           'commerce.market-catalog.source-read',
