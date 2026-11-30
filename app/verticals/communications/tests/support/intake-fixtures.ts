@@ -252,7 +252,7 @@ export const handoffResultOf = (
 ): MessageHandoffResult => ({ attemptId, intentId, outcome: outcomeOf(outcome), tenantId });
 
 /** A FICTIONAL provider binding of one attempt: references and a placeholder digest, never a real account or key. */
-export const providerBindingOf = ({ attemptId }: PreparedSubmission) =>
+export const providerBindingOf = ({ attemptId }: PreparedSubmission, providerKey = 'fixture-provider') =>
   ProviderBindingSchema.make({
     accountRef: 'fixture-account',
     configurationRef: 'fixture-configuration',
@@ -260,7 +260,7 @@ export const providerBindingOf = ({ attemptId }: PreparedSubmission) =>
     digestKeyRef: 'fixture-digest-key',
     environment: 'fixture',
     idempotencyKey: `ontos-attempt-${attemptId}`,
-    providerKey: ProviderKeySchema.make('fixture-provider'),
+    providerKey: ProviderKeySchema.make(providerKey),
   });
 
 const acceptedAnswer = (message: PreparedSubmission): Effect.Effect<ProviderEvidenceCase> =>
@@ -292,14 +292,15 @@ const submitting =
  * and `calls` only those that reached the scripted provider, so a test can prove that no second external attempt was made.
  * A call whose identities are not exactly the bound ones reaches no provider. It is NOT provider evidence.
  */
-export const handoffDouble = (answer: ProviderScript = acceptedAnswer) => {
+export const handoffDouble = (answer: ProviderScript = acceptedAnswer, providerKey?: string) => {
   const bound: PreparedSubmission[] = [];
   const calls: PreparedSubmission[] = [];
   const service: MessageTransport = {
     bind: (message) =>
       Effect.sync(() => {
         bound.push(message);
-        return { binding: providerBindingOf(message), kind: 'BOUND', submit: submitting(message, calls, answer) };
+        const bindingOfMessage = providerBindingOf(message, providerKey);
+        return { binding: bindingOfMessage, kind: 'BOUND', submit: submitting(message, calls, answer) };
       }),
   };
   const layer = Layer.succeed(MessageHandoff, service);

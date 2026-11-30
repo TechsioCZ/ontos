@@ -2,6 +2,7 @@ import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
+import { evidencesPresence } from '../domain/history/delivery-result.ts';
 import { observationIdOf } from '../domain/history/provider-observation.ts';
 import type { ProviderObservationInput } from '../domain/history/provider-observation.ts';
 import { CONFLICT_RESOLUTION_REASON_CODE } from '../domain/recovery/vocabulary.ts';
@@ -62,9 +63,6 @@ export interface ReconciliationOutcome {
   readonly resolvedConflicts: number;
 }
 
-/** The observations that prove an effect: with any of them an unanswered attempt is never closed as "not accepted". */
-const PRESENCE_KINDS: ReadonlySet<string> = new Set(['ACCEPTANCE_PROVEN', 'DELIVERY_FAILED', 'DELIVERY_PROVEN']);
-
 const CloseAnswerSchema = Schema.Struct({
   outcome: Schema.Literals(['CLOSED', 'IN_FLIGHT', 'MISSING', 'NOT_PREPARED']),
 });
@@ -114,9 +112,8 @@ const closeUnansweredAttempts = Effect.fn('Communications.closeUnansweredAttempt
     const kinds = facts.observations.flatMap((observation) =>
       observation.attemptId === attemptId ? [observation.kind] : [],
     );
-    return (
-      state === 'PREPARED' && kinds.includes('NON_ACCEPTANCE_PROVEN') && !kinds.some((kind) => PRESENCE_KINDS.has(kind))
-    );
+    // with an observation that proves a presence an unanswered attempt is never closed as "not accepted"
+    return state === 'PREPARED' && kinds.includes('NON_ACCEPTANCE_PROVEN') && !kinds.some(evidencesPresence);
   });
   const outcomes = yield* Effect.forEach(
     proven,

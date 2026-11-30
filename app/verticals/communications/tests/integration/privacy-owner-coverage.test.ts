@@ -288,7 +288,6 @@ describe('Communications Owner Coverage on native PostgreSQL (AC-08 AC-15)', () 
     () =>
       Effect.gen(function* providerChange() {
         const world = yield* setup();
-        const unknown = handoffDouble(() => Effect.succeed({ kind: 'INDETERMINATE', reason: 'timeout' } as const));
         const observedAt = yield* minutesFromNow(0);
         // the same subject was served by provider A under one request and, after an adapter swap, by provider B under a later one
         const ingestFor = Effect.fn('ProviderChange.ingestFor')(function* ingestOne(
@@ -296,7 +295,12 @@ describe('Communications Owner Coverage on native PostgreSQL (AC-08 AC-15)', () 
           providerKey: string,
         ) {
           const { intentId } = yield* decideOne(world, 'customer-1', occurrence);
-          yield* step(world, unknown, intentId);
+          // the adapter composed at that time binds the attempt to its own provider
+          const adapter = handoffDouble(
+            () => Effect.succeed({ kind: 'INDETERMINATE', reason: 'timeout' } as const),
+            providerKey,
+          );
+          yield* step(world, adapter, intentId);
           const [attempt] = yield* world.read((tx) =>
             tx
               .select({ id: deliveryAttempts.attemptId })

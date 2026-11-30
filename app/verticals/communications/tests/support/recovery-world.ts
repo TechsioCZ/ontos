@@ -116,7 +116,8 @@ export const kindOf = (processing: Effect.Success<ReturnType<typeof stepWith>>) 
 
 /**
  * A scoped runner whose `failingProgram`-th program dies, as a worker crash would: program 1 reads and gates, 2 commits the
- * attempt, the provider is called, 3 would commit its evidence. The provider call has then happened and nothing records it.
+ * attempt, 3 commits the call permit, the provider is called, 4 would commit its evidence. Failing at 4 means the provider
+ * call happened and nothing records it.
  */
 export const runnerFailingAt = (world: World, failingProgram: number): ScopedRunner => {
   let count = 0;
@@ -137,7 +138,7 @@ export const crashAfterProviderCall = (
   intentId: typeof MessageIntentIdSchema.Type,
 ) =>
   Effect.exit(
-    processIntentHandoff({ intentId, tenantId: world.tenantId }, runnerFailingAt(world, 3)).pipe(
+    processIntentHandoff({ intentId, tenantId: world.tenantId }, runnerFailingAt(world, 4)).pipe(
       Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer)),
     ),
   );

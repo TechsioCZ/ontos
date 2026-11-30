@@ -98,8 +98,11 @@ Communications prepares and releases; the adapter validates and submits. The pub
    never asked.
 3. `MessageTransport.bind` takes the `PreparedSubmission` without I/O and returns either a `submit`
    handle bound to that content, or `NOT_SUBMITTED` with its result. Communications records the
-   attempt first; a `NOT_SUBMITTED` result is recorded in the same transaction.
-4. `submit` takes only Tenant, intent and attempt. Other identities reach no provider
+   attempt first, with the provider binding in the same transaction; a `NOT_SUBMITTED` result is
+   recorded in that transaction too. A binding that is not exactly the published shape records
+   nothing.
+4. A transaction of its own then takes the one call permit (below).
+5. `submit` takes only Tenant, intent and attempt. Other identities reach no provider
    (`NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`).
 
 The recomputed digest must equal the one stored with the revision and, when the pin has one, the
@@ -115,6 +118,42 @@ cleared attachment stops with `DOCUMENT_ATTACHMENT_UNSUPPORTED`.
 
 Proof, with labelled doubles for the transport and the release (not provider evidence):
 `verticals/communications/tests/integration/prepared-submission-handoff.test.ts`.
+
+### The one call of an attempt (#1656)
+
+Knowing the ids, or holding the bound handle, is not enough to call. Two append-only tables that only
+routines write say what an attempt is bound to and whether it may be called:
+`delivery_attempt_bindings` (provider, account, environment, configuration, idempotency key, content
+digest and its key name; no secret, URL or address) and `delivery_attempt_calls` (the one permit).
+
+Right before the call, one transaction checks the pinned revision and the Current language mode again
+and then asks `worker_authorize_call`, which answers in this order: `MISSING`, `ALREADY_AUTHORIZED`,
+`NOT_PREPARED`, `UNBOUND`, `BLOCKED` (an attempt of the intent is accepted, an observation evidences a
+presence, or a conflict of provider evidence is unresolved), `WINDOW_CLOSED` (the 30 second worker
+lease passed since the attempt was prepared), or it writes the permit and answers `AUTHORIZED` with
+the time left on the database clock. `submit` is bounded by the smaller of that and what is left of
+the delivery's lease.
+
+| Case                                                   | What happens                                                                                                |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| Gate fails, `BLOCKED`, `WINDOW_CLOSED` or no time left | No call; recorded `NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`; the delivery fails and everything is asked again |
+| `ALREADY_AUTHORIZED`, `NOT_PREPARED`                   | Nothing is touched or called                                                                                |
+| A later delivery finds `PREPARED` without a permit     | Deferred until the window passed, then failed until `dead` (redrivable); never done, never called           |
+| A later delivery finds `PREPARED` with a permit        | Skipped as an unknown effect; the delivery is done                                                          |
+| Lost acknowledgement, crash, restart or expired lease  | The attempt stays as it is. None of these proves that no request was made                                   |
+
+One lock order holds everywhere: the advisory lock of the intent, then of the provider observation of
+the attempt, then the attempt row. Observation ingest, the finish and close routines, retry begins and
+permits of one intent are therefore decided one after another. An observation naming another provider
+than the binding's is answered `PROVIDER_MISMATCH`.
+
+What stays open: a commit between two statements of the permit transaction is accepted; an owner that
+stalls after its permit committed, past the window, records the refusal into a delivery another worker
+already completed, so nothing continues that intent until something else triggers it; and no lock or
+lease says anything about what the provider does with a call that was made.
+
+Proof, with labelled doubles: `verticals/communications/tests/integration/call-boundary.test.ts` and
+`call-boundary-redelivery.test.ts`.
 
 ### What an answer and a failure may leave behind (#1636)
 
@@ -386,12 +425,9 @@ What is not proven or not closed:
   rule as a condition of every automatic Technical Retry. See the open confirmation above.
 - The Auth route follows the presence of the relay credential, so a deployment that loses it goes back
   to the direct sender (#1681).
-- Observation ingest and the retry begin take different advisory locks, so evidence of acceptance can
-  commit while a retry after a proven non-acceptance is being begun (#1656).
 - An unknown outcome stays unknown. No transport can look an outcome up, and a redelivery after a lost
   answer completes without calling anything. Obtaining the evidence, an acceptance lost between the
-  call and its record, a stalled caller that calls after its lease, recovery limits and the
-  unresolvable case belong to #1605 (#1656 to #1660).
+  call and its record, recovery limits and the unresolvable case belong to #1605 (#1657 to #1660).
 - End-to-end acceptance and live provider evidence belong to #1612 (#1678 to #1682). Not run.
 
 ### Open: the enrollment continuation sends the verification e-mail again
@@ -440,8 +476,7 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 | One process-wide key, sender and endpoint; no tenant or account binding                                                                                                     | #1638                         |
 | A missing sender is reported as the configuration reason `api_key`                                                                                                          | #1638                         |
 | A key or API key with a character outside Latin-1 passes the checks. On Node no request is made and the outcome reads as unknown; on Workers the request is sent            | #1643, #1649                  |
-| The call authority is only the bound handle; no committed call permit exists                                                                                                | #1656                         |
-| No provider, account or environment is stored with the attempt before the call                                                                                              | #1641, #1656                  |
+| The stored binding is not yet part of the message history                                                                                                                   | #1641                         |
 | No attempt-scoped idempotency key and no stored digest of what was sent                                                                                                     | #1643                         |
 | The Auth route follows the presence of the relay credential: no pinned route, no guard against a second send                                                                | #1681                         |
 | 408 and 409 are answered as a proven rejection                                                                                                                              | #1649                         |

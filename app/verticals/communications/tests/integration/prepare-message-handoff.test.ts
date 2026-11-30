@@ -226,8 +226,8 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         const world = yield* setup();
         const handoff = handoffDouble();
         const intentId = yield* decidedIntent(world);
-        // program 1 reads and gates, program 2 commits the attempt, the provider is called, program 3 (the evidence) dies: the worker crashed
-        const crashed = yield* Effect.exit(step(world, handoff, intentId, runnerFailingAt(world, 3)));
+        // programs 1 to 3 read, commit the attempt and the call permit, the provider is called, program 4 (the evidence) dies
+        const crashed = yield* Effect.exit(step(world, handoff, intentId, runnerFailingAt(world, 4)));
         expect(Exit.isFailure(crashed)).toBe(true);
         expect(handoff.calls).toHaveLength(1);
         const [prepared] = yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts));

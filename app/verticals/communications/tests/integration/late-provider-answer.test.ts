@@ -162,7 +162,7 @@ describe('a provider answer that meets a reconciliation (#1403 review)', () => {
   it.live('an accepted late answer the history refuses is logged by closed code and identities only (#1636)', () =>
     Effect.gen(function* lateNotRecorded() {
       const world = yield* setup({ types: [recoverableType()] });
-      // the reconciliation named another provider, so the late acceptance cannot be recorded against this attempt
+      // the reconciliation named another provider reference, so the late acceptance cannot be recorded against this attempt
       const handoff = handoffDouble((message) =>
         reconcileOnly(
           world,
@@ -171,7 +171,7 @@ describe('a provider answer that meets a reconciliation (#1403 review)', () => {
             step22Double.nonAcceptanceProven(targetOf(world, message.intentId, message.attemptId), {
               key: 'reconciled-elsewhere',
               observedAt: OBSERVED_AT,
-              providerKey: 'another-provider',
+              providerRef: 'another-reference',
             }),
           ],
           ELAPSED_CALL_LEASE_MS,
@@ -213,7 +213,8 @@ describe('a provider answer that meets a reconciliation (#1403 review)', () => {
         const world = yield* setup({ types: [recoverableType()] });
         const handoff = handoffDouble(() => neverAnswers);
         const { intentId } = yield* decideOne(world);
-        const processing = yield* stepWith(world, handoff, intentId, world.types, 50);
+        // long enough for the attempt and its call permit to be committed inside it
+        const processing = yield* stepWith(world, handoff, intentId, world.types, 2000);
         expect(processing).toMatchObject({
           evidence: { outcome: { kind: 'INDETERMINATE', reason: 'timeout' } },
           followUp: 'NONE',

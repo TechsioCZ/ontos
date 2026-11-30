@@ -1,7 +1,9 @@
 import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
 import { CommunicationResourceRefSchema } from '@app/communications-contracts/communication-request';
 import { ObservationTenantIdSchema } from '@app/communications-contracts/message-handoff';
+import { ProviderBindingSchema } from '@app/communications-contracts/prepared-submission';
 import type {
+  BindResult,
   CallAuthorization,
   PreparedDocumentLink,
   PreparedSubmission,
@@ -240,6 +242,23 @@ const preparedContentOf = ({
       });
 };
 
+const decodeBinding = Schema.decodeUnknownEffect(ProviderBindingSchema, { onExcessProperty: 'error' });
+
+/**
+ * The adapter's answer to `bind` as this owner keeps it: the binding is decoded against the published shape, with nothing
+ * beside it, because it is stored before the call (#1656). A binding that is not that shape is a defect of the adapter.
+ */
+const boundSnapshot = (bound: BindResult): Effect.Effect<BindResult> => {
+  if (bound.kind === 'NOT_SUBMITTED') {
+    return Effect.succeed({ kind: bound.kind, result: bound.result });
+  }
+  return decodeBinding(bound.binding).pipe(
+    Effect.orDie,
+    // called on the adapter's own object, whatever it is
+    Effect.map((binding) => ({ binding, kind: bound.kind, submit: (call: CallAuthorization) => bound.submit(call) })),
+  );
+};
+
 /**
  * The prepared transport input bound by the Messaging Adapter, or the one reason there is no input. Binding does no I/O: the
  * content is fixed in the returned handle, and only the identities of the call authorization are given back with it.
@@ -278,6 +297,9 @@ export const bindPreparedSubmission = Effect.fn('Communications.bindPreparedSubm
   // a binding that dies has the whole message in hand: the transaction rolls back and Core delivers the intent again
   const bound = yield* Effect.suspend(() =>
     transport.bind(legalEntityId === undefined ? submission : { ...submission, legalEntityId }),
-  ).pipe(containDefect('MESSAGE_BINDING_DEFECT', () => storeUnavailable('The prepared message could not be bound')));
+  ).pipe(
+    Effect.flatMap(boundSnapshot),
+    containDefect('MESSAGE_BINDING_DEFECT', () => storeUnavailable('The prepared message could not be bound')),
+  );
   return Result.succeed({ authorization, bound });
 });

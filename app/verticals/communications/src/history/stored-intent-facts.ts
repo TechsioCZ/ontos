@@ -1,3 +1,4 @@
+import { ProviderBindingSchema } from '@app/communications-contracts/prepared-submission';
 import { Schema } from 'effect';
 
 import { DeliveryAttemptIdSchema } from '../../shared/communication-intake.ts';
@@ -24,6 +25,10 @@ export const StoredIntentFactsSchema = Schema.Struct({
     Schema.Struct({
       attemptId: DeliveryAttemptIdSchema,
       attemptNumber: Schema.Number,
+      /** When the one call permit of the attempt was committed (#1656); absent while no call was ever allowed. */
+      authorizedAt: OptionalInstant,
+      /** The provider binding stored with the attempt before it could be called (#1656, #1641). */
+      binding: Schema.optionalKey(ProviderBindingSchema),
       finishedAt: OptionalInstant,
       preparedAt: Instant,
       reason: Schema.optionalKey(Schema.String),
@@ -47,6 +52,7 @@ export const StoredIntentFactsSchema = Schema.Struct({
   observations: Schema.Array(
     Schema.Struct({
       attemptId: DeliveryAttemptIdSchema,
+      basis: Schema.optionalKey(Schema.Literals(['PROVIDER_EVENT', 'RECONCILIATION'])),
       failureClass: Schema.optionalKey(FailureClassSchema),
       kind: ObservationKindSchema,
       observationId: ObservationIdSchema,

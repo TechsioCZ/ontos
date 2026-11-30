@@ -156,6 +156,21 @@ const categoriesById = {
     recordContentScope: 'communications.attempts-provider-observations-suppression',
     storage: [
       ownerStore('delivery_attempts', 'attempt_id', 'intent_id', 'state', 'evidence', 'prepared_at', 'finished_at'),
+      // the provider, account and keyed content digest one attempt was bound to, and its one call permit (#1656)
+      ownerStore(
+        'delivery_attempt_bindings',
+        'attempt_id',
+        'intent_id',
+        'provider_key',
+        'account_ref',
+        'environment',
+        'configuration_ref',
+        'idempotency_key',
+        'content_digest',
+        'digest_key_ref',
+        'bound_at',
+      ),
+      ownerStore('delivery_attempt_calls', 'attempt_id', 'intent_id', 'authorized_at'),
       ownerStore('intent_handoff_stops', 'intent_id', 'reasons', 'recorded_at'),
       ownerStore(
         'provider_observations',
@@ -589,6 +604,8 @@ export const TECHNICAL_COLUMNS: Readonly<Record<string, Readonly<Record<string, 
     },
     communication_request_conflicts: { ...TENANT, ...INVOCATION },
     communication_requests: { ...TENANT, ...INVOCATION, occurrence_revision: 'ORDERING_OR_COUNTER' },
+    delivery_attempt_bindings: { ...TENANT },
+    delivery_attempt_calls: { ...TENANT },
     delivery_attempts: { ...TENANT, attempt_number: 'ORDERING_OR_COUNTER' },
     intent_document_pins: {
       ...TENANT,

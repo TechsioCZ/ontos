@@ -52,12 +52,28 @@ export const coreDeliveryServices = Layer.mergeAll(
 );
 
 /**
- * What goes wrong in one Core delivery. The step runs three scoped transactions: read, begin the attempt, and, after the
- * provider call, record the answer.
+ * What goes wrong in one Core delivery. A step that calls runs four scoped transactions: read, begin the attempt, take the
+ * call permit and, after the provider call, record the answer.
  */
-const FaultSchema = Schema.Literals(['ANSWER_NOT_STORED', 'ANSWER_STORED_ACK_LOST', 'NONE', 'STORE_UNREACHABLE']);
+const FaultSchema = Schema.Literals([
+  'ANSWER_NOT_STORED',
+  'ANSWER_STORED_ACK_LOST',
+  'BEGIN_ACK_LOST',
+  'NONE',
+  'STORE_UNREACHABLE',
+]);
 type Fault = typeof FaultSchema.Type;
-const FINISH_TRANSACTION = 3;
+const BEGIN_TRANSACTION = 2;
+const PERMIT_TRANSACTION = 3;
+const FINISH_TRANSACTION = 4;
+
+/** How one cycle differs from the plain one. */
+interface CycleOptions {
+  /** Runs right before the call permit of the delivery: a stalled owner waits here. */
+  readonly beforePermit?: Effect.Effect<unknown>;
+  /** The cycle runs at the real time, so a claim lease and a deferral are Core's own. */
+  readonly realTime?: true;
+}
 
 const lostScope = Effect.fail(
   new OutboxWorkerTenantScopeError({
@@ -67,7 +83,11 @@ const lostScope = Effect.fail(
   }),
 );
 
-const faultyScope = (real: OutboxWorkerTenantScopeService, fault: Fault): OutboxWorkerTenantScopeService => {
+const faultyScope = (
+  real: OutboxWorkerTenantScopeService,
+  fault: Fault,
+  beforePermit: Effect.Effect<unknown> = Effect.void,
+): OutboxWorkerTenantScopeService => {
   let transaction = 0;
   return {
     run: (context, observe) =>
@@ -76,9 +96,13 @@ const faultyScope = (real: OutboxWorkerTenantScopeService, fault: Fault): Outbox
         if (fault === 'STORE_UNREACHABLE' || (fault === 'ANSWER_NOT_STORED' && transaction === FINISH_TRANSACTION)) {
           return lostScope;
         }
-        const run = real.run(context, observe);
+        const run =
+          transaction === PERMIT_TRANSACTION
+            ? beforePermit.pipe(Effect.andThen(real.run(context, observe)))
+            : real.run(context, observe);
         // the commit happened; only its acknowledgement is lost
-        return fault === 'ANSWER_STORED_ACK_LOST' && transaction === FINISH_TRANSACTION
+        return (fault === 'ANSWER_STORED_ACK_LOST' && transaction === FINISH_TRANSACTION) ||
+          (fault === 'BEGIN_ACK_LOST' && transaction === BEGIN_TRANSACTION)
           ? run.pipe(Effect.andThen(lostScope))
           : run;
       }),
@@ -157,26 +181,32 @@ export const makeCoreDeliveryWorld = Effect.fn('CoreDeliveryWorld.make')(functio
     return outboxMessageId;
   });
 
-  /** One Core cycle, an hour later than the last so every backoff and lease has passed. */
+  /** One Core cycle, by default an hour later than the last so every backoff and lease has passed. */
   const cycle = <Failure, Requirements>(
     ports: Layer.Layer<Layer.Success<ReturnType<World['portsFor']>> | MessageHandoff, Failure, Requirements>,
     fault: Fault = 'NONE',
+    { beforePermit, realTime }: CycleOptions = {},
   ) =>
     Effect.suspend(() => {
       hours += 1;
+      const input = {
+        claimOwner: 'communications-delivery-test',
+        compositionRevision: revision,
+        maxDeliveries: 1,
+        registrations,
+        subscriptions: extractOutboxWorkerSubscriptions(registrations),
+      };
       return composition
         .bind(
           registrations,
-          outbox.runCycle({
-            claimOwner: 'communications-delivery-test',
-            compositionRevision: revision,
-            maxDeliveries: 1,
-            now: DateTime.toDateUtc(DateTime.add(startedAt, { hours })),
-            registrations,
-            subscriptions: extractOutboxWorkerSubscriptions(registrations),
-          }),
+          outbox.runCycle(
+            realTime === true ? input : { ...input, now: DateTime.toDateUtc(DateTime.add(startedAt, { hours })) },
+          ),
         )
-        .pipe(Effect.provide(ports), Effect.provideService(OutboxWorkerTenantScope, faultyScope(scope, fault)));
+        .pipe(
+          Effect.provide(ports),
+          Effect.provideService(OutboxWorkerTenantScope, faultyScope(scope, fault, beforePermit)),
+        );
     });
 
   const delivery = (outboxMessageId: string) =>

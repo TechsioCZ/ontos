@@ -66,9 +66,9 @@ describe('the closed lines of an answer that is lost or unreadable (#1636)', () 
       const handoff = handoffDouble();
       const reached = yield* Deferred.make<null>();
       const seen = diagnostics();
-      // transactions: 1 read, 2 begin, 3 save of the answer
+      // transactions: 1 read, 2 begin, 3 call permit, 4 save of the answer
       expect(
-        yield* seen.capture(shutDownWhen(stepOf(world, handoff, intentId, hangingAt(world, 3, reached)), reached)),
+        yield* seen.capture(shutDownWhen(stepOf(world, handoff, intentId, hangingAt(world, 4, reached)), reached)),
       ).toBe(true);
       expect(handoff.calls).toHaveLength(1);
       const attemptId = yield* attemptIdOf(intentId, 1).pipe(Effect.provide(NodeCrypto.layer));

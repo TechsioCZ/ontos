@@ -772,7 +772,7 @@ describe('original identities and pins survive (#1617 AC3 AC4, GOLD I)', () => {
       expect(retry).toEqual({ ...first, attemptId: yield* attemptIdOf(intentId, 2) });
       expect(retry?.template.revisionNumber).toBe(1);
       expect(retry?.text).toContain(BODY_MARK);
-      const [firstBinding, retryBinding] = handoff.bound.map(providerBindingOf);
+      const [firstBinding, retryBinding] = handoff.bound.map((message) => providerBindingOf(message));
       expect(retryBinding?.idempotencyKey).not.toBe(firstBinding?.idempotencyKey);
       // each attempt got its own release
       expect(world.release.requests.map(({ binding }) => binding.attemptId)).toEqual([

@@ -471,6 +471,73 @@ export const intentHandoffStops = communicationsSchema.table.withRLS(
 const SAFE_IDENTITY_PATTERN = sql.raw("'^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'");
 /** A closed, upper-case reason code of a link: a vocabulary of the lane that writes it, never free text. */
 const REASON_CODE_PATTERN = sql.raw("'^[A-Z][A-Z0-9_]{0,79}$'");
+/** An account or environment name of a provider binding, in the published alphabet. */
+const ACCOUNT_PART_PATTERN = sql.raw("'^[A-Za-z0-9._-]{1,64}$'");
+
+/**
+ * Provider binding of one Delivery Attempt (#1656, #1641): the provider, account, environment, configuration, idempotency
+ * key and keyed content digest the message was bound to BEFORE it could be called. Written once, in the transaction that
+ * begins the attempt, by `worker_bind_attempt`; another content or provider for the same attempt is refused and never
+ * overwrites it. It holds references only: no secret, URL, address or content has a column.
+ */
+export const deliveryAttemptBindings = communicationsSchema.table.withRLS(
+  'delivery_attempt_bindings',
+  {
+    accountRef: text('account_ref').notNull(),
+    attemptId: uuid('attempt_id').notNull(),
+    boundAt: timestamp('bound_at', { withTimezone: true }).notNull(),
+    configurationRef: text('configuration_ref').notNull(),
+    contentDigest: text('content_digest').notNull(),
+    digestKeyRef: text('digest_key_ref').notNull(),
+    environment: text('environment').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    intentId: uuid('intent_id').notNull(),
+    providerKey: text('provider_key').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.attemptId], name: 'communications_attempt_bindings_pk' }),
+    foreignKey({
+      columns: [table.tenantId, table.intentId, table.attemptId],
+      foreignColumns: [deliveryAttempts.tenantId, deliveryAttempts.intentId, deliveryAttempts.attemptId],
+      name: 'communications_attempt_bindings_attempt_fk',
+    }).onDelete('restrict'),
+    check(
+      'communications_attempt_bindings_account_ck',
+      sql`${table.accountRef} ~ ${ACCOUNT_PART_PATTERN} and ${table.environment} ~ ${ACCOUNT_PART_PATTERN}`,
+    ),
+    check(
+      'communications_attempt_bindings_identity_ck',
+      sql`${table.providerKey} ~ ${SAFE_IDENTITY_PATTERN} and ${table.configurationRef} ~ ${SAFE_IDENTITY_PATTERN} and ${table.idempotencyKey} ~ ${SAFE_IDENTITY_PATTERN} and ${table.contentDigest} ~ ${SAFE_IDENTITY_PATTERN} and ${table.digestKeyRef} ~ ${SAFE_IDENTITY_PATTERN}`,
+    ),
+    ...tenantRlsPolicies('delivery_attempt_bindings', table.tenantId),
+  ],
+);
+
+/**
+ * Call permit of one Delivery Attempt (#1656): the ONE permission to ask the provider. `worker_authorize_call` writes it in
+ * its own committed transaction right before the call, only for a bound PREPARED attempt of an intent nothing proves or
+ * contradicts, inside the lease of the delivery. A PREPARED attempt without it was never allowed to call; with it the
+ * effect is unknown. Neither is a proof that no request was made.
+ */
+export const deliveryAttemptCalls = communicationsSchema.table.withRLS(
+  'delivery_attempt_calls',
+  {
+    attemptId: uuid('attempt_id').notNull(),
+    authorizedAt: timestamp('authorized_at', { withTimezone: true }).notNull(),
+    intentId: uuid('intent_id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.attemptId], name: 'communications_attempt_calls_pk' }),
+    foreignKey({
+      columns: [table.tenantId, table.intentId, table.attemptId],
+      foreignColumns: [deliveryAttempts.tenantId, deliveryAttempts.intentId, deliveryAttempts.attemptId],
+      name: 'communications_attempt_calls_attempt_fk',
+    }).onDelete('restrict'),
+    ...tenantRlsPolicies('delivery_attempt_calls', table.tenantId),
+  ],
+);
 
 /**
  * Provider Observation (#1402): one later, external fact about ONE delivery attempt, as step 22 reports or reconciles it.
@@ -946,6 +1013,8 @@ export const COMMUNICATIONS_TABLES = [
   communicationDecisions,
   messageIntents,
   deliveryAttempts,
+  deliveryAttemptBindings,
+  deliveryAttemptCalls,
   intentHandoffStops,
   providerObservations,
   providerObservationConflicts,
@@ -970,6 +1039,8 @@ export const COMMUNICATIONS_TABLE_INVENTORY = [
   'communication_decisions',
   'message_intents',
   'delivery_attempts',
+  'delivery_attempt_bindings',
+  'delivery_attempt_calls',
   'intent_handoff_stops',
   'provider_observations',
   'provider_observation_conflicts',
@@ -988,6 +1059,8 @@ export const communicationsRelations = defineRelations({
   communicationDecisions,
   communicationRequestConflicts,
   communicationRequests,
+  deliveryAttemptBindings,
+  deliveryAttemptCalls,
   deliveryAttempts,
   gatewayAssertionRedemptions,
   intentDocumentPins,

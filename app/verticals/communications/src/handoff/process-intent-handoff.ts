@@ -3,6 +3,7 @@ import { MessageHandoffResultSchema } from '@app/communications-contracts/messag
 import type { MessageHandoffResult } from '@app/communications-contracts/message-handoff';
 import type { BoundSubmission, CallAuthorization } from '@app/communications-contracts/prepared-submission';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
+import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
 import { Clock, Data, DateTime, Duration, Effect, Exit, Match, Option, Result, Schema } from 'effect';
 
 import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -20,7 +21,7 @@ import { templateContractOf } from '../domain/catalog/template-contract.ts';
 import { DocumentPinSchema, samePin } from '../domain/documents/document-pin.ts';
 import type { DocumentPin } from '../domain/documents/document-pin.ts';
 import type { DocumentReference } from '../domain/documents/document-reference.ts';
-import { attemptMayHaveLeft, NO_REQUEST_MADE_REASON } from '../domain/history/delivery-result.ts';
+import { attemptMayHaveLeft, evidencesPresence, NO_REQUEST_MADE_REASON } from '../domain/history/delivery-result.ts';
 import { stopReasonCodeOf } from '../domain/history/timeline.ts';
 import { ProviderObservationInputSchema } from '../domain/history/provider-observation.ts';
 import { containDefect, logDefect } from '../domain/handoff/defect-containment.ts';
@@ -46,8 +47,10 @@ import type { RecoveryHaltCode } from '../domain/recovery/vocabulary.ts';
 import { ingestProviderObservation } from '../history/provider-observations.ts';
 import { StoredIntentFactsSchema, timelineFactsOfStored } from '../history/stored-intent-facts.ts';
 import {
+  workerAuthorizeCallRoutine,
   workerBeginAttemptRoutine,
   workerBeginRetryAttemptRoutine,
+  workerBindAttemptRoutine,
   workerFinishAttemptRoutine,
   workerPinDocumentRoutine,
   workerReadIntentRoutine,
@@ -56,6 +59,7 @@ import {
 } from '../persistence/communications-routines.ts';
 import { readHandoffGroup } from './audience-group.ts';
 import type { HandoffGroup } from './audience-group.ts';
+import { CallNotAuthorizedRetryDue } from './call-not-authorized-retry-due.ts';
 import { discloseDocuments, documentStopOf } from './document-disclosure-step.ts';
 import type { DocumentVerdict } from './document-disclosure-step.ts';
 import { HandoffConfigurationUnavailable } from './handoff-configuration-unavailable.ts';
@@ -64,6 +68,7 @@ import type { HandoffStoreUnavailable } from './handoff-errors.ts';
 import { withStepIdentity } from './request-identity-seam.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from './handoff-lease.ts';
 import { OwnerUnavailableRetryDue } from './owner-unavailable-retry-due.ts';
+import { PreparedWithoutCallPermit } from './prepared-without-call-permit.ts';
 import { askRelease, bindPreparedSubmission, preparedLinksOf } from './prepare-submission.ts';
 import type { AttemptContent, SubmissionPreparation } from './prepare-submission.ts';
 import { withOwnerReading } from '../integrations/owner-reading.ts';
@@ -83,10 +88,15 @@ import { pinnedTemplateText } from '../services/template-revision-domain.service
  * 4. otherwise the source owner releases the address and its own values for exactly the next attempt, the message is prepared
  *    from the pinned revision and the Messaging Adapter binds it (#1617). A release that is not exactly the bound one, or
  *    leaves the message incomplete, stops here, before any attempt;
- * 5. then the delivery attempt is recorded BEFORE the transport is asked to submit, so a crash after the call leaves
- *    evidence that an effect may exist and no later processing resends blindly (I-09). A second worker that finds the
- *    attempt never calls out; an attempt without a provider answer stays unresolved until reconciliation. A transport that
- *    proves it submits nothing is recorded in the very transaction that began the attempt.
+ * 5. then the delivery attempt is recorded BEFORE the transport is asked to submit, with the provider binding, so a crash
+ *    after the call leaves evidence that an effect may exist and no later processing resends blindly (I-09). A second worker
+ *    that finds the attempt never calls out; an attempt without a provider answer stays unresolved until reconciliation. A
+ *    transport that proves it submits nothing is recorded in the very transaction that began the attempt;
+ * 6. a bound attempt is called only with its ONE call permit (#1656): a transaction of its own, committed right before the
+ *    call, checks the pinned template and the language mode once more and the database checks the history and the window of
+ *    this delivery. A refused call is recorded as not attempted and redelivered (`CallNotAuthorizedRetryDue`). A PREPARED
+ *    attempt that never got a permit is never read as handled: the delivery is deferred until its window passed and then
+ *    fails (`PreparedWithoutCallPermit`).
  *
  * RECOVERY (#1403). The same step is the only entry of Technical Retry, and every delivery of it is a fresh evaluation, so
  * nothing runs on a clock: Core redelivering the message (also its technical redrive, which is not a new send approval) or
@@ -97,7 +107,8 @@ import { pinnedTemplateText } from '../services/template-revision-domain.service
  * could not be asked is not a retry of an attempt: it records an unproven stop and, as `requireRedeliveryWhenRetryDue` says,
  * asks Core to deliver the same message again (`OwnerUnavailableRetryDue`). An attempt that a broken provider configuration
  * kept from being submitted is recorded and the delivery then fails too (`HandoffConfigurationUnavailable`, #1634), so a
- * repaired deployment continues the same intent by a redelivery or a redrive instead of having lost the message.
+ * repaired deployment continues the same intent by a redelivery or a redrive instead of having lost the message. Nothing
+ * here ever reads a lost acknowledgement, a restart or an expired lease as proof that no request was made.
  */
 
 /**
@@ -111,21 +122,51 @@ import { pinnedTemplateText } from '../services/template-revision-domain.service
  */
 export class NonAcceptanceRetryDue extends Data.TaggedError('NonAcceptanceRetryDue')<{ readonly intentId: string }> {}
 
+export { CallNotAuthorizedRetryDue } from './call-not-authorized-retry-due.ts';
 export { HandoffConfigurationUnavailable } from './handoff-configuration-unavailable.ts';
 export { HandoffStoreUnavailable, storeUnavailable } from './handoff-errors.ts';
 export { OwnerUnavailableRetryDue } from './owner-unavailable-retry-due.ts';
+export { PreparedWithoutCallPermit } from './prepared-without-call-permit.ts';
+
+/**
+ * A PREPARED attempt that was never allowed to call (#1656): before its window passes the delivery waits for exactly that,
+ * without spending Core's retry budget; at or after it the delivery fails and ends `dead`, redrivable. Neither derives that
+ * nothing was submitted, and neither calls anything.
+ */
+const requireUnpermittedStaysVisible = (intentId: string, windowEndsAtMs: number) =>
+  Clock.currentTimeMillis.pipe(
+    Effect.flatMap((now): Effect.Effect<never, OutboxWorkerDeferred | PreparedWithoutCallPermit> =>
+      now < windowEndsAtMs
+        ? Effect.fail(new OutboxWorkerDeferred({ wakeAtMs: windowEndsAtMs }))
+        : Effect.fail(new PreparedWithoutCallPermit({ intentId })),
+    ),
+  );
 
 /**
  * Core redelivers the message exactly when the step ended with a retry that is due (`NonAcceptanceRetryDue`), with a broken
- * provider configuration (`HandoffConfigurationUnavailable`) or with an owner that could not be asked
- * (`OwnerUnavailableRetryDue`); every other end is final for this delivery.
+ * provider configuration (`HandoffConfigurationUnavailable`), with a call the boundary refused
+ * (`CallNotAuthorizedRetryDue`), with an owner that could not be asked (`OwnerUnavailableRetryDue`) or with a PREPARED
+ * attempt that was never allowed to call (deferred, then `PreparedWithoutCallPermit`); every other end is final for this
+ * delivery.
  */
 export const requireRedeliveryWhenRetryDue = (
   processing: HandoffProcessing,
-): Effect.Effect<void, HandoffConfigurationUnavailable | NonAcceptanceRetryDue | OwnerUnavailableRetryDue> => {
+): Effect.Effect<
+  void,
+  | CallNotAuthorizedRetryDue
+  | HandoffConfigurationUnavailable
+  | NonAcceptanceRetryDue
+  | OutboxWorkerDeferred
+  | OwnerUnavailableRetryDue
+  | PreparedWithoutCallPermit
+> => {
   const { intentId } = processing;
+  if (processing.kind === 'PREPARED_WITHOUT_PERMIT') {
+    return requireUnpermittedStaysVisible(intentId, processing.windowEndsAtMs);
+  }
   if (processing.kind === 'HANDED_OFF') {
     return Match.value(processing.followUp).pipe(
+      Match.when('CALL_DUE', () => Effect.fail(new CallNotAuthorizedRetryDue({ intentId }))),
       Match.when('CONFIGURATION_DUE', () => Effect.fail(new HandoffConfigurationUnavailable({ intentId }))),
       Match.when('RETRY_DUE', () => Effect.fail(new NonAcceptanceRetryDue({ intentId }))),
       Match.when('NONE', () => Effect.void),
@@ -155,6 +196,7 @@ export type SkipReason = typeof SkipReasonSchema.Type;
 
 /**
  * What follows a recorded answer of the transport, decided from the same history and approved rule the next evaluation uses:
+ * - CALL_DUE: the call boundary refused the call before any request, so everything is evaluated again (#1656);
  * - NONE: nothing more is automatic (accepted, unknown effect, no rule, limit reached, permanent refusal, an invalid message,
  *   no adapter in the deployment);
  * - CONFIGURATION_DUE: a broken provider configuration made no request possible, so the delivery must stay with Core until
@@ -162,7 +204,7 @@ export type SkipReason = typeof SkipReasonSchema.Type;
  * - RETRY_DUE: the provider PROVABLY did not accept and the type's approved recovery rule allows another attempt, so the
  *   worker asks Core to deliver the message again under its own retry policy (see `prepare-message-handoff.worker.ts`).
  */
-export const HandoffFollowUpSchema = Schema.Literals(['CONFIGURATION_DUE', 'NONE', 'RETRY_DUE']);
+export const HandoffFollowUpSchema = Schema.Literals(['CALL_DUE', 'CONFIGURATION_DUE', 'NONE', 'RETRY_DUE']);
 export type HandoffFollowUp = typeof HandoffFollowUpSchema.Type;
 
 /**
@@ -187,6 +229,8 @@ export type HandoffProcessing =
       readonly kind: 'LATE_ANSWER';
       readonly recorded: LateAnswerRecord;
     }
+  /** A PREPARED attempt without a call permit and without evidence of a presence, and when its window ends (#1656). */
+  | { readonly intentId: string; readonly kind: 'PREPARED_WITHOUT_PERMIT'; readonly windowEndsAtMs: number }
   /** Proven non-acceptance, but automatic recovery was not performed for this closed reason; the source owner decides. */
   | { readonly code: RecoveryHaltCode; readonly intentId: string; readonly kind: 'HALTED' }
   | { readonly intentId: string; readonly kind: 'SKIPPED'; readonly reason: SkipReason }
@@ -250,6 +294,15 @@ const PinAnswerSchema = Schema.Struct({
   outcome: Schema.Literals(['EXISTS', 'MISSING', 'PINNED']),
   pin: Schema.optionalKey(DocumentPinSchema),
 });
+const BindAnswerSchema = Schema.Struct({
+  outcome: Schema.Literals(['BINDING_CONFLICT', 'BOUND', 'MISSING', 'NOT_PREPARED']),
+});
+const AuthorizeAnswerSchema = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal('AUTHORIZED'), remainingMs: Schema.Number }),
+  Schema.Struct({
+    outcome: Schema.Literals(['ALREADY_AUTHORIZED', 'BLOCKED', 'MISSING', 'NOT_PREPARED', 'UNBOUND', 'WINDOW_CLOSED']),
+  }),
+]);
 const FinishAnswerSchema = Schema.Struct({
   outcome: Schema.Literals(['CONFLICT', 'FINISHED', 'MISSING']),
   state: Schema.optionalKey(Schema.String),
@@ -715,6 +768,8 @@ type Prepared =
       /** The binding and the submit handle, in memory only. */
       readonly bound: BoundSubmission;
       readonly kind: 'BOUND';
+      /** The stored pin with the verified digest, which the call permit checks once more. */
+      readonly pinned: typeof SelectedLanguageDecisionSchema.Type;
     }
   /** The transport proved it submits nothing, and that answer is already committed with the attempt. */
   | {
@@ -776,6 +831,45 @@ type Loaded =
   | { readonly document: IntentDocument; readonly kind: 'STOP'; readonly reasons: readonly StopReason[] }
   | { readonly kind: 'SKIP'; readonly processing: HandoffProcessing };
 
+/** The intent with every fact of its history, or none when this Tenant has no such intent. */
+const readIntentDocument = Effect.fnUntraced(function* readDocument(
+  invoker: ScopedRoutineInvoker,
+  intentId: typeof MessageIntentIdSchema.Type,
+) {
+  const read = yield* invoker
+    .invoke(workerReadIntentRoutine, [intentId])
+    .pipe(Effect.mapError((cause) => storeUnavailable('The Message Intent could not be read', cause)));
+  return read.length === 0
+    ? Option.none<IntentDocument>()
+    : Option.some(yield* documentOf(read, IntentDocumentSchema, 'The Message Intent document was unreadable'));
+});
+
+/**
+ * A skip because an effect is unknown is final for the delivery only when that effect may exist (#1656). A PREPARED attempt
+ * without a call permit and without evidence of a presence is read again here, after whatever this step learned it from, and
+ * reported as such, so its delivery is never completed.
+ */
+const unpermittedOr = Effect.fn('Communications.unpermittedAttempt')(function* unpermitted(
+  invoker: ScopedRoutineInvoker,
+  processing: HandoffProcessing,
+  { intentId, leaseMs }: { readonly intentId: typeof MessageIntentIdSchema.Type; readonly leaseMs: number },
+) {
+  const found = yield* readIntentDocument(invoker, intentId);
+  if (Option.isNone(found) || found.value.observations.some(({ kind }) => evidencesPresence(kind))) {
+    return processing;
+  }
+  const attempt = found.value.attempts.find(
+    ({ authorizedAt, state }) => state === 'PREPARED' && authorizedAt === undefined,
+  );
+  return attempt === undefined
+    ? processing
+    : ({
+        intentId,
+        kind: 'PREPARED_WITHOUT_PERMIT',
+        windowEndsAtMs: DateTime.toEpochMillis(attempt.preparedAt) + leaseMs,
+      } satisfies HandoffProcessing);
+});
+
 /**
  * Phase 1a (scoped, short, own store only): read the intent and every fact of its history, decide from the history and the
  * approved recovery rule whether any attempt may follow, then run the local gates. The history is assessed BEFORE any gate, so
@@ -786,13 +880,11 @@ const loadAndGate = Effect.fn('Communications.loadAndGate')(function* load(
   invoker: ScopedRoutineInvoker,
 ) {
   const { intentId } = input;
-  const read = yield* invoker
-    .invoke(workerReadIntentRoutine, [intentId])
-    .pipe(Effect.mapError((cause) => storeUnavailable('The Message Intent could not be read', cause)));
-  if (read.length === 0) {
+  const found = yield* readIntentDocument(invoker, intentId);
+  if (Option.isNone(found)) {
     return { kind: 'SKIP', processing: skipped(intentId, 'INTENT_MISSING') } satisfies Loaded;
   }
-  const document = yield* documentOf(read, IntentDocumentSchema, 'The Message Intent document was unreadable');
+  const document = found.value;
   const skip = skipOfDocument(document);
   if (Option.isSome(skip)) {
     return { kind: 'SKIP', processing: skipped(intentId, skip.value) } satisfies Loaded;
@@ -927,6 +1019,83 @@ const finishAttempt = Effect.fn('Communications.finishAttempt')(function* finish
   } satisfies HandoffProcessing;
 });
 
+/** The attempt whose call is being decided. */
+type BoundAttempt = Extract<Prepared, { readonly kind: 'BOUND' }>;
+
+/** The call may be made until the deadline, or nothing is called and this is what the step ends with. */
+type CallPermit =
+  | { readonly deadlineMs: number; readonly kind: 'CALL' }
+  | { readonly kind: 'END'; readonly processing: HandoffProcessing };
+
+const endingWith = (processing: HandoffProcessing): CallPermit => ({ kind: 'END', processing });
+
+/**
+ * Closes an attempt this caller did not and will not call as NOT_ATTEMPTED / CALL_NOT_AUTHORIZED (#1656): only the one holder
+ * of the bound handle calls it, so it knows no request was made. The delivery then fails and everything is evaluated again.
+ */
+const refuseCall = Effect.fn('Communications.refuseCall')(function* refuse(
+  invoker: ScopedRoutineInvoker,
+  { attemptId, authorization }: BoundAttempt,
+  intentId: typeof MessageIntentIdSchema.Type,
+) {
+  const refused = {
+    attemptId,
+    intentId,
+    outcome: { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' },
+    tenantId: authorization.tenantId,
+  } satisfies MessageHandoffResult;
+  const finished = yield* finishAttempt(invoker, attemptId, refused, intentId);
+  return finished.kind === 'HANDED_OFF'
+    ? ({ ...finished, followUp: 'CALL_DUE' } satisfies HandoffProcessing)
+    : finished;
+});
+
+/**
+ * Phase 2a (scoped, short): the last stoppable boundary. The pinned revision and the Current language mode are checked once
+ * more, then the database decides over the history and the window of this delivery and, only if it allows the call, writes the
+ * one permit. The call follows only after that transaction committed; a lost commit acknowledgement leaves the attempt as an
+ * unknown effect and calls nothing.
+ */
+const authorizeCall = Effect.fn('Communications.authorizeCall')(function* authorize(
+  invoker: ScopedRoutineInvoker,
+  attempt: BoundAttempt,
+  {
+    intentId,
+    leaseDeadlineMs,
+    leaseMs,
+  }: {
+    readonly intentId: typeof MessageIntentIdSchema.Type;
+    readonly leaseDeadlineMs: number;
+    readonly leaseMs: number;
+  },
+) {
+  const current = yield* languageGate(invoker, attempt.pinned);
+  if (Result.isFailure(current)) {
+    // not authorized: the redelivered evaluation records the real stop
+    return endingWith(yield* refuseCall(invoker, attempt, intentId));
+  }
+  // read before the permit is asked, so the time the database states is never counted from later than it measured it
+  const askedAtMs = yield* Clock.currentTimeMillis;
+  const rows = yield* invoker
+    .invoke(workerAuthorizeCallRoutine, [intentId, attempt.attemptId, leaseMs])
+    .pipe(Effect.mapError((cause) => storeUnavailable('The call could not be authorized', cause)));
+  const answer = yield* documentOf(rows, AuthorizeAnswerSchema, 'The call authorization answer was unreadable');
+  if (answer.outcome === 'AUTHORIZED') {
+    return {
+      deadlineMs: Math.min(leaseDeadlineMs, askedAtMs + answer.remainingMs),
+      kind: 'CALL',
+    } satisfies CallPermit;
+  }
+  if (answer.outcome === 'BLOCKED' || answer.outcome === 'WINDOW_CLOSED') {
+    return endingWith(yield* refuseCall(invoker, attempt, intentId));
+  }
+  if (answer.outcome === 'ALREADY_AUTHORIZED' || answer.outcome === 'NOT_PREPARED') {
+    // another holder's permit or answer: nothing is touched and nothing is called
+    return endingWith(skipped(intentId, 'RECONCILIATION_REQUIRED'));
+  }
+  return yield* storeUnavailable('The attempt to authorize is missing or unbound');
+});
+
 /** What the phases before the transaction established about the next attempt. */
 interface AttemptPlan {
   readonly attemptNumber: number;
@@ -949,10 +1118,8 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
   const { attemptNumber, continuation, preparation } = plan;
   const { attemptId, intentId, language, revision } = preparation.content;
   // held to the digest the release was asked for, also for a pin that was stored without one
-  const current = yield* languageGate(invoker, {
-    ...language,
-    pin: { ...language.pin, contentDigest: revision.contentDigest },
-  });
+  const pinned = { ...language, pin: { ...language.pin, contentDigest: revision.contentDigest } };
+  const current = yield* languageGate(invoker, pinned);
   if (Result.isFailure(current)) {
     return (yield* stopIntent(invoker, document, [current.failure])) satisfies Prepared;
   }
@@ -990,7 +1157,15 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
     return skipped(intentId, notBegunReason(begun)) satisfies Prepared;
   }
   if (bound.kind === 'BOUND') {
-    return { attemptId, authorization, bound, kind: 'BOUND' } satisfies Prepared;
+    // stored in the transaction that begins the attempt, so no attempt can be called whose provider is not recorded
+    const written = yield* invoker
+      .invoke(workerBindAttemptRoutine, [intentId, attemptId, { ...bound.binding }])
+      .pipe(Effect.mapError((cause) => storeUnavailable('The provider binding could not be recorded', cause)));
+    const { outcome } = yield* documentOf(written, BindAnswerSchema, 'The provider binding answer was unreadable');
+    if (outcome !== 'BOUND') {
+      return yield* storeUnavailable('The provider binding of the begun attempt was refused');
+    }
+    return { attemptId, authorization, bound, kind: 'BOUND', pinned } satisfies Prepared;
   }
   // no request is possible: the attempt never stays PREPARED, which would read as an unknown effect
   return {
@@ -1201,13 +1376,15 @@ const handOffIntent = Effect.fn('Communications.processIntentHandoff')(function*
   input: StepInput,
   scoped: ScopedRunner,
 ) {
-  // Three short scoped transactions and one call that holds none: (1a) read the intent and run the local gates, then,
-  // with NO connection held, (1b) ask the other owners, then (1c) prepare the message and record the stop or the attempt. The
-  // attempt is COMMITTED before the provider is asked; phase 3 commits what the provider answered. A second caller, a stop or
-  // an attempt that appeared between the phases is decided again by the routines, so nothing relies on the phases being atomic.
+  // Short scoped transactions and one call that holds none: (1a) read the intent and run the local gates, then, with NO
+  // connection held, (1b) ask the other owners, then (1c) prepare the message and record the stop or the attempt with its
+  // binding, (2a) take the one call permit, (2b) call, (3) commit what the provider answered. The attempt and then the permit
+  // are COMMITTED before the provider is asked. A second caller, a stop, evidence or an attempt that appeared between the
+  // phases is decided again by the routines, so nothing relies on the phases being atomic.
   //
-  // The delivery has the Core worker lease and no more: the provider call is bounded by what is left of it, measured from here,
-  // which is before the attempt row is stamped. So a PREPARED attempt older than the lease has no call that can still answer.
+  // The delivery has the Core worker lease and no more: the provider call is bounded by what is left of it, measured from
+  // here, which is before the attempt row is stamped, and by what the permit left of it on the database clock. So a PREPARED
+  // attempt older than the lease has no call that can still answer.
   const startedAt = yield* Clock.currentTimeMillis;
   const leaseMs = input.callLeaseMs ?? PREPARE_MESSAGE_HANDOFF_LEASE_MS;
   const loaded = yield* scoped((invoker) => loadAndGate(input, invoker));
@@ -1219,8 +1396,19 @@ const handOffIntent = Effect.fn('Communications.processIntentHandoff')(function*
   if (prepared.kind === 'NOT_SUBMITTED') {
     finished = prepared.processing;
   } else {
-    const remainingMs = leaseMs - ((yield* Clock.currentTimeMillis) - startedAt);
-    finished = yield* submitAndRecord(prepared, scoped, { intentId: input.intentId, remainingMs }).pipe(
+    const { intentId } = input;
+    const permit = yield* scoped((invoker) =>
+      authorizeCall(invoker, prepared, { intentId, leaseDeadlineMs: startedAt + leaseMs, leaseMs }),
+    ).pipe(Effect.annotateLogs({ attemptId: prepared.attemptId }));
+    if (permit.kind === 'END') {
+      return permit.processing;
+    }
+    // the permit transaction and its commit took time too: with none left, nothing is called
+    const remainingMs = permit.deadlineMs - (yield* Clock.currentTimeMillis);
+    if (remainingMs <= 0) {
+      return yield* scoped((invoker) => refuseCall(invoker, prepared, intentId));
+    }
+    finished = yield* submitAndRecord(prepared, scoped, { intentId, remainingMs }).pipe(
       Effect.annotateLogs({ attemptId: prepared.attemptId }),
     );
   }
@@ -1244,4 +1432,16 @@ const handOffIntent = Effect.fn('Communications.processIntentHandoff')(function*
 
 /** The pre-handoff step of one Message Intent; every line it logs names its Tenant and intent (#1636). */
 export const processIntentHandoff = (input: StepInput, scoped: ScopedRunner) =>
-  handOffIntent(input, scoped).pipe(withStepIdentity(input));
+  handOffIntent(input, scoped).pipe(
+    Effect.flatMap((processing) =>
+      processing.kind === 'SKIPPED' && processing.reason === 'RECONCILIATION_REQUIRED'
+        ? scoped((invoker) =>
+            unpermittedOr(invoker, processing, {
+              intentId: input.intentId,
+              leaseMs: input.callLeaseMs ?? PREPARE_MESSAGE_HANDOFF_LEASE_MS,
+            }),
+          )
+        : Effect.succeed(processing),
+    ),
+    withStepIdentity(input),
+  );

@@ -37,9 +37,11 @@ const handlePrepareMessageHandoff = Effect.fn('PrepareMessageHandoffWorker.handl
     Effect.annotateLogs({ intentId: outcome.intentId, outcome: outcome.kind }),
   );
   // WHO triggers a Technical Retry (#1403). Nothing here runs on a clock, and success would make Core complete the delivery, so
-  // three ends of the step become a typed failure instead: a retry that is due (the provider provably refused, the approved rule
+  // these ends of the step become a typed failure instead: a retry that is due (the provider provably refused, the approved rule
   // allows another attempt), a broken provider configuration (#1634: no request was possible; the attempt is recorded, and a
-  // dead delivery can be redriven after the repair, which a completed one cannot) and an owner that could not be ASKED (the
+  // dead delivery can be redriven after the repair, which a completed one cannot), a call the boundary refused (#1656: recorded
+  // as not attempted), a PREPARED attempt that never got a call permit (#1656: first deferred until its window passed, without
+  // spending the budget, then failed, so it ends `dead` and visible instead of done) and an owner that could not be ASKED (the
   // source owner, Privacy, the recipient owner or the document owner was unavailable, so an unproven stop was recorded and
   // nothing was submitted; a REQUIRED security message must not be lost to a brief outage). Core then redelivers the same
   // message under the generated default `retryPolicy` Core requires on
@@ -78,6 +80,8 @@ export const prepareMessageHandoffWorker = defineOutboxWorker(
     leaseDurationMs: PREPARE_MESSAGE_HANDOFF_LEASE_MS,
     // Tenant-wide: a request's company is optional, and the pinned intent holds everything the step needs.
     legalEntityScope: 'forbidden',
+    // the one wait a delivery asks for: until the window of an attempt that was never allowed to call has passed (#1656)
+    maxDeferralMs: PREPARE_MESSAGE_HANDOFF_LEASE_MS,
     payloadSchema: OutboxPayloadSchema,
     producerModuleKey: outboxProducerModuleKey,
     retryPolicy: OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy,
