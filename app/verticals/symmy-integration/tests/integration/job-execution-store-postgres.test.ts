@@ -520,8 +520,14 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
           execution.recordResolvedEffect(job.jobId, gtin.ref.effectId, claimToken, version, resolved),
         );
       if (mode === 'undeclared' || mode === 'wrong-operation' || mode === 'wrong-version' || mode === 'wrong-kind') {
-        expect(Option.getOrThrow(findPostgresFailure(yield* record().pipe(Effect.flip)))).toMatchObject({
-          code: '22023',
+        const routineFailure = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ cause: Schema.toType(ScopedRoutineInvocationError) }),
+        )(yield* record().pipe(Effect.flip));
+        expect(routineFailure.cause).toMatchObject({
+          code: 'scoped_routine_invocation_failed',
+          ownerModuleKey: 'integration.symmy',
+          postgresCode: Option.some('22023'),
+          routineKey: 'symmy-job.record-resolved-effect',
         });
       } else {
         expect(yield* record(claim.version + 1)).toBe(false);
@@ -540,7 +546,15 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
           const error = yield* scoped((_admission, execution) =>
             execution.recordResolvedEffect(job.jobId, gtin.ref.effectId, token, claim.version, tampered),
           ).pipe(Effect.flip);
-          expect(Option.getOrThrow(findPostgresFailure(error))).toMatchObject({ code: '22023' });
+          const routineFailure = yield* Schema.decodeUnknownEffect(
+            Schema.Struct({ cause: Schema.toType(ScopedRoutineInvocationError) }),
+          )(error);
+          expect(routineFailure.cause).toMatchObject({
+            code: 'scoped_routine_invocation_failed',
+            ownerModuleKey: 'integration.symmy',
+            postgresCode: Option.some('22023'),
+            routineKey: 'symmy-job.record-resolved-effect',
+          });
         }
         // Revision 1 is intentionally not a valid native DTO (Literal(0)); exercise the SQL guard
         // using the real runtime connection and Core's verified scope installer, never admin SET context.

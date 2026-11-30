@@ -1122,7 +1122,11 @@ it.live(
         });
         const gtinRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
           body: yield* HttpBody.json({ code: gtinCode }),
-          headers: { authorization: `Bearer ${gtinReader.token}` },
+          headers: {
+            authorization: `Bearer ${gtinReader.token}`,
+            'x-correlation-id': randomUUID(),
+            'x-ontos-composition-revision': snapshot.composition.revision,
+          },
         });
         expect(gtinRead.status).toBe(200);
         const actualGtinCurrent = yield* gtinRead.json;
@@ -1178,7 +1182,11 @@ it.live(
         expect(gtinOutcome(draftLedger)).toMatchObject({ status: 'unresolved' });
         const draftRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
           body: yield* HttpBody.json({ code: '96385074' }),
-          headers: { authorization: `Bearer ${gtinReader.token}` },
+          headers: {
+            authorization: `Bearer ${gtinReader.token}`,
+            'x-correlation-id': randomUUID(),
+            'x-ontos-composition-revision': snapshot.composition.revision,
+          },
         });
         expect(draftRead.status).toBe(404);
         const [draftState] = yield* admin<{ product_state: string; variant_state: string }>`
@@ -1269,7 +1277,11 @@ it.live(
           if (caseName === 'BAD_CHECKSUM') {
             const invalidRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
               body: yield* HttpBody.json({ code }),
-              headers: { authorization: `Bearer ${gtinReader.token}` },
+              headers: {
+                authorization: `Bearer ${gtinReader.token}`,
+                'x-correlation-id': randomUUID(),
+                'x-ontos-composition-revision': snapshot.composition.revision,
+              },
             });
             expect(invalidRead.status).toBe(404);
           }
