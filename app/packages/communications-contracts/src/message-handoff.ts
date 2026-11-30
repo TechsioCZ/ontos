@@ -13,7 +13,8 @@ import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from './communication-
  * - REJECTED: the provider explicitly refused it, so nothing was accepted (a proven non-acceptance);
  * - UNAVAILABLE: with `configuration` no request was made at all (nothing was submitted); with `provider_unavailable` the
  *   provider could not be used, which does NOT prove it did not accept the message (the effect is unknown). `providerStatus`
- *   is the provider's HTTP status when it answered one, kept as safe evidence and never as a proof either way;
+ *   is the provider's HTTP status when it answered one, kept as safe evidence and never as a proof either way. A
+ *   `configuration` answer that carries one contradicts itself and is recorded as an unreadable answer;
  * - INDETERMINATE: a timeout, a transport failure or an unreadable answer; the message may have been accepted, so the effect
  *   is unknown, nothing is ever resent blindly and only a reconciliation (a `ProviderObservationInput` proving acceptance or
  *   non-acceptance) ends the doubt;

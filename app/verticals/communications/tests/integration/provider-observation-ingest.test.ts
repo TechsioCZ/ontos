@@ -10,6 +10,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { OutboxPayloadSchema as ProviderObservationRecordedPayloadSchema } from '../../shared/outbox/communications-core-provider-observation-recorded-v1.ts';
 import { IngestProviderObservationPayloadSchema } from '../../shared/provider-observation-ingest.ts';
 import { ingestProviderObservationAction } from '../../src/actions/ingest-provider-observation.action.ts';
+import { HandoffConfigurationUnavailable } from '../../src/handoff/process-intent-handoff.ts';
 import type { ProviderObservationInput } from '../../src/domain/history/provider-observation.ts';
 import {
   ProviderObservationIngest,
@@ -307,6 +308,32 @@ describe('the recorded observation reaches reconciliation through the owner work
         expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['INDETERMINATE']);
         expect(yield* recoveriesOf(world, intentId)).toMatchObject([
           { outcome: 'STOPPED', proven: true, reasons: [{ category: 'PRIVACY_NOT_ALLOWED' }] },
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '[#1634] a continuation that finds a broken provider configuration fails its delivery, so Core keeps it',
+    () =>
+      Effect.gen(function* brokenOnContinuation() {
+        const { attemptId, intentId, target, world } = yield* submitted(answers.timeout);
+        const adapter = yield* boundary(world);
+        yield* adapter.issue(step22Double.nonAcceptanceProven(target, { key: 'recon-1', observedAt: at(3) }));
+        const broken = handoffDouble(() => Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const));
+        expect(yield* Effect.flip(deliver(world, { attemptId, intentId }, broken))).toEqual(
+          new HandoffConfigurationUnavailable({ intentId }),
+        );
+        // the attempt is recorded before the delivery fails, so a redelivery after the repair continues it
+        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual([
+          'INDETERMINATE',
+          'UNAVAILABLE',
+        ]);
+        const repaired = handoffDouble(answers.accepted);
+        yield* deliver(world, { attemptId, intentId }, repaired);
+        expect(repaired.calls).toHaveLength(1);
+        expect((yield* retryLinksOf(world, intentId)).map(({ basisKind }) => basisKind)).toEqual([
+          'RECONCILED_NON_ACCEPTANCE',
+          'PRIOR_NOT_ATTEMPTED',
         ]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

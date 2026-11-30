@@ -287,7 +287,28 @@ below.
 
 `UNAVAILABLE` `configuration` is recorded and the delivery then fails (#1634), so a broken deployment
 leaves it `dead` and redrivable instead of completed. An adapter may answer it only before any request.
-`NOT_ATTEMPTED` with `NO_ADAPTER_CONFIGURED` completes the delivery.
+An answer that claims `configuration` and carries a `providerStatus` contradicts itself and is stored
+as `INDETERMINATE` / `response_invalid`. `NOT_ATTEMPTED` with `NO_ADAPTER_CONFIGURED` completes the
+delivery.
+
+Such a message reads as `PREPARED` / in progress with no reason code and no feed reason, also once its
+delivery is `dead`: the cause `configuration` is only on its `SUBMISSION_ANSWERED` history entry, and
+only an operator redrive moves it. A source with a required message cannot see that from the headline.
+
+**Awaiting product-owner confirmation.** Every Core delivery after such a proven non-submission starts
+a new attempt with its own protected release: up to the worker's retry budget (five deliveries) and as
+many again after each redrive. This needs no recovery rule, so it also happens for a type with recovery
+`NONE`, the three Auth types included, and these attempts do not count against an approved limit. The
+#1634 addendum says Communications adds no automatic retry and does not change Auth `NONE` /
+`NOT_ALLOWED`. This code reads a redelivery after a proven non-submission as not being a Technical Retry
+in that sense. The product owner has not confirmed that reading. Pinned by
+`verticals/communications/tests/integration/unknown-outcome-redelivery.test.ts`.
+
+A stop in preparation is shown in the history, Read, source feed and recovery evaluation under one
+closed code. A template, language or protected release stop shows its own cause, so
+`PROTECTED_RELEASE_UNAVAILABLE` and `PROTECTED_RELEASE_INCOMPLETE` stay distinct. The code is derived
+from the stored reasons when read, so rows written before show the cause too; recovery evaluations
+written before keep the code they stored.
 
 A Core redelivery and an operator redrive run the same evaluation again. They are not a send approval,
 and neither an idempotency key, an SMTP `Message-ID` nor another provider changes that.
@@ -314,10 +335,9 @@ What is not proven or not closed:
   same key already exists. No automatic retry follows (`provider_rejected` halts), but the history
   shows a failure, and an Explicit Resend of a type that allows one would be admitted.
 - Communications continues an intent whose attempts provably submitted nothing without any approved
-  recovery rule (existing D21 behaviour,
-  `verticals/communications/src/domain/recovery/retry-eligibility.ts`). The #1616
-  specification names such a rule as a condition of every automatic Technical Retry. Not changed
-  here.
+  recovery rule (`verticals/communications/src/domain/recovery/retry-eligibility.ts`), and since #1634 a
+  broken configuration also triggers that continuation by itself. The #1616 specification names such a
+  rule as a condition of every automatic Technical Retry. See the open confirmation above.
 - The Auth route follows the presence of the relay credential, so a deployment that loses it goes back
   to the direct sender (#1681).
 - Observation ingest and the retry begin take different advisory locks, so evidence of acceptance can

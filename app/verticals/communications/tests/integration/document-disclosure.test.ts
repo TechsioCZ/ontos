@@ -6,7 +6,12 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
 import { intentDocumentPins } from '../../src/database/schema.ts';
-import { workerPinDocumentRoutine } from '../../src/persistence/communications-routines.ts';
+import {
+  workerBeginAttemptRoutine,
+  workerFinishAttemptRoutine,
+  workerPinDocumentRoutine,
+} from '../../src/persistence/communications-routines.ts';
+import { attemptIdOf } from '../../src/domain/intake/identity.ts';
 import { projectMessageHistoryItem } from '../../src/history/message-history-projection.ts';
 import { DocumentStopReasonSchema, stopIsProven } from '../../src/domain/documents/disclosure.ts';
 import type { DocumentStopReason } from '../../src/domain/documents/disclosure.ts';
@@ -193,6 +198,42 @@ describe('a document-bearing type end to end through the worker (#1409)', () => 
         expect(refused.calls).toEqual([]);
         expect(linkOnly.documents.asked).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('[#1634] an attachment that stops a Technical Retry is the recovery evaluation of the earlier attempt', () =>
+    Effect.gen(function* attachmentOnRetry() {
+      const world = yield* setup([linkType({ documents: policy(true), recovery: fixtureRecovery(3) })]);
+      world.documents.assign('doc-1', assetRef('asset-1'));
+      const handoff = handoffDouble();
+      const { intentId, requestId } = yield* decideWith(world, [{ documentId: 'doc-1', form: 'ATTACHMENT' }]);
+      // no path of this release begins an attempt for an attachment, so the earlier refused attempt is recorded through
+      // the scoped routines themselves, as a release that could submit attachments would have left it
+      const attemptId = yield* attemptIdOf(intentId, 1);
+      yield* world.database.inTenant(world.tenantId, (transaction) =>
+        transaction
+          .invoke(workerBeginAttemptRoutine, [intentId, attemptId, 1])
+          .pipe(
+            Effect.andThen(
+              transaction.invoke(workerFinishAttemptRoutine, [
+                attemptId,
+                'REJECTED',
+                { kind: 'REJECTED', reason: 'rate_limited' },
+              ]),
+            ),
+          ),
+      );
+      expect(stoppedReasons(yield* stepWith(world, handoff, intentId))).toEqual([
+        'DOCUMENT_ATTACHMENT_UNSUPPORTED:true',
+      ]);
+      expect(yield* recoveriesOf(world, intentId)).toMatchObject([
+        { code: 'DOCUMENT_ATTACHMENT_UNSUPPORTED', outcome: 'STOPPED', proven: true },
+      ]);
+      expect([handoff.bound, handoff.calls]).toEqual([[], []]);
+      expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+      expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({
+        reason: 'DOCUMENT_ATTACHMENT_UNSUPPORTED',
+      });
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live(

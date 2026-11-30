@@ -588,12 +588,20 @@ const indeterminate = (
   reason: 'response_invalid' | 'timeout' | 'transport',
 ): MessageHandoffResult => ({ attemptId, intentId, outcome: { kind: 'INDETERMINATE', reason }, tenantId });
 
-/** The adapter's answer, only when it is a contract answer bound to exactly the attempt it was asked about. */
+/** A provider status is an answer of a provider, so it contradicts the claim that none was asked. */
+const contradictsItself = ({ outcome }: MessageHandoffResult) =>
+  outcome.kind === 'UNAVAILABLE' && outcome.reason === NO_REQUEST_MADE_REASON && outcome.providerStatus !== undefined;
+
+/**
+ * The adapter's answer, only when it is a contract answer bound to exactly the attempt it was asked about and does not
+ * contradict itself: a claim that no request was made lets the intent be sent again, so it is never taken against evidence.
+ */
 const answerFor = (call: CallAuthorization, answer: MessageHandoffResult): MessageHandoffResult =>
   answer.tenantId === call.tenantId &&
   answer.intentId === call.intentId &&
   answer.attemptId === call.attemptId &&
-  answersContract(answer)
+  answersContract(answer) &&
+  !contradictsItself(answer)
     ? answer
     : indeterminate(call, 'response_invalid');
 
@@ -602,11 +610,7 @@ const provesNoRequest = ({ outcome }: MessageHandoffResult) =>
   Match.value(outcome).pipe(
     Match.when({ kind: 'MESSAGE_INVALID' }, () => true),
     Match.when({ kind: 'NOT_ATTEMPTED' }, ({ reason }) => reason === 'NO_ADAPTER_CONFIGURED'),
-    // a provider status is an answer of a provider, so it contradicts the claim that none was asked
-    Match.when(
-      { kind: 'UNAVAILABLE' },
-      ({ providerStatus, reason }) => reason === 'configuration' && providerStatus === undefined,
-    ),
+    Match.when({ kind: 'UNAVAILABLE' }, ({ reason }) => reason === NO_REQUEST_MADE_REASON),
     Match.orElse(() => false),
   );
 

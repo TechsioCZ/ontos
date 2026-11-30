@@ -1,6 +1,7 @@
 import { Array as EffectArray, DateTime, Match, Order, Schema } from 'effect';
 
 import type { HistoryStatus } from '../../../shared/communication-history.ts';
+import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE } from '../handoff/release-checks.ts';
 import { attemptMayHaveLeft, effectAfterObservations, submissionFactOfAttempt } from './delivery-result.ts';
 import type { AttemptState, FailureClass, ObservationKind, TechnicalEvidence } from './vocabulary.ts';
 
@@ -72,15 +73,23 @@ export interface StoredStopReason {
 const SHOWN_BY_CAUSE: ReadonlySet<string> = new Set(['LANGUAGE_GATE', 'TEMPLATE_CONTENT', 'TEMPLATE_PIN']);
 
 /**
+ * A release that could not be used and a release that left the message incomplete share the category of an owner that could
+ * not be asked, which keeps both redelivered, but they are different facts for whoever has to act.
+ */
+const SHOWN_RELEASE_CAUSES: ReadonlySet<string> = new Set(
+  [RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE].map(({ cause }) => cause),
+);
+
+/**
  * The ONE closed code a stop is shown under, in the history, the Read and the source outcome feed alike (#1406, #1409). A source
  * lifecycle stop keeps the category `SOURCE_STALE` for the gates but is shown as its own specific reason (`SOURCE_EXPIRED`,
  * `SOURCE_CONSUMED`, `SOURCE_REVOKED`, `SOURCE_SUPERSEDED`, `SOURCE_NOT_RESUMABLE`, `SOURCE_NO_LONGER_VALID`, ...). A template or
  * language stop is shown as its own cause (#1634), upper-cased because the code of a recovery evaluation is stored in a column
- * that accepts only `^[A-Z][A-Z0-9_]{0,79}$`; the stop itself keeps its cause lower case. Every other stop is shown as its
- * category.
+ * that accepts only `^[A-Z][A-Z0-9_]{0,79}$`; the stop itself keeps its cause lower case. The two protected release stops are
+ * shown as their own causes too. Every other stop is shown as its category.
  */
 export const stopReasonCodeOf = ({ category, cause }: StoredStopReason): string => {
-  if (category === 'SOURCE_STALE') {
+  if (category === 'SOURCE_STALE' || SHOWN_RELEASE_CAUSES.has(cause)) {
     return cause;
   }
   return SHOWN_BY_CAUSE.has(category) ? cause.toUpperCase() : category;

@@ -20,6 +20,8 @@ import { privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { unusable, usableWithMask } from '../unit/support/recipient-fixtures.ts';
 import type { usable } from '../unit/support/recipient-fixtures.ts';
 import { historyOf, intentHistoryOf } from '../support/history-world.ts';
+import { forgedPin, forgedReading } from '../support/forged-reading.ts';
+import type { ForgedAnswer } from '../support/forged-reading.ts';
 import type { World } from '../support/history-world.ts';
 import { faithfulReleaseOf, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import { templateBase } from '../support/intake-world.ts';
@@ -60,6 +62,8 @@ const recipientAnswers = (answer: ReturnType<typeof usable>) => (world: World) =
   Effect.sync(() => {
     world.recipientAuthority.answers.set('contact-customer-1', answer);
   });
+
+type Intent = typeof MessageIntentIdSchema.Type;
 
 const unsafeRevision = (world: World, intentId: string) =>
   intentRowOf(world, intentId).pipe(
@@ -108,17 +112,17 @@ interface PreparationStop {
   readonly cause: string;
   readonly name: string;
   readonly proven: boolean;
+  /** What the store answers differently than it holds, in the stopping evaluation. */
+  readonly reading?: ForgedAnswer;
   /** The closed code the history, the Read and the source show. */
   readonly shown: string;
   /** The approved types of the stopping evaluation, when they differ from the ones of the decision. */
   readonly types?: () => readonly ReturnType<typeof fixtureType>[];
 }
 
-const incomplete = {
-  category: 'SOURCE_AUTHORITY_UNAVAILABLE',
-  proven: false,
-  shown: 'SOURCE_AUTHORITY_UNAVAILABLE',
-} as const;
+/** The two release causes share the category of an owner that could not be asked, and are each shown as themselves. */
+const releaseStop = (cause: 'PROTECTED_RELEASE_INCOMPLETE' | 'PROTECTED_RELEASE_UNAVAILABLE') =>
+  ({ category: 'SOURCE_AUTHORITY_UNAVAILABLE', cause, proven: false, shown: cause }) as const;
 const channel = { category: 'CHANNEL_UNUSABLE', proven: true, shown: 'CHANNEL_UNUSABLE' } as const;
 
 const STOPS: readonly PreparationStop[] = [
@@ -129,6 +133,24 @@ const STOPS: readonly PreparationStop[] = [
     name: 'the pinned revision may no longer be used',
     proven: true,
     shown: 'PINNED_TEMPLATE_REVISION_INVALIDATED_UNSAFE',
+  },
+  {
+    arrange: () => Effect.void,
+    category: 'TEMPLATE_PIN',
+    cause: 'pinned_template_revision_unavailable',
+    name: 'the pinned revision is not there',
+    proven: true,
+    reading: forgedPin((pin) => ({ ...pin, revisionNumber: 99 })),
+    shown: 'PINNED_TEMPLATE_REVISION_UNAVAILABLE',
+  },
+  {
+    arrange: () => Effect.void,
+    category: 'TEMPLATE_PIN',
+    cause: 'pinned_template_identity_mismatch',
+    name: 'the pin names another identity than its revision',
+    proven: true,
+    reading: forgedPin((pin) => ({ ...pin, language: 'en' })),
+    shown: 'PINNED_TEMPLATE_IDENTITY_MISMATCH',
   },
   {
     arrange: () => Effect.void,
@@ -179,24 +201,21 @@ const STOPS: readonly PreparationStop[] = [
     shown: 'SOURCE_AUTHORITY_UNAVAILABLE',
   },
   {
-    ...incomplete,
+    ...releaseStop('PROTECTED_RELEASE_UNAVAILABLE'),
     arrange: releaseAnswers(() => Effect.fail(new ProtectedReleaseUnavailable({ reason: 'OWNER_UNAVAILABLE' }))),
-    cause: 'PROTECTED_RELEASE_UNAVAILABLE',
     name: 'the release owner cannot answer',
   },
   {
-    ...incomplete,
+    ...releaseStop('PROTECTED_RELEASE_UNAVAILABLE'),
     arrange: releasing((release) => ({
       ...release,
       binding: { ...release.binding, templateContentDigest: 'other' },
     })),
-    cause: 'PROTECTED_RELEASE_UNAVAILABLE',
     name: 'the release answers for other content',
   },
   {
-    ...incomplete,
+    ...releaseStop('PROTECTED_RELEASE_INCOMPLETE'),
     arrange: releasing((release) => ({ ...release, ownerSlots: new Map() })),
-    cause: 'PROTECTED_RELEASE_INCOMPLETE',
     name: 'a required owner value is missing',
   },
   {
@@ -263,6 +282,17 @@ const STOPS: readonly PreparationStop[] = [
   },
 ];
 
+/** The stopping evaluation of one delivery. */
+const stopping = (world: World, handoff: ReturnType<typeof handoffDouble>, intentId: Intent, stop: PreparationStop) =>
+  stepWith(
+    world,
+    handoff,
+    intentId,
+    stop.types?.() ?? world.types,
+    undefined,
+    stop.reading === undefined ? undefined : forgedReading(world, stop.reading),
+  );
+
 /** A decided intent of a fresh slot world, ready for the stopping evaluation. */
 const decidedFor = Effect.fn('PreparationStopsTest.decided')(function* decideFor(stop: PreparationStop) {
   const database = yield* makeRuntimeDatabase();
@@ -296,7 +326,7 @@ describe('every preparation stop is its own safe reason and never a provider out
       const { intentId, requestId, world } = yield* decidedFor(stop);
       const handoff = handoffDouble();
       yield* stop.arrange(world, intentId);
-      const processing = yield* stepWith(world, handoff, intentId, stop.types?.() ?? world.types);
+      const processing = yield* stopping(world, handoff, intentId, stop);
       const reason = { category: stop.category, cause: stop.cause, proven: stop.proven };
       expect(processing).toEqual({ intentId, kind: 'STOPPED', reasons: [reason] });
       // the stop is kept as its own fact, with the cause behind the shown code
@@ -327,7 +357,7 @@ describe('every preparation stop is its own safe reason and never a provider out
       const handoff = handoffDouble(answers.rateLimited);
       yield* stepWith(world, handoff, intentId);
       yield* stop.arrange(world, intentId);
-      const processing = yield* stepWith(world, handoff, intentId, stop.types?.() ?? world.types);
+      const processing = yield* stopping(world, handoff, intentId, stop);
       const reason = { category: stop.category, cause: stop.cause, proven: stop.proven };
       expect(processing).toEqual({ intentId, kind: 'STOPPED', reasons: [reason] });
       expect(yield* recoveriesOf(world, intentId)).toMatchObject([

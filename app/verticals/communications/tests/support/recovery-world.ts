@@ -41,8 +41,9 @@ export const stepWith = (
   intentId: typeof MessageIntentIdSchema.Type,
   types = world.types,
   callLeaseMs?: number,
+  scoped: ScopedRunner = scopedIn(world),
 ) =>
-  processIntentHandoff({ callLeaseMs, intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
+  processIntentHandoff({ callLeaseMs, intentId, tenantId: world.tenantId }, scoped).pipe(
     Effect.provide(Layer.mergeAll(world.portsFor(types), handoff.layer, NodeCrypto.layer)),
   );
 

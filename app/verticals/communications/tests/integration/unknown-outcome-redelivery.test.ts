@@ -31,12 +31,14 @@ import { makeOutboxRepository } from '../../../../packages/core-runtime/src/outb
 import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/runtime.ts';
 import { makeNativeOutboxWorkerFixture } from '../../../../packages/core-runtime/tests/support/outbox-worker-native-fixture.ts';
 import { MessageHandoff, unavailableMessageHandoffLayer } from '../../src/domain/handoff/message-handoff.ts';
+import { recoveryPolicyOf } from '../../src/domain/catalog/message-type.ts';
 import { prepareMessageHandoffWorker } from '../../src/workers/prepare-message-handoff.worker.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld, requestFor } from '../support/intake-world.ts';
 import { historyOf, intentIdAt } from '../support/history-world.ts';
 import { makeRuntimeDatabase, nativeServices, nextId } from '../support/persistence.fixture.ts';
+import { fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { attemptsOf, recoverableType, retryLinksOf } from '../support/recovery-world.ts';
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
 
@@ -113,6 +115,7 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
   const tenant = Effect.fn('UnknownOutcomeRedelivery.tenant')(function* tenant(
     answer: () => Effect.Effect<ProviderEvidenceCase>,
     transport: (handoff: ReturnType<typeof handoffDouble>) => Layer.Layer<MessageHandoff> = ({ layer }) => layer,
+    type = recoverableType(MAX_DELIVERIES),
   ) {
     const tenantId = yield* nextId;
     yield* core.executor
@@ -121,7 +124,7 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
     yield* core.executor
       .insert(tenantModuleStates)
       .values({ moduleKey: 'communications.core', state: 'active', tenantId });
-    const world = yield* intakeWorld(database, { tenantId, types: [recoverableType(MAX_DELIVERIES)] });
+    const world = yield* intakeWorld(database, { tenantId, types: [type] });
     const submitted = yield* world.runner.submit(tenantId, requestFor(tenantId));
     const [published, ...others] = submitted.outbox;
     expect(others).toEqual([]);
@@ -394,6 +397,44 @@ describe('a broken provider configuration keeps the message redrivable (#1634)',
           Array.from({ length: MAX_DELIVERIES }, () => 'PRIOR_NOT_ATTEMPTED'),
         );
         expect(yield* one.history).toMatchObject([{ status: 'PROVIDER_ACCEPTED' }]);
+      }).pipe(Effect.scoped, Effect.provide(services)),
+    { timeout: 120_000 },
+  );
+
+  /**
+   * PINNED, AWAITING PRODUCT-OWNER CONFIRMATION (`docs/architecture/MESSAGING_ADAPTER.md`): every Core delivery after a
+   * proven non-submission begins a new attempt, also for a type that approved no recovery at all (as the Auth types).
+   */
+  it.live(
+    'a type without any recovery rule gets a new attempt on every delivery and redrive while nothing was submitted',
+    () =>
+      Effect.gen(function* ruleless() {
+        const harness = yield* makeHarness();
+        let broken = true;
+        const type = fixtureType();
+        expect(recoveryPolicyOf(type)).toEqual({ kind: 'NONE' });
+        const one = yield* harness.tenant(
+          () => (broken ? Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const) : accepted()),
+          undefined,
+          type,
+        );
+        for (let delivery = 1; delivery <= MAX_DELIVERIES; delivery += 1) {
+          yield* one.deliver();
+        }
+        expect(yield* one.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
+        expect((yield* one.attempts).map(({ state }) => state)).toEqual(
+          Array.from({ length: MAX_DELIVERIES }, () => 'UNAVAILABLE'),
+        );
+        // each attempt asked its own protected release
+        expect(new Set(one.releases.map(({ binding }) => binding.attemptId)).size).toBe(MAX_DELIVERIES);
+
+        broken = false;
+        yield* one.redrive;
+        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+        expect((yield* one.attempts).at(-1)).toMatchObject({ attemptNumber: MAX_DELIVERIES + 1, state: 'ACCEPTED' });
+        expect((yield* one.retryLinks).map(({ basisKind }) => basisKind)).toEqual(
+          Array.from({ length: MAX_DELIVERIES }, () => 'PRIOR_NOT_ATTEMPTED'),
+        );
       }).pipe(Effect.scoped, Effect.provide(services)),
     { timeout: 120_000 },
   );

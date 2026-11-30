@@ -417,6 +417,27 @@ describe('a transport that submits nothing is finished in the transaction that b
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live(
+    'a submit answer that claims a broken configuration against a provider status is unknown, never sent again',
+    () =>
+      Effect.gen(function* contradictorySubmit() {
+        // no recovery rule: only the claim that no request was made could continue this intent
+        const world = yield* setup();
+        const handoff = handoffDouble(() =>
+          Effect.succeed({ kind: 'UNAVAILABLE', providerStatus: 502, reason: 'configuration' } as const),
+        );
+        const intentId = yield* decide(world);
+        const processing = yield* stepWith(world, handoff, intentId);
+        expect(processing).toMatchObject({ evidence: { outcome: unreadableAnswer }, followUp: 'NONE' });
+        yield* requireRedeliveryWhenRetryDue(processing);
+        expect((yield* attemptsOf(world, intentId)).map(({ evidence, state }) => ({ evidence, state }))).toEqual([
+          { evidence: unreadableAnswer, state: 'INDETERMINATE' },
+        ]);
+        expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+        expect(handoff.calls).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live('an attempt whose begin transaction fails leaves no attempt and no call', () =>
     Effect.gen(function* rolledBack() {
       const world = yield* setup();
@@ -693,7 +714,7 @@ describe('a release that is not exactly the bound attempt stops before the attem
       const processing = yield* stepWith(world, handoff, intentId);
       expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(processing))).toBeInstanceOf(OwnerUnavailableRetryDue);
       expect(yield* recoveriesOf(world, intentId)).toMatchObject([
-        { code: 'SOURCE_AUTHORITY_UNAVAILABLE', outcome: 'STOPPED', proven: false },
+        { code: 'PROTECTED_RELEASE_UNAVAILABLE', outcome: 'STOPPED', proven: false },
       ]);
       expect(handoff.calls).toHaveLength(1);
       expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
