@@ -9,6 +9,7 @@ import type { ContentUse } from '@app/content-contracts/use';
 import { Effect, Option, Schema } from 'effect';
 
 import { OutboxPayloadSchema as bindingChanged } from '../../shared/outbox/commerce-content-reference-binding-changed-v1.ts';
+import { OutboxPayloadSchema as externalDomainChanged } from '../../shared/outbox/commerce-content-external-domain-changed-v1.ts';
 import { OutboxPayloadSchema as publicationChanged } from '../../shared/outbox/commerce-content-publication-changed-v1.ts';
 import { OutboxPayloadSchema as selectionChanged } from '../../shared/outbox/commerce-content-selection-changed-v1.ts';
 import type { ContentResponse } from './production-http.fixture.ts';
@@ -90,6 +91,10 @@ export const contentSignals = (content: PublishedTenant) =>
 
 /** A signal read with the schema its producer publishes; only what invalidates is taken from it. */
 const invalidationsOfSignal = Effect.fnUntraced(function* invalidationsOfSignal({ payloadJson, topic }: Signal) {
+  if (topic === 'commerce.content.external-domain-changed.v1') {
+    const { hostKey } = yield* Schema.decodeUnknownEffect(externalDomainChanged, strict)(payloadJson);
+    return [{ hostKey, kind: 'host' as const }];
+  }
   if (topic === 'commerce.content.selection-changed.v1') {
     const { language, subjectKey, target, tenantId, useKey } = yield* Schema.decodeUnknownEffect(
       selectionChanged,

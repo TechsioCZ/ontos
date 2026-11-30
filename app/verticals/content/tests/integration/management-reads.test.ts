@@ -1,4 +1,5 @@
 import { ReadHandlerNotFound } from '@app/core-runtime';
+import { ExternalHostSchema } from '@app/content-contracts/external-url';
 import type { ContentScope } from '@app/content-contracts/scope';
 import { subjectKeyOf } from '@app/content-contracts/subject';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -14,8 +15,8 @@ import { contentExternalDomainsRead } from '../../src/api/content-external-domai
 import { contentManagementDetailRead } from '../../src/api/content-management-detail.read.ts';
 import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
 import { contentSelectionListRead } from '../../src/api/content-selection-list.read.ts';
-import { contentVariants, externalHostEvents, externalHosts, useSelections } from '../../src/database/schema.ts';
-import { contentChangeFeed } from '../../src/services/content-change-feed.service.ts';
+import { contentVariants, useSelections } from '../../src/database/schema.ts';
+import { externalDomainDecisionService } from '../../src/services/external-domain-decision.service.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
 import { contentModel, storefrontAnswers } from '../support/model.fixture.ts';
 import { makeContentDatabase, nativeServices, nextId } from '../support/persistence.fixture.ts';
@@ -497,19 +498,14 @@ describe('Content selection list on native PostgreSQL', () => {
   );
 });
 
-/** What the external-domain Action of a later release writes: the host, its change and its history. */
-const decideHost = (model: Model, host: string, allowed: boolean, version: number) =>
+/** One decision as the external-domain Action records it, through the one writer of hosts. */
+const decideHost = (model: Model, host: string, allowed: boolean) =>
   model.database.inTenant(model.tenantId, (transaction) =>
     Effect.gen(function* decide() {
-      const { principalId } = model.actions;
-      yield* transaction
-        .insert(externalHosts)
-        .values({ allowed, host, tenantId: model.tenantId, version })
-        .onConflictDoUpdate({ set: { allowed, version }, target: [externalHosts.tenantId, externalHosts.host] });
-      const changePosition = yield* contentChangeFeed(transaction).record({ host, kind: 'EXTERNAL_DOMAIN_CHANGED' });
-      yield* transaction
-        .insert(externalHostEvents)
-        .values({ allowed, changePosition, host, principalId, tenantId: model.tenantId });
+      const writer = yield* externalDomainDecisionService(transaction);
+      const named = ExternalHostSchema.make(host);
+      const current = yield* writer.lockHost(named);
+      yield* writer.recordDecision({ allowed, current, host: named, principalId: model.actions.principalId });
     }),
   );
 
@@ -518,10 +514,10 @@ describe('Content external domains on native PostgreSQL', () => {
     Effect.gen(function* domains() {
       const model = yield* newModel();
       const other = yield* newModel();
-      yield* decideHost(other, 'foreign.example', true, 1);
-      yield* decideHost(model, 'zeta.example', true, 1);
-      yield* decideHost(model, 'alpha.example', true, 1);
-      yield* decideHost(model, 'zeta.example', false, 2);
+      yield* decideHost(other, 'foreign.example', true);
+      yield* decideHost(model, 'zeta.example', true);
+      yield* decideHost(model, 'alpha.example', true);
+      yield* decideHost(model, 'zeta.example', false);
 
       const all = yield* model.actions.read(contentExternalDomainsRead, {});
 
@@ -550,7 +546,7 @@ describe('Content external domains on native PostgreSQL', () => {
   it.live('answers hosts and decisions from one moment when a decision commits while it reads', () =>
     Effect.gen(function* oneMoment() {
       const model = yield* newModel();
-      yield* decideHost(model, 'zeta.example', true, 1);
+      yield* decideHost(model, 'zeta.example', true);
       const { tenantId } = model;
       const { principalId } = model.actions;
 

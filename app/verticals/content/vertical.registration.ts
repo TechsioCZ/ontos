@@ -4,6 +4,7 @@
 import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { contentManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
+import { changeExternalDomainAction } from './src/actions/change-external-domain.action.ts';
 import { changeSelectionAction } from './src/actions/change-selection.action.ts';
 import { contentChangesRead } from './src/api/content-changes.read.ts';
 import { contentExternalDomainsRead } from './src/api/content-external-domains.read.ts';
@@ -26,6 +27,7 @@ import { withdrawPublicationAction } from './src/actions/withdraw-publication.ac
 export const contentRegistration = defineVerticalRuntimeRegistration({
   actions: [
     // <generated-module-registration-actions>
+    changeExternalDomainAction,
     changeSelectionAction,
     createContentAction,
     createVariantAction,

@@ -38,6 +38,11 @@ export {
   executeWithdrawPublicationWithAuthorization,
 } from '../src/api/withdraw-publication-action-client.ts';
 export type { WithdrawPublicationActionClientOptions } from '../src/api/withdraw-publication-action-client.ts';
+export {
+  executeChangeExternalDomain,
+  executeChangeExternalDomainWithAuthorization,
+} from '../src/api/change-external-domain-action-client.ts';
+export type { ChangeExternalDomainActionClientOptions } from '../src/api/change-external-domain-action-client.ts';
 // </generated-action-http-client-exports>
 
 export class ContentApiClient extends Context.Service<ContentApiClient, HttpApiClient.ForApi<typeof contentApi>>()(

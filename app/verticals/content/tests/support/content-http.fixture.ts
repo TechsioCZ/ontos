@@ -104,6 +104,11 @@ export const staffOperations = (
       target: { kind: 'TENANT' },
       use: { useKey: 'about-us' },
     }),
+    write('commerce.content.external-domain.change', 'change-external-domain', {
+      allowed: true,
+      expectedVersion: 99,
+      host: 'matrix.example',
+    }),
     query('commerce.content.content.list', 'content-management-list', {}),
     query('commerce.content.content.read', 'content-management-detail', { contentId }),
     query('commerce.content.revision.preview', 'content-revision-preview', { contentId, revisionId, variantId }),

@@ -4,6 +4,7 @@ import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contract
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { changeExternalDomainAction } from '../../src/actions/change-external-domain.action.ts';
 import { changeSelectionAction } from '../../src/actions/change-selection.action.ts';
 import { createContentAction } from '../../src/actions/create-content.action.ts';
 import { createVariantAction } from '../../src/actions/create-variant.action.ts';
@@ -20,6 +21,7 @@ const ACTIONS = [
   changeSelectionAction,
   publishRevisionAction,
   withdrawPublicationAction,
+  changeExternalDomainAction,
 ] as const;
 
 const contentId = '00000000-0000-4000-8000-000000000001';
@@ -57,6 +59,8 @@ describe('Content Action declarations', () => {
         // Publishing is its own permission; the modes require no second approver for a direct run.
         ['commerce.content.publication.publish', 'sensitive', ['all'], ['run', 'propose', 'approve']],
         ['commerce.content.publication.withdraw', 'sensitive', ['all'], ['run', 'propose', 'approve']],
+        // Its own permission: neither writing nor publishing Content allows a host.
+        ['commerce.content.external-domain.change', 'sensitive', ['all'], ['run', 'propose', 'approve']],
       ].map(([key, risk, selectors, modes]) => ({ idempotency: 'required', key, modes, risk, selectors })),
     );
     expect(new Set(ACTIONS.map(({ descriptor }) => descriptor.entrypoint.entrypointKey)).size).toBe(ACTIONS.length);
@@ -95,5 +99,13 @@ describe('Content Action declarations', () => {
       selectionScopeKey(selection),
     );
     expect(selectionScopeKey(selection)).toBe('about-us|||cs|STOREFRONT|B2C|shop-cz');
+
+    // The record of a host decision is the canonical host, however the request spells it.
+    const decision = Schema.decodeSync(changeExternalDomainAction.descriptor.payloadSchema)({
+      allowed: true,
+      expectedVersion: 0,
+      host: 'Shop.BÜCHER.example.',
+    });
+    expect(targetOf(changeExternalDomainAction.descriptor, decision)).toBe('shop.xn--bcher-kva.example');
   });
 });

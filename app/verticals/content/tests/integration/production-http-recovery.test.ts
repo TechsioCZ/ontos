@@ -291,9 +291,18 @@ describe('recovery of a consumer of published Content', () => {
         yield* consumer.sync();
         expect(parts().links).toEqual([false, true]);
 
+        // A host decision's own signal is enough to read the page again.
         yield* decideHost('example.org', false);
-        yield* consumer.sync();
+        const decided = (yield* contentSignals(content)).filter(
+          ({ topic }) => topic === 'commerce.content.external-domain-changed.v1',
+        );
+        for (const signal of decided.slice(-1)) {
+          yield* consumer.receive(signal);
+        }
         expect(parts().links).toEqual([false, false]);
+        yield* decideHost('example.org', true);
+        yield* consumer.sync();
+        expect(parts().links).toEqual([false, true]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

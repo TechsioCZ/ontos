@@ -3,6 +3,7 @@
 // @ontos-module-id commerce.content
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
+import { changeExternalDomainAction } from './src/actions/change-external-domain.action.ts';
 import { changeSelectionAction } from './src/actions/change-selection.action.ts';
 import { ContentChangesApi } from '@app/content-contracts/content-changes';
 import { contentChangesRead } from './src/api/content-changes.read.ts';
@@ -52,6 +53,7 @@ export const contentManifest = defineOntosModuleManifest({
   publicSurface: {
     actions: [
       // <generated-module-manifest-actions>
+      changeExternalDomainAction,
       changeSelectionAction,
       createContentAction,
       createVariantAction,

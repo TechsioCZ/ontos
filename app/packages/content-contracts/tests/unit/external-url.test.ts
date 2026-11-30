@@ -127,6 +127,62 @@ describe('canonical external URL', () => {
   });
 });
 
+/** An allow list holds exact canonical hosts, so a link is allowed only when its canonical host is one of them. */
+const hostOf = (url: string) => Option.getOrUndefined(Option.map(decodeUrl(url), hostOfExternalUrl));
+const entry = (input: string) => Option.getOrUndefined(decodeHost(input));
+
+describe('the one host a link is judged by', () => {
+  it.each([
+    ['example.org', 'https://EXAMPLE.ORG/'],
+    ['EXAMPLE.org.', 'https://example.org./path'],
+    ['example.org', 'https://example.org:443/path'],
+    ['example.org', 'https://ｅｘａｍｐｌｅ．ｏｒｇ/'],
+    ['bücher.example', 'https://xn--bcher-kva.example/'],
+    ['xn--bcher-kva.example', 'https://BÜCHER.example/'],
+    ['example.org', 'https://example.org?@evil.example'],
+    ['example.org', 'https://example.org#@evil.example'],
+    ['example.org', 'https://example.org/%2F@evil.example'],
+  ])('lets the entry %s cover %j', (allowed, url) => {
+    expect(hostOf(url)).toBe(entry(allowed));
+    expect(entry(allowed)).toBeDefined();
+  });
+
+  it.each([
+    ['example.org', 'https://www.example.org/'],
+    ['www.example.org', 'https://example.org/'],
+    ['example.org', 'https://a.b.example.org/'],
+    ['example.org', 'https://example.org.evil.example/'],
+    ['example.org', 'https://example.org-evil.example/'],
+    ['example.org', 'https://notexample.org/'],
+    ['example.org', 'https://example.or/'],
+    ['example.org', 'https://example.orga/'],
+    ['org', 'https://example.org/'],
+    ['example.org', 'https://evil.example/example.org'],
+    ['example.org', 'https://evil.example?host=example.org'],
+    ['example.org', 'https://evil.example#example.org'],
+    ['example.org', 'https://еxample.org/'],
+    ['bücher.example', 'https://bucher.example/'],
+    ['faß.example', 'https://fass.example/'],
+    ['under_score.example', 'https://under-score.example/'],
+  ])('does not let the entry %s cover %j', (allowed, url) => {
+    expect(hostOf(url)).toBeDefined();
+    expect(entry(allowed)).toBeDefined();
+    expect(hostOf(url)).not.toBe(entry(allowed));
+  });
+
+  it.each([
+    'https://example.org%2F@evil.example/',
+    'https://example.org%00.evil.example/',
+    'https://example.org:@evil.example/',
+    'https://[example.org]/',
+    'https://example.org:65536/',
+    'https://example.org:443@evil.example/',
+    'https://example.123/',
+  ])('gives %j no host at all', (url) => {
+    expect(hostOf(url)).toBeUndefined();
+  });
+});
+
 describe('canonical external host', () => {
   it.each([
     ['example.org', 'example.org'],

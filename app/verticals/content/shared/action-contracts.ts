@@ -6,6 +6,7 @@ import {
   ExpectedVersionSchema,
 } from '@app/content-contracts/content';
 import { ContentDocumentSchema } from '@app/content-contracts/document';
+import { ExternalHostSchema } from '@app/content-contracts/external-url';
 import { ContentIdSchema } from '@app/content-contracts/identity';
 import { ContentLanguageSchema } from '@app/content-contracts/language';
 import { ContentScopeSchema } from '@app/content-contracts/scope';
@@ -105,4 +106,20 @@ export const WithdrawPublicationResultSchema = Schema.Struct({
   /** The revision that stopped being published. */
   revisionId: ContentIdSchema,
   variantId: ContentIdSchema,
+});
+
+/**
+ * Allows or disallows one exact external host. Any spelling of the host is decided as its canonical name, which is also
+ * the record the permission is for; a subdomain is another host.
+ */
+export const ChangeExternalDomainPayloadSchema = Schema.Struct({
+  allowed: Schema.Boolean,
+  /** The version the caller read; 0 for a host the Tenant never decided about. */
+  expectedVersion: ExpectedVersionSchema,
+  host: ExternalHostSchema,
+});
+export const ChangeExternalDomainResultSchema = Schema.Struct({
+  /** Absent when the host already was decided as asked, so nothing was recorded. */
+  changePosition: Schema.optionalKey(ChangePositionSchema),
+  version,
 });

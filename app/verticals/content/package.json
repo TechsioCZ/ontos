@@ -5,6 +5,7 @@
   "exports": {
     "./api": "./shared/api.ts",
     "./api/client": "./shared/content-client.ts",
+    "./outbox/commerce-content-external-domain-changed-v1": "./shared/outbox/commerce-content-external-domain-changed-v1.ts",
     "./outbox/commerce-content-publication-changed-v1": "./shared/outbox/commerce-content-publication-changed-v1.ts",
     "./outbox/commerce-content-reference-binding-changed-v1": "./shared/outbox/commerce-content-reference-binding-changed-v1.ts",
     "./outbox/commerce-content-selection-changed-v1": "./shared/outbox/commerce-content-selection-changed-v1.ts",

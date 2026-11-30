@@ -33,6 +33,7 @@ import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLiv
 // </generated-governed-http-handler-support-imports>
 
 // <generated-governed-http-handler-imports>
+import { changeExternalDomainActionApiLive } from './change-external-domain-action-server.ts';
 import { changeSelectionActionApiLive } from './change-selection-action-server.ts';
 import { contentChangesReadApiLive } from './content-changes-read-server.ts';
 import { contentExternalDomainsReadApiLive } from './content-external-domains-read-server.ts';
@@ -159,6 +160,7 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   contentReadinessLayer,
   // <generated-governed-http-handler-layers>
+  changeExternalDomainActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   changeSelectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   contentChangesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   contentExternalDomainsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

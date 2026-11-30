@@ -8,6 +8,7 @@ import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microv
 import { identity } from 'effect';
 
 // <generated-governed-http-api-imports>
+import { ChangeExternalDomainActionApi } from './apis/change-external-domain-action.ts';
 import { ChangeSelectionActionApi } from './apis/change-selection-action.ts';
 import { ContentChangesApi } from '@app/content-contracts/content-changes';
 import { ContentExternalDomainsApi } from '@app/content-contracts/content-external-domains';
@@ -50,6 +51,7 @@ export const contentFoundationApi = HttpApi.make('ContentApiFoundation').add(
 export const contentApi = HttpApi.make('ContentApi')
   .addHttpApi(contentFoundationApi)
   // <generated-governed-http-api-additions>
+  .addHttpApi(ChangeExternalDomainActionApi)
   .addHttpApi(ChangeSelectionActionApi)
   .addHttpApi(ContentChangesApi)
   .addHttpApi(ContentExternalDomainsApi)

@@ -7,6 +7,7 @@ import { expect } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
 import {
+  ChangeExternalDomainResultSchema,
   ChangeSelectionResultSchema,
   CreateContentResultSchema,
   CreateVariantResultSchema,
@@ -54,7 +55,7 @@ const reference = (tenantId: string, resourceType: string, resourceId: string) =
 /**
  * One Tenant over the production HTTP assembly, with real SpiceDB decisions and native PostgreSQL: an editor holding
  * every Content capability, and a storefront client that holds nothing but Core's workload binding. Everything is
- * written through the public Actions, except an external host decision, whose Action does not exist yet.
+ * written through the public Actions.
  */
 export const publishedTenant = Effect.fnUntraced(function* publishedTenant(
   makeRuntime: Parameters<typeof mountContent>[0],
@@ -169,26 +170,17 @@ export const publishedTenant = Effect.fnUntraced(function* publishedTenant(
       Effect.flatMap((response) => acceptedBody(ContentChangesResponseSchema, response)),
     );
 
-  /**
-   * One host decision with its feed entry, written as the administrator in one statement: the Action that decides
-   * hosts is not built yet, so this stands in for it and proves nothing about its permission or signal.
-   */
-  const decideHost = (host: string, allowed: boolean) =>
-    administrator`with decided as (
-        insert into content.external_host (tenant_id, host, allowed) values (${tenantId}, ${host}, ${allowed})
-        on conflict (tenant_id, host)
-        do update set allowed = excluded.allowed, version = content.external_host.version + 1
-        returning host
-      ), counted as (
-        insert into content.change_position (tenant_id, position) values (${tenantId}, 1)
-        on conflict (tenant_id) do update set position = content.change_position.position + 1
-        returning position
-      )
-      insert into content.content_change (tenant_id, position, kind, host)
-      select ${tenantId}, counted.position, 'EXTERNAL_DOMAIN_CHANGED', decided.host from counted, decided`.pipe(
-      Effect.asVoid,
-      Effect.orDie,
-    );
+  const hostVersions = new Map<string, number>();
+  /** Allows or disallows one host from the version this fixture last decided; `host` is its canonical spelling. */
+  const decideHost = Effect.fnUntraced(function* decideHost(host: string, allowed: boolean) {
+    const response = yield* post(editor, 'change-external-domain', {
+      allowed,
+      expectedVersion: hostVersions.get(host) ?? 0,
+      host,
+    });
+    const { version } = yield* acceptedBody(ChangeExternalDomainResultSchema, response);
+    hostVersions.set(host, version);
+  });
 
   /** Ends the storefront client's workload binding, as an operator revoking the client does. */
   const endStorefrontClient = administrator`update core.access_workload_bindings

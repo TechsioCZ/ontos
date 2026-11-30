@@ -6525,6 +6525,36 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.content.external-domain.change",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "external-domain",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.content.change-external-domain",
+            "moduleKey": "commerce.content",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.content.external-domain.read",
             "kind": "read",
             "modes": [
