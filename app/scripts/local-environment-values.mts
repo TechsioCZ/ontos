@@ -3,7 +3,10 @@ import { randomBytes } from 'node:crypto';
 import { Config, ConfigProvider, Effect, Option, Redacted } from 'effect';
 
 import { DATABASE_IDENTITIES, SHARED_RUNTIME_IDENTITY } from '../packages/core-runtime/src/db/database-identities.ts';
-import { channelRoutes } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
+import {
+  channelRouteKeys,
+  channelRouteOwnerAttempts,
+} from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
 const assignmentPattern = /^(?<key>[A-Z][A-Z0-9_]*)=(?<value>.*)$/u;
 
@@ -67,10 +70,10 @@ const LOCAL_STOREFRONT_TOKEN_LIMITS =
 
 /** Local deadlines and budgets of every declared edge route; a deployment sets its own measured values. */
 const localStorefrontRouteLimits = () =>
-  `{${Object.entries(channelRoutes)
+  `{${channelRouteKeys
     .map(
-      ([routeKey, { ownerCalls }]) =>
-        `"${routeKey}":{"deadlineMillis":10000,"maxBodyBytes":16384,"maxOwnerAttempts":${ownerCalls.length}}`,
+      (routeKey) =>
+        `"${routeKey}":{"deadlineMillis":10000,"maxBodyBytes":16384,"maxOwnerAttempts":${channelRouteOwnerAttempts(routeKey)}}`,
     )
     .join(',')}}`;
 

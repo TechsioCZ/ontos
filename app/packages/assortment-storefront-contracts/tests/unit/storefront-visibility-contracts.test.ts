@@ -26,7 +26,12 @@ it('accepts only a Market selector and Product ids, never a caller-stated contex
 it('bounds a listing to fifty distinct canonical Product ids', () => {
   const full = Array.from({ length: 50 }, (_value, index) => id(index));
   expect(Result.isSuccess(listing({ productIds: full }))).toBe(true);
-  for (const productIds of [[], [...full, id(99)], [id(1), id(1)], ['SKU-1'], [id(1).replaceAll('0', 'A')]]) {
+  // An empty list asks only whether the Market and the visibility configuration can answer.
+  expect(Result.isSuccess(listing({ productIds: [] }))).toBe(true);
+  const nonUuid = '11111111-1111-1111-1111-111111111111';
+  expect(Result.isFailure(detail({ productId: nonUuid }))).toBe(true);
+  expect(Result.isFailure(detail({ marketId: nonUuid, productId: id(1) }))).toBe(true);
+  for (const productIds of [[...full, id(99)], [id(1), id(1)], ['SKU-1'], [id(1).replaceAll('0', 'A')], [nonUuid]]) {
     expect(Result.isFailure(listing({ productIds }))).toBe(true);
   }
 });

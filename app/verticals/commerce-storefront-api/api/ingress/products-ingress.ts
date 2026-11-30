@@ -7,6 +7,7 @@ import { StorefrontProductVisibilityRequestSchema } from '@app/assortment-storef
 import { executeStorefrontProductVisibilityWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-visibility/client';
 import { CustomerProductDetailRequestSchema } from '@app/catalog-customer-product-contracts/customer-product-detail';
 import { executeCustomerProductDetailWithAuthorization } from '@app/catalog-customer-product-contracts/customer-product-detail/client';
+import type { CustomerProductId } from '@app/catalog-customer-product-contracts/customer-product';
 import { CustomerProductPageRequestSchema } from '@app/catalog-customer-product-contracts/customer-product-page';
 import type { CustomerProductPageResponse } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { executeCustomerProductPageWithAuthorization } from '@app/catalog-customer-product-contracts/customer-product-page/client';
@@ -21,11 +22,12 @@ import type {
 } from '@app/commerce-storefront-api-contracts/products';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Redacted, Schema } from 'effect';
+import { Clock, Config, Effect, Redacted, Schema } from 'effect';
 import { Aead } from 'effect/crypto';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
+import { ChannelRouteLimitsSchema } from './channel-routes.ts';
 import {
   mapAssortmentReadFailure,
   mapCatalogProductDetailFailure,
@@ -35,6 +37,7 @@ import {
 import { openProductCursor, productCursorKey, sealProductCursor } from './product-cursor.ts';
 import type { ProductCursorBinding } from './product-cursor.ts';
 import { projectProductDetail, projectProductList } from './product-projection.ts';
+import { PRODUCT_SCAN_PAGE_SIZE, scanProducts } from './product-scan.ts';
 
 export const productsChannelEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -64,12 +67,20 @@ const ownerRequest = <A, I>(channel: StorefrontChannelRequestContext, schema: Sc
     Effect.catchTag('SchemaError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
   );
 
+const routeLimits = Config.schema(Schema.fromJsonString(ChannelRouteLimitsSchema), 'ONTOS_STOREFRONT_ROUTE_LIMITS');
+
+/** A further candidate page starts only in the first half of the route's deadline, so that it can still finish. */
+const furtherPagesDeadline = Effect.all([routeLimits, Clock.currentTimeMillis], { concurrency: 1 }).pipe(
+  Effect.map(([limits, now]) => now + limits['products.list'].deadlineMillis / 2),
+);
+
+/** One Catalog page of candidates. */
 const listCatalogPage = Effect.fnUntraced(function* listCatalogPage(
   channel: StorefrontChannelRequestContext,
-  query: StorefrontProductsListQuery,
-  after: string | undefined,
+  locale: string,
+  after: CustomerProductId | undefined,
 ) {
-  const page = { limit: query.limit ?? STOREFRONT_PRODUCT_PAGE_DEFAULT, locale: query.locale };
+  const page = { limit: PRODUCT_SCAN_PAGE_SIZE, locale };
   const payload = yield* ownerRequest(
     channel,
     CustomerProductPageRequestSchema,
@@ -105,14 +116,29 @@ const decidePage = Effect.fnUntraced(function* decidePage(
 });
 
 /*
- * One Catalog page of candidates, then one Assortment answer for all of them. Assortment is asked even about a page
+ * One Catalog page of candidates and one Assortment answer for all of them. Assortment is asked even about a page
  * without a Catalog-ready Product, so a refused Market or missing configuration never depends on the page's content.
  */
+const readCandidates = Effect.fnUntraced(function* readCandidates(
+  channel: StorefrontChannelRequestContext,
+  query: StorefrontProductsListQuery,
+  after: CustomerProductId | undefined,
+) {
+  const page = yield* listCatalogPage(channel, query.locale, after);
+  const decided = yield* decidePage(channel, query.marketId, page.items);
+  const disclosable = new Set<string>(decided.disclosableProductIds);
+  return {
+    items: page.items.filter(({ productId }) => disclosable.has(productId)),
+    marketId: decided.marketId,
+    next: page.completeness === 'MORE_CANDIDATES' ? page.nextCursor : undefined,
+  };
+});
+
 const answerList = Effect.fn('ProductsIngress.list')(function* listProducts(
   { query }: { readonly query: StorefrontProductsListQuery },
   channel: StorefrontChannelRequestContext,
 ) {
-  // Without the key no page could be continued without exposing Catalog's cursor, so the route answers nothing.
+  // Without the key no page could be continued without exposing a candidate position, so the route answers nothing.
   const key = yield* productCursorKey.pipe(
     Effect.catch((error) =>
       Effect.logError('The Product cursor key is unusable', { failure: error._tag }).pipe(
@@ -134,17 +160,21 @@ const answerList = Effect.fn('ProductsIngress.list')(function* listProducts(
       : yield* openProductCursor(key, binding, query.cursor).pipe(
           Effect.catchTag('ProductCursorRefused', () => channel.refuse({ code: 'REQUEST_INVALID' })),
         );
-  const page = yield* listCatalogPage(channel, query, position?.after);
-  const decided = yield* decidePage(channel, query.marketId, page.items);
-  // A traversal stays in the Market it started in; a changed default needs a new first page.
-  if (position !== undefined && position.marketId !== decided.marketId) {
-    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
-  }
-  const nextCursor =
-    page.completeness === 'MORE_CANDIDATES'
-      ? yield* sealProductCursor(key, binding, { after: page.nextCursor, marketId: decided.marketId })
-      : undefined;
-  return projectProductList(page.items, new Set<string>(decided.disclosableProductIds), nextCursor);
+  const furtherPagesUntil = yield* furtherPagesDeadline.pipe(
+    Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
+  );
+  const limit = query.limit ?? STOREFRONT_PRODUCT_PAGE_DEFAULT;
+  const { items, marketId, next } = yield* scanProducts(
+    { furtherPagesUntil, limit, read: (after) => readCandidates(channel, query, after) },
+    position,
+  ).pipe(
+    // A traversal stays in the Market it started in; a changed default needs a new first page.
+    Effect.catchTag('ProductScanMarketChanged', () =>
+      channel.refuse({ code: position === undefined ? 'ASSORTMENT_VERIFICATION_UNAVAILABLE' : 'REQUEST_INVALID' }),
+    ),
+  );
+  const nextCursor = next === undefined ? undefined : yield* sealProductCursor(key, binding, { after: next, marketId });
+  return projectProductList(items, nextCursor);
 });
 
 /*

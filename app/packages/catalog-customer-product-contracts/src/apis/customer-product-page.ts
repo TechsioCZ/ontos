@@ -16,7 +16,8 @@ export const CUSTOMER_PRODUCT_PAGE_MAXIMUM = 50;
 
 /**
  * `limit` bounds the candidate Products examined, in ascending Product id order after `cursor`. A cursor is only a
- * position in that order; callers pass back `nextCursor` unchanged and read no meaning from it.
+ * position in that order: a previous `nextCursor`, or the `productId` of a listed item, after which the page then
+ * starts. Callers pass either back unchanged and read no meaning from a `nextCursor`.
  */
 export const CustomerProductPageRequestSchema = Schema.Struct({
   cursor: Schema.optionalKey(CustomerProductIdSchema),

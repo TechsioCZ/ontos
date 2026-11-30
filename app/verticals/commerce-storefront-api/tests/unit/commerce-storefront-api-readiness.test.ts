@@ -11,7 +11,7 @@ import { ConfigProvider, Effect, Layer, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
-import { channelRoutes } from '../../api/ingress/channel-routes.ts';
+import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { commerceStorefrontApiReadinessSchema } from '../../shared/api.ts';
 
 /** No database, composition or key material is reachable: nothing here may be needed to refuse a request. */
@@ -37,7 +37,7 @@ const routeLimits = JSON.stringify(
   Object.fromEntries(
     Struct.keys(channelRoutes).map((routeKey) => [
       routeKey,
-      { deadlineMillis: 5000, maxBodyBytes: 0, maxOwnerAttempts: channelRoutes[routeKey].ownerCalls.length },
+      { deadlineMillis: 5000, maxBodyBytes: 0, maxOwnerAttempts: channelRouteOwnerAttempts(routeKey) },
     ]),
   ),
 );

@@ -22,18 +22,14 @@ const projectProduct = (view: CustomerProductSummary): StorefrontProduct => {
   return description === undefined ? named : { ...named, description };
 };
 
-/**
- * The disclosable Products of one Catalog page, in its order. `listing` is the same on every page, so a short or empty
- * one does not say that anything was omitted.
- */
+/** One page of Products Assortment named as disclosable, in Catalog's order. `listing` is the same on every page. */
 export const projectProductList = (
-  items: readonly CustomerProductSummary[],
-  disclosableProductIds: ReadonlySet<string>,
+  disclosable: readonly CustomerProductSummary[],
   nextCursor?: string,
 ): StorefrontProductsListResponse => {
   const answer: StorefrontProductsListResponse = {
     channel: 'B2C',
-    items: items.flatMap((view) => (disclosableProductIds.has(view.productId) ? [projectProduct(view)] : [])),
+    items: disclosable.map(projectProduct),
     listing: 'NOT_EXHAUSTIVE',
     visibilityContext: 'PUBLIC',
   };

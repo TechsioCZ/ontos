@@ -10,7 +10,11 @@ import {
 } from '../../api/ingress/channel-admission.ts';
 import { ChannelRequestIdentity } from '../../api/ingress/request-identity-seam.ts';
 import { sanitizeChannelDefect } from '../../api/ingress/http-error-seam.ts';
-import { ChannelRouteLimitsSchema, channelRoutes } from '../../api/ingress/channel-routes.ts';
+import {
+  ChannelRouteLimitsSchema,
+  channelRouteOwnerAttempts,
+  channelRoutes,
+} from '../../api/ingress/channel-routes.ts';
 import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 
 const routeKeys = Struct.keys(channelRoutes);
@@ -55,7 +59,7 @@ describe('Commerce Storefront route table', () => {
       const limits = Object.fromEntries(
         routeKeys.map((routeKey) => [
           routeKey,
-          { deadlineMillis: 1, maxBodyBytes: 0, maxOwnerAttempts: channelRoutes[routeKey].ownerCalls.length },
+          { deadlineMillis: 1, maxBodyBytes: 0, maxOwnerAttempts: channelRouteOwnerAttempts(routeKey) },
         ]),
       );
       const { 'me.read': mine, ...withoutOne } = limits;
@@ -66,6 +70,9 @@ describe('Commerce Storefront route table', () => {
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxBodyBytes: -1 } })).toBe(true);
       // The attempt budget cannot be smaller than the declared owner calls of the route.
       expect(yield* rejectsLimits({ ...limits, 'me.read': { ...mine, maxOwnerAttempts: 1 } })).toBe(true);
+      // The Product list's budget covers its whole candidate scan, not one call of each declared owner.
+      const list = { ...limits['products.list'], maxOwnerAttempts: channelRouteOwnerAttempts('products.list') - 1 };
+      expect(yield* rejectsLimits({ ...limits, 'products.list': list })).toBe(true);
     }),
   );
 });

@@ -216,7 +216,7 @@ export const storefrontRouteInventory = {
       errorCodes: anonymousProductCodes,
       path: '/storefront/v1/products',
       purpose:
-        'The Products of one page that an anonymous visitor of the storefront may see. Never a complete or counted set: a page may be short or empty and still carry a cursor.',
+        'The Products of one page that an anonymous visitor of the storefront may see. Never a complete or counted set. Only when the bounded candidate scan of a request ends first may a page be short or empty and still carry a cursor.',
       reads: [CATALOG_PRODUCT_PAGE, PRODUCT_LISTING],
       requestFields: ['cursor', 'limit', 'locale', 'marketId'],
       responseFields: ['channel', 'items', 'listing', 'nextCursor', 'visibilityContext'],

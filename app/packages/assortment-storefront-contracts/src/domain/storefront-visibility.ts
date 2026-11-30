@@ -3,10 +3,8 @@ import { Schema } from 'effect';
 /** The most Products one anonymous visibility request decides, matching one Catalog page. */
 export const STOREFRONT_VISIBILITY_PRODUCT_MAXIMUM = 50;
 
-/** Owner identities cross this boundary only as lower-case hyphenated UUIDs. */
-const canonicalId = Schema.String.check(
-  Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u),
-);
+/** Owner identities cross this boundary only as lower-case hyphenated UUIDs, as their owners define a UUID. */
+const canonicalId = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 
 export const StorefrontVisibilityProductIdSchema = canonicalId.pipe(Schema.brand('StorefrontVisibilityProductId'));
 export type StorefrontVisibilityProductId = typeof StorefrontVisibilityProductIdSchema.Type;

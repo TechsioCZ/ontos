@@ -201,7 +201,8 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
       'ONTOS_STOREFRONT_ROUTE_LIMITS',
     ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
     expect(routeLimits['context.read'].maxOwnerAttempts).toBe(2);
-    expect(routeLimits['products.list'].maxOwnerAttempts).toBe(3);
+    // The Product list repeats its Catalog and Assortment calls within a fixed scan budget.
+    expect(routeLimits['products.list'].maxOwnerAttempts).toBe(17);
     // The Product cursor key is 32 random bytes, never a shared constant.
     const cursorKey = yield* Config.String('ONTOS_STOREFRONT_CURSOR_KEY').pipe(
       Effect.provideService(ConfigProvider.ConfigProvider, provider),

@@ -49,12 +49,13 @@ of deployment or generator for an external channel.
 
 ## Settled by the product owner
 
-- **Anonymous visibility.** A public B2C Product read needs no customer account or session. The
-  verified storefront is enough: Assortment issues its own Guest browse context from owner-verified
-  facts and decides visibility. The edge still creates and forwards no Guest evidence.
-- **Count and page semantics.** A visibility-filtered list promises no total and no completeness.
-  Pages may be short or empty while the cursor continues, which weakly reveals that something was
-  filtered. The owner's cursor leaves the edge only sealed.
+- **Anonymous visibility.** Anonymous visitors see Products: a public B2C Product read needs no
+  customer account or session.
+
+[#1422](https://github.com/TechsioCZ/ontos/issues/1422) also requires that the list publishes no
+number of omitted Products. How a request is served without an account (Assortment issues its own
+Guest browse context from owner-verified facts, the edge creates and forwards no Guest evidence) is
+the implementation of that decision, not a further one by the product owner.
 
 ## Open domain decisions
 
@@ -65,6 +66,14 @@ decides.
    how a signed-in customer browses is not decided.
 2. **Customer consent grant across modules.** A portal role holds only its own module's
    capabilities, while the grant is Customer Context's and the Action is Privacy's.
+3. **Anonymous list page filling (implemented, pending confirmation).** The implementer's design, not
+   a product owner decision: a page lists up to `limit` visible Products and continues when a further
+   one was found; the owner's cursor leaves the edge only sealed; one request scans a bounded number
+   of candidates. The stated limitation: when that budget ends first, the page is short or continues
+   with nothing behind it, which discloses a bound on how many candidates were not listed. To confirm:
+   whether this residual is acceptable under #1422, or the list needs a different mechanism, such as
+   an owner's visibility-filtered page
+   ([mechanics](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)).
 
 ## Consequences
 

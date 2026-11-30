@@ -9,6 +9,8 @@ import { Schema, Struct } from 'effect';
 interface ChannelRouteDeclaration {
   readonly channels: readonly [StorefrontChannel, ...StorefrontChannel[]];
   readonly form: 'customerAction' | 'customerRead' | 'publicRead';
+  /** The most owner attempts one request makes, where it calls a declared owner more than once. */
+  readonly ownerAttempts?: number;
   readonly ownerCalls: readonly [string, ...string[]];
 }
 
@@ -55,6 +57,12 @@ const catalogProductDetail = 'commerce.catalog.api.customer-product-detail';
 const productListing = 'commerce.assortment.api.storefront-product-listing';
 const productVisibility = 'commerce.assortment.api.storefront-product-visibility';
 
+/**
+ * The most Catalog pages one Product list request examines, each with one Catalog and one Assortment call. It is a
+ * constant, not deployment configuration, because it decides what a page may reveal.
+ */
+export const PRODUCT_SCAN_PAGE_BUDGET = 8;
+
 /** The routes the design marks publishable; blocked and deferred operations have no entry. */
 export const channelRoutes = {
   'context.read': {
@@ -85,10 +93,11 @@ export const channelRoutes = {
     form: 'publicRead',
     ownerCalls: [currentApplication, productVisibility, catalogProductDetail],
   },
-  /** One Catalog page of candidates, of which Assortment names the disclosable ones. */
+  /** Catalog pages of candidates, of which Assortment names the disclosable ones, until one page is filled. */
   'products.list': {
     channels: retailOnly,
     form: 'publicRead',
+    ownerAttempts: 1 + 2 * PRODUCT_SCAN_PAGE_BUDGET,
     ownerCalls: [currentApplication, catalogProductPage, productListing],
   },
   'retail-address-book.add': retailAddressChange('add-saved-address'),
@@ -110,6 +119,12 @@ export type ChannelRouteKey = keyof typeof channelRoutes;
 
 export const channelRouteKeys = Struct.keys(channelRoutes);
 
+/** The least owner attempt budget a route's configuration may state. */
+export const channelRouteOwnerAttempts = (routeKey: ChannelRouteKey): number => {
+  const { ownerAttempts, ownerCalls }: ChannelRouteDeclaration = channelRoutes[routeKey];
+  return ownerAttempts ?? ownerCalls.length;
+};
+
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 
 /**
@@ -124,8 +139,8 @@ const ChannelRouteLimitSchema = Schema.Struct({
 
 export const ChannelRouteLimitsSchema = Schema.Record(Schema.Literals(channelRouteKeys), ChannelRouteLimitSchema).check(
   Schema.makeFilter((limits) =>
-    channelRouteKeys.every((routeKey) => limits[routeKey].maxOwnerAttempts >= channelRoutes[routeKey].ownerCalls.length)
+    channelRouteKeys.every((routeKey) => limits[routeKey].maxOwnerAttempts >= channelRouteOwnerAttempts(routeKey))
       ? undefined
-      : 'An owner attempt budget must cover the declared owner calls of its route',
+      : 'An owner attempt budget must cover the owner calls of its route',
   ),
 );

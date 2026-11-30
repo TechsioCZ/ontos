@@ -415,25 +415,55 @@ notices and, on detail, the identifiers of the recorded active Variants. They ca
 availability or content. A missing translation is the `PRODUCT_TRANSLATION_MISSING` notice; no other
 language is substituted.
 
-| Query      | Route | Meaning                                                            |
-| ---------- | ----- | ------------------------------------------------------------------ |
-| `locale`   | both  | required, matched exactly against stored Product texts             |
-| `marketId` | both  | optional Market selector; Assortment and Market Catalog decide it  |
-| `limit`    | list  | 1 to 50 examined candidates, default 24; not a promised item count |
-| `cursor`   | list  | `nextCursor` of the previous page of the same request context      |
+| Query      | Route | Meaning                                                           |
+| ---------- | ----- | ----------------------------------------------------------------- |
+| `locale`   | both  | required, matched exactly against stored Product texts            |
+| `marketId` | both  | optional Market selector; Assortment and Market Catalog decide it |
+| `limit`    | list  | the most Products a page lists, 1 to 50, default 24               |
+| `cursor`   | list  | `nextCursor` of the previous page of the same request context     |
 
-- **List**: one Catalog page of candidates (`customer-product-page`: active, Catalog-ready Products
-  only), then one Assortment listing answer for them; only the ids Assortment names are projected.
-  Assortment is asked even when Catalog's page is empty, so a refused Market or missing visibility
-  configuration never depends on the page's content.
+- **Identifiers.** `productId` and `marketId` are lower-case UUIDs with a UUID version and variant, as
+  Catalog and Assortment define them. Anything else is 400 `REQUEST_INVALID` before any owner is
+  asked about a Product.
+- **List**: Catalog pages of up to 25 candidates (`customer-product-page`: active, Catalog-ready
+  Products only), each followed by one Assortment listing answer; only the ids Assortment names are
+  projected. The candidate page size does not depend on `limit`. Assortment is asked even when a
+  Catalog page lists nothing, so a refused Market or missing visibility configuration never depends on
+  the page's content. All candidate pages of one request must be decided for one Market.
 - **Detail**: Assortment first (`storefront-product-visibility`), Catalog only for a disclosable
   Product. A hidden, absent, draft or retired Product answers the same 404
   `PRODUCT_NOT_FOUND_OR_VISIBLE`.
-- **No total and no completeness.** The list states `listing: "NOT_EXHAUSTIVE"` on every page. A page
-  may be short or empty and still carry `nextCursor`, which weakly reveals that candidates were
-  filtered, never which or why.
-- **Cursor.** Catalog's cursor is the last candidate it examined, which may be a Product the visitor
-  may not see. The edge never passes it through: it is sealed with AES-256-GCM under
+- **Page filling.** The edge's own design, pending product owner confirmation
+  ([ADR-0033](../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)). A page
+  lists up to `limit` visible Products and carries `nextCursor` when the edge found at least one more;
+  the next page starts after the last listed one. No `nextCursor` means no visible candidate was left
+  at that read. Pages are separate Current reads, so a Product found behind a page may be gone when
+  the next one is read, which then lists nothing.
+- **No total and no completeness.** The list states `listing: "NOT_EXHAUSTIVE"` on every page and
+  never a total or an omitted count.
+- **Scan budget.** One request examines at most 8 candidate pages (200 candidates; fewer when Catalog
+  ends a page early), and starts no further one once half of the route deadline has passed. The first
+  page is always examined, so a traversal moves on. When the budget ends while Catalog still has
+  candidates and no further visible Product was found, the page lists what it found, possibly
+  nothing, and carries `nextCursor` after the last candidate examined; the next page may list nothing
+  and end.
+- **Cost and deadline.** Catalog assesses every candidate, so one request costs up to 8 Catalog and 8
+  Assortment reads, and the route's `maxOwnerAttempts` must be at least 17. Measured locally on one
+  developer machine with Catalog-ready Products and the 10 s local deadline: a default page (one
+  candidate page) answered in 4.2 to 5.0 s, and `limit=50` returned 50 Products with a cursor in 6.1
+  to 6.9 s. This is not load evidence, and the default page is close to half that deadline.
+- **What the budget still reveals.** Such a page (fewer than `limit` Products with a `nextCursor`, or
+  a full one with nothing visible behind it) shows that the candidates examined held no more visible
+  Products than it lists. When the page budget ended it, that bounds from below how many candidates
+  in that stretch are not listed, never which or why: hidden, not Catalog-ready and undecided ones
+  are not told apart. The time bound can end a scan with no hidden candidate at all (slow owners or a
+  large `limit`), so a short page alone is not proof of hidden Products. Response time also grows
+  with the candidate pages read. This is bounded, not eliminated. While every request finds
+  `limit + 1` visible Products or the end of the candidates within its budget, page shape is that of a
+  Catalog holding only the visible Products.
+- **Cursor.** Its position is a Product id: the last listed one, or the last candidate examined, which
+  may be a Product the visitor may not see. The edge never passes it through: it is sealed with
+  AES-256-GCM under
   `ONTOS_STOREFRONT_CURSOR_KEY`, bound to Tenant, storefront, Selling Legal Entity, Channel, locale
   and the stated `marketId`, and expires after 30 minutes. It also keeps the Market the traversal was
   decided for. A tampered, foreign, expired or no longer matching cursor is 400 `REQUEST_INVALID`; the
@@ -468,8 +498,8 @@ The request's applicable rules are materialized and proved once and shared by al
 proof identifies the browse context, the rules and the fence generation, not the request time.
 
 - The listing answers the disclosable ids. It states no total, omitted id, count or reason, records no
-  Decision Evidence, and is not a complete set of the visible Products (#701). A page may be short or
-  empty while the caller's cursor continues. An empty list of ids asks only whether the Market and
+  Decision Evidence, and is not a complete set of the visible Products (#701). The edge fills its page from
+  as many such answers as its scan budget allows. An empty list of ids asks only whether the Market and
   the visibility configuration can answer the request.
 - The detail read answers `NOT_DISCLOSABLE` alike for a hidden, undecidable and absent Product, and
   records Decision Evidence for an ELIGIBLE or INELIGIBLE outcome (#700).
@@ -480,7 +510,8 @@ proof identifies the browse context, the rules and the fence generation, not the
   Not recorded: the operation and record time of a repeat (a record keeps those of its first
   decision), and how often or how recently the same facts were decided. Growth follows Products,
   contexts and fact changes, not request count. This bounds the Assortment ledger only: Core still
-  writes its own `core.data_access_events` row for every admitted read, so those grow per request.
+  writes its own `core.data_access_events` row for every admitted read, so those grow per request,
+  and a list request makes at least two admitted reads per candidate page.
 - Anything that concerns the whole request fails it as unavailable: an owner outage, no applicable
   SHARED VISIBILITY rule, an unprovable classification while a CATEGORY rule applies, or facts that
   keep changing.

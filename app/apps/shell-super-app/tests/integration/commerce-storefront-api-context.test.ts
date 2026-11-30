@@ -596,8 +596,14 @@ const makeWorld = Effect.fn(function* makeWorld(accessCase: AccessAdminCase) {
     SPICEDB_ENDPOINT: spiceDb.endpoint,
     SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
   };
-  const { ONTOS_STOREFRONT_CURSOR_KEY: cursorKey = '', ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits = '' } =
+  const { ONTOS_STOREFRONT_CURSOR_KEY: cursorKey = '', ONTOS_STOREFRONT_ROUTE_LIMITS: localLimits = '' } =
     localStorefrontValues([]);
+  // The local limits, with a Product list deadline so long that only the page budget can end a scan here.
+  const routeLimits = localLimits.replace(
+    /(?<listDeadline>"products\.list":\{"deadlineMillis":)\d+/u,
+    '$<listDeadline>60000',
+  );
+  expect(routeLimits).not.toBe(localLimits);
   /** Only the three modules that call other modules hold a module credential. */
   const environmentOf = (unit: Unit) => {
     if (unit === edge) {
@@ -1278,6 +1284,25 @@ const expectNoTrace = (text: string, hidden: readonly string[]) => {
   }
 };
 
+/** Every page of one traversal: the Products it lists and whether it continues. No hidden identity is readable. */
+const walkProducts = Effect.fn(function* walkProducts(
+  world: World,
+  products: ReturnType<typeof productRequests>,
+  options: { readonly hidden: readonly string[]; readonly limit: number },
+) {
+  const pages: { readonly continues: boolean; readonly productIds: readonly string[] }[] = [];
+  let cursor: string | undefined;
+  do {
+    const position = cursor === undefined ? '' : `&cursor=${cursor}`;
+    const page = yield* products.list(`locale=en&limit=${options.limit}${position}`);
+    const decoded = yield* expectProducts(world, page);
+    expectNoTrace(page.text, options.hidden);
+    cursor = decoded.nextCursor;
+    pages.push({ continues: cursor !== undefined, productIds: decoded.items.map(({ productId }) => productId) });
+  } while (cursor !== undefined && pages.length < 20);
+  return pages;
+});
+
 /*
  * Before any Product or rule exists: without a visibility baseline nothing is answered, and with one an empty page is
  * still decided for a Market.
@@ -1358,7 +1383,8 @@ const seedShopWindow = Effect.fn(function* seedShopWindow(world: World) {
   const emptyCatalogBaseline = yield* answersAnEmptyCatalog(world, bind);
   yield* emptyCatalogBaseline.end().pipe(Effect.orDie);
   const seeded = yield* seedCatalogProducts(world.accessCase, { count: 8, tenantId: world.tenantA });
-  const [shown, deniedProduct, deniedCategory, deniedMarket, deniedStorefront, narrowedElsewhere, retired, draft] =
+  // In id order, the order Catalog examines candidates in: hidden ones lie before, between and after the visible two.
+  const [deniedProduct, shown, deniedCategory, retired, deniedStorefront, narrowedElsewhere, deniedMarket, draft] =
     seeded;
   if (
     shown === undefined ||
@@ -1396,10 +1422,11 @@ const seedShopWindow = Effect.fn(function* seedShopWindow(world: World) {
   yield* world.sql(`update catalog.products set lifecycle_state = 'DRAFT' where product_id = '${draft.productId}'`);
   const variantIds = yield* shopVariants(world, shown.productId);
   const visible = [shown.productId, narrowedElsewhere.productId];
-  const hidden = [deniedProduct, deniedCategory, deniedMarket, deniedStorefront, retired, draft].map(
+  const activeHidden = [deniedProduct, deniedCategory, deniedMarket, deniedStorefront].map(
     ({ productId }) => productId,
   );
-  return { hidden, shown: shown.productId, variantIds, visible };
+  const hidden = [...activeHidden, retired.productId, draft.productId];
+  return { activeHidden, hidden, shown: shown.productId, variantIds, visible };
 });
 
 type ShopWindow = Effect.Success<ReturnType<typeof seedShopWindow>>;
@@ -1426,26 +1453,23 @@ const browsesProductsAnonymously = Effect.fn(function* browsesProductsAnonymousl
   const explicit = yield* expectProducts(world, yield* products.list(`locale=en&marketId=${world.marketId}`));
   expect(explicit).toStrictEqual(listed);
 
-  // One candidate per page: pages of omitted Products are short, and the sealed cursor still moves past them.
-  const seen: string[] = [];
-  let pages = 0;
-  let cursor: string | undefined;
-  do {
-    const position = cursor === undefined ? '' : `&cursor=${cursor}`;
-    const page = yield* products.list(`locale=en&limit=1${position}`);
-    const decoded = yield* expectProducts(world, page);
-    expectNoTrace(page.text, hidden);
-    seen.push(...decoded.items.map(({ productId }) => productId));
-    cursor = decoded.nextCursor;
-    pages += 1;
-  } while (cursor !== undefined && pages < 20);
-  expect(seen).toStrictEqual(visible);
-  expect(pages).toBeGreaterThan(visible.length);
+  // One Product per page: every page holds a visible one and none follows the last, whatever lies hidden between.
+  expect(yield* walkProducts(world, products, { hidden, limit: 1 })).toStrictEqual(
+    visible.map((productId, index) => ({ continues: index < visible.length - 1, productIds: [productId] })),
+  );
 
   const detail = yield* products.detail(shown);
   expect(detail.status, detail.text).toBe(200);
   expect(detail.headers.get('cache-control')).toBe('no-store');
   expect(detail.headers.get('set-cookie')).toBeNull();
+  const detailWithGuestSession = yield* world.storefrontCall({
+    bearer: token,
+    guestCookie: 'storefront-guest=anonymous-visitor',
+    path: `products/${shown}?locale=en`,
+  });
+  expect(detailWithGuestSession.status, detailWithGuestSession.text).toBe(200);
+  expect(detailWithGuestSession.headers.get('set-cookie')).toBeNull();
+  expect(detailWithGuestSession.text).toBe(detail.text);
   const product = Schema.decodeUnknownSync(ProductDetailSchema)(detail.text);
   expect(product).toMatchObject({
     channel: 'B2C',
@@ -1492,6 +1516,90 @@ const browsesProductsAnonymously = Effect.fn(function* browsesProductsAnonymousl
   const unknownMarket = `locale=en&marketId=${yield* uuid}`;
   yield* expectProblem(world, yield* products.list(unknownMarket), 422, 'MARKET_UNAVAILABLE_FOR_SELECTION');
   yield* expectProblem(world, yield* products.detail(shown, unknownMarket), 422, 'MARKET_UNAVAILABLE_FOR_SELECTION');
+
+  // UUID-shaped text that no owner takes for a UUID is an invalid request, never a retryable owner failure.
+  const nonUuid = '11111111-1111-1111-1111-111111111111';
+  const nonUuidMarket = `locale=en&marketId=${nonUuid}`;
+  for (const invalid of [
+    yield* products.detail(nonUuid),
+    yield* products.detail(shown, nonUuidMarket),
+    yield* products.list(nonUuidMarket),
+  ]) {
+    yield* expectProblem(world, invalid, 400, 'REQUEST_INVALID');
+  }
+});
+
+/** The bodies of the first pages and what follows them, each sealed cursor replaced: it differs by its nonce alone. */
+const pageBodies = Effect.fn(function* pageBodies(world: World, products: ReturnType<typeof productRequests>) {
+  const bodies: string[] = [];
+  for (const limit of [1, 2, 50]) {
+    const first = yield* products.list(`locale=en&limit=${limit}`);
+    const { nextCursor } = yield* expectProducts(world, first);
+    if (nextCursor === undefined) {
+      bodies.push(first.text);
+    } else {
+      const next = yield* products.list(`locale=en&limit=${limit}&cursor=${nextCursor}`);
+      expect((yield* expectProducts(world, next)).nextCursor).toBeUndefined();
+      bodies.push(first.text.replace(nextCursor, 'sealed'), next.text);
+    }
+  }
+  return bodies;
+});
+
+const lifecycleOf = (world: World, productIds: readonly string[], state: 'ACTIVE' | 'DRAFT') =>
+  world.sql(
+    `update catalog.products set lifecycle_state = '${state}'
+     where product_id::text = any(string_to_array('${productIds.join(',')}', ','))`,
+  );
+
+/** Hidden candidates change no answer: the same pages come from a Catalog that holds only the visible Products. */
+const answersAsIfOnlyTheVisibleExisted = Effect.fn(function* answersAsIfOnlyTheVisibleExisted(
+  world: World,
+  { activeHidden }: ShopWindow,
+) {
+  const products = productRequests(world, yield* world.accessToken(world.storefront));
+  const withHidden = yield* pageBodies(world, products);
+  yield* lifecycleOf(world, activeHidden, 'DRAFT');
+  const withoutHidden = yield* pageBodies(world, products);
+  yield* lifecycleOf(world, activeHidden, 'ACTIVE');
+  // Only `limit=1` has a second page of the two visible Products.
+  expect(withHidden).toHaveLength(4);
+  expect(withHidden).toStrictEqual(withoutHidden);
+});
+
+/** More candidates than one request examines: eight Catalog pages of twenty-five. */
+const BEYOND_BUDGET = 210;
+
+/**
+ * ACTIVE but not Catalog-ready candidates before and after every seeded Product, more than one request's scan budget on
+ * each side. Only then may a page be short or empty and still continue, as the contract documents.
+ */
+const boundsOneRequestsScan = Effect.fn(function* boundsOneRequestsScan(world: World, { hidden, visible }: ShopWindow) {
+  const products = productRequests(world, yield* world.accessToken(world.storefront));
+  const fillers = `catalog.products where tenant_id = '${world.tenantA}'
+    and (product_id::text like '00000000-0000-4000-8000-%' or product_id::text like 'ffffffff-ffff-4fff-bfff-%')`;
+  for (const prefix of ['00000000-0000-4000-8000-', 'ffffffff-ffff-4fff-bfff-']) {
+    yield* world.sql(
+      `insert into catalog.products
+         (product_id, tenant_id, lifecycle_state, created_by_action_invocation_id, created_by_principal_id)
+       select ('${prefix}' || lpad(n::text, 12, '0'))::uuid, '${world.tenantA}', 'ACTIVE',
+              gen_random_uuid(), gen_random_uuid()
+       from generate_series(1, ${BEYOND_BUDGET}) n`,
+    );
+  }
+  const [first, second] = visible;
+  expect(yield* walkProducts(world, products, { hidden, limit: 1 })).toStrictEqual([
+    // The budget ended among the candidates before every visible Product.
+    { continues: true, productIds: [] },
+    // A further visible Product was found, so the next page starts after the listed one.
+    { continues: true, productIds: [first] },
+    // The budget ended after this one: the page continues although nothing visible follows.
+    { continues: true, productIds: [second] },
+    { continues: false, productIds: [] },
+  ]);
+  yield* world.sql(
+    `update catalog.products set lifecycle_state = 'DRAFT' where product_id in (select product_id from ${fillers})`,
+  );
 });
 
 /** Another storefront, Tenant, Channel, credential, session or context gets no Product and no cursor position. */
@@ -1599,6 +1707,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* refusesOtherContexts(world);
               const window = yield* seedShopWindow(world);
               yield* browsesProductsAnonymously(world, window);
+              yield* answersAsIfOnlyTheVisibleExisted(world, window);
+              yield* boundsOneRequestsScan(world, window);
               yield* refusesOtherProductRequests(world, window);
               // The last two stop owner processes for good.
               yield* refusesProductsWithoutAssortment(world, window);

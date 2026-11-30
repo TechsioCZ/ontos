@@ -7,15 +7,16 @@ import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { StorefrontNoticesSchema } from './notices.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
-/** The most Products one page examines, and how many it examines when the storefront states no `limit`. */
+/** The most Products one page lists, and how many it lists when the storefront states no `limit`. */
 export const STOREFRONT_PRODUCT_PAGE_MAXIMUM = 50;
 export const STOREFRONT_PRODUCT_PAGE_DEFAULT = 24;
 const VARIANT_MAXIMUM = 200;
 
-/** A public identifier is a lower-case UUID selector the owners check; it grants nothing. */
-const selector = Schema.String.check(
-  Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u),
-);
+/**
+ * A public identifier is a lower-case UUID selector the owners check; it grants nothing. Anything else, including a
+ * UUID-shaped text with no UUID version and variant, identifies nothing and is an invalid request.
+ */
+const selector = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
 const marketSelector = Schema.toEncoded(selector.pipe(Schema.brand('MarketId')));
 const productSelector = Schema.toEncoded(selector.pipe(Schema.brand('ProductId')));
 const variantSelector = Schema.toEncoded(selector.pipe(Schema.brand('VariantId')));
@@ -52,7 +53,9 @@ export type StorefrontProduct = typeof product.Type;
 
 /**
  * The public answer: allowlisted fields only, no price and no availability. The list is never a complete or counted
- * set of the visible Products: a page may be short or empty and still carry `nextCursor`.
+ * set of the visible Products. A page lists up to `limit` of them and carries `nextCursor` when the edge found a
+ * further one. One request examines a bounded number of candidates: when that budget ends first, a page may be short
+ * or empty and still carry `nextCursor`.
  */
 export const StorefrontProductsListResponseSchema = Schema.Struct({
   channel: Schema.Literal('B2C'),
