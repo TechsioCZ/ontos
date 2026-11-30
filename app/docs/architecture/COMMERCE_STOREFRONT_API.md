@@ -509,7 +509,9 @@ transaction and discards an attempt whose generation or rules differ. Catalog co
 revision before and after its facts. A change that commits after that final read belongs to later
 requests. This holds also while the edge is still reading Catalog for the same request: a list or
 detail answers Assortment's decision as it was at that read, and the list reads its Catalog summaries
-after it (about 0.75 s for a default page on the machine measured).
+after it (about 0.75 s for a default page filled from one candidate page, on the machine measured). A
+list that reads further candidate pages does not ask again about Products found on earlier ones, so
+their decision is as old as the rest of the scan, bounded only by the route deadline.
 
 The request's applicable rules are materialized and proved once and shared by all its Products. The
 proof identifies the browse context, the rules and the fence generation, not the request time.

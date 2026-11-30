@@ -77,10 +77,11 @@ references; `pnpm env:local:ensure` writes local defaults.
   local `.env` keeps its old value until you change it. Set numbers from measurement; `pnpm env:local:ensure` writes local ones.
 
   The `deadlineMillis` of `products.list` also bounds its candidate scan: a further candidate page
-  starts only if one lasting as long as the last would end within three quarters of it. Set it to at
-  least twice the measured time of a whole one-page request (25 Catalog-ready Products), otherwise
-  requests time out; a short deadline also makes pages with fewer than `limit` Products and a
-  `nextCursor` more frequent.
+  starts only if one lasting as long as the last would end within three quarters of it. The first
+  page is never cut short and grows with `limit`, so set it to at least twice the measured time of a
+  one-page `limit=50` request (50 Catalog-ready Products; locally about 2.5 times a default page), with
+  headroom for concurrent visitors, otherwise requests time out. A short deadline also makes pages
+  with fewer than `limit` Products and a `nextCursor` more frequent.
 
   A release that adds routes needs their keys in this value **before or with** the release, here
   `products.list` and `products.detail`. A missing key stops every route, not only the new ones.

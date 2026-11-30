@@ -109,7 +109,8 @@ Stated without reproduction detail; the repository is public.
 - A customer assertion names no channel actor, so owners cannot limit a protected call to the edge's
   routes ([design](../../architecture/COMMERCE_STOREFRONT_API.md#session-handoff)).
 - The edge enforces no request rate or concurrency limit; token endpoint counters are per instance.
-  One anonymous Product list request may cost up to 8 Catalog and 8 Assortment reads.
+  One anonymous Product list request may cost up to 44 Catalog reads and 4 Assortment listings, each
+  listing with Assortment's own owner reads. Size any front limiter from these figures.
 - The anonymous Product list can still disclose a bound on how many candidates were not listed, and
   its response time varies with them
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)).
