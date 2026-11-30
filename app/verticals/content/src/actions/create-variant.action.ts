@@ -33,13 +33,14 @@ const handleCreateVariant = Effect.fn('CreateVariantAction.handle')(function* cr
   if (Option.isNone(yield* context.services.lockContent(contentId))) {
     return yield* new ContentRecordNotFound({ code: 'content_record_not_found' });
   }
-  // The Content's row lock is held to commit, so no other writer adds a variant between the count and the insert.
-  if ((yield* context.services.variantCount(contentId)) >= CONTENT_VARIANT_LIMIT) {
-    return yield* new VariantLimitReached({ code: 'variant_limit_reached' });
-  }
+  // A variant the Content already holds is that conflict also when the Content is full, so the insert comes first.
   const created = yield* context.services.createVariant({ contentId, language, scope });
   if (Option.isNone(created)) {
     return yield* new VariantAlreadyExists({ code: 'variant_already_exists' });
+  }
+  // The Content's row lock is held to commit, so no other writer adds a variant here; the refusal rolls the insert back.
+  if ((yield* context.services.variantCount(contentId)) > CONTENT_VARIANT_LIMIT) {
+    return yield* new VariantLimitReached({ code: 'variant_limit_reached' });
   }
   const { publicationVersion, variantId } = created.value;
   yield* context.recordAuditEvidence({ contentId, outcome: 'APPLIED', variantId });

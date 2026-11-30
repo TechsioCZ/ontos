@@ -229,6 +229,9 @@ describe('Content authoring Actions on native PostgreSQL', () => {
         true,
       ]);
       expect(Schema.is(VariantLimitReached)(yield* Effect.flip(create('sk')))).toBe(true);
+      // Naming a variant the full Content already holds is that conflict, not the limit.
+      const added = atOnce[0] !== undefined && Result.isSuccess(atOnce[0]) ? 'de' : 'en';
+      expect(Schema.is(VariantAlreadyExists)(yield* Effect.flip(create(added)))).toBe(true);
       expect(yield* variantsOf(contentId)).toHaveLength(CONTENT_VARIANT_LIMIT);
       // The bound is per Content.
       yield* create('sk', other.contentId);
