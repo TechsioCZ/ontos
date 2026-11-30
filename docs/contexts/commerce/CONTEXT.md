@@ -234,6 +234,11 @@ It is neither a raw index-document or Variant count nor proof that all canonical
 Products were indexed.
 _Avoid_: bucket frequency presented as the prospective result count.
 
+**Product Search Price Metric** — A derived comparison value for a **Product Search Hit** using
+the minimum Current, authorized and comparable Pricing values of the proven relevant set of exact
+**Catalog Selections**, with a common Quantity, Unit, Currency and Tax basis.
+It is not a canonical Product Price, Quote or purchase guarantee; an unknown value is not zero.
+
 **Commerce Search Configuration** — The declarative part of **Customer Configuration**
 that governs permitted Search behavior for a Tenant, its **Storefront Applications** and actual
 languages. It cannot change source-owner facts, disclosure or Permission and does not select a
