@@ -16,10 +16,10 @@ import {
 import {
   CounterpartyAccessContractViolation,
   CounterpartyInvitationClaimAuthority,
-  CounterpartyInvitationProofDelivery,
+  CounterpartyInvitationProofSealer,
   CounterpartyInvitationProofLifecycle,
   unavailableCounterpartyInvitationClaimAuthority,
-  unavailableCounterpartyInvitationProofDelivery,
+  unavailableCounterpartyInvitationProofSealer,
   unavailableCounterpartyInvitationProofLifecycle,
 } from '../../shared/domain/access-port.ts';
 import {
@@ -88,8 +88,8 @@ const unusedAccessDependencies = Layer.mergeAll(
     unavailableCounterpartyInvitationClaimAuthority('not used by the injected test service'),
   ),
   Layer.succeed(
-    CounterpartyInvitationProofDelivery,
-    unavailableCounterpartyInvitationProofDelivery('not used by the injected test service'),
+    CounterpartyInvitationProofSealer,
+    unavailableCounterpartyInvitationProofSealer('not used by the injected test service'),
   ),
   Layer.succeed(
     CounterpartyInvitationProofLifecycle,
@@ -492,6 +492,68 @@ it.effect('attaches invitation-resent outbox only for an actual resend', () =>
     const replay = yield* run('ALREADY_SENT');
     expect(replay.domainEvents).toHaveLength(0);
     expect(replay.outboxMessages).toHaveLength(0);
+  }).pipe(provideUnusedAccessPort),
+);
+
+const deliveryRequest = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' } as const;
+const deliveryTopic = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
+/** The whole of what the delivery message says: references and times, no proof, address or Permission. */
+const deliveryReferences = {
+  counterpartyRef,
+  expiresAt,
+  invitationRef,
+  issueActionInvocationId: actionInvocationId,
+  issuedAt: grantedAt,
+  legalEntityId,
+  proofReference: 'sealed-proof-ref-1',
+};
+
+it.effect('publishes a reference-only delivery request with each newly sealed invitation proof', () =>
+  Effect.gen(function* invitationDeliveryRequest() {
+    const createCollector = createActionCollector(
+      createCounterpartyAccessInvitationAction.descriptor.domainEvents,
+      'commerce.customer-context',
+      createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+      createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+    );
+    const created = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
+      {
+        counterpartyRef,
+        deliveryMethod: invitation.deliveryMethod,
+        deliveryReference: invitation.deliveryReference,
+        expiresAt,
+        intendedPermissions: invitation.intendedPermissions,
+        reason: invitation.reason,
+        scope,
+      },
+      actionContext(createCollector, {
+        create: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'CREATED' as const }),
+      }),
+    );
+    const resendCollector = createActionCollector(
+      resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
+      'commerce.customer-context',
+      resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+      resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+    );
+    const resent = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
+      { counterpartyRef, expectedRevision: 1, invitationRef, scope },
+      actionContext(resendCollector, {
+        resend: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'RESENT' as const }),
+      }),
+    );
+
+    // the Action result carries no proof reference
+    expect(created).toEqual({ invitation, outcome: 'CREATED' });
+    expect(resent).toEqual({ invitation, outcome: 'RESENT' });
+    for (const material of [createCollector.snapshot(), resendCollector.snapshot()]) {
+      const delivery = material.outboxMessages.find(({ message }) => message.topic === deliveryTopic);
+      expect(delivery?.message.payloadJson).toEqual(deliveryReferences);
+      // Core refuses a completion declaration for a topic no worker consumes yet, so none is declared (#1405 adds it).
+      expect(delivery?.completion).toBeUndefined();
+      expect(delivery?.domainEventIndex).toBe(0);
+      expect(material.outboxMessages).toHaveLength(2);
+    }
   }).pipe(provideUnusedAccessPort),
 );
 

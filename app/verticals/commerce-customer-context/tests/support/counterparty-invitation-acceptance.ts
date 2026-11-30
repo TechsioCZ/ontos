@@ -64,7 +64,7 @@ import {
 } from '../../src/persistence/access-persistence.ts';
 import type { CounterpartyAccessScopedRoutineInvoker } from '../../src/persistence/access-persistence.ts';
 import type { EnrollmentAcceptanceFixture } from './enrollment-acceptance-fixture.ts';
-import type { CapturingCounterpartyInvitationProofDelivery } from './counterparty-invitation-proof-capture.ts';
+import type { CapturingCounterpartyInvitationProofSealer } from './counterparty-invitation-proof-capture.ts';
 import { seedCounterpartyInvitationCoreRealm } from './counterparty-invitation-core-realm.ts';
 
 /**
@@ -368,7 +368,7 @@ const issuancePortalAccess = {
 
 export const issueCounterpartyAccessInvitation = Effect.fnUntraced(function* issueCounterpartyAccessInvitation(
   realm: CounterpartyInvitationRealm,
-  capture: CapturingCounterpartyInvitationProofDelivery,
+  capture: CapturingCounterpartyInvitationProofSealer,
   deliveryReference: string,
   intendedPermissions: readonly [CounterpartyPermissionCode, ...CounterpartyPermissionCode[]] = [
     COUNTERPARTY_INVITATION_PERMISSION,

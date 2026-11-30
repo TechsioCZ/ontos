@@ -2,10 +2,7 @@ import { PrincipalEligibilityLive } from '@app/core-runtime';
 import type { SecureRandom } from 'effect/crypto';
 import { Layer } from 'effect';
 
-import {
-  CounterpartyInvitationProofDelivery,
-  unavailableCounterpartyInvitationProofDelivery,
-} from '../shared/domain/access-port.ts';
+import { counterpartyInvitationProofSealerLive } from '../src/integrations/invitation-proof-sealer.ts';
 import {
   PurchaseCurrencyPurchasingContextPort,
   unavailablePurchaseCurrencyPurchasingContextPort,
@@ -49,12 +46,6 @@ export const commerceCustomerContextOwnerRuntimeServicesLive: Layer.Layer<
   pricingPurchaseContextVerificationLive,
 );
 
-/** Proof delivery is an explicit after-commit deployment integration; absence fails closed. */
-const unavailableCounterpartyInvitationProofDeliveryLive = Layer.succeed(
-  CounterpartyInvitationProofDelivery,
-  unavailableCounterpartyInvitationProofDelivery(),
-);
-
 const unavailablePurchaseCurrencyPurchasingContextPortLive = Layer.succeed(
   PurchaseCurrencyPurchasingContextPort,
   unavailablePurchaseCurrencyPurchasingContextPort(),
@@ -67,7 +58,8 @@ const unavailableRepeatCartOwnerLive = Layer.succeed(RepeatCartOwner, unavailabl
  * shared delegated client, which fails closed when this deployment's module credential is not configured.
  */
 export const commerceCustomerContextProductionExternalPortsLive = Layer.mergeAll(
-  unavailableCounterpartyInvitationProofDeliveryLive,
+  // The owner's own invitation proof seal; without its deployment secret no invitation is issued.
+  counterpartyInvitationProofSealerLive,
   unavailablePurchaseCurrencyPurchasingContextPortLive,
   unavailableRepeatCartOwnerLive,
   applicationCompositionMarketReferenceOwnerDeploymentStateAuthorityLive,

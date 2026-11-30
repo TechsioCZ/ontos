@@ -1907,6 +1907,8 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
     proofReference: text('proof_reference').notNull(),
     proofVersion: text('proof_version').default('commerce-invitation-proof.v1').notNull(),
     redeemedAt: timestamp('redeemed_at', { withTimezone: true }),
+    /** The proof sealed by the owner, written once with `STAGED`; absent only on rows staged before it existed. */
+    sealedDeliveryMaterial: text('sealed_delivery_material'),
     secretDigest: text('secret_digest').notNull(),
     storefrontResourceId: text('storefront_resource_id'),
   },
@@ -1940,6 +1942,10 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
     optionalTrimmed('ccc_invitation_claim_proofs_storefront_ck', table.storefrontResourceId),
     trimmed('ccc_invitation_claim_proofs_reference_ck', table.proofReference),
     check('ccc_invitation_claim_proofs_digest_ck', sql`${table.secretDigest} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'ccc_invitation_claim_proofs_sealed_ck',
+      sql`${table.sealedDeliveryMaterial} is null or (${table.deliveryState} = 'STAGED' and ${table.sealedDeliveryMaterial} ~ '^v1[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$')`,
+    ),
     check('ccc_invitation_claim_proofs_version_ck', sql`${table.proofVersion} = 'commerce-invitation-proof.v1'`),
     check(
       'ccc_invitation_claim_proofs_lifecycle_ck',

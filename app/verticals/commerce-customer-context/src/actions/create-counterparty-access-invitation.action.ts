@@ -22,11 +22,13 @@ import {
   requireAccessLegalEntity,
   requireAccessScope,
 } from './access-action-support.ts';
-import { validateInvitationIntent } from './invitation-action-support.ts';
+import { invitationDeliveryRequestedPayload, validateInvitationIntent } from './invitation-action-support.ts';
 import {
   CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationCreatedV1OutboxPayloadSchema as AccessInvitationCreatedEventSchema,
   createCreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationCreatedV1OutboxMessage as createInvitationCreatedOutboxMessage,
 } from './create-counterparty-access-invitation.commerce-customer-context-counterparty-access-invitation-created-v1.outbox-message.ts';
+
+import { createCreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxMessage as createDeliveryRequestedOutboxMessage } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
 
 const domainEvents = {
   'commerce.customer-context.counterparty-access-invitation-created.v1': AccessInvitationCreatedEventSchema,
@@ -104,8 +106,22 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
       subjectResourceType: invitation.invitationRef.resourceType,
     });
     yield* context.addOutboxMessage(event, createInvitationCreatedOutboxMessage(eventPayload));
+    // Commits with the invitation and the sealed proof; a rollback leaves no work that could release it (#1661).
+    if (result.deliveryRequest !== undefined) {
+      yield* context.addOutboxMessage(
+        event,
+        createDeliveryRequestedOutboxMessage(
+          invitationDeliveryRequestedPayload({
+            deliveryRequest: result.deliveryRequest,
+            invitation,
+            issueActionInvocationId: context.actionInvocationId,
+            legalEntityId,
+          }),
+        ),
+      );
+    }
   }
-  return result;
+  return { invitation, outcome: result.outcome };
 });
 
 export const createCounterpartyAccessInvitationAction = defineAction(
@@ -164,3 +180,11 @@ export const createCounterpartyAccessInvitationAction = defineAction(
 
 export { CreateCounterpartyAccessInvitationPayloadSchema } from '../../shared/actions/create-counterparty-access-invitation.ts';
 export type { CreateCounterpartyAccessInvitationPayload } from '../../shared/actions/create-counterparty-access-invitation.ts';
+
+// <generated-outbox-message-exports>
+export { CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxPayloadSchema } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export { CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxProducerModuleKey } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export { CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxTopic } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export { createCreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxMessage } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+export type { CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxPayload } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
+// </generated-outbox-message-exports>

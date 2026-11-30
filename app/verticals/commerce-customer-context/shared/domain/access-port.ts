@@ -17,6 +17,7 @@ import type { CounterpartyAccessInvitationRef } from '../resources/counterparty-
 import type { CounterpartyCommerceAccessGrantRef } from '../resources/counterparty-commerce-access-grant.ts';
 import type { CounterpartyAccessDomainError } from './access-error.ts';
 import { CounterpartyAccessUnavailable } from './counterparty-access-unavailable.ts';
+import type { CounterpartyInvitationDeliveryRequest } from './invitation-proof-lifecycle.ts';
 
 export {
   CounterpartyAccessContractViolation,
@@ -30,15 +31,17 @@ export {
 } from './invitation-claim-authority.ts';
 export type { CounterpartyInvitationClaimAuthorityService } from './invitation-claim-authority.ts';
 export {
-  CounterpartyInvitationProofDelivery,
-  secureQueuedCounterpartyInvitationProofDelivery,
-  unavailableCounterpartyInvitationProofDelivery,
-} from './invitation-proof-delivery.ts';
+  CounterpartyInvitationProofSealer,
+  unavailableCounterpartyInvitationProofSealer,
+} from './invitation-proof-sealer.ts';
 export {
   CounterpartyInvitationProofLifecycle,
   unavailableCounterpartyInvitationProofLifecycle,
 } from './invitation-proof-lifecycle.ts';
-export type { CounterpartyInvitationProofLifecycleService } from './invitation-proof-lifecycle.ts';
+export type {
+  CounterpartyInvitationDeliveryRequest,
+  CounterpartyInvitationProofLifecycleService,
+} from './invitation-proof-lifecycle.ts';
 
 interface AccessOperationContext {
   readonly actionInvocationId: string;
@@ -92,11 +95,14 @@ export interface ClaimCounterpartyAccessInvitationInput extends InvitationMutati
 }
 
 export type CreateCounterpartyAccessInvitationOutcome = Readonly<{
+  /** Present only when this operation sealed a new proof: the Action publishes its safe reference and returns none of it. */
+  readonly deliveryRequest?: CounterpartyInvitationDeliveryRequest;
   readonly invitation: CounterpartyAccessInvitation;
   readonly outcome: 'CREATED' | 'ALREADY_PENDING';
 }>;
 
 export type ResendCounterpartyAccessInvitationOutcome = Readonly<{
+  readonly deliveryRequest?: CounterpartyInvitationDeliveryRequest;
   readonly invitation: CounterpartyAccessInvitation;
   readonly outcome: 'RESENT' | 'ALREADY_SENT';
 }>;

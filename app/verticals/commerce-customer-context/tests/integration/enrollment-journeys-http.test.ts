@@ -145,7 +145,7 @@ import {
   issueCounterpartyAccessInvitation,
   makeCounterpartyInvitationRealm,
 } from '../support/counterparty-invitation-acceptance.ts';
-import { makeCapturingCounterpartyInvitationProofDelivery } from '../support/counterparty-invitation-proof-capture.ts';
+import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 
 /**
@@ -1534,7 +1534,7 @@ it.live(
         // No Action grants at all: the budget below is spent before any governed Action runs, so
         // this Principal never needs authorization to exhaust it.
         const realm = yield* makeCounterpartyInvitationRealm(fixture);
-        const capture = makeCapturingCounterpartyInvitationProofDelivery();
+        const capture = makeCapturingCounterpartyInvitationProofSealer();
         const issued = yield* issueCounterpartyAccessInvitation(
           realm,
           capture,

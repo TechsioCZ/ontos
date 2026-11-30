@@ -101,8 +101,8 @@ A `429` names the window of whichever rule actually refused the request.
 `invitationId` it claims — and its journey declares four required transitions: the provider account,
 the Tenant-scoped Principal Auth Binding's reservation and activation, and the Counterparty Access
 invitation claim. The continuation drives the first three; the claim is the one transition it may
-never dispatch, because the invitation's one-time secret was delivered to the recipient and exists
-nowhere the server may read. `POST /api/portal-auth/enrollment/:attemptId/claim-invitation` is the
+never dispatch, because only the recipient may present the invitation's one-time secret: the server
+keeps its digest and a sealed copy that only the delivery release opens. `POST /api/portal-auth/enrollment/:attemptId/claim-invitation` is the
 recipient presenting it: the secret is `Redacted` from decode to redemption, the caller's portal
 session must be authenticated as the exact provider subject the Attempt journalled, and the caller's
 gateway assertion must name the exact Principal Auth Binding the Attempt reserved — so a caller
@@ -159,6 +159,20 @@ repeating the external effect, and an owner whose answer was lost is settled by 
 read rather than a second dispatch. The `provider.account.create` transition is reconcile-only
 there — its credential-carrying dispatch belongs to the start route alone — and a transition this
 deployment registers no owner effect for halts the journey with the Attempt untouched.
+
+## Counterparty invitation proof delivery — `COMMERCE_INVITATION_PROOF_SEAL_KEY`
+
+Creating or resending a Counterparty Access Invitation seals its one-time proof with a key derived from
+`COMMERCE_INVITATION_PROOF_SEAL_KEY` (at least 32 characters; it is its own secret, never the Portal Auth
+realm's). The sealed proof, its staging state and the reference-only message
+`commerce.customer-context.counterparty-invitation-delivery-requested.v1` commit in the same transaction as
+the invitation. Without a usable secret the Action answers unavailable and nothing is created.
+
+No proof, delivery address, delivery reference or Permission is in the message. A staged proof authorizes
+no submission. No job clears stored sealed values: their retention is an owner and Privacy decision. A value
+sealed under a replaced secret can no longer be opened, so it is never released. Set the secret only after
+the consumer of the message is deployed: Core does not backfill a message published before a consumer
+subscribed.
 
 ## Commerce source routes
 

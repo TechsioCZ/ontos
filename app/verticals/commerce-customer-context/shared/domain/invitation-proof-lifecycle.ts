@@ -19,11 +19,20 @@ export interface CounterpartyInvitationProofRegistrationInput {
   readonly scope: CounterpartyPermissionScope;
 }
 
+/** The safe reference of one newly sealed proof, which the owner's delivery message names. Never the proof. */
+export type CounterpartyInvitationDeliveryRequest = Readonly<{
+  readonly issuedAt: AccessInstant;
+  readonly proofReference: InvitationClaimProofReference;
+}>;
+
 type CounterpartyInvitationProofRegistration = Readonly<{
   readonly proofReference: InvitationClaimProofReference;
   readonly proofVersion: 'commerce-invitation-proof.v1';
-  readonly state: 'DELIVERY_STAGED' | 'DELIVERY_STAGE_REPLAYED';
-}>;
+}> &
+  (
+    | { readonly issuedAt: AccessInstant; readonly state: 'DELIVERY_STAGED' }
+    | { readonly state: 'DELIVERY_STAGE_REPLAYED' }
+  );
 
 export interface CounterpartyInvitationProofLifecycleService {
   readonly issueAndStageDelivery: (

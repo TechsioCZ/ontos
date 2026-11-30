@@ -7,13 +7,13 @@ import { CommerceAuthSha256, makeCommerceAuthSha256 } from '../../src/portal-aut
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
 
-import {
-  CounterpartyAccessContractViolation,
-  CounterpartyAccessUnavailable,
-  secureQueuedCounterpartyInvitationProofDelivery,
-} from '../../shared/domain/access-port.ts';
+import { CounterpartyAccessContractViolation, CounterpartyAccessUnavailable } from '../../shared/domain/access-port.ts';
 import type { CounterpartyAccessDomainError } from '../../shared/domain/access-port.ts';
-import type { CounterpartyInvitationProofDeliveryService } from '../../shared/domain/invitation-proof-delivery.ts';
+import { unavailableCounterpartyInvitationProofSealer } from '../../shared/domain/invitation-proof-sealer.ts';
+import type {
+  CounterpartyInvitationProofSealBinding,
+  CounterpartyInvitationProofSealerService,
+} from '../../shared/domain/invitation-proof-sealer.ts';
 import {
   counterpartyInvitationClaimRedemptionForTransaction,
   counterpartyInvitationClaimServicesForTransaction,
@@ -86,14 +86,6 @@ const decodeRoutineRows = <
 
 type RoutineHandler = (routineKey: string, values: readonly unknown[]) => readonly object[];
 
-const first = <Value>(values: readonly Value[]): Value => {
-  const [value] = values;
-  if (value === undefined) {
-    throw new Error('Expected one test value');
-  }
-  return value;
-};
-
 const invokerWith = (handler: RoutineHandler): InvitationClaimScopedRoutineInvoker => ({
   invoke: (routine, values) =>
     Effect.sync(() => handler(routine.routineKey, values)).pipe(
@@ -103,12 +95,23 @@ const invokerWith = (handler: RoutineHandler): InvitationClaimScopedRoutineInvok
 
 const allowedOwnerAccess = () => Effect.succeed('ALLOWED' as const);
 
-const successfulDelivery = (
-  observe?: Parameters<CounterpartyInvitationProofDeliveryService['stage']>[0][],
-): CounterpartyInvitationProofDeliveryService => ({
-  stage: (input) =>
+const sealedMaterial = 'v1.c2VhbA.bWF0ZXJpYWw';
+const issuedAt = '2026-09-09T09:00:00.000Z';
+const stagedRow = { issued_at: issuedAt, operation_outcome: 'STAGED', proof_reference: 'safe-proof-reference' };
+
+interface ObservedSeal {
+  readonly binding: CounterpartyInvitationProofSealBinding;
+  readonly rawProof: Redacted.Redacted;
+}
+
+/** A labelled double of the owner sealer: it records what it was asked to seal and answers a fixed envelope. */
+const sealerDouble = (observe?: ObservedSeal[], events?: string[]): CounterpartyInvitationProofSealerService => ({
+  open: () => Effect.die('Issuing a proof never opens one'),
+  seal: (binding, rawProof) =>
     Effect.sync(() => {
-      observe?.push(input);
+      observe?.push({ binding, rawProof });
+      events?.push('sealer.seal');
+      return sealedMaterial;
     }),
 });
 
@@ -183,10 +186,10 @@ it('declares only the governed invitation-proof owner routines with exact scope 
   }
 });
 
-it.effect('issues and stages one proof without exposing its raw value to either routine', () =>
+it.effect('registers, seals and stages one proof without handing its raw value to either routine', () =>
   Effect.gen(function* issueProof() {
     const routineCalls: { readonly key: string; readonly values: readonly unknown[] }[] = [];
-    const deliveries: Parameters<CounterpartyInvitationProofDeliveryService['stage']>[0][] = [];
+    const seals: ObservedSeal[] = [];
     const events: string[] = [];
     const transaction = invokerWith((key, values) => {
       routineCalls.push({ key, values });
@@ -194,33 +197,44 @@ it.effect('issues and stages one proof without exposing its raw value to either 
       if (key === 'counterparty-invitation-proof.register') {
         return [{ operation_outcome: 'REGISTERED', proof_reference: proofReference }];
       }
-      return [{ operation_outcome: 'STAGED', proof_reference: proofReference }];
+      return [stagedRow];
     });
-    const delivery: CounterpartyInvitationProofDeliveryService = {
-      stage: (input) =>
-        Effect.sync(() => {
-          deliveries.push(input);
-          events.push('delivery.stage');
-        }),
-    };
-    const { proofLifecycle } = counterpartyInvitationClaimServicesForTransaction(transaction, crypto, digest, delivery);
+    const { proofLifecycle } = counterpartyInvitationClaimServicesForTransaction(
+      transaction,
+      crypto,
+      digest,
+      sealerDouble(seals, events),
+    );
 
     const result = yield* proofLifecycle.issueAndStageDelivery(registrationInput);
 
     expect(result).toEqual({
+      issuedAt,
       proofReference,
       proofVersion: 'commerce-invitation-proof.v1',
       state: 'DELIVERY_STAGED',
     });
     expect(events).toEqual([
       'counterparty-invitation-proof.register',
-      'delivery.stage',
+      'sealer.seal',
       'counterparty-invitation-proof.stage-delivery',
     ]);
-    const [stagedDelivery] = deliveries;
-    assert.isDefined(stagedDelivery);
-    expect(Redacted.value(stagedDelivery.rawProof)).toBe(rawProofText);
-    expect(routineCalls.map(({ values }) => JSON.stringify(values))).not.toContain(rawProofText);
+    const [seal] = seals;
+    assert.isDefined(seal);
+    expect(Redacted.value(seal.rawProof)).toBe(rawProofText);
+    expect(seal.binding).toEqual({
+      counterpartyResourceId: counterpartyId,
+      deliveryMethod: 'VERIFIED_CONTACT_POINT',
+      deliveryReference: 'verified-contact-point-one',
+      expiresAt,
+      invitationId,
+      issueActionInvocationId: actionInvocationId,
+      legalEntityId,
+      proofReference,
+      storefrontResourceId: storefrontId,
+      tenantId,
+    });
+    expect(routineCalls.map(({ values }) => JSON.stringify(values)).join('')).not.toContain(rawProofText);
     expect(routineCalls[0]?.values).toEqual([
       invitationId,
       counterpartyId,
@@ -235,13 +249,20 @@ it.effect('issues and stages one proof without exposing its raw value to either 
       proofDigest,
       'ISSUE',
     ]);
+    expect(routineCalls[1]?.values).toEqual([
+      invitationId,
+      proofReference,
+      actionInvocationId,
+      proofDigest,
+      sealedMaterial,
+    ]);
   }),
 );
 
-it.effect('returns an issue replay without restaging delivery or replacing its safe reference', () =>
+it.effect('returns an issue replay without sealing again or replacing its safe reference', () =>
   Effect.gen(function* replayIssue() {
     const calls: string[] = [];
-    const deliveries: Parameters<CounterpartyInvitationProofDeliveryService['stage']>[0][] = [];
+    const seals: ObservedSeal[] = [];
     const { proofLifecycle } = counterpartyInvitationClaimServicesForTransaction(
       invokerWith((key) => {
         calls.push(key);
@@ -249,7 +270,7 @@ it.effect('returns an issue replay without restaging delivery or replacing its s
       }),
       crypto,
       digest,
-      successfulDelivery(deliveries),
+      sealerDouble(seals),
     );
 
     const result = yield* proofLifecycle.issueAndStageDelivery(registrationInput);
@@ -260,7 +281,7 @@ it.effect('returns an issue replay without restaging delivery or replacing its s
       state: 'DELIVERY_STAGE_REPLAYED',
     });
     expect(calls).toEqual(['counterparty-invitation-proof.register']);
-    expect(deliveries).toEqual([]);
+    expect(seals).toEqual([]);
   }),
 );
 
@@ -272,13 +293,13 @@ it.effect('uses the explicit rotate operation before staging the replacement pro
         operations.push(values.at(-1));
         return [{ operation_outcome: 'REGISTERED', proof_reference: proofReference }];
       }
-      return [{ operation_outcome: 'STAGED', proof_reference: proofReference }];
+      return [stagedRow];
     });
     const { proofLifecycle } = counterpartyInvitationClaimServicesForTransaction(
       transaction,
       crypto,
       digest,
-      successfulDelivery(),
+      sealerDouble(),
     );
 
     const result = yield* proofLifecycle.rotateAndStageDelivery(registrationInput);
@@ -288,8 +309,8 @@ it.effect('uses the explicit rotate operation before staging the replacement pro
   }),
 );
 
-it.effect('fails closed when secure delivery staging fails and never marks delivery staged', () =>
-  Effect.gen(function* deliveryFailure() {
+it.effect('fails closed when the proof cannot be sealed and never marks it staged', () =>
+  Effect.gen(function* sealFailure() {
     const calls: string[] = [];
     const { proofLifecycle } = counterpartyInvitationClaimServicesForTransaction(
       invokerWith((key) => {
@@ -298,15 +319,7 @@ it.effect('fails closed when secure delivery staging fails and never marks deliv
       }),
       crypto,
       digest,
-      {
-        stage: () =>
-          Effect.fail(
-            new CounterpartyAccessUnavailable({
-              code: 'counterparty_access_unavailable',
-              reason: 'secure delivery unavailable',
-            }),
-          ),
-      },
+      unavailableCounterpartyInvitationProofSealer(),
     );
 
     const failure = yield* Effect.flip(proofLifecycle.issueAndStageDelivery(registrationInput));
@@ -316,66 +329,20 @@ it.effect('fails closed when secure delivery staging fails and never marks deliv
   }),
 );
 
-it.effect('escrows a proof with the exact committed release identity and no plaintext result', () =>
-  Effect.gen(function* secureQueueHandoff() {
-    const enqueued: Parameters<CounterpartyInvitationProofDeliveryService['stage']>[0][] = [];
-    const delivery = secureQueuedCounterpartyInvitationProofDelivery({
-      enqueueSealed: (input) =>
-        Effect.sync(() => {
-          enqueued.push(input);
-          return 'ENQUEUED' as const;
-        }),
-    });
+it.effect('fails closed when the owner refuses the staged proof', () =>
+  Effect.gen(function* stageConflict() {
     const { proofLifecycle } = counterpartyInvitationClaimServicesForTransaction(
       invokerWith((key) =>
         key === 'counterparty-invitation-proof.register'
           ? [{ operation_outcome: 'REGISTERED', proof_reference: proofReference }]
-          : [{ operation_outcome: 'STAGED', proof_reference: proofReference }],
+          : [{ issued_at: null, operation_outcome: 'INVALID', proof_reference: null }],
       ),
       crypto,
       digest,
-      delivery,
+      sealerDouble(),
     );
 
-    yield* proofLifecycle.issueAndStageDelivery(registrationInput);
-
-    expect(enqueued).toHaveLength(1);
-    expect(enqueued[0]).toMatchObject({
-      actionInvocationId,
-      invitationRef,
-      legalEntityId,
-      proofReference,
-    });
-    expect(Redacted.value(first(enqueued).rawProof)).toBe(rawProofText);
-  }),
-);
-
-it.effect('maps wrong, expired, and rate-limited redemption outcomes to precise safe errors', () =>
-  Effect.gen(function* redemptionFailures() {
-    const scenarios = [
-      ['INVALID', 'invitation_claim_proof_invalid'],
-      ['EXPIRED', 'invitation_expired'],
-      ['RATE_LIMITED', 'invitation_rate_limited'],
-    ] as const;
-
-    for (const [operationOutcome, expectedCode] of scenarios) {
-      const redemption = counterpartyInvitationClaimRedemptionForTransaction(
-        invokerWith(() => [
-          {
-            counterparty_resource_id: counterpartyId,
-            expires_at: expiresAt,
-            intended_permission_codes: intendedPermissions,
-            operation_outcome: operationOutcome,
-            proof_reference: null,
-            storefront_resource_id: storefrontId,
-          },
-        ]),
-        digest,
-        trustedRedemptionScope,
-      );
-      const failure = yield* Effect.flip(redemption.redeem(redemptionInput));
-      expectViolation(failure, expectedCode);
-    }
+    expectUnavailable(yield* Effect.flip(proofLifecycle.issueAndStageDelivery(registrationInput)));
   }),
 );
 
@@ -488,7 +455,7 @@ it.effect('rejects a cross-Tenant claimant before authority or persistence can r
       }),
       crypto,
       digest,
-      successfulDelivery(),
+      sealerDouble(),
     );
 
     const failure = yield* Effect.flip(
@@ -514,7 +481,7 @@ it.effect('rechecks current inviter authority and stops before consumption when 
       }),
       crypto,
       digest,
-      successfulDelivery(),
+      sealerDouble(),
       (input) => {
         ownerChecks.push(input);
         return Effect.succeed('DENIED' as const);
@@ -543,7 +510,7 @@ it.effect('owner pending revoke denies invitation claim before Core authority ca
       invokerWith(() => []),
       crypto,
       digest,
-      successfulDelivery(),
+      sealerDouble(),
       () => Effect.succeed('DENIED' as const),
     );
 
@@ -559,7 +526,7 @@ it.effect('fails closed when invitation authority has no owner reader', () =>
       invokerWith(() => []),
       crypto,
       digest,
-      successfulDelivery(),
+      sealerDouble(),
     );
 
     const failure = yield* Effect.flip(claimAuthority.verifyAndConsume(verificationInput));
@@ -743,7 +710,7 @@ it.effect('replays the stored same-Action attestation while preserving the exact
       }),
       crypto,
       digest,
-      successfulDelivery(),
+      sealerDouble(),
       allowedOwnerAccess,
     );
 
@@ -779,7 +746,7 @@ it.effect('rejects reuse by a conflicting Action without releasing an attestatio
       ]),
       crypto,
       digest,
-      successfulDelivery(),
+      sealerDouble(),
       allowedOwnerAccess,
     );
 

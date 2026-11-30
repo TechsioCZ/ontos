@@ -2,6 +2,7 @@ import { Effect } from 'effect';
 import type { CounterpartyAccessInvitation } from '../../shared/domain/invitation-contract.ts';
 import { invitationHasUniquePermissions } from '../../shared/domain/invitation-contract.ts';
 import { CounterpartyAccessContractViolation } from '../../shared/domain/access-port.ts';
+import type { CounterpartyInvitationDeliveryRequest } from '../../shared/domain/access-port.ts';
 import { permissionAllowsScope, permissionDescriptor } from '../../shared/domain/permission-catalog.ts';
 
 export const validateInvitationIntent = (
@@ -30,4 +31,24 @@ export const validateInvitationIntent = (
     );
   }
   return Effect.void;
+};
+
+/** The reference-only content of the owner's delivery message: nothing of the proof, address or Permissions. */
+export const invitationDeliveryRequestedPayload = (input: {
+  readonly deliveryRequest: CounterpartyInvitationDeliveryRequest;
+  readonly invitation: CounterpartyAccessInvitation;
+  readonly issueActionInvocationId: string;
+  readonly legalEntityId: string;
+}) => {
+  const { counterpartyRef, expiresAt, invitationRef, scope } = input.invitation;
+  const payload = {
+    counterpartyRef,
+    expiresAt,
+    invitationRef,
+    issueActionInvocationId: input.issueActionInvocationId,
+    issuedAt: input.deliveryRequest.issuedAt,
+    legalEntityId: input.legalEntityId,
+    proofReference: input.deliveryRequest.proofReference,
+  };
+  return scope.kind === 'storefront' ? { ...payload, storefrontId: scope.storefrontKey } : payload;
 };

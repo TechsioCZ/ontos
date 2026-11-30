@@ -22,7 +22,7 @@ import {
   CounterpartyAccessUnavailable,
 } from '../../shared/domain/access-error.ts';
 import type { CounterpartyInvitationClaimRedemptionService } from '../../shared/domain/invitation-claim-redemption.ts';
-import type { CounterpartyInvitationProofDeliveryService } from '../../shared/domain/invitation-proof-delivery.ts';
+import type { CounterpartyInvitationProofSealerService } from '../../shared/domain/invitation-proof-sealer.ts';
 import type { CounterpartyInvitationClaimAuthorityService } from '../../shared/domain/invitation-claim-authority.ts';
 import type {
   CounterpartyInvitationProofLifecycleService,
@@ -100,6 +100,8 @@ const registerProofRoutine = defineScopedRoutine({
 });
 
 const DeliveryStageRowSchema = Schema.Struct({
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when nothing was staged.
+  issued_at: Schema.NullOr(timestamp),
   operation_outcome: Schema.Literals(['INVALID', 'STAGED', 'REPLAYED']),
   proof_reference: nullableText,
 });
@@ -114,6 +116,8 @@ const stageDeliveryRoutine = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'text' },
     { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'text' },
+    { source: 'input', type: 'text' },
   ],
   resultSchema: DeliveryStageRowSchema,
   routineKey: 'counterparty-invitation-proof.stage-delivery',
@@ -292,7 +296,7 @@ const requireInviterAuthority = (
 interface ProofLifecycleOwnerScope {
   readonly crypto: SecureRandom.SecureRandom['Service'];
   readonly digest: CommerceAuthSha256['Service'];
-  readonly stageDelivery: CounterpartyInvitationProofDeliveryService['stage'];
+  readonly seal: CounterpartyInvitationProofSealerService['seal'];
   readonly transaction: InvitationClaimScopedRoutineInvoker;
 }
 
@@ -398,9 +402,10 @@ const validateRegistration = Effect.fn('InvitationClaimAuthorityPersistence.vali
   },
 );
 
-const validateDeliveryStage = (staged: DeliveryStageRow | undefined) =>
-  staged?.operation_outcome === 'STAGED' || staged?.operation_outcome === 'REPLAYED'
-    ? Effect.void
+/** When the sealed proof was stored. Anything else than a staged row rolls the issuing transaction back. */
+const stagedAt = (staged: DeliveryStageRow | undefined) =>
+  staged !== undefined && staged.operation_outcome !== 'INVALID' && staged.issued_at !== null
+    ? Effect.succeed(instant(staged.issued_at))
     : Effect.fail(unavailable());
 
 const validateConsumption = Effect.fn('InvitationClaimAuthorityPersistence.validateConsumption')(
@@ -506,27 +511,34 @@ const registerAndStage = Effect.fn('InvitationClaimAuthorityPersistence.register
         state: 'DELIVERY_STAGE_REPLAYED' as const,
       };
     }
-    yield* ownerScope.stageDelivery({
-      actionInvocationId: input.actionInvocationId,
-      counterpartyRef: input.counterpartyRef,
-      deliveryMethod: input.deliveryMethod,
-      deliveryReference: input.deliveryReference,
-      expiresAt: input.expiresAt,
-      invitationRef: input.invitationRef,
-      legalEntityId: input.legalEntityId,
-      proofReference: validatedRegistration.proofReference,
+    // Sealed material, safe state and the Action's outbox reference commit together (#1661): the sealer needs no external
+    // store, so nothing usable exists when this transaction does not commit.
+    const sealedMaterial = yield* ownerScope.seal(
+      {
+        counterpartyResourceId: input.counterpartyRef.resourceId,
+        deliveryMethod: input.deliveryMethod,
+        deliveryReference: input.deliveryReference,
+        expiresAt: input.expiresAt,
+        invitationId: input.invitationRef.resourceId,
+        issueActionInvocationId: input.actionInvocationId,
+        legalEntityId: input.legalEntityId,
+        proofReference: validatedRegistration.proofReference,
+        storefrontResourceId: storefrontId(input.scope),
+        tenantId: input.invitationRef.tenantId,
+      },
       rawProof,
-      scope: input.scope,
-    });
+    );
     const [staged] = yield* ownerScope.transaction
       .invoke(stageDeliveryRoutine, [
         input.invitationRef.resourceId,
         validatedRegistration.proofReference,
         input.actionInvocationId,
+        digest,
+        sealedMaterial,
       ])
       .pipe(Effect.mapError(routineFailure));
-    yield* validateDeliveryStage(staged);
     return {
+      issuedAt: yield* stagedAt(staged),
       proofReference: validatedRegistration.proofReference,
       proofVersion,
       state: 'DELIVERY_STAGED' as const,
@@ -590,7 +602,7 @@ export const counterpartyInvitationClaimServicesForTransaction = (
   transaction: InvitationClaimScopedRoutineInvoker,
   crypto: SecureRandom.SecureRandom['Service'],
   digest: CommerceAuthSha256['Service'],
-  delivery: { readonly stage: ProofLifecycleOwnerScope['stageDelivery'] },
+  proofSeal: { readonly seal: ProofLifecycleOwnerScope['seal'] },
   currentOwnerAccess?: CurrentOwnerAccessDecisionReader,
 ) =>
   Object.freeze({
@@ -602,7 +614,7 @@ export const counterpartyInvitationClaimServicesForTransaction = (
     proofLifecycle: proofLifecycleForOwnerScope({
       crypto,
       digest,
-      stageDelivery: delivery.stage,
+      seal: proofSeal.seal,
       transaction,
     }),
   });

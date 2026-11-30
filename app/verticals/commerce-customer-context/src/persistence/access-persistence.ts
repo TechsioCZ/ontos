@@ -20,7 +20,7 @@ import type {
   PrincipalRef,
 } from '../../shared/domain/access-contract.ts';
 import {
-  CounterpartyInvitationProofDelivery,
+  CounterpartyInvitationProofSealer,
   CounterpartyAccessContractViolation,
   CounterpartyAccessUnavailable,
 } from '../../shared/domain/access-port.ts';
@@ -459,6 +459,14 @@ const grantFromRow = (tenantId: string, row: AccessGrantRow): CounterpartyAccess
       : { kind: 'storefront', storefrontKey: row.storefront_resource_id },
   state: row.state,
 });
+
+/** A replayed registration sealed nothing new, so it asks for no second delivery. */
+const deliveryRequestOf = (
+  proof: Effect.Success<ReturnType<CounterpartyInvitationProofLifecycleService['issueAndStageDelivery']>>,
+) =>
+  proof.state === 'DELIVERY_STAGED'
+    ? { deliveryRequest: { issuedAt: proof.issuedAt, proofReference: proof.proofReference } }
+    : {};
 
 const invitationFromRow = (tenantId: string, row: InvitationRow): CounterpartyAccessInvitation => ({
   catalogVersion: '1',
@@ -1381,7 +1389,7 @@ export const counterpartyAccessPortForTransaction = (
       if (row.operation_outcome === 'ALREADY_PENDING') {
         return { invitation, outcome: 'ALREADY_PENDING' };
       }
-      yield* dependencies.proofLifecycle.issueAndStageDelivery({
+      const proof = yield* dependencies.proofLifecycle.issueAndStageDelivery({
         actionInvocationId: input.actionInvocationId,
         counterpartyRef: invitation.counterpartyRef,
         deliveryMethod: invitation.deliveryMethod,
@@ -1393,7 +1401,7 @@ export const counterpartyAccessPortForTransaction = (
         legalEntityId: input.legalEntityId,
         scope: invitation.scope,
       });
-      return { invitation, outcome: 'CREATED' };
+      return { ...deliveryRequestOf(proof), invitation, outcome: 'CREATED' };
     }),
     getInvitation: (input) =>
       exactScope(dependencies.scope, {
@@ -1441,7 +1449,7 @@ export const counterpartyAccessPortForTransaction = (
       if (row.operation_outcome === 'ALREADY_SENT') {
         return { invitation, outcome: 'ALREADY_SENT' };
       }
-      yield* dependencies.proofLifecycle.rotateAndStageDelivery({
+      const proof = yield* dependencies.proofLifecycle.rotateAndStageDelivery({
         actionInvocationId: input.actionInvocationId,
         counterpartyRef: invitation.counterpartyRef,
         deliveryMethod: invitation.deliveryMethod,
@@ -1455,7 +1463,7 @@ export const counterpartyAccessPortForTransaction = (
       });
       // The rotation revoked the earlier proof, so the invitee access its redemption admitted ends with it.
       yield* endInvitationRedemptions(dependencies, input.invitationRef.resourceId);
-      return { invitation, outcome: 'RESENT' };
+      return { ...deliveryRequestOf(proof), invitation, outcome: 'RESENT' };
     }),
     revoke: (input) => revokeAccess(dependencies, input),
     revokeInvitation: (input) =>
@@ -1485,13 +1493,13 @@ export const counterpartyAccessPortForOwnerTransaction = Effect.fn(
   const crypto = yield* SecureRandom.SecureRandom;
   const digest = yield* CommerceAuthSha256;
   const eligibility = yield* PrincipalEligibility;
-  const proofDelivery = yield* CounterpartyInvitationProofDelivery;
+  const sealer = yield* CounterpartyInvitationProofSealer;
   const currentOwnerAccess = lockingCurrentOwnerAccessForTransaction(transaction, scope);
   const { claimAuthority, proofLifecycle } = counterpartyInvitationClaimServicesForTransaction(
     transaction,
     crypto,
     digest,
-    proofDelivery,
+    sealer,
     currentOwnerAccess,
   );
   return counterpartyAccessPortForTransaction({
