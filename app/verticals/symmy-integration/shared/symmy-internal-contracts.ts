@@ -22,6 +22,7 @@ export { SymmyPriceListCodeSchema, SymmyPriceListRowsSchema } from './domain/sym
 export type { SymmyPriceListRows } from './domain/symmy-price-list-batch.ts';
 export { SymmyPriceBatchSchema } from './domain/symmy-price-batch.ts';
 export type { SymmyPriceBatch, SymmyPriceReviseFacts } from './domain/symmy-price-batch.ts';
+export { SymmyGtinCandidateCodeSchema, encodeSymmyGtinCandidate } from './domain/symmy-gtin-candidate.ts';
 export {
   SYMMY_PRODUCT_PLAN_LIMIT_REASON,
   SymmyProductPlanSizeSchema,

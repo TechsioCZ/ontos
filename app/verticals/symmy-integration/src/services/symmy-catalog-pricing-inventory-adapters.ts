@@ -7,8 +7,7 @@ import {
   setVariantLocalizedFactsRequestIdentity,
   updateProductRequestIdentity,
 } from '@app/catalog/api/native-action-request-identity';
-import { ConfirmGtinPayloadSchema } from '@app/catalog/api/confirm-gtin-action';
-import { validateGtin } from '@app/catalog/domain/commercial-code';
+import { ConfirmGtinPayloadSchema, ValidGtinCodeSchema } from '@app/catalog/api/confirm-gtin-action';
 import { executeConfirmGtinWithAuthorization } from '@app/catalog/api/confirm-gtin-action-client';
 import { executeConfirmGtinRecoveryWithAuthorization } from '@app/catalog/api/confirm-gtin-recovery-client';
 import { executeGtinCurrentWithAuthorization } from '@app/catalog/api/gtin-current-client';
@@ -110,6 +109,7 @@ import type {
 } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
 import { symmyOwnerOperationRequirementKey } from '../../shared/domain/symmy-owner-operation-requirements.ts';
 import { SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
+import { decodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
 import type { SymmyExecutionOutcome, SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import type {
   SymmyEffectAdapter,
@@ -836,21 +836,27 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
           })
         : Effect.fail(symmyJobWorkerInvalid()),
     ),
-    Match.tag('ConfirmVariantGtin', ({ payload }) =>
+    Match.tag('ConfirmVariantGtin', ({ payload: { candidateJson, ...payload } }) =>
       target === undefined
         ? requireCreatedVariant(input, intent, product).pipe(
-            Effect.map((variantRef) => ({
-              intent: {
-                _tag: 'CatalogConfirmGtin',
-                payload: {
-                  ...payload,
-                  expectedRevision: 0,
-                  target: { kind: 'VARIANT', tenantId: variantRef.tenantId, variantId: variantRef.resourceId },
-                },
-                productRef,
-              },
-              target: variantRef,
-            })),
+            Effect.flatMap((variantRef) =>
+              decodeSymmyGtinCandidate(candidateJson).pipe(
+                Effect.map((code) => ({
+                  intent: {
+                    _tag: 'CatalogConfirmGtin',
+                    payload: {
+                      ...payload,
+                      code,
+                      expectedRevision: 0,
+                      target: { kind: 'VARIANT', tenantId: variantRef.tenantId, variantId: variantRef.resourceId },
+                    },
+                    productRef,
+                  },
+                  target: variantRef,
+                })),
+                Effect.mapError(symmyJobWorkerUnavailable),
+              ),
+            ),
           )
         : Effect.fail(symmyJobWorkerInvalid()),
     ),
@@ -1051,6 +1057,46 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
     ),
     Match.exhaustive,
   );
+});
+
+const preflightDependentGtin = Effect.fn('SymmyOwnerAdapters.preflightDependentGtin')(function* preflight(
+  input: SymmyEffectAdapterInput,
+) {
+  if (input.effect.ref.operation.entrypointKey !== 'commerce.catalog.confirm-gtin') {
+    return Option.none();
+  }
+  const intent = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryIntentSchema, {
+    onExcessProperty: 'error',
+  })(input.effect.intent).pipe(Effect.mapError(symmyJobWorkerInvalid));
+  if (
+    !Schema.is(SymmyCatalogPricingInventoryIntentSchema.members[11])(intent) ||
+    !Schema.is(Schema.TaggedStruct('ConfirmVariantGtin', {}))(intent.request)
+  ) {
+    return Option.none();
+  }
+  const originals =
+    input.acceptedPlan?.items.flatMap(({ effects }) =>
+      effects.filter(({ ref }) => ref.effectId === input.effect.ref.effectId),
+    ) ?? [];
+  const [original] = originals;
+  if (
+    !input.canExecuteNewEffects ||
+    originals.length !== 1 ||
+    original === undefined ||
+    computeCanonicalValueHash(original) !== computeCanonicalValueHash(input.effect) ||
+    input.originalExecutorPrincipalId !== undefined ||
+    input.originalInvocationId !== undefined ||
+    input.effect.ref.originalTarget !== undefined ||
+    input.effect.ref.occurrence.record.entityKind !== 'VARIANT'
+  ) {
+    return yield* symmyJobWorkerInvalid();
+  }
+  const product = yield* requireCreatedProductParent(input, intent.parent);
+  yield* requireCreatedVariant(input, intent, product);
+  const code = yield* decodeSymmyGtinCandidate(intent.request.payload.candidateJson).pipe(
+    Effect.mapError(symmyJobWorkerUnavailable),
+  );
+  return Schema.is(ValidGtinCodeSchema)(code) ? Option.none() : Option.some(safeOutcome(input, 'invalid'));
 });
 
 const resolveProductDependency = Effect.fn('SymmyOwnerAdapters.resolveProductDependency')(function* resolveDependency(
@@ -1295,6 +1341,17 @@ const captureCreatedProduct = Effect.fn('SymmyOwnerAdapters.captureCreatedProduc
   );
 });
 
+type CatalogSourceKey = Pick<
+  typeof CatalogSourceCorrelationSchema.Type,
+  'issuerId' | 'routeScope' | 'recordNamespace' | 'recordId' | 'mappingRevision'
+>;
+const sameCatalogSourceKey = (actual: CatalogSourceKey, expected: CatalogSourceKey) =>
+  actual.issuerId === expected.issuerId &&
+  actual.routeScope === expected.routeScope &&
+  actual.recordNamespace === expected.recordNamespace &&
+  actual.recordId === expected.recordId &&
+  actual.mappingRevision === expected.mappingRevision;
+
 const verifyExistingCatalogTarget = Effect.fn('SymmyOwnerAdapters.verifyCatalogSourceTarget')(
   function* verifySourceTarget(
     input: SymmyEffectAdapterInput,
@@ -1386,16 +1443,18 @@ const verifyExistingCatalogTarget = Effect.fn('SymmyOwnerAdapters.verifyCatalogS
     if (result.outcome !== 'FOUND' || result.items.length !== 1 || item === undefined) {
       return false;
     }
+    if (!sameCatalogSourceKey(item.source, source)) {
+      return false;
+    }
     if (Option.isSome(variantProduct)) {
       return (
         item.entityKind === 'VARIANT' &&
-        item.source.mappingRevision === source.mappingRevision &&
         item.variantId === target.resourceId &&
         sameRef(item.product.productRef, variantProduct.value) &&
         item.product.variants.some((variant) => sameRef(variant.variantRef, target))
       );
     }
-    return sameRef(item.product.productRef, target);
+    return item.entityKind === 'PRODUCT' && sameRef(item.product.productRef, target);
   },
 );
 
@@ -1864,7 +1923,10 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
           return 'variantId' in result ? initialVariantBindingOutcome(input, result) : safeOutcome(input, 'unresolved');
         },
       ),
-      CatalogConfirmGtin: Effect.fn('SymmyOwnerAdapters.confirmGtin')(function* confirmGtin({ payload }) {
+      CatalogConfirmGtin: Effect.fn('SymmyOwnerAdapters.confirmGtin')(function* confirmGtin({ payload: candidate }) {
+        const payload = yield* Schema.decodeUnknownEffect(ConfirmGtinPayloadSchema)(candidate).pipe(
+          Effect.mapError(symmyJobWorkerInvalid),
+        );
         const readWire = yield* freshGateway(
           input,
           {
@@ -1895,16 +1957,22 @@ const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* ex
         );
         if (Option.isSome(current)) {
           const existing = current.value;
-          return safeOutcome(
-            input,
+          if (existing.code !== payload.code) {
+            return safeOutcome(input, 'unavailable');
+          }
+          const sameTarget =
             existing.state === 'CONFIRMED' &&
-              existing.target.kind === 'VARIANT' &&
-              payload.target.kind === 'VARIANT' &&
-              existing.target.tenantId === payload.target.tenantId &&
-              existing.target.variantId === payload.target.variantId
-              ? 'accepted_no_change'
-              : 'conflict',
-          );
+            existing.target.kind === 'VARIANT' &&
+            payload.target.kind === 'VARIANT' &&
+            existing.target.tenantId === payload.target.tenantId &&
+            existing.target.variantId === payload.target.variantId;
+          if (!sameTarget) {
+            return safeOutcome(input, 'conflict');
+          }
+          if (!existing.targetEligible) {
+            return safeOutcome(input, 'unresolved');
+          }
+          return safeOutcome(input, 'accepted_no_change');
         }
         const result = yield* executeConfirmGtinWithAuthorization(payload, credential, requestCorrelation, options);
         if (!('revision' in result) || result.revision !== 1) {
@@ -2768,6 +2836,10 @@ const preDispatchStage = Schema.Literals([
 
 const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRandom['Service']): SymmyEffectAdapter => ({
   execute: Effect.fn('SymmyOwnerAdapters.execute')(function* execute(originalInput) {
+    const invalidCandidate = yield* preflightDependentGtin(originalInput);
+    if (Option.isSome(invalidCandidate)) {
+      return invalidCandidate.value;
+    }
     const observe = <A, E, R>(stage: typeof preDispatchStage.Type, effect: Effect.Effect<A, E, R>) =>
       effect.pipe(
         Effect.onExit((exit) =>
@@ -2793,11 +2865,11 @@ const makeAdapter = (contract: AdapterContract, crypto: SecureRandom.SecureRando
       return yield* symmyJobWorkerInvalid();
     }
     if (Schema.is(Schema.TaggedStruct('CatalogConfirmGtin', {}))(intent)) {
+      if (!Schema.is(ValidGtinCodeSchema)(intent.payload.code)) {
+        return safeOutcome(input, 'invalid');
+      }
       if (input.legalEntityId === undefined) {
         return { owner: catalogModuleId, reason: 'missing_context', status: 'unsupported' } as const;
-      }
-      if (validateGtin(intent.payload.code).status === 'INVALID') {
-        return safeOutcome(input, 'invalid');
       }
     }
     const batchGroupMatches = yield* observe(

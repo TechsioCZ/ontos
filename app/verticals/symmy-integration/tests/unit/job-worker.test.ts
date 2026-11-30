@@ -674,6 +674,63 @@ describe('Symmy durable execution and original-effect recovery', () => {
     }),
   );
 
+  it.effect('does not defer future corrections or supersessions in any Define form', () =>
+    Effect.gen(function* nonInitialDefinitions() {
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt)) - 60_000);
+      for (const lineage of [
+        {
+          correctedSourceAssertionId: '10000000-0000-4000-8000-000000000027',
+          kind: 'CORRECTION',
+          reason: 'Correct source assertion',
+        },
+        {
+          kind: 'SUPERSESSION',
+          reason: 'Supersede source assertion',
+          supersededSourceAssertionId: '10000000-0000-4000-8000-000000000027',
+        },
+      ]) {
+        const base = priceEffect();
+        const payload = {
+          ...base.intent.payload,
+          sourceAssertion: { ...base.intent.payload.sourceAssertion, lineage },
+        };
+        const { catalogSelection: _selection, ...dependentIdentity } = payload.identityKey;
+        const { priceGroupRef: _group, ...selector } = payload.identityKey.priceGroupSelector;
+        for (const intent of [
+          { _tag: 'PriceDefine', payload },
+          {
+            _tag: 'PriceDefineFromGroupEffect',
+            fromPriceGroupEffect: { effectKey: 'parent', itemKey: 'item' },
+            payload: { ...payload, identityKey: { ...payload.identityKey, priceGroupSelector: selector } },
+          },
+          {
+            _tag: 'CatalogProductDependentEffect',
+            parent: { effectKey: 'parent', itemKey: 'item' },
+            request: { _tag: 'DefinePrice', payload: { ...payload, identityKey: dependentIdentity } },
+          },
+        ]) {
+          const fixture = harness();
+          const parent = pinned(siblingId, 'parent');
+          const price = { ...base, dependsOn: ['parent'], intent };
+          fixture.replaceJob(
+            parseJob({
+              ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+              effects: [
+                { effect: price, outcome: null, state: 'planned', version: 0 },
+                { effect: parent, outcome: null, state: 'planned', version: 0 },
+              ],
+              plan: { items: [{ effects: [price, parent], itemId, itemKey: 'item' }] },
+            }),
+          );
+          yield* (yield* fixture.makeWorker()).execute({ jobId }, context);
+          expect(fixture.claimed).toEqual([siblingId, effectId]);
+          expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([siblingId, effectId]);
+          expect(fixture.job().effects.map(({ state }) => state)).toEqual(['settled', 'settled']);
+        }
+      }
+    }),
+  );
+
   it.effect('chooses the earliest price wake and bounds it when a sibling fails or refresh fails', () =>
     Effect.gen(function* priceWakeAndFailure() {
       const due = DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt));

@@ -7,6 +7,7 @@ import {
   SourceStockItemProvisioningSchema,
 } from '@app/inventory/source-provisioning';
 import { CreateProductRecoveryForbiddenProblemSchema } from '@app/catalog/api/create-product-recovery';
+import { CatalogSourceProductsRequestSchema } from '@app/catalog/api/catalog-source-products';
 import { CreateProductActionAlreadyCommittedProblemSchema } from '@app/catalog/api/create-product-action';
 import { GovernVariantAxesActionConflictProblemSchema } from '@app/catalog/api/govern-variant-axes-action';
 import { PriceGroupResultLookupResponseSchema } from '@app/price-group-catalog/apis/price-group-result-lookup';
@@ -810,28 +811,41 @@ const harness = (
     }
     if (request.url.includes('/reads/catalog-source-products')) {
       events.push('owner-source-read');
-      return Promise.resolve(
-        Response.json({
-          items: [
-            {
-              entityKind: 'PRODUCT',
-              originalActionInvocationId: invocationId,
-              product: {
-                ...result.product,
-                productRef: { ...productRef, resourceId: lookupProductId },
-                variants: result.product.variants.map((variant) => ({
-                  ...variant,
+      return request
+        .clone()
+        .json()
+        .then(Schema.decodeUnknownSync(CatalogSourceProductsRequestSchema))
+        .then((query) => {
+          if (query.operation !== 'LOOKUP') {
+            assert.fail('The owner adapter fixture expects an exact source lookup');
+          }
+          return Response.json({
+            items: [
+              {
+                entityKind: query.entityKind,
+                originalActionInvocationId: invocationId,
+                product: {
+                  ...result.product,
                   productRef: { ...productRef, resourceId: lookupProductId },
-                })),
+                  variants: result.product.variants.map((variant) => ({
+                    ...variant,
+                    productRef: { ...productRef, resourceId: lookupProductId },
+                  })),
+                },
+                source: {
+                  ...sourceCorrelation,
+                  issuerId: query.issuerId,
+                  recordId: query.recordId,
+                  recordNamespace: query.recordNamespace,
+                  routeScope: query.routeScope,
+                },
+                variantId,
+                variantSources: [],
               },
-              source: sourceCorrelation,
-              variantId,
-              variantSources: [],
-            },
-          ],
-          outcome: 'FOUND',
-        }),
-      );
+            ],
+            outcome: 'FOUND',
+          });
+        });
     }
     events.push(request.url.includes('/reads/') ? 'owner-recovery' : 'owner-write');
     if (request.url.includes('/actions/import-source-assertion')) {
@@ -2298,13 +2312,13 @@ const resolvedIntentOf = (resolved: SymmyPinnedEffect | undefined) => ({
   tag: resolved?.intent?._tag,
 });
 
-const gtinEffectOf = () => {
+const gtinEffectOf = (code = '4006381333931') => {
   const planned = dependentEffect(
     {
       _tag: 'ConfirmVariantGtin',
       payload: {
         attributionEvidenceRef: 'symmy-product:key:0',
-        code: '4006381333931',
+        candidateJson: JSON.stringify(code),
         effectiveAt: '2026-01-01T00:00:00.000Z',
         reason: 'Symmy product import',
       },
@@ -2363,6 +2377,251 @@ describe('Symmy commands on the Product the same job creates', () => {
         });
         expect(outcome).toEqual({ owner: 'commerce.catalog', reason: 'missing_context', status: 'unsupported' });
         expect(h.requests).toHaveLength(0);
+      }),
+    );
+  });
+
+  it.effect(
+    'rejects every bounded invalid GTIN before context classification, native DTO construction or owner calls',
+    () =>
+      Effect.gen(function* invalidGtin() {
+        for (const code of [
+          '4006381333932',
+          '1234567',
+          'not-a-gtin',
+          ' 4006381333931 ',
+          '1'.repeat(64),
+          '\u0000',
+          '\uD800',
+        ]) {
+          for (const company of [undefined, legalEntityId]) {
+            const selected = gtinEffectOf(code);
+            const h = harness(false, selected);
+            yield* h.provide(
+              Effect.gen(function* invalidCandidate() {
+                const adapter = yield* h.adapter;
+                const input = { ...h.input, acceptedPlan: gtinPlan(selected), dependencies: [parentState] };
+                if (company !== undefined) {
+                  Object.assign(input, { legalEntityId: company });
+                }
+                const outcome = yield* adapter.execute(input);
+                expect(outcome.status).toBe('invalid');
+                expect(h.requests).toHaveLength(0);
+                expect(h.resolvedEffects).toHaveLength(0);
+                expect(h.receipts).toHaveLength(0);
+              }),
+            );
+          }
+        }
+      }),
+  );
+
+  it.effect('does not use invalid-candidate settlement to bypass the sealed plan or named parent receipt', () => {
+    const invalid = gtinEffectOf('\u0000');
+    const h = harness(false, invalid);
+    return h.provide(
+      Effect.gen(function* invalidCandidateAuthority() {
+        const adapter = yield* h.adapter;
+        for (const input of [
+          { ...h.input, acceptedPlan: gtinPlan(gtinEffectOf()), dependencies: [parentState], legalEntityId },
+          { ...h.input, acceptedPlan: gtinPlan(invalid), dependencies: [], legalEntityId },
+        ]) {
+          expect(Exit.isFailure(yield* Effect.exit(adapter.execute(input)))).toBe(true);
+        }
+        expect(h.requests).toHaveLength(0);
+        expect(h.resolvedEffects).toHaveLength(0);
+      }),
+    );
+  });
+
+  it.effect('rejects a source lookup for another qualified key before any GTIN read or write', () =>
+    Effect.gen(function* rejectsOtherSourceKey() {
+      for (const source of [
+        { ...sourceCorrelation, issuerId: 'other-issuer' },
+        { ...sourceCorrelation, routeScope: 'other-route' },
+        { ...sourceCorrelation, recordNamespace: 'other-namespace' },
+        { ...sourceCorrelation, recordId: 'other-record' },
+        { ...sourceCorrelation, mappingRevision: 'internal-2' },
+      ]) {
+        const selected = gtinEffectOf();
+        const h = harness(
+          false,
+          selected,
+          productId,
+          priceGroupA,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          priceGroupA,
+          undefined,
+          {
+            action: '/reads/catalog-source-products',
+            response: {
+              items: [
+                {
+                  entityKind: 'VARIANT',
+                  originalActionInvocationId: invocationId,
+                  product: result.product,
+                  source,
+                  variantId,
+                  variantSources: [],
+                },
+              ],
+              outcome: 'FOUND',
+            },
+          },
+        );
+        yield* h.provide(
+          Effect.gen(function* checksExactSourceKey() {
+            const adapter = yield* h.adapter;
+            const outcome = yield* Effect.exit(
+              adapter.execute({
+                ...h.input,
+                acceptedPlan: gtinPlan(selected),
+                dependencies: [parentState],
+                legalEntityId,
+              }),
+            );
+            expect(
+              h.requests.some(
+                (request) => request.url.includes('/reads/gtin-current') || request.url.includes('/actions/'),
+              ),
+            ).toBe(false);
+            expect(Exit.isSuccess(outcome)).toBe(true);
+            if (Exit.isSuccess(outcome)) {
+              expect(outcome.value.status).toBe('unresolved');
+            }
+          }),
+        );
+      }
+    }),
+  );
+
+  it.effect('requires current target eligibility only for a fresh same-target GTIN and retains conflicts', () =>
+    Effect.gen(function* currentGtinEligibility() {
+      for (const current of [
+        {
+          code: '4006381333931',
+          expected: 'accepted_no_change',
+          state: 'CONFIRMED',
+          targetEligible: true,
+          targetVariantId: variantId,
+        },
+        {
+          code: '4006381333931',
+          expected: 'unresolved',
+          state: 'CONFIRMED',
+          targetEligible: false,
+          targetVariantId: variantId,
+        },
+        {
+          code: '4006381333931',
+          expected: 'conflict',
+          state: 'CONFIRMED',
+          targetEligible: false,
+          targetVariantId: productId,
+        },
+        {
+          code: '4006381333931',
+          expected: 'conflict',
+          state: 'RETIRED',
+          targetEligible: false,
+          targetVariantId: variantId,
+        },
+        {
+          code: '4006381333931',
+          expected: 'conflict',
+          state: 'UNRESOLVED',
+          targetEligible: false,
+          targetVariantId: variantId,
+        },
+        {
+          code: '96385074',
+          expected: 'unavailable',
+          state: 'CONFIRMED',
+          targetEligible: true,
+          targetVariantId: variantId,
+        },
+      ]) {
+        const selected = gtinEffectOf();
+        const h = harness(
+          false,
+          selected,
+          productId,
+          priceGroupA,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          priceGroupA,
+          undefined,
+          {
+            action: '/reads/gtin-current',
+            response: {
+              attributionEvidenceRef: 'original-attribution',
+              code: current.code,
+              revision: 1,
+              state: current.state,
+              target: { kind: 'VARIANT', tenantId, variantId: current.targetVariantId },
+              targetEligible: current.targetEligible,
+            },
+          },
+        );
+        yield* h.provide(
+          Effect.gen(function* checksCurrentGtin() {
+            const adapter = yield* h.adapter;
+            const outcome = yield* adapter.execute({
+              ...h.input,
+              acceptedPlan: gtinPlan(selected),
+              dependencies: [parentState],
+              legalEntityId,
+            });
+            expect(outcome.status).toBe(current.expected);
+            expect(h.requests.filter((request) => request.url.includes('/reads/gtin-current'))).toHaveLength(1);
+            expect(h.requests.some((request) => request.url.includes('/actions/'))).toBe(false);
+          }),
+        );
+      }
+    }),
+  );
+
+  it.effect('recovers an original committed GTIN without consulting later target lifecycle', () => {
+    const selected = gtinEffectOf();
+    const h = harness(
+      false,
+      selected,
+      productId,
+      priceGroupA,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      priceGroupA,
+      undefined,
+      {
+        action: '/reads/confirm-gtin-recovery',
+        response: { revision: 1 },
+      },
+    );
+    return h.provide(
+      Effect.gen(function* recoversOriginalGtin() {
+        const adapter = yield* h.adapter;
+        const input = { ...h.input, acceptedPlan: gtinPlan(selected), dependencies: [parentState] };
+        yield* adapter.execute(input);
+        const [resolved] = h.resolvedEffects;
+        assert.isDefined(resolved);
+        const original = yield* originalProof({ ...input, effect: resolved, legalEntityId });
+        expect(yield* adapter.recover({ ...original, canExecuteNewEffects: false })).toMatchObject({
+          outcome: { status: 'accepted_change' },
+          status: 'settled',
+        });
+        expect(h.requests.filter((request) => request.url.includes('/reads/confirm-gtin-recovery'))).toHaveLength(1);
+        expect(
+          h.requests.some(
+            (request) => request.url.includes('/reads/gtin-current') || request.url.includes('/actions/'),
+          ),
+        ).toBe(false);
       }),
     );
   });

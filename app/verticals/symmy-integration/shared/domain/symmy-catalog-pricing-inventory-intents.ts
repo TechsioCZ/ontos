@@ -31,6 +31,7 @@ import { Schema } from 'effect';
 
 import { SymmyInventorySourceSchema } from './symmy-stock-batch.ts';
 import { SymmyPriceGroupRefSchema } from './symmy-price-batch.ts';
+import { SymmyGtinCandidateJsonSchema } from './symmy-gtin-candidate.ts';
 
 const dependencyKey = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/u));
 const productEffectReference = Schema.Struct({
@@ -109,7 +110,7 @@ const productDependentRequest = Schema.Union([
   Schema.TaggedStruct('ConfirmVariantGtin', {
     payload: Schema.Struct({
       attributionEvidenceRef: ConfirmGtinPayloadSchema.fields.attributionEvidenceRef,
-      code: ConfirmGtinPayloadSchema.fields.code,
+      candidateJson: SymmyGtinCandidateJsonSchema,
       effectiveAt: ConfirmGtinPayloadSchema.fields.effectiveAt,
       reason: ConfirmGtinPayloadSchema.fields.reason,
     }),

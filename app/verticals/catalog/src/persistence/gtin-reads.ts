@@ -2,7 +2,13 @@ import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, asc, eq } from 'drizzle-orm';
 import { Effect, Option } from 'effect';
 
-import { commercialGtinAssignmentRevisions, commercialGtinAssignments } from '../database/schema.ts';
+import {
+  commercialGtinAssignmentRevisions,
+  commercialGtinAssignments,
+  packageDefinitions,
+  productVariants,
+  products,
+} from '../database/schema.ts';
 import type { GtinTarget } from '../../shared/domain/commercial-code.ts';
 import { GtinPersistenceUnavailable } from './gtin-persistence.ts';
 
@@ -22,7 +28,7 @@ export interface GtinReads {
   readonly current: (
     code: string,
   ) => Effect.Effect<
-    Option.Option<{ readonly assignment: Assignment; readonly head: Revision }>,
+    Option.Option<{ readonly assignment: Assignment; readonly head: Revision; readonly targetEligible: boolean }>,
     GtinPersistenceUnavailable
   >;
   readonly history: (code: string) => Effect.Effect<readonly Revision[], GtinPersistenceUnavailable>;
@@ -57,32 +63,78 @@ export const gtinReadsForScope = (transaction: ScopedTransaction, scope: Operati
       .where(and(eq(commercialGtinAssignments.tenantId, tenantId), eq(commercialGtinAssignments.gtin, code)))
       .limit(1)
       .pipe(Effect.mapError(unavailable));
-  const revision = (code: string, number: number) =>
-    transaction
-      .select()
-      .from(commercialGtinAssignmentRevisions)
-      .where(
+  const current: GtinReads['current'] = Effect.fn('GtinReads.current')(function* current(code) {
+    // One statement snapshot binds ownership, its head and exact target lifecycle even at READ COMMITTED.
+    // Left joins retain an owned assignment when its target is inactive or its lineage is broken.
+    const [snapshot] = yield* transaction
+      .select({
+        assignment: commercialGtinAssignments,
+        head: commercialGtinAssignmentRevisions,
+        packageLifecycle: packageDefinitions.lifecycleState,
+        packageProductId: packageDefinitions.productId,
+        packageVariantId: packageDefinitions.variantId,
+        productLifecycle: products.lifecycleState,
+        variantLifecycle: productVariants.lifecycleState,
+        variantProductId: productVariants.productId,
+      })
+      .from(commercialGtinAssignments)
+      .leftJoin(
+        commercialGtinAssignmentRevisions,
         and(
-          eq(commercialGtinAssignmentRevisions.tenantId, tenantId),
-          eq(commercialGtinAssignmentRevisions.gtin, code),
-          eq(commercialGtinAssignmentRevisions.revision, number),
+          eq(commercialGtinAssignmentRevisions.tenantId, commercialGtinAssignments.tenantId),
+          eq(commercialGtinAssignmentRevisions.gtin, commercialGtinAssignments.gtin),
+          eq(commercialGtinAssignmentRevisions.revision, commercialGtinAssignments.currentRevision),
         ),
       )
+      .leftJoin(
+        productVariants,
+        and(
+          eq(productVariants.tenantId, commercialGtinAssignments.tenantId),
+          eq(productVariants.variantId, commercialGtinAssignments.variantId),
+        ),
+      )
+      .leftJoin(
+        products,
+        and(
+          eq(products.tenantId, commercialGtinAssignments.tenantId),
+          eq(products.productId, commercialGtinAssignments.productId),
+        ),
+      )
+      .leftJoin(
+        packageDefinitions,
+        and(
+          eq(packageDefinitions.tenantId, commercialGtinAssignments.tenantId),
+          eq(packageDefinitions.packageDefinitionId, commercialGtinAssignments.packageDefinitionId),
+        ),
+      )
+      .where(and(eq(commercialGtinAssignments.tenantId, tenantId), eq(commercialGtinAssignments.gtin, code)))
       .limit(1)
       .pipe(Effect.mapError(unavailable));
-  const current: GtinReads['current'] = Effect.fn('GtinReads.current')(function* current(code) {
-    const [row] = yield* assignment(code);
-    if (row === undefined) {
+    if (snapshot === undefined) {
       return Option.none();
     }
-    if (row.tenantId !== tenantId || row.gtin !== code) {
+    const { assignment: row, head } = snapshot;
+    if (
+      row.tenantId !== tenantId ||
+      row.gtin !== code ||
+      head === null ||
+      head.tenantId !== tenantId ||
+      !matchesHead(row, head) ||
+      snapshot.variantProductId !== row.productId ||
+      snapshot.variantLifecycle === null ||
+      snapshot.productLifecycle === null ||
+      (row.packageDefinitionId !== null &&
+        (snapshot.packageProductId !== row.productId ||
+          snapshot.packageVariantId !== row.variantId ||
+          snapshot.packageLifecycle === null))
+    ) {
       return yield* unavailable();
     }
-    const [head] = yield* revision(code, row.currentRevision);
-    if (head === undefined || head.tenantId !== tenantId || !matchesHead(row, head)) {
-      return yield* unavailable();
-    }
-    return Option.some({ assignment: row, head });
+    const targetEligible =
+      snapshot.variantLifecycle === 'ACTIVE' &&
+      snapshot.productLifecycle === 'ACTIVE' &&
+      (row.packageDefinitionId === null || snapshot.packageLifecycle === 'ACTIVE');
+    return Option.some({ assignment: row, head, targetEligible });
   });
   const history: GtinReads['history'] = Effect.fn('GtinReads.history')(function* history(code) {
     const [row] = yield* assignment(code);

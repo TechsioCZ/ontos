@@ -25,7 +25,7 @@ import { Array as EffectArray, Context, Effect, Match, Option, Predicate, Redact
 import type { Types } from 'effect';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import type { HttpMethod } from 'effect/http';
-import { HttpApiMiddleware } from 'effect/http-api';
+import { HttpApiError, HttpApiMiddleware } from 'effect/http-api';
 
 import { ShellAuthenticationApi } from '../../shared/api.ts';
 
@@ -257,7 +257,7 @@ export interface SymmyIngressDispatch {
   readonly submit: FixtureDispatch<
     FixtureSubmit,
     typeof SymmyFixtureJobIdSchema.Type,
-    SymmyIngressProblem | typeof symmyFixtureIntentConflictProblem
+    SymmyIngressProblem | typeof symmyFixtureIntentConflictProblem | Schema.SchemaError
   >;
 }
 
@@ -602,7 +602,12 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
   ),
 );
 const handleSubmit = handle(SymmyFixtureAdmissionSchema, (ingress, input: FixtureInput<FixtureSubmit>) =>
-  ingress.dispatch.submit(input).pipe(Effect.map((jobId) => ({ jobId, status: 'queued' as const }))),
+  ingress.dispatch.submit(input).pipe(
+    Effect.map((jobId) => ({ jobId, status: 'queued' as const })),
+    Effect.catchTag('SchemaError', (cause) =>
+      Effect.die(new HttpApiError.HttpApiSchemaError({ cause, kind: 'Payload' })),
+    ),
+  ),
 );
 const handlePoll = handle(SymmyFixtureJobStatusSchema, (ingress, input: FixtureInput<FixturePoll>) =>
   ingress.dispatch.poll(input).pipe(

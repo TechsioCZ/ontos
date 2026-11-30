@@ -7,7 +7,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-e
 import { HttpApiMiddleware } from 'effect/http-api';
 import { ConfirmGtinPayloadSchema, ConfirmGtinResultSchema } from '../actions/confirm-gtin.ts';
 
-export { ConfirmGtinPayloadSchema } from '../actions/confirm-gtin.ts';
+export { ConfirmGtinPayloadSchema, ValidGtinCodeSchema } from '../actions/confirm-gtin.ts';
 export { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 
 export const ConfirmGtinActionInvalidProblemSchema = makeProblemDetailsSchema('ConfirmGtinActionInvalidProblem', 400);
