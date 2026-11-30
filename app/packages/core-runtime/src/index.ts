@@ -150,6 +150,7 @@ export type {
   PrincipalResolverService,
   ProviderSubject,
   ResolvedPrincipalIdentity,
+  ServicePrincipalApiKey,
 } from './auth/principal-resolver.ts';
 export {
   SystemPrincipalContextDeniedError,
