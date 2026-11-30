@@ -75,6 +75,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLERS: ReadonlyMap<string, readonly 
   ['payment.source-ingress', ['payment']],
   ['pricing.price-group-catalog.source-read', [customerContext, symmyIntegration]],
   ['pricing.price-group-catalog.source-write', [symmyIntegration]],
+  ['privacy.core.communications-pre-verification-check', ['communications']],
   ['privacy.core.organization-business-check', [customerContext, 'party-registry']],
   ['privacy.core.organization-profile-ico-check', [customerContext]],
   ['privacy.core.pre-verification-subject-source', [customerContext]],

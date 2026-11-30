@@ -553,6 +553,7 @@ const REVIEWED_COMMUNICATIONS_CONSTANTS = {
     'commerce.customer-context.portal-auth-communication-relay',
     'communications.core.messaging-adapter',
     'communications.core.request-source',
+    'privacy.core.communications-pre-verification-check',
   ],
   'packages/shared-contracts/src/gateway-context.ts': [
     RECEIPT_TAG,

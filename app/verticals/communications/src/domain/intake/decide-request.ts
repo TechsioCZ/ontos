@@ -173,7 +173,13 @@ const askPrivacy = Effect.fn('Communications.assessPrivacyForRecipient')(functio
   const { binding, slotKey } = evaluated.assessment.subject;
   const declaration = yield* ProcessingScopeDeclaration;
   const declared = yield* declaration
-    .declare({ binding, request: input.decisionRequest, slotKey, type })
+    .declare({
+      binding,
+      request: input.decisionRequest,
+      slotKey,
+      sourceRecipients: input.request.originalRecipients,
+      type,
+    })
     .pipe(Effect.option);
   const declaredPurposes = new Set(type.privacyPurposeRefs);
   const scope = declared.pipe(Option.filter(({ catalogPurposeRef }) => declaredPurposes.has(catalogPurposeRef)));

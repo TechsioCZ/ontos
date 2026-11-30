@@ -12,6 +12,7 @@ import {
   GatewayHttpUrlSchema,
   PORTAL_AUTH_COMMUNICATION_RELAY_VARIABLES,
 } from '../portal-auth/communications/relay-configuration.ts';
+import { PortalAuthCommunicationRequestAlreadySubmitted } from './portal-auth-communication-request-already-submitted.ts';
 import { PortalAuthCommunicationRequestRefused } from './portal-auth-communication-request-refused.ts';
 import type { PortalAuthCommunicationRefusalCode } from './portal-auth-communication-request-refused.ts';
 import { SubmitPortalAuthCommunicationRequestRejected } from './submit-portal-auth-communication-request-rejected.ts';
@@ -38,15 +39,18 @@ const configuration = Config.schema(
  */
 export interface PortalAuthCommunicationSourceGatewayService {
   /**
-   * Communications' stored decision of the request (or the conflict it recorded), as its public Action answered it; or its
-   * final refusal of the request itself (`PortalAuthCommunicationRequestRefused`), which no redelivery can change.
+   * Communications' stored decision of the request (or the conflict it recorded), as its public Action answered it; its
+   * final refusal of the request itself (`PortalAuthCommunicationRequestRefused`), which no redelivery can change; or the
+   * fact that it already holds a request under this key (`PortalAuthCommunicationRequestAlreadySubmitted`).
    */
   readonly submit: (
     request: CommunicationRequestEncoded,
     context: OutboxWorkerHandlerContext,
   ) => Effect.Effect<
     PortalAuthSubmission,
-    PortalAuthCommunicationRequestRefused | SubmitPortalAuthCommunicationRequestRejected
+    | PortalAuthCommunicationRequestAlreadySubmitted
+    | PortalAuthCommunicationRequestRefused
+    | SubmitPortalAuthCommunicationRequestRejected
   >;
 }
 
@@ -76,14 +80,17 @@ const CodedRefusalProblemSchema = Schema.Union([
   Schema.TaggedStruct('SubmitCommunicationRequestActionForbiddenProblem', {
     code: Schema.Literals(['communication_request_scope_mismatch', 'communication_request_source_mismatch']),
   }),
-  Schema.TaggedStruct('SubmitCommunicationRequestActionConflictProblem', {
-    code: Schema.Literal('action_request_hash_conflict'),
-  }),
   Schema.TaggedStruct('SubmitCommunicationRequestActionIneligibleProblem', {
     code: Schema.Literal('action_policy_denied'),
   }),
 ]);
 const isInvalidRequestProblem = Schema.is(InvalidRequestProblemSchema);
+/** Core's answer that this idempotency key already carried another body of the request: nothing is refused by it. */
+const isAlreadySubmittedProblem = Schema.is(
+  Schema.TaggedStruct('SubmitCommunicationRequestActionConflictProblem', {
+    code: Schema.Literal('action_request_hash_conflict'),
+  }),
+);
 const decodeCodedRefusal = Schema.decodeUnknownOption(CodedRefusalProblemSchema);
 const refused = (code: PortalAuthCommunicationRefusalCode) => new PortalAuthCommunicationRequestRefused({ code });
 
@@ -117,6 +124,9 @@ const makeGateway = (
       },
     ).pipe(
       Effect.mapError((cause) => {
+        if (isAlreadySubmittedProblem(cause)) {
+          return new PortalAuthCommunicationRequestAlreadySubmitted();
+        }
         // a refusal of the request itself is final; anything else (an outage, a missing registration) is delivered again
         const code = isInvalidRequestProblem(cause)
           ? Option.some('communication_request_invalid' as const)

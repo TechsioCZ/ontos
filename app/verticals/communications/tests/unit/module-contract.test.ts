@@ -201,11 +201,7 @@ describe('Communications module contract', () => {
   it('[D-2] declares one operation requirement per consuming entrypoint and owner Read it asks, with the keys the adapters send', () => {
     const operations = communicationsManifest.requirements?.operations ?? [];
     const consumers = Object.values(OWNER_ASK_CONSUMERS);
-    const asks = [
-      'AUTH_ISSUANCE_SOURCE',
-      'PRIVACY_PRE_VERIFICATION',
-      'PRIVACY_SOURCE_PROCESSING',
-    ] as const satisfies readonly OwnerAsk[];
+    const asks = ['AUTH_ISSUANCE_SOURCE', 'PRIVACY_PRE_VERIFICATION'] as const satisfies readonly OwnerAsk[];
     expect(communicationsManifest.requirements?.coreCapabilities).toEqual([
       { id: 'ontos.module-dependency-contracts', version: '1' },
     ]);
@@ -242,7 +238,6 @@ describe('Communications module contract', () => {
     ).toEqual([
       'commerce.customer-context.api.portal-auth-issuance-source',
       'privacy.core.api.pre-verification-eligibility',
-      'privacy.core.api.source-processing-eligibility',
     ]);
   });
 

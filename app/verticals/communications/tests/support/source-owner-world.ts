@@ -8,8 +8,6 @@ import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry
 import type { TransactionalMessageType } from '../../src/domain/catalog/message-type.ts';
 import { approvedCatalogLayer } from '../../src/domain/intake/message-type-catalog.ts';
 import { RecipientLanguageAuthority } from '../../src/domain/intake/recipient-language.ts';
-import { ProcessingScopeDeclaration } from '../../src/domain/intake/scope-declaration.ts';
-import type { ProcessingScopeDeclarationService } from '../../src/domain/intake/scope-declaration.ts';
 import type { RecipientLanguageContext } from '../../src/domain/language/vocabulary.ts';
 import { communicationsOwnerPortsOver, communicationsProtectedReleaseOver } from '../../src/composition/owner-ports.ts';
 import { HandoffStoreUnavailable, processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
@@ -69,10 +67,8 @@ export { CommunicationPurposeKeySchema, SourceStateKeySchema } from '../../src/d
 export type { PreparedSubmission } from '@app/communications-contracts/prepared-submission';
 export type { ProviderEvidenceCase } from './intake-fixtures.ts';
 export type { PortalAuthOwnerTransport, PortalAuthReleaseTransport } from '../../src/integrations/portal-auth-owner.ts';
-export type { PrivacyOwnerQuestion, PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
-export { ProcessingScopeUndeclared } from '../../src/domain/intake/scope-declaration-errors.ts';
+export type { PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
 export { SourceOccurrenceUnavailable } from '../../src/domain/intake/source-authority-errors.ts';
-export { ProcessingScopeSchema } from '../../src/domain/privacy/processing-scope.ts';
 export { RecipientAuthorityUnavailable } from '../../src/domain/recipient/current-gate-errors.ts';
 export { RecipientGateVerdict } from '../../src/domain/recipient/current-gate.ts';
 export { handoffDouble as messagingAdapterDouble } from './intake-fixtures.ts';
@@ -119,7 +115,6 @@ export interface SourceOwnerWorldOptions {
 export interface SourceOwnerSeams {
   readonly portalAuth: PortalAuthOwnerTransport;
   readonly portalAuthRelease: PortalAuthReleaseTransport;
-  readonly producerScope: ProcessingScopeDeclarationService;
 }
 
 /** Where each owner port of the intake came from. Anything but `PRODUCTION` is a labelled double. */
@@ -130,7 +125,7 @@ export interface OwnerPortSources {
   readonly protectedRelease: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT';
   readonly recipientGate: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT';
   readonly recipientLanguage: 'LABELLED_DOUBLE' | 'PRODUCTION_NOT_ESTABLISHED';
-  readonly scopeDeclaration: 'LABELLED_PRODUCER_DOUBLE';
+  readonly scopeDeclaration: 'PRODUCTION_FROM_SOURCE_REFERENCES';
   readonly sourceAuthority: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT';
 }
 
@@ -205,7 +200,7 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
     protectedRelease: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
     recipientGate: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
     recipientLanguage: languageIsDouble ? 'LABELLED_DOUBLE' : 'PRODUCTION_NOT_ESTABLISHED',
-    scopeDeclaration: 'LABELLED_PRODUCER_DOUBLE',
+    scopeDeclaration: 'PRODUCTION_FROM_SOURCE_REFERENCES',
     sourceAuthority: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
   } as const satisfies OwnerPortSources;
   /**
@@ -258,7 +253,6 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
         ...(languageIsDouble
           ? [Layer.succeed(RecipientLanguageAuthority, { languageOf: () => Ref.get(languageRef) })]
           : []),
-        Layer.succeed(ProcessingScopeDeclaration, seams.producerScope),
         communicationsProtectedReleaseOver(seams.portalAuthRelease),
         NodeCrypto.layer,
       );

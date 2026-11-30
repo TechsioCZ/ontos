@@ -19,6 +19,7 @@ import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../portal-auth/communications/
 import type { PortalAuthSubmission } from '../portal-auth/communications/communication-request-submitter.ts';
 import { CommercePortalAuthCommunicationDecisionReporter } from '../portal-auth/communications/decision-report.ts';
 import type { PortalAuthCommunicationUnavailable } from '../portal-auth/communications/communication-unavailable.ts';
+import { communicationRequestWithPreVerificationPrivacy } from '../portal-auth/communications/pre-verification-privacy-binding.ts';
 import type { PortalAuthCommunicationRequestRefused } from './portal-auth-communication-request-refused.ts';
 import { PortalAuthCommunicationSourceGateway } from './portal-auth-communication-source-gateway.ts';
 import { PortalAuthPreVerificationPrivacyGateway } from './portal-auth-pre-verification-privacy-gateway.ts';
@@ -123,8 +124,20 @@ const endRefused = Effect.fn('SubmitPortalAuthCommunicationRequestWorker.endRefu
 });
 
 /**
- * Binds the pre-verification Privacy subject of one committed Portal Auth request, submits the request to the public
- * Communications Action and reports the decision back to Auth, at least once (#1406 D1, D.8, D4).
+ * Communications already holds a request under this identity (#1752): the redelivery's body, with the Privacy references it
+ * learned now, differs from the committed one, or another submitting principal committed it first. The first committed
+ * request and its decision stand, so nothing is reported to Auth (a report would erase the protected value of a message
+ * that may still be waiting) and the delivery is acknowledged; the value stays until its own expiry.
+ */
+const alreadySubmitted = Effect.annotateLogs(
+  Effect.logWarning('Communications already holds this Portal Auth request; its first decision stands'),
+  { code: 'REQUEST_ALREADY_SUBMITTED' },
+);
+
+/**
+ * Binds the pre-verification Privacy subject of one committed Portal Auth request, submits the request with Privacy's
+ * references to the public Communications Action and reports the decision back to Auth, at least once
+ * (#1406 D1, D.8, D4, #1752).
  */
 export const handleSubmitPortalAuthCommunicationRequest = Effect.fn(
   'SubmitPortalAuthCommunicationRequestWorker.handle',
@@ -140,9 +153,20 @@ export const handleSubmitPortalAuthCommunicationRequest = Effect.fn(
   const privacy = yield* PortalAuthPreVerificationPrivacyGateway;
   // the pre-verification Privacy subject is bound first, on the same delivery, so it exists when Communications decides
   return yield* privacy.bind(payload.request, context).pipe(
-    Effect.andThen(() => gateway.submit(payload.request, context)),
-    Effect.flatMap((submission) => reportDecision(payload, submission)),
-    Effect.catchTag('PortalAuthCommunicationRequestRefused', (refusal) => endRefused(payload, refusal)),
+    Effect.map(
+      Option.match({
+        onNone: () => payload.request,
+        onSome: (bound) => communicationRequestWithPreVerificationPrivacy(payload.request, bound),
+      }),
+    ),
+    Effect.flatMap((request) => gateway.submit(request, context)),
+    Effect.flatMap((submission) =>
+      submission.outcome === 'CONFLICT' ? alreadySubmitted : reportDecision(payload, submission),
+    ),
+    Effect.catchTags({
+      PortalAuthCommunicationRequestAlreadySubmitted: () => alreadySubmitted,
+      PortalAuthCommunicationRequestRefused: (refusal) => endRefused(payload, refusal),
+    }),
     Effect.catchIf(
       (rejected) => rejected.retryable && context.attemptNumber >= RETRY_POLICY.maxAttempts,
       (rejected) => deferWhileUsable(payload, rejected),

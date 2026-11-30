@@ -102,6 +102,10 @@ const ClaimedSubjectSchema = Schema.Struct({
   subject: Schema.Struct({ claimId: Schema.String.pipe(Schema.brand('OutboxClaimId')) }),
 });
 
+/** How the loopback Communications peer refuses a submission, if it does. */
+const SubmitRefusalSchema = Schema.Literals(['key-conflict', 'refused']);
+type SubmitRefusal = typeof SubmitRefusalSchema.Type;
+
 /**
  * The Shell and Communications as ONE loopback HTTP peer (labelled): the Shell issues a FICTIONAL delegated token for the
  * admitted release, and Communications answers 503 while `outage` says so, then one FICTIONAL stored decision.
@@ -110,7 +114,7 @@ const servePeers = Effect.fnUntraced(function* servePeers(
   compositionRevision: string,
   outage: Ref.Ref<number>,
   tenantId: string,
-  refuse: boolean,
+  refusal: SubmitRefusal | undefined,
 ) {
   const received = yield* Ref.make<readonly Received[]>([]);
   const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
@@ -166,8 +170,22 @@ const servePeers = Effect.fnUntraced(function* servePeers(
           if (remaining > 0) {
             return HttpServerResponse.empty({ status: 503 });
           }
-          if (refuse) {
-            // Communications' published final refusal: the same idempotency key already carried another request
+          if (refusal === 'refused') {
+            // Communications' published final refusal: the request claims a source the caller is not
+            return yield* HttpServerResponse.json(
+              {
+                _tag: 'SubmitCommunicationRequestActionForbiddenProblem',
+                code: 'communication_request_source_mismatch',
+                detail: 'Fictional refused source',
+                status: 403,
+                title: 'Forbidden',
+                type: 'about:blank',
+              },
+              { contentType: 'application/problem+json', status: 403 },
+            );
+          }
+          if (refusal === 'key-conflict') {
+            // Core's published answer: the same idempotency key already carried another body of this request
             return yield* HttpServerResponse.json(
               {
                 _tag: 'SubmitCommunicationRequestActionConflictProblem',
@@ -214,8 +232,8 @@ const frozenClock = (real: Clock.Clock, now: Date): Clock.Clock => {
 
 const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(function* scenario(input: {
   readonly outageCalls: number;
-  /** Communications refuses the request for good once it answers. */
-  readonly refuse?: boolean;
+  /** Communications refuses the submission once it answers. */
+  readonly refusal?: SubmitRefusal;
   readonly validForMinutes: number;
 }) {
   const fixture = makeNativeOutboxWorkerFixture(getVerticalRuntimeOutboxWorkers(commerceCustomerContextRegistration));
@@ -341,7 +359,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
       .pipe(Effect.result);
   };
   const outage = yield* Ref.make(input.outageCalls);
-  const peers = yield* servePeers(revision, outage, tenantId, input.refuse === true);
+  const peers = yield* servePeers(revision, outage, tenantId, input.refusal);
   // the worker host's configuration: read when the gateway layer is built AND when each delegation is acquired
   const configuration = ConfigProvider.layer(
     ConfigProvider.fromUnknown({
@@ -500,8 +518,18 @@ it.live(
           });
         }
         // every attempt submitted the SAME request under the SAME idempotency key with the fresh delegated token
+        const submitted = {
+          ...world.request,
+          originalRecipients: world.request.originalRecipients.map((recipient) => ({
+            ...recipient,
+            privacy: {
+              intendedUse: { ref: 'fictional-policy', version: 'fictional-r1' },
+              subject: { bindingRef: '00000000-0000-4000-8000-00000000b1d0', kind: 'PRIVACY_BINDING' },
+            },
+          })),
+        };
         for (const submission of submissions) {
-          expect(submission.body).toStrictEqual(world.request);
+          expect(submission.body).toStrictEqual(submitted);
           expect(submission.idempotencyKey).toBe(world.request.idempotency.key);
           expect(submission.authorization).toBe('Bearer fictional-delegated-workload-token');
         }
@@ -554,7 +582,7 @@ it.live(
   () =>
     native(
       Effect.gen(function* refused() {
-        const world = yield* scenario({ outageCalls: 0, refuse: true, validForMinutes: 30 });
+        const world = yield* scenario({ outageCalls: 0, refusal: 'refused', validForMinutes: 30 });
         yield* world.relayAs(world.relayPrincipalId);
         const settled = yield* settleDelivery(world, world.startedAt);
         // one attempt, acknowledged: no retry, no deferral, no dead letter
@@ -563,7 +591,25 @@ it.live(
         const received = yield* Ref.get(world.peers.received);
         expect(received.filter(({ path }) => path.endsWith(SUBMIT_PATH))).toHaveLength(1);
         // the terminal outcome went back to Auth with Communications' closed code only
-        expect(yield* Ref.get(world.reported)).toStrictEqual([{ refused: 'action_request_hash_conflict' }]);
+        expect(yield* Ref.get(world.reported)).toStrictEqual([{ refused: 'communication_request_source_mismatch' }]);
+      }),
+    ),
+  { timeout: 180_000 },
+);
+
+it.live(
+  '#1752: a request Communications already holds under this key is acknowledged and nothing is reported or erased',
+  () =>
+    native(
+      Effect.gen(function* alreadySubmitted() {
+        const world = yield* scenario({ outageCalls: 0, refusal: 'key-conflict', validForMinutes: 30 });
+        yield* world.relayAs(world.relayPrincipalId);
+        const settled = yield* settleDelivery(world, world.startedAt);
+        expect(settled).toMatchObject({ attempts: 1, status: 'done' });
+        const received = yield* Ref.get(world.peers.received);
+        expect(received.filter(({ path }) => path.endsWith(SUBMIT_PATH))).toHaveLength(1);
+        // a report would erase the protected value of a message the first committed request may still send
+        expect(yield* Ref.get(world.reported)).toStrictEqual([]);
       }),
     ),
   { timeout: 180_000 },

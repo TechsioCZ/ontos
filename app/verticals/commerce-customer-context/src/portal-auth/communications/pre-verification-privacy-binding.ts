@@ -77,6 +77,36 @@ export const preVerificationBindPayloadOfRequest = (
   });
 };
 
+/**
+ * The request as it is submitted once Privacy bound its account (#1752): the recipient that account is carries Privacy's
+ * own two references, the versioned intended use (the policy Privacy resolved at the bind) and the subject binding. Nothing
+ * of the resolved scope travels: Privacy resolves it again when it is asked. A request that names no account, or another
+ * account than the bound one, is unchanged and Communications stops it for lack of references.
+ */
+export const communicationRequestWithPreVerificationPrivacy = (
+  request: CommunicationRequestEncoded,
+  bound: typeof BindPreVerificationSubjectResultSchema.Type,
+): CommunicationRequestEncoded =>
+  Option.match(preVerificationBindPayloadOfRequest(request), {
+    onNone: () => request,
+    onSome: ({ source }) => {
+      const referenced = (recipient: CommunicationRequestEncoded['originalRecipients'][number]) =>
+        recipient.recipientRef.moduleId === source.moduleId &&
+        recipient.recipientRef.resourceType === source.resourceType &&
+        recipient.recipientRef.resourceId === source.resourceId
+          ? {
+              ...recipient,
+              privacy: {
+                intendedUse: { ref: bound.policy.policyRef, version: bound.policy.revision },
+                subject: { bindingRef: bound.bindingRef, kind: 'PRIVACY_BINDING' as const },
+              },
+            }
+          : recipient;
+      const [first, ...others] = request.originalRecipients;
+      return { ...request, originalRecipients: [referenced(first), ...others.map(referenced)] as const };
+    },
+  });
+
 const decodeBinding = Schema.decodeUnknownEffect(BindPreVerificationSubjectResultSchema);
 
 /**

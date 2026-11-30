@@ -132,6 +132,8 @@ export type {
 } from '../../src/portal-auth/communications/communication-request-submitter.ts';
 export { PortalAuthCommunicationUnavailable } from '../../src/portal-auth/communications/communication-unavailable.ts';
 export type { PreVerificationPrivacyTransportService } from '../../src/portal-auth/communications/pre-verification-privacy-transport.ts';
+// how the source worker adds Privacy's references to the request it submits, so a world submits exactly as it does
+export { communicationRequestWithPreVerificationPrivacy } from '../../src/portal-auth/communications/pre-verification-privacy-binding.ts';
 export { PreVerificationPrivacyBindingUnavailable } from '../../src/portal-auth/communications/privacy-binding-unavailable.ts';
 export { maskedAddressOf } from '../../src/portal-auth/communications/owner-facts.ts';
 export type { IssuanceLedgerProbe } from '../../src/portal-auth/communications/protected-handoff.ts';

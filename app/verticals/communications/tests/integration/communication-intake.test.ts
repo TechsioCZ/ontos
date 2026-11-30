@@ -1,3 +1,4 @@
+import { CommunicationRecipientPrivacySchema } from '@app/communications-contracts/communication-request';
 import { DateTime, Effect, Exit, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -212,6 +213,51 @@ describe('Communication Request intake: one stored decision per source identity 
         expect(yield* t.read((tx) => tx.select().from(communicationRequests))).toHaveLength(1);
         // and the original request still replays as the original
         expect(decided(yield* t.runner.submit(t.tenantId, requestFor(t.tenantId, ['customer-1']))).replayed).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '[#1752] a redelivery that learned a newer intended-use version replays the first decision; other references conflict',
+    () =>
+      Effect.gen(function* privacyReferences() {
+        const t = yield* setup();
+        const base = requestFor(t.tenantId);
+        const [recipient] = base.originalRecipients;
+        const published = (ref: string, version: string, bindingRef = '30000000-0000-4000-8000-0000000000b1') => ({
+          ...base,
+          originalRecipients: [
+            {
+              ...recipient,
+              privacy: Schema.decodeSync(CommunicationRecipientPrivacySchema)({
+                intendedUse: { ref, version },
+                subject: { bindingRef, kind: 'PRIVACY_BINDING' },
+              }),
+            },
+          ] as const,
+        });
+        const first = decided(yield* t.runner.submit(t.tenantId, published('fictional-use', 'fictional-r1')));
+        const stored = yield* t.read((tx) => tx.select().from(communicationRequests));
+        const intents = yield* t.read((tx) => tx.select().from(messageIntents));
+
+        // the answer was lost and Privacy's configuration moved on: the same request, and the first committed one stands
+        const newer = yield* t.runner.submit(t.tenantId, published('fictional-use', 'fictional-r2'));
+        expect(decided(newer)).toEqual({ ...first, replayed: true });
+        expect(newer.outbox).toEqual([]);
+
+        // another intended use, another subject binding or no references at all is another meaning, never applied
+        for (const other of [
+          published('fictional-use:other', 'fictional-r1'),
+          published('fictional-use', 'fictional-r1', '30000000-0000-4000-8000-0000000000b2'),
+          base,
+        ]) {
+          const run = yield* t.runner.submit(t.tenantId, other);
+          expect(run.result).toMatchObject({ originalDecisionId: first.decisionId, outcome: 'CONFLICT' });
+          expect(run.outbox).toEqual([]);
+        }
+        expect(yield* t.read((tx) => tx.select().from(communicationRequests))).toEqual(stored);
+        expect(yield* t.read((tx) => tx.select().from(messageIntents))).toEqual(intents);
+        expect(JSON.stringify(stored)).toContain('fictional-r1');
+        expect(JSON.stringify(stored)).not.toContain('fictional-r2');
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

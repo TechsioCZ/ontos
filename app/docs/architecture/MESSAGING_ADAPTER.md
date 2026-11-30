@@ -177,6 +177,33 @@ Auth judges its lifecycle; Communications keeps no Auth state names. Proof, with
 in process and a labelled Messaging Adapter double: `scripts/integration/auth-communications-*`, and
 for who may call, `verticals/commerce-customer-context/tests/integration/communications-owner-reads-admission.test.ts`.
 
+### Privacy intended use (#1752)
+
+Privacy decides on every reading, from references and facts; Communications declares no Controller,
+purpose version, activity or legal basis.
+
+- The Privacy canonical intended-use reference (`PrivacyIntendedUseRef {ref, version}`) is today's
+  pre-verification policy and its revision. It is context, never an ALLOWED, and it is not the subject
+  locator (`PreVerificationBindingRef`).
+- The Portal Auth submit worker binds the account first and publishes both references on the original
+  recipient (`privacy`). A refused bind publishes nothing and the message stops.
+- Communications stores `{intendedUse, subject, channel, catalogPurposeRef, recipient}` with the intent
+  and asks the same question at the decision and before the handoff. Privacy resolves the policy by the
+  reference, requires the recipient to be the bound account, and evaluates nothing for an unknown or
+  other version, another recipient or a data category outside the use. Only an answer that echoes that
+  question is applied. A source record or Party target is never asked: the context is not supported.
+- The request fingerprint ignores the intended-use version, so the first committed request stands. A
+  queued intent whose version is no longer configured stops. A redelivery that Core or Communications
+  reports as already submitted erases nothing (`REQUEST_ALREADY_SUBMITTED`).
+- No Privacy policy is configured by default, so nothing is bound and nothing is sent. Deploy Privacy,
+  Communications and Commerce Customer Context first and configure policies afterwards; a skewed peer
+  makes the Read unavailable or the request unaccepted, never a send.
+
+Not delivered here: provider, account and environment facts about actual or possible copies and their
+historical holders (#1670), and per-Tenant workload admission in production (#1618). Proof, with
+fictional policies and no Shell: `verticals/privacy/tests/integration/communications-pre-verification-admission.test.ts`,
+`scripts/integration/auth-communications-privacy-blocked.test.mts`.
+
 ### The one call of an attempt (#1656)
 
 Knowing the ids, or holding the bound handle, is not enough to call. Two append-only tables that only
@@ -662,8 +689,10 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
 | Production composes the unavailable handoff: the adapter is not wired and the deployment declares none of its variables                                                                                                                                      | #1619                         |
 | The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                                                                                                     | Product owner decision, #1605 |
-| Communications declares no registered workload call for the Auth release, so production releases and prepares nothing                                                                                                                                        | #1618                         |
+| Communications declares no registered workload call for the Auth release or the Privacy eligibility Read, so production releases, prepares and decides nothing                                                                                               | #1618                         |
 | No process calls the observation ingest as the adapter workload, and no credential is set for it                                                                                                                                                             | #1622                         |
+| Privacy has no confirmed controller, purpose, activity or legal basis value for any message type                                                                                                                                                             | Privacy owner                 |
+| Privacy gets no provider, account or environment fact about actual or possible copies                                                                                                                                                                        | #1670                         |
 | The stored binding is not yet part of the message history Read                                                                                                                                                                                               | #1672                         |
 | A hashed provider reference cannot be used to look a message up, and Resend offers no lookup by key or tag                                                                                                                                                   | #1657                         |
 | Resend documents no scope of an idempotency key                                                                                                                                                                                                              | Provider evidence, not run    |

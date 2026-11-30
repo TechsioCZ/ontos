@@ -88,7 +88,7 @@ describe('The Auth -> Communications suites decide on the production owner ports
           protectedRelease: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
           recipientGate: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
           recipientLanguage: 'PRODUCTION_NOT_ESTABLISHED',
-          scopeDeclaration: 'LABELLED_PRODUCER_DOUBLE',
+          scopeDeclaration: 'PRODUCTION_FROM_SOURCE_REFERENCES',
           sourceAuthority: 'PRODUCTION_ADAPTER_OVER_AUTH_TRANSPORT',
         });
         const realm = yield* makePostgresRealm(world, 'ports');

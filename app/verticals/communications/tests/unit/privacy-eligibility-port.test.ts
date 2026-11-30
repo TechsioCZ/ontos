@@ -4,7 +4,11 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationOutcome, RecipientDecision } from '../../src/domain/catalog/decision.ts';
 import type { MessageIntentCandidate } from '../../src/domain/catalog/decision.ts';
-import { CommunicationResourceRefSchema, RecipientRoleSchema } from '../../src/domain/catalog/vocabulary.ts';
+import {
+  CommunicationResourceRefSchema,
+  PrivacyPurposeKeySchema,
+  RecipientRoleSchema,
+} from '../../src/domain/catalog/vocabulary.ts';
 import {
   assessPrivacyEligibility,
   PrivacyAssessment,
@@ -35,7 +39,9 @@ import {
   fixtureType,
 } from './support/catalog-fixtures.ts';
 import {
+  FIXTURE_INTENDED_USE,
   FIXTURE_MARKETING_PURPOSE,
+  fixtureBindingRef,
   privacyAllowed,
   privacyAnswersFor,
   privacyDying,
@@ -56,12 +62,8 @@ import { binding, evaluationInput, gateDouble, TEST_GATE_CHECK_TIMEOUT, usable }
 const assessmentCoversScope = (assessment: PrivacyAssessmentCase, scope: ProcessingScope) =>
   assessment.scopeKey === processingScopeKey(scope);
 
-const sourceOf = processingScope('recipient-a').subject;
-const otherSource = processingScope('recipient-b').subject;
-const sameRecordOtherOccurrence =
-  sourceOf.kind === 'SOURCE_ASSERTED'
-    ? ({ ...sourceOf, source: { ...sourceOf.source, occurrenceId: 'fixture-occurrence:another' } } as const)
-    : sourceOf;
+const otherBinding = processingScope('recipient-b').subject;
+const otherRecipient = processingScope('recipient-b').recipient;
 const type = fixtureType();
 const request = fixtureRequest({ purpose: type.purpose });
 const decodeRole = Schema.decodeSync(RecipientRoleSchema);
@@ -91,8 +93,11 @@ const assess = (answers: Readonly<Record<string, PrivacyAnswer>>, query = queryF
 
 const marketingScope = (scope: ReturnType<typeof processingScope>) => ({
   ...scope,
-  purposeRef: 'fixture-marketing-purpose',
+  catalogPurposeRef: Schema.decodeSync(PrivacyPurposeKeySchema)(FIXTURE_MARKETING_PURPOSE),
 });
+/** Another configured setting: a different controller or purpose version is a different intended use or version. */
+const otherUse = { ...FIXTURE_INTENDED_USE, ref: 'fixture:intended-use:other' };
+const otherUseVersion = { ...FIXTURE_INTENDED_USE, version: 'fixture-use-version-2' };
 
 describe('#1396 Rule: Privacy ALLOWED, NOT_ALLOWED and INDETERMINATE are three distinct facts (BR-03, BR-04)', () => {
   it.effect(
@@ -208,6 +213,8 @@ describe('#1396 Rule: no decision is not a Privacy decision (authorization, outa
   );
 });
 
+const use = (ref: string, version: string) => ({ intendedUse: { ref, version } });
+
 describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, channel or subject (BR-01, BR-05)', () => {
   it.effect('Scenario: a historical marketing ALLOWED is not applied to the transactional purpose', () =>
     Effect.gen(function* marketingAllowed() {
@@ -248,11 +255,11 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
   );
 
   it.each([
-    ['controller', { controllerRef: 'fixture-other-controller' }],
-    ['purpose version', { purposeVersionId: 'fixture-purpose-version-2' }],
+    ['intended use (controller or activity)', { intendedUse: otherUse }],
+    ['intended-use version (purpose version)', { intendedUse: otherUseVersion }],
     ['channel', { channel: 'sms' }],
     ['data scope', { dataCategoryRefs: ['fixture:contact', 'fixture:profile'] }],
-    ['recipient dimension', { recipientRefs: ['fixture.other'] }],
+    ['original recipient', { recipient: otherRecipient }],
     ['catalog purpose', { catalogPurposeRef: FIXTURE_MARKETING_PURPOSE }],
   ] as const)('Scenario: another %s is another scope with another key', (_name, change) => {
     const base = processingScope('recipient-a');
@@ -261,7 +268,9 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
 
   it('Scenario: another subject is another scope, and list order never changes a scope', () => {
     const base = processingScope('recipient-a');
-    expect(processingScopeKey(processingScope('recipient-b'))).not.toBe(processingScopeKey(base));
+    expect(processingScopeKey(processingScope('recipient-a', { subject: otherBinding }))).not.toBe(
+      processingScopeKey(base),
+    );
     expect(processingScopeKey(processingScope('recipient-a', { dataCategoryRefs: ['fixture:b', 'fixture:a'] }))).toBe(
       processingScopeKey(processingScope('recipient-a', { dataCategoryRefs: ['fixture:a', 'fixture:b'] })),
     );
@@ -288,25 +297,17 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
     expect(processingScopeKey(processingScope('recipient-a', { dataCategoryRefs: ['a\u0001b'] }))).not.toBe(
       processingScopeKey(processingScope('recipient-a', { dataCategoryRefs: ['a', 'b'] })),
     );
-    expect(processingScopeKey(processingScope('recipient-a', { recipientRefs: ['x\u0001y'] }))).not.toBe(
-      processingScopeKey(processingScope('recipient-a', { recipientRefs: ['x', 'y'] })),
+    expect(processingScopeKey(processingScope('recipient-a', use('c\u0000d', 'e')))).not.toBe(
+      processingScopeKey(processingScope('recipient-a', use('c', 'd\u0000e'))),
     );
-    expect(processingScopeKey(processingScope('recipient-a', { controllerRef: 'c\u0000d', purposeRef: 'e' }))).not.toBe(
-      processingScopeKey(processingScope('recipient-a', { controllerRef: 'c', purposeRef: 'd\u0000e' })),
-    );
-    expect(processingScopeKey(processingScope('recipient-a', { controllerRef: 'x"],["y', purposeRef: 'z' }))).not.toBe(
-      processingScopeKey(processingScope('recipient-a', { controllerRef: 'x', purposeRef: 'y","z' })),
-    );
-    // The same references in another list order are still the same scope.
-    expect(processingScopeKey(processingScope('recipient-a', { recipientRefs: ['p', 'q'] }))).toBe(
-      processingScopeKey(processingScope('recipient-a', { recipientRefs: ['q', 'p'] })),
+    expect(processingScopeKey(processingScope('recipient-a', use('x"],["y', 'z')))).not.toBe(
+      processingScopeKey(processingScope('recipient-a', use('x', 'y","z'))),
     );
   });
 
   it.each([
-    ['another source record', { subject: otherSource }],
+    ['another binding', { subject: otherBinding }],
     ['another Party target', { subject: partyTarget('party-two') }],
-    ['the same source record in another occurrence', { subject: sameRecordOtherOccurrence }],
   ] as const)('Scenario: a subject locator that is %s is another scope', (_name, change) => {
     const base = processingScope('recipient-a');
     expect(processingScopeKey(processingScope('recipient-a', change))).not.toBe(processingScopeKey(base));
@@ -316,51 +317,34 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
   });
 
   it.effect.each([
-    ['another subject', { subject: otherSource }],
-    ['another Party target', { subject: partyTarget('party-two') }],
+    ['another binding', { subject: otherBinding }],
+    ['another intended use', { intendedUse: otherUse }],
+    ['another intended-use version', { intendedUse: otherUseVersion }],
+    ['another original recipient', { recipient: otherRecipient }],
     ['another catalog purpose', { catalogPurposeRef: FIXTURE_MARKETING_PURPOSE }],
     ['another channel', { channel: 'sms' }],
-  ] as const)(
-    'Scenario: an adapter binding that declares %s is refused as a scope mismatch, ALLOWED or not',
-    ([, change]) =>
-      Effect.gen(function* echoOfAnotherUse() {
-        for (const outcome of ['ALLOWED', 'NOT_ALLOWED'] as const) {
-          const assessment = yield* assess({
-            'recipient-a': privacyAnswersFor(() => processingScope('recipient-a', change), outcome),
-          }).run;
-          expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
-          expect(privacyEvidenceOf(assessment)).toBe('INDETERMINATE');
-        }
-      }),
+    ['another data scope', { dataCategoryRefs: ['fixture:profile'] }],
+  ] as const)('Scenario: an echo that names %s is refused as a scope mismatch, ALLOWED or not', ([, change]) =>
+    Effect.gen(function* echoOfAnotherUse() {
+      for (const outcome of ['ALLOWED', 'NOT_ALLOWED'] as const) {
+        const assessment = yield* assess({
+          'recipient-a': privacyAnswersFor(() => processingScope('recipient-a', change), outcome),
+        }).run;
+        expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
+        expect(privacyEvidenceOf(assessment)).toBe('INDETERMINATE');
+      }
+    }),
   );
 
-  it.effect('Scenario: a Party-target subject is asked, answered and compared like any other exact scope', () =>
+  it.effect('Scenario: no evidence covers a subject Privacy did not bind: a Party target is never ALLOWED', () =>
     Effect.gen(function* partyTargetSubject() {
       const scope = processingScope('recipient-a', { subject: partyTarget('party-one') });
-      const query = queryFor('recipient-a', scope);
       const double = privacyGateDouble({ 'recipient-a': privacyAllowed });
-      const assessment = yield* assessPrivacyEligibility(query).pipe(Effect.provide(double.layer));
-
-      expect(assessmentSummary(assessment)).toEqual({ kind: 'Allowed' });
-      expect(double.queries.map(({ scope: asked }) => asked.subject)).toEqual([partyTarget('party-one')]);
-      expect(assessmentCoversScope(assessment, scope)).toBe(true);
-      // The Party's allowance is never applied to the source record, nor to another Party.
-      expect(assessmentCoversScope(assessment, processingScope('recipient-a'))).toBe(false);
-      expect(
-        assessmentCoversScope(assessment, processingScope('recipient-a', { subject: partyTarget('party-two') })),
-      ).toBe(false);
-      // An answer given for the source record is refused for the Party target.
-      const echoedSource = yield* assessPrivacyEligibility(query).pipe(
-        Effect.provide(
-          privacyGateDouble({
-            'recipient-a': privacyAnswersFor(
-              (asked) => ({ ...asked, subject: processingScope('recipient-a').subject }),
-              'ALLOWED',
-            ),
-          }).layer,
-        ),
+      const assessment = yield* assessPrivacyEligibility(queryFor('recipient-a', scope)).pipe(
+        Effect.provide(double.layer),
       );
-      expect(assessmentSummary(echoedSource)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
+
+      expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
     }),
   );
 
@@ -374,6 +358,10 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
         decode({ ...processingScope('recipient-a'), subject: { address: 'someone@example.test', kind: 'EMAIL' } }),
       ),
     ).toBe(true);
+    // nor the stable setting: the source never declares a controller, activity or purpose version
+    expect(Result.isFailure(decode({ ...processingScope('recipient-a'), controllerRef: 'fixture-controller' }))).toBe(
+      true,
+    );
   });
 });
 
@@ -400,7 +388,17 @@ describe('#1396 Rule: an Auth occurrence has a Privacy scope without any usable 
 });
 
 const sentScope = processingScope('recipient-a');
-const verdictOf = (response: PrivacySourceEligibilityResponse) => eligibilityVerdictOf(response, sentScope);
+const verdictOf = (response: PrivacySourceEligibilityResponse) => eligibilityVerdictOf(response);
+/** What Privacy echoes of the question asked about `sentScope`. */
+const echoOfSent = {
+  facts: {
+    bindingRef: fixtureBindingRef('recipient-a'),
+    channel: sentScope.channel,
+    recipientRef: sentScope.recipient,
+    sourcePurposeRef: sentScope.catalogPurposeRef,
+  },
+  intendedUse: sentScope.intendedUse,
+};
 type OwnerResponse = typeof PrivacySourceEligibilityResponseSchema.Encoded;
 type NotEvaluatedCause = Extract<
   NonNullable<Extract<OwnerResponse, { readonly outcome: 'DENIED' }>['eligibility']>,
@@ -417,16 +415,16 @@ const evidenceDocument = (outcome: 'ALLOWED' | 'INDETERMINATE' | 'NOT_ALLOWED') 
     purposeRef: 'fixture-purpose',
     purposeVersionId: 'fixture-purpose-version-1',
     recipientRefs: ['fixture.communications'],
-    subjectRef: { resourceId: 'fixture-privacy-subject' },
+    subjectRef: { resourceId: fixtureBindingRef('recipient-a') },
   },
   outcome,
-  policyRevisions: [],
+  policyRevisions: [{ policyRef: sentScope.intendedUse.ref, revision: sentScope.intendedUse.version }],
   reasonCodes: [`fixture_${outcome.toLowerCase()}`],
   trustedDecisionTime: '2026-11-19T10:00:00.000Z',
 });
 const EVALUATED_AT = '2026-11-19T10:00:00.000Z';
 const allowedResponse = (outcome: 'ALLOWED' | 'INDETERMINATE' | 'NOT_ALLOWED') =>
-  owner({ evaluatedAt: EVALUATED_AT, evidence: evidenceDocument(outcome), outcome: 'ALLOWED' });
+  owner({ ...echoOfSent, evaluatedAt: EVALUATED_AT, evidence: evidenceDocument(outcome), outcome: 'ALLOWED' });
 const deniedResponse = (reason: 'AUTHORITY_NOT_CURRENT' | 'PROCESSING_NOT_ALLOWED' | 'PROTECTED_MATERIAL') =>
   owner({ evaluatedAt: EVALUATED_AT, outcome: 'DENIED', reason });
 const notEvaluated = (
@@ -441,24 +439,25 @@ const notEvaluated = (
   });
 const evaluatedDenial = (outcome: 'INDETERMINATE' | 'NOT_ALLOWED', evidenceOutcome = outcome) =>
   owner({
-    eligibility: { evidence: evidenceDocument(evidenceOutcome), outcome },
+    eligibility: { ...echoOfSent, evidence: evidenceDocument(evidenceOutcome), outcome },
     evaluatedAt: EVALUATED_AT,
     outcome: 'DENIED',
     reason: 'PROCESSING_NOT_ALLOWED',
   });
 
 describe('#1396 Rule: the Privacy owner public response maps to the three outcomes only on matching owner evidence', () => {
-  it('Scenario: the channel, catalog purpose and subject locator are declared by the adapter and never presented as echoed by Privacy', () => {
+  it("Scenario: the evidence keeps Privacy's echo of the question apart from the scope Privacy resolved", () => {
     const verdict = verdictOf(allowedResponse('ALLOWED'));
     const evidence = ProcessingEligibilityVerdict.$is('Allowed')(verdict) ? verdict.evidence : undefined;
 
-    expect(evidence?.declaredScope).toEqual({
-      basis: 'DECLARED_NOT_ECHOED',
-      catalogPurposeRef: sentScope.catalogPurposeRef,
+    expect(evidence?.echo).toEqual({
+      bindingRef: fixtureBindingRef('recipient-a'),
       channel: sentScope.channel,
-      subject: sentScope.subject,
+      intendedUse: sentScope.intendedUse,
+      recipient: sentScope.recipient,
+      sourcePurposeRef: sentScope.catalogPurposeRef,
     });
-    // What Privacy evaluated holds only what the owner's own response echoed.
+    // The resolved scope is Privacy's own; the source declared none of it.
     expect(Object.keys(evidence?.evaluatedScope ?? {}).toSorted()).toEqual([
       'controllerRef',
       'dataCategoryRefs',
@@ -524,26 +523,27 @@ describe('#1396 Rule: the Privacy owner public response maps to the three outcom
   });
 
   it('Scenario: the owner names why it evaluated nothing, so no context, several contexts and a retired purpose differ', () => {
-    expect(verdictSummary(verdictOf(notEvaluated('NO_CONTEXT')))).toEqual({
-      cause: 'CONTEXT_NOT_SUPPORTED',
-      kind: 'Indeterminate',
-    });
     expect(verdictSummary(verdictOf(notEvaluated('MULTIPLE_CONTEXTS')))).toEqual({
       cause: 'CONTEXT_AMBIGUOUS',
       kind: 'Indeterminate',
     });
-    expect(verdictSummary(verdictOf(notEvaluated('PURPOSE_NOT_CURRENT', 'PROCESSING_NOT_ALLOWED')))).toEqual({
+    expect(verdictSummary(verdictOf(notEvaluated('INTENDED_USE_NOT_CURRENT', 'PROCESSING_NOT_ALLOWED')))).toEqual({
       cause: 'PURPOSE_NOT_CURRENT',
       kind: 'Indeterminate',
     });
-    for (const cause of ['CONTEXT_NOT_CURRENT', 'APPLICABILITY_NOT_CURRENT', 'SUBJECT_NOT_FOUND'] as const) {
+    for (const cause of [
+      'CONTEXT_NOT_CURRENT',
+      'DATA_CATEGORY_OUTSIDE_USE',
+      'RECIPIENT_MISMATCH',
+      'SUBJECT_NOT_FOUND',
+    ] as const) {
       expect(verdictSummary(verdictOf(notEvaluated(cause)))).toEqual({
         cause: 'CONTEXT_NOT_SUPPORTED',
         kind: 'Indeterminate',
       });
     }
     // None of them is a prohibition, and an absent or retired purpose is not reported as missing evidence.
-    expect(JSON.stringify(verdictOf(notEvaluated('PURPOSE_NOT_CURRENT', 'PROCESSING_NOT_ALLOWED')))).not.toContain(
+    expect(JSON.stringify(verdictOf(notEvaluated('INTENDED_USE_NOT_CURRENT', 'PROCESSING_NOT_ALLOWED')))).not.toContain(
       'EVIDENCE_MISSING',
     );
   });
@@ -554,7 +554,7 @@ describe('#1396 Rule: the Privacy owner public response maps to the three outcom
         'recipient-a': privacyVerdict(verdictOf(notEvaluated('MULTIPLE_CONTEXTS'))),
       }).run;
       const retired = yield* assess({
-        'recipient-a': privacyVerdict(verdictOf(notEvaluated('PURPOSE_NOT_CURRENT', 'PROCESSING_NOT_ALLOWED'))),
+        'recipient-a': privacyVerdict(verdictOf(notEvaluated('INTENDED_USE_NOT_CURRENT', 'PROCESSING_NOT_ALLOWED'))),
       }).run;
 
       expect(privacySuppressionReasons(ambiguous)).toEqual([
@@ -573,10 +573,11 @@ describe('#1396 Rule: the Privacy owner public response maps to the three outcom
       Effect.gen(function* foreignEvidence() {
         const document = evidenceDocument('ALLOWED');
         const foreign = owner({
+          ...echoOfSent,
           evaluatedAt: EVALUATED_AT,
           evidence: {
             ...document,
-            evaluatedScope: { ...document.evaluatedScope, controllerRef: 'fixture-other-controller' },
+            evaluatedScope: { ...document.evaluatedScope, subjectRef: { resourceId: 'fixture-another-subject' } },
           },
           outcome: 'ALLOWED',
         });

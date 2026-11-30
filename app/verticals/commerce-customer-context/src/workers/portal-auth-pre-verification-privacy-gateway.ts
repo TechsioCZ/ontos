@@ -1,5 +1,6 @@
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
+import type { BindPreVerificationSubjectResultSchema } from '@app/privacy/actions/bind-pre-verification-subject';
 import { BindPreVerificationSubjectPayloadSchema } from '@app/privacy/api/bind-pre-verification-subject-action';
 import { executeBindPreVerificationSubjectWithAuthorization } from '@app/privacy/api/bind-pre-verification-subject-action/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
@@ -38,12 +39,16 @@ const configuration = Config.schema(GatewayHttpUrlSchema, PORTAL_AUTH_COMMUNICAT
  *
  * Privacy's final answer that binds nothing (its published refusal, a refused payload, a conflicting replay) is final: the
  * request is still submitted and Communications stops it for lack of a binding. An unreachable Privacy stays retryable.
+ * A binding is returned so the worker can submit Privacy's references with the request (#1752).
  */
 export interface PortalAuthPreVerificationPrivacyGatewayService {
   readonly bind: (
     request: CommunicationRequestEncoded,
     context: OutboxWorkerHandlerContext,
-  ) => Effect.Effect<void, SubmitPortalAuthCommunicationRequestRejected>;
+  ) => Effect.Effect<
+    Option.Option<typeof BindPreVerificationSubjectResultSchema.Type>,
+    SubmitPortalAuthCommunicationRequestRejected
+  >;
 }
 
 export class PortalAuthPreVerificationPrivacyGateway extends Context.Service<
@@ -121,14 +126,14 @@ const makeGateway = (
   bind: (request, context) =>
     Option.match(preVerificationBindPayloadOfRequest(request), {
       // a request that names no Portal Auth account has no subject to bind
-      onNone: () => Effect.void,
+      onNone: () => Effect.succeedNone,
       onSome: (payload) =>
         bindPreVerificationSubjectBy(registeredWorkloadTransport(baseUrl, crypto, context).bind)(payload).pipe(
-          Effect.asVoid,
+          Effect.asSome,
           // a final Privacy answer binds nothing: the request still goes on and Communications stops it unbound
           Effect.catchIf(
             (failure) => failure.reason !== 'PRIVACY_UNAVAILABLE',
-            () => Effect.void,
+            () => Effect.succeedNone,
           ),
           Effect.mapError(privacyUnavailable),
         ),

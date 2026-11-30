@@ -5,7 +5,7 @@ import { unavailableDocumentLinkOwnerLayer } from '../domain/documents/document-
 import { unavailableMessageHandoffLayer } from '../domain/handoff/message-handoff.ts';
 import { productionCatalogLayer } from '../domain/intake/message-type-catalog.ts';
 import { notEstablishedRecipientLanguageLayer } from '../domain/intake/recipient-language.ts';
-import { undeclaredProcessingScopeLayer } from '../domain/intake/scope-declaration.ts';
+import { sourceDeclaredProcessingScopeLayer } from '../domain/intake/scope-declaration.ts';
 import { unavailableAntiResurrectionProtectionsLayer } from '../domain/retention/anti-resurrection-protections.ts';
 import {
   portalAuthOwnerPortsOver,
@@ -40,8 +40,8 @@ export interface CommunicationsOwnerTransports {
  * - no owner publishes a trusted recipient language, so none is established and the default `cs` applies;
  * - Portal Auth, the sole source owner of the approved types, states the current occurrence and recipient endpoint through its
  *   published Read; a source with no adapter is an unavailable owner;
- * - no producer declares a Privacy scope (#1396 J: the source producer declares it, and no approved contract field carries it yet),
- *   so a recipient has no scope and is stopped as an unresolved Privacy context;
+ * - a Privacy scope is only what the source published on the recipient (#1752: intended use and subject locator); without
+ *   it a recipient has no scope and is stopped as an unresolved Privacy context;
  * - Core Media publishes Current and download Reads, but admits only the caller `catalog`, and no document owner publishes the
  *   resolution of its document to a Media Asset or the approval of its disclosure, so every document question is unavailable;
  * - Privacy publishes no protection store for Communications yet, so every Anti-Resurrection question is unavailable and the
@@ -52,7 +52,7 @@ export const communicationsOwnerPortsOver = (transports: CommunicationsOwnerTran
     productionCatalogLayer,
     notEstablishedRecipientLanguageLayer,
     portalAuthOwnerPortsOver({ checkTimeout: GATE_CHECK_TIMEOUT }, transports.portalAuth),
-    undeclaredProcessingScopeLayer,
+    sourceDeclaredProcessingScopeLayer,
     privacyProcessingEligibilityGateOver({ checkTimeout: GATE_CHECK_TIMEOUT }, transports.privacy),
     unavailableDocumentLinkOwnerLayer,
     unavailableAntiResurrectionProtectionsLayer,

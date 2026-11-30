@@ -1,14 +1,14 @@
+import { CommunicationRecipientPrivacySchema } from '@app/communications-contracts/communication-request';
+import type { CommunicationRecipientPrivacy } from '@app/communications-contracts/communication-request';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
 import { CommunicationOutcome } from '../../src/domain/catalog/decision.ts';
 import type { TransactionalMessageType } from '../../src/domain/catalog/message-type.ts';
 import { decideRequest } from '../../src/domain/intake/decide-request.ts';
-import { ProcessingScopeDeclaration } from '../../src/domain/intake/scope-declaration.ts';
-import type { ProcessingEligibilityGate } from '../../src/domain/privacy/eligibility-gate.ts';
 import { communicationsOwnerPortsOver } from '../../src/composition/owner-ports.ts';
 import { actionOwnerCall, underOwnerCall } from '../../src/integrations/owner-call.ts';
 import { withSoleRecipientReading } from '../../src/integrations/owner-reading.ts';
@@ -16,10 +16,10 @@ import type { PortalAuthOwnerTransport } from '../../src/integrations/portal-aut
 import type { PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
 import { makeInMemoryResendPort } from '../support/in-memory-resend-port.ts';
 import { makeInMemoryTemplatePort } from '../support/in-memory-template-port.ts';
-import { communicationRequest, privacyOwnerDouble } from '../support/intake-fixtures.ts';
+import { communicationRequest } from '../support/intake-fixtures.ts';
 import { baseIdentity, makeInMemoryLanguagePolicyPort, seedLanguages } from '../support/language-fixtures.ts';
 import { FIXTURE_TENANT_ID } from './support/catalog-fixtures.ts';
-import { privacyAllowed, processingScope } from './support/privacy-fixtures.ts';
+import { FIXTURE_RESOLVED_SCOPE } from './support/privacy-fixtures.ts';
 import { binding } from './support/recipient-fixtures.ts';
 
 /**
@@ -74,11 +74,34 @@ const authBinding = () =>
     },
   });
 
+const BINDING = '30000000-0000-4000-8000-0000000000b7';
+
+/** A labelled Privacy double ON THE WIRE: it allows exactly the question it was asked and echoes it. */
+const allowing = ({ request }: Parameters<PrivacyOwnerTransport>[0]) => {
+  const { consumerModuleId: _consumer, intendedUse, ...facts } = request;
+  return {
+    evaluatedAt: '2026-11-19T10:00:00.000Z',
+    evidence: {
+      authoritativeReferences: [],
+      evaluatedScope: { ...FIXTURE_RESOLVED_SCOPE, subjectRef: { resourceId: request.bindingRef } },
+      outcome: 'ALLOWED',
+      policyRevisions: [{ policyRef: intendedUse.ref, revision: intendedUse.version }],
+      reasonCodes: ['fixture_allowed'],
+      trustedDecisionTime: '2026-11-19T10:00:00.000Z',
+    },
+    facts,
+    intendedUse,
+    outcome: 'ALLOWED',
+  };
+};
+
+interface SourceReferences {
+  readonly privacy: CommunicationRecipientPrivacy;
+  readonly respond: typeof allowing;
+}
+
 /** The REAL production ports over scripted transports, deciding one Portal Auth request of the given approved type. */
-const decide = (
-  type: TransactionalMessageType,
-  producer?: Layer.Layer<ProcessingScopeDeclaration | ProcessingEligibilityGate>,
-) =>
+const decide = (type: TransactionalMessageType, references?: SourceReferences) =>
   Effect.gen(function* decideOnProduction() {
     const authAsked: unknown[] = [];
     const privacyAsked: unknown[] = [];
@@ -90,26 +113,32 @@ const decide = (
     const privacy: PrivacyOwnerTransport = (question) =>
       Effect.sync(() => {
         privacyAsked.push(question);
-      }).pipe(Effect.andThen(Effect.fail(new Error('a scripted Privacy transport answers nothing'))));
+      }).pipe(
+        Effect.andThen(
+          references === undefined
+            ? Effect.fail(new Error('a scripted Privacy transport answers nothing'))
+            : Effect.sync(() => references.respond(question)),
+        ),
+      );
     const templates = makeInMemoryTemplatePort();
     yield* seedLanguages(templates.port, ['cs', 'en'], { ...baseIdentity, messageType: type.typeId });
-    const request = communicationRequest({
+    const bare = communicationRequest({
       bindings: [authBinding()],
       occurrenceId: ISSUANCE,
       purpose: type.purpose,
       sourceModule: type.sourceOwner,
     });
+    const [account] = bare.originalRecipients;
+    const request =
+      references === undefined
+        ? bare
+        : { ...bare, originalRecipients: [{ ...account, privacy: references.privacy }] as const };
     const plan = yield* decideRequest(request, {
       policies: makeInMemoryLanguagePolicyPort().port,
       resend: makeInMemoryResendPort().port,
       templates: templates.port,
     }).pipe(
-      // a case that names a producer double replaces exactly the scope declaration and the Privacy gate, and nothing else
-      Effect.provide(
-        producer === undefined
-          ? communicationsOwnerPortsOver({ portalAuth, privacy })
-          : Layer.merge(communicationsOwnerPortsOver({ portalAuth, privacy }), producer),
-      ),
+      Effect.provide(communicationsOwnerPortsOver({ portalAuth, privacy })),
       underOwnerCall(ownerCall),
       // exactly as the intake Action runs the decision: one reading about the recipient the request names
       withSoleRecipientReading(request.originalRecipients.map(({ recipientRef }) => recipientRef)),
@@ -137,7 +166,7 @@ describe('An ACTIVE type is decided by the real production owner ports (T1-01)',
         expect(plan.intents).toHaveLength(1);
         // ONE ask of Auth's published Read answered both the occurrence and the recipient (#1632)
         expect(authAsked).toEqual([{ issuanceRef: ISSUANCE, recipientSubjectId: ACCOUNT }]);
-        // no producer declares a Privacy scope yet (#1396 J), so Privacy is never asked about a guess and nothing reaches handoff
+        // the request carries no Privacy references, so Privacy is never asked about a guess and nothing reaches handoff
         expect(privacyAsked).toHaveLength(0);
         expect(plan.intents[0]).toMatchObject({
           reason: Option.some('PRIVACY_CONTEXT_AMBIGUOUS'),
@@ -147,19 +176,27 @@ describe('An ACTIVE type is decided by the real production owner ports (T1-01)',
   );
 
   it.effect.each(activeTypes.map((type) => [type.typeId, type] as const))(
-    '%s reaches the handoff stop once a producer declares its Privacy scope (labelled producer double)',
+    '%s is asked of Privacy and reaches the handoff stop from the references the source published (#1752)',
     ([, type]) =>
       Effect.gen(function* decidedUpToHandoff() {
-        const declared = Layer.succeed(ProcessingScopeDeclaration, {
-          declare: ({ binding: original, type: declaringType }) =>
-            Effect.succeed(
-              processingScope(original.recipientRef.resourceId, {
-                catalogPurposeRef: Option.getOrThrow(Option.fromNullishOr(declaringType.privacyPurposeRefs[0])),
-              }),
-            ),
+        const published = Schema.decodeSync(CommunicationRecipientPrivacySchema)({
+          intendedUse: { ref: 'fictional-policy:auth', version: 'fictional-r1' },
+          subject: { bindingRef: BINDING, kind: 'PRIVACY_BINDING' },
         });
-        const double = privacyOwnerDouble({ [ACCOUNT]: privacyAllowed });
-        const { plan } = yield* decide(type, Layer.mergeAll(declared, double.layer));
+        const { plan, privacyAsked } = yield* decide(type, { privacy: published, respond: allowing });
+        // the production declaration put exactly the source's references and the message facts to Privacy
+        expect(privacyAsked).toEqual([
+          expect.objectContaining({
+            request: {
+              bindingRef: BINDING,
+              channel: 'email',
+              consumerModuleId: 'communications.core',
+              intendedUse: published.intendedUse,
+              recipientRef: authBinding().recipientRef,
+              sourcePurposeRef: type.privacyPurposeRefs[0],
+            },
+          }),
+        ]);
         expect(plan.intents.map(({ status }) => status)).toEqual(['PENDING_HANDOFF']);
         expect(plan.intents[0]?.endpoint).toSatisfy(Option.isSome);
         // the stored endpoint is the contact reference and the mask Auth stated; no address is a field of the plan
@@ -168,7 +205,10 @@ describe('An ACTIVE type is decided by the real production owner ports (T1-01)',
           'contactRef',
           'mask',
         ]);
-        expect(double.queries).toHaveLength(1);
+        expect(Option.getOrThrow(plan.intents[0]?.scope ?? Option.none())).toMatchObject({
+          intendedUse: published.intendedUse,
+          subject: { bindingRef: BINDING, kind: 'PRIVACY_BINDING' },
+        });
       }),
   );
 });

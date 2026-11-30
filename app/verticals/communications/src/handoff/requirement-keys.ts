@@ -72,23 +72,6 @@ export const OWNER_ASKS = {
       schemaVersion: '1',
     },
   },
-  /** Privacy's Current eligibility of an exact source record or Party target. */
-  PRIVACY_SOURCE_PROCESSING: {
-    condition: 'communications.core.condition.current-source-processing',
-    evidence: ['communications.core.evidence.privacy.current-source-processing-eligibility'],
-    keys: {
-      [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]:
-        'communications.core.requirement.prepare-handoff-privacy-source-processing',
-      [OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE]:
-        'communications.core.requirement.reconcile-evidence-privacy-source-processing',
-      [OWNER_ASK_CONSUMERS.SUBMIT]: 'communications.core.requirement.submit-privacy-source-processing',
-    },
-    provider: {
-      entrypointKey: 'privacy.core.api.source-processing-eligibility',
-      moduleId: 'privacy.core',
-      schemaVersion: '1',
-    },
-  },
 } as const;
 
 export type OwnerAsk = keyof typeof OWNER_ASKS;

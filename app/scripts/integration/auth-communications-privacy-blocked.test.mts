@@ -45,8 +45,9 @@ import type { AuthWorld } from './support/auth-communications-world.spec.mts';
  * eligibility bodies over Privacy's own table in native PostgreSQL as the runtime role (row-level security on, Tenant-wide
  * with no Legal Entity, exactly as the Portal Auth realm), the PRODUCTION owner ports of Communications (Portal Auth source
  * authority and recipient gate, Privacy gate), its intake, decision, intents and handoff step.
- * Labelled stubs that remain: the producer's Privacy-scope declaration (production declares none: open owner gate #1396 J), the
- * Messaging Adapter (step 22), the in-process transport to Auth's Read and to the public Action. What is NOT run: the HTTP
+ * The scope declaration is the production one, from the references the source worker publishes (#1752).
+ * Labelled stubs that remain: the Messaging Adapter (step 22), the in-process transport to Auth's Read and to the public
+ * Action. What is NOT run: the HTTP
  * gateway, the access gate and SpiceDB (each transport calls the owner body the governed entrypoint runs after authorization),
  * and D1 (the production principal Auth would call Privacy under). The Privacy POLICY values and the copy are FICTIONAL: no
  * Privacy purpose, controller, scope or legal basis has been approved for any Auth flow.
@@ -193,6 +194,26 @@ describe('#1406 D.8 positive end-to-end against the REAL Privacy owner contract 
           ({ headline }) => headline.reasonCodes,
         );
         expect(reasons).toContain('PRIVACY_NOT_ALLOWED');
+      }).pipe(Effect.scoped, Effect.provide(services)),
+  );
+
+  it.live(
+    'a newer Privacy policy revision stops the queued message: its stored intended-use version is no longer current',
+    () =>
+      Effect.gen(function* movedOn() {
+        const { world } = yield* realPrivacyWorld(true);
+        const realm = yield* makePostgresRealm(world, 'reset');
+        yield* signUp(realm);
+        yield* requestReset(realm);
+        const intentId = yield* onlyIntentOf(world, RESET);
+        yield* world.movePrivacyPoliciesTo('fictional-r2');
+        expect((yield* handoffOf(world, intentId)).kind).toBe('STOPPED');
+        expect(world.mailbox.filter(({ flow }) => flow === RESET)).toHaveLength(0);
+        const reasons = (yield* (yield* historyReads(world)).list()).items.flatMap(
+          ({ headline }) => headline.reasonCodes,
+        );
+        expect(reasons).toContain('PRIVACY_INDETERMINATE');
+        expect(reasons).not.toContain('PRIVACY_NOT_ALLOWED');
       }).pipe(Effect.scoped, Effect.provide(services)),
   );
 
