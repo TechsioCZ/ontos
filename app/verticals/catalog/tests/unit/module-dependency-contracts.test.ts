@@ -4,6 +4,7 @@ import { catalogManifest } from '../../vertical.manifest.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { removeProductManufacturerAction } from '../../src/actions/remove-product-manufacturer.action.ts';
 import { setVariantLocalizedFactsAction } from '../../src/actions/set-variant-localized-facts.action.ts';
+import { assortmentCategoryExistenceV1Read } from '../../src/api/assortment-category-existence-v1.read.ts';
 import { assortmentProductClassificationBatchV1Read } from '../../src/api/assortment-product-classification-batch-v1.read.ts';
 import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
 import { createProductRecoveryRead } from '../../src/api/create-product-recovery.read.ts';
@@ -72,6 +73,7 @@ describe('Catalog owner-authored dependency contracts', () => {
         'assortmentProductClassificationBatchV1.execute',
         assortmentProductClassificationBatchV1Read,
       ],
+      ['assortment-category-existence-v1', 'assortmentCategoryExistenceV1.execute', assortmentCategoryExistenceV1Read],
     ] as const) {
       expect(safe.operationContracts).toContainEqual({
         apiKey: `commerce.catalog.${apiKey}`,
@@ -138,7 +140,7 @@ describe('Catalog owner-authored dependency contracts', () => {
   it('validates all actual consumer registrations and publishes only safe own provider claims', () => {
     const safe = extractVerticalRuntimeSafeDescriptors(catalogRegistration);
     expect(safe.requirements).toEqual(catalogManifest.requirements);
-    expect(safe.operationContracts).toHaveLength(38);
+    expect(safe.operationContracts).toHaveLength(39);
     expect(safe.operationContracts).toEqual(
       expect.arrayContaining(
         [

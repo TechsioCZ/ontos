@@ -41,7 +41,12 @@ import { assortmentConfigurationReadSourceForScope } from '../../src/services/go
 import { assortmentRegistration } from '../../vertical.registration.ts';
 import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import type { GuestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
-import { relayingScope, selectorOwnerNetwork } from '../support/selector-owner-network.ts';
+import {
+  categoryReadPath,
+  delegationPath,
+  relayingScope,
+  selectorOwnerNetwork,
+} from '../support/selector-owner-network.ts';
 import type { SelectorOwnerWorld } from '../support/selector-owner-network.ts';
 import { ownerWorld, visibilityContext } from '../support/storefront-visibility-owners.ts';
 
@@ -168,17 +173,17 @@ const policyTenant = Effect.fn('PolicyActionsTest.policyTenant')(function* polic
 const productId = () => Schema.decodeSync(StorefrontVisibilityProductIdSchema)(randomUUID());
 
 /** What anonymous browsing of this seller answers about single Products, through the runtime role. */
-const anonymousShop = Effect.fn('PolicyActionsTest.anonymousShop')(function* anonymousShop(seller: {
-  readonly legalEntityId: string;
-  readonly tenantId: string;
-}) {
+const anonymousShop = Effect.fn('PolicyActionsTest.anonymousShop')(function* anonymousShop(
+  seller: { readonly legalEntityId: string; readonly tenantId: string },
+  catalog = ownerWorld(),
+) {
   const { runtime } = yield* testDatabaseClients;
   const visitor = guestVisibilityFixture(
     { runtime: yield* makeTestDatabaseFromClient(runtime, coreRelations) },
     { legalEntityId: seller.legalEntityId, tenantId: seller.tenantId },
   );
   const visibility = (id: StorefrontVisibilityProductId) =>
-    runStorefrontProductVisibility({ productId: id }, visibilityContext(visitor, { world: () => ownerWorld() })).pipe(
+    runStorefrontProductVisibility({ productId: id }, visibilityContext(visitor, { world: () => catalog })).pipe(
       Effect.map(({ result }) => result.outcome),
     );
   return { visibility, visitor };
@@ -573,6 +578,63 @@ it.live('hides one Product only when Catalog proves it, and asks no owner again 
         .pipe(Effect.provideContext(context));
       expect(yield* both).toEqual(['DISCLOSABLE', 'DISCLOSABLE']);
       expect(network.calls).toHaveLength(calls);
+    }),
+  ).pipe(Effect.provide(nodeCryptoLayer)),
+);
+
+it.live('hides one Category only when Catalog proves it', () =>
+  Effect.scoped(
+    Effect.gen(function* hideOneCategory() {
+      const { fixture, ref, request, rulePayload, under } = yield* policyTenant();
+      const { bindShopWide: bind, context, runtime } = yield* under(yield* deployedOwnerOverlayOf);
+      const outside = productId();
+      const inside = productId();
+      const categoryId = randomUUID();
+      const missing = randomUUID();
+      const network = selectorOwnerNetwork(() => ({ absent: new Set([missing]), tenantId: fixture.tenantId }));
+      const createRule = <Payload>(payload: Payload) => {
+        const { principal, transport } = request(false);
+        return network.over(
+          runtime
+            .runAction({ payload, principal: relayingScope(principal), registration: createRuleAction, transport })
+            .pipe(Effect.provideContext(context)),
+        );
+      };
+      const hide = (id: string) => ({
+        ...rulePayload('DENY', `actions.${randomUUID()}`),
+        selector: { categoryRef: ref('commerce.catalog', 'commerce.catalog.product-category', id), kind: 'CATEGORY' },
+      });
+      const { visibility, visitor } = yield* anonymousShop(
+        fixture,
+        ownerWorld({ products: new Map([[inside, [categoryId]]]) }),
+      );
+      const both = Effect.all([visibility(outside), visibility(inside)], { concurrency: 1 });
+      const allow = yield* createRule(rulePayload('ALLOW', `actions.${randomUUID()}`));
+      yield* bind(allow.initialRuleRevisionRef);
+
+      const stored = yield* storedPolicyRows(fixture.tenantId);
+      expect(Schema.is(ActionPermissionDenied)(yield* createRule(hide(missing)).pipe(Effect.flip))).toBe(true);
+      expect(yield* storedPolicyRows(fixture.tenantId)).toEqual(stored);
+
+      const deny = yield* createRule(hide(categoryId));
+      const denyBinding = yield* bind(deny.initialRuleRevisionRef);
+      expect(yield* both).toEqual(['DISCLOSABLE', 'NOT_DISCLOSABLE']);
+      const proof = [delegationPath, categoryReadPath];
+      expect(network.calls.map(({ path }) => path)).toEqual([...proof, ...proof]);
+
+      yield* runtime
+        .runAction({
+          ...request(true),
+          payload: {
+            ...attribution,
+            applicabilityBindingRef: denyBinding.applicabilityBindingRef,
+            effectiveAt: '2020-02-01T00:00:00.000Z',
+            expectedBasisFingerprint: yield* basisOf(visitor, denyBinding.applicabilityBindingRef),
+          },
+          registration: endApplicabilityBindingAction,
+        })
+        .pipe(Effect.provideContext(context));
+      expect(yield* both).toEqual(['DISCLOSABLE', 'DISCLOSABLE']);
     }),
   ).pipe(Effect.provide(nodeCryptoLayer)),
 );

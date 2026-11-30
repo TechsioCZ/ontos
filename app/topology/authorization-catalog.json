@@ -1130,6 +1130,38 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.catalog.assortment-category-existence-v1.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "product-category",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.assortment-category-existence-v1",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "assortment"
+            ],
+            "subject": "rights"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.catalog.assortment-product-classification-batch-v1.read",
             "kind": "read",
             "modes": [

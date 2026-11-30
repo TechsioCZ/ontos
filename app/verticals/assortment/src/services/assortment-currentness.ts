@@ -35,7 +35,7 @@ export const AssortmentBindingReachSchema = Schema.Literals(['OTHER', 'SHOP_WIDE
 export type AssortmentBindingReach = typeof AssortmentBindingReachSchema.Type;
 
 /** The one record a Rule selector names in another owner, whose existence that owner has to prove. */
-export const AssortmentSelectorTargetKindSchema = Schema.Literals(['PRODUCT']);
+export const AssortmentSelectorTargetKindSchema = Schema.Literals(['CATEGORY', 'PRODUCT']);
 export type AssortmentSelectorTarget = Readonly<{
   readonly kind: typeof AssortmentSelectorTargetKindSchema.Type;
   readonly targetId: string;
@@ -405,8 +405,8 @@ const provenWhen = (proven: boolean): AssortmentAuthorizationCurrentResult =>
 const selectorTargetKind = Schema.decodeUnknownOption(AssortmentSelectorTargetKindSchema);
 
 /**
- * Whether a proposed Rule meaning can be published. `ALL` needs nothing outside Assortment; a Product selector needs
- * its owner to say that the target exists, so that a mistyped `DENY` cannot succeed and hide nothing.
+ * Whether a proposed Rule meaning can be published. `ALL` needs nothing outside Assortment; a Product or Category
+ * selector needs Catalog to say that the target exists, so that a mistyped `DENY` cannot succeed and hide nothing.
  */
 const proposedMeaning = (
   scope: OperationalScope,

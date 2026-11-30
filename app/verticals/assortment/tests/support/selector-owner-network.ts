@@ -1,4 +1,8 @@
 import {
+  AssortmentCategoryExistenceV1RequestSchema,
+  AssortmentCategoryExistenceV1ResponseSchema,
+} from '@app/catalog/api/assortment-category-existence-v1';
+import {
   AssortmentProductClassificationBatchV1RequestSchema,
   AssortmentProductClassificationBatchV1ResponseSchema,
 } from '@app/catalog/api/assortment-product-classification-batch-v1';
@@ -11,6 +15,7 @@ const compositionRevision = 'a'.repeat(64);
 const observedAt = '2026-09-28T09:00:00.000Z';
 export const delegationPath = '/shell-super-app-api/auth/delegated/gateway-context';
 export const productReadPath = '/catalog-api/reads/assortment-product-classification-batch-v1';
+export const categoryReadPath = '/catalog-api/reads/assortment-category-existence-v1';
 export const staffAssertion = 'staff-source-assertion';
 
 const configuration = ConfigProvider.fromEnvRecord({
@@ -28,8 +33,8 @@ export const relayingScope = <Principal extends TrustedPrincipalContext>(princip
 /** What Shell and Catalog answer. A test may change it between calls; every Catalog record exists unless named. */
 export interface SelectorOwnerWorld {
   readonly absent?: ReadonlySet<string>;
-  /** The Tenant and Product the answer names, when it must differ from the ones asked. */
-  readonly answersFor?: { readonly productId?: string; readonly tenantId?: string };
+  /** The record and Tenant the answer names, when they must differ from the ones asked. */
+  readonly answersFor?: { readonly id?: string; readonly tenantId?: string };
   readonly catalog?: 'ANSWERS' | 'DOWN' | 'FORBIDDEN' | 'SILENT';
   readonly delegation?: 'ISSUES' | 'REFUSES';
   readonly tenantId: string;
@@ -51,7 +56,7 @@ const productAnswer = (world: SelectorOwnerWorld, body: Schema.Json): Response =
   const products = request.productIds.map((asked) => {
     const productRef = {
       moduleId: 'commerce.catalog',
-      resourceId: world.answersFor?.productId ?? asked,
+      resourceId: world.answersFor?.id ?? asked,
       resourceType: 'commerce.catalog.product',
       tenantId: world.answersFor?.tenantId ?? world.tenantId,
     };
@@ -83,6 +88,21 @@ const productAnswer = (world: SelectorOwnerWorld, body: Schema.Json): Response =
   return Response.json(answer);
 };
 
+const categoryAnswer = (world: SelectorOwnerWorld, body: Schema.Json): Response => {
+  const { categoryId } = Schema.decodeUnknownSync(AssortmentCategoryExistenceV1RequestSchema)(body);
+  const answer = {
+    categoryRef: {
+      moduleId: 'commerce.catalog',
+      resourceId: world.answersFor?.id ?? categoryId,
+      resourceType: 'commerce.catalog.product-category',
+      tenantId: world.answersFor?.tenantId ?? world.tenantId,
+    },
+    status: world.absent?.has(categoryId) === true ? 'NOT_FOUND' : 'EXISTS',
+  };
+  Schema.decodeUnknownSync(AssortmentCategoryExistenceV1ResponseSchema)(answer);
+  return Response.json(answer);
+};
+
 const answerTo = (world: SelectorOwnerWorld, path: string, body: Schema.Json): Response => {
   if (path === delegationPath) {
     return world.delegation === 'REFUSES'
@@ -94,10 +114,16 @@ const answerTo = (world: SelectorOwnerWorld, path: string, body: Schema.Json): R
           token: 'destination-assertion',
         });
   }
-  if (world.catalog === 'FORBIDDEN') {
-    return problem('AssortmentProductClassificationBatchV1ForbiddenProblem', 403);
+  const forbidden = world.catalog === 'FORBIDDEN';
+  if (path === productReadPath) {
+    return forbidden
+      ? problem('AssortmentProductClassificationBatchV1ForbiddenProblem', 403)
+      : productAnswer(world, body);
   }
-  return path === productReadPath ? productAnswer(world, body) : new Response(null, { status: 404 });
+  if (path === categoryReadPath) {
+    return forbidden ? problem('AssortmentCategoryExistenceV1ForbiddenProblem', 403) : categoryAnswer(world, body);
+  }
+  return new Response(null, { status: 404 });
 };
 
 export interface SelectorOwnerCall {
