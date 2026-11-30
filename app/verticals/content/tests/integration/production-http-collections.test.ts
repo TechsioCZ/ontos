@@ -119,6 +119,43 @@ describe('banners, collections and navigation links over the production HTTP ass
   );
 
   it.live(
+    '1455-R8 answers every requester the same entries in the written order, and takes nothing about a visitor',
+    () =>
+      Effect.gen(function* sameForEveryone() {
+        const content = yield* collectionsTenant();
+        const { askPublished, editor, product, publishedVariant, select, storefront } = content;
+        const collection = yield* publishedVariant('COLLECTION', {
+          blocks: ['c', 'a', 'b'].map((blockId) => item(blockId, blockId, toProduct(product()))),
+          title: 'Chosen by hand',
+        });
+        yield* select(collection, { useKey: 'picks' });
+        const asked = { context: {}, language: 'cs', use: { useKey: 'picks' } };
+
+        const asStorefront = yield* askPublished(asked, storefront);
+        const asEditor = yield* askPublished(asked, editor);
+        const again = yield* askPublished(asked, storefront);
+
+        expect(asStorefront.status, asStorefront.text).toBe(200);
+        expect(asStorefront.body).toMatchObject({ blocks: [{ blockId: 'c' }, { blockId: 'a' }, { blockId: 'b' }] });
+        expect([asEditor.text, again.text]).toEqual([asStorefront.text, asStorefront.text]);
+
+        // Nothing that would tell one visitor from another is taken, wherever it is put.
+        const targeted = [
+          { ...asked, visitorId: 'visitor-1' },
+          { ...asked, segment: 'wholesale' },
+          { ...asked, context: { experiment: 'B' } },
+          { ...asked, use: { discountCode: 'SPRING', useKey: 'picks' } },
+        ];
+        for (const input of targeted) {
+          const refused = yield* askPublished(input, storefront);
+          expect(refused.status, refused.text).toBe(400);
+          expect(refused.text).not.toContain('Chosen by hand');
+        }
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
     '1455-S01/R2 keeps the words of a banner with its typed targets, and owns no address of them',
     () =>
       Effect.gen(function* typedTargets() {
