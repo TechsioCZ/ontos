@@ -390,3 +390,34 @@ Removing the binding entry also stops the client, but only after a deployment. I
 the key to direct API use.
 
 For a leaked secret, revoke the key first, then rotate.
+
+## Delegating a signed-in customer between owners
+
+Off by default ([ADR-0034](../adr/0034-delegation-for-signed-in-shop-customers.md)). **Do not
+configure it yet:** no customer operation uses it, and one destination operation still has to be
+settled. When it is, each Tenant needs all of the following; each missing part fails closed.
+
+1. **A revalidation Principal:** a new service Principal with one managed API key. It exists only for
+   this: give it no workload binding, role or other grant, and never enrol its key as a module
+   credential. Nobody needs to keep the key secret value. Disabling the key stops the Tenant's
+   delegations.
+2. **Shell,** in `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants`, one entry for each destination
+   (`commerce-customer-context`, `party-registry`):
+
+   ```json
+   {
+     "operation": "delegation-revalidate",
+     "receivingAudience": "commerce-customer-context",
+     "targetAudience": "<destination>",
+     "targetAuthenticationNamespaceId": "ontos.commerce.portal.better-auth.v1",
+     "tenantId": "<tenant id>",
+     "workloadAuthenticationNamespaceId": "ontos.staff.better-auth.v1",
+     "workloadPrincipalId": "<revalidation Principal id>"
+   }
+   ```
+
+3. **Customer Context,** one entry of `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS.grants` for the
+   same Principal, so the realm answers it.
+4. The storefront keeps its `gateway-context` grant with `targetAudience: "privacy"`.
+
+Removing a `delegation-revalidate` grant (a deployment change) turns the delegation off.

@@ -243,7 +243,8 @@ all stop the next request. Individual access tokens are not revocable; their cre
 
 The full recheck applies to the exchange that presents the access token. A later owner-to-owner hop
 relays the single-use delegated assertion and rechecks the credential only, as for any API-key
-subject.
+subject. A relayed customer is different: see
+[Delegating a signed-in customer](#delegating-a-signed-in-customer).
 
 ## Request admission
 
@@ -387,13 +388,40 @@ Shell admits a customer to a company only while the customer holds access there.
 binding through the owner's Action ends that access, so the next answer is the 403, not an empty
 list.
 
-### Owner calls that cross a second boundary
+### Delegating a signed-in customer
+
+_Implemented in Shell, dormant_ ([ADR-0034](../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md)).
+No owner operation uses it yet and no deployment grants it.
 
 An owner that calls another owner while serving a customer relays the customer assertion through
-delegation. Shell revalidates only its own sessions and API keys there
-(`gateway-delegation-authentication.service.ts:169`), so a Commerce session is refused. Any
-operation needing such a hop is blocked until delegation can revalidate a registered external
-session with its authentication owner.
+`POST /auth/delegated/gateway-context`. For a Commerce-namespace session subject, `Assertion` only,
+Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this order:
+
+1. The caller's own version 2 assertion with no `act`, `authMethod: session`, a Commerce session
+   reference, no impersonator, `legalEntityId` and `trustedStorefrontId`, and `legalEntityScope:
+   "subject"`.
+2. A reviewed pair: `privacy` to `commerce-customer-context` or to `party-registry`, in the admitted
+   release.
+3. Exactly one `delegation-revalidate` grant for that Tenant with `targetAudience` equal to the
+   destination.
+4. The trusted Storefront still Current for the company: client binding, workload binding, company,
+   edge module, an active key binding of its Principal, and its `gateway-context` grant for the
+   calling module.
+5. The provider subject of the Current Core binding named by the assertion.
+6. A usable revalidation Principal (service Principal, active managed key, no other external identity
+   grant, never a storefront client, not a module credential).
+7. The authentication owner's answer that this session of this subject is live, asked by reference
+   with no session credential.
+
+Only then is the Commerce namespace registered, for that one scope resolution, with the calling module
+as the only audience. The ordinary delegation rules follow: release, company access, module states,
+one exchange per `exchangeId`, version 3 with `act` and the source validity window. A refused fact is
+403, an unreadable one 503, and a stale release 409.
+
+Every other customer delegation is refused, including `Originator`, registered evidence, and any owner
+that is not in the list. Delegation is addressed to a module, not an operation: the destination decides
+per operation through `accessActor`, and each destination pins the operations admitting `privacy` in a
+test.
 
 ## Guest
 
