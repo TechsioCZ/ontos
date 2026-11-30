@@ -38,15 +38,33 @@ const declaredDependencies = (root: string): readonly string[] => {
 const sourceEntries = (directory: string) =>
   existsSync(directory) ? readdirSync(directory, { recursive: true, withFileTypes: true }) : [];
 
-const importedPackages = (directory: string): readonly string[] =>
+const sourceFile = (file: string) => ({ file, source: readFileSync(file, 'utf-8') });
+
+const sourceFiles = (directory: string) =>
   sourceEntries(directory)
     .filter((entry) => entry.isFile() && /\.m?ts$/u.test(entry.name))
-    .flatMap((entry) => [
-      ...readFileSync(path.join(entry.parentPath, entry.name), 'utf-8').matchAll(
-        /(?:from|import\()\s*['"](?<specifier>@app\/[^'"]+)['"]/gu,
-      ),
-    ])
-    .map((match) => match.groups?.['specifier'] ?? '');
+    .map((entry) => sourceFile(path.join(entry.parentPath, entry.name)));
+
+const importsOf = ({ source }: { readonly source: string }): readonly string[] =>
+  [...source.matchAll(/(?:from|import\(|^import)\s*['"](?<specifier>[^'"]+)['"]/gmu)].map(
+    (match) => match.groups?.['specifier'] ?? '',
+  );
+
+/** Everything the deployment and its published contracts run or ship. */
+const deliveredSources = [
+  ...['api', 'shared', 'src', 'scripts'].flatMap((directory) => sourceFiles(path.join(ownerRoot, directory))),
+  ...sourceFiles(path.join(contractsRoot, 'src')),
+  ...['vertical.manifest.ts', 'vertical.registration.ts'].map((name) => sourceFile(path.join(ownerRoot, name))),
+];
+
+const importedPackages = deliveredSources.flatMap(importsOf).filter((specifier) => specifier.startsWith('@app/'));
+
+/** Catalog's identity schemas, which state which Product, Variant or Category is meant and can do nothing else. */
+const CATALOG_IDENTITY_SCHEMAS = new Set([
+  '@app/catalog-selection-contracts/catalog-resource-reference',
+  '@app/catalog-selection-contracts/resources/product',
+  '@app/catalog-selection-contracts/resources/variant',
+]);
 
 /**
  * Content grants no price, availability, assortment, stock or privacy statement and never calls Catalog, so neither the
@@ -54,14 +72,27 @@ const importedPackages = (directory: string): readonly string[] =>
  */
 describe('Content owner dependency guard', () => {
   it('declares and imports no Pricing, Availability, Assortment, Inventory, Catalog or Privacy package', () => {
-    const used = [
-      ...declaredDependencies(ownerRoot),
-      ...declaredDependencies(contractsRoot),
-      ...['api', 'shared', 'src', 'scripts'].flatMap((directory) => importedPackages(path.join(ownerRoot, directory))),
-      ...importedPackages(path.join(contractsRoot, 'src')),
-    ];
+    const used = [...declaredDependencies(ownerRoot), ...declaredDependencies(contractsRoot), ...importedPackages];
     expect(used).toContain('@app/core-runtime');
     expect(used.filter((name) => FORBIDDEN_PACKAGE.test(name))).toEqual([]);
+  });
+
+  it('takes only identity schemas from Catalog, so no code of it can call Catalog or write its facts', () => {
+    const fromCatalog = importedPackages.filter((specifier) => specifier.includes('catalog'));
+    const foreignPaths = deliveredSources.flatMap(({ file, source }) =>
+      importsOf({ source })
+        .filter((specifier) => specifier.startsWith('.'))
+        .map((specifier) => path.resolve(path.dirname(file), specifier))
+        .filter((target) => /\/verticals\/(?!content\/)/u.test(target)),
+    );
+    // Content keeps its tables in its own schema and states no statement against Catalog's.
+    const catalogStatements = deliveredSources.filter(({ source }) =>
+      /pgSchema\(\s*['"]catalog|\b(?:from|join|into|update)\s+"?catalog"?\./iu.test(source),
+    );
+
+    expect(new Set(fromCatalog)).toEqual(CATALOG_IDENTITY_SCHEMAS);
+    expect(foreignPaths).toEqual([]);
+    expect(catalogStatements.map(({ file }) => file)).toEqual([]);
   });
 
   it('declares no module requirement on those owners', () => {
