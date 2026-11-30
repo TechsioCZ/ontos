@@ -9,6 +9,8 @@ import { catalogRegistration } from '../../vertical.registration.ts';
 import { catalogRuntimeManifest } from '../../vertical.runtime-declaration.ts';
 import { AddProductCategoryAssignmentActionApi } from '../../shared/apis/add-product-category-assignment-action.ts';
 import { addProductCategoryAssignmentAction } from '../../src/actions/add-product-category-assignment.action.ts';
+import { ConfirmGtinActionApi } from '../../shared/apis/confirm-gtin-action.ts';
+import { confirmGtinAction } from '../../src/actions/confirm-gtin.action.ts';
 import { bindInitialVariantSourceAction } from '../../src/actions/bind-initial-variant-source.action.ts';
 import { correctProductAction } from '../../src/actions/correct-product.action.ts';
 import { createProductAction } from '../../src/actions/create-product.action.ts';
@@ -16,6 +18,7 @@ import { createVariantAction } from '../../src/actions/create-variant.action.ts'
 import { updateProductAction } from '../../src/actions/update-product.action.ts';
 
 const actionPublications = [
+  { action: confirmGtinAction, apiKey: 'confirm-gtin-action', recoveryKey: 'confirm-gtin-recovery' },
   {
     action: addProductCategoryAssignmentAction,
     apiKey: 'add-product-category-assignment-action',
@@ -61,6 +64,7 @@ describe('Catalog Action HTTP publication', () => {
         ),
       ).toBe(true);
     }
+    expect(catalogRuntimeManifest.publicSurface.api['confirm-gtin-action']).toBe(ConfirmGtinActionApi);
     expect(catalogRuntimeManifest.publicSurface.api['add-product-category-assignment-action']).toBe(
       AddProductCategoryAssignmentActionApi,
     );
