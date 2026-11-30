@@ -1,0 +1,930 @@
+/*
+ * D23 Content acceptance (#1462): cases C4-01 to C4-10 and the D23 share of C4-11, composed. See
+ * `support/content-acceptance-world.spec.mts` for what is real and what is a fixture. No case skips: a case this run cannot
+ * execute fails, and what depends on another owner or an open decision is not a case here but is listed as such in the
+ * evidence record (`scripts/ci/content-acceptance-evidence.mts`).
+ *
+ * Needs the built (`.output`) Content, Privacy and Shell artifacts and the published contracts of Privacy's required
+ * owners from one commit, PostgreSQL with every migration, and SpiceDB.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+
+import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+import { Effect, Layer, Schedule, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+import { FetchHttpClient } from 'effect/http';
+import { Reactivity } from 'effect/reactivity';
+
+import { ContentChangesResponseSchema } from '../../packages/content-contracts/src/apis/content-changes.ts';
+import { ContentExternalDomainsResponseSchema } from '../../packages/content-contracts/src/apis/content-external-domains.ts';
+import { ContentRevisionPreviewResponseSchema } from '../../packages/content-contracts/src/apis/content-revision-preview.ts';
+import { PublishedWordingResponseSchema } from '../../packages/content-contracts/src/apis/published-wording.ts';
+import { ContentAssetRefSchema } from '../../packages/content-contracts/src/document/blocks/media-placement.ts';
+import { PublishRevisionResultSchema } from '../../verticals/content/shared/action-contracts.ts';
+import { buyingGuide, guideRefs } from '../../verticals/content/tests/support/buying-guide.fixture.ts';
+import type { Signal } from '../../verticals/content/tests/support/reference-consumer.ts';
+
+import {
+  accepted,
+  journeys,
+  memberNames,
+  paragraph,
+  reference,
+  textPage,
+  words,
+} from './support/content-acceptance-journeys.spec.mts';
+import { REFERENCE_MAX_ATTEMPTS, ReferenceConsumerRefused } from './support/content-acceptance-outbox.spec.mts';
+import {
+  ContentAcceptanceWorld,
+  ContentAcceptanceWorldLive,
+  EDITOR_CAPABILITIES,
+} from './support/content-acceptance-world.spec.mts';
+import { ContentAcceptanceUnavailable } from './support/content-acceptance-processes.spec.mts';
+
+const services = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(NodeCrypto.layer),
+  Layer.provideMerge(Reactivity.layer),
+  Layer.provideMerge(FetchHttpClient.layer),
+);
+const world = ContentAcceptanceWorldLive.pipe(Layer.provideMerge(services));
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+const slogan = (headline: string) => ({
+  blocks: [{ blockId: 'slogan', headline, type: 'marketing' }],
+  title: 'Termoska',
+});
+const collectionEntry = <Product,>(blockId: string, productRef: Product, label: string) => ({
+  blockId,
+  label,
+  target: { productRef, type: 'product' },
+  type: 'collectionItem',
+});
+
+const OutboxRowSchema = Schema.Array(Schema.Struct({ payload: Schema.Record(Schema.String, Schema.Json) }));
+const NoticeRowSchema = Schema.Array(
+  Schema.Struct({
+    company: Schema.String,
+    record: Schema.Struct({ contentIdentity: Schema.String, language: Schema.String, wording: Schema.String }),
+  }),
+);
+const CASE_TIMEOUT = 180_000;
+const OUTSIDER = 'outsider';
+const PUBLISH = 'publish-revision';
+const PREVIEW = 'content-revision-preview';
+const CHANGE_SELECTION = 'change-selection';
+const CONTACT_USE = 'outage-contact';
+const TERMS_USE = 'c405-terms';
+const FOREIGN_USE = 'c402-foreign';
+const DELIVERY_USE = 'c402-delivery';
+const ABOUT_USE = 'c401-about';
+
+const statuses = (exchanges: readonly { readonly status: number }[]) =>
+  exchanges.map(({ status }) => status).toSorted((left, right) => left - right);
+
+/** Starts the case's request and response artifact. */
+const openCase = (name: string) =>
+  Effect.gen(function* openAcceptanceCase() {
+    const composed = yield* ContentAcceptanceWorld;
+    yield* composed.beginCase(name);
+    return yield* journeys;
+  });
+
+it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content composed acceptance', (suite) => {
+  suite.effect(
+    'C4-01 creates, edits and drafts through the public contracts, and the storefront client reads only the publication',
+    () =>
+      Effect.gen(function* createEditPublishRead() {
+        const j = yield* openCase('C4-01');
+        // A browser session's assertion names the selected company, which no Tenant-level operation accepts.
+        const browser = yield* j.action('browser', 'create-content', { internalName: 'Browser', kind: 'PAGE' });
+        expect(browser.status, browser.text).toBe(403);
+        expect(browser.body).toMatchObject({ code: 'operation_context_invalid' });
+
+        const page = yield* j.newVariant('PAGE');
+        const first = yield* j.save(page, textPage('O nás', 'Rodinná dílna od roku 1998.'), {
+          note: 'Interní poznámka C4-01',
+        });
+        yield* j.select(page, { useKey: ABOUT_USE });
+        expect((yield* j.shown(ABOUT_USE)).outcome).toBe('SELECTED_NOT_PUBLISHED');
+
+        yield* j.publish(page, first);
+        const published = yield* j.askPublished({ context: {}, language: 'cs', use: { useKey: ABOUT_USE } });
+        expect(published.status, published.text).toBe(200);
+        expect(published.body).toMatchObject({
+          contentRef: j.contentRef(page.contentId),
+          language: 'cs',
+          outcome: 'PUBLISHED',
+          revisionRef: { resourceId: first },
+          title: 'O nás',
+        });
+        expect(published.text).not.toContain('Interní poznámka');
+
+        const draft = yield* j.save(page, textPage('Naše dílna', 'Nový koncept, ještě neschválený.'), { head: first });
+        const beside = yield* j.askPublished({ context: {}, language: 'cs', use: { useKey: ABOUT_USE } });
+        expect(beside.body).toMatchObject({ revisionRef: { resourceId: first }, title: 'O nás' });
+        expect(beside.text).not.toContain('Nový koncept');
+
+        // A changed heading keeps the Content, the use and the variant; no answer has an address to move.
+        yield* j.publish(page, draft, 1);
+        const renamed = yield* j.shownText(ABOUT_USE);
+        expect(renamed).toMatchObject({
+          contentRef: j.contentRef(page.contentId),
+          title: 'Naše dílna',
+          variantRef: j.variantRef(page.variantId),
+        });
+        expect(memberNames(renamed).filter((name) => /^(?:url|slug|path|canonical|redirect)/iu.test(name))).toEqual([]);
+
+        // A changed slogan is a Content publication about the same product reference, and nothing else.
+        const product = j.productRef();
+        const copy = yield* j.newVariant('MARKETING_COPY', { subject: product });
+        const spring = yield* j.save(copy, slogan('Teplo celý den'));
+        yield* j.publish(copy, spring);
+        yield* j.select(copy, { subject: product, useKey: 'c401-copy' });
+        const use = { subject: product, useKey: 'c401-copy' };
+        const before = yield* j.published({ context: {}, language: 'cs', use });
+        yield* j.publish(copy, yield* j.save(copy, slogan('Teplo do večera'), { head: spring }), 1);
+        const after = yield* j.published({ context: {}, language: 'cs', use });
+        expect(before).toMatchObject({ outcome: 'PUBLISHED', subject: product });
+        expect(after).toMatchObject({ blocks: [{ headline: 'Teplo do večera' }], subject: product });
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-02 keeps preview, edit and publication apart, ends them on revocation and shows nothing to another Tenant',
+    () =>
+      Effect.gen(function* previewRolesRevocation() {
+        const j = yield* openCase('C4-02');
+        const { editorRoles, outsideTenantId } = j.world;
+        const page = yield* j.publishedVariant('PAGE', textPage('Doprava', 'Doručujeme do tří dnů.'));
+        yield* j.select(page, { useKey: DELIVERY_USE });
+        const draft = yield* j.save(page, textPage('Doprava', 'Tajný koncept dopravy.'), {
+          head: page.revisionId,
+          note: 'Poznámka k dopravě',
+        });
+        const previewRequest = { contentId: page.contentId, revisionId: draft, variantId: page.variantId };
+        const preview = yield* j.read('editor', PREVIEW, previewRequest);
+        expect(yield* accepted(ContentRevisionPreviewResponseSchema, preview)).toMatchObject({
+          publication: { publishedRevisionId: page.revisionId },
+          status: 'PREVIEW',
+        });
+        expect((yield* j.read('storefront', PREVIEW, previewRequest)).status).toBe(403);
+
+        // Another Tenant, holding every capability of its own, reaches nothing of this one.
+        const publishDraft = {
+          contentId: page.contentId,
+          expectedPublicationVersion: 1,
+          revisionId: draft,
+          variantId: page.variantId,
+        };
+        const foreign = [
+          yield* j.read(OUTSIDER, PREVIEW, previewRequest),
+          yield* j.read(OUTSIDER, 'content-history', { contentId: page.contentId }),
+          yield* j.action(OUTSIDER, PUBLISH, publishDraft),
+          yield* j.action(OUTSIDER, 'save-revision', {
+            contentId: page.contentId,
+            document: textPage('Cizí', 'Cizí zápis.'),
+            expectedHeadRevisionId: draft,
+            variantId: page.variantId,
+          }),
+        ];
+        expect(statuses(foreign)).toEqual([404, 404, 404, 404]);
+        for (const { text } of foreign) {
+          expect(text).not.toContain('Tajný koncept');
+        }
+        const theirs = yield* j.publishedVariant('PAGE', textPage('Cizí stránka', 'Obsah druhého Tenanta.'), {
+          actor: OUTSIDER,
+        });
+        yield* j.select(theirs, { actor: OUTSIDER, useKey: FOREIGN_USE });
+        const across = yield* j.askPublished({ context: {}, language: 'cs', use: { useKey: FOREIGN_USE } });
+        expect(across.body).toMatchObject({ outcome: 'NO_SELECTION' });
+        const named = yield* j.askPublished({
+          context: {},
+          expectedContentRef: reference(
+            'commerce.content',
+            'commerce.content.content',
+            theirs.contentId,
+            outsideTenantId,
+          ),
+          language: 'cs',
+          use: { useKey: FOREIGN_USE },
+        });
+        expect(named.status, named.text).toBe(422);
+        expect(named.body).toMatchObject({ type: 'https://ontos.dev/problems/read-policy-denied' });
+        expect(named.text).not.toContain('druhého Tenanta');
+
+        // Roles of one person, then their revocation: the same preview request and the same retry stop working.
+        const other = yield* j.newVariant('PAGE');
+        const retried = {
+          contentId: other.contentId,
+          expectedPublicationVersion: 0,
+          revisionId: yield* j.save(other, textPage('Opakování', 'Publikováno jednou.')),
+          variantId: other.variantId,
+        };
+        const publicationKey = randomUUID();
+        const retry = j.action('editor', PUBLISH, retried, { idempotencyKey: publicationKey });
+        expect((yield* retry).status).toBe(200);
+        expect((yield* retry).status).toBe(200);
+        yield* Effect.gen(function* narrowedRoles() {
+          yield* editorRoles.endHeldRoles();
+          const previewer = yield* editorRoles.capabilityRole(['commerce.content.revision.preview']);
+          yield* previewer.grant();
+          expect((yield* j.read('editor', PREVIEW, previewRequest)).status).toBe(200);
+          expect((yield* j.action('editor', PUBLISH, publishDraft)).status).toBe(403);
+          // The recorded success is not replayed to a person who may no longer publish: Core only says it committed.
+          const afterRevocation = yield* retry;
+          expect(afterRevocation.status, afterRevocation.text).toBe(409);
+          expect(afterRevocation.body).toMatchObject({ code: 'action_already_committed' });
+          expect(afterRevocation.text).not.toContain(retried.revisionId);
+          yield* previewer.revoke();
+          const revoked = yield* j.read('editor', PREVIEW, previewRequest);
+          expect(revoked.status).toBe(403);
+          expect(revoked.text).not.toContain('Tajný koncept');
+
+          const writer = yield* editorRoles.capabilityRole([
+            'commerce.content.content.read',
+            'commerce.content.revision.save',
+          ]);
+          yield* writer.grant();
+          yield* j.save(page, textPage('Doprava', 'Další koncept.'), { head: draft });
+          expect((yield* j.action('editor', PUBLISH, publishDraft)).status).toBe(403);
+          expect(
+            (yield* j.action('editor', CHANGE_SELECTION, {
+              choice: 'NONE',
+              expectedVersion: 1,
+              language: 'cs',
+              target: { kind: 'TENANT' },
+              use: { useKey: DELIVERY_USE },
+            })).status,
+          ).toBe(403);
+          expect((yield* j.read('editor', PREVIEW, previewRequest)).status).toBe(403);
+          yield* writer.revoke();
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* restoreEditor() {
+              const restored = yield* editorRoles.capabilityRole(EDITOR_CAPABILITIES);
+              yield* restored.grant();
+            }),
+          ),
+        );
+        // Nothing of all this changed what the public reads.
+        expect(yield* j.shownText(DELIVERY_USE)).toMatchObject({ revisionRef: { resourceId: page.revisionId } });
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-03 shows the one chosen variant or none, never another language, and keeps another target apart',
+    () =>
+      Effect.gen(function* oneVariantOrNone() {
+        const j = yield* openCase('C4-03');
+        const useKey = 'c403-offer';
+        const czech = yield* j.publishedVariant('PAGE', textPage('Nabídka', 'Česká nabídka.'));
+        const german = yield* j.newVariant('PAGE', { contentId: czech.contentId, language: 'de' });
+        yield* j.save(german, textPage('Angebot', 'Entwurf.'));
+        const channelText = yield* j.newVariant('PAGE', {
+          contentId: czech.contentId,
+          scope: { channel: 'B2C', kind: 'CHANNEL' },
+        });
+        yield* j.publish(channelText, yield* j.save(channelText, textPage('Nabídka B2C', 'Pro koncové zákazníky.')));
+
+        expect((yield* j.shown(useKey)).outcome).toBe('NO_SELECTION');
+        const version = yield* j.select(czech, { useKey });
+        expect(yield* j.shownText(useKey)).toMatchObject({ language: 'cs', variantRef: j.variantRef(czech.variantId) });
+        expect((yield* j.shown(useKey, 'de')).outcome).toBe('NO_SELECTION');
+        const expected = { context: {}, expectedContentRef: j.contentRef(czech.contentId), language: 'de' };
+        expect((yield* j.published({ ...expected, use: { useKey } })).outcome).toBe('LANGUAGE_MISSING');
+        yield* j.select('NONE', { expectedVersion: version, useKey });
+        expect((yield* j.shown(useKey)).outcome).toBe('NO_SELECTION');
+
+        // Two other targets; one of them is switched and cleared at once from the same expected state.
+        const retail = { channel: 'B2C', kind: 'CHANNEL' } as const;
+        const business = { channel: 'B2B', kind: 'CHANNEL' } as const;
+        const retailVersion = yield* j.select(czech, { target: retail, useKey });
+        yield* j.select(czech, { target: business, useKey });
+        const stated = { expectedVersion: retailVersion, language: 'cs', target: retail, use: { useKey } };
+        const race = yield* Effect.all(
+          [
+            j.action('editor', CHANGE_SELECTION, { ...stated, choice: 'VARIANT', variantId: channelText.variantId }),
+            j.action('editor', CHANGE_SELECTION, { ...stated, choice: 'UNSET' }),
+          ],
+          { concurrency: 2 },
+        );
+        expect(statuses(race)).toEqual([200, 409]);
+        const inChannel = (channel: 'B2B' | 'B2C') =>
+          j.published({ context: { channel }, language: 'cs', use: { useKey } }, 'editor');
+        expect(yield* inChannel('B2B')).toMatchObject({
+          outcome: 'PUBLISHED',
+          variantRef: j.variantRef(czech.variantId),
+        });
+        const switched = race[0].status === 200;
+        expect((yield* inChannel('B2C')).outcome).toBe(switched ? 'PUBLISHED' : 'NO_SELECTION');
+
+        // The storefront client reads the Tenant context only (D23-G16).
+        expect((yield* j.askPublished({ context: { channel: 'B2B' }, language: 'cs', use: { useKey } })).status).toBe(
+          403,
+        );
+        // A Storefront target needs the Storefront Registry, which admits no Content caller (D23-G13): blocked, not proven.
+        const storefrontTarget = { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: randomUUID() };
+        const blocked = yield* j.action('editor', CHANGE_SELECTION, {
+          choice: 'VARIANT',
+          expectedVersion: 0,
+          language: 'cs',
+          target: storefrontTarget,
+          use: { useKey },
+          variantId: czech.variantId,
+        });
+        expect(blocked.status, blocked.text).toBe(503);
+        expect(blocked.body).toMatchObject({ code: 'storefront_context_unavailable' });
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-04 keeps one effect after a lost answer and lets a consumer recover from lost, late and repeated deliveries',
+    () =>
+      Effect.gen(function* retryDeliveryRecovery() {
+        const j = yield* openCase('C4-04');
+        const { admin, dispatch, losingContent, registerStorefrontClient, revokeStorefrontClient, tenantId } = j.world;
+        const useKey = 'c404-news';
+        const page = yield* j.newVariant('ARTICLE');
+        const first = yield* j.save(page, textPage('Novinky', 'První vydání.'));
+        yield* j.select(page, { useKey });
+
+        // The server receives the publication and its answer is lost; the same intent is then repeated.
+        const key = randomUUID();
+        const target = { contentId: page.contentId, variantId: page.variantId };
+        const intent = { ...target, expectedPublicationVersion: 0, revisionId: first };
+        const lost = yield* Effect.exit(
+          j.action('editor', PUBLISH, intent, { baseUrl: losingContent.baseUrl, idempotencyKey: key }),
+        );
+        expect(lost._tag).toBe('Failure');
+        expect(yield* losingContent.answersLost).toBe(1);
+        const retried = yield* accepted(
+          PublishRevisionResultSchema,
+          yield* j.action('editor', PUBLISH, intent, { idempotencyKey: key }),
+        );
+        const again = yield* accepted(
+          PublishRevisionResultSchema,
+          yield* j.action('editor', PUBLISH, intent, { idempotencyKey: key }),
+        );
+        expect(again).toEqual(retried);
+        const publications = (yield* j.history(page.contentId)).events.filter(({ type }) => type === 'PUBLICATION');
+        expect(publications).toHaveLength(1);
+
+        // Two publications from the same expected state: one wins.
+        const second = yield* j.save(page, textPage('Novinky', 'Druhé vydání.'), { head: first });
+        const third = yield* j.save(page, textPage('Novinky', 'Třetí vydání.'), { head: second });
+        const attempts = yield* Effect.all(
+          [second, third].map((revisionId) =>
+            j.action('editor', PUBLISH, { ...target, expectedPublicationVersion: 1, revisionId }),
+          ),
+          { concurrency: 2 },
+        );
+        expect(statuses(attempts)).toEqual([200, 409]);
+
+        // Core's Outbox delivers to the reference consumer. Everything written before this case is drained first.
+        yield* dispatch();
+        const consumer = j.consumer();
+        expect(yield* consumer.bootstrap()).toEqual({ proved: true });
+        const heldRevision = () => consumer.served(useKey)?.revisionRef.resourceId;
+        const winner = attempts[0]?.status === 200 ? second : third;
+        expect(heldRevision()).toBe(winner);
+
+        const refused = new ReferenceConsumerRefused({ reason: 'The reference consumer refuses this delivery' });
+        const receive = (signal: Signal) => consumer.receive(signal).pipe(Effect.mapError(() => refused));
+        const deliveriesOf = (revisionId: string) =>
+          admin<{ readonly attempts: number; readonly status: string }>`
+            select d.attempts_count as attempts, d.status from core.outbox_deliveries d
+            join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id
+            where m.tenant_id = ${tenantId} and m.topic = 'commerce.content.publication-changed.v1'
+              and m.payload_json ->> 'revisionId' = ${revisionId}
+            order by m.created_at`;
+
+        // Duplicated: the consumer applies the signal and then fails once, so Core delivers it again.
+        const fourth = yield* j.save(page, textPage('Novinky', 'Čtvrté vydání.'), { head: third });
+        yield* j.publish(page, fourth, 2);
+        const applied: Signal[] = [];
+        yield* dispatch((signal) =>
+          receive(signal).pipe(
+            Effect.andThen(Effect.suspend(() => (applied.push(signal) === 1 ? Effect.fail(refused) : Effect.void))),
+          ),
+        );
+        yield* dispatch(receive);
+        expect(yield* deliveriesOf(fourth)).toEqual([{ attempts: REFERENCE_MAX_ATTEMPTS, status: 'done' }]);
+        expect(heldRevision()).toBe(fourth);
+        expect(consumer.held().filter((held) => held.startsWith(`${useKey}|`))).toHaveLength(1);
+        const [stored] = yield* admin`select payload_json as payload from core.outbox_messages
+          where tenant_id = ${tenantId} and topic = 'commerce.content.publication-changed.v1'
+            and payload_json ->> 'revisionId' = ${fourth}`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(OutboxRowSchema)),
+        );
+        expect(Object.keys(stored?.payload ?? {}).toSorted()).toEqual([
+          'changePosition',
+          'contentId',
+          'revisionId',
+          'tenantId',
+          'variantId',
+        ]);
+
+        // Late and reordered: the publication signal arrives after the withdrawal and revives nothing.
+        const fifth = yield* j.save(page, textPage('Novinky', 'Páté vydání.'), { head: fourth });
+        yield* j.publish(page, fifth, 3);
+        yield* j.withdraw(page, 4);
+        const held: Signal[] = [];
+        yield* dispatch((signal) => Effect.sync(() => held.push(signal)).pipe(Effect.asVoid));
+        expect(held.length).toBeGreaterThanOrEqual(2);
+        for (const signal of held.toReversed()) {
+          yield* consumer.receive(signal);
+        }
+        expect(consumer.served(useKey)).toBeUndefined();
+        expect((yield* j.shown(useKey)).outcome).toBe('SELECTED_WITHDRAWN');
+
+        // Lost: every attempt fails and Core gives the delivery up; the change feed still recovers it.
+        yield* j.publish(page, fifth, 5);
+        for (let attempt = 0; attempt < REFERENCE_MAX_ATTEMPTS; attempt += 1) {
+          yield* dispatch(() => Effect.fail(refused));
+        }
+        expect((yield* deliveriesOf(fifth)).at(-1)).toEqual({ attempts: REFERENCE_MAX_ATTEMPTS, status: 'dead' });
+        expect(consumer.served(useKey)).toBeUndefined();
+        yield* consumer.sync();
+        expect(heldRevision()).toBe(fifth);
+
+        // From an empty store, with no signal and no known id.
+        const rebuilt = j.consumer();
+        expect(yield* rebuilt.bootstrap()).toEqual({ proved: true });
+        expect(rebuilt.served(useKey)?.revisionRef.resourceId).toBe(fifth);
+        expect(rebuilt.held()).toEqual(consumer.held());
+
+        // A publication during a paginated traversal is not lost, and that traversal proves nothing complete.
+        const sixth = yield* j.save(page, textPage('Novinky', 'Šesté vydání.'), { head: fifth });
+        const paged = j.consumer();
+        const during = yield* paged.bootstrap({
+          between: (index) => (index === 1 ? Effect.asVoid(j.publish(page, sixth, 6)) : Effect.void),
+          limit: 1,
+        });
+        expect(during).toEqual({ proved: false });
+        expect(paged.served(useKey)?.revisionRef.resourceId).toBe(sixth);
+
+        // An unfinished traversal deletes nothing and serves nothing it did not confirm.
+        const before = consumer.held();
+        expect(yield* consumer.bootstrap({ limit: 1, pages: 1 })).toEqual({ proved: false });
+        expect(consumer.held()).toEqual(before);
+        expect(consumer.served(useKey)).toBeUndefined();
+        yield* consumer.bootstrap();
+        expect(heldRevision()).toBe(sixth);
+
+        // A withdrawn publication stays withdrawn through the change feed.
+        yield* j.withdraw(page, 7);
+        yield* consumer.sync();
+        expect(consumer.served(useKey)).toBeUndefined();
+        const feed = yield* accepted(
+          ContentChangesResponseSchema,
+          yield* j.read('storefront', 'content-changes', { after: 0, context: {}, limit: 500 }),
+        );
+        expect(feed.complete).toBe(true);
+
+        // Revoking the client ends the reads; a signal grants nothing back.
+        yield* Effect.gen(function* revokedClient() {
+          yield* revokeStorefrontClient;
+          yield* rebuilt.sync();
+          expect(rebuilt.held()).toEqual([]);
+          expect((yield* j.askPublished({ context: {}, language: 'cs', use: { useKey } })).status).toBe(403);
+          const [replayed] = held;
+          if (replayed !== undefined) {
+            yield* rebuilt.receive(replayed);
+          }
+          expect(rebuilt.served(useKey)).toBeUndefined();
+        }).pipe(Effect.ensuring(registerStorefrontClient.pipe(Effect.orDie)));
+        expect((yield* j.shown(useKey)).outcome).toBe('SELECTED_WITHDRAWN');
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-05 and 1452-R4 read each kind with its placed block, and hand the exact wording to Privacy across an interruption',
+    () =>
+      Effect.gen(function* kindsBlockAndHandoff() {
+        const j = yield* openCase('C4-05');
+        const { admin, legalEntityId, losingPrivacy, tenantId } = j.world;
+        const block = yield* j.publishedVariant(
+          'NAMED_BLOCK',
+          textPage('Dodací lhůta', 'Zboží doručujeme do tří pracovních dnů.'),
+        );
+        const placed = { blockId: 'delivery', blockVariantRef: j.variantRef(block.variantId), type: 'blockReference' };
+        const legal = yield* j.publishedVariant('LEGAL_PAGE', {
+          blocks: [paragraph('intro', words('Tyto podmínky platí pro každou objednávku.')), placed],
+          legal: { purpose: 'Informace před objednávkou' },
+          title: 'Obchodní podmínky',
+        });
+        const kinds = [
+          { kind: 'LEGAL_PAGE', useKey: TERMS_USE, variant: legal },
+          {
+            kind: 'PAGE',
+            useKey: 'c405-page',
+            variant: yield* j.publishedVariant('PAGE', textPage('O nás', 'Dílna.')),
+          },
+          {
+            kind: 'ARTICLE',
+            useKey: 'c405-article',
+            variant: yield* j.publishedVariant('ARTICLE', textPage('Článek', 'Jak pečovat o dřevo.')),
+          },
+          {
+            kind: 'SERVICE_PAGE',
+            useKey: 'c405-service',
+            variant: yield* j.publishedVariant('SERVICE_PAGE', textPage('Reklamace', 'Reklamaci přijímáme e-mailem.')),
+          },
+        ];
+        for (const { kind, useKey, variant } of kinds) {
+          yield* j.select(variant, { useKey });
+          expect(yield* j.shownText(useKey)).toMatchObject({ kind, revisionRef: { resourceId: variant.revisionId } });
+        }
+
+        // Opening the legal page records nothing in Privacy.
+        const noticeRows = admin<{ readonly provisions: number; readonly versions: number }>`select
+          (select count(*)::int from privacy.notice_versions where tenant_id = ${tenantId}) as versions,
+          (select count(*)::int from privacy.notice_provisions where tenant_id = ${tenantId}) as provisions`;
+        const opened = yield* j.shownText(TERMS_USE);
+        expect(yield* noticeRows).toEqual([{ provisions: 0, versions: 0 }]);
+        const slotOf = (answer: typeof opened) =>
+          answer.blocks.flatMap((entry) => (entry.type === 'blockReference' ? [entry.content] : []))[0];
+        expect(slotOf(opened)).toMatchObject({ revisionRef: { resourceId: block.revisionId }, status: 'PUBLISHED' });
+
+        // Nothing published has no wording, and a read refusal states no reason code.
+        const unpublished = yield* j.newVariant('SERVICE_PAGE');
+        const noWording = yield* j.read('editor', 'published-wording', {
+          contentId: unpublished.contentId,
+          variantId: unpublished.variantId,
+        });
+        expect(noWording.status, noWording.text).toBe(409);
+        expect(memberNames(noWording.body)).not.toContain('code');
+
+        const wordingRequest = { contentId: legal.contentId, variantId: legal.variantId };
+        const askWording = <Input,>(input: Input) =>
+          j
+            .read('editor', 'published-wording', input)
+            .pipe(Effect.flatMap((response) => accepted(PublishedWordingResponseSchema, response)));
+        const handedOver = yield* askWording(wordingRequest);
+        expect(handedOver.wording).toContain('Zboží doručujeme do tří pracovních dnů.');
+        expect(handedOver).toMatchObject({
+          blockRevisions: [{ revisionId: block.revisionId }],
+          language: 'cs',
+          revisionId: legal.revisionId,
+          wordingSha256: sha256(handedOver.wording),
+        });
+
+        // The placed block gets a new revision: the page keeps its own, and the earlier pair stays reconstructable.
+        const faster = yield* j.save(block, textPage('Dodací lhůta', 'Zboží doručujeme do dvou pracovních dnů.'), {
+          head: block.revisionId,
+        });
+        yield* j.publish(block, faster, 1);
+        const reopened = yield* j.shownText(TERMS_USE);
+        expect(reopened).toMatchObject({ revisionRef: { resourceId: legal.revisionId } });
+        expect(slotOf(reopened)).toMatchObject({ revisionRef: { resourceId: faster } });
+        const earlier = yield* askWording({ ...wordingRequest, atPosition: handedOver.changePosition });
+        expect(earlier).toMatchObject({
+          blockRevisions: [{ revisionId: block.revisionId }],
+          wording: handedOver.wording,
+          wordingSha256: handedOver.wordingSha256,
+        });
+        const blockEvents = (yield* j.history(block.contentId)).events.filter(({ type }) => type === 'PUBLICATION');
+        expect(blockEvents).toHaveLength(2);
+
+        // The consumer's second step: a Notice Version in Privacy, whose answer is lost on the way back.
+        const noticeId = randomUUID();
+        const notice = {
+          input: {
+            applicableScope: {
+              facts: [],
+              operation: 'order.placement',
+              processingScopeRef: { scopeId: 'd23-acceptance', scopeType: 'privacy.processing-scope' },
+            },
+            contentIdentity: `commerce.content:${legal.variantId}:${legal.revisionId}:${earlier.changePosition}`,
+            evidenceArtifactRef: null,
+            language: earlier.language,
+            wording: earlier.wording,
+          },
+          noticeId,
+        };
+        const noticeKey = randomUUID();
+        const createNotice = (baseUrl?: string) =>
+          j.world.call('editor', 'privacy', '/privacy/actions/create-notice-version', notice, {
+            ...(baseUrl === undefined ? { legalEntity: true } : { baseUrl, legalEntity: true }),
+            idempotencyKey: noticeKey,
+          });
+        const interrupted = yield* Effect.exit(createNotice(losingPrivacy.baseUrl));
+        expect(interrupted._tag).toBe('Failure');
+        expect(yield* losingPrivacy.answersLost).toBe(1);
+        const repeated = yield* createNotice();
+        expect([200, 409], `${repeated.status} ${repeated.text}`).toContain(repeated.status);
+        const versions = yield* admin`select legal_entity_id::text as company, notice_record as record
+          from privacy.notice_versions where tenant_id = ${tenantId} and notice_id = ${noticeId}`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(NoticeRowSchema)),
+        );
+        expect(versions).toHaveLength(1);
+        expect(versions[0]?.company).toBe(legalEntityId);
+        expect(versions[0]?.record).toMatchObject({
+          contentIdentity: notice.input.contentIdentity,
+          language: 'cs',
+          wording: handedOver.wording,
+        });
+        yield* j.world.record({ noticeVersion: versions[0]?.record, repeatedStatus: repeated.status });
+        // Content records nothing about the handoff; no Notice Provision follows from any of it.
+        expect(yield* noticeRows).toEqual([{ provisions: 0, versions: 1 }]);
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-06 hands over which product each part of a comparison and a collection is about, and filters nothing',
+    () =>
+      Effect.gen(function* comparisonBindings() {
+        const j = yield* openCase('C4-06');
+        const { tenantId } = j.world;
+        const records = {
+          chartAssetId: randomUUID(),
+          firstProductId: randomUUID(),
+          secondProductId: randomUUID(),
+          tenantId,
+        };
+        const { first, second } = guideRefs(records);
+        const guide = yield* j.publishedVariant('PAGE', buyingGuide(records));
+        yield* j.select(guide, { useKey: 'c406-compare' });
+        const answer = yield* j.shownText('c406-compare');
+        const table = answer.blocks.find((entry) => entry.blockId === 'compare');
+        expect(table).toMatchObject({
+          columns: [
+            { header: 'Teplota po 12 hodinách', unit: '°C' },
+            { header: 'Hmotnost', unit: 'g' },
+          ],
+          rows: [
+            { label: 'Termoska Alfa', subjects: [first] },
+            { label: 'Termoska Beta', subjects: [second] },
+          ],
+        });
+        expect(answer.blocks.find((entry) => entry.blockId === 'intro')?.subjects).toEqual([]);
+        expect(answer.blocks.find((entry) => entry.blockId === 'test')?.subjects).toEqual([first, second]);
+        expect(answer.blocks.find((entry) => entry.blockId === 'how-long')?.subjects).toEqual([first]);
+
+        const collection = yield* j.publishedVariant('COLLECTION', {
+          blocks: [
+            paragraph('lead', words('Vybrali jsme dvě termosky.')),
+            collectionEntry('b', second, 'Lehká'),
+            collectionEntry('a', first, 'Teplá'),
+          ],
+          title: 'Naše termosky',
+        });
+        yield* j.select(collection, { useKey: 'c406-collection' });
+        const shownCollection = yield* j.shownText('c406-collection');
+        expect(shownCollection.catalogVerification).toBe('NOT_VERIFIED_BY_CONTENT');
+        expect(shownCollection.blocks.map(({ blockId, subjects }) => ({ blockId, subjects }))).toEqual([
+          { blockId: 'lead', subjects: [] },
+          { blockId: 'b', subjects: [second] },
+          { blockId: 'a', subjects: [first] },
+        ]);
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-07 delivers an external address only while the Tenant allows its exact host',
+    () =>
+      Effect.gen(function* externalHosts() {
+        const j = yield* openCase('C4-07');
+        const host = 'partner.example';
+        const url = `https://${host}/winter-care`;
+        const banner = yield* j.publishedVariant('BANNER', {
+          blocks: [
+            {
+              blockId: 'banner',
+              headline: 'Péče v zimě',
+              link: { target: { type: 'external', url }, text: 'Jak pečovat o dřevo' },
+              type: 'banner',
+            },
+          ],
+          title: 'Zimní péče',
+        });
+        yield* j.select(banner, { useKey: 'c407-banner' });
+        const readBanner = j.askPublished({ context: {}, language: 'cs', use: { useKey: 'c407-banner' } });
+        const linkOf = Effect.gen(function* bannerLink() {
+          const response = yield* readBanner;
+          expect(response.status, response.text).toBe(200);
+          return response;
+        });
+        const refused = yield* linkOf;
+        expect(refused.body).toMatchObject({
+          blocks: [{ link: { target: { type: 'external', usable: false }, text: 'Jak pečovat o dřevo' } }],
+          dependencies: { hostKeys: [sha256(host)] },
+        });
+        expect(refused.text).not.toContain(host);
+
+        const decide = (allowed: boolean, expectedVersion: number) =>
+          j.action('editor', 'change-external-domain', { allowed, expectedVersion, host });
+        expect((yield* decide(true, 0)).status).toBe(200);
+        expect((yield* linkOf).body).toMatchObject({ blocks: [{ link: { target: { url, usable: true } } }] });
+        expect((yield* decide(false, 1)).status).toBe(200);
+        const revoked = yield* linkOf;
+        expect(revoked.body).toMatchObject({ blocks: [{ link: { target: { usable: false } } }] });
+        expect(revoked.text).not.toContain(host);
+        const listed = yield* accepted(
+          ContentExternalDomainsResponseSchema,
+          yield* j.read('editor', 'content-external-domains', {}),
+        );
+        expect(listed.domains.map((domain) => domain.host)).toContain(host);
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-08a keeps the exact asset reference and its Czech words, and gives no file access with them',
+    () =>
+      Effect.gen(function* mediaReference() {
+        const j = yield* openCase('C4-08');
+        const { editorRoles, media, tenantId } = j.world;
+        const bytes = new TextEncoder().encode('D23 acceptance: a file that is reserved and never opened');
+        const reserved = yield* media.reserve({
+          declaredByteSize: bytes.byteLength,
+          declaredContentSha256: createHash('sha256').update(bytes).digest('hex'),
+          displayFilename: 'navod.pdf',
+          ingestionSource: 'user',
+          mimeType: 'application/pdf',
+        });
+        expect(reserved.status, reserved.text).toBe(200);
+        const { mediaAssetRef } = yield* Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Schema.Struct({ mediaAssetRef: ContentAssetRefSchema })),
+        )(reserved.text);
+        expect(mediaAssetRef.tenantId).toBe(tenantId);
+
+        const page = yield* j.publishedVariant('PAGE', {
+          blocks: [
+            {
+              alt: 'Schéma údržby termosky ve třech krocích.',
+              assetRef: mediaAssetRef,
+              blockId: 'diagram',
+              caption: [words('Údržba termosky')],
+              type: 'mediaPlacement',
+            },
+            paragraph('source', {
+              link: { target: { type: 'external', url: 'https://manual.example/care' }, text: 'Návod výrobce' },
+              type: 'link',
+            }),
+          ],
+          title: 'Údržba',
+        });
+        yield* j.select(page, { useKey: 'c408-media' });
+        const answer = yield* j.shownText('c408-media');
+        const placement = answer.blocks.find((block) => block.blockId === 'diagram');
+        expect(answer.language).toBe('cs');
+        expect(placement).toMatchObject({
+          alt: 'Schéma údržby termosky ve třech krocích.',
+          assetRef: mediaAssetRef,
+          type: 'mediaPlacement',
+        });
+        expect(memberNames(placement).filter((name) => /url|href|download|available|status/iu.test(name))).toEqual([]);
+
+        // The reference opens nothing: the file's own route decides by its own permission.
+        const download = media.download(mediaAssetRef.resourceId, true);
+        const withoutRight = yield* download;
+        expect(withoutRight.status, withoutRight.text).toBe(403);
+        expect((yield* media.download(mediaAssetRef.resourceId, false)).status).toBe(401);
+        // Control: with the file's own permission the same request reaches the asset, which holds no bytes yet.
+        const downloader = yield* editorRoles.capabilityRole(['core.media.asset-download.read']);
+        yield* downloader.grant();
+        const allowed = yield* download.pipe(Effect.ensuring(downloader.revoke()));
+        expect(allowed.status, allowed.text).toBe(409);
+        expect((yield* download).status).toBe(403);
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-09 follows one guide through preview, publication, a newer draft, a change and withdrawal, without a stand-in',
+    () =>
+      Effect.gen(function* guideAndSeo() {
+        const j = yield* openCase('C4-09');
+        const { tenantId } = j.world;
+        const records = {
+          chartAssetId: randomUUID(),
+          firstProductId: randomUUID(),
+          secondProductId: randomUUID(),
+          tenantId,
+        };
+        const useKey = 'c409-guide';
+        const note = 'Ptala se paní Marie z Brna';
+        const guide = yield* j.newVariant('ARTICLE');
+        const first = yield* j.save(guide, buyingGuide(records), { note });
+        yield* j.select(guide, { useKey });
+        const preview = yield* accepted(
+          ContentRevisionPreviewResponseSchema,
+          yield* j.read('editor', PREVIEW, {
+            contentId: guide.contentId,
+            revisionId: first,
+            variantId: guide.variantId,
+          }),
+        );
+        expect(preview).toMatchObject({ revision: { editorialNote: note, revisionId: first }, status: 'PREVIEW' });
+        expect((yield* j.shown(useKey)).outcome).toBe('SELECTED_NOT_PUBLISHED');
+        yield* j.publish(guide, first);
+
+        const changed = { intro: 'Změřili jsme znovu po dvanácti hodinách.' };
+        const second = yield* j.save(guide, buyingGuide(records, changed), { head: first });
+        const ask = j.askPublished({ context: {}, language: 'cs', use: { useKey } });
+        const whole = yield* ask;
+        expect(whole.body).toMatchObject({
+          attribution: { author: 'Jana Nováková', method: 'Vlastní měření v dílně', testedOn: '2026-10-14' },
+          language: 'cs',
+          outcome: 'PUBLISHED',
+          revisionRef: { resourceId: first },
+          seo: {
+            entries: [{ field: 'title' }, { field: 'description' }, { field: 'summary' }, { field: 'description' }],
+          },
+        });
+        expect(whole.text).toContain('Která termoska udrží čaj teplý?');
+        expect(whole.text).not.toContain(changed.intro);
+        expect(whole.text).not.toContain(note);
+        expect(whole.text).not.toContain('Marie');
+
+        yield* j.publish(guide, second, 1);
+        const republished = yield* ask;
+        expect(republished.body).toMatchObject({ revisionRef: { resourceId: second } });
+        expect(republished.text).toContain(changed.intro);
+
+        // A language nobody wrote, and a page without search texts, are answered as absent.
+        expect((yield* j.shown(useKey, 'de')).outcome).toBe('NO_SELECTION');
+        const german = { context: {}, expectedContentRef: j.contentRef(guide.contentId), language: 'de' };
+        expect((yield* j.published({ ...german, use: { useKey } })).outcome).toBe('LANGUAGE_MISSING');
+        const plain = yield* j.publishedVariant('PAGE', textPage('Bez SEO', 'Jen text.'));
+        yield* j.select(plain, { useKey: 'c409-plain' });
+        const withoutSeo = yield* j.shownText('c409-plain');
+        expect(withoutSeo.seo).toBeUndefined();
+        expect(withoutSeo.attribution).toBeUndefined();
+
+        yield* j.withdraw(guide, 2);
+        const withdrawn = yield* ask;
+        expect(withdrawn.body).toMatchObject({ outcome: 'SELECTED_WITHDRAWN' });
+        expect(memberNames(withdrawn.body).filter((name) => ['blocks', 'seo', 'title'].includes(name))).toEqual([]);
+        expect(withdrawn.text).not.toContain('termoska');
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-10 and C4-11 (D23 share) read a static page with no price or stock owner deployed and no earlier visit',
+    () =>
+      Effect.gen(function* staticPage() {
+        const j = yield* openCase('C4-10');
+        const { composition } = j.world;
+        const deployed = composition.map(({ appId }) => appId);
+        expect(deployed).toContain('content');
+        expect(
+          deployed.filter((appId) => /pricing|availability|assortment|inventory|catalog|promotion/u.test(appId)),
+        ).toEqual([]);
+        const page = yield* j.publishedVariant('SERVICE_PAGE', textPage('Doprava a platba', 'Doručujeme po celé ČR.'));
+        yield* j.select(page, { useKey: 'c410-delivery' });
+        // The storefront client's own key is its whole context: no guest, cart or session exists before this read.
+        const response = yield* j.askPublished({ context: {}, language: 'cs', use: { useKey: 'c410-delivery' } });
+        expect(response.status, response.text).toBe(200);
+        expect(response.body).toMatchObject({ outcome: 'PUBLISHED', title: 'Doprava a platba' });
+        expect(
+          memberNames(response.body).filter((name) => /price|stock|availab|amount|currency|visib/iu.test(name)),
+        ).toEqual([]);
+        yield* j.world.record({ deployed });
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'Outage: a Content dependency that cannot be reached is unavailability, never an empty selection',
+    () =>
+      Effect.gen(function* unreachableDependencies() {
+        const j = yield* openCase('OUTAGE');
+        const { databaseRelay, engineRelay } = j.world;
+        const page = yield* j.publishedVariant('PAGE', textPage('Kontakt', 'Volejte nás.'));
+        yield* j.select(page, { useKey: CONTACT_USE });
+        const ask = j.askPublished({ context: {}, language: 'cs', use: { useKey: CONTACT_USE } });
+        expect((yield* ask).body).toMatchObject({ outcome: 'PUBLISHED' });
+        expect(databaseRelay.relayed()).toBeGreaterThan(0);
+        expect(engineRelay.relayed()).toBeGreaterThan(0);
+        // The storefront client's admission is its workload binding in the database; a person's is decided by the engine.
+        const staffAsk = j.askPublished({ context: {}, language: 'cs', use: { useKey: CONTACT_USE } }, 'editor');
+        expect((yield* staffAsk).status).toBe(200);
+        for (const [dependency, relay, probe] of [
+          ['database', databaseRelay, ask],
+          ['authorization engine', engineRelay, staffAsk],
+        ] as const) {
+          const down = yield* relay.cut.pipe(Effect.andThen(probe), Effect.ensuring(relay.restore));
+          expect(down.status, `${dependency}: ${down.text}`).toBe(503);
+          expect(down.text).not.toContain('NO_SELECTION');
+          const recovered = yield* probe.pipe(
+            Effect.filterOrFail(
+              ({ status }) => status === 200,
+              () => new ContentAcceptanceUnavailable({ reason: 'Content has not reconnected yet' }),
+            ),
+            Effect.retry({ schedule: Schedule.spaced('250 millis'), times: 40 }),
+          );
+          expect(recovered.body).toMatchObject({ outcome: 'PUBLISHED' });
+        }
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+});

@@ -113,9 +113,17 @@ const invalidationsOfSignal = Effect.fnUntraced(function* invalidationsOfSignal(
   return [{ contentId, kind: 'publication' as const, variantId }];
 });
 
-const statusIs = (status: number) => (response: ContentResponse) => response.status === status;
+const statusIs = (status: number) => (response: Pick<ContentResponse, 'status'>) => response.status === status;
 
-export const referenceConsumer = (content: PublishedTenant) => {
+/** All a consumer needs: the three published reads under its own authority. */
+export interface PublishedReads {
+  readonly askChanges: PublishedRead;
+  readonly askPublished: PublishedRead;
+  readonly askSet: PublishedRead;
+}
+type PublishedRead = <Input>(input: Input) => Effect.Effect<Pick<ContentResponse, 'body' | 'status'>>;
+
+export const referenceConsumer = (content: PublishedReads) => {
   const { askChanges, askPublished, askSet } = content;
   const copies = new Map<string, Copy>();
   /** The change position every copy is at least as new as; none before a first traversal. */
@@ -169,7 +177,7 @@ export const referenceConsumer = (content: PublishedTenant) => {
     let after: number = position.value;
     let complete = false;
     while (!complete) {
-      const response: ContentResponse = yield* askChanges({ after, context: {}, limit });
+      const response: Pick<ContentResponse, 'body' | 'status'> = yield* askChanges({ after, context: {}, limit });
       if (statusIs(403)(response)) {
         stop();
         return;
