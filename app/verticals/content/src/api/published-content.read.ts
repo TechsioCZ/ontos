@@ -54,15 +54,16 @@ const resolved = Effect.fnUntraced(function* resolved(
   services: PublishedContentQueries,
 ) {
   const { expectedContentRef, language, use } = input;
+  const subjectKey = subjectKeyOf(use.subject);
   const rows = yield* answerableOrUnavailable(
-    services.determinations({ language, subjectKey: subjectKeyOf(use.subject), target, useKeys: [use.useKey] }),
+    services.determinations({ language, subjectKey, target, useKeys: [use.useKey] }),
   );
   const stated = { determinations: rows.map(({ determination }) => determination), language, storefront, target };
   if (expectedContentRef === undefined) {
     return resolveUse(stated);
   }
   const { resourceId } = expectedContentRef;
-  const languages = yield* answerableOrUnavailable(services.languages([resourceId], target));
+  const languages = yield* answerableOrUnavailable(services.languages([resourceId], subjectKey, target));
   return resolveUse({ ...stated, expected: expectedContent(resourceId, languages) });
 });
 
@@ -76,6 +77,8 @@ const publishedText = Effect.fnUntraced(function* publishedText(
   const page = yield* answerableOrUnavailable(services.page(selected.variantId, selected.revisionId));
   const { blockDocuments, document, placed } = yield* readPublishedDocuments(page, services);
   const targets = referencedTargets([document, ...blockDocuments]);
+  // A link names a use without a subject.
+  const noSubject = SubjectKeySchema.make('');
 
   const linked =
     targets.contentLinks.length === 0
@@ -84,8 +87,7 @@ const publishedText = Effect.fnUntraced(function* publishedText(
           determinations: yield* answerableOrUnavailable(
             services.determinations({
               language: input.language,
-              // A link names a use without a subject.
-              subjectKey: SubjectKeySchema.make(''),
+              subjectKey: noSubject,
               target: asked.target,
               useKeys: targets.contentLinks.map(({ useKey }) => useKey),
             }),
@@ -93,6 +95,7 @@ const publishedText = Effect.fnUntraced(function* publishedText(
           languages: yield* answerableOrUnavailable(
             services.languages(
               targets.contentLinks.map((l) => l.contentId),
+              noSubject,
               asked.target,
             ),
           ),

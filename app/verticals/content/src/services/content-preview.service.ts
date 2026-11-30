@@ -29,6 +29,7 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
           publicationState: contentVariants.publicationState,
           publicationVersion: contentVariants.publicationVersion,
           publishedRevisionId: contentVariants.publishedRevisionId,
+          subject: contents.subject,
           ...variantScopeColumns,
         })
         .from(contentVariants)

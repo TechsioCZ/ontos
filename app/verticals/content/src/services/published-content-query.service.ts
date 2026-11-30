@@ -278,12 +278,14 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
         .where(and(eq(contentRevisions.tenantId, tenantId), inArray(contentRevisions.id, [...revisionIds])));
     }, withContentPersistenceFailure),
     /**
-     * The languages of each named Content's variants whose scope fits the context, each with where its publication
-     * stands. The same rule bounds the change feed, so a context is told no more than it can be shown, and every change
-     * of the answer reaches its feed. A Content the Tenant holds keeps one row also when no variant of it fits.
+     * The languages of each named Content's variants that could be chosen for the asked use in this context, each with
+     * where its publication stands: the Content's subject is the use's, and the variant's scope fits. The change feed
+     * applies the same scope rule, so a context is told no more than it can be shown, and every change of the answer
+     * reaches its feed. A Content the Tenant holds keeps one row also when no variant of it counts.
      */
     languages: Effect.fn('PublishedContent.languages')(function* languages(
       contentIds: readonly string[],
+      subjectKey: SubjectKey,
       target: ContentScope,
     ) {
       const rows = yield* transaction
@@ -298,6 +300,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
           and(
             eq(contentVariants.tenantId, contents.tenantId),
             eq(contentVariants.contentId, contents.id),
+            eq(contents.subjectKey, subjectKey),
             fitting(target),
           ),
         )

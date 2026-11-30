@@ -9,6 +9,7 @@ import { ContentKindSchema, EditorialNoteSchema, PublicationStateSchema } from '
 import { ContentIdSchema } from '../domain/identity.ts';
 import { ContentLanguageSchema } from '../domain/language.ts';
 import { ContentScopeSchema } from '../domain/scope.ts';
+import { ProductSubjectSchema } from '../domain/subject.ts';
 
 /** Revision summaries per page of the revision list. */
 export const REVISION_PAGE_SIZE = 100;
@@ -60,6 +61,8 @@ export const ContentRevisionPreviewResponseSchema = Schema.Struct({
   revisions: Schema.Array(Schema.Struct(revisionSummaryFields)).check(Schema.isMaxLength(REVISION_PAGE_SIZE)),
   scope: ContentScopeSchema,
   status: Schema.Literal('PREVIEW'),
+  /** The Product, Variant or Product Category the whole Content is about, as stored; marketing copy has one. */
+  subject: Schema.optionalKey(ProductSubjectSchema),
   variantId: ContentIdSchema,
 });
 export type ContentRevisionPreviewResponse = typeof ContentRevisionPreviewResponseSchema.Type;

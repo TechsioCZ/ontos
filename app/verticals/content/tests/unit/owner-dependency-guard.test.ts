@@ -40,10 +40,12 @@ const sourceEntries = (directory: string) =>
 
 const sourceFile = (file: string) => ({ file, source: readFileSync(file, 'utf-8') });
 
-const sourceFiles = (directory: string) =>
+const filesNamed = (directory: string, name: RegExp) =>
   sourceEntries(directory)
-    .filter((entry) => entry.isFile() && /\.m?ts$/u.test(entry.name))
+    .filter((entry) => entry.isFile() && name.test(entry.name))
     .map((entry) => sourceFile(path.join(entry.parentPath, entry.name)));
+
+const sourceFiles = (directory: string) => filesNamed(directory, /\.m?ts$/u);
 
 const importsOf = ({ source }: { readonly source: string }): readonly string[] =>
   [...source.matchAll(/(?:from|import\(|^import)\s*['"](?<specifier>[^'"]+)['"]/gmu)].map(
@@ -66,6 +68,10 @@ const CATALOG_IDENTITY_SCHEMAS = new Set([
   '@app/catalog-selection-contracts/resources/variant',
 ]);
 
+const CATALOG_SCHEMA = /pgSchema\(\s*['"]catalog/iu;
+/** A statement keyword followed by a table of Catalog's schema. */
+const CATALOG_STATEMENT = /\b(?:from|join|into|update|references|truncate|table)\s+"?catalog"?\./iu;
+
 /**
  * Content grants no price, availability, assortment, stock or privacy statement and never calls Catalog, so neither the
  * deployment nor its published contracts may depend on one of those owners at run time.
@@ -85,11 +91,14 @@ describe('Content owner dependency guard', () => {
         .map((specifier) => path.resolve(path.dirname(file), specifier))
         .filter((target) => /\/verticals\/(?!content\/)/u.test(target)),
     );
-    // Content keeps its tables in its own schema and states no statement against Catalog's.
-    const catalogStatements = deliveredSources.filter(({ source }) =>
-      /pgSchema\(\s*['"]catalog|\b(?:from|join|into|update)\s+"?catalog"?\./iu.test(source),
+    // Content keeps its tables in its own schema and states no statement against Catalog's, in code or in a migration.
+    // A call spelled as a plain address string is not recognised here: only the package rule above stands against it.
+    const migrations = filesNamed(path.join(ownerRoot, 'drizzle'), /\.sql$/u);
+    const catalogStatements = [...deliveredSources, ...migrations].filter(
+      ({ source }) => CATALOG_SCHEMA.test(source) || CATALOG_STATEMENT.test(source),
     );
 
+    expect(migrations.length).toBeGreaterThan(0);
     expect(new Set(fromCatalog)).toEqual(CATALOG_IDENTITY_SCHEMAS);
     expect(foreignPaths).toEqual([]);
     expect(catalogStatements.map(({ file }) => file)).toEqual([]);

@@ -73,7 +73,7 @@ const previewOf = Effect.fnUntraced(function* previewOf(
     services.revisionSummaries(variantId, revisionsBeforeSequence, REVISION_PAGE_SIZE + 1),
   );
   const revisions = summaries.slice(0, REVISION_PAGE_SIZE);
-  const { headRevisionId, kind, language, publicationState, publicationVersion, publishedRevisionId, scope } =
+  const { headRevisionId, kind, language, publicationState, publicationVersion, publishedRevisionId, scope, subject } =
     variant.value;
   const olderRemain = summaries.length > REVISION_PAGE_SIZE;
   // An absent stored value is an absent member, never a null one.
@@ -81,6 +81,7 @@ const previewOf = Effect.fnUntraced(function* previewOf(
     ...Record.getSomes({
       nextRevisionsBeforeSequence: Option.fromUndefinedOr(olderRemain ? revisions.at(-1)?.sequence : undefined),
     }),
+    ...Record.getSomes({ subject: Option.fromNullOr(subject) }),
     contentId,
     headRevisionId,
     kind,

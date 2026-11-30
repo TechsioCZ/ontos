@@ -1,3 +1,4 @@
+import { ContentIdSchema } from '@app/content-contracts/identity';
 import type { PublishedContentResponse } from '@app/content-contracts/published-content';
 import type { ProductSubject } from '@app/content-contracts/subject';
 import { Effect, Schema } from 'effect';
@@ -69,6 +70,15 @@ const comparison = (first: CatalogRef, second: CatalogRef) => [
   paragraph('verdict', words('For a narrow workshop we would take A.')),
 ];
 
+/** What a preview says of which revision it shows: the language, the variant and the product the copy is about. */
+const PreviewSchema = Schema.Struct({
+  language: Schema.String,
+  revision: Schema.Struct({ document: Schema.Json, revisionId: ContentIdSchema }),
+  status: Schema.String,
+  subject: Schema.optionalKey(Schema.Json),
+  variantId: ContentIdSchema,
+});
+
 const marketingTenant = Effect.fnUntraced(function* marketingTenant() {
   const content = yield* publishedTenant(makeContentApiRuntime);
   const { newVariant, publish, save, select, tenantId } = content;
@@ -96,13 +106,7 @@ const marketingTenant = Effect.fnUntraced(function* marketingTenant() {
         revisionId,
         variantId: variant.variantId,
       })
-      .pipe(
-        Effect.map((response) =>
-          Schema.decodeUnknownSync(
-            Schema.Struct({ revision: Schema.Struct({ document: Schema.Json }), status: Schema.String }),
-          )(response.body),
-        ),
-      );
+      .pipe(Effect.map((response) => Schema.decodeUnknownSync(PreviewSchema)(response.body)));
 
   const ref = <Type extends SubjectType>(type: Type, resourceId?: string) => catalogRef(tenantId, type, resourceId);
 
@@ -342,8 +346,15 @@ describe('marketing copy over the production HTTP assembly', () => {
         const retested = copy('Shelf', ownTest('Draft: held 50 kg'), ...comparison(first, second));
         const draft = yield* save(czech, retested, czech.revisionId);
 
-        expect(yield* preview(czech, czech.revisionId)).toEqual({ revision: { document: tested }, status: 'PREVIEW' });
-        expect(yield* preview(czech, draft)).toEqual({ revision: { document: retested }, status: 'PREVIEW' });
+        const previewed = { language: 'cs', status: 'PREVIEW', subject: first, variantId: czech.variantId };
+        expect(yield* preview(czech, czech.revisionId)).toEqual({
+          ...previewed,
+          revision: { document: tested, revisionId: czech.revisionId },
+        });
+        expect(yield* preview(czech, draft)).toEqual({
+          ...previewed,
+          revision: { document: retested, revisionId: draft },
+        });
 
         const answer = yield* askCopy(first);
         expect(answer).toMatchObject({
@@ -440,22 +451,82 @@ describe('marketing copy over the production HTTP assembly', () => {
         const czech = yield* newVariant('MARKETING_COPY', { contentId: german.contentId });
         const ask = askCopy(product, 'cs', german.contentId);
         const changed = (after: number) =>
-          changes({ after, context: {} }).pipe(
-            Effect.map(({ changes: stated }) =>
-              stated.map((change) => ('contentId' in change ? change.contentId : undefined)),
-            ),
-          );
+          changes({ after, context: {} }).pipe(Effect.map(({ changes: stated }) => stated));
+        const publicationOf = (variantId: string) =>
+          expect.objectContaining({ contentId: german.contentId, kind: 'PUBLICATION_CHANGED', variantId });
 
         const nothing = yield* ask;
         expect(nothing.outcome).toBe('NO_SELECTION');
         yield* publish(german, yield* save(german, copy('Regal')));
         const missing = yield* ask;
         expect(missing.outcome).toBe('LANGUAGE_MISSING');
-        expect(yield* changed(nothing.changePosition)).toContain(german.contentId);
+        expect(yield* changed(nothing.changePosition)).toContainEqual(publicationOf(german.variantId));
 
         yield* publish(czech, yield* save(czech, copy('Police')));
         expect((yield* ask).outcome).toBe('NO_SELECTION');
-        expect(yield* changed(missing.changePosition)).toContain(german.contentId);
+        expect(yield* changed(missing.changePosition)).toContainEqual(publicationOf(czech.variantId));
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '1454-R1/1460-S03 reports no missing language for a text that could never be chosen for the asked use',
+    () =>
+      Effect.gen(function* anotherSubject() {
+        const content = yield* marketingTenant();
+        const { askCopy, newVariant, publish, publishedVariant, save } = content;
+        const [asked, other] = [content.ref('commerce.catalog.product'), content.ref('commerce.catalog.product')];
+        const german = yield* newVariant('MARKETING_COPY', { language: 'de', subject: asJson(other) });
+        yield* publish(german, yield* save(german, copy('Regal')));
+        const page = yield* publishedVariant('PAGE', { blocks: [], title: 'Seite' }, { language: 'de' });
+
+        // Neither the copy of another product nor a page can ever be this product's copy in any language.
+        for (const expected of [german.contentId, page.contentId]) {
+          const answer = yield* askCopy(asked, 'cs', expected);
+          expect(membersOf(answer)).toEqual(['changePosition', 'outcome']);
+          expect(answer.outcome).toBe('NO_SELECTION');
+        }
+        expect(yield* askCopy(other, 'cs', german.contentId)).toMatchObject({ outcome: 'LANGUAGE_MISSING' });
+        // A copy asked for a use without a subject is no page's missing language either.
+        expect(yield* content.shown({ useKey })).toMatchObject({ outcome: 'NO_SELECTION' });
+        expect(
+          yield* content.published({
+            context: {},
+            expectedContentRef: content.contentRef(german.contentId),
+            language: 'cs',
+            use: { useKey },
+          }),
+        ).toMatchObject({ outcome: 'NO_SELECTION' });
+        expect(
+          yield* content.published({
+            context: {},
+            expectedContentRef: content.contentRef(page.contentId),
+            language: 'cs',
+            use: { useKey: 'about-us' },
+          }),
+        ).toMatchObject({ outcome: 'LANGUAGE_MISSING' });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '1454-R1/R5 states the product of a copy in its detail and of its selections in its history',
+    () =>
+      Effect.gen(function* managed() {
+        const content = yield* marketingTenant();
+        const { chosenCopy, editor, read } = content;
+        const product = content.ref('commerce.catalog.product');
+        const first = yield* chosenCopy(product, copy('Shelf'));
+
+        const detail = yield* read(editor, 'content-management-detail', { contentId: first.contentId });
+        expect(detail.body).toMatchObject({ contentId: first.contentId, subject: product });
+        const history = yield* read(editor, 'content-history', { contentId: first.contentId });
+        expect(history.body).toMatchObject({
+          events: [
+            { type: 'PUBLICATION' },
+            { subjectKey: `commerce.catalog.product|${product.resourceId}`, type: 'SELECTION', useKey },
+          ],
+        });
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );
