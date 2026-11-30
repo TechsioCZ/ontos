@@ -10,6 +10,7 @@ import {
   RecordExternalObligationResultSchema,
 } from '../../shared/actions/record-external-obligation.ts';
 import type { RecordExternalObligationPayload } from '../../shared/actions/record-external-obligation.ts';
+import { createExternalObligation } from '../../shared/domain/external-obligations.ts';
 import { privacyOperationRepositoryForScope } from '../persistence/privacy-operation-postgres-repository.ts';
 import type { PrivacyOperationRepositoryService } from '../persistence/privacy-operation-repository.ts';
 import {
@@ -21,27 +22,31 @@ import {
   requirePrivacyActionScope,
 } from './privacy-operation-action-support.ts';
 
-const handleRecordExternalObligation = Effect.fn('RecordExternalObligationAction.handle')(
+export const handleRecordExternalObligation = Effect.fn('RecordExternalObligationAction.handle')(
   function* handleRecordExternalObligation(
     payload: RecordExternalObligationPayload,
-    context: ActionHandlerContext<typeof privacyActionDomainEvents, PrivacyOperationRepositoryService>,
+    context: ActionHandlerContext<
+      typeof privacyActionDomainEvents,
+      Pick<PrivacyOperationRepositoryService, 'recordExternalObligation'>
+    >,
   ) {
     const scope = yield* requirePrivacyActionScope(context.scope);
-    if (
-      payload.obligation.tenantId !== scope.tenantId ||
-      payload.obligation.affectedScopeRefs.length === 0 ||
-      payload.obligation.provenanceRefs.length === 0
-    ) {
+    if (payload.obligation.tenantId !== scope.tenantId) {
       return yield* new PrivacyActionRejected({
         code: 'privacy_action_rejected',
-        reason: 'External Obligation requires trusted Tenant scope, affected scope, and provenance',
+        reason: 'External Obligation requires trusted Tenant scope',
       });
     }
+    // the domain invariants of an obligation (scope, provenance, role holder, evidence for a stated effect); the
+    // repository checks them again and keeps the identity of a revised obligation
+    const obligation = yield* createExternalObligation(payload.obligation).pipe(
+      Effect.mapError(({ reason }) => new PrivacyActionRejected({ code: 'privacy_action_rejected', reason })),
+    );
     const result = yield* context.services.recordExternalObligation(
       scope.tenantId,
       scope.legalEntityId,
       context.actionInvocationId,
-      payload.obligation,
+      obligation,
     );
     return yield* completePrivacyAction(context, 'record-external-obligation', result.obligationId, result);
   },

@@ -198,6 +198,9 @@ purpose version, activity or legal basis.
 - No Privacy policy is configured by default, so nothing is bound and nothing is sent. Deploy Privacy,
   Communications and Commerce Customer Context first and configure policies afterwards; a skewed peer
   makes the Read unavailable or the request unaccepted, never a send.
+- A provider observation changes no Privacy Measure or External Obligation (#1677). An obligation
+  keeps its measure, role holder, scope, relationship, decision revision and required result across
+  revisions, and `ACHIEVED` or `PARTIAL` needs evidence references.
 
 Not delivered here: provider, account and environment facts about actual or possible copies and their
 historical holders (#1670), and per-Tenant workload admission in production (#1618). Proof, with

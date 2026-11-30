@@ -23,7 +23,11 @@ import type {
   DsrDeliveryAccessAuthorityResult,
   DsrDeliveryEvidence,
 } from '../../shared/domain/dsr-delivery-access.ts';
-import { ExternalObligationSchema } from '../../shared/domain/external-obligations.ts';
+import {
+  createExternalObligation,
+  ExternalObligationSchema,
+  reviseExternalObligation,
+} from '../../shared/domain/external-obligations.ts';
 import { OwnerContributionSchema } from '../../shared/domain/owner-contribution.ts';
 import {
   PrivacyApplicabilityDecisionSchema,
@@ -2959,7 +2963,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       },
     ),
     recordExternalObligation: Effect.fn('PrivacyOperationPostgresRepository.recordExternalObligation')(
-      function* recordExternalObligationEffect(tenantId, legalEntityId, actionInvocationId, obligation) {
+      function* recordExternalObligationEffect(tenantId, legalEntityId, actionInvocationId, requested) {
         yield* assertScope(tenantId, legalEntityId);
         const rows = yield* transaction
           .select({ record: externalObligations.obligationRecord })
@@ -2968,7 +2972,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
             and(
               eq(externalObligations.tenantId, tenantId),
               eq(externalObligations.legalEntityId, legalEntityId),
-              eq(externalObligations.obligationId, obligation.obligationId),
+              eq(externalObligations.obligationId, requested.obligationId),
             ),
           )
           .limit(1)
@@ -2976,9 +2980,12 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         const row = rows.at(0);
         if (row !== undefined) {
           const current = yield* decode(ExternalObligationSchema, row.record, 'External Obligation');
-          if (obligation.revision !== current.revision + 1) {
+          if (requested.revision !== current.revision + 1) {
             return yield* conflict('External Obligation revision must advance exactly once');
           }
+          const obligation = yield* reviseExternalObligation(current, requested).pipe(
+            Effect.mapError(({ reason }) => conflict(reason)),
+          );
           const changed = yield* transaction
             .update(externalObligations)
             .set({
@@ -3003,9 +3010,12 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
           }
           return obligation;
         }
-        if (obligation.revision !== 1) {
+        if (requested.revision !== 1) {
           return yield* conflict('A new External Obligation must start at revision one');
         }
+        const obligation = yield* createExternalObligation(requested).pipe(
+          Effect.mapError(({ reason }) => conflict(reason)),
+        );
         yield* transaction
           .insert(externalObligations)
           .values({

@@ -198,6 +198,21 @@ describe('Communications module contract', () => {
     ]);
   });
 
+  it('[#1677] lets no provider observation or transport fact reach a Privacy obligation or measure outcome', () => {
+    // an accepted or delivered observation records exactly one Communications fact for its own reconciliation
+    expect(Object.keys(ingestProviderObservationAction.descriptor.domainEvents)).toEqual([
+      'communications.core.provider-observation-recorded.v1',
+    ]);
+    // the only Privacy write Communications declares is the report of a human-confirmed owner outcome
+    const privacyWrites = (communicationsManifest.requirements?.operations ?? [])
+      .filter(({ provider }) => provider.moduleId === 'privacy.core' && !provider.entrypointKey.includes('.api.'))
+      .map(({ entrypointKey, provider }) => `${entrypointKey} -> ${provider.entrypointKey}`);
+    expect(privacyWrites.toSorted((left, right) => left.localeCompare(right))).toEqual([
+      'communications.core.receive-privacy-measure -> privacy.core.record-owner-execution-outcome',
+      'communications.core.report-privacy-owner-outcome -> privacy.core.record-owner-execution-outcome',
+    ]);
+  });
+
   it('[D-2] declares one operation requirement per consuming entrypoint and owner Read it asks, with the keys the adapters send', () => {
     const operations = communicationsManifest.requirements?.operations ?? [];
     const consumers = Object.values(OWNER_ASK_CONSUMERS);
