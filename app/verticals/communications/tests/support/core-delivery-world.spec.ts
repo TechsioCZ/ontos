@@ -1,0 +1,202 @@
+import {
+  extractOutboxWorkerSubscriptions,
+  loadActiveApplicationComposition,
+  loadDatabaseConnectionPair,
+} from '@app/core-runtime';
+import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
+import {
+  OutboxWorkerTenantScope,
+  OutboxWorkerTenantScopeError,
+  OutboxWorkerTenantScopeLive,
+} from '@app/core-runtime/outbox/worker';
+import type { OutboxWorkerTenantScopeService } from '@app/core-runtime/outbox/worker';
+import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { eq } from 'drizzle-orm';
+import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { Reactivity } from 'effect/reactivity';
+
+import {
+  domainEvents,
+  outboxDeliveries,
+  outboxMessages,
+  tenantModuleStates,
+  tenants,
+} from '../../../../packages/core-runtime/src/db/schema.ts';
+import { resolveDeadOutboxDelivery } from '../../../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
+import { makeOutboxRepository } from '../../../../packages/core-runtime/src/outbox/repository.ts';
+import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/runtime.ts';
+import { makeNativeOutboxWorkerFixture } from '../../../../packages/core-runtime/tests/support/outbox-worker-native-fixture.ts';
+import type { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
+import { prepareMessageHandoffWorker } from '../../src/workers/prepare-message-handoff.worker.ts';
+import type { intakeWorld } from './intake-world.ts';
+import { decided } from './intake-world.ts';
+import { makeRuntimeDatabase, nativeServices, nextId } from './persistence.fixture.ts';
+
+/**
+ * TEST-ONLY wiring of the REAL pre-handoff worker under Core's own outbox runtime (claim, retry, dead letter, redrive) on an
+ * isolated clone of the native database, so the Core rows and the diagnostics of a delivery are the production ones. The
+ * owners, the protected release and the Messaging Adapter a test supplies are LABELLED doubles.
+ */
+
+const MODULE_KEY = 'communications.core';
+const registrations = [prepareMessageHandoffWorker];
+export const MAX_DELIVERIES = prepareMessageHandoffWorker.descriptor.retryPolicy.maxAttempts;
+
+export const coreDeliveryServices = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  Reactivity.layer,
+  nativeServices,
+);
+
+/**
+ * What goes wrong in one Core delivery. The step runs three scoped transactions: read, begin the attempt, and, after the
+ * provider call, record the answer.
+ */
+const FaultSchema = Schema.Literals(['ANSWER_NOT_STORED', 'ANSWER_STORED_ACK_LOST', 'NONE', 'STORE_UNREACHABLE']);
+type Fault = typeof FaultSchema.Type;
+const FINISH_TRANSACTION = 3;
+
+const lostScope = Effect.fail(
+  new OutboxWorkerTenantScopeError({
+    code: 'outbox_worker_tenant_scope_unavailable',
+    reason: 'injected loss of the worker Tenant scope',
+    retryable: true,
+  }),
+);
+
+const faultyScope = (real: OutboxWorkerTenantScopeService, fault: Fault): OutboxWorkerTenantScopeService => {
+  let transaction = 0;
+  return {
+    run: (context, observe) =>
+      Effect.suspend(() => {
+        transaction += 1;
+        if (fault === 'STORE_UNREACHABLE' || (fault === 'ANSWER_NOT_STORED' && transaction === FINISH_TRANSACTION)) {
+          return lostScope;
+        }
+        const run = real.run(context, observe);
+        // the commit happened; only its acknowledgement is lost
+        return fault === 'ANSWER_STORED_ACK_LOST' && transaction === FINISH_TRANSACTION
+          ? run.pipe(Effect.andThen(lostScope))
+          : run;
+      }),
+  };
+};
+
+type World = Effect.Success<ReturnType<typeof intakeWorld>>;
+type Submitted = Effect.Success<ReturnType<World['runner']['submit']>>;
+
+export const makeCoreDeliveryWorld = Effect.fn('CoreDeliveryWorld.make')(function* makeWorld(
+  /** The time of the first cycle, read by the test that owns the clock. */
+  startedAt: DateTime.Utc,
+) {
+  const composition = makeNativeOutboxWorkerFixture(registrations);
+  const snapshot = yield* loadActiveApplicationComposition(composition.authority);
+  const { revision } = snapshot.composition;
+  const isolated = yield* makeIsolatedNativeDatabaseFixture({
+    compositionSnapshot: snapshot,
+    mode: 'schema-only',
+    purpose: 'stabilization-1229-payment-entitlement',
+    sourceConnections: yield* loadDatabaseConnectionPair(),
+  });
+  const core = yield* makeCoreDatabase(isolated.connections.runtime);
+  const admin = yield* makeCoreDatabase(isolated.connections.admin);
+  const crypto = yield* SecureRandom.SecureRandom;
+  const outbox = makeOutboxRuntime(makeOutboxRepository(core.executor, crypto));
+  const scope = Context.get(
+    yield* Layer.build(OutboxWorkerTenantScopeLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, core)))),
+    OutboxWorkerTenantScope,
+  );
+  const database = yield* makeRuntimeDatabase(isolated.connections);
+  let hours = 0;
+
+  /** One new Tenant with Communications active. */
+  const newTenant = Effect.fn('CoreDeliveryWorld.tenant')(function* newTenant() {
+    const tenantId = yield* nextId;
+    yield* core.executor
+      .insert(tenants)
+      .values({ defaultLocale: 'en', name: 'FICTIONAL delivery tenant', slug: tenantId, status: 'active', tenantId });
+    yield* core.executor.insert(tenantModuleStates).values({ moduleKey: MODULE_KEY, state: 'active', tenantId });
+    return tenantId;
+  });
+
+  /** The real self-outbox message of a decision, stored as Core stores it and matched to the real worker. */
+  const publish = Effect.fn('CoreDeliveryWorld.publish')(function* publish(tenantId: string, submitted: Submitted) {
+    decided(submitted);
+    const [published, ...others] = submitted.outbox;
+    const message = yield* Effect.fromOption(Option.fromNullishOr(published));
+    if (others.length > 0) {
+      return yield* Effect.die('the fixture decision publishes one message');
+    }
+    const [event] = yield* core.executor
+      .insert(domainEvents)
+      .values({
+        eventType: message.topic,
+        payloadJson: {},
+        producerModuleKey: MODULE_KEY,
+        subjectModuleKey: MODULE_KEY,
+        subjectResourceId: tenantId,
+        subjectResourceType: 'delivery-test',
+        tenantId,
+      })
+      .returning({ id: domainEvents.domainEventId });
+    const [stored] = yield* core.executor
+      .insert(outboxMessages)
+      .values({
+        domainEventId: (yield* Effect.fromOption(Option.fromNullishOr(event))).id,
+        payloadJson: message.payloadJson,
+        producerModuleKey: MODULE_KEY,
+        tenantId,
+        topic: message.topic,
+      })
+      .returning({ id: outboxMessages.outboxMessageId });
+    const outboxMessageId = (yield* Effect.fromOption(Option.fromNullishOr(stored))).id;
+    yield* outbox.matchMessages({ compositionRevision: revision });
+    return outboxMessageId;
+  });
+
+  /** One Core cycle, an hour later than the last so every backoff and lease has passed. */
+  const cycle = <Failure, Requirements>(
+    ports: Layer.Layer<Layer.Success<ReturnType<World['portsFor']>> | MessageHandoff, Failure, Requirements>,
+    fault: Fault = 'NONE',
+  ) =>
+    Effect.suspend(() => {
+      hours += 1;
+      return composition
+        .bind(
+          registrations,
+          outbox.runCycle({
+            claimOwner: 'communications-delivery-test',
+            compositionRevision: revision,
+            maxDeliveries: 1,
+            now: DateTime.toDateUtc(DateTime.add(startedAt, { hours })),
+            registrations,
+            subscriptions: extractOutboxWorkerSubscriptions(registrations),
+          }),
+        )
+        .pipe(Effect.provide(ports), Effect.provideService(OutboxWorkerTenantScope, faultyScope(scope, fault)));
+    });
+
+  const delivery = (outboxMessageId: string) =>
+    core.executor
+      .select({ attemptsCount: outboxDeliveries.attemptsCount, status: outboxDeliveries.status })
+      .from(outboxDeliveries)
+      .where(eq(outboxDeliveries.outboxMessageId, outboxMessageId));
+
+  /** The operator's own decision for a dead delivery, exactly as `outbox-dead-delivery.mts` records it. */
+  const redrive = (tenantId: string, outboxMessageId: string) =>
+    admin.executor.transaction((transaction) =>
+      resolveDeadOutboxDelivery(transaction, {
+        action: 'redrive',
+        operatorName: 'operator@example.test',
+        outboxMessageId,
+        reason: 'FICTIONAL redrive after the store recovered',
+        tenantId,
+        workerKey: prepareMessageHandoffWorker.descriptor.workerKey,
+      }),
+    );
+
+  return { admin, cycle, database, delivery, newTenant, publish, redrive };
+});

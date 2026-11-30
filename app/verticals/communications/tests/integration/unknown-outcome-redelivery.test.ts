@@ -1,43 +1,15 @@
-import {
-  extractOutboxWorkerSubscriptions,
-  loadActiveApplicationComposition,
-  loadDatabaseConnectionPair,
-} from '@app/core-runtime';
-import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
-import {
-  OutboxWorkerTenantScope,
-  OutboxWorkerTenantScopeError,
-  OutboxWorkerTenantScopeLive,
-} from '@app/core-runtime/outbox/worker';
-import type { OutboxWorkerTenantScopeService } from '@app/core-runtime/outbox/worker';
-import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import type { MessageTransport } from '@app/communications-contracts/prepared-submission';
-import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { eq } from 'drizzle-orm';
-import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
-import { SecureRandom } from 'effect/crypto';
+import { NodeCrypto } from '@effect/platform-node';
+import { DateTime, Effect, Layer } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
-import { Reactivity } from 'effect/reactivity';
 
-import {
-  domainEvents,
-  outboxDeliveries,
-  outboxMessages,
-  tenantModuleStates,
-  tenants,
-} from '../../../../packages/core-runtime/src/db/schema.ts';
-import { resolveDeadOutboxDelivery } from '../../../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
-import { makeOutboxRepository } from '../../../../packages/core-runtime/src/outbox/repository.ts';
-import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/runtime.ts';
-import { makeNativeOutboxWorkerFixture } from '../../../../packages/core-runtime/tests/support/outbox-worker-native-fixture.ts';
 import { MessageHandoff, unavailableMessageHandoffLayer } from '../../src/domain/handoff/message-handoff.ts';
 import { recoveryPolicyOf } from '../../src/domain/catalog/message-type.ts';
-import { prepareMessageHandoffWorker } from '../../src/workers/prepare-message-handoff.worker.ts';
+import { coreDeliveryServices, makeCoreDeliveryWorld, MAX_DELIVERIES } from '../support/core-delivery-world.spec.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld, requestFor } from '../support/intake-world.ts';
 import { historyOf, intentIdAt } from '../support/history-world.ts';
-import { makeRuntimeDatabase, nativeServices, nextId } from '../support/persistence.fixture.ts';
 import { fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { attemptsOf, recoverableType, retryLinksOf } from '../support/recovery-world.ts';
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
@@ -45,71 +17,15 @@ import { CommunicationRequestIdSchema } from '../../shared/communication-intake.
 /**
  * [#1616] Neither Core redelivering a message nor an operator redriving a dead delivery turns an unknown outcome into a
  * second submission. This is the REAL pre-handoff worker under Core's own outbox runtime (claim, retry,
- * dead letter, redrive) on an isolated clone of the native database, with the type's recovery rule APPROVED, so only the
- * unknown effect holds the message back.
+ * dead letter, redrive; `core-delivery-world.spec.ts`), with the type's recovery rule APPROVED, so only the unknown effect holds
+ * the message back.
  *
  * LABELLED doubles: the Messaging Adapter (`handoffDouble`, which counts every call that reaches it), the other owners,
  * and an injected fault that loses the worker's Tenant scope. Nothing here is provider evidence.
  */
 
-const registrations = [prepareMessageHandoffWorker];
-const MAX_DELIVERIES = prepareMessageHandoffWorker.descriptor.retryPolicy.maxAttempts;
-
-/**
- * What goes wrong in one Core delivery. The step runs three scoped transactions: read, begin the attempt, and, after the
- * provider call, record the answer.
- */
-const FaultSchema = Schema.Literals(['ANSWER_NOT_STORED', 'ANSWER_STORED_ACK_LOST', 'NONE', 'STORE_UNREACHABLE']);
-type Fault = typeof FaultSchema.Type;
-const FINISH_TRANSACTION = 3;
-
-const lostScope = Effect.fail(
-  new OutboxWorkerTenantScopeError({
-    code: 'outbox_worker_tenant_scope_unavailable',
-    reason: 'injected loss of the worker Tenant scope',
-    retryable: true,
-  }),
-);
-
-const faultyScope = (real: OutboxWorkerTenantScopeService, fault: Fault): OutboxWorkerTenantScopeService => {
-  let transaction = 0;
-  return {
-    run: (context, observe) =>
-      Effect.suspend(() => {
-        transaction += 1;
-        if (fault === 'STORE_UNREACHABLE' || (fault === 'ANSWER_NOT_STORED' && transaction === FINISH_TRANSACTION)) {
-          return lostScope;
-        }
-        const run = real.run(context, observe);
-        // the commit happened; only its acknowledgement is lost
-        return fault === 'ANSWER_STORED_ACK_LOST' && transaction === FINISH_TRANSACTION
-          ? run.pipe(Effect.andThen(lostScope))
-          : run;
-      }),
-  };
-};
-
 const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harness() {
-  const composition = makeNativeOutboxWorkerFixture(registrations);
-  const snapshot = yield* loadActiveApplicationComposition(composition.authority);
-  const { revision } = snapshot.composition;
-  const isolated = yield* makeIsolatedNativeDatabaseFixture({
-    compositionSnapshot: snapshot,
-    mode: 'schema-only',
-    purpose: 'stabilization-1229-payment-entitlement',
-    sourceConnections: yield* loadDatabaseConnectionPair(),
-  });
-  const core = yield* makeCoreDatabase(isolated.connections.runtime);
-  const admin = yield* makeCoreDatabase(isolated.connections.admin);
-  const crypto = yield* SecureRandom.SecureRandom;
-  const outbox = makeOutboxRuntime(makeOutboxRepository(core.executor, crypto));
-  const scope = Context.get(
-    yield* Layer.build(OutboxWorkerTenantScopeLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, core)))),
-    OutboxWorkerTenantScope,
-  );
-  const database = yield* makeRuntimeDatabase(isolated.connections);
-  const startedAt = yield* DateTime.now;
-  let hours = 0;
+  const core = yield* makeCoreDeliveryWorld(yield* DateTime.now);
 
   /** One Tenant with one decided intent whose real self-outbox message Core has matched to the real worker. */
   const tenant = Effect.fn('UnknownOutcomeRedelivery.tenant')(function* tenant(
@@ -117,84 +33,20 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
     transport: (handoff: ReturnType<typeof handoffDouble>) => Layer.Layer<MessageHandoff> = ({ layer }) => layer,
     type = recoverableType(MAX_DELIVERIES),
   ) {
-    const tenantId = yield* nextId;
-    yield* core.executor
-      .insert(tenants)
-      .values({ defaultLocale: 'en', name: 'FICTIONAL redelivery tenant', slug: tenantId, status: 'active', tenantId });
-    yield* core.executor
-      .insert(tenantModuleStates)
-      .values({ moduleKey: 'communications.core', state: 'active', tenantId });
-    const world = yield* intakeWorld(database, { tenantId, types: [type] });
+    const tenantId = yield* core.newTenant();
+    const world = yield* intakeWorld(core.database, { tenantId, types: [type] });
     const submitted = yield* world.runner.submit(tenantId, requestFor(tenantId));
-    const [published, ...others] = submitted.outbox;
-    expect(others).toEqual([]);
-    const message = yield* Effect.fromOption(Option.fromNullishOr(published));
-    const [event] = yield* core.executor
-      .insert(domainEvents)
-      .values({
-        eventType: message.topic,
-        payloadJson: {},
-        producerModuleKey: 'communications.core',
-        subjectModuleKey: 'communications.core',
-        subjectResourceId: tenantId,
-        subjectResourceType: 'redelivery-test',
-        tenantId,
-      })
-      .returning({ id: domainEvents.domainEventId });
-    const [stored] = yield* core.executor
-      .insert(outboxMessages)
-      .values({
-        domainEventId: (yield* Effect.fromOption(Option.fromNullishOr(event))).id,
-        payloadJson: message.payloadJson,
-        producerModuleKey: 'communications.core',
-        tenantId,
-        topic: message.topic,
-      })
-      .returning({ id: outboxMessages.outboxMessageId });
-    const outboxMessageId = (yield* Effect.fromOption(Option.fromNullishOr(stored))).id;
-    yield* outbox.matchMessages({ compositionRevision: revision });
+    const outboxMessageId = yield* core.publish(tenantId, submitted);
     const handoff = handoffDouble(answer);
     const bound = transport(handoff);
     const result = decided(submitted);
     const requestId = CommunicationRequestIdSchema.make(result.requestId);
     const intentId = yield* intentIdAt(result.decision.kind === 'MESSAGE_INTENTS' ? result.decision.intents : []);
 
-    /** One Core cycle, an hour later than the last so every backoff and lease has passed. */
-    const deliver = (fault: Fault = 'NONE') =>
-      Effect.suspend(() => {
-        hours += 1;
-        return composition
-          .bind(
-            registrations,
-            outbox.runCycle({
-              claimOwner: 'unknown-outcome-redelivery',
-              compositionRevision: revision,
-              maxDeliveries: 1,
-              now: DateTime.toDateUtc(DateTime.add(startedAt, { hours })),
-              registrations,
-              subscriptions: extractOutboxWorkerSubscriptions(registrations),
-            }),
-          )
-          .pipe(
-            Effect.provide(Layer.mergeAll(world.portsFor(world.types), bound, NodeCrypto.layer)),
-            Effect.provideService(OutboxWorkerTenantScope, faultyScope(scope, fault)),
-          );
-      });
-    const delivery = core.executor
-      .select({ attemptsCount: outboxDeliveries.attemptsCount, status: outboxDeliveries.status })
-      .from(outboxDeliveries)
-      .where(eq(outboxDeliveries.outboxMessageId, outboxMessageId));
-    /** The operator's own decision for the dead delivery, exactly as `outbox-dead-delivery.mts` records it. */
-    const redrive = admin.executor.transaction((transaction) =>
-      resolveDeadOutboxDelivery(transaction, {
-        action: 'redrive',
-        operatorName: 'operator@example.test',
-        outboxMessageId,
-        reason: 'FICTIONAL redrive after the store recovered',
-        tenantId,
-        workerKey: prepareMessageHandoffWorker.descriptor.workerKey,
-      }),
-    );
+    const deliver = (fault?: Parameters<typeof core.cycle>[1]) =>
+      core.cycle(Layer.mergeAll(world.portsFor(world.types), bound, NodeCrypto.layer), fault);
+    const delivery = core.delivery(outboxMessageId);
+    const redrive = core.redrive(tenantId, outboxMessageId);
     const attempts = attemptsOf(world, intentId).pipe(
       Effect.map((rows) => rows.map(({ attemptNumber, evidence, state }) => ({ attemptNumber, evidence, state }))),
     );
@@ -249,8 +101,6 @@ const unknownAnswers: readonly {
   },
 ];
 
-const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer, nativeServices);
-
 describe('Core redelivery and operator redrive after an unknown submission outcome (#1616)', () => {
   it.live(
     'never reach the adapter a second time, whether or not the answer was stored',
@@ -291,7 +141,7 @@ describe('Core redelivery and operator redrive after an unknown submission outco
         expect(yield* unrecorded.attempts).toMatchObject([{ attemptNumber: 1, state: 'PREPARED' }]);
         expect(yield* unrecorded.retryLinks).toEqual([]);
         expect(yield* unrecorded.history).toMatchObject([{ status: 'PROVIDER_SUBMITTED' }]);
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
     { timeout: 120_000 },
   );
 
@@ -333,7 +183,7 @@ describe('Core redelivery and operator redrive after an unknown submission outco
         yield* refused.deliver();
         expect(refused.handoff.calls).toHaveLength(2);
         expect(yield* refused.retryLinks).toMatchObject([{ basisKind: 'PRIOR_REJECTED' }]);
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
     { timeout: 120_000 },
   );
 });
@@ -397,7 +247,7 @@ describe('a broken provider configuration keeps the message redrivable (#1634)',
           Array.from({ length: MAX_DELIVERIES }, () => 'PRIOR_NOT_ATTEMPTED'),
         );
         expect(yield* one.history).toMatchObject([{ status: 'PROVIDER_ACCEPTED' }]);
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
     { timeout: 120_000 },
   );
 
@@ -435,7 +285,7 @@ describe('a broken provider configuration keeps the message redrivable (#1634)',
         expect((yield* one.retryLinks).map(({ basisKind }) => basisKind)).toEqual(
           Array.from({ length: MAX_DELIVERIES }, () => 'PRIOR_NOT_ATTEMPTED'),
         );
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
     { timeout: 120_000 },
   );
 
@@ -459,7 +309,7 @@ describe('a broken provider configuration keeps the message redrivable (#1634)',
         expect(yield* unconfigured.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
         expect(yield* unconfigured.delivery).toEqual([{ attemptsCount: 1, status: 'done' }]);
         expect((yield* unconfigured.attempts).map(({ state }) => state)).toEqual(['NOT_ATTEMPTED']);
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
     { timeout: 120_000 },
   );
 });

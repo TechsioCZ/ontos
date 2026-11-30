@@ -116,6 +116,28 @@ cleared attachment stops with `DOCUMENT_ATTACHMENT_UNSUPPORTED`.
 Proof, with labelled doubles for the transport and the release (not provider evidence):
 `verticals/communications/tests/integration/prepared-submission-handoff.test.ts`.
 
+### What an answer and a failure may leave behind (#1636)
+
+- An answer of the adapter is decoded with unknown fields refused, and only the decoded value is
+  stored. A field the contract does not name, another identity, or an `ACCEPTED` that names another
+  `providerKey` than the binding's makes it `INDETERMINATE` / `response_invalid`.
+- A defect of a source owner, release, document owner or binding is replaced where the port is
+  called by that port's own typed failure, before a span of Communications ends with it. A defect of
+  `submit` is `INDETERMINATE` / `transport`. A binding that dies records nothing and is redelivered.
+- A released refusal reason outside the closed vocabulary is read as an unavailable owner.
+- The closed log codes are `DOCUMENT_OWNER_DEFECT`, `MESSAGE_BINDING_DEFECT`,
+  `PROTECTED_RELEASE_DEFECT`, `SOURCE_OWNER_DEFECT` and `SUBMISSION_DEFECT`, which carry the safe
+  kind of the cause and never its text, and `RESULT_NOT_SAVED` and `LATE_ANSWER_NOT_RECORDED`, which
+  carry the intent id, attempt id and outcome kind.
+- `RESULT_NOT_SAVED` means a call was made and its answer was not confirmed as stored. The attempt
+  is never called again; only provider evidence can settle it.
+- Released values (address, owner slots, owner-supplied values) are `Redacted`.
+
+An adapter still has to keep its own spans, logs and HTTP tracing free of the message: Communications
+cannot clean what an adapter records before it answers. Proof, with labelled doubles:
+`verticals/communications/tests/integration/protected-evidence-canary.test.ts` scans every
+Communications and Core table, every log line and every span.
+
 ## What the demo dispatcher keeps to itself (#1615)
 
 The demo commit `987b04163cb2d7f3feaac2ff2dd5d01e9295c85a` is evidence only. It is not an ancestor of
