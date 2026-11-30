@@ -5,7 +5,8 @@
   "description": "Communications' Messaging Adapter: server-owned provider configuration, provider references and the submission of one prepared Delivery Attempt.",
   "type": "module",
   "exports": {
-    "./configuration": "./src/configuration.ts"
+    "./configuration": "./src/configuration.ts",
+    "./provider-reference": "./src/provider-reference.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
