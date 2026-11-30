@@ -355,7 +355,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               const everything = [first.productId, second.productId, third.productId];
               yield* unlisted;
 
-              // Without a role, nothing is published; a company command is no more permitted than a Rule command.
+              // Without a role, nothing is published.
               yield* refused(world, yield* staff.createRule('ALLOW', { kind: 'ALL' }), 403);
               yield* accessCase.assignRole({ capabilityKeys: tenantCommands, persona: 'member' });
               yield* accessCase.assignRole({
@@ -452,7 +452,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* unhide(world, staff, replaced.createdBindingRef);
               expect(yield* listed).toStrictEqual(everything);
 
-              // Ending the last "allow" leaves nothing decided: the list is unavailable, not empty.
+              // With no Binding left at all there is nothing to decide from: the list is unavailable, not empty.
               yield* unhide(world, staff, allow.applicabilityBindingRef);
               yield* unlisted;
 

@@ -572,8 +572,8 @@ Ending a Binding revokes it. A Revision changes nothing until the Binding is rep
 Binding pins one Revision. Retirement leaves an existing Binding in force. A Rule with any retirement
 fact, also one effective later, answers no `basisFingerprint` and refuses new Revisions and Bindings
 at once. Two Bindings with opposite effects at the same specificity are accepted and leave Products
-undecided. Ending the last applicable `ALLOW` makes both anonymous Product routes 503, not an empty
-list.
+undecided. With no applicable Binding at all both anonymous Product routes are 503. While a `DENY`
+Binding applies and no `ALLOW` does, they are not: the list answers 200 with nothing listed.
 
 **Staff commands do not schedule.** Create, End and Replace Binding refuse an effective instant later
 than the Action's transaction time (409). #682 permits a later start and a scheduled End, and

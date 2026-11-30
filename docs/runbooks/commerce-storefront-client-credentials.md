@@ -147,7 +147,8 @@ in particular the two Catalog reads, which are new in this release.
    `{"audience":"assortment","compositionRevision":"<current>","legalEntityId":"<company>"}`. Omit
    `legalEntityId` for Create Rule, Create Rule Revision and Retire Rule; state it for every Binding
    command and read. `<current>` is the composition revision of the running release, the value
-   `ONTOS_GATEWAY_MODULE_BINDINGS` pins; no staff route lists it, so ask the operator. A stale one is 409.
+   `ONTOS_GATEWAY_MODULE_BINDINGS` pins. A signed-in session with a company selected reads it from
+   `GET /shell-super-app-api/shell/composition`. A stale one is 409.
 3. Send the request to `<Shell origin><apiBaseUrl of the context>` followed by
    `/assortment/actions/<command>` or `/reads/configuration`, with `Authorization: Bearer <token>`,
    `x-ontos-composition-revision: <compositionRevision of the context>`, an `x-correlation-id`,
@@ -156,7 +157,9 @@ in particular the two Catalog reads, which are new in this release.
 
 ### Commands
 
-Every reference carries `moduleId`, `resourceType`, `resourceId` and `tenantId`. Every command body
+A resource reference carries `moduleId`, `resourceType`, `resourceId` and `tenantId`. A Rule Revision
+reference has another shape (`ownerModuleId`, `revision`, `sourceRef`): send it back exactly as a
+command answered it. Every command body
 carries a `reason` and a `provenanceRef`. **Keep every reference a command answers: there is no list
 read**, so a lost reference cannot be found again over HTTP.
 
@@ -184,14 +187,16 @@ read**, so a lost reference cannot be found again over HTTP.
 
 ### What to expect
 
-1. "Show all": `create-rule` `ALLOW` `ALL`, then bind it. Until some `ALLOW` applies, both anonymous
-   Product routes answer 503.
+1. "Show all": `create-rule` `ALLOW` `ALL`, then bind it. While **no** Binding at all applies, both
+   anonymous Product routes answer 503.
 2. "Hide": `create-rule` `DENY` for a Product or Category, then bind it. "Unhide": **end that
    Binding**.
 3. Retiring a Rule does **not** stop its Binding; the Product stays hidden or shown until the Binding
    is ended. A retired Rule takes no new Revision or Binding and can no longer be read.
 4. A new Revision changes **nothing** until the Binding is replaced.
-5. Ending the last "allow" makes the Product routes answer 503, not an empty list.
+5. Ending the last Binding makes the Product routes answer 503. Ending the last "allow" while a
+   "hide" is still bound does not: the list answers 200 with nothing listed. The same happens when
+   only a "hide" has been published.
 6. Two rules of equal specificity with opposite effects (for example `ALLOW` `ALL` and `DENY` `ALL`)
    are both accepted and leave the Products undecided, so they are not listed. End one.
 7. An ended Binding can no longer be read.
@@ -199,8 +204,8 @@ read**, so a lost reference cannot be found again over HTTP.
 | Answer | Typical cause                                                                                                            |
 | ------ | ------------------------------------------------------------------------------------------------------------------------ |
 | 400    | A malformed body or header                                                                                               |
-| 403    | A missing capability, an unknown Product or Category, another company, or a record that is not Current                   |
-| 409    | `assortment_policy_stale_basis` (read again), `assortment_policy_lifecycle_conflict` (already ended, or a later instant), `assortment_policy_conflict` (retired Rule, used `stableCode`, later `effectiveFrom`) |
+| 403    | A missing capability, an unknown Product or Category, another company, an ended Binding, or a new Revision or Retire of a retired Rule                   |
+| 409    | `assortment_policy_stale_basis` (read again), `assortment_policy_lifecycle_conflict` (a later instant, or two concurrent changes), `assortment_policy_conflict` (a Binding of a retired Rule, used `stableCode`, later `effectiveFrom`) |
 | 503    | Catalog or another authority did not answer; retry with the same `Idempotency-Key`                                       |
 
 **Residual risk.** The policy Actions' permission, Current and audit controls apply to requests that
