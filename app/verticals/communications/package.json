@@ -41,6 +41,7 @@
     "@app/core-runtime": "workspace:*",
     "@app/email-delivery": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
+    "@app/messaging-adapter": "workspace:*",
     "@app/portal-auth-contracts": "workspace:*",
     "@app/privacy-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",

@@ -1,0 +1,275 @@
+import { Effect, Redacted } from 'effect';
+import { inspect } from 'node:util';
+import { describe, expect, it } from 'effect-rstest';
+
+import type { ProviderConfiguration } from '../../src/configuration.ts';
+import {
+  DIGEST_KEY,
+  digestKeyEntry,
+  json,
+  resolved,
+  senderA,
+  senderB,
+  TENANT_A,
+  TENANT_B,
+  twoSenders,
+} from '../support/provider-variables.ts';
+import type { SenderCase } from '../support/provider-variables.ts';
+
+/**
+ * [#1638] Provider, account, environment, endpoint, credentials and sender come from the deployment's own variables, one
+ * entry for each Tenant. Whatever cannot be resolved without doubt leaves that Tenant with no sender, which the transport
+ * answers as a proven non-submission; nothing falls back to another entry. All values are FICTIONAL.
+ */
+
+const usable = (configuration: ProviderConfiguration) =>
+  configuration.kind === 'CONFIGURED' ? [...configuration.senders.keys()].toSorted() : configuration.kind;
+
+const { apiKey: _apiKey, ...withoutCredential } = senderA;
+
+const webhookOf = ({ accountRef, environment, tenantId }: typeof senderA | typeof senderB) => ({
+  accountRef,
+  environment,
+  ingestApiKey: 'whsec_fictional_ingest',
+  routeKey: `route-${accountRef}`,
+  signingSecrets: ['whsec_fictional_signing'],
+  tenantId,
+});
+
+const SECRETS = [senderA.apiKey, senderB.apiKey, DIGEST_KEY, 'no-reply@', 'whsec_fictional'];
+const secretsIn = (text: string) => SECRETS.filter((secret) => text.includes(secret));
+
+describe('one approved sender of each Tenant (#1638)', () => {
+  it.effect('is the account, environment, endpoint, credential and sender of that entry alone', () =>
+    Effect.gen(function* resolvedSenders() {
+      const { configuration, logged } = yield* resolved(twoSenders());
+      expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
+      const sender = configuration.kind === 'CONFIGURED' ? configuration.senders.get(TENANT_A) : undefined;
+      expect(sender).toMatchObject({
+        accountRef: 'account-a',
+        configurationRef: 'sender-a-1',
+        environment: 'production',
+        providerKey: 'resend:account-a:production',
+      });
+      expect(sender?.delivery.from).toBe(senderA.from);
+      expect(sender?.delivery.endpoint).toBe('https://api.resend.com/emails');
+      expect(sender === undefined ? undefined : Redacted.value(sender.delivery.apiKey)).toBe(senderA.apiKey);
+      expect(sender?.digestKey.ref).toBe('digest-key-1');
+      expect(logged).toBe('');
+    }),
+  );
+
+  it.effect('keeps the endpoint of the entry that names one', () =>
+    Effect.gen(function* ownEndpoint() {
+      const { configuration } = yield* resolved(
+        twoSenders([{ ...senderA, endpoint: 'https://relay.example.test/emails' }]),
+      );
+      expect(configuration.kind === 'CONFIGURED' && configuration.senders.get(TENANT_A)?.delivery.endpoint).toBe(
+        'https://relay.example.test/emails',
+      );
+    }),
+  );
+
+  it.effect('shows no credential when the whole configuration is serialized or printed', () =>
+    Effect.gen(function* redacted() {
+      const { configuration } = yield* resolved(twoSenders());
+      const sender = configuration.kind === 'CONFIGURED' ? configuration.senders.get(TENANT_A) : undefined;
+      const printed = inspect(sender, { depth: Number.POSITIVE_INFINITY });
+      expect(printed).toContain('account-a');
+      expect([senderA.apiKey, DIGEST_KEY].filter((secret) => printed.includes(secret))).toStrictEqual([]);
+    }),
+  );
+});
+
+describe('an absent sender variable is no adapter (#1638)', () => {
+  it.effect('whatever else is set', () =>
+    Effect.gen(function* absent() {
+      const { configuration, logged } = yield* resolved({
+        digestKey: json(digestKeyEntry),
+        webhooks: json([]),
+      });
+      expect(usable(configuration)).toBe('NOT_CONFIGURED');
+      expect(logged).toBe('');
+    }),
+  );
+});
+
+describe('a present configuration that cannot be read leaves no sender (#1638)', () => {
+  const unreadable: readonly (readonly [string, Parameters<typeof resolved>[0], string])[] = [
+    ['senders that are not JSON', { ...twoSenders(), senders: Redacted.make('{') }, 'PROVIDER_SENDERS_UNREADABLE'],
+    ['senders that are not a list', { ...twoSenders(), senders: json(senderA) }, 'PROVIDER_SENDERS_UNREADABLE'],
+    ['an entry without a credential', twoSenders([withoutCredential]), 'PROVIDER_SENDERS_UNREADABLE'],
+    [
+      'an entry with a field the adapter does not know',
+      twoSenders([{ ...senderA, shared_account: true }, senderB]),
+      'PROVIDER_SENDERS_UNREADABLE',
+    ],
+    [
+      'an account reference outside the safe alphabet',
+      twoSenders([{ ...senderA, accountRef: 'account a' }]),
+      'PROVIDER_SENDERS_UNREADABLE',
+    ],
+    [
+      'an environment of 65 characters',
+      twoSenders([{ ...senderA, environment: 'e'.repeat(65) }]),
+      'PROVIDER_SENDERS_UNREADABLE',
+    ],
+    [
+      'a Tenant that is no identifier',
+      twoSenders([{ ...senderA, tenantId: 'tenant-a' }]),
+      'PROVIDER_SENDERS_UNREADABLE',
+    ],
+    ['no digest key', { senders: json([senderA, senderB]) }, 'CONTENT_DIGEST_KEY_UNUSABLE'],
+    [
+      'a digest key that is not JSON',
+      twoSenders(undefined, { digestKey: Redacted.make(DIGEST_KEY) }),
+      'CONTENT_DIGEST_KEY_UNUSABLE',
+    ],
+    [
+      'a digest key shorter than the digest',
+      twoSenders(undefined, { digestKey: json({ key: 'k'.repeat(31), ref: 'digest-key-1' }) }),
+      'CONTENT_DIGEST_KEY_UNUSABLE',
+    ],
+    [
+      'a digest key without a name',
+      twoSenders(undefined, { digestKey: json({ key: DIGEST_KEY }) }),
+      'CONTENT_DIGEST_KEY_UNUSABLE',
+    ],
+    [
+      'webhook entries that cannot be read',
+      twoSenders(undefined, { webhooks: Redacted.make('whsec_fictional') }),
+      'PROVIDER_WEBHOOKS_UNREADABLE',
+    ],
+  ];
+
+  it.effect.each(unreadable)('%s', ([, variables, code]) =>
+    Effect.gen(function* unusable() {
+      const { configuration, logged } = yield* resolved(variables);
+      expect(usable(configuration)).toStrictEqual([]);
+      expect(logged).toContain(code);
+      expect(secretsIn(logged)).toStrictEqual([]);
+    }),
+  );
+});
+
+describe('an entry that cannot be used takes only its own Tenant with it (#1638)', () => {
+  const broken: readonly (readonly [string, SenderCase])[] = [
+    ['an empty API key', { apiKey: '' }],
+    ['an API key with a header break', { apiKey: 're_fictional\r\nx: y' }],
+    ['an API key with a character outside visible ASCII', { apiKey: 're_fictional_klíč' }],
+    ['a sender that is not an address', { from: 'Company A' }],
+    ['a plaintext endpoint', { endpoint: 'http://relay.example.test/emails' }],
+    ['credentials in the endpoint', { endpoint: 'https://user:pass@relay.example.test/emails' }],
+    ['an endpoint that is not a URL', { endpoint: 'relay' }],
+    ['an empty endpoint', { endpoint: '' }],
+  ];
+
+  it.effect.each(broken)('%s', ([, override]) =>
+    Effect.gen(function* brokenEntry() {
+      const { configuration, logged } = yield* resolved(twoSenders([{ ...senderA, ...override }, senderB]));
+      expect(usable(configuration)).toStrictEqual([TENANT_B]);
+      expect(logged).toContain('PROVIDER_SENDER_UNUSABLE');
+      expect(secretsIn(logged)).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('two entries of one Tenant are ambiguous, in any letter case, and neither is used', () =>
+    Effect.gen(function* ambiguous() {
+      const second = { ...senderA, accountRef: 'account-c', apiKey: 're_fictional_secret_c' };
+      for (const tenantId of [TENANT_A, TENANT_A.toUpperCase()]) {
+        const { configuration, logged } = yield* resolved(twoSenders([senderA, { ...second, tenantId }, senderB]));
+        expect(usable(configuration)).toStrictEqual([TENANT_B]);
+        expect(logged).toContain('PROVIDER_SENDER_AMBIGUOUS');
+        expect(secretsIn(logged)).toStrictEqual([]);
+      }
+    }),
+  );
+});
+
+describe('two Tenants use one provider account only where each says so (#1638)', () => {
+  const sharedKey = { ...senderB, accountRef: senderA.accountRef, apiKey: senderA.apiKey };
+  const notApproved: readonly (readonly [string, readonly SenderCase[]])[] = [
+    ['neither entry says the account is shared', [senderA, sharedKey]],
+    ['only one entry says it', [{ ...senderA, sharedAccount: true }, sharedKey]],
+    ['one says it is not', [senderA, { ...sharedKey, sharedAccount: false }]],
+    [
+      'the account is shared in another environment',
+      [
+        { ...senderA, sharedAccount: true },
+        { ...senderB, accountRef: senderA.accountRef, environment: 'staging' },
+      ],
+    ],
+    ['one credential stands under two account references', [senderA, { ...senderB, apiKey: senderA.apiKey }]],
+    [
+      'one credential stands under two account references that both say shared',
+      [
+        { ...senderA, sharedAccount: true },
+        { ...senderB, apiKey: senderA.apiKey, sharedAccount: true },
+      ],
+    ],
+  ];
+
+  it.effect.each(notApproved)('%s: neither Tenant has a sender', ([, senders]) =>
+    Effect.gen(function* unshared() {
+      const { configuration, logged } = yield* resolved(twoSenders(senders));
+      expect(usable(configuration)).toStrictEqual([]);
+      expect(logged).toContain('PROVIDER_ACCOUNT_NOT_SHARED');
+      expect(secretsIn(logged)).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('with both entries saying it, each Tenant keeps its own sender and the one account', () =>
+    Effect.gen(function* shared() {
+      const { configuration } = yield* resolved(
+        twoSenders([
+          { ...senderA, sharedAccount: true },
+          { ...sharedKey, sharedAccount: true },
+        ]),
+      );
+      const senders = configuration.kind === 'CONFIGURED' ? configuration.senders : new Map<string, never>();
+      expect([TENANT_A, TENANT_B].map((tenant) => senders.get(tenant)?.delivery.from)).toStrictEqual([
+        senderA.from,
+        senderB.from,
+      ]);
+      expect([TENANT_A, TENANT_B].map((tenant) => senders.get(tenant)?.providerKey)).toStrictEqual([
+        'resend:account-a:production',
+        'resend:account-a:production',
+      ]);
+    }),
+  );
+
+  it.effect('two accounts need no statement, in the same or another environment', () =>
+    Effect.gen(function* separate() {
+      const { configuration } = yield* resolved(twoSenders());
+      expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
+    }),
+  );
+});
+
+describe('where webhook entries are configured too, every sender is one of them (#1638)', () => {
+  it.effect('a sender without its entry is unusable and its Tenant alone', () =>
+    Effect.gen(function* mismatch() {
+      const cases = [
+        [webhookOf(senderB)],
+        [{ ...webhookOf(senderA), environment: 'staging' }, webhookOf(senderB)],
+        [{ ...webhookOf(senderA), accountRef: 'account-old' }, webhookOf(senderB)],
+        [{ ...webhookOf(senderA), tenantId: TENANT_B }, webhookOf(senderB)],
+      ];
+      for (const webhooks of cases) {
+        const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+        expect(usable(configuration)).toStrictEqual([TENANT_B]);
+        expect(logged).toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
+        expect(secretsIn(logged)).toStrictEqual([]);
+      }
+    }),
+  );
+
+  it.effect('further entries, of an account used before, are allowed', () =>
+    Effect.gen(function* historical() {
+      const webhooks = [webhookOf(senderA), webhookOf(senderB), { ...webhookOf(senderA), accountRef: 'account-old' }];
+      const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+      expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
+      expect(logged).toBe('');
+    }),
+  );
+});

@@ -50,6 +50,9 @@
       "path": "packages/email-delivery"
     },
     {
+      "path": "packages/messaging-adapter"
+    },
+    {
       "path": "packages/price-group-catalog-contracts"
     },
     {

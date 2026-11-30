@@ -961,6 +961,31 @@ importers:
         specifier: 1.0.0
         version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4))(effect@4.1.4)
 
+  packages/messaging-adapter:
+    dependencies:
+      '@app/communications-contracts':
+        specifier: workspace:*
+        version: link:../communications-contracts
+      '@app/email-delivery':
+        specifier: workspace:*
+        version: link:../email-delivery
+      '@noble/hashes':
+        specifier: 2.2.0
+        version: 2.2.0
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@rstest/core':
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4)
+      '@types/node':
+        specifier: ^26.4.1
+        version: 26.6.6
+      effect-rstest:
+        specifier: 1.0.0
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4))(effect@4.1.4)
+
   packages/party-registry-contracts:
     dependencies:
       effect:
@@ -2019,6 +2044,9 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
+      '@app/messaging-adapter':
+        specifier: workspace:*
+        version: link:../../packages/messaging-adapter
       '@app/portal-auth-contracts':
         specifier: workspace:*
         version: link:../../packages/portal-auth-contracts

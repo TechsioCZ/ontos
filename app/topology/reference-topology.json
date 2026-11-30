@@ -7397,6 +7397,12 @@
       "description": "Provider-neutral transactional email delivery ports and the Resend adapter."
     },
     {
+      "id": "messaging-adapter",
+      "package": "@app/messaging-adapter",
+      "path": "packages/messaging-adapter",
+      "description": "Communications' Messaging Adapter: server-owned provider configuration, provider references and the submission of one prepared Delivery Attempt."
+    },
+    {
       "id": "price-group-catalog-contracts",
       "package": "@app/price-group-catalog-contracts",
       "path": "packages/price-group-catalog-contracts",
