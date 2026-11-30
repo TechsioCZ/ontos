@@ -9,12 +9,15 @@ import { publishRevisionAction } from '../../src/actions/publish-revision.action
 import { renameContentAction } from '../../src/actions/rename-content.action.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { withdrawPublicationAction } from '../../src/actions/withdraw-publication.action.ts';
+import { contentChangesRead } from '../../src/api/content-changes.read.ts';
 import { contentExternalDomainsRead } from '../../src/api/content-external-domains.read.ts';
 import { contentHistoryRead } from '../../src/api/content-history.read.ts';
 import { contentManagementDetailRead } from '../../src/api/content-management-detail.read.ts';
 import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
 import { contentRevisionPreviewRead } from '../../src/api/content-revision-preview.read.ts';
 import { contentSelectionListRead } from '../../src/api/content-selection-list.read.ts';
+import { publishedContentSetRead } from '../../src/api/published-content-set.read.ts';
+import { publishedContentRead } from '../../src/api/published-content.read.ts';
 import { publishedWordingRead } from '../../src/api/published-wording.read.ts';
 
 /** Every staff read, with the capability and record selector design section 7 gives it. */
@@ -26,6 +29,13 @@ const READS = [
   [contentSelectionListRead, 'commerce.content.selection.read', []],
   [contentExternalDomainsRead, 'commerce.content.external-domain.read', []],
   [publishedWordingRead, 'commerce.content.wording.read', ['all']],
+] as const;
+
+/** The reads a consumer of published Content uses. */
+const PUBLIC_READS = [
+  [publishedContentRead, 'commerce.content.published.read'],
+  [publishedContentSetRead, 'commerce.content.published-set.read'],
+  [contentChangesRead, 'commerce.content.published-changes.read'],
 ] as const;
 
 const ACTIONS = [
@@ -81,6 +91,7 @@ describe('Content staff read declarations', () => {
     const entrypoints = [
       ...ACTIONS.map(({ descriptor }) => descriptor),
       ...READS.map(([{ descriptor }]) => descriptor),
+      ...PUBLIC_READS.map(([{ descriptor }]) => descriptor),
     ];
     for (const keys of [
       entrypoints.map(({ accessDeclaration }) => accessDeclaration?.key),
@@ -108,5 +119,33 @@ describe('Content staff read declarations', () => {
     expect(contentManagementListRead.descriptor.accessTarget).toBeUndefined();
     expect(contentSelectionListRead.descriptor.accessTarget).toBeUndefined();
     expect(contentExternalDomainsRead.descriptor.accessTarget).toBeUndefined();
+  });
+});
+
+describe('Content public read declarations', () => {
+  it('protects each public read, never anonymously, and admits the storefront client and no other workload', () => {
+    expect(
+      PUBLIC_READS.map(([{ descriptor }]) => {
+        const { key, selectors } = descriptor.accessDeclaration ?? {};
+        return {
+          authorization: descriptor.entrypoint.authorization.kind,
+          key,
+          legalEntityScope: descriptor.legalEntityScope,
+          // No module may relay a caller into them.
+          relayed: descriptor.accessActor !== undefined,
+          selectors,
+          workloads: descriptor.accessWorkload?.workloads,
+        };
+      }),
+    ).toEqual(
+      PUBLIC_READS.map(([, key]) => ({
+        authorization: 'protected',
+        key,
+        legalEntityScope: 'forbidden',
+        relayed: false,
+        selectors: [],
+        workloads: ['commerce.storefront-client'],
+      })),
+    );
   });
 });

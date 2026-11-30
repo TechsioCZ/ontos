@@ -44,10 +44,23 @@ export interface StaffOperation {
   /** The status an admitted caller gets; every write but a create states a stale expectation, so nothing changes. */
   readonly admitted: number;
   readonly capability: string;
+  /** A published read also admits the storefront client; nothing else admits a machine. */
+  readonly machine?: true;
   readonly run: (principal: Principal) => Effect.Effect<ContentResponse>;
 }
 
-/** Every Content Action and staff read, each against one published page. */
+/** The three reads a consumer uses, each as asked for the Tenant context. */
+export const publishedReads = [
+  {
+    body: { context: {}, language: 'cs', use: { useKey: 'about-us' } },
+    capability: 'commerce.content.published.read',
+    name: 'published-content',
+  },
+  { body: { context: {} }, capability: 'commerce.content.published-set.read', name: 'published-content-set' },
+  { body: { after: 0, context: {} }, capability: 'commerce.content.published-changes.read', name: 'content-changes' },
+] as const;
+
+/** Every Content Action and read, each against one published page. */
 export const staffOperations = (
   { post, read }: MountedContent,
   { contentId, revisionId, variantId }: PublishedPage,
@@ -98,5 +111,9 @@ export const staffOperations = (
     query('commerce.content.selection.read', 'content-selection-list', {}),
     query('commerce.content.external-domain.read', 'content-external-domains', {}),
     query('commerce.content.wording.read', 'published-wording', { contentId, variantId }),
+    ...publishedReads.map(({ body, capability, name }) => ({
+      ...query(capability, name, body),
+      machine: true as const,
+    })),
   ];
 };

@@ -6,6 +6,8 @@
   "type": "module",
   "exports": {
     "./content": "./src/domain/content.ts",
+    "./content-changes": "./src/apis/content-changes.ts",
+    "./content-changes/client": "./src/api/content-changes-client.ts",
     "./content-external-domains": "./src/apis/content-external-domains.ts",
     "./content-external-domains/client": "./src/api/content-external-domains-client.ts",
     "./content-history": "./src/apis/content-history.ts",
@@ -27,6 +29,10 @@
     "./external-url": "./src/domain/external-url.ts",
     "./identity": "./src/domain/identity.ts",
     "./language": "./src/domain/language.ts",
+    "./published-content": "./src/apis/published-content.ts",
+    "./published-content-set": "./src/apis/published-content-set.ts",
+    "./published-content-set/client": "./src/api/published-content-set-client.ts",
+    "./published-content/client": "./src/api/published-content-client.ts",
     "./published-projection": "./src/public/published-projection.ts",
     "./published-wording": "./src/apis/published-wording.ts",
     "./published-wording/client": "./src/api/published-wording-client.ts",
@@ -60,12 +66,15 @@
   "ontosContractOwner": {
     "appId": "content",
     "moduleApis": [
+      "content-changes",
       "content-external-domains",
       "content-history",
       "content-management-detail",
       "content-management-list",
       "content-revision-preview",
       "content-selection-list",
+      "published-content",
+      "published-content-set",
       "published-wording"
     ],
     "moduleId": "commerce.content",

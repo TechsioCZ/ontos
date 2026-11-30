@@ -1,0 +1,77 @@
+import { targetOfContext } from '@app/content-contracts/scope';
+import type { ContentScope, RequestContext } from '@app/content-contracts/scope';
+import { ReadPermissionDenied, ReadPolicyDenied } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
+import type { TransactionAborted } from '@app/core-runtime/sdk';
+import { Effect } from 'effect';
+
+import type { StorefrontVerification } from '../domain/resolution.ts';
+import { StorefrontContextVerifier } from '../integrations/storefront-context-verifier.ts';
+import type { PublishedContentQueries } from '../services/published-content-query.service.ts';
+import { answerableOrUnavailable, contentReadUnavailable, contentRecordNotFound } from './read-failures.ts';
+
+/** A refusal that carries a stable reason code and no text. */
+export const publicReadRefused = (policyReasonCode: string, httpStatus: 409 | 422, reason: string) =>
+  new ReadPolicyDenied({ code: 'read_policy_denied', httpStatus, policyReasonCode, reason });
+
+/** What the published reads need of their own run: one transaction at a time, and the trusted Tenant. */
+export interface PublicReadRun {
+  readonly scope: OperationalScope;
+  readonly transaction: <Value, Failure, Requirements>(
+    body: (services: PublishedContentQueries) => Effect.Effect<Value, Failure, Requirements>,
+  ) => Effect.Effect<Value, Failure | TransactionAborted, Requirements>;
+}
+
+export interface AdmittedContext {
+  /** Storefront's answer for a Storefront context; absent for every other. */
+  readonly storefront?: StorefrontVerification | undefined;
+  readonly target: ContentScope;
+}
+
+/**
+ * Which context may be answered, decided before anything is looked up, so a refusal is the same for existing and
+ * missing targets.
+ *
+ * The machine client's credential is bound to a Tenant only, so it is admitted for the Tenant context alone (D23-G16).
+ * A Storefront context is answered only while its owner confirms it, asked with no transaction open; the answer is
+ * what the resolution rules take, and an owner that cannot answer is a retryable failure and never an empty one.
+ */
+export const admittedContext = Effect.fn('ContentPublicRead.admit')(function* admit(
+  context: RequestContext,
+  run: PublicReadRun,
+) {
+  const target = targetOfContext(context);
+  const admitted: AdmittedContext = { target };
+  if (target.kind === 'TENANT') {
+    return admitted;
+  }
+  const machine = yield* run.transaction((services) => answerableOrUnavailable(services.storefrontClient));
+  if (machine) {
+    return yield* new ReadPermissionDenied({
+      code: 'read_permission_denied',
+      reason: 'This client may read the Tenant context only',
+    });
+  }
+  if (target.kind === 'CHANNEL') {
+    return admitted;
+  }
+  const { verify } = yield* StorefrontContextVerifier;
+  const storefront = yield* verify({
+    channel: target.channel,
+    storefrontAppId: target.storefrontAppId,
+    tenantId: run.scope.tenantId,
+  });
+  if (storefront === 'OWNER_UNAVAILABLE') {
+    return yield* contentReadUnavailable();
+  }
+  return { ...admitted, storefront };
+});
+
+/**
+ * The same admission for the set and the change feed, which have no outcome to answer with: a Storefront its owner does
+ * not confirm as Current for the channel is no context of theirs.
+ */
+export const admittedCollectionContext = (context: RequestContext, run: PublicReadRun) =>
+  admittedContext(context, run).pipe(
+    Effect.filterOrFail(({ storefront }) => storefront !== 'NOT_ELIGIBLE', contentRecordNotFound),
+  );

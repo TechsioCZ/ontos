@@ -5,6 +5,7 @@ import { defineVerticalRuntimeRegistration } from '@app/core-runtime';
 import { contentManifest } from './vertical.manifest.ts';
 // <generated-module-registration-imports>
 import { changeSelectionAction } from './src/actions/change-selection.action.ts';
+import { contentChangesRead } from './src/api/content-changes.read.ts';
 import { contentExternalDomainsRead } from './src/api/content-external-domains.read.ts';
 import { contentHistoryRead } from './src/api/content-history.read.ts';
 import { contentManagementDetailRead } from './src/api/content-management-detail.read.ts';
@@ -13,6 +14,8 @@ import { contentRevisionPreviewRead } from './src/api/content-revision-preview.r
 import { contentSelectionListRead } from './src/api/content-selection-list.read.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
+import { publishedContentRead } from './src/api/published-content.read.ts';
+import { publishedContentSetRead } from './src/api/published-content-set.read.ts';
 import { publishedWordingRead } from './src/api/published-wording.read.ts';
 import { publishRevisionAction } from './src/actions/publish-revision.action.ts';
 import { renameContentAction } from './src/actions/rename-content.action.ts';
@@ -35,12 +38,15 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
   entrypoints: {
     api: {
       // <generated-module-registration-apis>
+      'content-changes': () => import('@app/content-contracts/content-changes/client'),
       'content-external-domains': () => import('@app/content-contracts/content-external-domains/client'),
       'content-history': () => import('@app/content-contracts/content-history/client'),
       'content-management-detail': () => import('@app/content-contracts/content-management-detail/client'),
       'content-management-list': () => import('@app/content-contracts/content-management-list/client'),
       'content-revision-preview': () => import('@app/content-contracts/content-revision-preview/client'),
       'content-selection-list': () => import('@app/content-contracts/content-selection-list/client'),
+      'published-content': () => import('@app/content-contracts/published-content/client'),
+      'published-content-set': () => import('@app/content-contracts/published-content-set/client'),
       'published-wording': () => import('@app/content-contracts/published-wording/client'),
       // </generated-module-registration-apis>
     },
@@ -68,12 +74,15 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
   ],
   reads: [
     // <generated-module-registration-reads>
+    contentChangesRead,
     contentExternalDomainsRead,
     contentHistoryRead,
     contentManagementDetailRead,
     contentManagementListRead,
     contentRevisionPreviewRead,
     contentSelectionListRead,
+    publishedContentRead,
+    publishedContentSetRead,
     publishedWordingRead,
     // </generated-module-registration-reads>
   ],

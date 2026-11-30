@@ -34,6 +34,7 @@ import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLiv
 
 // <generated-governed-http-handler-imports>
 import { changeSelectionActionApiLive } from './change-selection-action-server.ts';
+import { contentChangesReadApiLive } from './content-changes-read-server.ts';
 import { contentExternalDomainsReadApiLive } from './content-external-domains-read-server.ts';
 import { contentHistoryReadApiLive } from './content-history-read-server.ts';
 import { contentManagementDetailReadApiLive } from './content-management-detail-read-server.ts';
@@ -42,6 +43,8 @@ import { contentRevisionPreviewReadApiLive } from './content-revision-preview-re
 import { contentSelectionListReadApiLive } from './content-selection-list-read-server.ts';
 import { createContentActionApiLive } from './create-content-action-server.ts';
 import { createVariantActionApiLive } from './create-variant-action-server.ts';
+import { publishedContentReadApiLive } from './published-content-read-server.ts';
+import { publishedContentSetReadApiLive } from './published-content-set-read-server.ts';
 import { publishedWordingReadApiLive } from './published-wording-read-server.ts';
 import { publishRevisionActionApiLive } from './publish-revision-action-server.ts';
 import { renameContentActionApiLive } from './rename-content-action-server.ts';
@@ -157,6 +160,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   contentReadinessLayer,
   // <generated-governed-http-handler-layers>
   changeSelectionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  contentChangesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   contentExternalDomainsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   contentHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   contentManagementDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -165,6 +169,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   contentSelectionListReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   createContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   createVariantActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  publishedContentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  publishedContentSetReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publishedWordingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   publishRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   renameContentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

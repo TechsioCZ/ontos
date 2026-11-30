@@ -483,7 +483,7 @@ describe('Content permissions over the production HTTP assembly', () => {
   );
 
   it.live(
-    '1459-R1 admits no machine caller to a staff operation, whatever it is granted',
+    '1459-R1 admits the storefront client to the published reads only, whatever it is granted',
     () =>
       Effect.gen(function* workload() {
         const content = yield* mountContent(makeContentApiRuntime);
@@ -501,9 +501,10 @@ describe('Content permissions over the production HTTP assembly', () => {
 
         // As a person, these grants open every operation.
         expect(yield* statuses).toEqual(operations.map(({ admitted }) => admitted));
-        // The storefront client holds Core's binding and keeps the same role, and is admitted nowhere.
+        // The storefront client holds Core's binding and keeps the same role: the staff operations still admit people
+        // only, and the published reads admit it by its binding.
         yield* makeWorkload(reader, 'commerce.storefront-client');
-        expect(yield* statuses).toEqual(operations.map(() => 403));
+        expect(yield* statuses).toEqual(operations.map(({ machine }) => (machine === true ? 200 : 403)));
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     300_000,
   );

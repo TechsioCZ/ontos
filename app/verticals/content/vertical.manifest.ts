@@ -4,6 +4,8 @@
 import { defineOntosModuleManifest } from '@app/core-runtime';
 // <generated-module-manifest-imports>
 import { changeSelectionAction } from './src/actions/change-selection.action.ts';
+import { ContentChangesApi } from '@app/content-contracts/content-changes';
+import { contentChangesRead } from './src/api/content-changes.read.ts';
 import { ContentExternalDomainsApi } from '@app/content-contracts/content-external-domains';
 import { contentExternalDomainsRead } from './src/api/content-external-domains.read.ts';
 import { ContentHistoryApi } from '@app/content-contracts/content-history';
@@ -21,6 +23,10 @@ import { contentSelectionListRead } from './src/api/content-selection-list.read.
 import { contentVariantResourceDescriptor } from './shared/resources/content-variant.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
 import { createVariantAction } from './src/actions/create-variant.action.ts';
+import { PublishedContentApi } from '@app/content-contracts/published-content';
+import { publishedContentRead } from './src/api/published-content.read.ts';
+import { PublishedContentSetApi } from '@app/content-contracts/published-content-set';
+import { publishedContentSetRead } from './src/api/published-content-set.read.ts';
 import { PublishedWordingApi } from '@app/content-contracts/published-wording';
 import { publishedWordingRead } from './src/api/published-wording.read.ts';
 import { publishRevisionAction } from './src/actions/publish-revision.action.ts';
@@ -57,12 +63,15 @@ export const contentManifest = defineOntosModuleManifest({
     ],
     api: {
       // <generated-module-manifest-apis>
+      'content-changes': ContentChangesApi,
       'content-external-domains': ContentExternalDomainsApi,
       'content-history': ContentHistoryApi,
       'content-management-detail': ContentManagementDetailApi,
       'content-management-list': ContentManagementListApi,
       'content-revision-preview': ContentRevisionPreviewApi,
       'content-selection-list': ContentSelectionListApi,
+      'published-content': PublishedContentApi,
+      'published-content-set': PublishedContentSetApi,
       'published-wording': PublishedWordingApi,
       // </generated-module-manifest-apis>
     },
@@ -73,6 +82,7 @@ export const contentManifest = defineOntosModuleManifest({
     events: [],
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
+      { apiKey: 'content-changes', operationKey: 'contentChanges.execute', registration: contentChangesRead },
       {
         apiKey: 'content-external-domains',
         operationKey: 'contentExternalDomains.execute',
@@ -99,6 +109,12 @@ export const contentManifest = defineOntosModuleManifest({
         operationKey: 'contentSelectionList.execute',
         registration: contentSelectionListRead,
       },
+      {
+        apiKey: 'published-content-set',
+        operationKey: 'publishedContentSet.execute',
+        registration: publishedContentSetRead,
+      },
+      { apiKey: 'published-content', operationKey: 'publishedContent.execute', registration: publishedContentRead },
       { apiKey: 'published-wording', operationKey: 'publishedWording.execute', registration: publishedWordingRead },
       // </generated-module-manifest-operation-contracts>
     ],

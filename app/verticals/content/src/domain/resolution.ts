@@ -1,7 +1,7 @@
 import type { PublicationState } from '@app/content-contracts/content';
 import type { UnresolvedReason } from '@app/content-contracts/resolution';
 import type { ContentScope } from '@app/content-contracts/scope';
-import { Schema } from 'effect';
+import { Option, Schema } from 'effect';
 
 import { isSameScope } from './scope-rules.ts';
 
@@ -14,7 +14,7 @@ export type VariantPublication =
   | { readonly state: Exclude<PublicationState, 'PUBLISHED'> }
   | { readonly revisionId: string; readonly state: 'PUBLISHED' };
 
-interface SelectedVariant {
+export interface SelectedVariant {
   readonly contentId: string;
   readonly variantId: string;
 }
@@ -44,10 +44,26 @@ export interface ResolutionInput {
   };
   readonly language: string;
   /** The owner's answer for a storefront target. Without one a storefront context is unverified. */
-  readonly storefront?: StorefrontVerification;
+  readonly storefront?: StorefrontVerification | undefined;
   /** The context's exact target. No other target answers it. */
   readonly target: ContentScope;
 }
+
+/**
+ * The Content a caller or a link expects, from one row per language and publication state its variants hold. A Content
+ * without variants has one row without a variant; one the Tenant does not hold has none.
+ */
+export const expectedContent = (
+  contentId: string,
+  rows: readonly {
+    readonly contentId: string;
+    readonly variant: Option.Option<{ readonly language: string; readonly publicationState: PublicationState }>;
+  }[],
+): NonNullable<ResolutionInput['expected']> => {
+  const held = rows.filter((row) => row.contentId === contentId);
+  const variants = held.flatMap(({ variant }) => Option.toArray(variant));
+  return { content: held.length === 0 ? undefined : { variants }, contentId };
+};
 
 export type Resolution =
   | (SelectedVariant & { readonly outcome: 'PUBLISHED'; readonly revisionId: string })
