@@ -42,6 +42,14 @@ export const VariantAlreadyExists = Schema.TaggedError<typeof variantExistsContr
   variantExistsFields,
 );
 
+const variantLimitFields = { code: Schema.Literal('variant_limit_reached') };
+const variantLimitContract = Schema.TaggedStruct('VariantLimitReached', variantLimitFields);
+/** The Content holds as many variants as one may. */
+export const VariantLimitReached = Schema.TaggedError<typeof variantLimitContract.Type>()(
+  'VariantLimitReached',
+  variantLimitFields,
+);
+
 const notPublishedFields = { code: Schema.Literals(['publication_state_conflict', 'revision_not_current_conflict']) };
 const notPublishedContract = Schema.TaggedStruct('NotPublished', notPublishedFields);
 /** What was asked needs a published text, or the named revision to be the Current one. */
@@ -110,6 +118,7 @@ export const ContentDomainErrorSchema = Schema.Union([
   StaleRevision,
   StaleVersion,
   VariantAlreadyExists,
+  VariantLimitReached,
 ]);
 export type ContentDomainError = typeof ContentDomainErrorSchema.Type;
 
@@ -125,4 +134,5 @@ export const CONTENT_ERROR_STATUS = {
   StaleRevision: 409,
   StaleVersion: 409,
   VariantAlreadyExists: 409,
+  VariantLimitReached: 422,
 } as const satisfies Record<ContentDomainError['_tag'], 403 | 404 | 409 | 422 | 503>;

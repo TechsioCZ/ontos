@@ -14,6 +14,13 @@ export interface HistoryRange {
   readonly upTo: number;
 }
 
+/** The variants of one Content, named by a subquery: their number never becomes the number of bound parameters. */
+const variantsOf = (transaction: ScopedTransactionExecutor, tenantId: string) => (contentId: string) =>
+  transaction
+    .select({ id: contentVariants.id })
+    .from(contentVariants)
+    .where(and(eq(contentVariants.tenantId, tenantId), eq(contentVariants.contentId, contentId)));
+
 const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) => ({
   hasContent: Effect.fn('ContentHistory.hasContent')(function* hasContent(contentId: string) {
     const rows = yield* transaction
@@ -24,7 +31,7 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
   }, withContentPersistenceFailure),
   highWater: committedChangePosition(transaction, tenantId),
   publications: Effect.fn('ContentHistory.publications')(function* publications(
-    variantIds: readonly string[],
+    contentId: string,
     { after, limit, upTo }: HistoryRange,
   ) {
     return yield* transaction
@@ -40,7 +47,7 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
       .where(
         and(
           eq(publicationEvents.tenantId, tenantId),
-          inArray(publicationEvents.variantId, [...variantIds]),
+          inArray(publicationEvents.variantId, variantsOf(transaction, tenantId)(contentId)),
           gt(publicationEvents.changePosition, after),
           lte(publicationEvents.changePosition, upTo),
         ),
@@ -49,15 +56,12 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
       .limit(limit);
   }, withContentPersistenceFailure),
   variantIds: Effect.fn('ContentHistory.variantIds')(function* variantIds(contentId: string) {
-    const rows = yield* transaction
-      .select({ id: contentVariants.id })
-      .from(contentVariants)
-      .where(and(eq(contentVariants.tenantId, tenantId), eq(contentVariants.contentId, contentId)));
+    const rows = yield* variantsOf(transaction, tenantId)(contentId);
     return rows.map(({ id }) => id);
   }, withContentPersistenceFailure),
-  /** Selection changes that determine, or stop determining, one of these variants. */
+  /** Selection changes that determine, or stop determining, a variant of this Content. */
   selections: Effect.fn('ContentHistory.selections')(function* selections(
-    variantIds: readonly string[],
+    contentId: string,
     { after, limit, upTo }: HistoryRange,
   ) {
     return yield* transaction
@@ -81,8 +85,8 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
         and(
           eq(selectionEvents.tenantId, tenantId),
           or(
-            inArray(selectionEvents.newVariantId, [...variantIds]),
-            inArray(selectionEvents.previousVariantId, [...variantIds]),
+            inArray(selectionEvents.newVariantId, variantsOf(transaction, tenantId)(contentId)),
+            inArray(selectionEvents.previousVariantId, variantsOf(transaction, tenantId)(contentId)),
           ),
           gt(selectionEvents.changePosition, after),
           lte(selectionEvents.changePosition, upTo),

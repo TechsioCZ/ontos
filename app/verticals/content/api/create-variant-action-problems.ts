@@ -28,6 +28,7 @@ type ProblemOf<Tag extends CreateVariantActionProblem['_tag']> = Extract<
 >;
 type DomainProblemIdentity =
   | { readonly code: 'variant_already_exists'; readonly kind: 'conflict' }
+  | { readonly code: 'variant_limit_reached'; readonly kind: 'ineligible' }
   | { readonly code: 'content_record_not_found'; readonly kind: 'notFound' }
   | {
       readonly code: 'content_persistence_unavailable' | 'content_read_unavailable' | 'storefront_context_unavailable';
@@ -144,6 +145,7 @@ export const createVariantActionProblem = {
 const mapDomainIdentity = (identity: DomainProblemIdentity): CreateVariantActionProblem =>
   Match.value(identity).pipe(
     Match.when({ kind: 'conflict' as const }, (matched) => createVariantActionProblem.conflict(matched.code)),
+    Match.when({ kind: 'ineligible' as const }, (matched) => createVariantActionProblem.ineligible(matched.code)),
     Match.when({ kind: 'notFound' as const }, (matched) => createVariantActionProblem.notFound(matched.code)),
     Match.when({ kind: 'unavailable' as const }, (matched) => createVariantActionProblem.unavailable(matched.code)),
     Match.exhaustive,
@@ -155,6 +157,7 @@ const mapDomainProblem = (error: DomainError): CreateVariantActionProblem =>
       ContentRecordNotFound: () => createVariantActionProblem.notFound('content_record_not_found'),
       ContentUnavailable: (failure) => mapDomainIdentity(contentUnavailableProblemByCode[failure.code]),
       VariantAlreadyExists: () => createVariantActionProblem.conflict('variant_already_exists'),
+      VariantLimitReached: () => createVariantActionProblem.ineligible('variant_limit_reached'),
     }),
     Match.exhaustive,
   );

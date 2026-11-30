@@ -32,7 +32,7 @@ describe('Content Actions over the production HTTP assembly', () => {
     'serves every authoring and selection Action to a granted editor and no other',
     () =>
       Effect.gen(function* journey() {
-        const { fixture, post } = yield* mountContent(makeContentApiRuntime);
+        const { administrator, fixture, post } = yield* mountContent(makeContentApiRuntime);
         const { manager, reader, tenantId } = fixture;
         yield* grantTestTenantRoleAccess({
           ...(yield* environmentTestAccessTarget),
@@ -93,6 +93,14 @@ describe('Content Actions over the production HTTP assembly', () => {
             yield* post(manager, 'change-selection', { ...selection, choice: 'UNSET', target: storefront }),
           ),
         ).toEqual({ version: 0 });
+
+        // A full Content takes no further variant, answered as a refusal that a retry cannot change.
+        yield* administrator`insert into content.content_variant (tenant_id, content_id, language, scope_kind)
+          select ${tenantId}, ${contentId}, 'cs-x-s' || n, 'TENANT' from generate_series(2, 500) as n`.pipe(
+          Effect.orDie,
+        );
+        const full = yield* post(manager, 'create-variant', { contentId, language: 'sk', scope: { kind: 'TENANT' } });
+        expect([full.status, full.body]).toEqual([422, expect.objectContaining({ code: 'variant_limit_reached' })]);
 
         // A Market, hostname or any other unknown member is refused, not ignored.
         const excess = yield* post(manager, 'create-variant', {

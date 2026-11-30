@@ -15,6 +15,7 @@ import {
   StaleRevision,
   StaleVersion,
   VariantAlreadyExists,
+  VariantLimitReached,
 } from '../../shared/content-errors.ts';
 
 describe('Content domain errors', () => {
@@ -24,6 +25,7 @@ describe('Content domain errors', () => {
     [new StaleRevision({ code: 'stale_revision' }), 409],
     [new StaleVersion({ code: 'stale_version' }), 409],
     [new VariantAlreadyExists({ code: 'variant_already_exists' }), 409],
+    [new VariantLimitReached({ code: 'variant_limit_reached' }), 422],
     [new NotPublished({ code: 'publication_state_conflict' }), 409],
     [new ForeignTenantReference({ code: 'foreign_tenant_reference' }), 422],
     [new ContentKindNotAllowed({ code: 'block_not_allowed_for_kind' }), 422],

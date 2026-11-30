@@ -52,7 +52,7 @@ export const CreateVariantActionConflictProblemSchema = makeProblemDetailsSchema
 export const CreateVariantActionIneligibleProblemSchema = makeProblemDetailsSchema(
   'CreateVariantActionIneligibleProblem',
   422,
-  { code: Schema.Literal('action_policy_denied') },
+  { code: Schema.Literals(['action_policy_denied', 'variant_limit_reached']) },
 );
 export const CreateVariantActionPreconditionProblemSchema = makeProblemDetailsSchema(
   'CreateVariantActionPreconditionProblem',

@@ -300,6 +300,28 @@ describe('Content history on native PostgreSQL', () => {
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live('answers for a Content with more variants than one statement could name one by one', () =>
+    Effect.gen(function* manyVariants() {
+      const model = yield* newModel();
+      const variant = yield* model.publishedVariant();
+      yield* model.select({ choice: 'VARIANT', variantId: variant.variantId });
+      // Beyond today's limit on purpose: nothing bounds what is already stored.
+      yield* model.database.ownerStatement(sql`insert into content.content_variant
+        (tenant_id, content_id, language, scope_kind)
+        select ${model.tenantId}, ${variant.contentId}, 'cs-x-h' || n, 'TENANT' from generate_series(1, 33000) as n`);
+
+      const { events } = yield* history(model, variant.contentId);
+
+      expect(events).toEqual([
+        expect.objectContaining({ type: 'PUBLICATION', variantId: variant.variantId }),
+        expect.objectContaining({
+          next: { choice: 'VARIANT', variantId: variant.variantId },
+          type: 'SELECTION',
+        }),
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live('1451-S07 lets a publisher whose answer was lost verify the one effect by owner reads', () =>
     Effect.gen(function* lost() {
       const model = yield* newModel();

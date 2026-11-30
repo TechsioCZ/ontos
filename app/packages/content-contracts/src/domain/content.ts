@@ -15,6 +15,12 @@ export const ContentKindSchema = Schema.Literals([
 ]);
 export type ContentKind = typeof ContentKindSchema.Type;
 
+/**
+ * The most variants one Content holds, one per language and scope it is written for. Variants are never deleted and any
+ * canonical language tag names one, so their number is bounded here.
+ */
+export const CONTENT_VARIANT_LIMIT = 500;
+
 /** The editors' name of a Content. It is no identity and never public. */
 export const ContentInternalNameSchema = boundedText(300);
 

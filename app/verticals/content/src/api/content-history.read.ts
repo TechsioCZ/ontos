@@ -65,7 +65,7 @@ const handleContentHistory = Effect.fn('ContentHistoryRead.handle')(function* hi
   // One row more than a page from each source tells whether later events remain.
   const range = { after: afterPosition, limit: limit + 1, upTo };
   const [publications, selections] = yield* answerableOrUnavailable(
-    Effect.all([services.publications(variantIds, range), services.selections(variantIds, range)], { concurrency: 1 }),
+    Effect.all([services.publications(contentId, range), services.selections(contentId, range)], { concurrency: 1 }),
   );
   const own = new Set(variantIds);
   const selectionEvents = yield* answerableOrUnavailable(

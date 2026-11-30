@@ -6,7 +6,7 @@ import type { ContentScope } from '@app/content-contracts/scope';
 import { subjectKeyOf } from '@app/content-contracts/subject';
 import type { ProductSubject } from '@app/content-contracts/subject';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, count, eq, inArray } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
@@ -65,6 +65,15 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
       version: number,
     ) {
       yield* transaction.update(contents).set({ internalName, version }).where(contentRow(contentId));
+    }, withContentPersistenceFailure),
+    variantCount: Effect.fn('ContentAuthoring.variantCount')(function* variantCount(contentId: string) {
+      const { held } = yield* returned(
+        yield* transaction
+          .select({ held: count() })
+          .from(contentVariants)
+          .where(and(eq(contentVariants.tenantId, tenantId), eq(contentVariants.contentId, contentId))),
+      );
+      return held;
     }, withContentPersistenceFailure),
     /** None when the Content already has a variant for this language and scope. */
     createVariant: Effect.fn('ContentAuthoring.createVariant')(function* createVariant(input: {

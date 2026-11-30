@@ -1,6 +1,8 @@
 import { and, asc, eq } from 'drizzle-orm';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+
+import { CONTENT_VARIANT_LIMIT } from '@app/content-contracts/content';
 
 import { contentVariants, contents } from '../../src/database/schema.ts';
 import {
@@ -9,6 +11,7 @@ import {
   ForeignTenantReference,
   StaleVersion,
   VariantAlreadyExists,
+  VariantLimitReached,
 } from '../../shared/content-errors.ts';
 import { createContentAction } from '../../src/actions/create-content.action.ts';
 import { createVariantAction } from '../../src/actions/create-variant.action.ts';
@@ -39,7 +42,19 @@ const setup = Effect.fn('ContentAuthoringTest.setup')(function* authoringSetup()
         .where(and(eq(contentVariants.tenantId, actions.tenantId), eq(contentVariants.contentId, contentId))),
     );
   const page = (internalName = 'About us') => actions.run(createContentAction, { internalName, kind: 'PAGE' });
-  return { actions, contentOf, contentsOf, page, variantsOf };
+  /** Variants written directly, for a Content that is already full or nearly so. */
+  const seedVariants = (contentId: string, count: number) =>
+    database.inTenant(actions.tenantId, (transaction) =>
+      transaction.insert(contentVariants).values(
+        Array.from({ length: count }, (_, index) => ({
+          contentId,
+          language: `cs-x-s${index}`,
+          scopeKind: 'TENANT',
+          tenantId: actions.tenantId,
+        })),
+      ),
+    );
+  return { actions, contentOf, contentsOf, page, seedVariants, variantsOf };
 });
 
 const productSubject = (tenantId: string, resourceId: string) => ({
@@ -193,6 +208,30 @@ describe('Content authoring Actions on native PostgreSQL', () => {
         actions.run(createVariantAction, { contentId: yield* nextId, language: 'cs', scope: { kind: 'TENANT' } }),
       );
       expect(Schema.is(ContentRecordNotFound)(missing)).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('holds a Content at its most variants, also when two are created at once', () =>
+    Effect.gen(function* limit() {
+      const { actions, page, seedVariants, variantsOf } = yield* setup();
+      const { contentId } = yield* page();
+      const other = yield* page();
+      yield* seedVariants(contentId, CONTENT_VARIANT_LIMIT - 1);
+      const create = (language: string, of = contentId) =>
+        actions.run(createVariantAction, { contentId: of, language, scope: { kind: 'TENANT' } });
+
+      const atOnce = yield* Effect.forEach(['de', 'en'], (language) => Effect.result(create(language)), {
+        concurrency: 2,
+      });
+
+      expect(atOnce.filter(Result.isSuccess)).toHaveLength(1);
+      expect(atOnce.filter(Result.isFailure).map(({ failure }) => Schema.is(VariantLimitReached)(failure))).toEqual([
+        true,
+      ]);
+      expect(Schema.is(VariantLimitReached)(yield* Effect.flip(create('sk')))).toBe(true);
+      expect(yield* variantsOf(contentId)).toHaveLength(CONTENT_VARIANT_LIMIT);
+      // The bound is per Content.
+      yield* create('sk', other.contentId);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
