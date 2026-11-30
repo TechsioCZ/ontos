@@ -1180,10 +1180,14 @@ it.live(
           hasSettledGtin,
         );
         expect(gtinOutcome(draftLedger)).toMatchObject({ status: 'unresolved' });
+        const draftGtinReader = yield* shell.issueFixtureSetupGateway({
+          audience: catalogApp,
+          legalEntityId: governanceLegalEntityId,
+        });
         const draftRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
           body: yield* HttpBody.json({ code: '96385074' }),
           headers: {
-            authorization: `Bearer ${gtinReader.token}`,
+            authorization: `Bearer ${draftGtinReader.token}`,
             'x-correlation-id': randomUUID(),
             'x-ontos-composition-revision': snapshot.composition.revision,
           },
@@ -1275,10 +1279,14 @@ it.live(
             expect.arrayContaining([expect.objectContaining({ owner: catalogModule, status: 'invalid' })]),
           );
           if (caseName === 'BAD_CHECKSUM') {
+            const absentGtinReader = yield* shell.issueFixtureSetupGateway({
+              audience: catalogApp,
+              legalEntityId: governanceLegalEntityId,
+            });
             const invalidRead = yield* client.post(`http://127.0.0.1:${catalogPort}/catalog-api/reads/gtin-current`, {
               body: yield* HttpBody.json({ code }),
               headers: {
-                authorization: `Bearer ${gtinReader.token}`,
+                authorization: `Bearer ${absentGtinReader.token}`,
                 'x-correlation-id': randomUUID(),
                 'x-ontos-composition-revision': snapshot.composition.revision,
               },
