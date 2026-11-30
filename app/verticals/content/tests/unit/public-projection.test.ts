@@ -1,0 +1,250 @@
+import { ContentDocumentSchema } from '@app/content-contracts/document';
+import { PublishedBlockSchema, PublishedDependenciesSchema } from '@app/content-contracts/published-projection';
+import { Option, Schema } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
+import { createHash } from 'node:crypto';
+
+import {
+  assetRef,
+  blockVariantRef,
+  contentRef,
+  document,
+  fullDocument,
+  linkTo,
+  paragraph,
+  productRef,
+  tenantId,
+  toContent,
+  toProduct,
+  toUrl,
+  uuid,
+  words,
+} from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
+import { publicDocument, publishedDependencies, referencedTargets } from '../../src/domain/public-projection.ts';
+import type { LinkJudgements, PlacedBlockVariant } from '../../src/domain/public-projection.ts';
+
+const decode = Schema.decodeUnknownSync(ContentDocumentSchema, { onExcessProperty: 'error' });
+const encodeBlocks = Schema.encodeUnknownSync(Schema.Array(PublishedBlockSchema), { onExcessProperty: 'error' });
+const encodeDependencies = Schema.encodeUnknownSync(PublishedDependenciesSchema, { onExcessProperty: 'error' });
+
+const nothingUsable: LinkJudgements = {
+  allowedHosts: new Set(),
+  unusableContentLink: () => Option.some('NO_SELECTION'),
+};
+const everythingUsable: LinkJudgements = {
+  allowedHosts: new Set(['example.org']),
+  unusableContentLink: () => Option.none(),
+};
+
+const projected = <Input>(
+  input: Input,
+  judgements: LinkJudgements = everythingUsable,
+  placed: ReadonlyMap<string, PlacedBlockVariant> = new Map(),
+) => publicDocument(decode(input), { judgements, placed, tenantId }).pipe(Option.getOrThrow);
+
+const blocksOf = <Input>(input: Input, judgements?: LinkJudgements, placed?: ReadonlyMap<string, PlacedBlockVariant>) =>
+  encodeBlocks(projected(input, judgements, placed).blocks);
+
+const placedAs = (variantId: string, variant: PlacedBlockVariant) => new Map([[variantId, variant]]);
+const published = <Input>(input: Input): PlacedBlockVariant => ({
+  contentId: uuid(70),
+  document: decode(input),
+  revisionId: uuid(71),
+  state: 'PUBLISHED',
+});
+const placement = { blockId: 'shared', blockVariantRef: blockVariantRef(5), type: 'blockReference' } as const;
+
+const sha256 = (value: string) => createHash('sha256').update(value, 'utf-8').digest('hex');
+
+describe('the public form of a published revision', () => {
+  it('keeps the title, order, words, provenance and every block family', () => {
+    const stored = fullDocument();
+    const placed = placedAs(uuid(26), published(document(paragraph('inner'))));
+    const result = projected(stored, everythingUsable, placed);
+
+    expect(encodeBlocks(result.blocks).map((block) => [block.blockId, block.type])).toEqual(
+      stored.blocks.map((block) => [block.blockId, block.type]),
+    );
+    expect(result.title).toBe('Guide');
+    expect(result.legal).toEqual(stored.legal);
+    expect(result.titleSubjects).toEqual(stored.titleSubjects);
+    expect(result.attribution).toMatchObject({
+      author: 'A. Author',
+      method: 'Hands-on',
+      reviewer: 'R. Reviewer',
+      subjects: [productRef(41), productRef(40)],
+    });
+    expect(result.seo?.entries).toEqual([{ field: 'title', subjects: [productRef(33)], text: 'Choosing well' }]);
+    expect(result.seo?.publisher?.subjects).toEqual([productRef(34)]);
+  });
+
+  it('gives a usable link its target, and an unusable one a reason and nothing more', () => {
+    const input = document(paragraph('p', linkTo(toContent(10)), linkTo(toUrl()), linkTo(toProduct(1))));
+    const product = { productRef: productRef(1), type: 'product', verification: 'NOT_VERIFIED_BY_CONTENT' };
+
+    expect(blocksOf(input)[0]).toMatchObject({
+      spans: [
+        { link: { target: { contentRef: contentRef(10), type: 'content', usable: true, useKey: 'terms' } } },
+        { link: { target: { type: 'external', url: 'https://example.org/page', usable: true } } },
+        { link: { target: product } },
+      ],
+    });
+    const [refused] = blocksOf(input, nothingUsable);
+    expect(refused).toMatchObject({
+      spans: [
+        { link: { target: { reason: 'NO_SELECTION', type: 'content', usable: false }, text: 'here' } },
+        { link: { target: { type: 'external', usable: false }, text: 'here' } },
+        { link: { target: product } },
+      ],
+    });
+    expect(JSON.stringify(refused)).not.toContain('example.org');
+    expect(JSON.stringify(refused)).not.toContain(uuid(10));
+  });
+
+  it('allows a host only by its exact name', () => {
+    const input = document(paragraph('p', linkTo(toUrl('https://shop.example.org/page'))));
+    expect(blocksOf(input)[0]).toMatchObject({ spans: [{ link: { target: { usable: false } } }] });
+  });
+
+  it('binds products to blocks, rows, columns, collection items and banner links', () => {
+    const blocks = blocksOf(fullDocument(), everythingUsable, placedAs(uuid(26), published(document())));
+    const byId = new Map(blocks.map((block) => [block.blockId, block]));
+
+    expect(byId.get('compare')).toMatchObject({
+      columns: [
+        { key: 'weight', subjects: [] },
+        { key: 'alternative', subjects: [productRef(17), productRef(18)] },
+      ],
+      rows: [
+        { rowId: 'model-a', subjects: [{ resourceId: uuid(19) }, productRef(18)] },
+        { rowId: 'model-b', subjects: [] },
+      ],
+      subjects: [productRef(16)],
+    });
+    expect(byId.get('item')).toMatchObject({ subjects: [productRef(31), productRef(32)] });
+    expect(byId.get('banner')).toMatchObject({ subjects: [productRef(29), productRef(30)] });
+    expect(byId.get('intro')).toMatchObject({ subjects: [] });
+  });
+
+  it('keeps a media placement as stored and claims nothing about the file', () => {
+    const stored = {
+      alt: 'A scale',
+      assetRef: assetRef(22),
+      blockId: 'photo',
+      purpose: 'Illustration',
+      type: 'mediaPlacement',
+    };
+    expect(blocksOf(document(stored))[0]).toEqual({ ...stored, subjects: [] });
+  });
+
+  it('puts the published wording of a placed block, with its title, into its slot', () => {
+    const inner = {
+      attribution: { author: 'B. Author' },
+      blocks: [paragraph('inner', words('Shipping '), linkTo(toUrl()))],
+      title: 'Doprava',
+    };
+    const [slot] = blocksOf(document(placement), nothingUsable, placedAs(uuid(5), published(inner)));
+
+    expect(slot).toEqual({
+      blockId: 'shared',
+      blockVariantRef: blockVariantRef(5),
+      content: {
+        attribution: { author: 'B. Author', subjects: [] },
+        blocks: [
+          {
+            blockId: 'inner',
+            spans: [
+              words('Shipping '),
+              { link: { target: { type: 'external', usable: false }, text: 'here' }, type: 'link' },
+            ],
+            subjects: [],
+            type: 'paragraph',
+          },
+        ],
+        revisionRef: {
+          moduleId: 'commerce.content',
+          resourceId: uuid(71),
+          resourceType: 'commerce.content.content-revision',
+          tenantId,
+        },
+        status: 'PUBLISHED',
+        title: 'Doprava',
+        titleSubjects: [],
+      },
+      contentRef: contentRef(70),
+      subjects: [],
+      type: 'blockReference',
+    });
+  });
+
+  it.each(['NOT_PUBLISHED', 'WITHDRAWN'] as const)('keeps the page and says a placed block is %s', (reason) => {
+    const gone = placedAs(uuid(5), { contentId: uuid(70), reason, state: 'UNAVAILABLE' });
+    const blocks = blocksOf(document(paragraph('before'), placement), everythingUsable, gone);
+
+    expect(blocks.map((block) => block.blockId)).toEqual(['before', 'shared']);
+    expect(blocks[1]).toMatchObject({
+      blockVariantRef: blockVariantRef(5),
+      content: { reason, status: 'UNAVAILABLE' },
+      contentRef: contentRef(70),
+    });
+  });
+
+  it('answers nothing when a placed block is not known or holds what no block can', () => {
+    const input = decode(document(placement));
+    const answer = (placed: ReadonlyMap<string, PlacedBlockVariant>) =>
+      publicDocument(input, { judgements: everythingUsable, placed, tenantId });
+
+    expect(Option.isNone(answer(new Map()))).toBe(true);
+    expect(Option.isNone(answer(placedAs(uuid(5), published(document(placement)))))).toBe(true);
+  });
+});
+
+describe('what a published text depends on', () => {
+  const inner = {
+    attribution: { sources: [{ link: { target: toUrl('https://source.example/a'), text: 's' }, text: 'S' }] },
+    blocks: [
+      paragraph('inner', linkTo(toContent(30))),
+      { assetRef: assetRef(31), blockId: 'photo', type: 'mediaPlacement' },
+    ],
+    title: 'Block',
+  };
+  const page = decode(
+    document(
+      paragraph(
+        'p',
+        linkTo(toContent(10)),
+        linkTo(toContent(10)),
+        linkTo(toUrl()),
+        linkTo(toUrl('https://example.org/other')),
+      ),
+      { assetRef: assetRef(6), blockId: 'photo', type: 'mediaPlacement' },
+      placement,
+      { ...placement, blockId: 'again' },
+    ),
+  );
+
+  it('lists each asset, placed block, linked Content and host once, those of placed blocks included', () => {
+    const dependencies = publishedDependencies(page, [decode(inner)]);
+
+    expect(encodeDependencies(dependencies)).toEqual({
+      assetRefs: [assetRef(6), assetRef(31)],
+      blockVariantIds: [uuid(5)],
+      // Every referenced host, allowed or not, so a later decision about it is recognised.
+      hostKeys: [sha256('example.org'), sha256('source.example')],
+      linkedTargets: [
+        { contentId: uuid(10), subjectKey: '', useKey: 'terms' },
+        { contentId: uuid(30), subjectKey: '', useKey: 'terms' },
+      ],
+    });
+  });
+
+  it('names what must be looked up before the text can be answered', () => {
+    expect(referencedTargets([page, decode(inner)])).toEqual({
+      contentLinks: [
+        { contentId: uuid(10), useKey: 'terms' },
+        { contentId: uuid(30), useKey: 'terms' },
+      ],
+      hosts: ['example.org', 'source.example'],
+    });
+  });
+});

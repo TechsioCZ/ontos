@@ -116,7 +116,8 @@ const referencedBlock = Schema.Union([
 
 export const PublishedBlockSchema = Schema.Union([
   ...generalBlocks,
-  block({ ...blockReferenceFields, content: referencedBlock }),
+  /** The slot names the placed block's Content and variant, so its history can be read also while it is empty. */
+  block({ ...blockReferenceFields, content: referencedBlock, contentRef: ContentRefSchema }),
   spans.pipe(marketingFields, block),
   block(bannerFields(spans, linkSchema)),
   block(collectionItemFields(spans, PublishedLinkTargetSchema)),

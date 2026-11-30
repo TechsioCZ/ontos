@@ -27,7 +27,7 @@
     "./external-url": "./src/domain/external-url.ts",
     "./identity": "./src/domain/identity.ts",
     "./language": "./src/domain/language.ts",
-    "./published-content": "./src/public/published-content.ts",
+    "./published-projection": "./src/public/published-projection.ts",
     "./published-wording": "./src/apis/published-wording.ts",
     "./published-wording/client": "./src/api/published-wording-client.ts",
     "./resolution": "./src/domain/resolution.ts",

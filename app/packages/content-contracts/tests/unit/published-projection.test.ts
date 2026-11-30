@@ -5,7 +5,7 @@ import {
   PublishedBlockSchema,
   PublishedContentSchema,
   PublishedLinkTargetSchema,
-} from '../../src/public/published-content.ts';
+} from '../../src/public/published-projection.ts';
 import {
   assetRef,
   blockVariantRef,
@@ -61,6 +61,7 @@ const published = {
         title: 'Shared',
         titleSubjects: [],
       },
+      contentRef: contentRef(),
       subjects: [],
       type: 'blockReference',
     },
@@ -68,6 +69,7 @@ const published = {
       blockId: 'gone',
       blockVariantRef: blockVariantRef(),
       content: { reason: 'WITHDRAWN', status: 'UNAVAILABLE' },
+      contentRef: contentRef(),
       subjects: [],
       type: 'blockReference',
     },
@@ -160,7 +162,9 @@ const projectedEverything = () => {
     attribution,
     blocks: [...general, ...blocks.slice(firstOwnBlock)].map((block) => {
       const projected = projectedBlock(block);
-      return projected['type'] === 'blockReference' ? merged(projected, { content: referenced }) : projected;
+      return projected['type'] === 'blockReference'
+        ? merged(projected, { content: referenced, contentRef: toJson(contentRef()) })
+        : projected;
     }),
     legal: stored['legal'] ?? null,
     seo: stored['seo'] ?? null,
@@ -194,6 +198,12 @@ describe('public projection', () => {
     expect(rejects({ ...published, blocks: [{ ...published.blocks[0], editorialNote: 'internal' }] })).toBe(true);
     // The response encoder drops what the projection does not declare.
     expect(encode({ ...published, editorialNote: 'internal' })).toEqual(published);
+  });
+
+  it('names the Content and variant of a placed block in its slot, also when the slot is empty', () => {
+    const gone = published.blocks[2] ?? expect.unreachable('no empty slot');
+    const { contentRef: _contentRef, ...unnamed } = fieldsOf(toJson(gone));
+    expect(rejects({ ...published, blocks: [unnamed] })).toBe(true);
   });
 
   it('says which product a unit is about even when it names none', () => {
