@@ -495,10 +495,16 @@ describe('the message is complete before the transport binds it (#1631 AC5)', ()
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  // a blank or untidy value is one the owner can still correct, so it never ends the intent (#1631)
   it.live.each([
-    ['a required value', { greeting: text(VALUE.greeting) }],
-    ['an optional value that has no omission rule', { company_name: text(VALUE.company) }],
-  ] as const)('%s the owner leaves out stops before the bind and is asked again', ([, ownerValues]) =>
+    ['a required value the owner leaves out', { greeting: text(VALUE.greeting) }],
+    ['an optional value without an omission rule that the owner leaves out', { company_name: text(VALUE.company) }],
+    ['an empty required value', { ...allValues, company_name: text('') }],
+    ['a blank required value', { ...allValues, company_name: text('   ') }],
+    ['a blank value without an omission rule', { ...allValues, greeting: text(' ') }],
+    ['a required value with a trailing space', { ...allValues, company_name: text(`${VALUE.company} `) }],
+    ['an omittable value with a leading line break', { ...allValues, note: text(`\n${VALUE.note}`) }],
+  ] as const)('%s stops before the bind and is asked again', ([, ownerValues]) =>
     Effect.gen(function* missing() {
       const { intentId, world } = yield* supplyingWorld();
       supplies(world, ownerValues);
@@ -518,8 +524,19 @@ describe('the message is complete before the transport binds it (#1631 AC5)', ()
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live('a blank value under the omission rule drops its paragraph like a value left out', () =>
+    Effect.gen(function* blankOmittable() {
+      const { intentId, world } = yield* supplyingWorld();
+      supplies(world, { ...allValues, note: text('  ') });
+      const handoff = handoffDouble();
+      expect(yield* stepWith(world, handoff, intentId)).toMatchObject({ kind: 'HANDED_OFF' });
+      expect(readOf(handoff.calls[0]?.text)).toBe(
+        `[FICTIONAL TEST COPY] ${VALUE.greeting} ${VALUE.company}\n\n${SECRET}`,
+      );
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live.each([
-    ['a blank value', text('   '), 'value_malformed'],
     ['a value carrying a placeholder', text(`{{${SLOT}}}`), 'value_malformed'],
     [
       'a value of another kind',

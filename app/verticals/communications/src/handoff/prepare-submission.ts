@@ -23,6 +23,7 @@ import { ownerSuppliedNames, renderPinnedRevision } from '../domain/language/han
 import type { RenderRefusal } from '../domain/language/interpolation.ts';
 import { fillOwnerSlots } from '../domain/language/owner-slots.ts';
 import type { CompletedContent } from '../domain/language/owner-slots.ts';
+import type { GenericValue } from '../domain/language/values.ts';
 import type { SelectedLanguageDecision } from '../domain/language/vocabulary.ts';
 import type { BoundEndpoint, OriginalRecipientBinding } from '../domain/recipient/original-binding.ts';
 import type { RecoveryStopReason } from '../domain/recovery/vocabulary.ts';
@@ -145,6 +146,23 @@ const MISSING_VALUE: ReadonlySet<RenderRefusal['code']> = new Set([
   'required_value_missing',
 ]);
 
+/** The text an owner released for a value, in whatever kind it is: everything but the kind. */
+const releasedTexts = ({ kind: _kind, ...texts }: GenericValue): readonly string[] => Object.values(texts);
+
+/**
+ * The released values as the renderer gets them, or none while one is not usable yet. A blank value is a missing one, as a
+ * blank owner slot is, so the revision's own rule for a missing value decides. A value with surrounding space is never
+ * trimmed or sent: the owner can correct both, so neither may end the intent for good (#1631).
+ */
+const releasedValues = (
+  values: Readonly<Record<string, GenericValue>>,
+): Option.Option<Readonly<Record<string, GenericValue>>> => {
+  const present = Object.entries(values).filter(([, value]) => releasedTexts(value).every((text) => text.trim() !== ''));
+  return present.every(([, value]) => releasedTexts(value).every((text) => text.trim() === text))
+    ? Option.some(Object.fromEntries(present))
+    : Option.none();
+};
+
 /**
  * The content of the attempt, or the one reason there is none: the release is checked first, the pinned revision is then
  * rendered with the released values and every owner slot is filled. Pure.
@@ -174,12 +192,16 @@ const preparedContentOf = ({
   if (stop !== undefined) {
     return Result.fail(stop);
   }
+  const values = releasedValues(released.ownerValues);
+  if (Option.isNone(values)) {
+    return Result.fail(RELEASE_INCOMPLETE);
+  }
   const { language, revision, type } = content;
   const rendered = renderPinnedRevision({
     contract: templateContractOf(type),
     language: language.language,
     revision,
-    values: released.ownerValues,
+    values: values.value,
   });
   if (Result.isFailure(rendered)) {
     const { code } = rendered.failure;

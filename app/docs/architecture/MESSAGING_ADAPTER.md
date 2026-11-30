@@ -96,14 +96,18 @@ Communications prepares and releases; the adapter validates and submits. The pub
    recipient and endpoint, renders the pinned revision and fills the owner slots. A refusal, a
    mismatch or an incomplete message is a pre-handoff stop: no attempt exists and the transport is
    never asked.
+3. `MessageTransport.bind` takes the `PreparedSubmission` without I/O and returns either a `submit`
+   handle bound to that content, or `NOT_SUBMITTED` with its result. Communications records the
+   attempt first; a `NOT_SUBMITTED` result is recorded in the same transaction.
+4. `submit` takes only Tenant, intent and attempt. Other identities reach no provider
+   (`NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`).
 
 The recomputed digest must equal the one stored with the revision and, when the pin has one, the
 pinned one (`pinned_template_content_mismatch`). A pin without a digest uses the verified stored one
 and is never rewritten. Only a `text` placeholder marked `ownerSupplied` gets a value from the source
-owner, and only when the pinned revision declares it. No approved type marks one today. 3. `MessageTransport.bind` takes the `PreparedSubmission` without I/O and returns either a `submit`
-handle bound to that content, or `NOT_SUBMITTED` with its result. Communications records the
-attempt first; a `NOT_SUBMITTED` result is recorded in the same transaction. 4. `submit` takes only Tenant, intent and attempt. Other identities reach no provider
-(`NOT_ATTEMPTED` / `CALL_NOT_AUTHORIZED`).
+owner, and only when the pinned revision declares it. No approved type marks one today. A released
+value that is blank counts as left out, and one with surrounding space is neither trimmed nor sent;
+either stop is `PROTECTED_RELEASE_INCOMPLETE`, which is unproven and asked again.
 
 The prepared input is protected content in memory. It has no Schema and must never reach an outbox,
 Action, HTTP payload, stored row, log, span or error. It carries documents as link references only; a
