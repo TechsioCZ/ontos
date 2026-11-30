@@ -20,7 +20,10 @@ import { ContentExternalDomainsResponseSchema } from '../../packages/content-con
 import { ContentRevisionPreviewResponseSchema } from '../../packages/content-contracts/src/apis/content-revision-preview.ts';
 import { PublishedWordingResponseSchema } from '../../packages/content-contracts/src/apis/published-wording.ts';
 import { ContentAssetRefSchema } from '../../packages/content-contracts/src/document/blocks/media-placement.ts';
-import { PublishRevisionResultSchema } from '../../verticals/content/shared/action-contracts.ts';
+import {
+  PublishRevisionResultSchema,
+  SaveRevisionResultSchema,
+} from '../../verticals/content/shared/action-contracts.ts';
 import { buyingGuide, guideRefs } from '../../verticals/content/tests/support/buying-guide.fixture.ts';
 import type { Signal } from '../../verticals/content/tests/support/reference-consumer.ts';
 
@@ -61,6 +64,15 @@ const collectionEntry = <Product,>(blockId: string, productRef: Product, label: 
 });
 
 const OutboxRowSchema = Schema.Array(Schema.Struct({ payload: Schema.Record(Schema.String, Schema.Json) }));
+const AuditRowSchema = Schema.Array(
+  Schema.Struct({
+    actor: Schema.String,
+    evidence: Schema.String,
+    outcome: Schema.String,
+    status: Schema.String,
+  }),
+);
+const CountRowSchema = Schema.Array(Schema.Struct({ count: Schema.Int }));
 const NoticeRowSchema = Schema.Array(
   Schema.Struct({
     company: Schema.String,
@@ -144,7 +156,7 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         const before = yield* j.published({ context: {}, language: 'cs', use });
         yield* j.publish(copy, yield* j.save(copy, slogan('Teplo do večera'), { head: spring }), 1);
         const after = yield* j.published({ context: {}, language: 'cs', use });
-        expect(before).toMatchObject({ outcome: 'PUBLISHED', subject: product });
+        expect(before).toMatchObject({ language: 'cs', outcome: 'PUBLISHED', subject: product });
         expect(after).toMatchObject({ blocks: [{ headline: 'Teplo do večera' }], subject: product });
       }).pipe(Effect.scoped),
     CASE_TIMEOUT,
@@ -267,6 +279,12 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
             }),
           ),
         );
+        const refusals = yield* j.world.admin`select count(*)::int as count from core.access_decision_logs
+          where tenant_id = ${j.world.tenantId} and actor_principal_id = ${j.world.editor.principalId}
+            and capability_key = 'commerce.content.publication.publish' and outcome <> 'ALLOWED'`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(CountRowSchema)),
+        );
+        expect(refusals[0]?.count ?? 0).toBeGreaterThan(0);
         // Nothing of all this changed what the public reads.
         expect(yield* j.shownText(DELIVERY_USE)).toMatchObject({ revisionRef: { resourceId: page.revisionId } });
       }).pipe(Effect.scoped),
@@ -345,7 +363,8 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
     () =>
       Effect.gen(function* retryDeliveryRecovery() {
         const j = yield* openCase('C4-04');
-        const { admin, dispatch, losingContent, registerStorefrontClient, revokeStorefrontClient, tenantId } = j.world;
+        const { admin, dispatch, editor, losingContent, registerStorefrontClient, revokeStorefrontClient, tenantId } =
+          j.world;
         const useKey = 'c404-news';
         const page = yield* j.newVariant('ARTICLE');
         const first = yield* j.save(page, textPage('Novinky', 'První vydání.'));
@@ -371,9 +390,40 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         expect(again).toEqual(retried);
         const publications = (yield* j.history(page.contentId)).events.filter(({ type }) => type === 'PUBLICATION');
         expect(publications).toHaveLength(1);
+        // One audited execution under that key, by that person, and no draft text in its evidence.
+        const audited = yield* admin`select i.status, a.outcome, a.principal_id::text as actor,
+            coalesce(a.evidence_json::text, '') as evidence
+          from core.action_invocations i
+          join core.audit_events a on a.tenant_id = i.tenant_id and a.action_invocation_id = i.action_invocation_id
+          where i.tenant_id = ${tenantId} and i.idempotency_key = ${key} and a.event_type = 'action.executed'`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(AuditRowSchema)),
+        );
+        expect(audited).toHaveLength(1);
+        expect(audited[0]).toMatchObject({ actor: editor.principalId, outcome: 'success', status: 'succeeded' });
+        expect(audited[0]?.evidence).toContain(first);
+        expect(audited[0]?.evidence).not.toContain('První vydání');
+        yield* j.world.record({ audit: audited });
+
+        // Two editors save over the same draft: one wins and nothing is overwritten.
+        const edits = yield* Effect.all(
+          ['Úprava A', 'Úprava B'].map((text) =>
+            j.action('editor', 'save-revision', {
+              contentId: page.contentId,
+              document: textPage('Novinky', text),
+              expectedHeadRevisionId: first,
+              variantId: page.variantId,
+            }),
+          ),
+          { concurrency: 2 },
+        );
+        expect(statuses(edits)).toEqual([200, 409]);
+        const { revisionId: edited } = yield* accepted(
+          SaveRevisionResultSchema,
+          edits.find(({ status }) => status === 200) ?? { body: null, status: 0, text: 'no edit won' },
+        );
 
         // Two publications from the same expected state: one wins.
-        const second = yield* j.save(page, textPage('Novinky', 'Druhé vydání.'), { head: first });
+        const second = yield* j.save(page, textPage('Novinky', 'Druhé vydání.'), { head: edited });
         const third = yield* j.save(page, textPage('Novinky', 'Třetí vydání.'), { head: second });
         const attempts = yield* Effect.all(
           [second, third].map((revisionId) =>
@@ -782,6 +832,9 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         });
         expect(memberNames(placement).filter((name) => /url|href|download|available|status/iu.test(name))).toEqual([]);
 
+        expect(answer.blocks.find((block) => block.blockId === 'source')).toMatchObject({
+          spans: [{ link: { target: { type: 'external', usable: false }, text: 'Návod výrobce' } }],
+        });
         // The reference opens nothing: the file's own route decides by its own permission.
         const download = media.download(mediaAssetRef.resourceId, true);
         const withoutRight = yield* download;
@@ -836,7 +889,13 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
           outcome: 'PUBLISHED',
           revisionRef: { resourceId: first },
           seo: {
-            entries: [{ field: 'title' }, { field: 'description' }, { field: 'summary' }, { field: 'description' }],
+            entries: [
+              { field: 'title', text: 'Jak vybrat termosku' },
+              { field: 'description', text: 'Srovnání dvou termosek podle vlastního měření.' },
+              { field: 'summary', text: 'Alfa drží teplo déle, Beta je lehčí.' },
+              { field: 'description', text: 'Beta: lehká termoska na krátké túry.' },
+            ],
+            publisher: { name: 'Dílna a spol.' },
           },
         });
         expect(whole.text).toContain('Která termoska udrží čaj teplý?');

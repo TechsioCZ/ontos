@@ -514,6 +514,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     composition: snapshot.composition.modules.map(({ deployment }) => deployment),
     databaseRelay,
     dispatch,
+    editor,
     editorRoles,
     engineRelay,
     legalEntityId,
