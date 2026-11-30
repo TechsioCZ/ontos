@@ -4,8 +4,10 @@ import {
   defineTenantModuleEntrypoint,
   defineScopedRoutine,
   ReadHandlerUnavailable,
+  ReadPermissionDenied,
 } from '@app/core-runtime';
 import type { ReadHandlerContext } from '@app/core-runtime';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { Effect, Schema } from 'effect';
 import {
   SourceProfileSubjectRequestSchema,
@@ -22,6 +24,24 @@ const unavailable = (cause: unknown) =>
     'cause',
     { value: cause },
   );
+/**
+ * A Read admitting `identity` asks no Permission of the requester, and the owner routine takes no requester, so it
+ * would answer a signed-in shop customer about any profile of the company. Only Shell-owned (staff) authentication and
+ * system jobs, which name no authentication namespace, reach this evidence; every external namespace is refused.
+ */
+const requireStaffOrSystemRequester = ({
+  authenticationNamespaceId,
+}: {
+  readonly authenticationNamespaceId?: string;
+}) =>
+  authenticationNamespaceId === undefined || authenticationNamespaceId === STAFF_AUTHENTICATION_NAMESPACE_ID
+    ? Effect.void
+    : Effect.fail(
+        new ReadPermissionDenied({
+          code: 'read_permission_denied',
+          reason: 'Profile subject evidence is not available to this authentication',
+        }),
+      );
 const subjectRoutine = defineScopedRoutine({
   name: 'read_source_profile_subject',
   ownerModuleKey: commerceModule,
@@ -90,7 +110,7 @@ export const sourceProfileSubjectRead = defineRead(
     ctx: ReadHandlerContext<{
       readonly resolve: (
         request: typeof SourceProfileSubjectRequestSchema.Type,
-      ) => Effect.Effect<typeof SourceProfileSubjectResponseSchema.Type, ReadHandlerUnavailable>;
+      ) => Effect.Effect<typeof SourceProfileSubjectResponseSchema.Type, ReadHandlerUnavailable | ReadPermissionDenied>;
     }>,
   ) =>
     ctx.services.resolve(input).pipe(
@@ -104,6 +124,7 @@ export const sourceProfileSubjectRead = defineRead(
       resolve: Effect.fn('Commerce.sourceProfileSubject')(function* resolve(
         input: typeof SourceProfileSubjectRequestSchema.Type,
       ) {
+        yield* requireStaffOrSystemRequester(scope);
         const absent = { _tag: 'NOT_ADMISSIBLE' as const };
         if (
           input.profileRef.tenantId !== scope.tenantId ||

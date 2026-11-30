@@ -13,6 +13,9 @@ import { commerceCustomerContextRegistration } from '../../vertical.registration
  * the module, not to one operation, so every operation admitting `privacy` can be asked with it. `rights` still asks
  * the customer's own Permission; `identity` asks none, and the operation itself must tell whose record is whose.
  * A change to this list changes what a customer can reach, and needs the security review of that delegation.
+ *
+ * `source-profile-subject` admits `identity` for Privacy's staff and job callers and refuses a customer itself
+ * (`source-profile-subject-caller.test.ts`).
  */
 const decodeActorOperation = Schema.decodeUnknownOption(
   Schema.Struct({
