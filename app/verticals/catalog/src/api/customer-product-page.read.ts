@@ -60,11 +60,13 @@ const summaries = Effect.fn('CustomerProductPageRead.summaries')(function* summa
       if (walk.ended) {
         return walk;
       }
-      const ready = yield* services
-        .isCatalogReady(productId)
-        .pipe(Effect.catchTag('CustomerProductAssessmentBudgetSpent', () => Effect.succeed('UNDECIDED' as const)));
-      // Undecided after others: the answer ends before it, and it can be asked again with a whole budget. Undecided as
-      // the first, it had the whole budget and no retry would decide it, so it is left out and counts as examined.
+      const ready = yield* services.isCatalogReady(productId).pipe(
+        Effect.catchTag('CustomerProductAssessmentBudgetSpent', ({ productBoundSpent }) =>
+          // A Product that used its whole own bound is left out and counts as examined: no retry would decide it.
+          Effect.succeed(productBoundSpent ? false : ('UNDECIDED' as const)),
+        ),
+      );
+      // The budget the Products share ran out after others: the answer ends before this one, which can be asked again.
       if (ready === 'UNDECIDED' && walk.last !== undefined) {
         return { ...walk, ended: true };
       }

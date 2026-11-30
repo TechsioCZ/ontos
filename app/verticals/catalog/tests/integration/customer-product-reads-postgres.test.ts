@@ -302,6 +302,21 @@ it.live(
       expect(Schema.is(CustomerProductDetailNotFoundProblemSchema)(absent)).toBe(true);
       expect(Schema.is(CustomerProductDetailNotFoundProblemSchema)(unreleased)).toBe(true);
 
+      // PostgreSQL compares a uuid by value, so an id spelled in upper case finds the same Product.
+      const upperCased = CustomerProductIdSchema.make(productId.toUpperCase());
+      expect(upperCased).not.toBe(productId);
+      expect(yield* ask({ locale: 'cs', productIds: [upperCased], view: 'SUMMARIES' })).toEqual({
+        examinedThrough: upperCased,
+        items: [{ locale: 'cs', productId: upperCased, translationStatus: 'MISSING_TRANSLATION' }],
+        view: 'SUMMARIES',
+      });
+      // The detail finds it too. Its recorded Variants are matched by the id's text, so what it answers further is
+      // not asserted here.
+      const upperCasedDetail = yield* detail({ locale: 'cs', productId: upperCased }).pipe(
+        Effect.catch((error) => Effect.succeed(error)),
+      );
+      expect(Schema.is(CustomerProductDetailNotFoundProblemSchema)(upperCasedDetail)).toBe(false);
+
       const isRetired = (outcome: Effect.Success<ReturnType<typeof retire>>) =>
         Match.value(outcome).pipe(
           Match.tag('retired', () => true),

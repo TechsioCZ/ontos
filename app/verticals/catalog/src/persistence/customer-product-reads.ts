@@ -8,7 +8,7 @@ import { CUSTOMER_PRODUCT_VARIANT_MAXIMUM } from '@app/catalog-customer-product-
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import { and, asc, eq, gt, inArray } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Effect, Exit, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { catalogReadiness } from '../../shared/domain/product.ts';
@@ -30,8 +30,14 @@ type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, n
 const ReadinessSchema = Schema.Literals(['NOT_READY', 'READY', 'UNVERIFIED']);
 type Readiness = typeof ReadinessSchema.Type;
 
-/** The most Catalog Selection assessments one request may make across all its Products. */
+/**
+ * The most Catalog Selection assessments that may count towards one Product's readiness, and the budget that each
+ * `PRODUCTS_PER_BUDGET` Products asked about together share.
+ */
 export const CUSTOMER_PRODUCT_ASSESSMENT_BUDGET = 200;
+const PRODUCTS_PER_BUDGET = 5;
+/** A request shares at most this many budgets, however many Products it asks about. */
+const BUDGETS_PER_REQUEST_MAXIMUM = 5;
 
 /** The Variants of one Product assessed together once its first one did not prove it ready. */
 const VARIANTS_ASSESSED_TOGETHER = 5;
@@ -97,22 +103,30 @@ const readinessAfter = (
   return sourceChanged === true || isUnavailableAssessment(evidence) ? 'UNVERIFIED' : state;
 };
 
+const requestBudget = (productsAsked: number): number =>
+  CUSTOMER_PRODUCT_ASSESSMENT_BUDGET *
+  Math.min(Math.max(Math.ceil(productsAsked / PRODUCTS_PER_BUDGET), 1), BUDGETS_PER_REQUEST_MAXIMUM);
+
 /**
- * One request's readiness decisions: the canonical `catalogReadiness` rule over owner-issued Current evidence, with
- * every assessment spending one shared budget. A stably incomplete Product is not ready, so it is only hidden. An
- * unreadable or changing source fails, so an outage never reads as an absent Product. A spent budget fails apart from
- * an outage: it leaves the Product undecided, and the caller chooses how to go on.
+ * One request's readiness decisions: the canonical `catalogReadiness` rule over owner-issued Current evidence. Every
+ * assessment a decision uses counts against its Product's bound and against the budget the request's Products share.
+ * `assess` is told how many more the Product may use, this one included. A stably incomplete Product is not ready, so it
+ * is only hidden. An unreadable or changing source fails, so an outage never reads as an absent Product. A spent budget
+ * fails apart from an outage: it leaves the Product undecided, and the caller chooses how to go on.
  */
 export const customerProductReadiness = (
   assess: (
     request: CatalogSelectionEvidenceRequest,
+    allowance: number,
   ) => Effect.Effect<CatalogSelectionEvidenceServiceResult, never, SecureRandom.SecureRandom>,
+  productsAsked = 1,
 ) => {
-  let remaining = CUSTOMER_PRODUCT_ASSESSMENT_BUDGET;
+  let remaining = requestBudget(productsAsked);
   return Effect.fn('CustomerProductReads.readiness')(function* readiness(
     candidate: Parameters<typeof catalogReadiness>[0],
     localizedNames: readonly string[],
   ) {
+    let ofProduct = CUSTOMER_PRODUCT_ASSESSMENT_BUDGET;
     // One VALID selection makes the Product ready, so the remaining Variants are not assessed.
     const outcome = yield* Effect.reduce(
       candidate.variants,
@@ -121,19 +135,69 @@ export const customerProductReadiness = (
         if (state === 'READY') {
           return Effect.succeed(state);
         }
-        if (remaining === 0) {
+        const allowance = Math.min(remaining, ofProduct);
+        if (allowance === 0) {
           return Effect.fail(
-            state === 'UNVERIFIED' ? evidenceUnavailable() : new CustomerProductAssessmentBudgetSpent(),
+            state === 'UNVERIFIED'
+              ? evidenceUnavailable()
+              : new CustomerProductAssessmentBudgetSpent({ productBoundSpent: ofProduct === 0 }),
           );
         }
         remaining -= 1;
-        return assess({ purpose: 'PURCHASE_ACCEPTANCE', selection: { productRef, variantRef } }).pipe(
+        ofProduct -= 1;
+        return assess({ purpose: 'PURCHASE_ACCEPTANCE', selection: { productRef, variantRef } }, allowance).pipe(
           Effect.map((assessed) => readinessAfter(state, candidate, localizedNames, assessed)),
         );
       },
     );
     return outcome === 'UNVERIFIED' ? yield* evidenceUnavailable() : outcome === 'READY';
   });
+};
+
+/**
+ * Assessments loaded before their turn, each given out once. At most `VARIANTS_ASSESSED_TOGETHER` are loaded for one
+ * question and never more than its allowance, so while no load fails a request performs at most four assessments for a
+ * Product it asks about beyond those that count. A load that fails is dropped and each of its Variants is assessed on
+ * its own turn, so one that is never asked about cannot fail the request and one that is asked about fails it as it
+ * would alone.
+ */
+export const assessmentsAhead = (
+  evidence: Pick<ReturnType<typeof catalogSelectionEvidenceForScope>, 'assess' | 'assessMany'>,
+  /** The request and those that would be asked after it, which the same load can assess. */
+  following: (request: CatalogSelectionEvidenceRequest) => readonly CatalogSelectionEvidenceRequest[],
+) => {
+  const held = new Map<string, CatalogSelectionEvidenceServiceResult>();
+  const load = Effect.fn('CustomerProductReads.assessAhead')(function* load(
+    requests: readonly CatalogSelectionEvidenceRequest[],
+  ) {
+    const loaded = yield* Effect.exit(evidence.assessMany(requests));
+    if (Exit.isFailure(loaded)) {
+      yield* Effect.logWarning('Catalog selection assessments loaded ahead of their turn failed', loaded.cause);
+    } else {
+      for (const [index, result] of loaded.value.entries()) {
+        const request = requests[index];
+        if (request !== undefined) {
+          held.set(request.selection.variantRef.resourceId, result);
+        }
+      }
+    }
+  });
+  const assess = Effect.fn('CustomerProductReads.assess')(function* assess(
+    request: CatalogSelectionEvidenceRequest,
+    allowance: number,
+  ) {
+    const variantId = request.selection.variantRef.resourceId;
+    if (!held.has(variantId)) {
+      const together = following(request).slice(0, Math.min(allowance, VARIANTS_ASSESSED_TOGETHER));
+      if (together.length > 1) {
+        yield* load(together);
+      }
+    }
+    const result = held.get(variantId);
+    held.delete(variantId);
+    return result ?? (yield* evidence.assess(request));
+  });
+  return { assess, load };
 };
 
 /** Runs `read` only for a Product whose ACTIVE Variants fit the detail contract, bounding the work of the read. */
@@ -147,6 +211,12 @@ interface Candidate {
   readonly localizedNames: readonly string[];
   readonly variants: Parameters<typeof catalogReadiness>[0]['variants'];
 }
+
+/**
+ * PostgreSQL compares a uuid by value and answers it in lower case, so rows are matched, and candidates held, by that
+ * spelling of the id asked for. Answers keep the id as it was asked.
+ */
+const storedSpelling = (productId: CustomerProductId): string => productId.toLowerCase();
 
 /** Each Product's candidate, or `null` for an absent or not ACTIVE one, read in three queries however many are asked. */
 const readCandidates = Effect.fn('CustomerProductReads.candidates')(function* readCandidates(
@@ -179,10 +249,10 @@ const readCandidates = Effect.fn('CustomerProductReads.candidates')(function* re
     { concurrency: 1 },
   ).pipe(Effect.mapError(unavailable));
   const active = new Set(productRows.flatMap((row) => (row.lifecycleState === 'ACTIVE' ? [row.productId] : [])));
-  return new Map<CustomerProductId, Candidate | null>(
-    productIds.map((productId) => [
-      productId,
-      active.has(productId)
+  return new Map<string, Candidate | null>(
+    productIds.map((asked) => {
+      const productId = storedSpelling(asked);
+      const candidate = active.has(productId)
         ? {
             localizedNames: names.flatMap((row) =>
               row.productId === productId && row.state === 'SET' && row.name !== null ? [row.name] : [],
@@ -191,8 +261,9 @@ const readCandidates = Effect.fn('CustomerProductReads.candidates')(function* re
               row.productId === productId && row.lifecycleState === 'ACTIVE' ? [toVariant(row)] : [],
             ),
           }
-        : null,
-    ]),
+        : null;
+      return [productId, candidate] as const;
+    }),
   );
 });
 
@@ -211,9 +282,8 @@ export const customerProductReadsForScope = (
 ): CustomerProductReads => {
   const { tenantId } = scope;
   const evidence = catalogSelectionEvidenceForScope(transaction, scope);
-  // Held for this one answer only, and each assessment is given out once.
-  const candidates = new Map<CustomerProductId, Candidate | null>();
-  const assessedAhead = new Map<string, CatalogSelectionEvidenceServiceResult>();
+  // Held for this one answer only.
+  const candidates = new Map<string, Candidate | null>();
   let summaryRows: { readonly locale: string; readonly rows: CatalogRows } | undefined;
   const productRefOf = (productId: CustomerProductId): ProductRef => ({
     moduleId: catalogModuleId,
@@ -221,39 +291,15 @@ export const customerProductReadsForScope = (
     resourceType: 'commerce.catalog.product',
     tenantId,
   });
-
-  const assessAhead = Effect.fn('CustomerProductReads.assessAhead')(function* assessAhead(
-    requests: readonly CatalogSelectionEvidenceRequest[],
-  ) {
-    const results = yield* evidence.assessMany(requests);
-    for (const [index, result] of results.entries()) {
-      const request = requests[index];
-      if (request !== undefined) {
-        assessedAhead.set(request.selection.variantRef.resourceId, result);
-      }
-    }
-  });
-
-  /** The Variants asked from this one on, which are assessed in the same load. */
-  const together = (request: CatalogSelectionEvidenceRequest): readonly CatalogSelectionEvidenceRequest[] => {
-    const productId = CustomerProductIdSchema.make(request.selection.productRef.resourceId);
-    const variants = candidates.get(productId)?.variants ?? [];
+  // A Product's first Variant is asked about alone; a later one with those that would be asked after it.
+  const assessments = assessmentsAhead(evidence, (request) => {
+    const variants = candidates.get(request.selection.productRef.resourceId)?.variants ?? [];
     const index = variants.findIndex(
       ({ variantRef }) => variantRef.resourceId === request.selection.variantRef.resourceId,
     );
-    return index > 0 ? variants.slice(index, index + VARIANTS_ASSESSED_TOGETHER).map(selectionRequest) : [request];
-  };
-
-  const assess = Effect.fn('CustomerProductReads.assess')(function* assess(request: CatalogSelectionEvidenceRequest) {
-    const variantId = request.selection.variantRef.resourceId;
-    if (!assessedAhead.has(variantId)) {
-      yield* assessAhead(together(request));
-    }
-    const result = assessedAhead.get(variantId);
-    assessedAhead.delete(variantId);
-    return result ?? (yield* evidence.assess(request));
+    return index > 0 ? variants.slice(index).map(selectionRequest) : [request];
   });
-  const readiness = customerProductReadiness(assess);
+  let readiness = customerProductReadiness(assessments.assess);
 
   const activeProductIds: CustomerProductReads['activeProductIds'] = Effect.fn('CustomerProductReads.activeProductIds')(
     function* activeProductIds(after, take) {
@@ -275,12 +321,13 @@ export const customerProductReadsForScope = (
   );
 
   const candidateOf = Effect.fn('CustomerProductReads.candidate')(function* candidateOf(productId: CustomerProductId) {
-    const held = candidates.get(productId);
+    const spelled = storedSpelling(productId);
+    const held = candidates.get(spelled);
     if (held !== undefined) {
       return held;
     }
-    const read = (yield* readCandidates(transaction, tenantId, [productId])).get(productId) ?? null;
-    candidates.set(productId, read);
+    const read = (yield* readCandidates(transaction, tenantId, [productId])).get(spelled) ?? null;
+    candidates.set(spelled, read);
     return read;
   });
 
@@ -290,8 +337,9 @@ export const customerProductReadsForScope = (
       for (const [productId, candidate] of read) {
         candidates.set(productId, candidate);
       }
+      readiness = customerProductReadiness(assessments.assess, productIds.length);
       const firsts = [...read.values()].flatMap((candidate) => candidate?.variants.slice(0, 1) ?? []);
-      yield* assessAhead(firsts.slice(0, CUSTOMER_PRODUCT_ASSESSMENT_BUDGET).map(selectionRequest));
+      yield* assessments.load(firsts.map(selectionRequest));
       // Read after the assessments, which hold the Products against a change until the answer is given.
       summaryRows = { locale, rows: yield* loadCatalogSummaryRows(transaction, scope, productIds, locale) };
     },

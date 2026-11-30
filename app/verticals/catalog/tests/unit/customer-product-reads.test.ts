@@ -12,12 +12,13 @@ import {
   CatalogSelectionMembershipSchema,
 } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
-import { Effect, Schema } from 'effect';
+import { Cause, Effect, Exit, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { customerProductDetailRead, readCustomerProductDetail } from '../../src/api/customer-product-detail.read.ts';
 import { customerProductPageRead, readCustomerProductPage } from '../../src/api/customer-product-page.read.ts';
 import {
+  assessmentsAhead,
   CUSTOMER_PRODUCT_ASSESSMENT_BUDGET,
   customerProductReadiness,
   withinVariantMaximum,
@@ -177,7 +178,7 @@ describe('customer Product detail', () => {
   );
 });
 
-const OutcomeSchema = Schema.Literals(['CHANGED', 'INCOMPLETE', 'UNREADABLE', 'VALID']);
+const OutcomeSchema = Schema.Literals(['CHANGED', 'DEFECT', 'INCOMPLETE', 'UNREADABLE', 'VALID']);
 type Outcome = typeof OutcomeSchema.Type;
 
 const tenantId = uuid(9);
@@ -192,6 +193,7 @@ const catalogRef = <const Kind extends string>(resourceType: Kind, resourceId: s
 /** The first Variant id group names the Current outcome the scripted owner reader gives that Variant. */
 const outcomeGroups = {
   CHANGED: '0000000c',
+  DEFECT: '0000000f',
   INCOMPLETE: '0000000d',
   UNREADABLE: '0000000e',
   VALID: '0000000a',
@@ -203,12 +205,13 @@ const decodeMembership = Schema.decodeUnknownSync(CatalogSelectionMembershipSche
 const fact = (role: string, resourceRef: ReturnType<typeof catalogRef> | CatalogSelection['productRef']) =>
   decodeBasis({ role, source: { resourceRef, revision: 1 } });
 
-const candidate = (productId: CustomerProductId, outcomes: readonly Outcome[]) => {
+/** `from` keeps the Variant ids of several Products of one test apart. */
+const candidate = (productId: CustomerProductId, outcomes: readonly Outcome[], from = 0) => {
   const productRef = catalogRef('commerce.catalog.product', productId);
   return {
     lifecycle: 'ACTIVE' as const,
     variants: outcomes.map((outcome, index) => {
-      const variantId = `${outcomeGroups[outcome]}-0000-4000-8000-${String(index).padStart(12, '0')}`;
+      const variantId = `${outcomeGroups[outcome]}-0000-4000-8000-${String(from + index).padStart(12, '0')}`;
       return decodeVariant({
         lifecycle: 'ACTIVE',
         productRef,
@@ -248,8 +251,8 @@ const validFacts = (selection: CatalogSelection): CatalogSelectionCurrentFacts =
   };
 };
 
-/** The real evidence service over a scripted owner reader, so readiness sees real assessment results. */
-const readiness = () => {
+/** The real evidence service over a scripted owner reader, and the Variants it was asked to assess. */
+const scriptedEvidence = () => {
   const reads = new Map<string, number>();
   const assessed: string[] = [];
   const evidence = catalogSelectionEvidenceFromCurrentReader({
@@ -260,6 +263,9 @@ const readiness = () => {
         reads.set(resourceId, read);
         if (read === 1) {
           assessed.push(resourceId);
+        }
+        if (resourceId.startsWith(outcomeGroups.DEFECT)) {
+          return Effect.die(`Scripted defect of Variant ${resourceId}`);
         }
         if (resourceId.startsWith(outcomeGroups.UNREADABLE)) {
           return Effect.fail(outage);
@@ -280,8 +286,32 @@ const readiness = () => {
         });
       }),
   });
-  const isReady = customerProductReadiness(evidence.assess);
+  return { assessed, evidence };
+};
+
+/** One request's readiness over that service, so it sees real assessment results. */
+const readiness = (productsAsked?: number) => {
+  const { assessed, evidence } = scriptedEvidence();
+  const isReady = customerProductReadiness(evidence.assess, productsAsked);
   return { assessed, isReady: (input: ReturnType<typeof candidate>) => isReady(input, ['Observed sample']) };
+};
+
+/** One Product's readiness with the later Variants assessed ahead of their turn, as the customer reads do. */
+const readinessAhead = (outcomes: readonly Outcome[]) => {
+  const { assessed, evidence } = scriptedEvidence();
+  const product = candidate(first, outcomes);
+  const requests = product.variants.map(({ productRef, variantRef }) => ({
+    purpose: 'PURCHASE_ACCEPTANCE' as const,
+    selection: { productRef, variantRef },
+  }));
+  const assessments = assessmentsAhead(evidence, (request) => {
+    const index = requests.findIndex(
+      ({ selection }) => selection.variantRef.resourceId === request.selection.variantRef.resourceId,
+    );
+    return index > 0 ? requests.slice(index) : [request];
+  });
+  const isReady = customerProductReadiness(assessments.assess);
+  return { assessed, assessments, isReady: isReady(product, ['Observed sample']), requests };
 };
 
 const isUnavailable = Schema.is(CatalogPersistenceUnavailable);
@@ -289,12 +319,16 @@ const isBudgetSpent = Schema.is(CustomerProductAssessmentBudgetSpent);
 
 const incompleteVariants = (count: number) => Array.from({ length: count }, () => 'INCOMPLETE' as const);
 
-/** One request over scripted Products: its own assessment budget, shared by every Product the request examines. */
+/** One request over scripted Products: its assessment budget follows how many Products it is asked about. */
 const requestOver = (outcomes: ReadonlyMap<CustomerProductId, readonly Outcome[]>): CustomerProductReads => {
-  const { isReady } = readiness();
+  let request = readiness();
   return {
     ...catalog({ products: [...outcomes.keys()] }).services,
-    isCatalogReady: (productId) => isReady(candidate(productId, outcomes.get(productId) ?? [])),
+    isCatalogReady: (productId) => request.isReady(candidate(productId, outcomes.get(productId) ?? [])),
+    prepare: (productIds) =>
+      Effect.sync(() => {
+        request = readiness(productIds.length);
+      }),
   };
 };
 
@@ -374,6 +408,79 @@ describe('customer Product readiness', () => {
         Effect.flip,
       );
       expect(Schema.is(ReadHandlerUnavailable)(detail)).toBe(true);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('gives each five Products asked about together their own budget, up to five budgets', () =>
+    Effect.gen(function* scaledBudget() {
+      for (const [productsAsked, budgets] of [
+        [1, 1],
+        [5, 1],
+        [6, 2],
+        [25, 5],
+        [50, 5],
+      ] as const) {
+        const { assessed, isReady } = readiness(productsAsked);
+        // One Product never gets more than one budget, so one more Product than budgets spends them all.
+        const exits = yield* Effect.forEach(
+          Array.from({ length: budgets + 1 }, (_, index) =>
+            candidate(first, incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET), index * 1000),
+          ),
+          (product) => isReady(product).pipe(Effect.exit),
+          { concurrency: 1 },
+        );
+        expect(exits.filter(Exit.isSuccess)).toHaveLength(budgets);
+        expect(assessed).toHaveLength(budgets * CUSTOMER_PRODUCT_ASSESSMENT_BUDGET);
+      }
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('leaves out a Product that spent its own bound among others and goes on', () =>
+    Effect.gen(function* oversizedAmongOthers() {
+      const rest = [4, 5, 6].map((index) => CustomerProductIdSchema.make(uuid(index)));
+      const outcomes = new Map<CustomerProductId, readonly Outcome[]>([
+        [first, incompleteVariants(2)],
+        [second, [...incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET), 'VALID']],
+        [third, ['VALID']],
+        ...rest.map((productId) => [productId, incompleteVariants(1)] as const),
+      ]);
+      expect(
+        yield* readCustomerProductPage(summariesOf('de', [first, second, third, ...rest]), requestOver(outcomes)),
+      ).toEqual({
+        examinedThrough: rest.at(-1),
+        items: [{ locale: 'de', productId: third, translationStatus: 'MISSING_TRANSLATION' }],
+        view: 'SUMMARIES',
+      });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('assesses no Variant ahead that the budget could not use', () =>
+    Effect.gen(function* boundedAhead() {
+      const { assessed, isReady } = readinessAhead(incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET + 10));
+      expect(isBudgetSpent(yield* isReady.pipe(Effect.flip))).toBe(true);
+      expect(assessed).toHaveLength(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('answers although a Variant assessed ahead and never asked about fails', () =>
+    Effect.gen(function* unusedFailure() {
+      const grouped = readinessAhead(['INCOMPLETE', 'INCOMPLETE', 'VALID', 'DEFECT']);
+      expect(yield* grouped.isReady).toBe(true);
+      expect(grouped.assessed).toContain(grouped.requests[3]?.selection.variantRef.resourceId);
+
+      // The first Variants of several Products are loaded together before any of them is asked about.
+      const together = readinessAhead(['VALID', 'DEFECT']);
+      yield* together.assessments.load(together.requests);
+      expect(yield* together.isReady).toBe(true);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('still fails when the Variant asked about is the one that fails', () =>
+    Effect.gen(function* usedFailure() {
+      const { assessments, isReady, requests } = readinessAhead(['INCOMPLETE', 'DEFECT', 'VALID']);
+      yield* assessments.load(requests);
+      const exit = yield* isReady.pipe(Effect.exit);
+      expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain('Scripted defect');
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

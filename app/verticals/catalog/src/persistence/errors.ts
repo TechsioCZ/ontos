@@ -17,8 +17,11 @@ export class CatalogPersistenceUnavailable extends Schema.TaggedError<CatalogPer
   },
 ) {}
 
-/** Readiness is undecided because this request's assessment budget is spent; no source was found unreadable. */
+/** Readiness is undecided because an assessment budget is spent; no source was found unreadable. */
 export class CustomerProductAssessmentBudgetSpent extends Schema.TaggedError<CustomerProductAssessmentBudgetSpent>()(
   'CustomerProductAssessmentBudgetSpent',
-  {},
+  {
+    /** The Product used every assessment one Product may have, so no further request would decide it either. */
+    productBoundSpent: Schema.Boolean,
+  },
 ) {}
