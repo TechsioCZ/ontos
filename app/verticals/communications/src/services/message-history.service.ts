@@ -22,6 +22,7 @@ import {
   attemptRetryLinks,
   communicationDecisions,
   communicationRequests,
+  deliveryAttemptBindings,
   deliveryAttempts,
   intentDocumentPins,
   intentHandoffStops,
@@ -43,7 +44,7 @@ import type {
   RecoveryFacts,
   StopFacts,
 } from '../domain/history/timeline.ts';
-import { FailureClassSchema } from '../domain/history/vocabulary.ts';
+import { FailureClassSchema, ProviderKeySchema, ProviderRefSchema } from '../domain/history/vocabulary.ts';
 import { safeCauseOf } from '../domain/intake/safe-cause.ts';
 import type { TemplatePin, TemplateTextSource } from '../../shared/template-revision.ts';
 import { LanguageDecisionSchema } from '../domain/language/vocabulary.ts';
@@ -91,6 +92,17 @@ export interface IntentHistoryRecord {
       readonly reasonCode: string;
     }[];
   };
+  /**
+   * Where each attempt can be matched at its provider (#1672): the binding stored before its call, else what its own answer or
+   * its observations name. Identities only; the content digest, idempotency key and configuration stay in the store.
+   */
+  readonly providerAttempts: readonly {
+    readonly accountRef: string | undefined;
+    readonly attemptId: string;
+    readonly environment: string | undefined;
+    readonly providerKey: string | undefined;
+    readonly providerRef: string | undefined;
+  }[];
   /** The ORIGINAL recipient in safe form: references and the owner's mask, never the address. */
   readonly recipient: {
     readonly channel: string | undefined;
@@ -142,6 +154,10 @@ const PayloadScopeSchema = Schema.Struct({ scope: CommunicationRequestScopeSchem
 const EndpointSchema = Schema.Struct({ channel: Schema.String, mask: Schema.String });
 const PolicySchema = Schema.Struct({ mode: Schema.Literals(['A', 'B']), policy: LanguagePolicyRefSchema });
 const EvidenceReasonSchema = Schema.Struct({ reason: Schema.optional(Schema.String) });
+const EvidenceProviderSchema = Schema.Struct({
+  providerKey: Schema.optional(ProviderKeySchema),
+  providerRef: Schema.optional(ProviderRefSchema),
+});
 const ObservationEvidenceFailureSchema = Schema.Struct({ failureClass: Schema.optional(FailureClassSchema) });
 const StopReasonsSchema = Schema.Array(Schema.Struct({ category: Schema.String, cause: Schema.String }));
 const UnresolvedSlotsSchema = Schema.Array(Schema.Struct({ reason: Schema.String, slotKey: HistorySlotKeySchema }));
@@ -149,6 +165,7 @@ const UnresolvedSlotsSchema = Schema.Array(Schema.Struct({ reason: Schema.String
 /** A stored document the history only decorates with: an unreadable one is left out, never guessed. */
 const lenient = <Value>(schema: Schema.Decoder<Value>) => Schema.decodeUnknownOption(schema);
 const readEvidenceReason = lenient(EvidenceReasonSchema);
+const readEvidenceProvider = lenient(EvidenceProviderSchema);
 const readFailureClass = lenient(ObservationEvidenceFailureSchema);
 const readStopReasons = lenient(StopReasonsSchema);
 const readUnresolvedSlots = lenient(UnresolvedSlotsSchema);
@@ -161,6 +178,10 @@ type RequestRow = typeof communicationRequests.$inferSelect;
 type DecisionRow = typeof communicationDecisions.$inferSelect;
 type IntentRow = typeof messageIntents.$inferSelect;
 type AttemptRow = typeof deliveryAttempts.$inferSelect;
+type BindingRow = Pick<
+  typeof deliveryAttemptBindings.$inferSelect,
+  'accountRef' | 'attemptId' | 'environment' | 'intentId' | 'providerKey'
+>;
 type StopRow = typeof intentHandoffStops.$inferSelect;
 type ObservationRow = typeof providerObservations.$inferSelect;
 type ConflictRow = typeof providerObservationConflicts.$inferSelect;
@@ -173,6 +194,7 @@ type DocumentPinRow = typeof intentDocumentPins.$inferSelect;
 /** Every stored fact of one request of the installed Tenant, as rows. A request without intents (no-message) has none of the rest. */
 interface RequestRows {
   readonly attempts: readonly AttemptRow[];
+  readonly bindings: readonly BindingRow[];
   readonly conflicts: readonly ConflictRow[];
   readonly decision: DecisionRow;
   readonly documents: readonly DocumentPinRow[];
@@ -186,7 +208,7 @@ interface RequestRows {
   readonly stops: readonly StopRow[];
 }
 
-/** The nine append-only child tables of a set of intents: one statement each, whatever the number of intents. */
+/** The ten append-only child tables of a set of intents: one statement each, whatever the number of intents. */
 const readChildRows = (transaction: ScopedTransactionExecutor, tenantId: string, ids: readonly string[]) =>
   Effect.all(
     {
@@ -194,6 +216,17 @@ const readChildRows = (transaction: ScopedTransactionExecutor, tenantId: string,
         .select()
         .from(deliveryAttempts)
         .where(and(eq(deliveryAttempts.tenantId, tenantId), inArray(deliveryAttempts.intentId, ids))),
+      // only the provider identities: the digest, idempotency key and configuration are never read into a history
+      bindings: transaction
+        .select({
+          accountRef: deliveryAttemptBindings.accountRef,
+          attemptId: deliveryAttemptBindings.attemptId,
+          environment: deliveryAttemptBindings.environment,
+          intentId: deliveryAttemptBindings.intentId,
+          providerKey: deliveryAttemptBindings.providerKey,
+        })
+        .from(deliveryAttemptBindings)
+        .where(and(eq(deliveryAttemptBindings.tenantId, tenantId), inArray(deliveryAttemptBindings.intentId, ids))),
       conflicts: transaction
         .select()
         .from(providerObservationConflicts)
@@ -282,6 +315,7 @@ const readRows = Effect.fn('Communications.readHistoryRows')(function* read(
     ids.length === 0
       ? {
           attempts: [],
+          bindings: [],
           conflicts: [],
           documents: [],
           observations: [],
@@ -301,6 +335,7 @@ const readRows = Effect.fn('Communications.readHistoryRows')(function* read(
     const owns = new Set(own.map(({ intentId }) => intentId));
     rowsByRequest.set(request.requestId, {
       attempts: children.attempts.filter(({ intentId }) => owns.has(intentId)),
+      bindings: children.bindings.filter(({ intentId }) => owns.has(intentId)),
       conflicts: children.conflicts.filter(({ intentId }) => owns.has(intentId)),
       decision,
       documents: children.documents.filter(({ intentId }) => owns.has(intentId)),
@@ -388,6 +423,27 @@ const timelineFactsOf = (rows: RequestRows, intent: IntentRow): IntentTimelineFa
   stops: rows.stops.flatMap((row) => (row.intentId === intent.intentId ? [stopFactOf(row)] : [])),
 });
 
+const providerAttemptsOf = (rows: RequestRows, intentId: string): IntentHistoryRecord['providerAttempts'] =>
+  rows.attempts.flatMap(({ attemptId, evidence, intentId: owner }) => {
+    if (owner !== intentId) {
+      return [];
+    }
+    const binding = rows.bindings.find((bound) => bound.attemptId === attemptId);
+    const answered = Option.getOrUndefined(readEvidenceProvider(evidence));
+    // the ingest routine admits one provider and one reference per attempt, so any observation that names one names the same
+    const observed = rows.observations.filter((observation) => observation.attemptId === attemptId);
+    const observedRef = observed.find(({ providerRef }) => providerRef !== null)?.providerRef ?? undefined;
+    return [
+      {
+        accountRef: binding?.accountRef,
+        attemptId,
+        environment: binding?.environment,
+        providerKey: binding?.providerKey ?? answered?.providerKey ?? observed[0]?.providerKey,
+        providerRef: answered?.providerRef ?? observedRef,
+      },
+    ];
+  });
+
 const linksOf = (rows: RequestRows, intentId: string): IntentHistoryRecord['links'] => {
   const origin = rows.resends.find(({ resendIntentId }) => resendIntentId === intentId);
   return {
@@ -467,6 +523,7 @@ const intentRecordOf = Effect.fn('Communications.intentHistoryRecord')(function*
     history: historyOfIntent(facts),
     intentId: MessageIntentIdSchema.make(intent.intentId),
     links: linksOf(rows, intent.intentId),
+    providerAttempts: providerAttemptsOf(rows, intent.intentId),
     recipient: { channel: endpoint?.channel, endpointMask: endpoint?.mask, ref, role: intent.recipientRole },
     slotKey: HistorySlotKeySchema.make(intent.slotKey),
     type: { typeId: intent.typeId, typeRevision: intent.typeRevision },

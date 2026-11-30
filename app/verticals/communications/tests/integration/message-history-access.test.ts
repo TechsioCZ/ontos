@@ -1,6 +1,7 @@
 import { findPostgresFailure } from '@app/core-runtime';
 import { RecordKeySchema } from '@app/core-runtime/access/ids';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
+import { eq } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -13,6 +14,8 @@ import {
   attemptRetryLinks,
   communicationDecisions,
   communicationRequests,
+  deliveryAttemptBindings,
+  deliveryAttemptCalls,
   deliveryAttempts,
   intentHandoffStops,
   intentResendLinks,
@@ -28,6 +31,8 @@ import { decideOne, ingest, minutesFromNow, step, targetOf } from '../support/hi
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import type { RequestInput } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
+import { answers as providerAnswers, stepWith } from '../support/recovery-world.ts';
+import { privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 
@@ -42,6 +47,7 @@ const LIST = 'communications.core.message-history.list';
 const LIST_MASK = 'communications.core.message-history-recipient-mask.list';
 const READ = 'communications.core.message-history.read';
 const READ_MASK = 'communications.core.message-history-recipient-mask.read';
+const READ_CORRELATION = 'communications.core.message-history-provider-correlation.read';
 const allowed = { [LIST]: 'allowed', [LIST_MASK]: 'allowed', [READ]: 'allowed', [READ_MASK]: 'allowed' } as const;
 const LEGAL_ENTITY_ONE = 'a1111111-1111-4111-8111-111111111111';
 const LEGAL_ENTITY_TWO = 'a2222222-2222-4222-8222-222222222222';
@@ -131,6 +137,8 @@ const historyRows = (world: World) =>
     Effect.all(
       {
         attempts: tx.select().from(deliveryAttempts),
+        bindings: tx.select().from(deliveryAttemptBindings),
+        calls: tx.select().from(deliveryAttemptCalls),
         conflicts: tx.select().from(providerObservationConflicts),
         decisions: tx.select().from(communicationDecisions),
         intents: tx.select().from(messageIntents),
@@ -358,8 +366,8 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
           descriptor.accessDeclaration?.key ?? '',
           ...(descriptor.accessFieldGroups?.map(({ key }) => key) ?? []),
         ]);
-        // the two Reads' own declarations and field groups (the history of no-message decisions, links and template use added one group)
-        expect(declared).toHaveLength(5);
+        // the two Reads' own declarations and field groups (template use and the provider correlation added one group each)
+        expect(declared).toHaveLength(6);
         expect(declared.every((key) => key.startsWith('communications.core.'))).toBe(true);
         const access = Object.fromEntries(declared.map((key) => [key, 'allowed' as const]));
         const reads = yield* readsOf(client, world, { access, legalEntityId: LEGAL_ENTITY_ONE });
@@ -380,6 +388,7 @@ describe('The public history Reads over native PostgreSQL (#1409)', () => {
           'intentId',
           'lastEventAt',
           'links',
+          'providerCorrelation',
           'recipient',
           'requestId',
           'slotKey',
@@ -608,10 +617,11 @@ describe('A page of the history is loaded with a bounded number of statements (#
       const many = yield* readsOf(client, world);
       expect((yield* many.list().pipe(Effect.provide(visibility.layer))).items).toHaveLength(5);
       // the page query, the three statements of requests, decisions and intents and one per append-only child table (eight,
-      // with the recovery evaluations and the conflict resolutions of #1403, and two more for the provider observations and the
-      // no-message decisions of #1402): the same for one message and for five, which is the N+1 guard
+      // with the recovery evaluations and the conflict resolutions of #1403, two more for the provider observations and the
+      // no-message decisions of #1402, and the attempt bindings of #1672): the same for one message and for five, which is the
+      // N+1 guard
       expect(many.ownerStatements()).toBe(one.ownerStatements());
-      expect(many.ownerStatements()).toBeLessThanOrEqual(14);
+      expect(many.ownerStatements()).toBeLessThanOrEqual(15);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
@@ -686,5 +696,94 @@ describe('History reads, refusals and permission changes never delete or rewrite
         const page = yield* reads.list().pipe(Effect.provide(visibleToAll().layer));
         expect(page.items[0]?.headline.status).toBe('DELIVERED');
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('Operational diagnostics are the same safe history (#1672, #1660)', () => {
+  it.live(
+    'shows the provider correlation of an unresolved attempt only with its field permission, and reading changes nothing',
+    () =>
+      Effect.gen(function* diagnostics() {
+        const { client, world } = yield* setup();
+        const { intentId } = yield* decideOne(world);
+        const handoff = handoffDouble(providerAnswers.timeout);
+        yield* stepWith(world, handoff, intentId);
+        const before = JSON.stringify(yield* historyRows(world));
+        const visibility = visibleToAll();
+
+        const without = yield* readsOf(client, world);
+        const plain = yield* without.detail({ intentId }).pipe(Effect.provide(visibility.layer));
+        expect(plain.message).not.toHaveProperty('providerCorrelation');
+        expect(JSON.stringify(plain)).not.toMatch(/fixture-provider|fixture-account/u);
+        // what is unresolved and who has to find out is part of the headline, with or without the correlation
+        expect(plain.message.headline).toMatchObject({
+          reasonCodes: ['EFFECT_UNKNOWN_RECONCILIATION_REQUIRED'],
+          responsibleCapability: 'MESSAGING_ADAPTER',
+          status: 'INDETERMINATE',
+        });
+
+        const granted = yield* readsOf(client, world, { access: { ...allowed, [READ_CORRELATION]: 'allowed' } });
+        const detail = yield* granted.detail({ intentId }).pipe(Effect.provide(visibility.layer));
+        expect(detail.message.providerCorrelation).toEqual([
+          {
+            accountRef: 'fixture-account',
+            attemptNumber: 1,
+            environment: 'fixture',
+            providerKey: 'fixture-provider',
+            responsibleCapability: 'MESSAGING_ADAPTER',
+            unresolvedReason: 'EFFECT_UNKNOWN_RECONCILIATION_REQUIRED',
+          },
+        ]);
+        // no digest, idempotency key, configuration or content travels with it
+        expect(JSON.stringify(detail)).not.toMatch(/ontos-attempt-|fixture-content-digest|fixture-digest-key/u);
+        const page = yield* granted.list().pipe(Effect.provide(visibility.layer));
+        expect(page.items).toHaveLength(1);
+        expect(page.items[0]).not.toHaveProperty('providerCorrelation');
+        expect(page.items[0]?.headline.responsibleCapability).toBe('MESSAGING_ADAPTER');
+
+        // the correlation permission alone reads nothing, and no Read sends or writes
+        const alone = yield* readsOf(client, world, { access: { [READ_CORRELATION]: 'allowed' } });
+        expect(yield* failureOf(alone.detail({ intentId }).pipe(Effect.provide(visibility.layer)))).toBe(
+          'ReadPermissionDenied',
+        );
+        expect(handoff.calls).toHaveLength(1);
+        expect(JSON.stringify(yield* historyRows(world))).toBe(before);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('keeps a Privacy stop, a provider suppression and an unknown effect apart in the list', () =>
+    Effect.gen(function* distinctReasons() {
+      const { client, world } = yield* setup();
+      const unknown = yield* submitOne(world, { occurrenceId: 'unknown' });
+      yield* stepWith(world, handoffDouble(providerAnswers.timeout), unknown);
+      const dropped = yield* submitOne(world, { occurrenceId: 'dropped' });
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), dropped);
+      const [attempt] = yield* world.read((tx) =>
+        tx.select().from(deliveryAttempts).where(eq(deliveryAttempts.intentId, dropped)),
+      );
+      yield* ingest(
+        world,
+        step22Double.bounced(
+          targetOf(world, dropped, attempt?.attemptId ?? ''),
+          { key: 'evt-dropped', observedAt: yield* minutesFromNow(1) },
+          'DROPPED_BY_PROVIDER',
+        ),
+      );
+      const stopped = yield* submitOne(world, { occurrenceId: 'privacy', recipient: 'customer-2' });
+      world.privacy.answers.set('customer-2', privacyNotAllowed());
+      yield* stepWith(world, handoffDouble(providerAnswers.accepted), stopped);
+
+      const reads = yield* readsOf(client, world);
+      const page = yield* reads.list().pipe(Effect.provide(visibleToAll().layer));
+      const byId = new Map(page.items.map((item) => [item.intentId, item.headline]));
+      expect(byId.get(unknown)).toMatchObject({
+        reasonCodes: ['EFFECT_UNKNOWN_RECONCILIATION_REQUIRED'],
+        status: 'INDETERMINATE',
+      });
+      expect(byId.get(stopped)).toMatchObject({ reasonCodes: ['PRIVACY_NOT_ALLOWED'], status: 'SUPPRESSED' });
+      expect(byId.get(dropped)).toMatchObject({ providerAccepted: true, reasonCodes: [], status: 'FAILED' });
+      expect(byId.get(stopped)).not.toHaveProperty('responsibleCapability');
+      expect(byId.get(dropped)).not.toHaveProperty('responsibleCapability');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

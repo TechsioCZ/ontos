@@ -23,7 +23,8 @@ const messageHistoryDetailEntrypoint = defineTenantModuleEntrypoint({
 
 /**
  * The safe metadata detail of ONE message (by its intent) or of ONE request-level decision that has no message (by its
- * request): the headline, the masked original recipient, the links, the disclosed documents and the timeline of proven facts.
+ * request): the headline, the masked original recipient, the links, the disclosed documents and the timeline of proven facts,
+ * and, under its own field permission, the provider correlation of each attempt (#1672).
  * It never carries a body or a template text. The permission keys are PROPOSED to the product owner (ADR-0030).
  */
 export const messageHistoryDetailRead = defineRead(
@@ -61,6 +62,18 @@ export const messageHistoryDetailRead = defineRead(
         risk: 'sensitive',
         selectors: [],
       },
+      // The operational correlation of each attempt (#1672): original provider, account, environment, opaque reference and
+      // last observation. No role carries it until the owner adopts the key (ADR-0030).
+      {
+        fieldClass: 'provider_correlation',
+        fields: ['message.providerCorrelation'],
+        key: 'communications.core.message-history-provider-correlation.read',
+        kind: 'field_read',
+        modes: ['run'],
+        placement: { group: HISTORY_GROUP, level: 'extended' },
+        risk: 'sensitive',
+        selectors: [],
+      },
     ],
     accessKind: 'detail',
     entrypoint: messageHistoryDetailEntrypoint,
@@ -82,6 +95,7 @@ export const messageHistoryDetailRead = defineRead(
   ) {
     const found = yield* context.services.detail(input, {
       includeEndpointMask: mayReadField(context, 'message.recipient.endpointMask'),
+      includeProviderCorrelation: mayReadField(context, 'message.providerCorrelation'),
       includeTemplateUse: mayReadField(context, 'message.templateUse'),
       listAccess: context.listAccess,
     });

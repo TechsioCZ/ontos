@@ -81,6 +81,8 @@ const notFound = () =>
 export interface ReadOptions {
   /** Whether the caller may read the personal-data field group of the endpoint mask. */
   readonly includeEndpointMask: boolean;
+  /** Whether the caller may read the field group of the provider correlation of each attempt (#1672). Detail only. */
+  readonly includeProviderCorrelation?: boolean | undefined;
   /** Whether the caller may read the field group of the template use audit (who activated the revision, when, why). Detail only. */
   readonly includeTemplateUse?: boolean | undefined;
   /**

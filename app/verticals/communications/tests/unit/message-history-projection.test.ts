@@ -505,3 +505,79 @@ describe('An unresolved external effect stays visible with the capability that h
     }),
   );
 });
+
+describe('Provider correlation is its own field group of the detail (#1672)', () => {
+  const facts = factsOf({
+    attempts: [
+      attempt('INDETERMINATE', { reason: 'timeout' }),
+      attempt('NOT_ATTEMPTED', { id: ATTEMPT_2, number: 2, prepared: 6 }),
+    ],
+    observations: [
+      observation('DELIVERY_FAILED', { failureClass: 'BOUNCED_TRANSIENT', observed: 2, recorded: 3 }),
+      observation('DELIVERY_PROVEN', { observed: 4, recorded: 5 }),
+    ],
+  });
+  const providerAttempts = [
+    {
+      accountRef: 'fixture-account',
+      attemptId: ATTEMPT_1,
+      environment: 'fixture',
+      providerKey: 'fixture-provider',
+      providerRef: 'ref-1',
+    },
+  ];
+  const record = intentRecord({ facts, providerAttempts });
+
+  it.effect('shows each attempt with its original provider, account, reference and last observation', () =>
+    Effect.gen(function* correlated() {
+      const item = yield* projectMessageHistoryItem(requestRecord([record]), record, {
+        includeEndpointMask: false,
+        includeProviderCorrelation: true,
+      });
+      expect(item.providerCorrelation).toEqual([
+        {
+          accountRef: 'fixture-account',
+          attemptNumber: 1,
+          environment: 'fixture',
+          lastObservation: { kind: 'DELIVERY_PROVEN', observedAt: minute(4), recordedAt: minute(5) },
+          providerKey: 'fixture-provider',
+          providerRef: 'ref-1',
+        },
+        { attemptNumber: 2 },
+      ]);
+    }),
+  );
+
+  it.effect('says per attempt why it is unresolved and who has to find out', () =>
+    Effect.gen(function* unresolvedAttempt() {
+      const unknown = intentRecord({
+        facts: factsOf({ attempts: [attempt('INDETERMINATE', { reason: 'timeout' })] }),
+        providerAttempts,
+      });
+      const item = yield* projectMessageHistoryItem(requestRecord([unknown]), unknown, {
+        includeEndpointMask: false,
+        includeProviderCorrelation: true,
+      });
+      expect(item.providerCorrelation).toMatchObject([
+        { responsibleCapability: 'MESSAGING_ADAPTER', unresolvedReason: UNRESOLVED },
+      ]);
+    }),
+  );
+
+  it.effect('has no provider identity anywhere without the field permission, and no field for anything protected', () =>
+    Effect.gen(function* withheld() {
+      const hidden = yield* projectMessageHistoryItem(requestRecord([record]), record, withoutMask);
+      expect(hidden).not.toHaveProperty('providerCorrelation');
+      expect(JSON.stringify(hidden)).not.toMatch(/fixture-provider|fixture-account|ref-1/u);
+      const shown = encodeItem(
+        yield* projectMessageHistoryItem(requestRecord([record]), record, {
+          includeEndpointMask: false,
+          includeProviderCorrelation: true,
+        }),
+      );
+      for (const extra of ['idempotencyKey', 'contentDigest', 'configurationRef', 'to', 'payload', 'error']) {
+        expect(() => decodeItem({ ...shown, providerCorrelation: [{ attemptNumber: 1, [extra]: 'value' }] })).toThrow();
+      }
+    }),
+  );
+});

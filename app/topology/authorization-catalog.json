@@ -14559,6 +14559,23 @@
           },
           "accessFieldGroups": [
             {
+              "fieldClass": "provider_correlation",
+              "fields": [
+                "message.providerCorrelation"
+              ],
+              "key": "communications.core.message-history-provider-correlation.read",
+              "kind": "field_read",
+              "modes": [
+                "run"
+              ],
+              "placement": {
+                "group": "message-history",
+                "level": "extended"
+              },
+              "risk": "sensitive",
+              "selectors": []
+            },
+            {
               "fieldClass": "personal_data",
               "fields": [
                 "message.recipient.endpointMask"

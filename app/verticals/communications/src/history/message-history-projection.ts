@@ -19,7 +19,7 @@ import type {
 import type { TemplateScope, TemplateUseAudit } from '../../shared/template-revision.ts';
 import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { messageHeadlineOf } from '../domain/history/source-outcome.ts';
-import type { HistoryEntry } from '../domain/history/timeline.ts';
+import type { HistoryEntry, IntentTimelineFacts } from '../domain/history/timeline.ts';
 import { isEffectUnresolved } from '../domain/history/unknown-effect.ts';
 import type { IntentHistoryRecord, RequestHistoryRecord } from '../services/message-history.service.ts';
 
@@ -71,6 +71,8 @@ const lastEventAtOf = (intent: IntentHistoryRecord): DateTime.Utc =>
 export interface ProjectionOptions {
   /** Whether the caller may read the personal-data field group of the mask. */
   readonly includeEndpointMask: boolean;
+  /** Whether the caller may read the field group of the provider correlation (#1672); detail only. */
+  readonly includeProviderCorrelation?: boolean | undefined;
   /** The audit of the template the message used, only when the caller may read its own field group (#1398 AC-02). */
   readonly templateUse?: TemplateUseAudit | undefined;
 }
@@ -107,6 +109,20 @@ interface HeadlineDraft {
   responsibleCapability?: string;
   readonly status: string;
 }
+interface CorrelationDraft {
+  accountRef?: string;
+  readonly attemptNumber: number;
+  environment?: string;
+  lastObservation?: {
+    readonly kind: string;
+    readonly observedAt: DateTime.Utc;
+    readonly recordedAt: DateTime.Utc;
+  };
+  providerKey?: string;
+  providerRef?: string;
+  responsibleCapability?: string;
+  unresolvedReason?: string;
+}
 interface SourceDraft {
   readonly moduleId: string;
   readonly occurrence: { readonly occurrenceId: string; readonly revision: number };
@@ -135,6 +151,7 @@ interface ItemDraft {
   readonly intentId: string;
   readonly lastEventAt: DateTime.Utc;
   readonly links: readonly MessageHistoryLink[];
+  providerCorrelation?: readonly CorrelationDraft[];
   readonly recipient: RecipientDraft;
   readonly requestId: string;
   readonly slotKey: string;
@@ -214,6 +231,46 @@ const templateOf = ({ language, template }: IntentHistoryRecord) =>
   language === undefined || template === undefined
     ? Option.none<TemplateDraft>()
     : Option.some(pinOf(language, template));
+
+/** The latest observation of one attempt by this owner's own recorded order, never the provider's clock. */
+const lastObservationOf = (observations: IntentTimelineFacts['observations']) =>
+  EffectArray.last(
+    EffectArray.sort(
+      observations,
+      Order.mapInput(Order.Number, ({ recordedSeq }: IntentTimelineFacts['observations'][number]) => recordedSeq),
+    ),
+  );
+
+/** The provider correlation of every attempt, field by field, with what is still unresolved about that attempt. */
+const providerCorrelationOf = ({ facts, providerAttempts }: IntentHistoryRecord): readonly CorrelationDraft[] =>
+  facts.attempts.map((attempt) => {
+    const ofAttempt = ({ attemptId }: { readonly attemptId: string }) => attemptId === attempt.attemptId;
+    const observations = facts.observations.filter(ofAttempt);
+    const provider = providerAttempts.find(ofAttempt);
+    const correlation: CorrelationDraft = { attemptNumber: attempt.attemptNumber };
+    if (provider?.accountRef !== undefined) {
+      correlation.accountRef = provider.accountRef;
+    }
+    if (provider?.environment !== undefined) {
+      correlation.environment = provider.environment;
+    }
+    if (provider?.providerKey !== undefined) {
+      correlation.providerKey = provider.providerKey;
+    }
+    if (provider?.providerRef !== undefined) {
+      correlation.providerRef = provider.providerRef;
+    }
+    const last = lastObservationOf(observations);
+    if (Option.isSome(last)) {
+      const { kind, observedAt, recordedAt } = last.value;
+      correlation.lastObservation = { kind, observedAt, recordedAt };
+    }
+    if (isEffectUnresolved({ attempts: [attempt], conflicts: facts.conflicts.filter(ofAttempt), observations })) {
+      correlation.responsibleCapability = RECONCILIATION_CAPABILITY;
+      correlation.unresolvedReason = EFFECT_UNKNOWN_REASON_CODE;
+    }
+    return correlation;
+  });
 
 const decodeItem = Schema.decodeUnknownEffect(Schema.toType(MessageHistoryItemSchema));
 const decodeRequestItem = Schema.decodeUnknownEffect(Schema.toType(MessageHistoryRequestItemSchema));
@@ -337,6 +394,9 @@ export const projectMessageHistoryItem = Effect.fn('Communications.projectMessag
   }
   if (options.templateUse !== undefined) {
     item.templateUse = templateUseOf(options.templateUse);
+  }
+  if (options.includeProviderCorrelation === true) {
+    item.providerCorrelation = providerCorrelationOf(intent);
   }
   if (isEffectUnresolved(intent.facts)) {
     item.headline.responsibleCapability = RECONCILIATION_CAPABILITY;

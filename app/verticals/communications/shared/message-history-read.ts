@@ -1,4 +1,6 @@
 import { CommunicationResourceRefSchema } from '@app/communications-contracts/communication-request';
+import { ProviderKeySchema, ProviderRefSchema } from '@app/communications-contracts/message-handoff';
+import { ProviderBindingSchema } from '@app/communications-contracts/prepared-submission';
 import { OntosModuleIdSchema } from '@app/core-runtime/modules/manifest';
 import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
 import { Schema } from 'effect';
@@ -209,6 +211,35 @@ const MessageHistoryTemplateUseSchema = Schema.Struct({
   source: TemplateTextSourceSchema,
 });
 
+export const TimelineObservationKindSchema = Schema.Literals([
+  'ACCEPTANCE_PROVEN',
+  'DELIVERY_FAILED',
+  'DELIVERY_PROVEN',
+  'NON_ACCEPTANCE_PROVEN',
+]);
+
+/**
+ * What one Delivery Attempt can be matched with at the provider it was bound to (#1672): the original provider, account and
+ * environment, the provider's opaque reference and the latest observation by this owner's own order. No address, content,
+ * digest, idempotency key, configuration, credential or provider payload has a field here.
+ */
+const MessageHistoryProviderCorrelationSchema = Schema.Struct({
+  accountRef: Schema.optionalKey(ProviderBindingSchema.fields.accountRef),
+  attemptNumber: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  environment: Schema.optionalKey(ProviderBindingSchema.fields.environment),
+  lastObservation: Schema.optionalKey(
+    Schema.Struct({
+      kind: TimelineObservationKindSchema,
+      observedAt: Schema.DateTimeUtcFromString,
+      recordedAt: Schema.DateTimeUtcFromString,
+    }),
+  ),
+  providerKey: Schema.optionalKey(ProviderKeySchema),
+  providerRef: Schema.optionalKey(ProviderRefSchema),
+  responsibleCapability: Schema.optionalKey(ResponsibleCapabilitySchema),
+  unresolvedReason: Schema.optionalKey(Schema.Literal(EFFECT_UNKNOWN_REASON_CODE)),
+});
+
 export const MessageHistoryItemSchema = Schema.Struct({
   decidedAt: Schema.DateTimeUtcFromString,
   /** The documents the owner disclosed with this message, in the order they were pinned; empty when none. */
@@ -218,6 +249,8 @@ export const MessageHistoryItemSchema = Schema.Struct({
   lastEventAt: Schema.DateTimeUtcFromString,
   /** Explicit Resend and Technical Retry links of this message, from either end; empty when it has none. */
   links: Schema.Array(MessageHistoryLinkSchema),
+  /** Governed by its own field permission: omitted from the result when the caller may not read it, and from a list. */
+  providerCorrelation: Schema.optionalKey(Schema.Array(MessageHistoryProviderCorrelationSchema)),
   recipient: MessageHistoryRecipientSchema,
   requestId: CommunicationRequestIdSchema,
   slotKey: HistorySlotKeySchema,
@@ -243,12 +276,6 @@ export const TimelineEntryKindSchema = Schema.Literals([
   'OBSERVATION_CONFLICTED',
   'PROVIDER_OBSERVED',
   'SUBMISSION_ANSWERED',
-]);
-export const TimelineObservationKindSchema = Schema.Literals([
-  'ACCEPTANCE_PROVEN',
-  'DELIVERY_FAILED',
-  'DELIVERY_PROVEN',
-  'NON_ACCEPTANCE_PROVEN',
 ]);
 export const TimelineTechnicalEvidenceSchema = Schema.Literals([
   'ACCEPTANCE_INDETERMINATE',

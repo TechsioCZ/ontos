@@ -59,6 +59,7 @@ interface IntentOptions {
   readonly endpointMask?: string;
   readonly facts?: IntentTimelineFacts;
   readonly links?: IntentHistoryRecord['links'];
+  readonly providerAttempts?: IntentHistoryRecord['providerAttempts'];
   readonly withoutMask?: boolean;
   readonly withTemplate?: boolean;
 }
@@ -75,6 +76,7 @@ export const intentRecord = (options: IntentOptions = {}): IntentHistoryRecord =
     intentId: MessageIntentIdSchema.make(INTENT_ID),
     language: withTemplate ? { language: 'cs', mode: 'B', policy: absent() } : absent(),
     links: options.links ?? { resendOf: absent(), resentAs: [], retries: [] },
+    providerAttempts: options.providerAttempts ?? [],
     recipient: {
       channel: 'email',
       endpointMask: options.withoutMask === true ? absent() : (options.endpointMask ?? SAFE_MASK),
