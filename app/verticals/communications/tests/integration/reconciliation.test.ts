@@ -349,4 +349,15 @@ describe('Nothing but qualified evidence ends the doubt (#1657, #1659)', () => {
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     );
   }
+
+  it.live('a 429 of a rate limit or an exhausted quota sends nothing more without an approved recovery rule', () =>
+    Effect.gen(function* throttled() {
+      const { handoff, intentId, world } = yield* unknownEffect([fixtureType()], answers.rateLimited);
+      for (let delivery = 0; delivery < 2; delivery += 1) {
+        yield* reconcileThenStep(world, handoff, intentId, []);
+      }
+      expect(handoff.calls).toHaveLength(1);
+      expect(yield* recoveriesOf(world, intentId)).toMatchObject([{ code: 'NO_RECOVERY_RULE', outcome: 'HALTED' }]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
 });
