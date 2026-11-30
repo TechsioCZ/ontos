@@ -131,6 +131,9 @@ Portal Auth is the only source owner that publishes both Reads.
 - `portal-auth-protected-release` releases the original address and the one slot of the flow
   (`verification_link`, `reset_link` or `otp_code`) for one attempt, or refuses with a closed reason.
   Only the `prepare-message-handoff` delivery may ask. Auth issues, extends and changes nothing.
+- The released issuance is the intent's own occurrence. One account can hold several live reset
+  links, so Communications stops a message whose contact names another issuance
+  (`ORIGINAL_ENDPOINT_UNUSABLE`) and asks Auth for no release.
 
 Auth judges its lifecycle; Communications keeps no Auth state names. Proof, with the transports run
 in process and a labelled Messaging Adapter double: `scripts/integration/auth-communications-*`, and
