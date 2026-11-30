@@ -171,7 +171,7 @@ const topicsFor = (signals: readonly { readonly revisionId: string; readonly top
 
 describe('Content media placements over the production HTTP assembly', () => {
   it.live(
-    '1456-S01/R7 answers the exact asset with its Czech words and states nothing about the file',
+    '1456-S01/S03/R7 answers the exact asset with its Czech words and states nothing about the file',
     () =>
       Effect.gen(function* czechChart() {
         const content = yield* mediaTenant();
@@ -398,7 +398,7 @@ describe('Content media placements over the production HTTP assembly', () => {
   );
 
   it.live(
-    '1456-R5 refuses a page whose answer would be too large, however small its stored text',
+    'refuses a page whose images of data would answer too much, however small its stored text',
     () =>
       Effect.gen(function* widestAnswer() {
         const content = yield* mediaTenant();
