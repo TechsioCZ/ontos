@@ -61,6 +61,7 @@ import type { DocumentVerdict } from './document-disclosure-step.ts';
 import { HandoffConfigurationUnavailable } from './handoff-configuration-unavailable.ts';
 import { storeUnavailable } from './handoff-errors.ts';
 import type { HandoffStoreUnavailable } from './handoff-errors.ts';
+import { withStepIdentity } from './request-identity-seam.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from './handoff-lease.ts';
 import { OwnerUnavailableRetryDue } from './owner-unavailable-retry-due.ts';
 import { askRelease, bindPreparedSubmission, preparedLinksOf } from './prepare-submission.ts';
@@ -615,23 +616,41 @@ const contradictsItself = ({ outcome }: MessageHandoffResult) =>
   outcome.kind === 'UNAVAILABLE' && outcome.reason === NO_REQUEST_MADE_REASON && outcome.providerStatus !== undefined;
 
 /**
- * The adapter's answer, only when it is a contract answer bound to exactly the attempt it was asked about and does not
- * contradict itself: a claim that no request was made lets the intent be sent again, so it is never taken against evidence.
- * Anything else is an unreadable answer, never a guess, so it ends INDETERMINATE.
+ * The adapter's answer, only when it is a contract answer bound to exactly the attempt it was asked about, does not
+ * contradict itself (a claim that no request was made lets the intent be sent again, so it is never taken against evidence)
+ * and is what the caller `takes`. Anything else is an unreadable answer, never a guess, so it ends INDETERMINATE, and that
+ * is said (#1636): one closed line with the identities of the attempt and nothing of the answer, or an adapter that answers
+ * unreadably would turn every send into an unknown effect unnoticed.
  */
-const answerFor = (call: CallAuthorization, answer: MessageHandoffResult) =>
+const takenAnswer = (
+  call: CallAuthorization,
+  answer: MessageHandoffResult,
+  takes: (read: MessageHandoffResult) => boolean,
+) =>
   // suspended, so that an answer that cannot even be read is an unreadable one and its text goes nowhere
   Effect.suspend(() => readAnswer(answer)).pipe(
-    Effect.map((read) =>
-      read.tenantId === call.tenantId &&
-      read.intentId === call.intentId &&
-      read.attemptId === call.attemptId &&
-      !contradictsItself(read)
-        ? read
-        : indeterminate(call, 'response_invalid'),
-    ),
     Effect.exit,
-    Effect.map((read) => Option.getOrElse(Exit.getSuccess(read), () => indeterminate(call, 'response_invalid'))),
+    Effect.flatMap((exit) =>
+      Option.match(
+        Option.filter(
+          Exit.getSuccess(exit),
+          (read) =>
+            read.tenantId === call.tenantId &&
+            read.intentId === call.intentId &&
+            read.attemptId === call.attemptId &&
+            !contradictsItself(read) &&
+            takes(read),
+        ),
+        {
+          onNone: () =>
+            Effect.logError('ANSWER_UNREADABLE').pipe(
+              Effect.annotateLogs({ attemptId: call.attemptId, intentId: call.intentId }),
+              Effect.as(indeterminate(call, 'response_invalid')),
+            ),
+          onSome: (read) => Effect.succeed(read),
+        },
+      ),
+    ),
   );
 
 /** An acceptance by another provider than the one the message was bound to is no answer of this attempt. */
@@ -639,14 +658,7 @@ const answerOfBound = (
   call: CallAuthorization,
   { providerKey }: BoundSubmission['binding'],
   answer: MessageHandoffResult,
-) =>
-  answerFor(call, answer).pipe(
-    Effect.map((evidence) =>
-      evidence.outcome.kind === 'ACCEPTED' && evidence.outcome.providerKey !== providerKey
-        ? indeterminate(call, 'response_invalid')
-        : evidence,
-    ),
-  );
+) => takenAnswer(call, answer, ({ outcome }) => outcome.kind !== 'ACCEPTED' || outcome.providerKey === providerKey);
 
 /** The outcomes that mean no request was possible; only these may follow a binding (`NotSubmittedOutcome`). */
 const provesNoRequest = ({ outcome }: MessageHandoffResult) =>
@@ -659,9 +671,7 @@ const provesNoRequest = ({ outcome }: MessageHandoffResult) =>
 
 /** What a binding that submits nothing is recorded as: its proven answer, otherwise an unreadable one. */
 const notSubmittedAnswerFor = (call: CallAuthorization, answer: MessageHandoffResult) =>
-  answerFor(call, answer).pipe(
-    Effect.map((evidence) => (provesNoRequest(evidence) ? evidence : indeterminate(call, 'response_invalid'))),
-  );
+  takenAnswer(call, answer, provesNoRequest);
 
 /**
  * The handoff call. Whatever comes back, or does not, is data: a defect, an interruption, an answer bound to another
@@ -684,12 +694,14 @@ const callHandoff = Effect.fn('Communications.callHandoff')(function* call(
       duration: Duration.millis(Math.max(0, remainingMs)),
       orElse: () => Effect.succeed(indeterminate(authorization, 'timeout')),
     }),
+    // a shutdown while the call is in flight records nothing, so this line is its only trace
+    Effect.onInterrupt(() => Effect.logError('SUBMISSION_INTERRUPTED')),
     Effect.exit,
   );
   if (Exit.isSuccess(exit)) {
     return exit.value;
   }
-  yield* logDefect('SUBMISSION_DEFECT', exit.cause).pipe(Effect.annotateLogs({ attemptId: authorization.attemptId }));
+  yield* logDefect('SUBMISSION_DEFECT', exit.cause);
   return indeterminate(authorization, 'transport');
 });
 
@@ -1027,29 +1039,13 @@ const documentGate = Effect.fn('Communications.documentGate')(function* gate(
   });
 });
 
-/**
- * Phases 1b and 1c: ask the other owners with no connection held (the gates, the documents when named, the protected release
- * of the next attempt, and one final reading when documents were named), then record the stop, the halt or the next attempt. The
- * continuation is evaluated AFTER the gates answered, but over the history the step read in phase 1a (BEFORE the gates), so it
- * is a read-side pre-check only. The authority over a reconciliation that lands in between is the `worker_begin_attempt` /
- * `worker_begin_retry_attempt` routines of the next scoped transaction, which re-check the history under the intent's lock.
- */
-const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* decide(
+/** The owner asks, the release and the binding of ONE next attempt, and the transaction that records its outcome. */
+const prepareAttempt = Effect.fnUntraced(function* decideAttempt(
   input: StepInput,
   scoped: ScopedRunner,
-  loaded: Loaded,
+  loaded: Extract<Loaded, { readonly kind: 'OPEN' }>,
+  { attemptId, attemptNumber }: Pick<AttemptContent, 'attemptId'> & { readonly attemptNumber: number },
 ) {
-  if (loaded.kind === 'SKIP') {
-    return loaded.processing satisfies Prepared;
-  }
-  if (loaded.kind === 'HALT') {
-    return (yield* scoped((invoker) =>
-      haltIntent(invoker, input.intentId, { attemptId: loaded.attemptId, code: loaded.code }),
-    )) satisfies Prepared;
-  }
-  if (loaded.kind === 'STOP') {
-    return (yield* scoped((invoker) => stopIntent(invoker, loaded.document, loaded.reasons))) satisfies Prepared;
-  }
   const { assessment, document } = loaded;
   const verdict = yield* ownerGates(document, loaded.pins, loaded.group);
   const continuation = confirmContinuation(
@@ -1073,11 +1069,9 @@ const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* deci
   if (Option.isNone(links)) {
     return (yield* stop([documentStopOf('DOCUMENT_ATTACHMENT_UNSUPPORTED')])) satisfies Prepared;
   }
-  // the next attempt number: 1, or the one after an attempt that provably did not leave (`continuation.basis` says why)
-  const attemptNumber = (latestAttemptOf(document)?.attemptNumber ?? 0) + 1;
   const { binding, language, request, revision, type } = loaded.pins;
   const content = {
-    attemptId: yield* attemptIdOf(input.intentId, attemptNumber),
+    attemptId,
     binding,
     decisionRequest: verdict.cleared.decisionRequest,
     intentId: input.intentId,
@@ -1104,6 +1098,38 @@ const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* deci
   } satisfies SubmissionPreparation;
   const plan = { attemptNumber, continuation, preparation, toPin: documents.toPin } satisfies AttemptPlan;
   return (yield* scoped((invoker) => beginAttempt(invoker, document, plan))) satisfies Prepared;
+});
+
+/**
+ * Phases 1b and 1c: ask the other owners with no connection held (the gates, the documents when named, the protected release
+ * of the next attempt, and one final reading when documents were named), then record the stop, the halt or the next attempt. The
+ * continuation is evaluated AFTER the gates answered, but over the history the step read in phase 1a (BEFORE the gates), so it
+ * is a read-side pre-check only. The authority over a reconciliation that lands in between is the `worker_begin_attempt` /
+ * `worker_begin_retry_attempt` routines of the next scoped transaction, which re-check the history under the intent's lock.
+ */
+const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* decide(
+  input: StepInput,
+  scoped: ScopedRunner,
+  loaded: Loaded,
+) {
+  if (loaded.kind === 'SKIP') {
+    return loaded.processing satisfies Prepared;
+  }
+  if (loaded.kind === 'HALT') {
+    return (yield* scoped((invoker) =>
+      haltIntent(invoker, input.intentId, { attemptId: loaded.attemptId, code: loaded.code }),
+    )) satisfies Prepared;
+  }
+  if (loaded.kind === 'STOP') {
+    return (yield* scoped((invoker) => stopIntent(invoker, loaded.document, loaded.reasons))) satisfies Prepared;
+  }
+  // the next attempt number: 1, or the one after an attempt that provably did not leave (`continuation.basis` says why)
+  const attemptNumber = (latestAttemptOf(loaded.document)?.attemptNumber ?? 0) + 1;
+  const attemptId = yield* attemptIdOf(input.intentId, attemptNumber);
+  // from here every line names the attempt being prepared (#1636)
+  return yield* prepareAttempt(input, scoped, loaded, { attemptId, attemptNumber }).pipe(
+    Effect.annotateLogs({ attemptId }),
+  );
 });
 
 /**
@@ -1145,26 +1171,33 @@ const logUnkeptAnswer = (code: HandoffLogCode, { attemptId, intentId, outcome }:
   Effect.logError(code).pipe(Effect.annotateLogs({ attemptId, intentId, outcome: outcome.kind }));
 
 /**
- * Phase 3 of a call that was made. A failed save is only logged and passed on: Core delivers the message again, the PREPARED
- * attempt is skipped and never called a second time, and the answer is recovered by the provider's own evidence or stays
- * unknown. It is not retried here and kept nowhere else.
+ * The call and phase 3 of it. A failed or interrupted save is only logged and passed on: Core delivers the message again, the
+ * PREPARED attempt is skipped and never called a second time, and the answer is recovered by the provider's own evidence or
+ * stays unknown. It is not retried here and kept nowhere else.
  */
-const recordAnswer = (
+const submitAndRecord = (
+  { attemptId, authorization, bound }: Extract<Prepared, { readonly kind: 'BOUND' }>,
   scoped: ScopedRunner,
-  attemptId: typeof DeliveryAttemptIdSchema.Type,
-  answer: MessageHandoffResult,
-  intentId: typeof MessageIntentIdSchema.Type,
+  { intentId, remainingMs }: { readonly intentId: typeof MessageIntentIdSchema.Type; readonly remainingMs: number },
 ) =>
-  scoped((invoker) => finishAttempt(invoker, attemptId, answer, intentId)).pipe(
-    Effect.tapCause(() => logUnkeptAnswer('RESULT_NOT_SAVED', answer)),
-    Effect.tap((finished) =>
-      finished.kind === 'LATE_ANSWER' && finished.recorded === 'NOT_RECORDED'
-        ? logUnkeptAnswer('LATE_ANSWER_NOT_RECORDED', answer)
-        : Effect.void,
+  // nothing may interrupt between the answer and the watch over its save, or the answer would be lost without a line
+  Effect.uninterruptibleMask((restore) =>
+    restore(callHandoff(bound, authorization, remainingMs)).pipe(
+      Effect.flatMap((answer) =>
+        restore(scoped((invoker) => finishAttempt(invoker, attemptId, answer, intentId))).pipe(
+          // `onError`, not `tapCause`: an interrupted save (a shutdown) skips every recovery handler and must still be said
+          Effect.onError(() => logUnkeptAnswer('RESULT_NOT_SAVED', answer)),
+          Effect.tap((finished) =>
+            finished.kind === 'LATE_ANSWER' && finished.recorded === 'NOT_RECORDED'
+              ? logUnkeptAnswer('LATE_ANSWER_NOT_RECORDED', answer)
+              : Effect.void,
+          ),
+        ),
+      ),
     ),
   );
 
-export const processIntentHandoff = Effect.fn('Communications.processIntentHandoff')(function* process(
+const handOffIntent = Effect.fn('Communications.processIntentHandoff')(function* process(
   input: StepInput,
   scoped: ScopedRunner,
 ) {
@@ -1187,8 +1220,9 @@ export const processIntentHandoff = Effect.fn('Communications.processIntentHando
     finished = prepared.processing;
   } else {
     const remainingMs = leaseMs - ((yield* Clock.currentTimeMillis) - startedAt);
-    const answer = yield* callHandoff(prepared.bound, prepared.authorization, remainingMs);
-    finished = yield* recordAnswer(scoped, prepared.attemptId, answer, input.intentId);
+    finished = yield* submitAndRecord(prepared, scoped, { intentId: input.intentId, remainingMs }).pipe(
+      Effect.annotateLogs({ attemptId: prepared.attemptId }),
+    );
   }
   if (finished.kind !== 'HANDED_OFF' || loaded.kind !== 'OPEN') {
     return finished;
@@ -1207,3 +1241,7 @@ export const processIntentHandoff = Effect.fn('Communications.processIntentHando
     ),
   } satisfies HandoffProcessing;
 });
+
+/** The pre-handoff step of one Message Intent; every line it logs names its Tenant and intent (#1636). */
+export const processIntentHandoff = (input: StepInput, scoped: ScopedRunner) =>
+  handOffIntent(input, scoped).pipe(withStepIdentity(input));

@@ -226,13 +226,13 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
       });
       const secret = 'customer-secret-9@example.test Bearer-token-xyz';
       const assessment = yield* assess({
-        'recipient-a': () => Effect.die(Object.assign(new Error(secret), { name: 'LeakyAdapterDefect' })),
+        'recipient-a': () => Effect.die(Object.assign(new Error(secret), { name: 'LeakyAdapterError' })),
       }).run.pipe(Effect.provide(Logger.layer([capture])));
 
       expect(assessmentSummary(assessment)).toEqual({ kind: 'Unavailable', reason: 'OWNER_UNAVAILABLE' });
       const text = logged.join('\n');
       expect(text).toContain('failed unexpectedly');
-      expect(text).toContain('LeakyAdapterDefect');
+      expect(text).toContain('LeakyAdapterError');
       expect(text).not.toContain('customer-secret-9');
       expect(text).not.toContain('Bearer-token-xyz');
     }),

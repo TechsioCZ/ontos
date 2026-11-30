@@ -125,18 +125,30 @@ Proof, with labelled doubles for the transport and the release (not provider evi
   called by that port's own typed failure, before a span of Communications ends with it. A defect of
   `submit` is `INDETERMINATE` / `transport`. A binding that dies records nothing and is redelivered.
 - A released refusal reason outside the closed vocabulary is read as an unavailable owner.
+- A released answer is read once, where its defects are contained, so a value that throws when it is
+  read is a defect of the release owner. A shutdown while a port runs stays a shutdown: what the
+  port's clean-up throws reaches no span.
+- The safe kind of a failure is its tag or name only when it reads as an error class (letters ending
+  in `Error` or `Failure`) or is one of the handoff path's own typed failures; otherwise `unknown`.
 - The closed log codes are `DOCUMENT_OWNER_DEFECT`, `MESSAGE_BINDING_DEFECT`,
   `PROTECTED_RELEASE_DEFECT`, `SOURCE_OWNER_DEFECT` and `SUBMISSION_DEFECT`, which carry the safe
-  kind of the cause and never its text, and `RESULT_NOT_SAVED` and `LATE_ANSWER_NOT_RECORDED`, which
-  carry the intent id, attempt id and outcome kind.
-- `RESULT_NOT_SAVED` means a call was made and its answer was not confirmed as stored. The attempt
-  is never called again; only provider evidence can settle it.
+  kind of the cause and never its text; `ANSWER_UNREADABLE`, written when an answer is not taken and
+  carrying nothing of it; `SUBMISSION_INTERRUPTED`, a shutdown while the call was in flight; and
+  `RESULT_NOT_SAVED` and `LATE_ANSWER_NOT_RECORDED`, which carry the outcome kind. Every line of the
+  step names the Tenant and the intent, and from the preparation of an attempt on the attempt id.
+- `RESULT_NOT_SAVED` means a call was made and its answer was not confirmed as stored, also when a
+  shutdown cut the save. The attempt is never called again; only provider evidence can settle it. A
+  process that is killed writes no line at all.
 - Released values (address, owner slots, owner-supplied values) are `Redacted`.
 
 An adapter still has to keep its own spans, logs and HTTP tracing free of the message: Communications
-cannot clean what an adapter records before it answers. Proof, with labelled doubles:
+cannot clean what an adapter records before it answers. It also has to build its answer from the
+declared fields only (an absent one omitted, never a transport receipt spread into it), or every send
+reads as an unknown effect. Proof, with labelled doubles:
 `verticals/communications/tests/integration/protected-evidence-canary.test.ts` scans every
-Communications and Core table, every log line and every span.
+Communications and Core table, every log line, every span and the process output, and
+`handoff-diagnostic-lines.test.ts` shows the lines of a lost or unreadable answer. Communications
+bounds no release, source or document call itself; each owner adapter has to.
 
 ## What the demo dispatcher keeps to itself (#1615)
 

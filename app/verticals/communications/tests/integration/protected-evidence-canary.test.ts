@@ -2,7 +2,7 @@ import type { MessageHandoffResult } from '@app/communications-contracts/message
 import type { BindResult, PreparedSubmission } from '@app/communications-contracts/prepared-submission';
 import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Cause, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -11,16 +11,26 @@ import { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
 import { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
 import type { ProtectedReleaseCase } from '../../src/domain/handoff/protected-release.ts';
 import { ProtectedReleaseUnavailable } from '../../src/domain/handoff/protected-release-errors.ts';
+import { DocumentOwnerUnavailable } from '../../src/domain/documents/document-owner-errors.ts';
+import { DocumentLinkOwner } from '../../src/domain/documents/document-owner.ts';
+import { attemptIdOf } from '../../src/domain/intake/identity.ts';
 import { SourceOccurrenceAuthority } from '../../src/domain/intake/source-authority.ts';
 import { SourceOccurrenceUnavailable } from '../../src/domain/intake/source-authority-errors.ts';
 import { activateRevision, prepareRevision } from '../../src/services/template-revision-domain.service.ts';
 import { fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
 import { coreDeliveryServices, makeCoreDeliveryWorld, MAX_DELIVERIES } from '../support/core-delivery-world.spec.ts';
-import { diagnostics, rendered } from '../support/diagnostics.ts';
+import { diagnostics, leaksIn, rendered } from '../support/diagnostics.ts';
+import { assetRef } from '../support/document-owner-double.ts';
 import { historyOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
-import { faithfulReleaseOf, handoffResultOf, providerBindingOf } from '../support/intake-fixtures.ts';
+import {
+  communicationRequest,
+  faithfulReleaseOf,
+  handoffResultOf,
+  originalRecipient,
+  providerBindingOf,
+} from '../support/intake-fixtures.ts';
 import type { ProviderEvidenceCase, ReleaseScript } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld, requestFor, templateBase } from '../support/intake-world.ts';
 import { attemptsOf, stepWith, stopsOf } from '../support/recovery-world.ts';
@@ -28,11 +38,12 @@ import { adminOne, fictionalDraft } from '../support/template-fixtures.ts';
 
 /**
  * [#1636] The canary suite of the whole preparation-to-provider path (design 2.6). Every protected value of a message (the
- * original address, an owner slot, an owner-supplied value that personalizes the subject and the body) and every text an
- * owner or an adapter may throw or answer carries a canary. The REAL pre-handoff worker runs under Core's own outbox runtime
- * on an isolated clone of the native database through success, owner failure, release failure, every provider outcome, a
- * defect, a timeout and a failed result save. Afterwards every row of every Communications and Core table, every log line of
- * every level and every span is scanned.
+ * original address, a one-time code, a reset URL, an owner-supplied value that personalizes the subject and the body) and
+ * every text an owner or an adapter may throw or answer carries a canary. The REAL pre-handoff worker runs under Core's own
+ * outbox runtime on an isolated clone of the native database through success, a message with documents, owner and release
+ * failures and timeouts, every provider outcome, a defect, a call timeout and a failed result save. Afterwards every row of
+ * every Communications and Core table, every log line of every level, every span and the process output is scanned for each
+ * canary in any letter case and encoding (`diagnostics-scan.test.ts` shows what that search finds).
  *
  * LABELLED doubles: the owners, the protected release and the Messaging Adapter. All copy and values are fictional. It shows
  * what Communications and Core keep, never what a real adapter or its HTTP client records (plan 06).
@@ -40,32 +51,53 @@ import { adminOne, fictionalDraft } from '../support/template-fixtures.ts';
 
 const SLOT = 'one_time_code';
 const SLOT_VALUE = 'LEAK-ONE-TIME-CODE';
+const LINK_SLOT = 'reset_link';
+const LINK_VALUE = 'https://portal.example.test/reset?token=LEAK-RESET-TOKEN&flow=password';
 const COMPANY = 'LEAK-PERSONAL-SUBJECT';
 const EXCEPTION = 'LEAK-EXCEPTION-TEXT';
 const RAW = 'LEAK-RAW-PROVIDER-PAYLOAD';
 /** Anything protected: a canary of this suite or the original address. */
-const PROTECTED = /LEAK-|puvodni@/u;
+const PROTECTED = ['LEAK-', 'puvodni@'];
 
 const CONTRACT: TemplateContract = {
   placeholders: [
     { kind: 'text', name: 'company_name', ownerSupplied: true, required: true },
     { kind: 'owner-rendered', name: SLOT, required: true },
+    { kind: 'owner-rendered', name: LINK_SLOT, required: true },
   ],
 };
 const TYPE = fixtureType({ placeholderContract: CONTRACT });
+const DOCUMENT_TYPE = fixtureType({
+  documents: {
+    attachment: { kind: 'NOT_ALLOWED' },
+    classification: 'fixture.classification.customer',
+    documentOwner: 'fixture.documents',
+    link: 'ALLOWED',
+    recipientScope: 'ORIGINAL_RECIPIENT',
+  },
+  placeholderContract: CONTRACT,
+});
 
 type CoreWorld = Effect.Success<ReturnType<typeof makeCoreDeliveryWorld>>;
 
 const releaseOf = (request: Parameters<ReleaseScript>[0]) => ({
   ...faithfulReleaseOf(request),
-  ownerSlots: new Map([[SLOT, Redacted.make(SLOT_VALUE)]]),
+  ownerSlots: new Map([
+    [SLOT, Redacted.make(SLOT_VALUE)],
+    [LINK_SLOT, Redacted.make(LINK_VALUE)],
+  ]),
   ownerValues: { company_name: Redacted.make({ kind: 'text', value: COMPANY } as const) },
 });
 
 /** One Tenant with approved copy, one decided intent and its real self-outbox message matched to the real worker. */
-const decidedTenant = Effect.fn('ProtectedEvidenceCanary.tenant')(function* tenant(core: CoreWorld) {
+const decidedTenant = Effect.fn('ProtectedEvidenceCanary.tenant')(function* tenant(
+  core: CoreWorld,
+  withDocument: boolean,
+) {
   const tenantId = yield* core.newTenant();
-  const world = yield* intakeWorld(core.database, { tenantId, types: [TYPE], withTemplates: false });
+  const type = withDocument ? DOCUMENT_TYPE : TYPE;
+  const world = yield* intakeWorld(core.database, { tenantId, types: [type], withTemplates: false });
+  world.documents.assign('doc-1', assetRef('asset-1'));
   const catalog = { contractOf: () => Option.some(CONTRACT) };
   yield* world.database.withPorts(tenantId, (templates) =>
     Effect.forEach(
@@ -75,10 +107,10 @@ const decidedTenant = Effect.fn('ProtectedEvidenceCanary.tenant')(function* tena
           templates,
           fictionalDraft({
             ...templateBase,
-            body: `[FICTIONAL TEST COPY] {{company_name}}: {{${SLOT}}}`,
+            body: `[FICTIONAL TEST COPY] {{company_name}}: {{${SLOT}}} {{${LINK_SLOT}}}`,
             language,
             optionalPlaceholders: [],
-            requiredPlaceholders: ['company_name', SLOT],
+            requiredPlaceholders: ['company_name', SLOT, LINK_SLOT],
             subject: '[FICTIONAL TEST COPY] {{company_name}}',
           }),
           adminOne,
@@ -97,7 +129,14 @@ const decidedTenant = Effect.fn('ProtectedEvidenceCanary.tenant')(function* tena
     ),
   );
   world.release.state.answer = (request) => Effect.succeed(ProtectedReleaseAnswer.Released(releaseOf(request)));
-  const submitted = yield* world.runner.submit(tenantId, requestFor(tenantId));
+  const request = withDocument
+    ? communicationRequest({
+        bindings: [originalRecipient('customer-1')],
+        documents: [{ documentId: 'doc-1' }],
+        tenantId,
+      })
+    : requestFor(tenantId);
+  const submitted = yield* world.runner.submit(tenantId, request);
   const outboxMessageId = yield* core.publish(tenantId, submitted);
   const { decision, requestId } = decided(submitted);
   const [intent] = decision.kind === 'MESSAGE_INTENTS' ? decision.intents : [];
@@ -105,6 +144,7 @@ const decidedTenant = Effect.fn('ProtectedEvidenceCanary.tenant')(function* tena
     intentId: MessageIntentIdSchema.make(intent?.intentId ?? ''),
     outboxMessageId,
     requestId: CommunicationRequestIdSchema.make(requestId),
+    tenantId,
     world,
   };
 });
@@ -155,12 +195,14 @@ interface Case {
   readonly attempts: readonly (readonly [string, string?])[];
   readonly calls: number;
   readonly delivery: 'dead' | 'done';
+  /** The message names a document, so its link tuple is prepared and its pin stored. */
+  readonly document?: true;
   readonly fault?: 'ANSWER_NOT_STORED';
-  /** A closed code the case must have logged. */
+  /** A closed code the case must have logged, each line of it naming the Tenant, the intent and the attempt. */
   readonly logged?: string;
   readonly name: string;
-  /** A source owner that replaces the world's own for the delivery. */
-  readonly source?: Layer.Layer<SourceOccurrenceAuthority>;
+  /** An owner that replaces the world's own for the delivery. */
+  readonly owner?: Layer.Layer<never>;
   readonly stops?: readonly string[];
 }
 
@@ -173,6 +215,17 @@ const released = (change: (release: ReturnType<typeof releaseOf>) => ProtectedRe
 const ownerText = `${EXCEPTION} ${ORIGINAL_ADDRESS} ${SLOT_VALUE}`;
 const sourceOwner = (read: () => Effect.Effect<never, SourceOccurrenceUnavailable>) =>
   Layer.succeed(SourceOccurrenceAuthority, { read });
+const documentOwner = (resolve: () => Effect.Effect<never, DocumentOwnerUnavailable>) =>
+  Layer.succeed(DocumentLinkOwner, { resolve });
+
+/**
+ * What an adapter whose own deadline passed answers: its typed failure still holding the timeout and what was asked. Only
+ * the recipient and Privacy gates have a deadline of Communications' own, shown with an owner that never answers.
+ */
+const timedOut = <Failure extends object>(failure: Failure) =>
+  Effect.fail(Object.assign(failure, { cause: new Cause.TimeoutError(ownerText), request: ownerText }));
+/** A call that never answers and whose clean-up dies with what was asked: Communications' own deadline ends it. */
+const hanging = () => Effect.never.pipe(Effect.ensuring(Effect.die(broken(ownerText))));
 
 const heldUnavailable = { attempts: [], calls: 0, delivery: 'dead' } as const;
 const releaseUnavailable = { ...heldUnavailable, stops: ['PROTECTED_RELEASE_UNAVAILABLE'] } as const;
@@ -180,6 +233,7 @@ const unreadable = {
   attempts: [['INDETERMINATE', 'response_invalid']],
   calls: 1,
   delivery: 'done',
+  logged: 'ANSWER_UNREADABLE',
 } as const;
 const lostCall = { attempts: [['INDETERMINATE', 'transport']], calls: 1, delivery: 'done' } as const;
 
@@ -279,11 +333,12 @@ const cases = (): readonly Case[] => [
     attempts: [['INDETERMINATE', 'response_invalid']],
     calls: 0,
     delivery: 'done',
+    logged: 'ANSWER_UNREADABLE',
     name: 'a binding that submits nothing and keeps the message',
   },
   {
     name: 'a source owner failure',
-    source: sourceOwner(() =>
+    owner: sourceOwner(() =>
       Effect.fail(
         Object.assign(new SourceOccurrenceUnavailable({ reason: 'OWNER_UNAVAILABLE' }), { request: ownerText }),
       ),
@@ -294,8 +349,56 @@ const cases = (): readonly Case[] => [
   {
     logged: 'SOURCE_OWNER_DEFECT',
     name: 'a source owner defect',
-    source: sourceOwner(() => Effect.die(broken(ownerText))),
+    owner: sourceOwner(() => Effect.die(broken(ownerText))),
     stops: ['OWNER_UNAVAILABLE'],
+    ...heldUnavailable,
+  },
+  {
+    name: 'a source owner that times out',
+    owner: sourceOwner(() => timedOut(new SourceOccurrenceUnavailable({ reason: 'OWNER_UNAVAILABLE' }))),
+    stops: ['OWNER_UNAVAILABLE'],
+    ...heldUnavailable,
+  },
+  {
+    arrange: (world) => {
+      world.recipientAuthority.answers.set('contact-customer-1', hanging);
+    },
+    name: 'a recipient owner that times out',
+    ...heldUnavailable,
+  },
+  {
+    arrange: (world) => {
+      world.privacy.answers.set('customer-1', hanging);
+    },
+    name: 'a Privacy owner that times out',
+    ...heldUnavailable,
+  },
+  {
+    arrange: releasing(() => timedOut(new ProtectedReleaseUnavailable({ reason: 'OWNER_UNAVAILABLE' }))),
+    name: 'a release that times out',
+    ...releaseUnavailable,
+  },
+  {
+    adapter: adapter(answering(accepted)),
+    attempts: [['ACCEPTED']],
+    calls: 1,
+    delivery: 'done',
+    document: true,
+    name: 'a message with a document',
+  },
+  {
+    document: true,
+    logged: 'DOCUMENT_OWNER_DEFECT',
+    name: 'a document owner defect',
+    owner: documentOwner(() => Effect.die(broken(ownerText))),
+    stops: ['DOCUMENT_OWNER_UNAVAILABLE'],
+    ...heldUnavailable,
+  },
+  {
+    document: true,
+    name: 'a document owner that times out',
+    owner: documentOwner(() => timedOut(new DocumentOwnerUnavailable({ reason: 'OWNER_UNAVAILABLE' }))),
+    stops: ['DOCUMENT_OWNER_UNAVAILABLE'],
     ...heldUnavailable,
   },
   {
@@ -400,11 +503,11 @@ const storedAnswer = ({ evidence, state }: Effect.Success<ReturnType<typeof atte
 
 /** One case through Core until its delivery is settled, and what it left. */
 const deliver = Effect.fn('ProtectedEvidenceCanary.deliver')(function* deliver(core: CoreWorld, one: Case) {
-  const { intentId, outboxMessageId, requestId, world } = yield* decidedTenant(core);
+  const { intentId, outboxMessageId, requestId, tenantId, world } = yield* decidedTenant(core, one.document === true);
   one.arrange?.(world);
   const transport = one.adapter ?? adapter(answering(accepted));
   const ports = Layer.mergeAll(world.portsFor(world.types), transport.layer, NodeCrypto.layer);
-  const composed = one.source === undefined ? ports : Layer.provideMerge(one.source, ports);
+  const composed = one.owner === undefined ? ports : Layer.provideMerge(one.owner, ports);
   let status = 'pending';
   for (let cycle = 1; cycle <= MAX_DELIVERIES && status === 'pending'; cycle += 1) {
     yield* core.cycle(composed, cycle === 1 ? one.fault : undefined);
@@ -421,6 +524,7 @@ const deliver = Effect.fn('ProtectedEvidenceCanary.deliver')(function* deliver(c
   return {
     attempts,
     delivery: status,
+    identities: [tenantId, intentId, yield* attemptIdOf(intentId, 1)],
     sent: transport.calls,
     shown: [history, ...serialized],
     stopCauses: [...new Set(causes)],
@@ -448,16 +552,9 @@ const everyRow = Effect.fn('ProtectedEvidenceCanary.everyRow')(function* everyRo
   return rows.flat();
 });
 
-/** The places that hold something protected, each cut short so a failure names the leak. */
-const leaksIn = (texts: readonly string[]) =>
-  texts.flatMap((text) => {
-    const at = text.search(PROTECTED);
-    return at === -1 ? [] : [`${text.slice(0, 80)} ... ${text.slice(Math.max(0, at - 80), at + 80)}`];
-  });
-
 describe('no address, token or personalized content reaches ordinary evidence (#1636 AC1 AC2 AC4)', () => {
   it.live(
-    'success, owner, release, provider, defect, timeout and result-save paths keep it out of rows, logs and spans',
+    'success, document, owner, release, provider, defect, timeout and result-save paths keep it out of rows, logs, spans and output',
     () =>
       Effect.gen(function* canary() {
         const core = yield* makeCoreDeliveryWorld(yield* DateTime.now);
@@ -470,7 +567,7 @@ describe('no address, token or personalized content reaches ordinary evidence (#
               const left = yield* deliver(core, one);
               expect([one.name, left.delivery, left.sent.length]).toEqual([one.name, one.delivery, one.calls]);
               expect([one.name, left.attempts]).toEqual([one.name, one.attempts]);
-              expect([one.name, leaksIn(left.shown)]).toEqual([one.name, []]);
+              expect([one.name, leaksIn(PROTECTED, left.shown)]).toEqual([one.name, []]);
               if (one.stops !== undefined) {
                 expect([one.name, left.stopCauses]).toEqual([one.name, one.stops]);
               }
@@ -478,21 +575,23 @@ describe('no address, token or personalized content reaches ordinary evidence (#
               for (const message of left.sent) {
                 expect(contentOf(message)).toContain(`to=${ORIGINAL_ADDRESS} subject=[FICTIONAL TEST COPY] ${COMPANY}`);
                 expect(contentOf(message)).toContain(SLOT_VALUE);
+                expect(contentOf(message)).toContain(LINK_VALUE);
+                expect(message.documents.map(({ form }) => form)).toEqual(one.document === true ? ['LINK'] : []);
               }
-              if (one.logged !== undefined) {
-                expect([one.name, seen.logs.slice(logsBefore).join('\n')]).toEqual([
-                  one.name,
-                  expect.stringContaining(one.logged),
-                ]);
+              const { logged } = one;
+              if (logged !== undefined) {
+                const lines = seen.logs.slice(logsBefore).filter((line) => line.includes(logged));
+                const anonymous = lines.filter((line) => !left.identities.every((id) => line.includes(id)));
+                expect([one.name, lines.length > 0, anonymous]).toEqual([one.name, true, []]);
               }
             }
             // a call that never answers: bounded by the lease of the step, which Core's runtime gives no test a say in
-            const { intentId, world } = yield* decidedTenant(core);
+            const { intentId, world } = yield* decidedTenant(core, false);
             const silent = adapter(() => Effect.never);
             const processing = yield* stepWith(world, silent, intentId, world.types, 2000);
             expect(processing).toMatchObject({ evidence: { outcome: { kind: 'INDETERMINATE', reason: 'timeout' } } });
             expect(silent.calls).toHaveLength(1);
-            expect(leaksIn([rendered(processing)])).toEqual([]);
+            expect(leaksIn(PROTECTED, [rendered(processing)])).toEqual([]);
           }),
         );
 
@@ -501,6 +600,7 @@ describe('no address, token or personalized content reaches ordinary evidence (#
         const written = new Set(rows.map(({ table }) => table));
         for (const table of [
           'communications.delivery_attempts',
+          'communications.intent_document_pins',
           'communications.intent_handoff_stops',
           'communications.message_intents',
           'core.outbox_attempts',
@@ -519,9 +619,15 @@ describe('no address, token or personalized content reaches ordinary evidence (#
         }
         expect(seen.logs.some((line) => line.includes('Message Intent pre-handoff processed'))).toBe(true);
 
-        expect(leaksIn(rows.map(({ row, table }) => `${table} ${row}`))).toEqual([]);
-        expect(leaksIn(seen.logs)).toEqual([]);
-        expect(leaksIn(seen.spans)).toEqual([]);
+        expect(
+          leaksIn(
+            PROTECTED,
+            rows.map(({ row, table }) => `${table} ${row}`),
+          ),
+        ).toEqual([]);
+        expect(leaksIn(PROTECTED, seen.logs)).toEqual([]);
+        expect(leaksIn(PROTECTED, seen.spans)).toEqual([]);
+        expect(leaksIn(PROTECTED, seen.output)).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
     { timeout: 300_000 },
   );

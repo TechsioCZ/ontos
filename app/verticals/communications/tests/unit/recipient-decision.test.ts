@@ -524,7 +524,7 @@ describe('#1395 Rule: one failing owner check never takes the other recipients d
         logged.push(JSON.stringify([options.message, String(options.cause)]));
       });
       const secret = 'customer-secret-9@example.test Bearer-token-xyz';
-      const leaking: OwnerAnswer = () => Effect.die(Object.assign(new Error(secret), { name: 'LeakyAdapterDefect' }));
+      const leaking: OwnerAnswer = () => Effect.die(Object.assign(new Error(secret), { name: 'LeakyAdapterError' }));
       const evaluated = yield* assess(evaluationInput(nRecipientPolicyType, approvers), {
         'contact-a': usable('a@example.test'),
         'contact-b': leaking,
@@ -534,7 +534,7 @@ describe('#1395 Rule: one failing owner check never takes the other recipients d
       expect(summaries(evaluated)).toEqual(othersStillEvaluated);
       const text = logged.join('\n');
       expect(text).toContain('failed unexpectedly');
-      expect(text).toContain('LeakyAdapterDefect');
+      expect(text).toContain('LeakyAdapterError');
       expect(text).not.toContain('customer-secret-9');
       expect(text).not.toContain('Bearer-token-xyz');
     }),

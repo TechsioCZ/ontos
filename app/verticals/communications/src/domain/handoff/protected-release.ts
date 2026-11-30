@@ -1,5 +1,4 @@
-import { Context, Data, Effect, Layer } from 'effect';
-import type { Redacted } from 'effect';
+import { Context, Data, Effect, Layer, Redacted } from 'effect';
 
 import type { StaleSourceReason } from '../catalog/decision.ts';
 import type { CommunicationDecisionRequest } from '../catalog/decision-request.ts';
@@ -53,6 +52,50 @@ export type ProtectedReleaseCase = Data.TaggedEnum<{
   };
 }>;
 export const ProtectedReleaseAnswer = Data.taggedEnum<ProtectedReleaseCase>();
+
+const copiedRef = ({ moduleId, resourceId, resourceType }: CommunicationResourceRef): CommunicationResourceRef => ({
+  moduleId,
+  resourceId,
+  resourceType,
+});
+
+const copiedEndpoint = ({
+  address,
+  channel,
+  contactRef,
+  contactRevision,
+  snapshotRef,
+}: ReleasedEndpoint): ReleasedEndpoint => {
+  const endpoint = { address: Redacted.make(Redacted.value(address)), channel, contactRef: copiedRef(contactRef) };
+  // an absent optional field stays absent
+  const revised = contactRevision === undefined ? endpoint : { ...endpoint, contactRevision };
+  return snapshotRef === undefined ? revised : { ...revised, snapshotRef: copiedRef(snapshotRef) };
+};
+
+/**
+ * An answer as plain values, every declared field of it read once. An adapter's object may throw what it holds when it is
+ * read (a getter, a lazy view), so it is read where its defects are contained and nothing later touches it (#1636).
+ */
+export const releaseSnapshot = (answer: ProtectedReleaseCase): ProtectedReleaseCase =>
+  ProtectedReleaseAnswer.$match(answer, {
+    Refused: ({ reason }) => ProtectedReleaseAnswer.Refused({ reason }),
+    Released: ({
+      binding: { attemptId, intentId, templateContentDigest },
+      endpoint,
+      ownerSlots,
+      ownerValues,
+      recipientRef,
+    }) =>
+      ProtectedReleaseAnswer.Released({
+        binding: { attemptId, intentId, templateContentDigest },
+        endpoint: copiedEndpoint(endpoint),
+        ownerSlots: new Map([...ownerSlots].map(([name, value]) => [name, Redacted.make(Redacted.value(value))])),
+        ownerValues: Object.fromEntries(
+          Object.entries(ownerValues).map(([name, value]) => [name, Redacted.make({ ...Redacted.value(value) })]),
+        ),
+        recipientRef: copiedRef(recipientRef),
+      }),
+  });
 
 export interface ProtectedReleaseService {
   readonly release: (

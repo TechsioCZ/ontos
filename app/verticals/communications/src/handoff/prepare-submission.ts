@@ -17,7 +17,7 @@ import { templateContractOf } from '../domain/catalog/template-contract.ts';
 import type { DocumentPin } from '../domain/documents/document-pin.ts';
 import { containDefect } from '../domain/handoff/defect-containment.ts';
 import { MessageHandoff } from '../domain/handoff/message-handoff.ts';
-import { ProtectedRelease, ProtectedReleaseAnswer } from '../domain/handoff/protected-release.ts';
+import { ProtectedRelease, ProtectedReleaseAnswer, releaseSnapshot } from '../domain/handoff/protected-release.ts';
 import type { ProtectedReleaseCase, ProtectedReleaseRequest } from '../domain/handoff/protected-release.ts';
 import { ProtectedReleaseUnavailable } from '../domain/handoff/protected-release-errors.ts';
 import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE, releaseStopOf } from '../domain/handoff/release-checks.ts';
@@ -93,7 +93,9 @@ export const askRelease = Effect.fn('Communications.askProtectedRelease')(functi
 ) {
   const asked = releaseRequestOf(content, boundEndpoint);
   const owner = yield* ProtectedRelease;
+  // the answer is read inside the containment too, so a value that throws when read is a defect of the owner like any other
   const answer = yield* Effect.suspend(() => owner.release(asked)).pipe(
+    Effect.map(releaseSnapshot),
     containDefect('PROTECTED_RELEASE_DEFECT', () => new ProtectedReleaseUnavailable({ reason: 'OWNER_UNAVAILABLE' })),
     Effect.result,
   );
