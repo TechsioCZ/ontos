@@ -25,6 +25,8 @@ import { quantityPreparationRead } from '../../src/api/quantity-preparation.read
 import { quantityBasisCompatibilityRead } from '../../src/api/quantity-basis-compatibility.read.ts';
 import { pricingPurposeEquivalenceRead } from '../../src/api/pricing-purpose-equivalence.read.ts';
 import { productVariantSnapshotRead } from '../../src/api/product-variant-snapshot.read.ts';
+import { confirmGtinRecoveryRead } from '../../src/api/confirm-gtin-recovery.read.ts';
+import { gtinCurrentRead } from '../../src/api/gtin-current.read.ts';
 import { manufacturerRelationCurrentRead } from '../../src/api/manufacturer-relation-current.read.ts';
 import { catalogDocumentCurrentRead } from '../../src/api/catalog-document-current.read.ts';
 import { assortmentProductClassificationV1Read } from '../../src/api/assortment-product-classification-v1.read.ts';
@@ -74,6 +76,8 @@ describe('Catalog backend declaration and full publication', () => {
       quantityBasisCompatibilityRead,
       pricingPurposeEquivalenceRead,
       productVariantSnapshotRead,
+      confirmGtinRecoveryRead,
+      gtinCurrentRead,
       manufacturerRelationCurrentRead,
       catalogDocumentCurrentRead,
       assortmentProductClassificationV1Read,

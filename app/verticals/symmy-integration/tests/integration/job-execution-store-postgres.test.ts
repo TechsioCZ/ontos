@@ -17,7 +17,7 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { ConfigProvider, DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
+import { DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -34,11 +34,17 @@ import {
   symmyIntegrationRelations,
   symmyJobEffects,
   symmyJobRoutes,
+  symmyRouteRetentionPolicies,
   symmySyncAdmissionAttempts,
   symmySyncAdmissions,
 } from '../../src/db/schema.ts';
 import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import { SymmyJobStoreError, symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
+import {
+  readSymmyRetentionPolicies,
+  writeSymmyRetentionPolicy,
+} from '../../src/persistence/symmy-route-settings-store.ts';
+import { SymmyJobRetentionPolicySchema } from '../../shared/domain/symmy-job-retention.ts';
 import { makeTestOperationOwner } from '../../../../packages/core-runtime/tests/support/action-runtime-options.ts';
 import { buildSymmyStockPlan, stockOperation } from '../../src/persistence/symmy-stock-plan.ts';
 import { encodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
@@ -269,21 +275,15 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
     const authContextRef = yield* Schema.decodeUnknownEffect(Schema.NonEmptyString)(scope.authContextRef);
     const routeId = crypto.randomUUID();
     const lifecyclePolicy = { policyId: 'native-gtin-resolution-retention', revision: 'v1' };
-    const configuration = ConfigProvider.orElse(
-      ConfigProvider.fromUnknown({
-        ONTOS_SYMMY_JOB_RETENTION_POLICIES: JSON.stringify([
-          {
-            ...lifecyclePolicy,
-            governanceLegalEntityId: fixture.legalEntityId,
-            retentionMs: 86_400_000,
-            routeId,
-            targetLegalEntityId: null,
-            tenantId,
-          },
-        ]),
-      }),
-      ConfigProvider.fromEnv(),
-    );
+    const retentionPolicy = yield* Schema.decodeUnknownEffect(SymmyJobRetentionPolicySchema)({
+      ...lifecyclePolicy,
+      governanceLegalEntityId: fixture.legalEntityId,
+      retentionMs: 86_400_000,
+      routeId,
+      targetLegalEntityId: null,
+      tenantId,
+    });
+    const runtime = yield* openDatabase(connections.runtime.connectionString);
     const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
       withScopedStores(connections.runtime.connectionString, scope, run);
     const candidateJson = yield* encodeSymmyGtinCandidate('4006381333931');
@@ -310,6 +310,9 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
         .where(eq(symmyJobEffects.tenantId, tenantId))
         .pipe(
           Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+          Effect.andThen(
+            admin.delete(symmyRouteRetentionPolicies).where(eq(symmyRouteRetentionPolicies.tenantId, tenantId)),
+          ),
           Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
           Effect.orDie,
         ),
@@ -411,6 +414,15 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
           set: { fixtureIds: [fixtureId], fixturePlan },
           target: [symmyJobRoutes.tenantId, symmyJobRoutes.routeId],
         });
+      // Demo admission reads tenant route data, not Main's process-local retention configuration.
+      // Enroll and read back the exact policy through the same scoped production store before admitting private work.
+      yield* runtime.transaction((transaction) =>
+        Effect.gen(function* configureRouteRetention() {
+          const executor = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+          expect(yield* writeSymmyRetentionPolicy(executor, retentionPolicy)).toBe(true);
+          expect(yield* readSymmyRetentionPolicies(executor, { routeId, tenantId })).toEqual([retentionPolicy]);
+        }),
+      );
       const admitted = yield* runAction({
         payload: { fixtureId, idempotencyKey: fixtureId, routeKey: 'productsBatch' },
         principal: fixture.manager,
@@ -420,7 +432,16 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
           idempotencyKey: fixtureId,
           targetModuleKey: 'integration.symmy',
         },
-      }).pipe(Effect.provide(fixture.layer), Effect.provideService(ConfigProvider.ConfigProvider, configuration));
+      }).pipe(
+        Effect.provide(fixture.layer),
+        Effect.tapError((error) =>
+          Effect.logError('Native GTIN fixture admission failed', {
+            mode,
+            stage: 'admission',
+            storeCode: Schema.is(SymmyJobStoreError)(error) ? error.code : 'other',
+          }),
+        ),
+      );
       const [actualAdmission] = yield* admin.execute<{ action_key: string; actor: string; status: string }>(
         sql`
         select invocation.action_key,invocation.status,invocation.principal_id::text as actor
