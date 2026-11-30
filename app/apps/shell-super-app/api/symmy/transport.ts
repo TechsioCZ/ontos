@@ -25,7 +25,7 @@ import { Array as EffectArray, Context, Effect, Match, Option, Predicate, Redact
 import type { Types } from 'effect';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import type { HttpMethod } from 'effect/http';
-import { HttpApiError, HttpApiMiddleware } from 'effect/http-api';
+import { HttpApiMiddleware } from 'effect/http-api';
 
 import { ShellAuthenticationApi } from '../../shared/api.ts';
 
@@ -604,9 +604,7 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
 const handleSubmit = handle(SymmyFixtureAdmissionSchema, (ingress, input: FixtureInput<FixtureSubmit>) =>
   ingress.dispatch.submit(input).pipe(
     Effect.map((jobId) => ({ jobId, status: 'queued' as const })),
-    Effect.catchTag('SchemaError', (cause) =>
-      Effect.die(new HttpApiError.HttpApiSchemaError({ cause, kind: 'Payload' })),
-    ),
+    Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
   ),
 );
 const handlePoll = handle(SymmyFixtureJobStatusSchema, (ingress, input: FixtureInput<FixturePoll>) =>
