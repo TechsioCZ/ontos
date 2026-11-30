@@ -206,6 +206,24 @@ describe("Communications' adapter of Auth's protected release (#1632, #1633)", (
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("of two live reset links, never releases one for the other's occurrence", () =>
+    Effect.gen(function* crossedReferences() {
+      // Auth would release the second link: its bound endpoint is real, current and of the same account
+      const { asked, transport } = scripted(() => Effect.succeed(answered(wire({ issuanceRef: 'pa-2' }))));
+      const crossed = releaseRequest('reset-password', {
+        boundEndpoint: {
+          ...boundEndpoint,
+          contactRef: issuanceRefOf('portal-auth-endpoint', 'pa-2'),
+          snapshotRef: issuanceRefOf('portal-auth-issuance', 'pa-2'),
+        },
+      });
+      expect(crossed.occurrence.occurrenceId).toBe('pa-1');
+      const refused = yield* Effect.flip(release(transport, crossed));
+      expect(Predicate.isTagged('ProtectedReleaseUnavailable')(refused)).toBe(true);
+      expect(asked).toHaveLength(0);
+    }),
+  );
+
   it.effect('asks nobody without the authority of the prepare delivery, and nothing it cannot ask', () =>
     Effect.gen(function* neverAsked() {
       const { asked, transport } = scripted(() => Effect.succeed(answered(wire())));

@@ -215,6 +215,15 @@ export const portalAuthSourceOccurrenceAuthorityOver = (
 });
 
 /**
+ * Whether the contact is the endpoint of the occurrence's own issuance. Auth keeps several issuances of one account live at
+ * once, so another one answers Current too; only this keeps the released secret the one the intent is about (#1632, #1633).
+ */
+const isEndpointOfOccurrence = (
+  contactRef: { readonly resourceId: string },
+  occurrence: { readonly occurrenceId: string },
+): boolean => contactRef.resourceId === occurrence.occurrenceId;
+
+/**
  * The Current gate of the ORIGINAL recipient and endpoint: usable only while Auth's verdict is Current and its original
  * endpoint is still bound to the named account. The query names the original contact only, so there is no way to ask about, or
  * to be answered with, a replacement contact. Usable answers echo the contact and snapshot Auth resolved.
@@ -234,6 +243,9 @@ export const portalAuthRecipientCurrentGateOver = (
       contact.evidence.kind === 'VERSIONED_SNAPSHOT'
     ) {
       return yield* unavailable;
+    }
+    if (!isEndpointOfOccurrence(contact.contactRef, query.occurrence)) {
+      return RecipientGateVerdict.Unusable({ reason: 'ORIGINAL_ENDPOINT_UNUSABLE' });
     }
     const question = {
       issuanceRef: contact.contactRef.resourceId,
@@ -281,13 +293,20 @@ const decodeReleaseRequest = Schema.decodeUnknownOption(PortalAuthProtectedRelea
 });
 const decodeResourceRef = Schema.decodeUnknownEffect(CommunicationResourceRefSchema);
 
-/** The one question Auth can be asked for this release: its own module, one of its flows and exactly the type's one slot. */
+/**
+ * The one question Auth can be asked for this release: its own module, one of its flows, exactly the type's one slot and the
+ * issuance that is the occurrence itself.
+ */
 const releaseQuestionOf = (request: ProtectedReleaseRequest) => {
   const flow = PortalAuthEmailFlowSchema.literals.find(
     (candidate) => portalAuthCommunicationPurposeOf(candidate) === request.purpose,
   );
   const [slot, ...others] = request.ownerSlots;
-  if (request.sourceModule !== PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE || others.length > 0) {
+  if (
+    request.sourceModule !== PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE ||
+    others.length > 0 ||
+    !isEndpointOfOccurrence(request.boundEndpoint.contactRef, request.occurrence)
+  ) {
     return Option.none<PortalAuthProtectedReleaseRequest>();
   }
   // the issuance is the original contact's; whether the slot is that flow's is Auth's to refuse

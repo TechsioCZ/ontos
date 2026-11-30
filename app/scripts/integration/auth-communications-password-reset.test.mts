@@ -7,6 +7,7 @@ import { assert, describe, expect, it } from 'effect-rstest';
 
 import {
   COMMERCE_PORTAL_AUTH_POLICY,
+  PortalAuthIssuanceRefSchema,
   portalAuthCommunicationRequest,
   user,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
@@ -436,6 +437,44 @@ describe('Password reset: real Auth source -> public Action -> durable decision/
         expect(outcome).toMatchObject({ decision: { kind: 'NO_MESSAGE', reason: 'SOURCE_STATE_INELIGIBLE' } });
         expect(world.releaseAsked).toEqual([]);
         expect(other).not.toBe(subjectId);
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live(
+    "[#1632 AC2 #1633 AC2] of two live reset links, a request naming one occurrence and the other's contact releases and sends nothing",
+    () =>
+      Effect.gen(function* crossedIssuances() {
+        const { realm, world } = yield* setup();
+        // neither link's own request reaches Communications yet, so both occurrences are still undecided there
+        world.unavailableSubject.current = true;
+        yield* requestReset(realm);
+        // reset links do not supersede each other: the second one is issued and both stay live in Auth
+        yield* requestReset(realm);
+        world.unavailableSubject.current = false;
+        const [first, second] = (yield* world.outboxRows).map(({ issuanceRef }) =>
+          PortalAuthIssuanceRefSchema.make(issuanceRef),
+        );
+        assert(first !== undefined && second !== undefined);
+        for (const issuanceRef of [first, second]) {
+          expect(yield* world.handoff.currentness(issuanceRef)).toBe('CURRENT');
+        }
+
+        // the first link's occurrence with the second link's contact
+        const request = yield* portalAuthCommunicationRequest(
+          Option.getOrThrow(yield* world.handoff.issuanceOf(second)),
+          { tenantId: world.tenantId },
+        );
+        const outcome = yield* world.submitter.submit({
+          ...request,
+          occurrence: { ...request.occurrence, occurrenceId: first },
+        });
+        expect(outcome).toMatchObject({ outcome: 'DECIDED', replayed: false });
+        // whatever intent the crossed request left pending is taken through the handoff: it must never reach the release
+        for (const intentId of pendingIntentsOf(world)) {
+          expect((yield* step(world, world.messageHandoff, intentId)).kind).not.toBe('HANDED_OFF');
+        }
+        expect(world.releaseAsked).toEqual([]);
+        expect(world.mailbox).toHaveLength(0);
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 

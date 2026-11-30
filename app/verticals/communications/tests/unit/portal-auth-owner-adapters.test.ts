@@ -397,6 +397,23 @@ describe('The Portal Auth recipient Current gate (#1395 BR-03)', () => {
     }),
   );
 
+  it.effect("of two live reset links, one's contact never answers for the other's occurrence (#1632, #1633)", () =>
+    Effect.gen(function* crossedReferences() {
+      // both issuances are Current for the same account, so only the binding of occurrence and contact can refuse
+      const { asked, transport } = scripted(({ issuanceRef }) =>
+        Effect.succeed(facts(CURRENT, 'CURRENT', { issuanceRef, recipientSubjectId: 'subject-1' })),
+      );
+      const crossed: RecipientGateQuery = {
+        ...gateQuery({ issuance: 'pa-2' }),
+        occurrence: sourceRequest({ occurrenceId: 'pa-1' }).occurrence,
+      };
+      expect(yield* checkGate(transport, crossed)).toEqual(
+        RecipientGateVerdict.Unusable({ reason: 'ORIGINAL_ENDPOINT_UNUSABLE' }),
+      );
+      expect(asked).toHaveLength(0);
+    }),
+  );
+
   it.effect('every stop verdict and a non-Current endpoint are unusable, each for its own reason', () =>
     Effect.gen(function* unusable() {
       for (const reason of STOP_REASONS) {
