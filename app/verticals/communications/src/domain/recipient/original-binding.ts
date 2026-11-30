@@ -117,12 +117,15 @@ export interface ReleasedEndpoint extends EndpointIdentity {
   readonly address: Redacted.Redacted;
 }
 
-/** A mask that still reads as a whole e-mail style address: it hides nothing. */
+/** A word that still reads as a whole e-mail style address: it hides nothing, whatever mask characters follow it. */
 const looksLikeWholeAddress = (value: string) => {
-  const parts = /^[^\s@*\u2022]+@(?<domain>[^\s@*\u2022]+)$/u.exec(value);
+  const parts = /^[^\s@*\u2022]+@(?<domain>[^\s@*\u2022]+)[*\u2022]*$/u.exec(value);
   const domain = parts?.groups?.['domain'];
   return domain !== undefined && domain.slice(1, -1).includes('.');
 };
+
+/** What separates the words of a mask: space, brackets, quotes and list punctuation. */
+const maskWordBoundary = /[\s()[\]{}<>"'`,;|]+/u;
 
 /**
  * A mask is storable only if it hides the endpoint: no word of it may read as a whole address and, where the released
@@ -132,5 +135,5 @@ const looksLikeWholeAddress = (value: string) => {
 export const endpointMaskIsSafe = (mask: string, address?: Redacted.Redacted) => {
   const shown = mask.trim().toLowerCase();
   const secret = address === undefined ? '' : Redacted.value(address).trim().toLowerCase();
-  return !shown.split(/\s+/u).some(looksLikeWholeAddress) && (secret.length === 0 || !shown.includes(secret));
+  return !shown.split(maskWordBoundary).some(looksLikeWholeAddress) && (secret.length === 0 || !shown.includes(secret));
 };

@@ -55,6 +55,8 @@ interface ReleaseExpectation {
   readonly boundEndpoint: BoundEndpoint;
   /** The contact the source evidenced; a release for a message without one answers no original contact at all. */
   readonly originalContact: OriginalContactBinding | undefined;
+  /** The mask the decision stored with the intent; none for an intent that stored no endpoint. */
+  readonly storedMask: string | undefined;
 }
 
 type Released = Extract<ProtectedReleaseCase, { readonly _tag: 'Released' }>;
@@ -62,7 +64,7 @@ type Released = Extract<ProtectedReleaseCase, { readonly _tag: 'Released' }>;
 /** The one reason a release may not be used, or none. */
 export const releaseStopOf = (
   release: Released,
-  { asked, boundEndpoint, originalContact }: ReleaseExpectation,
+  { asked, boundEndpoint, originalContact, storedMask }: ReleaseExpectation,
 ): RecoveryStopReason | undefined => {
   const { binding, endpoint, ownerSlots, ownerValues, recipientRef } = release;
   if (
@@ -85,7 +87,9 @@ export const releaseStopOf = (
   if (!oneAddress.test(Redacted.value(endpoint.address).trim())) {
     return channelStop('ORIGINAL_ENDPOINT_UNUSABLE');
   }
-  if (!endpointMaskIsSafe(boundEndpoint.mask, endpoint.address)) {
+  // the stored mask is the one the history shows; only now is there an address to hold it against
+  const masks = storedMask === undefined ? [boundEndpoint.mask] : [boundEndpoint.mask, storedMask];
+  if (!masks.every((mask) => endpointMaskIsSafe(mask, endpoint.address))) {
     return channelStop('ENDPOINT_MASK_UNSAFE');
   }
   return onlyAsked(ownerSlots.keys(), asked.ownerSlots) && onlyAsked(Object.keys(ownerValues), asked.ownerValueNames)

@@ -45,6 +45,7 @@ describe('filling the owner-rendered slots of a prepared message (#1617)', () =>
   it('answers nothing while any slot of the message has no value, and nothing for an empty value', () => {
     expect(Option.isNone(fillOwnerSlots(rendered(), new Map()))).toBe(true);
     expect(Option.isNone(fillOwnerSlots(rendered(), released('')))).toBe(true);
+    expect(Option.isNone(fillOwnerSlots(rendered(), released(' \t\r\n ')))).toBe(true);
     expect(Option.isNone(fillOwnerSlots(rendered(), new Map([['other_slot', Redacted.make('x')]])))).toBe(true);
   });
 

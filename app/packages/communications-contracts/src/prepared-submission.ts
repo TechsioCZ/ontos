@@ -8,7 +8,7 @@ import type {
   OriginalRecipientBinding,
 } from './communication-request.ts';
 import { ProviderKeySchema, SafeIdentitySchema } from './message-handoff.ts';
-import type { MessageHandoffResult } from './message-handoff.ts';
+import type { MessageHandoffOutcome, MessageHandoffResult } from './message-handoff.ts';
 
 /**
  * The published outgoing boundary between Communications and the Messaging Adapter (#1617): the PREPARED transport input of
@@ -88,10 +88,21 @@ export interface BoundSubmission {
   readonly submit: (authorization: CallAuthorization) => Effect.Effect<MessageHandoffResult>;
 }
 
+/**
+ * The only outcomes a binding can prove, because binding does no I/O: no adapter is configured, the configuration cannot
+ * make a request, or the message is invalid. Nothing a provider answers, no unknown effect and no refusal of the call
+ * boundary can be claimed here; Communications records any other claim as an unreadable answer.
+ */
+export type NotSubmittedOutcome =
+  | Extract<MessageHandoffOutcome, { readonly kind: 'MESSAGE_INVALID' }>
+  | { readonly kind: 'NOT_ATTEMPTED'; readonly reason: 'NO_ADAPTER_CONFIGURED' }
+  | { readonly kind: 'UNAVAILABLE'; readonly reason: 'configuration' };
+export type NotSubmittedResult = Omit<MessageHandoffResult, 'outcome'> & { readonly outcome: NotSubmittedOutcome };
+
 export type BindResult =
   | BoundSubmission
   /** The adapter proves no request was or will be made for this message, and says why. */
-  | { readonly kind: 'NOT_SUBMITTED'; readonly result: MessageHandoffResult };
+  | { readonly kind: 'NOT_SUBMITTED'; readonly result: NotSubmittedResult };
 
 export interface MessageTransport {
   /** Binds one prepared message without any I/O; it never fails, because every answer is data. */

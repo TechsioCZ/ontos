@@ -6,7 +6,7 @@ import type {
   PreparedDocumentLink,
   PreparedSubmission,
 } from '@app/communications-contracts/prepared-submission';
-import { Effect, Option, Result, Schema } from 'effect';
+import { Effect, Option, Redacted, Result, Schema } from 'effect';
 
 import type { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import type { CommunicationDecisionRequest } from '../domain/catalog/decision-request.ts';
@@ -49,6 +49,8 @@ export interface AttemptContent {
   readonly request: CommunicationRequest;
   /** The pinned revision as this evaluation loaded it. */
   readonly revision: TemplateRevisionRecord;
+  /** The endpoint mask the decision stored with the intent. */
+  readonly storedMask: string | undefined;
   readonly tenantId: string;
   readonly type: TransactionalMessageType;
 }
@@ -157,7 +159,12 @@ const preparedContentOf = ({
     return Result.fail({ category: 'SOURCE_STALE', cause: answer.success.reason, proven: true });
   }
   const released = answer.success;
-  const stop = releaseStopOf(released, { asked, boundEndpoint, originalContact: content.binding.originalContact });
+  const stop = releaseStopOf(released, {
+    asked,
+    boundEndpoint,
+    originalContact: content.binding.originalContact,
+    storedMask: content.storedMask,
+  });
   if (stop !== undefined) {
     return Result.fail(stop);
   }
@@ -182,7 +189,11 @@ const preparedContentOf = ({
   );
   return Option.isNone(completed)
     ? Result.fail(RELEASE_INCOMPLETE)
-    : Result.succeed({ ...completed.value, to: released.endpoint.address });
+    : Result.succeed({
+        ...completed.value,
+        // the transport gets the address exactly as the release checks read it, without surrounding space
+        to: Redacted.make(Redacted.value(released.endpoint.address).trim()),
+      });
 };
 
 /**

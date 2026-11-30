@@ -582,6 +582,25 @@ const answerFor = (call: CallAuthorization, answer: MessageHandoffResult): Messa
     ? answer
     : indeterminate(call, 'response_invalid');
 
+/** The outcomes that mean no request was possible; only these may follow a binding (`NotSubmittedOutcome`). */
+const provesNoRequest = ({ outcome }: MessageHandoffResult) =>
+  Match.value(outcome).pipe(
+    Match.when({ kind: 'MESSAGE_INVALID' }, () => true),
+    Match.when({ kind: 'NOT_ATTEMPTED' }, ({ reason }) => reason === 'NO_ADAPTER_CONFIGURED'),
+    // a provider status is an answer of a provider, so it contradicts the claim that none was asked
+    Match.when(
+      { kind: 'UNAVAILABLE' },
+      ({ providerStatus, reason }) => reason === 'configuration' && providerStatus === undefined,
+    ),
+    Match.orElse(() => false),
+  );
+
+/** What a binding that submits nothing is recorded as: its proven answer, otherwise an unreadable one. */
+const notSubmittedAnswerFor = (call: CallAuthorization, answer: MessageHandoffResult): MessageHandoffResult => {
+  const evidence = answerFor(call, answer);
+  return provesNoRequest(evidence) ? evidence : indeterminate(call, 'response_invalid');
+};
+
 /**
  * The handoff call. Whatever comes back, or does not, is data: a defect, an interruption, an answer bound to another
  * tenant, intent or attempt, or the end of the time the call may take is INDETERMINATE, because the effect may exist and must
@@ -888,7 +907,7 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
   return {
     attemptId,
     kind: 'NOT_SUBMITTED',
-    processing: yield* finishAttempt(invoker, attemptId, answerFor(authorization, bound.result), intentId),
+    processing: yield* finishAttempt(invoker, attemptId, notSubmittedAnswerFor(authorization, bound.result), intentId),
   } satisfies Prepared;
 });
 
@@ -983,6 +1002,7 @@ const prepareHandoff = Effect.fn('Communications.prepareHandoff')(function* deci
     language,
     request,
     revision,
+    storedMask: document.intent.endpointPin?.mask,
     tenantId: input.tenantId,
     type,
   } satisfies AttemptContent;

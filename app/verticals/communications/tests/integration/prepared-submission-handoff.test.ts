@@ -2,6 +2,7 @@ import type {
   BoundSubmission,
   CallAuthorization,
   MessageTransport,
+  NotSubmittedResult,
   PreparedSubmission,
 } from '@app/communications-contracts/prepared-submission';
 import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '@app/communications-contracts/communication-intake';
@@ -12,6 +13,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   HandoffStoreUnavailable,
+  OwnerUnavailableRetryDue,
   processIntentHandoff,
   requireRedeliveryWhenRetryDue,
 } from '../../src/handoff/process-intent-handoff.ts';
@@ -30,7 +32,13 @@ import { templateRevisions } from '../../src/database/schema.ts';
 import type { MessageIntentIdSchema as IntentId } from '../../shared/communication-intake.ts';
 import { fixtureRecovery, fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { privacyAllowed, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
-import { ORIGINAL_ADDRESS, usable, usableWithMask } from '../unit/support/recipient-fixtures.ts';
+import {
+  binding as recipientBinding,
+  ORIGINAL_ADDRESS,
+  usable,
+  usableWithMask,
+} from '../unit/support/recipient-fixtures.ts';
+import { RecipientGateVerdict } from '../../src/domain/recipient/current-gate.ts';
 import { assetRef } from '../support/document-owner-double.ts';
 import { scopedIn } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
@@ -51,6 +59,7 @@ import {
   answers,
   attemptsOf,
   kindOf,
+  observationsOf,
   recoveriesOf,
   runnerFailingAt,
   stepWith,
@@ -68,6 +77,9 @@ import {
 const SECRET = 'CANARY-SECRET-7391';
 const BODY_MARK = 'CANARY-APPROVED-BODY';
 const SLOT = 'one_time_code';
+
+const OTHER = '00000000-0000-4000-8000-0000000000ff';
+const unreadableAnswer = { kind: 'INDETERMINATE', reason: 'response_invalid' };
 
 const slotContract = { placeholders: [{ kind: 'owner-rendered', name: SLOT, required: true }] };
 const slotType = (overrides: Parameters<typeof fixtureType>[0] = {}) =>
@@ -311,6 +323,47 @@ describe('the prepared transport input of one attempt (#1617 AC1 AC2)', () => {
   );
 });
 
+/** A transport that calls its provider and answers for other identities than the ones it was authorized for. */
+const answeringFor = (other: Partial<CallAuthorization>) => {
+  const authorizations: CallAuthorization[] = [];
+  const layer = Layer.succeed(MessageHandoff, {
+    bind: (message) =>
+      Effect.succeed({
+        binding: providerBindingOf(message),
+        kind: 'BOUND',
+        submit: (authorization: CallAuthorization) =>
+          Effect.sync(() => {
+            authorizations.push(authorization);
+            return handoffResultOf(
+              { ...authorization, ...other },
+              { kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: 'foreign-answer' },
+            );
+          }),
+      }),
+  });
+  return { authorizations, layer };
+};
+
+describe('an answer for another Tenant or intent is no answer of this attempt (#1617 AC3)', () => {
+  it.live.each([
+    ['another Tenant', { tenantId: ObservationTenantIdSchema.make(OTHER) }],
+    ['another intent', { intentId: MessageIntentIdSchema.make(OTHER) }],
+  ] as const)('%s', ([, other]) =>
+    Effect.gen(function* foreignAnswer() {
+      const world = yield* setup();
+      const transport = answeringFor(other);
+      const intentId = yield* decide(world);
+      yield* processIntentHandoff({ intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
+        Effect.provide(Layer.mergeAll(world.portsFor(world.types), transport.layer, NodeCrypto.layer)),
+      );
+      expect(transport.authorizations).toHaveLength(1);
+      expect((yield* attemptsOf(world, intentId)).map(({ evidence, state }) => ({ evidence, state }))).toEqual([
+        { evidence: unreadableAnswer, state: 'INDETERMINATE' },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
 /** Counts the scoped transactions of one delivery. */
 const counting = (world: World) => {
   const counter = { programs: 0 };
@@ -323,32 +376,42 @@ const counting = (world: World) => {
   return { counter, scoped };
 };
 
+const unconfiguredResultOf = ({ attemptId, intentId, tenantId }: CallAuthorization): NotSubmittedResult => ({
+  attemptId,
+  intentId,
+  outcome: { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' },
+  tenantId,
+});
+
 /** A transport that answers at binding that it submits nothing, optionally for another attempt than the bound one. */
-const notSubmitting = (outcome: Parameters<typeof handoffResultOf>[1], otherAttempt = false) =>
-  Layer.succeed(MessageHandoff, {
+const notSubmitting = (outcome: Parameters<typeof handoffResultOf>[1], otherAttempt = false) => {
+  const bound: PreparedSubmission[] = [];
+  const layer = Layer.succeed(MessageHandoff, {
     bind: (message) =>
-      Effect.succeed({
-        kind: 'NOT_SUBMITTED',
-        result: handoffResultOf(
-          otherAttempt
-            ? { ...message, attemptId: DeliveryAttemptIdSchema.make('00000000-0000-4000-8000-0000000000ff') }
-            : message,
-          outcome,
-        ),
+      Effect.sync(() => {
+        bound.push(message);
+        const identities = otherAttempt ? { ...message, attemptId: DeliveryAttemptIdSchema.make(OTHER) } : message;
+        // the published type admits proven no-request outcomes only; a skewed adapter may still answer anything
+        const result = Object.assign(unconfiguredResultOf(identities), handoffResultOf(identities, outcome));
+        return { kind: 'NOT_SUBMITTED', result };
       }),
   });
+  return { bound, layer };
+};
 
 describe('a transport that submits nothing is finished in the transaction that began the attempt (#1617)', () => {
   it.live.each([
     [
       'a message the adapter proved invalid',
-      notSubmitting({ field: 'to', kind: 'MESSAGE_INVALID', proof: 'PROVIDER_NOT_ASKED', reason: 'invalid_format' }),
+      notSubmitting({ field: 'to', kind: 'MESSAGE_INVALID', proof: 'PROVIDER_NOT_ASKED', reason: 'invalid_format' })
+        .layer,
       'MESSAGE_INVALID',
     ],
     ['the unavailable adapter', unavailableMessageHandoffLayer, 'NOT_ATTEMPTED'],
+    ['a broken configuration', notSubmitting({ kind: 'UNAVAILABLE', reason: 'configuration' }).layer, 'UNAVAILABLE'],
     [
       'an answer bound to another attempt',
-      notSubmitting({ kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' }, true),
+      notSubmitting({ kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' }, true).layer,
       'INDETERMINATE',
     ],
   ] as const)('%s', ([, transport, state]) =>
@@ -363,6 +426,33 @@ describe('a transport that submits nothing is finished in the transaction that b
       // one program to read and gate, one that begins AND finishes: no attempt is ever left PREPARED by a call never made
       expect(counter.programs).toBe(2);
       expect((yield* attemptsOf(world, intentId)).map((row) => row.state)).toEqual([state]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live.each([
+    ['an acceptance', { kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: 'never-asked' }],
+    ['a provider refusal', { kind: 'REJECTED', reason: 'provider_rejected' }],
+    ['a provider rate limit', { kind: 'REJECTED', reason: 'rate_limited' }],
+    ['an unknown effect', { kind: 'INDETERMINATE', reason: 'timeout' }],
+    ['an unavailable provider', { kind: 'UNAVAILABLE', reason: 'provider_unavailable' }],
+    ['a configuration with a provider status', { kind: 'UNAVAILABLE', providerStatus: 401, reason: 'configuration' }],
+    ['a refused call authority', { kind: 'NOT_ATTEMPTED', reason: 'CALL_NOT_AUTHORIZED' }],
+  ] as const)('a bind that submits nothing cannot claim %s', ([, claimed]) =>
+    Effect.gen(function* unprovenClaim() {
+      // an approved recovery rule: a recorded rate limit would otherwise start an automatic retry
+      const world = yield* setup([slotType({ recovery: fixtureRecovery(3) })]);
+      const transport = notSubmitting(claimed);
+      const intentId = yield* decide(world);
+      const step = processIntentHandoff({ intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
+        Effect.provide(Layer.mergeAll(world.portsFor(world.types), transport.layer, NodeCrypto.layer)),
+      );
+      expect(yield* step).toMatchObject({ evidence: { outcome: unreadableAnswer }, followUp: 'NONE' });
+      expect((yield* attemptsOf(world, intentId)).map(({ evidence, state }) => ({ evidence, state }))).toEqual([
+        { evidence: unreadableAnswer, state: 'INDETERMINATE' },
+      ]);
+      expect(kindOf(yield* step)).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+      expect(transport.bound).toHaveLength(1);
+      expect(yield* observationsOf(world, intentId)).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
@@ -389,8 +479,6 @@ const releasing =
   (change: (release: FaithfulRelease, request: ProtectedReleaseRequest) => FaithfulRelease): ReleaseScript =>
   (request) =>
     Effect.succeed(ProtectedReleaseAnswer.Released(change(faithfulReleaseOf(request), request)));
-
-const OTHER = '00000000-0000-4000-8000-0000000000ff';
 
 const unavailableRelease = ['SOURCE_AUTHORITY_UNAVAILABLE', 'PROTECTED_RELEASE_UNAVAILABLE', false] as const;
 const incompleteRelease = ['SOURCE_AUTHORITY_UNAVAILABLE', 'PROTECTED_RELEASE_INCOMPLETE', false] as const;
@@ -513,12 +601,41 @@ describe('a release that is not exactly the bound attempt stops before the attem
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  it.live('the address is handed to the transport exactly as it was checked, without surrounding space', () =>
+    Effect.gen(function* trimmedAsSent() {
+      const world = yield* setup();
+      const handoff = handoffDouble();
+      const intentId = yield* decide(world);
+      world.release.state.answer = releasing((release) => ({
+        ...release,
+        endpoint: { ...release.endpoint, address: Redacted.make(` \t${ORIGINAL_ADDRESS}\r\n`) },
+      }));
+      expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('HANDED_OFF');
+      expect(handoff.calls.map(({ to }) => Redacted.value(to))).toEqual([ORIGINAL_ADDRESS]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live('a mask that holds the released address stops, though it hid nothing the gates could see', () =>
     Effect.gen(function* maskHoldsAddress() {
       const world = yield* setup();
       const handoff = handoffDouble();
       const intentId = yield* decide(world);
       world.recipientAuthority.answers.set('contact-customer-1', usableWithMask(`***[${ORIGINAL_ADDRESS}]`));
+      expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+        kind: 'STOPPED',
+        reasons: [{ category: 'CHANNEL_UNUSABLE', cause: 'ENDPOINT_MASK_UNSAFE', proven: true }],
+      });
+      yield* nothingSubmitted(world, handoff, intentId);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a mask stored with the decision that holds the released address stops, whatever the gates show now', () =>
+    Effect.gen(function* storedMaskHoldsAddress() {
+      const world = yield* setup();
+      const handoff = handoffDouble();
+      world.recipientAuthority.answers.set('contact-customer-1', usableWithMask(`**${ORIGINAL_ADDRESS}**`));
+      const intentId = yield* decide(world);
+      world.recipientAuthority.answers.set('contact-customer-1', usable());
       expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
         kind: 'STOPPED',
         reasons: [{ category: 'CHANNEL_UNUSABLE', cause: 'ENDPOINT_MASK_UNSAFE', proven: true }],
@@ -564,6 +681,61 @@ describe('a release that is not exactly the bound attempt stops before the attem
         yield* attemptIdOf(intentId, 1),
         yield* attemptIdOf(intentId, 2),
       ]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a release of another snapshot than the bound one stops (the Portal Auth shape)', () =>
+    Effect.gen(function* otherSnapshot() {
+      const world = yield* setup();
+      const handoff = handoffDouble();
+      const snapshotRef = { ...originalRecipient('customer-1').recipientRef, resourceId: 'snapshot-1' };
+      const run = yield* world.runner.submit(
+        world.tenantId,
+        communicationRequest({
+          bindings: [
+            recipientBinding('original-recipient', 'customer-1', 'contact-customer-1', {
+              evidence: { kind: 'HISTORICAL_SNAPSHOT', snapshotRef },
+            }),
+          ],
+          tenantId: world.tenantId,
+        }),
+      );
+      const result = decided(run);
+      const [intent] = result.decision.kind === 'MESSAGE_INTENTS' ? result.decision.intents : [];
+      const intentId = intent?.intentId ?? (yield* Effect.die('one intent'));
+      world.release.state.answer = releasing((release, request) => {
+        expect(request.boundEndpoint.snapshotRef?.resourceId).toBe('snapshot-1');
+        return {
+          ...release,
+          endpoint: {
+            ...release.endpoint,
+            snapshotRef: { ...snapshotRef, resourceId: CommunicationResourceIdSchema.make('snapshot-other') },
+          },
+        };
+      });
+      expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+        kind: 'STOPPED',
+        reasons: [{ category: 'CHANNEL_UNUSABLE', cause: 'ENDPOINT_IDENTITY_CHANGED', proven: true }],
+      });
+      expect(world.release.requests).toHaveLength(1);
+      yield* nothingSubmitted(world, handoff, intentId);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a release owner that cannot answer a Technical Retry is an unproven recovery stop, asked again', () =>
+    Effect.gen(function* unavailableRetry() {
+      const world = yield* setup([slotType({ recovery: fixtureRecovery(3) })]);
+      const handoff = handoffDouble(answers.rateLimited);
+      const intentId = yield* decide(world);
+      yield* stepWith(world, handoff, intentId);
+      world.release.state.answer = () => Effect.fail(new ProtectedReleaseUnavailable({ reason: 'OWNER_UNAVAILABLE' }));
+      const processing = yield* stepWith(world, handoff, intentId);
+      expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(processing))).toBeInstanceOf(OwnerUnavailableRetryDue);
+      expect(yield* recoveriesOf(world, intentId)).toMatchObject([
+        { code: 'SOURCE_AUTHORITY_UNAVAILABLE', outcome: 'STOPPED', proven: false },
+      ]);
+      expect(handoff.calls).toHaveLength(1);
+      expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
@@ -710,6 +882,34 @@ describe('documents travel as pinned link references only, after one final readi
           },
         ]);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a final reading that answers another endpoint than the released one stops the message', () =>
+    Effect.gen(function* movedEndpoint() {
+      const world = yield* setup([slotType({ documents: documentPolicy })]);
+      const handoff = handoffDouble();
+      const intentId = yield* decideWithLink(world);
+      const faithful = world.release.state.answer;
+      world.release.state.answer = (request) => {
+        world.recipientAuthority.answers.set('contact-customer-1', (query) =>
+          usable()(query).pipe(
+            Effect.map((verdict) =>
+              RecipientGateVerdict.$is('Usable')(verdict)
+                ? RecipientGateVerdict.Usable({
+                    endpoint: { ...verdict.endpoint, snapshotRef: originalRecipient('customer-1').recipientRef },
+                  })
+                : verdict,
+            ),
+          ),
+        );
+        return faithful(request);
+      };
+      expect(yield* stepWith(world, handoff, intentId)).toMatchObject({
+        kind: 'STOPPED',
+        reasons: [{ category: 'CHANNEL_UNUSABLE', cause: 'ENDPOINT_IDENTITY_CHANGED', proven: true }],
+      });
+      yield* nothingSubmitted(world, handoff, intentId);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live('a prohibition that lands during the release stops the message at the final reading', () =>

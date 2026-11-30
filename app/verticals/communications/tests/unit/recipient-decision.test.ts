@@ -569,6 +569,10 @@ describe('#1395 Rule: a recorded endpoint mask never exposes the protected addre
     // the gates never hold the address, so any word of a mask that reads as a whole address is refused (#1617)
     ['names a whole address after a label', 'to: a@b.example.test'],
     ['names a whole address in brackets', 'Holder <a@b.example.test>'],
+    ['hides a whole address behind a mask in square brackets', '***[a@b.example.test]'],
+    ['quotes a whole address', '"a@b.example.test"'],
+    ['lists a whole address between separators', '***,a@b.example.test;***'],
+    ['shows a whole address before mask characters', 'a@b.example.test***'],
   ] as const)('a mask that %s is not allowed and is never recorded', ([, mask]) =>
     Effect.gen(function* unsafeMask() {
       const [evaluated] = yield* evaluateWithMask(mask);
@@ -582,12 +586,14 @@ describe('#1395 Rule: a recorded endpoint mask never exposes the protected addre
     }),
   );
 
-  it.effect('a genuinely masked address is recorded', () =>
-    Effect.gen(function* safeMask() {
-      const [evaluated] = yield* evaluateWithMask('p***@e***.test');
+  it.effect.each(['p***@e***.test', 'j***n@example.test', 'Holder [p***@example.test]', '***n@example.test'])(
+    'a genuinely masked address is recorded: %s',
+    (mask) =>
+      Effect.gen(function* safeMask() {
+        const [evaluated] = yield* evaluateWithMask(mask);
 
-      expect(evaluated?.evidence).toMatchObject({ authorization: 'RECIPIENT_ALLOWED', endpointMask: 'p***@e***.test' });
-    }),
+        expect(evaluated?.evidence).toMatchObject({ authorization: 'RECIPIENT_ALLOWED', endpointMask: mask });
+      }),
   );
 });
 

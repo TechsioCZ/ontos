@@ -38,7 +38,7 @@ export const fillOwnerSlots = (
   const values = new Map(
     [...released].flatMap(([name, value]) => {
       const revealed = Redacted.value(value);
-      return revealed === '' ? [] : [[name, revealed] as const];
+      return revealed.trim() === '' ? [] : [[name, revealed] as const];
     }),
   );
   const complete = rendered.ownerSlots.every((name) => values.has(name) && !rendered.subject.includes(`{{${name}}}`));
