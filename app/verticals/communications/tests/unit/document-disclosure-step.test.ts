@@ -1,7 +1,8 @@
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationResourceRefSchema, RecipientRoleSchema } from '../../src/domain/catalog/vocabulary.ts';
+import { DocumentLinkOwner } from '../../src/domain/documents/document-owner.ts';
 import { DocumentPinSchema, pinStillHolds, samePin } from '../../src/domain/documents/document-pin.ts';
 import type { DocumentPin } from '../../src/domain/documents/document-pin.ts';
 import { DocumentPolicySchema } from '../../src/domain/documents/document-policy.ts';
@@ -10,6 +11,7 @@ import { decodeIntakeInput } from '../../src/domain/intake/intake-input.ts';
 import { requestFingerprintOf } from '../../src/domain/intake/identity.ts';
 import { discloseDocuments } from '../../src/handoff/document-disclosure-step.ts';
 import type { DocumentStepInput } from '../../src/handoff/document-disclosure-step.ts';
+import { diagnostics, rendered } from '../support/diagnostics.ts';
 import { assetRef, documentOwnerDouble, documentRef } from '../support/document-owner-double.ts';
 import { communicationRequest, originalRecipient } from '../support/intake-fixtures.ts';
 import { NodeCrypto } from '@effect/platform-node';
@@ -114,6 +116,23 @@ describe('the document step asks the owner only for named documents and never re
         reasons: [{ category: 'DOCUMENT_RECIPIENT_UNKNOWN', proven: false }],
       });
       expect(owner.asked).toEqual([]);
+    }),
+  );
+
+  it.effect('a defect of the document owner holds the document and keeps its text out of logs and spans (#1636)', () =>
+    Effect.gen(function* ownerDefect() {
+      const seen = diagnostics();
+      const dying = Layer.succeed(DocumentLinkOwner, {
+        resolve: () => Effect.die(new Error('LEAK-DOCUMENT-LINK')),
+      });
+      const verdict = yield* seen.capture(discloseDocuments(stepInput()).pipe(Effect.provide(dying)));
+      expect(verdict).toEqual({
+        kind: 'STOPPED',
+        reasons: [{ category: 'DOCUMENT_OWNER_UNAVAILABLE', cause: 'DOCUMENT_OWNER_UNAVAILABLE', proven: false }],
+      });
+      expect(seen.logs.join('\n')).toContain('DOCUMENT_OWNER_DEFECT');
+      expect(seen.spans.some((span) => span.startsWith('Communications.assessDocumentDisclosure'))).toBe(true);
+      expect(rendered([verdict, seen.logs, seen.spans])).not.toContain('LEAK-');
     }),
   );
 

@@ -9,15 +9,17 @@ import type {
 import { Effect, Option, Redacted, Result, Schema } from 'effect';
 
 import type { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
+import { isStaleSourceReason } from '../domain/catalog/decision.ts';
 import type { CommunicationDecisionRequest } from '../domain/catalog/decision-request.ts';
 import type { CommunicationResourceRef } from '../domain/catalog/vocabulary.ts';
 import type { TransactionalMessageType } from '../domain/catalog/message-type.ts';
 import { templateContractOf } from '../domain/catalog/template-contract.ts';
 import type { DocumentPin } from '../domain/documents/document-pin.ts';
+import { containDefect } from '../domain/handoff/defect-containment.ts';
 import { MessageHandoff } from '../domain/handoff/message-handoff.ts';
 import { ProtectedRelease, ProtectedReleaseAnswer } from '../domain/handoff/protected-release.ts';
 import type { ProtectedReleaseCase, ProtectedReleaseRequest } from '../domain/handoff/protected-release.ts';
-import type { ProtectedReleaseUnavailable } from '../domain/handoff/protected-release-errors.ts';
+import { ProtectedReleaseUnavailable } from '../domain/handoff/protected-release-errors.ts';
 import { RELEASE_INCOMPLETE, RELEASE_UNAVAILABLE, releaseStopOf } from '../domain/handoff/release-checks.ts';
 import { ownerSuppliedNames, renderPinnedRevision } from '../domain/language/handoff-render.ts';
 import type { RenderRefusal } from '../domain/language/interpolation.ts';
@@ -29,6 +31,7 @@ import type { BoundEndpoint, OriginalRecipientBinding } from '../domain/recipien
 import type { RecoveryStopReason } from '../domain/recovery/vocabulary.ts';
 import type { TemplateRevisionRecord } from '../services/template-revision-port.service.ts';
 import type { DocumentVerdict } from './document-disclosure-step.ts';
+import { storeUnavailable } from './handoff-errors.ts';
 
 /**
  * The preparation of ONE Delivery Attempt (#1617): what the source owner is asked to release for it, and the prepared
@@ -89,7 +92,11 @@ export const askRelease = Effect.fn('Communications.askProtectedRelease')(functi
   boundEndpoint: BoundEndpoint,
 ) {
   const asked = releaseRequestOf(content, boundEndpoint);
-  const answer = yield* (yield* ProtectedRelease).release(asked).pipe(Effect.result);
+  const owner = yield* ProtectedRelease;
+  const answer = yield* Effect.suspend(() => owner.release(asked)).pipe(
+    containDefect('PROTECTED_RELEASE_DEFECT', () => new ProtectedReleaseUnavailable({ reason: 'OWNER_UNAVAILABLE' })),
+    Effect.result,
+  );
   return { answer, asked } satisfies AskedRelease;
 });
 
@@ -155,9 +162,12 @@ const releasedTexts = ({ kind: _kind, ...texts }: GenericValue): readonly string
  * trimmed or sent: the owner can correct both, so neither may end the intent for good (#1631).
  */
 const releasedValues = (
-  values: Readonly<Record<string, GenericValue>>,
+  values: Readonly<Record<string, Redacted.Redacted<GenericValue>>>,
 ): Option.Option<Readonly<Record<string, GenericValue>>> => {
-  const present = Object.entries(values).filter(([, value]) => releasedTexts(value).every((text) => text.trim() !== ''));
+  const present = Object.entries(values).flatMap(([name, value]) => {
+    const revealed = Redacted.value(value);
+    return releasedTexts(revealed).every((text) => text.trim() !== '') ? [[name, revealed] as const] : [];
+  });
   return present.every(([, value]) => releasedTexts(value).every((text) => text.trim() === text))
     ? Option.some(Object.fromEntries(present))
     : Option.none();
@@ -180,7 +190,11 @@ const preparedContentOf = ({
     return Result.fail(RELEASE_UNAVAILABLE);
   }
   if (ProtectedReleaseAnswer.$is('Refused')(answer.success)) {
-    return Result.fail({ category: 'SOURCE_STALE', cause: answer.success.reason, proven: true });
+    const { reason } = answer.success;
+    // the reason is stored with the stop, so only a closed one is one: anything else is an owner that did not answer
+    return Result.fail(
+      isStaleSourceReason(reason) ? { category: 'SOURCE_STALE', cause: reason, proven: true } : RELEASE_UNAVAILABLE,
+    );
   }
   const released = answer.success;
   const stop = releaseStopOf(released, {
@@ -259,6 +273,9 @@ export const bindPreparedSubmission = Effect.fn('Communications.bindPreparedSubm
   } satisfies PreparedSubmission;
   const { legalEntityId } = request.scope;
   const transport = yield* MessageHandoff;
-  const bound = yield* transport.bind(legalEntityId === undefined ? submission : { ...submission, legalEntityId });
+  // a binding that dies has the whole message in hand: the transaction rolls back and Core delivers the intent again
+  const bound = yield* Effect.suspend(() =>
+    transport.bind(legalEntityId === undefined ? submission : { ...submission, legalEntityId }),
+  ).pipe(containDefect('MESSAGE_BINDING_DEFECT', () => storeUnavailable('The prepared message could not be bound')));
   return Result.succeed({ authorization, bound });
 });

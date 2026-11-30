@@ -351,7 +351,7 @@ describe('Verification e-mail: real Auth source -> public Action -> durable deci
 
         world.providerAnswer.current = () => ({
           kind: 'ACCEPTED',
-          providerKey: 'fictional-provider',
+          providerKey: 'fixture-provider',
           providerRef: 'fictional-ref-2',
         });
         yield* step(world, world.messageHandoff, intentId);

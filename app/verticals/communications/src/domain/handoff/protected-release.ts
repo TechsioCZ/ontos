@@ -47,7 +47,8 @@ export type ProtectedReleaseCase = Data.TaggedEnum<{
     readonly binding: ReleaseBinding;
     readonly endpoint: ReleasedEndpoint;
     readonly ownerSlots: ReadonlyMap<string, Redacted.Redacted>;
-    readonly ownerValues: Readonly<Record<string, GenericValue>>;
+    /** Personalized content of the message, so it is as protected as the slots and the address. */
+    readonly ownerValues: Readonly<Record<string, Redacted.Redacted<GenericValue>>>;
     readonly recipientRef: CommunicationResourceRef;
   };
 }>;

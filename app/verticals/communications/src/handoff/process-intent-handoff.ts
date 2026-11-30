@@ -23,10 +23,13 @@ import type { DocumentReference } from '../domain/documents/document-reference.t
 import { attemptMayHaveLeft, NO_REQUEST_MADE_REASON } from '../domain/history/delivery-result.ts';
 import { stopReasonCodeOf } from '../domain/history/timeline.ts';
 import { ProviderObservationInputSchema } from '../domain/history/provider-observation.ts';
+import { containDefect, logDefect } from '../domain/handoff/defect-containment.ts';
+import type { HandoffLogCode } from '../domain/handoff/defect-containment.ts';
 import { attemptIdOf } from '../domain/intake/identity.ts';
 import { decodeIntakeInput } from '../domain/intake/intake-input.ts';
 import { MessageTypeCatalog } from '../domain/intake/message-type-catalog.ts';
 import { SourceOccurrenceAuthority } from '../domain/intake/source-authority.ts';
+import { SourceOccurrenceUnavailable } from '../domain/intake/source-authority-errors.ts';
 import { ownerSuppliedNames, renderPinnedRevision } from '../domain/language/handoff-render.ts';
 import { SelectedLanguageDecisionSchema } from '../domain/language/vocabulary.ts';
 import { decideMessageHandoffs } from '../domain/privacy/handoff-decision.ts';
@@ -505,7 +508,11 @@ const askOwners = Effect.fn('Communications.ownerGates')(function* gates(
   const { intent } = document;
   const { binding, request, scope, type } = pins;
   const input = yield* decodeIntakeInput(request);
-  const facts = yield* (yield* SourceOccurrenceAuthority).read(input.decisionRequest).pipe(Effect.option);
+  const authority = yield* SourceOccurrenceAuthority;
+  const facts = yield* Effect.suspend(() => authority.read(input.decisionRequest)).pipe(
+    containDefect('SOURCE_OWNER_DEFECT', () => new SourceOccurrenceUnavailable({ reason: 'OWNER_UNAVAILABLE' })),
+    Effect.option,
+  );
   if (Option.isNone(facts)) {
     return { reasons: [own('SOURCE_AUTHORITY_UNAVAILABLE', 'OWNER_UNAVAILABLE', false)] } satisfies GateVerdict;
   }
@@ -591,10 +598,12 @@ const finishState = (evidence: MessageHandoffResult) =>
   );
 
 /**
- * Whether an answer meets the published handoff contract. A certain failure (`MESSAGE_INVALID`) is stored only with the proof the
- * contract demands; an answer that is not a contract answer at all is an unreadable one, never a guess, so it ends INDETERMINATE.
+ * Reads an answer as the published handoff contract does, or fails. A certain failure (`MESSAGE_INVALID`) is accepted only with
+ * the proof the contract demands, and a field the contract does not name refuses the whole answer: an adapter object is never
+ * kept, only what was decoded from it, so a raw provider field, an address or a body cannot ride along into the history
+ * (#1636).
  */
-const answersContract = Schema.is(MessageHandoffResultSchema);
+const readAnswer = Schema.decodeUnknownEffect(MessageHandoffResultSchema, { onExcessProperty: 'error' });
 
 const indeterminate = (
   { attemptId, intentId, tenantId }: CallAuthorization,
@@ -608,15 +617,36 @@ const contradictsItself = ({ outcome }: MessageHandoffResult) =>
 /**
  * The adapter's answer, only when it is a contract answer bound to exactly the attempt it was asked about and does not
  * contradict itself: a claim that no request was made lets the intent be sent again, so it is never taken against evidence.
+ * Anything else is an unreadable answer, never a guess, so it ends INDETERMINATE.
  */
-const answerFor = (call: CallAuthorization, answer: MessageHandoffResult): MessageHandoffResult =>
-  answer.tenantId === call.tenantId &&
-  answer.intentId === call.intentId &&
-  answer.attemptId === call.attemptId &&
-  answersContract(answer) &&
-  !contradictsItself(answer)
-    ? answer
-    : indeterminate(call, 'response_invalid');
+const answerFor = (call: CallAuthorization, answer: MessageHandoffResult) =>
+  // suspended, so that an answer that cannot even be read is an unreadable one and its text goes nowhere
+  Effect.suspend(() => readAnswer(answer)).pipe(
+    Effect.map((read) =>
+      read.tenantId === call.tenantId &&
+      read.intentId === call.intentId &&
+      read.attemptId === call.attemptId &&
+      !contradictsItself(read)
+        ? read
+        : indeterminate(call, 'response_invalid'),
+    ),
+    Effect.exit,
+    Effect.map((read) => Option.getOrElse(Exit.getSuccess(read), () => indeterminate(call, 'response_invalid'))),
+  );
+
+/** An acceptance by another provider than the one the message was bound to is no answer of this attempt. */
+const answerOfBound = (
+  call: CallAuthorization,
+  { providerKey }: BoundSubmission['binding'],
+  answer: MessageHandoffResult,
+) =>
+  answerFor(call, answer).pipe(
+    Effect.map((evidence) =>
+      evidence.outcome.kind === 'ACCEPTED' && evidence.outcome.providerKey !== providerKey
+        ? indeterminate(call, 'response_invalid')
+        : evidence,
+    ),
+  );
 
 /** The outcomes that mean no request was possible; only these may follow a binding (`NotSubmittedOutcome`). */
 const provesNoRequest = ({ outcome }: MessageHandoffResult) =>
@@ -628,33 +658,39 @@ const provesNoRequest = ({ outcome }: MessageHandoffResult) =>
   );
 
 /** What a binding that submits nothing is recorded as: its proven answer, otherwise an unreadable one. */
-const notSubmittedAnswerFor = (call: CallAuthorization, answer: MessageHandoffResult): MessageHandoffResult => {
-  const evidence = answerFor(call, answer);
-  return provesNoRequest(evidence) ? evidence : indeterminate(call, 'response_invalid');
-};
+const notSubmittedAnswerFor = (call: CallAuthorization, answer: MessageHandoffResult) =>
+  answerFor(call, answer).pipe(
+    Effect.map((evidence) => (provesNoRequest(evidence) ? evidence : indeterminate(call, 'response_invalid'))),
+  );
 
 /**
  * The handoff call. Whatever comes back, or does not, is data: a defect, an interruption, an answer bound to another
- * tenant, intent or attempt, or the end of the time the call may take is INDETERMINATE, because the effect may exist and must
- * be reconciled, never repeated.
+ * tenant, intent, attempt or provider, or the end of the time the call may take is INDETERMINATE, because the effect may
+ * exist and must be reconciled, never repeated. A defect is caught before the span of the call ends and only its safe kind is
+ * logged, because it may carry the message.
  *
  * The call is BOUNDED by `remainingMs`: what is left of the Core worker lease of this delivery, measured from before the
  * attempt was begun. It is interrupted when it passes, so an attempt prepared longer ago than the lease has no call that can
  * still answer, which is exactly what reconciliation relies on before it closes a PREPARED attempt (`handoff-lease.ts`).
  */
 const callHandoff = Effect.fn('Communications.callHandoff')(function* call(
-  submit: BoundSubmission['submit'],
+  { binding, submit }: BoundSubmission,
   authorization: CallAuthorization,
   remainingMs: number,
 ) {
   const exit = yield* Effect.suspend(() => submit(authorization)).pipe(
+    Effect.flatMap((answer) => answerOfBound(authorization, binding, answer)),
     Effect.timeoutOrElse({
       duration: Duration.millis(Math.max(0, remainingMs)),
       orElse: () => Effect.succeed(indeterminate(authorization, 'timeout')),
     }),
     Effect.exit,
   );
-  return Exit.isFailure(exit) ? indeterminate(authorization, 'transport') : answerFor(authorization, exit.value);
+  if (Exit.isSuccess(exit)) {
+    return exit.value;
+  }
+  yield* logDefect('SUBMISSION_DEFECT', exit.cause).pipe(Effect.annotateLogs({ attemptId: authorization.attemptId }));
+  return indeterminate(authorization, 'transport');
 });
 
 /** What the first phases decided: stop or skip, or "this caller owns the one attempt". */
@@ -948,7 +984,12 @@ const beginAttempt = Effect.fn('Communications.beginAttempt')(function* begin(
   return {
     attemptId,
     kind: 'NOT_SUBMITTED',
-    processing: yield* finishAttempt(invoker, attemptId, notSubmittedAnswerFor(authorization, bound.result), intentId),
+    processing: yield* finishAttempt(
+      invoker,
+      attemptId,
+      yield* notSubmittedAnswerFor(authorization, bound.result),
+      intentId,
+    ),
   } satisfies Prepared;
 });
 
@@ -1099,6 +1140,30 @@ const followUpOf = (
   return assessment.kind === 'CONTINUE' && assessment.basis.kind === 'PRIOR_REJECTED' ? 'RETRY_DUE' : 'NONE';
 };
 
+/** The one closed log line of an answer that was not kept: identities and the kind of the outcome, nothing of the answer. */
+const logUnkeptAnswer = (code: HandoffLogCode, { attemptId, intentId, outcome }: MessageHandoffResult) =>
+  Effect.logError(code).pipe(Effect.annotateLogs({ attemptId, intentId, outcome: outcome.kind }));
+
+/**
+ * Phase 3 of a call that was made. A failed save is only logged and passed on: Core delivers the message again, the PREPARED
+ * attempt is skipped and never called a second time, and the answer is recovered by the provider's own evidence or stays
+ * unknown. It is not retried here and kept nowhere else.
+ */
+const recordAnswer = (
+  scoped: ScopedRunner,
+  attemptId: typeof DeliveryAttemptIdSchema.Type,
+  answer: MessageHandoffResult,
+  intentId: typeof MessageIntentIdSchema.Type,
+) =>
+  scoped((invoker) => finishAttempt(invoker, attemptId, answer, intentId)).pipe(
+    Effect.tapCause(() => logUnkeptAnswer('RESULT_NOT_SAVED', answer)),
+    Effect.tap((finished) =>
+      finished.kind === 'LATE_ANSWER' && finished.recorded === 'NOT_RECORDED'
+        ? logUnkeptAnswer('LATE_ANSWER_NOT_RECORDED', answer)
+        : Effect.void,
+    ),
+  );
+
 export const processIntentHandoff = Effect.fn('Communications.processIntentHandoff')(function* process(
   input: StepInput,
   scoped: ScopedRunner,
@@ -1122,8 +1187,8 @@ export const processIntentHandoff = Effect.fn('Communications.processIntentHando
     finished = prepared.processing;
   } else {
     const remainingMs = leaseMs - ((yield* Clock.currentTimeMillis) - startedAt);
-    const answer = yield* callHandoff(prepared.bound.submit, prepared.authorization, remainingMs);
-    finished = yield* scoped((invoker) => finishAttempt(invoker, prepared.attemptId, answer, input.intentId));
+    const answer = yield* callHandoff(prepared.bound, prepared.authorization, remainingMs);
+    finished = yield* recordAnswer(scoped, prepared.attemptId, answer, input.intentId);
   }
   if (finished.kind !== 'HANDED_OFF' || loaded.kind !== 'OPEN') {
     return finished;

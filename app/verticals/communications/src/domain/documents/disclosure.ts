@@ -1,7 +1,8 @@
 import { Data, Effect, Match, Option, Schema } from 'effect';
 
 import type { CommunicationResourceRef, MessageTypeId, PrivacyEvidence, RecipientRole } from '../catalog/vocabulary.ts';
-import type { DocumentOwnerUnavailable } from './document-owner-errors.ts';
+import { containDefect } from '../handoff/defect-containment.ts';
+import { DocumentOwnerUnavailable } from './document-owner-errors.ts';
 import {
   CURRENT_MEDIA_REVISION,
   DocumentLinkOwner,
@@ -198,7 +199,8 @@ export const assessDocumentDisclosure = Effect.fn('Communications.assessDocument
     }
   }
   const owner = yield* DocumentLinkOwner;
-  const resolved = yield* owner.resolve(resolveQueryOf(query)).pipe(
+  const resolved = yield* Effect.suspend(() => owner.resolve(resolveQueryOf(query))).pipe(
+    containDefect('DOCUMENT_OWNER_DEFECT', () => new DocumentOwnerUnavailable({ reason: 'OWNER_UNAVAILABLE' })),
     Effect.match({
       // an owner that could not answer holds the document; it never discloses on a guess
       onFailure: (failure) => failure.pipe(stopReasonOfOwnerFailure, stopped),

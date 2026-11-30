@@ -550,7 +550,10 @@ const RELEASE_STOPS: readonly (readonly [string, ReleaseScript, readonly [string
   ],
   [
     'it supplies a value nobody asked for',
-    releasing((release) => ({ ...release, ownerValues: { purpose: { kind: 'text', value: 'x' } } })),
+    releasing((release) => ({
+      ...release,
+      ownerValues: { purpose: Redacted.make({ kind: 'text', value: 'x' } as const) },
+    })),
     channelStop('RELEASE_SLOT_UNDECLARED'),
   ],
   ['it supplies no slot value', releasing((release) => ({ ...release, ownerSlots: new Map() })), incompleteRelease],

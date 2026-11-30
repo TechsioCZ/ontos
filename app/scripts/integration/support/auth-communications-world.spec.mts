@@ -266,7 +266,7 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
   const providerAnswer = {
     current: (_message: PreparedSubmission): ProviderEvidenceCase => ({
       kind: 'ACCEPTED',
-      providerKey: 'fictional-provider',
+      providerKey: 'fixture-provider',
       providerRef: 'fictional-ref',
     }),
   };

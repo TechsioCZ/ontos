@@ -312,11 +312,12 @@ export const handoffDouble = (answer: ProviderScript = acceptedAnswer) => {
  */
 export const faithfulReleaseOf = (request: ProtectedReleaseRequest) => {
   const { mask: _mask, ...contact } = request.boundEndpoint;
+  const ownerValues: Extract<ProtectedReleaseCase, { readonly _tag: 'Released' }>['ownerValues'] = {};
   return {
     binding: request.binding,
     endpoint: { ...contact, address: Redacted.make(ORIGINAL_ADDRESS) },
     ownerSlots: new Map(request.ownerSlots.map((name) => [name, Redacted.make(`fictional-${name}`)] as const)),
-    ownerValues: {},
+    ownerValues,
     recipientRef: request.recipientRef,
   };
 };

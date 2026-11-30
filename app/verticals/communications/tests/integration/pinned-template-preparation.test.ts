@@ -439,7 +439,7 @@ const supplyingWorld = Effect.fn('PinnedTemplateTest.supplying')(function* suppl
 
 type OwnerValues = ReturnType<typeof faithfulReleaseOf>['ownerValues'];
 
-const text = (value: string) => ({ kind: 'text', value }) as const;
+const text = (value: string) => Redacted.make({ kind: 'text', value } as const);
 const allValues: OwnerValues = {
   company_name: text(VALUE.company),
   greeting: text(VALUE.greeting),
@@ -540,7 +540,7 @@ describe('the message is complete before the transport binds it (#1631 AC5)', ()
     ['a value carrying a placeholder', text(`{{${SLOT}}}`), 'value_malformed'],
     [
       'a value of another kind',
-      { kind: 'date', value: DateTime.formatIsoDate(DateTime.makeUnsafe(0)) },
+      Redacted.make({ kind: 'date', value: DateTime.formatIsoDate(DateTime.makeUnsafe(0)) } as const),
       'value_kind_mismatch',
     ],
   ] as const)('%s never reaches the transport', ([, company, cause]) =>

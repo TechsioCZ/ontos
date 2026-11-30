@@ -1,7 +1,8 @@
-import { Deferred, DateTime, Effect } from 'effect';
+import { Deferred, DateTime, Effect, Exit } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { privacyAllowed, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
+import { diagnostics } from '../support/diagnostics.ts';
 import { decideOne, historyOf, intentHistoryOf, targetOf } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
@@ -156,6 +157,53 @@ describe('a provider answer that meets a reconciliation (#1403 review)', () => {
         expect((yield* observationsOf(world, intentId)).map(({ kind }) => kind)).toEqual(['NON_ACCEPTANCE_PROVEN']);
         expect(handoff.calls).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('an accepted late answer the history refuses is logged by closed code and identities only (#1636)', () =>
+    Effect.gen(function* lateNotRecorded() {
+      const world = yield* setup({ types: [recoverableType()] });
+      // the reconciliation named another provider, so the late acceptance cannot be recorded against this attempt
+      const handoff = handoffDouble((message) =>
+        reconcileOnly(
+          world,
+          message.intentId,
+          [
+            step22Double.nonAcceptanceProven(targetOf(world, message.intentId, message.attemptId), {
+              key: 'reconciled-elsewhere',
+              observedAt: OBSERVED_AT,
+              providerKey: 'another-provider',
+            }),
+          ],
+          ELAPSED_CALL_LEASE_MS,
+        ).pipe(Effect.orDie, Effect.andThen(answers.accepted())),
+      );
+      const { intentId } = yield* decideOne(world);
+      const seen = diagnostics();
+      expect(kindOf(yield* seen.capture(stepWith(world, handoff, intentId)))).toBe('LATE_ANSWER:NOT_RECORDED');
+      const [attempt] = yield* attemptsOf(world, intentId);
+      const [line, ...others] = seen.logs.filter((entry) => entry.includes('LATE_ANSWER_NOT_RECORDED'));
+      expect(others).toEqual([]);
+      expect(line).toContain(attempt?.attemptId);
+      expect(line).toContain('ACCEPTED');
+      expect(line).not.toContain('ref-1');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('an answer that cannot be saved is logged as such with its attempt and kind, and passed on (#1636)', () =>
+    Effect.gen(function* notSaved() {
+      const world = yield* setup({ types: [recoverableType()] });
+      const { intentId } = yield* decideOne(world);
+      const handoff = handoffDouble(answers.accepted);
+      const seen = diagnostics();
+      const exit = yield* seen.capture(crashAfterProviderCall(world, handoff, intentId));
+      expect(Exit.isFailure(exit)).toBe(true);
+      const [attempt] = yield* attemptsOf(world, intentId);
+      const [line, ...others] = seen.logs.filter((entry) => entry.includes('RESULT_NOT_SAVED'));
+      expect(others).toEqual([]);
+      expect(line).toContain(attempt?.attemptId);
+      expect(line).toContain('ACCEPTED');
+      expect(line).not.toContain('ref-1');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live(

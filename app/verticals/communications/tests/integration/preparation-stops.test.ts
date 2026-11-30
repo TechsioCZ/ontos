@@ -284,7 +284,7 @@ const STOPS: readonly PreparationStop[] = [
     ...channel,
     arrange: releasing((release) => ({
       ...release,
-      ownerValues: { purpose: { kind: 'text', value: 'x' } },
+      ownerValues: { purpose: Redacted.make({ kind: 'text', value: 'x' } as const) },
     })),
     cause: 'RELEASE_SLOT_UNDECLARED',
     name: 'the release supplies a value nobody asked for',

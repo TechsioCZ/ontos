@@ -1,0 +1,43 @@
+import { Effect, Exit, Schema } from 'effect';
+import type { Cause } from 'effect';
+
+import { safeCauseSummaryOf } from '../intake/safe-cause.ts';
+
+/**
+ * The closed codes the handoff logs beside identities and safe kinds (#1636). Nothing else about a failure of the prepared
+ * path is ever logged: no message, stack, answer or value of an owner or of the Messaging Adapter.
+ */
+const HandoffLogCodeSchema = Schema.Literals([
+  'DOCUMENT_OWNER_DEFECT',
+  'LATE_ANSWER_NOT_RECORDED',
+  'MESSAGE_BINDING_DEFECT',
+  'PROTECTED_RELEASE_DEFECT',
+  'RESULT_NOT_SAVED',
+  'SOURCE_OWNER_DEFECT',
+  'SUBMISSION_DEFECT',
+]);
+export type HandoffLogCode = typeof HandoffLogCodeSchema.Type;
+
+/** The closed code of a failure that is not a typed one, with the safe kinds of its reasons only. */
+export const logDefect = (code: HandoffLogCode, cause: Cause.Cause<unknown>) =>
+  Effect.logError(code, safeCauseSummaryOf(cause));
+
+/**
+ * A defect of a port implementation may carry the whole request, an address or a released value, and a span records the
+ * cause it ends with. So the defect is replaced WHERE the port is called, before any span of this owner sees it, by the
+ * given typed failure, as the Current gates do for a defective adapter; only the closed code and the safe kinds are logged.
+ * A typed failure of the port passes unchanged.
+ */
+export const containDefect =
+  <Replacement>(code: HandoffLogCode, replacement: () => Replacement) =>
+  <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+    effect.pipe(
+      Effect.result,
+      Effect.exit,
+      Effect.flatMap((exit): Effect.Effect<Value, Failure | Replacement> =>
+        Exit.match(exit, {
+          onFailure: (cause) => logDefect(code, cause).pipe(Effect.andThen(Effect.fail(replacement()))),
+          onSuccess: (result) => Effect.fromResult(result),
+        }),
+      ),
+    );
