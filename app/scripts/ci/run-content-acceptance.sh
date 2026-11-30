@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run from app/. The D23 Content acceptance (#1462) of one integration lane: the composed suite over the built
-# Content and Privacy servers, the built Shell, PostgreSQL, SpiceDB and Core's Outbox runtime. Needs the lane's
-# PostgreSQL and SpiceDB and this commit's built Content, Privacy, Shell and Privacy-required owner artifacts.
+# Content and Privacy servers, the Shell's production runtime in its fixture process, PostgreSQL, SpiceDB and Core's
+# Outbox worker entry. Needs the lane's PostgreSQL and SpiceDB and this commit's built Content, Privacy, Shell and
+# Privacy-required owner artifacts.
 # It ends by writing the evidence record from the report of this very run, also when a case failed.
 set -euo pipefail
 

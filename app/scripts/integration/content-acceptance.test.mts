@@ -4,8 +4,8 @@
  * execute fails, and what depends on another owner or an open decision is not a case here but is listed as such in the
  * evidence record (`scripts/ci/content-acceptance-evidence.mts`).
  *
- * Needs the built (`.output`) Content, Privacy and Shell artifacts and the published contracts of Privacy's required
- * owners from one commit, PostgreSQL with every migration, and SpiceDB.
+ * Needs the built (`.output`) Content and Privacy servers, the Shell's built runtime contract and the published
+ * contracts of Privacy's required owners from one commit, PostgreSQL with every migration, and SpiceDB.
  */
 import { createHash, randomUUID } from 'node:crypto';
 

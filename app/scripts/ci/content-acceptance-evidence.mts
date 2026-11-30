@@ -110,9 +110,9 @@ const cli = Command.make(
         compiledServers: yield* builtFrom,
         environment: {
           fixtures:
-            'Tenants, Principals, bindings, grants and module states are seeded; the Application Composition is sealed from the published deployment documents; the one Outbox consumer is the suite’s reference consumer.',
+            'Tenants, Principals, bindings, grants and module states are seeded; the Application Composition is sealed from the published deployment documents; the one Outbox consumer is the suite’s reference consumer; the object store is configured and never contacted, so no file byte is stored.',
           node: yield* Config.String('CONTENT_ACCEPTANCE_NODE_VERSION').pipe(Config.withDefault('unrecorded')),
-          real: 'Built Content and Privacy servers, built Shell issuing every assertion, PostgreSQL, SpiceDB, Core Outbox runtime.',
+          real: 'Built Content and Privacy servers; the Shell’s production runtime, bundled into its test fixture process (not the deployed Shell artifact), issuing every assertion; PostgreSQL; SpiceDB; Core’s Outbox worker entry.',
           requiredRun: 'No case skips: one the run cannot execute fails.',
         },
         generatedAt: DateTime.formatIso(yield* DateTime.now),
