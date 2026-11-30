@@ -1320,6 +1320,8 @@ jobs:
           INTEGRATION_LANES: ${{ matrix.lanes }}
           # whole:core-media writes its evidence record here.
           CORE_MEDIA_EVIDENCE_DIR: ${{ runner.temp }}/core-media-evidence
+          # whole:content-acceptance writes its evidence record and its request and response artifacts here.
+          CONTENT_ACCEPTANCE_EVIDENCE_DIR: ${{ runner.temp }}/content-acceptance-evidence
         # Same commands as `pnpm test:integration`, with separate Rstest shards for the root and large packages.
         run: bash scripts/ci/run-integration-suites.sh
 
@@ -1331,6 +1333,17 @@ jobs:
         with:
           name: core-media-evidence-${{ github.run_attempt }}
           path: ${{ runner.temp }}/core-media-evidence/core-media-evidence.json
+          if-no-files-found: error
+          retention-days: 90
+
+      # The D23 Content acceptance record of this run, with the request and response of every step; no artifact holds a
+      # credential and every text in them is the suite's own test data.
+      - name: Upload the Content acceptance evidence record
+        if: ${{ !cancelled() && steps.integration-suites.outcome != 'skipped' && matrix.suite == 'integration' && contains(matrix.tasks, 'whole:content-acceptance') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: content-acceptance-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/content-acceptance-evidence
           if-no-files-found: error
           retention-days: 90
 

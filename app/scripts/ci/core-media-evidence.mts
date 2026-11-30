@@ -120,7 +120,7 @@ export const coreMediaEvidence = (runs: readonly RunInput[]) => {
 const optional = (name: string) => Config.option(Config.String(name)).pipe(Effect.map(Option.getOrNull));
 
 /** Which commit and which CI run produced the reports; every value is null outside GitHub Actions. */
-const origin = Effect.gen(function* readOrigin() {
+export const origin = Effect.gen(function* readOrigin() {
   const repository = yield* optional('GITHUB_REPOSITORY');
   const server = yield* optional('GITHUB_SERVER_URL');
   const runId = yield* optional('GITHUB_RUN_ID');
@@ -158,7 +158,7 @@ const readRun = Effect.fn('CoreMediaEvidence.readRun')(function* readRun(directo
   } satisfies RunInput;
 });
 
-const readRuns = Effect.fn('CoreMediaEvidence.readRuns')(function* readRuns(directory: string) {
+export const readRuns = Effect.fn('CoreMediaEvidence.readRuns')(function* readRuns(directory: string) {
   const fs = yield* FileSystem.FileSystem;
   const entries = yield* fs.readDirectory(directory);
   const declarations = EffectArray.sort(

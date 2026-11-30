@@ -1,0 +1,65 @@
+import { Option } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { contentAcceptanceEvidence } from '../ci/content-acceptance-evidence.mts';
+import type { RunInput } from '../ci/core-media-evidence.mts';
+
+const SUITE = 'scripts/integration/content-acceptance.test.mts';
+const ALLOW_LIST_CASE = 'C4-07 ';
+const NOT_VERIFIED = 'NOT VERIFIED';
+/** How the case names of the suite begin, one per executed case of the matrix. */
+const CASES = [
+  'C4-01 ',
+  'C4-02 ',
+  'C4-03 ',
+  'C4-04 ',
+  'C4-05 and 1452-R4 ',
+  'C4-06 ',
+  ALLOW_LIST_CASE,
+  'C4-08a ',
+  'C4-09 ',
+  'C4-10 and C4-11 ',
+  'Outage: ',
+];
+
+const run = (results: readonly (readonly [string, string])[]): RunInput => {
+  const status = results.some(([, result]) => result === 'fail') ? 'fail' : 'pass';
+  return {
+    declared: [SUITE],
+    name: 'composed',
+    packageDirectory: '',
+    report: Option.some({
+      files: [
+        {
+          results: results.map(([name, result]) => ({ fullName: `acceptance > ${name}case`, status: result })),
+          status,
+          testPath: SUITE,
+        },
+      ],
+      status,
+    }),
+    settings: {},
+  };
+};
+const everyCase = (result = 'pass') => CASES.map((name) => [name, result] as const);
+
+it('passes only when every executed case of the matrix ran and passed', () => {
+  const evidence = contentAcceptanceEvidence([run(everyCase())]);
+  expect(evidence.status).toBe('PASS');
+  // The cases this suite cannot execute stay listed, and never as passed.
+  const unexecuted = evidence.cases.filter((entry) => 'reason' in entry);
+  expect(unexecuted.map(({ caseId }) => caseId)).toContain('C4-08 (b)');
+  expect(unexecuted.every(({ status }) => status === 'BLOCKED_UPSTREAM' || status === 'NOT_RUN')).toBe(true);
+});
+
+it('never passes a case that is missing, skipped or failed', () => {
+  const missing = everyCase().filter(([name]) => name !== ALLOW_LIST_CASE);
+  const skipped = everyCase().map(([name, result]) => [name, name === ALLOW_LIST_CASE ? 'skip' : result] as const);
+  for (const results of [missing, skipped]) {
+    const evidence = contentAcceptanceEvidence([run(results)]);
+    expect(evidence.status).toBe(NOT_VERIFIED);
+    expect(evidence.cases).toContainEqual(expect.objectContaining({ caseId: 'C4-07', status: NOT_VERIFIED }));
+  }
+  expect(contentAcceptanceEvidence([run(everyCase('fail'))]).status).toBe('FAIL');
+  expect(contentAcceptanceEvidence([]).status).toBe(NOT_VERIFIED);
+});

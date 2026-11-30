@@ -2373,6 +2373,7 @@ const WHOLE_FILES = {
     'scripts/integration/symmy-c14-pricing-routes-conformance.test.mts',
     'scripts/integration/scoped-owner-migrations.test.mts',
     'scripts/integration/core-media-catalog-handoff.test.mts',
+    'scripts/integration/content-acceptance.test.mts',
   ],
 } satisfies Readonly<Record<string, readonly string[]>>;
 /** Integration files a sharded family runs, minus the files its whole-owner tasks run alone. */
@@ -2393,7 +2394,13 @@ const NATIVE_TOPOLOGY_PROOFS = [
   'whole:preproposal-basis',
   'whole:preproposal-approval',
 ] as const;
-const WHOLE_PROOFS = [...NATIVE_TOPOLOGY_PROOFS, 'whole:core-media', 'whole:migrations', 'whole:party-worker'];
+const WHOLE_PROOFS = [
+  ...NATIVE_TOPOLOGY_PROOFS,
+  'whole:content-acceptance',
+  'whole:core-media',
+  'whole:migrations',
+  'whole:party-worker',
+];
 /** Every owner row of the complete plan. */
 const integrationRows = () => {
   const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
@@ -2522,6 +2529,27 @@ it('gives the one Core Media row its object store before the suites and keeps th
     'if-no-files-found': 'error',
     name: `core-media-evidence-${RUN_ATTEMPT_EXPRESSION}`,
     path: `${RUNNER_TEMP_EXPRESSION}/core-media-evidence/core-media-evidence.json`,
+    'retention-days': 90,
+  });
+});
+
+it('keeps the evidence record and artifacts of the one Content acceptance row, also when a case failed', () => {
+  const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
+  const { steps } = jobs[OWNER_INTEGRATION_JOB];
+  const tests = steps.findIndex(({ env }) => env?.['INTEGRATION_TASKS'] !== undefined);
+  const upload = steps.findIndex(({ name }) => name === 'Upload the Content acceptance evidence record');
+  const selected = "matrix.suite == 'integration' && contains(matrix.tasks, 'whole:content-acceptance')";
+  expect(tests < upload).toBe(true);
+  expect(steps[tests]?.env?.['CONTENT_ACCEPTANCE_EVIDENCE_DIR']).toBe(
+    `${RUNNER_TEMP_EXPRESSION}/content-acceptance-evidence`,
+  );
+  expect(steps[upload]?.if).toBe(
+    expression(`!cancelled() && steps.integration-suites.outcome != 'skipped' && ${selected}`),
+  );
+  expect(steps[upload]?.with).toEqual({
+    'if-no-files-found': 'error',
+    name: `content-acceptance-evidence-${RUN_ATTEMPT_EXPRESSION}`,
+    path: `${RUNNER_TEMP_EXPRESSION}/content-acceptance-evidence`,
     'retention-days': 90,
   });
 });

@@ -119,6 +119,7 @@
         "./verticals/projects#1/1",
         "./verticals/communications",
         "./verticals/content",
+        "whole:content-acceptance",
         "root:28/31",
         "./apps/shell-super-app#17/17"
       ]
