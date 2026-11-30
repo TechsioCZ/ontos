@@ -539,22 +539,57 @@ proof identifies the browse context, the rules and the fence generation, not the
   references of type `commerce.catalog.product` or `commerce.catalog.product-category`. The Rule,
   Rule Revision, Create Binding and Replace Binding payloads require those identities; a Binding
   stored otherwise still fails every anonymous request for that company, and Assortment logs its id.
-- The runtime role holds no privilege on Assortment policy tables. Anonymous reads reach policy,
-  browse contexts and Decision Evidence through scoped owner routines. The policy Actions, their
-  Current check and the Rule, Revision and Binding configuration reads query the tables directly, so
-  PostgreSQL refuses them under that role.
-- **Open gap, also on `main`: staff cannot create, replace, end or retire Assortment visibility
-  policy in a deployment.** There are two causes:
-  1. The policy Actions have no database write path for the runtime role.
-  2. Assortment's owner Current check, which every one of these Actions passes through, answers
-     "unavailable". For Create Rule, for Create, End and Replace Binding and for a Revision with a
-     Catalog selector it accepts no Current proof of the referenced records. For a Revision with an
-     `ALL` selector and for Retire Rule it cannot read Assortment's own records, because of cause 1.
+- The runtime role holds no privilege on Assortment policy tables. Anonymous reads, browse contexts,
+  Decision Evidence, the policy Actions, their Current check and the Rule, Revision and Binding
+  configuration reads reach the tables through scoped owner routines. Closed Boundary Actions and
+  reads still query tables directly, so PostgreSQL refuses them under that role.
 
-  A deployment therefore has no supported way to publish or revoke the rules anonymous browsing
-  needs. Owner routines for cause 1 are deferred: they are not part of this delivery and are kept on
-  the unpublished branch `d24/assortment-policy-routines`. On their own they would not make the
-  commands refused under cause 2 succeed.
+### Staff administration of visibility rules
+
+_Implemented_ for the whole shop only, meaning the company's `B2C` channel across all its
+storefronts:
+
+- Create Rule and Create Rule Revision with purpose `VISIBILITY` and selector `ALL`.
+- Create and Replace Binding with the `SHARED` audience, Channel `B2C`, no Market and no Storefront,
+  pinning such a Revision.
+- End and Replace of any live `SHARED` `VISIBILITY` Binding of the company, whatever scope or
+  selector it stores, so a Binding that fails anonymous requests can be revoked.
+- Retire of a Rule whose latest Revision is `VISIBILITY`.
+- Configuration reads of those Rules, Revisions and `SHARED` Bindings. A Binding, and a Rule that is
+  not retired, answer `basisFingerprint`: the basis End, Replace and Retire require.
+
+"Show all" is an `ALLOW` `ALL` Rule plus its Binding. Ending a Binding revokes it. A Revision changes
+nothing until the Binding is replaced, because a Binding pins one Revision. Retirement refuses further
+Revisions and Bindings of the Rule and leaves an existing Binding in force. Two Bindings with opposite
+effects at the same specificity are accepted and leave Products undecided.
+
+**Not available:**
+
+- Product and Category selectors. Nothing yet proves that the target exists in Catalog, so staff
+  cannot hide one Product or Category.
+- Other audiences, `B2B`, Market or Storefront narrowing, `PURCHASE`, closed Boundaries.
+- A list of Rules or Bindings: the client keeps the references the Actions return.
+- Ending a Binding that is not yet effective.
+- An end-to-end proof over HTTP through Shell. The Actions and their Current check are proved under
+  the runtime role with a scripted access gate.
+
+### Residual database risk of the policy routines
+
+Ordinary policy is read and appended through `SECURITY DEFINER` routines granted to the shared
+runtime database role, like the other routine-based owners (Storefront Registry, Market Catalog,
+Price Group Catalog, Customer Context). A routine refuses a Tenant or company other than the one of
+its transaction scope, and that scope is the shared role's session-setting authority. A routine checks
+no Permission and no Current question, and records no Action or audit evidence.
+
+**Any holder of the shared runtime database login can call these routines, and so can publish, change
+or revoke Assortment policy of any Tenant outside every control of the policy Actions.** This is not
+a separation between deployments. Append-only guards still prevent altering or erasing recorded
+policy, and the routines cannot state the fixture scope version. Only a dedicated Assortment database
+identity would remove the risk; it is not built. See
+[Database Trust Boundaries](DATABASE_TRUST_BOUNDARIES.md).
+
+The tables force row-level security and have no policy for their owner, so the migration identity that
+owns the routines must be able to bypass it (superuser or `BYPASSRLS`).
 
 ## Required owner registrations
 
