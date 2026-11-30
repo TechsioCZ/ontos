@@ -93,9 +93,9 @@ throwaway PostgreSQL and SpiceDB; logs are not committed.
 - The database part of the gap above is closed. The composed test's rules are now written by
   Assortment's persistence under the runtime role, not by the administrative login. It does not use
   the Actions.
-- The rule Actions ran through Core's Action runtime under the runtime role and made an anonymous
-  Product visible, hidden and visible again **only with the owner Current check replaced by an allow
-  stand-in**. With the deployed check, Create Rule and Create and End Binding are refused; an `ALL`
+- The rule Actions ran through Core's Action runtime under the runtime role, with Core's test access
+  gate scripted to allow, and made an anonymous Product visible, hidden and visible again **only with
+  the owner Current check also replaced by an allow stand-in**. With the deployed check, Create Rule and Create and End Binding are refused; an `ALL`
   selector Revision and Retire Rule succeed. **Staff still cannot publish or revoke visibility
   rules.**
 - Passed: composed edge 1/1; Assortment unit and integration, including the database verifier;

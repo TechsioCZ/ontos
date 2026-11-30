@@ -53,7 +53,7 @@ const transactionsOf =
       // A write a reader held back fails here instead of hanging the test that expects it to proceed.
       transaction
         .execute(sql`set local lock_timeout = '10s'`)
-        .pipe(Effect.andThen(installed(scope, transaction, operation))),
+        .pipe(Effect.orDie, Effect.andThen(installed(scope, transaction, operation))),
     );
 
 interface GuestRuleBinding {

@@ -38,8 +38,8 @@ import { guestVisibilityFixture } from '../support/guest-visibility-fixture.ts';
 import { ownerWorld, visibilityContext } from '../support/storefront-visibility-owners.ts';
 
 /*
- * The registered policy Actions through Core's real Action runtime and access engine, with the runtime role as the
- * operation's only database role. Nothing seeds a policy row.
+ * The registered policy Actions through Core's real Action runtime, with the runtime role as the operation's only
+ * database role. Core's live fixture scripts the access gate to answer allowed; nothing seeds a policy row.
  */
 
 const effectiveFrom = '2020-01-01T00:00:00.000Z';
