@@ -325,11 +325,12 @@ describe('external hosts over the production HTTP assembly', () => {
         const denied = (yield* another.evidence).audits.filter(
           ({ outcome, principalId }) => outcome === 'denied' && principalId === keeper.principalId,
         );
-        expect(denied.map(({ targetResourceId }) => targetResourceId)).toEqual([
-          'shop.keeper.example',
-          'keeper.example.evil.example',
-          'evil.example',
-        ]);
+        expect(denied.map(({ evidenceJson, targetResourceId }) => ({ evidenceJson, targetResourceId }))).toEqual(
+          ['shop.keeper.example', 'keeper.example.evil.example', 'evil.example'].map((host) => ({
+            evidenceJson: expect.objectContaining({ allowed: true, host }),
+            targetResourceId: host,
+          })),
+        );
 
         // The storefront client reads published text and decides nothing.
         const machine = yield* change(allowing('machine.example'), storefront);
@@ -344,6 +345,32 @@ describe('external hosts over the production HTTP assembly', () => {
         const listed = yield* read(editor, 'content-external-domains', {});
         expect(listed.body).toEqual({ domains: [], events: [] });
         expect(another.tenantId).not.toBe(tenantId);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    120_000,
+  );
+
+  it.live(
+    '1455-R4 lets one of two decisions made from the same version win and records the other nowhere',
+    () =>
+      Effect.gen(function* concurrent() {
+        const content = yield* domainsTenant();
+        const { change, domains } = content;
+        const race = (expectedVersion: number, host: string) =>
+          Effect.all(
+            [true, false].map((allowed) => change({ allowed, expectedVersion, host })),
+            {
+              concurrency: 'unbounded',
+            },
+          ).pipe(
+            Effect.map((responses) => responses.map(({ status }) => status).toSorted((left, right) => left - right)),
+          );
+
+        expect(yield* race(0, 'first.example')).toEqual([200, 409]);
+        const { domains: decided, events } = yield* domains;
+        expect(decided).toMatchObject([{ host: 'first.example', version: 1 }]);
+        expect(events.map(({ allowed }) => allowed)).toEqual(decided.map(({ allowed }) => allowed));
+        const signals = (yield* contentSignals(content)).filter(({ topic }) => topic === TOPIC);
+        expect(signals).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );
