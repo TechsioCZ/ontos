@@ -190,6 +190,56 @@ has a safely usable address for the requested Storefront, actual language and di
 Each Content language representation requires its own explicit Content Variant Selection for the
 same page use, without automatic substitution by language or scope.
 
+## Commerce Search
+
+**Commerce Search** — Customer-facing discovery of **Products**, **Product Categories** and
+published **Content** through public owner contracts. It owns commerce query, match, relevance,
+facet and result-group meaning over **OntOS Core Search**, not source facts, disclosure authority
+or the identity of a deployable Module.
+_Avoid_: a second Catalog, Search hit as purchase authority, D26 as an implied Module identity.
+
+**Search Result Group** — A separate set of safely disclosable hits for one owner Resource type,
+with its own ordering and continuation. Different groups do not imply a shared relevance score.
+
+**Product Search Hit** — One safely disclosable **Product** ResourceRef returned by
+**Commerce Search**, retaining the distinct safe **Variant** or packaging matches that explain it.
+It is neither an exact **Catalog Selection** nor a Permission or guarantee of purchase.
+_Avoid_: Variant as a duplicate Product hit, matched packaging as an inferred Package Option.
+
+**Search Match Reason** — Evidence of why safely disclosable owner facts satisfy a query,
+distinguishing an exact Current Catalog identifier and an owner-identified **Historical SKU** match
+from direct text, Czech morphology, an approved synonym or a typo match. An approximate text match
+never creates an exact Catalog target identity.
+
+**Search Relevance** — The ordering of safely disclosable hits within one **Search Result Group**
+by permitted query-match meaning, with stable tie-breaking. It is distinct from an explicitly
+selected sort and cannot be influenced by facts that the request may not disclose.
+
+**Search Lexicon Rule** — A Search-owned, governed Tenant- and actual-language-scoped rule
+declaring directional or equivalent term or phrase alternatives. It changes permitted query
+interpretation, not the owner's text, Catalog identity or disclosure authority.
+_Avoid_: global synonym list, automatic translation, provider configuration as lexical truth.
+
+**Search Lexicon Revision** — An identified revision of governed **Search Lexicon Rule** meaning
+used by a Search evaluation. Provider or index settings derived from it are not a second
+authoritative lexicon.
+
+**Search Facet** — A typed, explicitly admitted filtering dimension over safely disclosable owner
+facts, preserving the identity, value type, Unit and Product or Variant scope of those facts.
+An admitted descriptive Catalog attribute does not become a **Variant Axis** by being used as a facet.
+
+**Search Facet Count** — The number of distinct safely disclosable **Products** that would satisfy
+the current query and filters after adding one facet option under the declared combination rules.
+It is neither a raw index-document or Variant count nor proof that all canonically visible
+Products were indexed.
+_Avoid_: bucket frequency presented as the prospective result count.
+
+**Commerce Search Configuration** — The declarative part of **Customer Configuration**
+that governs permitted Search behavior for a Tenant, its **Storefront Applications** and actual
+languages. It cannot change source-owner facts, disclosure or Permission and does not select a
+software Build Revision or create a tenant-specific code fork.
+_Avoid_: Storefront Price override, category-specific configuration implied by a category filter.
+
 ## Customers, profiles, and channels
 
 **B2C Channel** — Retail Channel in which a visitor may browse and purchase as a Guest or an
