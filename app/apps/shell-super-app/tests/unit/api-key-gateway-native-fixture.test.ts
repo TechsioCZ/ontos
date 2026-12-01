@@ -572,6 +572,12 @@ it.effect('accepts only bounded customer-page aggregates without identifying spa
       },
       outcome: 'success',
       ownerInternalsCaptured: false,
+      postFailures: {
+        native_effect_header_deadline: 0,
+        native_undici_header_deadline: 0,
+        other_transport_failure: 0,
+        received_http_503: 0,
+      },
     };
     const decode = Schema.decodeUnknownEffect(ShellNativeCustomerPageSpansEventSchema, { onExcessProperty: 'error' });
     const admitted = yield* decode(event);
@@ -588,6 +594,11 @@ it.effect('accepts only bounded customer-page aggregates without identifying spa
       { ...event, cause: 'private-error-message' },
       { ...event, ownerInternalsCaptured: true },
       { ...event, outcome: 'caller-selected' },
+      { ...event, postFailures: { ...event.postFailures, native_effect_header_deadline: -1 } },
+      { ...event, postFailures: { ...event.postFailures, native_undici_header_deadline: 100_001 } },
+      { ...event, postFailures: { ...event.postFailures, other_transport_failure: 0.5 } },
+      { ...event, postFailures: { ...event.postFailures, received_http_503: Number.POSITIVE_INFINITY } },
+      { ...event, postFailures: { ...event.postFailures, error: 'private-error-message' } },
       { ...event, metrics: { ...event.metrics, privateSpan: metric } },
       { ...event, metrics: { ...event.metrics, 'GatewayIssuer.issue': { ...metric, principalId: 'private-id' } } },
       { ...event, metrics: { ...event.metrics, 'GatewayIssuer.issue': { ...metric, started: 100_001 } } },

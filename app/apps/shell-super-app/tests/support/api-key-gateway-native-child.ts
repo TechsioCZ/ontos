@@ -29,6 +29,7 @@ import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/module
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { NodeHttpServer, NodeRuntime, NodeServices, NodeCrypto, NodeSocket } from '@effect/platform-node';
 import {
+  Cause,
   Config,
   ConfigProvider,
   Clock,
@@ -51,7 +52,7 @@ import {
 } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Socket } from 'effect/socket';
-import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { FetchHttpClient, HttpClientError, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import { AuthConfig, AuthConfigLive, loadAuthConfig } from '../../api/auth/config.ts';
 import { AuthDatabase, makeAuthDatabase } from '../../api/auth/db/client.ts';
@@ -101,6 +102,7 @@ import type {
   ShellNativeReleaseDiagnosticSchema,
   ShellNativeStartupStageSchema,
   ShellNativeCustomerPageSpanMetricSchema,
+  ShellNativeCustomerPagePostFailuresSchema,
 } from '../fixtures/api-key-gateway-native.ts';
 import { nativeShellAccessGateLive } from './native-shell-access-gate.ts';
 
@@ -139,8 +141,81 @@ const makeCustomerPageSpanObservation = () => ({
     'SymmyReadProjection.customers': makeCustomerPageSpanMetric(),
     'SymmyRouteScope.acquire': makeCustomerPageSpanMetric(),
   },
+  postFailures: {
+    native_effect_header_deadline: 0,
+    native_undici_header_deadline: 0,
+    other_transport_failure: 0,
+    received_http_503: 0,
+  } satisfies typeof ShellNativeCustomerPagePostFailuresSchema.Type,
 });
 type CustomerPageSpanObservation = ReturnType<typeof makeCustomerPageSpanObservation>;
+type CustomerPagePostFailure = keyof typeof ShellNativeCustomerPagePostFailuresSchema.Type;
+
+const nativeHeaderDeadlineCauseSchema = Schema.Union([
+  Schema.Struct({
+    _tag: Schema.Literal('ModuleReleaseTransportError'),
+    reason: Schema.Literal('The approved owner response timed out'),
+  }),
+  Schema.Struct({
+    _tag: Schema.Literal('ModuleReleaseTransportError'),
+    cause: Schema.Struct({ code: Schema.Literal('UND_ERR_HEADERS_TIMEOUT') }),
+    reason: Schema.Literal('The approved independent owner release is unavailable'),
+  }),
+]);
+
+const classifyCustomerPageTransportFailure = (cause: unknown): CustomerPagePostFailure => {
+  const parsed = Schema.decodeUnknownResult(nativeHeaderDeadlineCauseSchema)(cause);
+  if (Result.isFailure(parsed)) {
+    return 'other_transport_failure';
+  }
+  return Match.value(parsed.success.reason).pipe(
+    Match.when('The approved owner response timed out', (): CustomerPagePostFailure => 'native_effect_header_deadline'),
+    Match.when(
+      'The approved independent owner release is unavailable',
+      (): CustomerPagePostFailure => 'native_undici_header_deadline',
+    ),
+    Match.exhaustive,
+  );
+};
+
+const recordCustomerPagePostFailure = (page: CustomerPageSpanObservation, spanCause: Cause.Cause<unknown>) => {
+  for (const reason of spanCause.reasons) {
+    if (!Cause.isFailReason(reason) || !HttpClientError.isHttpClientError(reason.error)) {
+      continue;
+    }
+    const classification = Match.value(reason.error.reason).pipe(
+      Match.tag('TransportError', ({ cause }) => Option.some(classifyCustomerPageTransportFailure(cause))),
+      Match.tag('StatusCodeError', ({ response }) =>
+        response.status === 503
+          ? Option.some<CustomerPagePostFailure>('received_http_503')
+          : Option.none<CustomerPagePostFailure>(),
+      ),
+      Match.orElse(() => Option.none<CustomerPagePostFailure>()),
+    );
+    if (Option.isSome(classification)) {
+      page.postFailures = Match.value(classification.value).pipe(
+        Match.when('native_effect_header_deadline', () => ({
+          ...page.postFailures,
+          native_effect_header_deadline: page.postFailures.native_effect_header_deadline + 1,
+        })),
+        Match.when('native_undici_header_deadline', () => ({
+          ...page.postFailures,
+          native_undici_header_deadline: page.postFailures.native_undici_header_deadline + 1,
+        })),
+        Match.when('received_http_503', () => ({
+          ...page.postFailures,
+          received_http_503: page.postFailures.received_http_503 + 1,
+        })),
+        Match.when('other_transport_failure', () => ({
+          ...page.postFailures,
+          other_transport_failure: page.postFailures.other_transport_failure + 1,
+        })),
+        Match.exhaustive,
+      );
+      return;
+    }
+  }
+};
 
 // Weak keys do not retain spans; concurrent pages never share an observation.
 const parentCustomerPageObservation = (
@@ -194,6 +269,25 @@ const makeCustomerPageSpanTracer = (clock: Clock.Clock) => {
   const observations = new WeakMap<Tracer.AnySpan, CustomerPageSpanObservation>();
   return Tracer.make({
     span(options) {
+      if (options.name === 'POST') {
+        const span = new Tracer.NativeSpan(options);
+        const observation = parentCustomerPageObservation(observations, options.parent);
+        if (Option.isNone(observation) || observation.value.closed) {
+          return span;
+        }
+        const page = observation.value;
+        const end = span.end.bind(span);
+        span.end = (endTime, exit) => {
+          if (Match.value(span.status).pipe(Match.tagsExhaustive({ Ended: () => true, Started: () => false }))) {
+            return;
+          }
+          end(endTime, exit);
+          if (!page.closed && Exit.isFailure(exit)) {
+            recordCustomerPagePostFailure(page, exit.cause);
+          }
+        };
+        return span;
+      }
       if (!Schema.is(ShellNativeCustomerPageSpanNameSchema)(options.name)) {
         return new Tracer.NativeSpan(options);
       }
@@ -232,6 +326,7 @@ const makeCustomerPageSpanTracer = (clock: Clock.Clock) => {
             metrics: page.metrics,
             outcome,
             ownerInternalsCaptured: false,
+            postFailures: page.postFailures,
           } satisfies typeof ShellNativeCustomerPageSpansEventSchema.Type;
           const encoded = Schema.encodeResult(Schema.fromJsonString(ShellNativeCustomerPageSpansEventSchema))(event);
           if (Result.isSuccess(encoded)) {

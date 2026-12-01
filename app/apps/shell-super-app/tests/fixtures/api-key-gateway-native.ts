@@ -161,6 +161,12 @@ export const ShellNativeCustomerPageSpanNameSchema = Schema.Literals([
   'GatewayIssuer.issue',
   'ModuleApi.dispatchRequest',
 ]);
+export const ShellNativeCustomerPagePostFailuresSchema = Schema.Struct({
+  native_effect_header_deadline: customerPageSpanCount,
+  native_undici_header_deadline: customerPageSpanCount,
+  other_transport_failure: customerPageSpanCount,
+  received_http_503: customerPageSpanCount,
+});
 export const ShellNativeCustomerPageSpansEventSchema = Schema.TaggedStruct('customer-page-spans', {
   capture: Schema.Literal('shell-process-descendants'),
   durationKind: Schema.Literal('inclusive'),
@@ -174,6 +180,7 @@ export const ShellNativeCustomerPageSpansEventSchema = Schema.TaggedStruct('cust
   }),
   outcome: Schema.Literals(['success', 'failure', 'interrupted']),
   ownerInternalsCaptured: Schema.Literal(false),
+  postFailures: ShellNativeCustomerPagePostFailuresSchema,
 });
 const shellNativeStderrEventSchema = Schema.Union([
   ShellNativeStartupEventSchema,
