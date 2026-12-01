@@ -1,4 +1,4 @@
-import { Effect, Match, Result, Schema } from 'effect';
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Match, Option, Result, Schema, Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   RetrievalAuthoritySnapshotSchema,
@@ -18,13 +18,18 @@ import type {
   RetrievalRequest,
   UnparsedRetrievalInput,
 } from '../../src/search/retrieval/contracts.ts';
-import { mergeRetrievalCandidates, applyRetrievalRerank } from '../../src/search/retrieval/merge.ts';
+import {
+  mergeRetrievalCandidates,
+  applyRetrievalRerank,
+  readAuthorizedRetrievalGroups,
+} from '../../src/search/retrieval/merge.ts';
 import type { RetrievalMergeOutcome } from '../../src/search/retrieval/merge.ts';
 import { readRetrievalAuthority } from '../../src/search/retrieval/authority.ts';
 import { CoreRetrievalCurrentAuthorityRead } from '../../src/search/retrieval/current-authority-read.ts';
 import { resolveRetrievalReadiness } from '../../src/search/retrieval/ports.ts';
 import type { RetrievalCapabilities } from '../../src/search/retrieval/ports.ts';
 import { RetrievalSessionLive } from '../../src/search/retrieval/session-live.ts';
+import { RetrievalSession } from '../../src/search/retrieval/session-internal.ts';
 import { RetrievalBoundaryError } from '../../src/search/retrieval/errors.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 
@@ -45,6 +50,7 @@ const ref = (id: string, moduleId = 'test.owner') => ({
   resourceType: `${moduleId}.record`,
   tenantId,
 });
+
 const sourceBasis = (id: string) => ({
   field: 'public-description',
   locale: 'cs-CZ',
@@ -743,6 +749,77 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
     }),
   );
 
+  suite.effect('publishes deeply immutable proof paths and independent authorized ranking snapshots', () =>
+    Effect.gen(function* immutableRetrievalPublication() {
+      const input = request({
+        hardPredicates: [{ id: 'identity', kind: 'identity', ownerModuleId: 'test.owner', ref: ref('item') }],
+      });
+      const exact = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
+        attributedRef: ref('item'),
+        basis: sourceBasis('item'),
+        codeKind: 'sku',
+        kind: 'current-exact-code',
+        locator: {
+          kind: 'document-page',
+          page: 1,
+          region: { coordinateSystem: 'normalized', height: 0.5, width: 0.5, x: 0, y: 0 },
+        },
+      });
+      const item = candidate('item', [exact, evidence('item', 'direct')]);
+      const output = ready(yield* merge([item], input));
+      const hit = output.groups[0]?.hits[0];
+      const path = hit?.paths[0];
+      if (hit === undefined || path === undefined) {
+        throw new Error('Expected authorized proof path');
+      }
+      const before = structuredClone(output.groups);
+      expect(Reflect.set(hit.ref, 'resourceId', 'forged')).toBe(false);
+      expect(Reflect.set(path, 'membership', 'semantic')).toBe(false);
+      expect(Reflect.set(path.coherentSubject, 'resourceId', 'forged')).toBe(false);
+      expect(Reflect.set(path.satisfiedPredicates, 'length', 0)).toBe(false);
+      const [predicate] = path.satisfiedPredicates;
+      if (predicate?.kind !== 'identity') {
+        throw new Error('Expected identity predicate');
+      }
+      expect(Reflect.set(predicate, 'id', 'forged')).toBe(false);
+      expect(Reflect.set(predicate.ref, 'resourceId', 'forged')).toBe(false);
+      for (const proof of [...hit.evidence, ...path.evidence]) {
+        expect(Reflect.set(proof, 'kind', 'semantic')).toBe(false);
+        expect(Reflect.set(proof.basis, 'revision', 'forged')).toBe(false);
+        expect(Reflect.set(proof.basis.ref, 'resourceId', 'forged')).toBe(false);
+        expect(Reflect.set(proof.locator, 'kind', 'entity')).toBe(false);
+        if (proof.kind === 'lexical') {
+          expect(Reflect.set(proof.slots, '0', 'forged')).toBe(false);
+        }
+        if (proof.kind === 'current-exact-code') {
+          expect(Reflect.set(proof.attributedRef, 'resourceId', 'forged')).toBe(false);
+          if (proof.locator.kind === 'document-page' && proof.locator.region !== undefined) {
+            expect(Reflect.set(proof.locator.region, 'x', 0.2)).toBe(false);
+          }
+        }
+      }
+      const authorized = yield* readAuthorizedRetrievalGroups(output.groups);
+      if (Option.isNone(authorized)) {
+        throw new Error('Expected authorized model evidence');
+      }
+      expect(authorized.value).toEqual(before);
+      expect(authorized.value).not.toBe(output.groups);
+      const modelHit = authorized.value[0]?.hits[0];
+      if (modelHit === undefined) {
+        throw new Error('Expected model evidence');
+      }
+      const [modelEvidence] = modelHit.evidence;
+      expect(Reflect.set(modelEvidence.basis.ref, 'resourceId', 'forged')).toBe(false);
+      expect(Option.isNone(yield* readAuthorizedRetrievalGroups(authorized.value))).toBe(true);
+      const reranked = yield* applyRetrievalRerank({ groups: output.groups, orders: [], policies: [] });
+      expect(reranked.kind).toBe('ready');
+      if (reranked.kind !== 'ready') {
+        throw new Error('Expected authorized reranked groups');
+      }
+      expect(reranked.groups).toEqual(before);
+    }),
+  );
+
   suite.effect('does not interpret malformed or contradictory readiness data as provider availability', () =>
     Effect.gen(function* exerciseRetrievalCase22() {
       for (const capabilities of [
@@ -880,3 +957,98 @@ it.layer(RetrievalSessionLive)('shared Core retrieval', (suite) => {
       }),
   );
 });
+
+it.effect('permanently closes a retained contextual retrieval session without repopulating its registry', () =>
+  Effect.gen(function* closeRetainedRetrievalSession() {
+    const lifetime = yield* Scope.fork(yield* Effect.scope);
+    const services = yield* Layer.buildWithScope(RetrievalSessionLive, lifetime);
+    const session = Context.get(services, RetrievalSession);
+    const item = candidate('item', [evidence('item', 'semantic')]);
+    const input = { batches: [batch([item])], request: request() };
+    const current = authority([item]);
+    const token = yield* session.issueAuthority(input, current);
+    const output = ready(
+      yield* mergeRetrievalCandidates({ ...input, authority: token, policies: [] }).pipe(
+        Effect.provideService(RetrievalSession, session),
+      ),
+    );
+    const spare = yield* session.issueAuthority(input, current);
+    yield* Scope.close(lifetime, Exit.void);
+    expect(Option.isNone(yield* session.consumeAuthority(spare, input))).toBe(true);
+    expect(Option.isNone(yield* session.readRanking(output.groups))).toBe(true);
+    const issuance = yield* Effect.flip(session.issueAuthority(input, current));
+    expect(issuance).toBeInstanceOf(RetrievalBoundaryError);
+    expect(issuance.stage).toBe('scope');
+    expect(yield* Effect.flip(session.rememberRanking(output.groups, []))).toBeInstanceOf(RetrievalBoundaryError);
+    let ownerReads = 0;
+    const afterClose = yield* Effect.flip(
+      readRetrievalAuthority(scope, input).pipe(
+        Effect.provideService(RetrievalSession, session),
+        Effect.provideService(CoreRetrievalCurrentAuthorityRead, {
+          readCurrentAuthority: () =>
+            Effect.sync(() => {
+              ownerReads += 1;
+              return current;
+            }),
+        }),
+      ),
+    );
+    expect(afterClose).toBeInstanceOf(RetrievalBoundaryError);
+    expect(ownerReads).toBe(0);
+    expect(Option.isNone(yield* session.readRanking(output.groups))).toBe(true);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('interrupts an in-flight Current read when its retrieval session Scope closes', () =>
+  Effect.gen(function* cancelScopedRetrievalRead() {
+    const lifetime = yield* Scope.fork(yield* Effect.scope);
+    const services = yield* Layer.buildWithScope(RetrievalSessionLive, lifetime);
+    const session = Context.get(services, RetrievalSession);
+    const entered = yield* Deferred.make<true>();
+    let interrupted = false;
+    const pending = yield* Effect.forkChild(
+      Effect.exit(
+        readRetrievalAuthority(scope, { batches: [], request: request() }).pipe(
+          Effect.provideService(RetrievalSession, session),
+          Effect.provideService(CoreRetrievalCurrentAuthorityRead, {
+            readCurrentAuthority: () =>
+              Deferred.succeed(entered, true).pipe(
+                Effect.andThen(Effect.never),
+                Effect.onInterrupt(() =>
+                  Effect.sync(() => {
+                    interrupted = true;
+                  }),
+                ),
+              ),
+          }),
+        ),
+      ),
+    );
+    yield* Deferred.await(entered);
+    yield* Scope.close(lifetime, Exit.void);
+    const outcome = yield* Fiber.join(pending);
+    expect(Exit.isFailure(outcome)).toBe(true);
+    expect(interrupted).toBe(true);
+    expect(
+      yield* Effect.flip(session.issueAuthority({ batches: [], request: request() }, authority([]))),
+    ).toBeInstanceOf(RetrievalBoundaryError);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('rejects a late Current answer if the owner closes the retrieval Scope before returning it', () =>
+  Effect.gen(function* rejectRetrievalAnswerAfterClosure() {
+    const lifetime = yield* Scope.fork(yield* Effect.scope);
+    const services = yield* Layer.buildWithScope(RetrievalSessionLive, lifetime);
+    const session = Context.get(services, RetrievalSession);
+    const outcome = yield* Effect.exit(
+      readRetrievalAuthority(scope, { batches: [], request: request() }).pipe(
+        Effect.provideService(RetrievalSession, session),
+        Effect.provideService(CoreRetrievalCurrentAuthorityRead, {
+          readCurrentAuthority: () => Scope.close(lifetime, Exit.void).pipe(Effect.as(authority([]))),
+        }),
+      ),
+    );
+    expect(Exit.isFailure(outcome)).toBe(true);
+    expect(Option.isNone(yield* session.readRanking([]))).toBe(true);
+  }).pipe(Effect.scoped),
+);

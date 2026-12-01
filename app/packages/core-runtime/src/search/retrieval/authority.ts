@@ -4,7 +4,7 @@ import { RetrievalAuthoritySnapshotSchema } from './contracts.ts';
 import type { UnparsedRetrievalInput } from './contracts.ts';
 import { RetrievalReadInputSchema } from './data.ts';
 import { CoreRetrievalCurrentAuthorityRead } from './current-authority-read.ts';
-import { RetrievalSession } from './session-internal.ts';
+import { RetrievalSession, withinRetrievalScope } from './session-internal.ts';
 import { RetrievalBoundaryError } from './errors.ts';
 import type { VerifiedRetrievalAuthority as SessionAuthority } from './session-internal.ts';
 
@@ -36,4 +36,4 @@ export const readRetrievalAuthority = Effect.fn('RetrievalAuthority.read')(funct
   }
   const session = yield* RetrievalSession;
   return yield* session.issueAuthority(data, snapshot);
-});
+}, withinRetrievalScope);

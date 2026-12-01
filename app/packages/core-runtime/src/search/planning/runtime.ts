@@ -1,5 +1,4 @@
-import { Effect, Predicate, Ref, Schema } from 'effect';
-import type { Scope } from 'effect';
+import { Clock, Duration, Effect, Fiber, Match, Predicate, Ref, Schema, Scope } from 'effect';
 
 import {
   PlanningBudgetSchema,
@@ -55,13 +54,27 @@ const sameKeys = (left: readonly string[], right: readonly string[]) => {
   const expected = new Set(right);
   return left.length === right.length && new Set(left).size === left.length && left.every((key) => expected.has(key));
 };
-const withinDeadline = <A, E>(effect: Effect.Effect<A, E>, duration: number) =>
+const withinDeadline = <A, E>(effect: Effect.Effect<A, E>, duration: Duration.Input) =>
   effect.pipe(
     Effect.timeoutOrElse({
       duration,
       orElse: () => Effect.fail(new SearchPlanningBudgetExceeded({ code: 'deadline' })),
     }),
   );
+const withinExecutionDeadline = Effect.fn('SearchPlanning.executionDeadline')(function* enforceExecutionDeadline<A, E>(
+  effect: Effect.Effect<A, E>,
+  deadlineNanos: bigint,
+) {
+  const remaining = deadlineNanos - (yield* Clock.monotonicTimeNanos);
+  if (remaining <= 0n) {
+    return yield* new SearchPlanningBudgetExceeded({ code: 'deadline' });
+  }
+  const value = yield* withinDeadline(effect, Duration.nanos(remaining));
+  if ((yield* Clock.monotonicTimeNanos) >= deadlineNanos) {
+    return yield* new SearchPlanningBudgetExceeded({ code: 'deadline' });
+  }
+  return value;
+});
 const decode = Effect.fn('SearchPlanning.decode')(function* decodePlanningBoundary<A, Input>(
   schema: Schema.Codec<A, unknown>,
   input: Input,
@@ -396,6 +409,7 @@ interface ExecutedStep {
   readonly result: PlanningReadResult;
 }
 interface ExecutionState {
+  readonly deadlineNanos: bigint;
   readonly preparedPlan: PreparedPlan;
   readonly spend: SpendCalls;
   readonly steps: readonly ExecutedStep[];
@@ -622,6 +636,7 @@ const executeStep = Effect.fn('SearchPlanning.executeStep')(function* executePla
 });
 const executePrepared = Effect.fn('SearchPlanning.executePrepared')(function* executePreparedPlanningPlan(
   prepared: PreparedPlan,
+  deadlineNanos: bigint,
 ): Effect.fn.Return<CompletedPlanningExecution, SearchPlanningFailure> {
   const spend = yield* makeCallAllowance(prepared.plan.budget.subqueries);
   const empty: ReadonlyMap<string, ExecutedStep> = new Map();
@@ -636,7 +651,12 @@ const executePrepared = Effect.fn('SearchPlanning.executePrepared')(function* ex
   yield* Effect.forEach(steps, (output) => authorizeOutput(output, prepared.context, resultUse, spend), {
     concurrency: 1,
   });
-  const state: ExecutionState = Object.freeze({ preparedPlan: prepared, spend, steps: Object.freeze(steps) });
+  const state: ExecutionState = Object.freeze({
+    deadlineNanos,
+    preparedPlan: prepared,
+    spend,
+    steps: Object.freeze(steps),
+  });
   const execution: SearchPlanExecution = {
     [executionState]: true,
     kind: 'read-results',
@@ -722,7 +742,30 @@ export const makeSearchPlanningRuntime = Effect.fn('SearchPlanning.makeRuntime')
 ): Effect.fn.Return<SearchPlanningRuntime, never, Scope.Scope> {
   const registry = new Map(registrations.map((read) => [read.operation, read]));
   const state = yield* Ref.make(emptyRuntimeState(false));
+  const requestScope = yield* Effect.scope;
+  const lifetime = yield* Scope.fork(requestScope);
   yield* Effect.addFinalizer(() => Ref.set(state, emptyRuntimeState(true)));
+  const ensureOpen = Effect.gen(function* checkPlanningAdmission() {
+    const scopeClosed = Match.value(requestScope.state).pipe(
+      Match.tagsExhaustive({ Closed: () => true, Empty: () => false, Open: () => false }),
+    );
+    if (scopeClosed || (yield* Ref.get(state)).closed) {
+      return yield* invalidReceipt();
+    }
+    return yield* Effect.void;
+  });
+  const inRequestScope = Effect.fn('SearchPlanning.withinScope')(function* runWithinPlanningScope<A>(
+    effect: Effect.Effect<A, SearchPlanningFailure>,
+  ) {
+    yield* ensureOpen;
+    const value = yield* Effect.acquireUseRelease(
+      Effect.forkIn(Effect.interruptible(effect), lifetime),
+      Fiber.join,
+      Fiber.interrupt,
+    );
+    yield* ensureOpen;
+    return value;
+  });
   const registrationsValid = registry.size === registrations.length && registrations.every(validReadCost);
   const validatePlan = Effect.fn('SearchPlanning.validatePlan')(function* validatePlanningPlan(
     proposal: UntrustedSearchPlan,
@@ -742,7 +785,7 @@ export const makeSearchPlanningRuntime = Effect.fn('SearchPlanning.makeRuntime')
       plans: new Map([...current.plans, [receipt, prepared]]),
     }));
     return receipt;
-  });
+  }, inRequestScope);
   const executePlan = Effect.fn('SearchPlanning.executePlan')(function* executePlanningPlan(
     receipt: ValidatedSearchPlan,
   ): Effect.fn.Return<SearchPlanExecution, SearchPlanningFailure> {
@@ -750,13 +793,14 @@ export const makeSearchPlanningRuntime = Effect.fn('SearchPlanning.makeRuntime')
     if (prepared === undefined) {
       return yield* invalidReceipt();
     }
-    const completed = yield* withinDeadline(executePrepared(prepared), prepared.plan.budget.durationMs);
+    const deadlineNanos = (yield* Clock.monotonicTimeNanos) + BigInt(prepared.plan.budget.durationMs) * 1_000_000n;
+    const completed = yield* withinExecutionDeadline(executePrepared(prepared, deadlineNanos), deadlineNanos);
     yield* recordPlanningState(state, (current) => ({
       ...current,
       executions: new Map([...current.executions, [completed.execution, completed.state]]),
     }));
     return completed.execution;
-  });
+  }, inRequestScope);
   const prepareModelInput = Effect.fn('SearchPlanning.prepareModelInput')(function* preparePlanningModelInput(
     execution: SearchPlanExecution,
   ): Effect.fn.Return<readonly PlanningModelSource[], SearchPlanningFailure> {
@@ -764,7 +808,10 @@ export const makeSearchPlanningRuntime = Effect.fn('SearchPlanning.makeRuntime')
     if (executionData === undefined) {
       return yield* invalidReceipt();
     }
-    return yield* withinDeadline(modelSources(executionData), executionData.preparedPlan.plan.budget.durationMs);
-  });
+    const sources = yield* withinExecutionDeadline(modelSources(executionData), executionData.deadlineNanos);
+    // Membership was checked before asynchronous Current authorization. Check it again at release.
+    yield* recordPlanningState(state, (current) => current);
+    return sources;
+  }, inRequestScope);
   return Object.freeze({ executePlan, prepareModelInput, validatePlan });
 });

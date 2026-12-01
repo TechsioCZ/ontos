@@ -45,6 +45,7 @@ export type PlanningMode = typeof PlanningModeSchema.Type;
 export const PlanningBudgetSchema = Schema.Struct({
   candidates: positiveInteger.check(Schema.isLessThanOrEqualTo(10_000)),
   costUnits: nonNegativeInteger.check(Schema.isLessThanOrEqualTo(1_000_000)),
+  /** One cumulative monotonic deadline from execution admission through all model-input releases. */
   durationMs: positiveInteger.check(Schema.isLessThanOrEqualTo(60_000)),
   steps: positiveInteger.check(Schema.isLessThanOrEqualTo(32)),
   subqueries: positiveInteger.check(Schema.isLessThanOrEqualTo(128)),

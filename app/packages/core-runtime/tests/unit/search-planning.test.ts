@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Schema } from 'effect';
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -252,6 +252,7 @@ const productEvidence = Effect.fn('SearchPlanningTest.evidence')(function* makeP
 /** Real Core kernel call sessions; only the remote owner boundary and transactions are stand-ins. */
 const owner = Effect.fn('SearchPlanningTest.owner')(function* makePlanningTestOwner(
   overrides: Partial<Definition> = {},
+  beforeCall: (call: CallExecutionRequest) => Effect.Effect<void> = () => Effect.void,
 ) {
   const contexts: PlanningContext[] = [];
   const queries: string[] = [];
@@ -287,6 +288,7 @@ const owner = Effect.fn('SearchPlanningTest.owner')(function* makePlanningTestOw
     call: CallExecutionRequest,
   ): Effect.fn.Return<CallOutcome<unknown>> {
     state.callRequests.push(call);
+    yield* beforeCall(call);
     if (call.name === 'authorize') {
       const input = yield* Schema.decodeUnknownEffect(EvidenceRequestSchema)(call.input).pipe(Effect.orDie);
       state.uses.push(input.use);
@@ -942,5 +944,182 @@ it.effect('revokes opaque plan and evidence handles when their request-local Sco
       SearchPlanningInvalid,
     );
     expect(fixture.state.callRequests).toHaveLength(callsBefore);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('cancels model authorization in flight when the owning planning Scope closes', () =>
+  Effect.gen(function* cancelScopedPlanningModelRead() {
+    const entered = yield* Deferred.make<true>();
+    let interrupted = false;
+    const fixture = yield* owner(
+      {},
+      Effect.fn('PlanningTest.stallModelAuthorization')(function* stallModelAuthorization(call: CallExecutionRequest) {
+        if (call.name === 'authorize') {
+          const input = yield* Schema.decodeUnknownEffect(EvidenceRequestSchema)(call.input).pipe(Effect.orDie);
+          if (input.use.kind === 'model-input') {
+            return yield* Deferred.succeed(entered, true).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  interrupted = true;
+                }),
+              ),
+            );
+          }
+        }
+        return yield* Effect.void;
+      }),
+    );
+    const lifetime = yield* Scope.fork(yield* Effect.scope);
+    const runtime = yield* makeSearchPlanningRuntime([fixture.read]).pipe(Scope.provide(lifetime));
+    const receipt = yield* validateProposal(runtime, proposal(), request());
+    const execution = yield* runtime.executePlan(receipt);
+    const pending = yield* Effect.forkChild(Effect.exit(runtime.prepareModelInput(execution)));
+    yield* Deferred.await(entered);
+    yield* Scope.close(lifetime, Exit.void);
+    expect(Exit.isFailure(yield* Fiber.join(pending))).toBe(true);
+    expect(interrupted).toBe(true);
+    const callCount = fixture.state.callRequests.length;
+    expect(yield* Effect.flip(runtime.prepareModelInput(execution))).toBeInstanceOf(SearchPlanningInvalid);
+    expect(fixture.state.callRequests).toHaveLength(callCount);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('does not publish model sources if their planning Scope closes during final Current authorization', () =>
+  Effect.gen(function* closePlanningScopeAtModelRelease() {
+    const fixture = yield* owner();
+    const lifetime = yield* Scope.fork(yield* Effect.scope);
+    const authorized = yield* Deferred.make<true>();
+    const release = yield* Deferred.make<true>();
+    const runtime = yield* makeSearchPlanningRuntime([
+      {
+        ...fixture.read,
+        authorizeEvidence: (input, spend) =>
+          fixture.read
+            .authorizeEvidence(input, spend)
+            .pipe(
+              Effect.tap(() =>
+                input.use.kind === 'model-input'
+                  ? Deferred.succeed(authorized, true).pipe(
+                      Effect.andThen(Deferred.await(release)),
+                      Effect.uninterruptible,
+                    )
+                  : Effect.void,
+              ),
+            ),
+      },
+    ]).pipe(Scope.provide(lifetime));
+    yield* Scope.addFinalizer(lifetime, Deferred.succeed(release, true));
+    const receipt = yield* validateProposal(
+      runtime,
+      proposal({
+        steps: [{ arguments: { query: 'D' }, dependsOn: [], id: 'one', limit: 1, operation: 'test.catalog.lookup' }],
+      }),
+      request(),
+    );
+    const execution = yield* runtime.executePlan(receipt);
+    const pending = yield* Effect.forkChild(Effect.exit(runtime.prepareModelInput(execution)));
+    yield* Deferred.await(authorized);
+    yield* Scope.close(lifetime, Exit.void);
+    expect(Exit.isFailure(yield* Fiber.join(pending))).toBe(true);
+    expect(yield* Effect.flip(runtime.prepareModelInput(execution))).toBeInstanceOf(SearchPlanningInvalid);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('shares one monotonic deadline between owner execution and model authorization', () =>
+  Effect.gen(function* cumulativePlanningExecutionDeadline() {
+    const sleeping = yield* Queue.unbounded<number>();
+    const fixture = yield* owner(
+      {},
+      Effect.fn('PlanningTest.slowBoundaries')(function* delayPlanningBoundary(call: CallExecutionRequest) {
+        if (call.name === 'read') {
+          yield* Queue.offer(sleeping, 400);
+          yield* Effect.sleep('400 millis');
+        } else {
+          const input = yield* Schema.decodeUnknownEffect(EvidenceRequestSchema)(call.input).pipe(Effect.orDie);
+          const duration = input.use.kind === 'model-input' ? 600 : 100;
+          yield* Queue.offer(sleeping, duration);
+          yield* Effect.sleep(duration);
+        }
+      }),
+    );
+    const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
+    const receipt = yield* validateProposal(
+      runtime,
+      proposal({
+        steps: [{ arguments: { query: 'D' }, dependsOn: [], id: 'one', limit: 1, operation: 'test.catalog.lookup' }],
+      }),
+      request(),
+    );
+    const executionFiber = yield* Effect.forkChild(runtime.executePlan(receipt));
+    for (const duration of [400, 100, 100]) {
+      expect(yield* Queue.take(sleeping)).toBe(duration);
+      yield* TestClock.adjust(duration);
+    }
+    const execution = yield* Fiber.join(executionFiber);
+    const modelFiber = yield* Effect.forkChild(Effect.flip(runtime.prepareModelInput(execution)));
+    expect(yield* Queue.take(sleeping)).toBe(600);
+    yield* TestClock.adjust('400 millis');
+    const failure = yield* Fiber.join(modelFiber);
+    expect(failure).toBeInstanceOf(SearchPlanningBudgetExceeded);
+    if (Schema.is(SearchPlanningBudgetExceeded)(failure)) {
+      expect(failure.code).toBe('deadline');
+    }
+  }).pipe(Effect.scoped),
+);
+
+it.effect('expires execution evidence without spending another call, while a reusable receipt gets a new budget', () =>
+  Effect.gen(function* independentExecutionDeadlines() {
+    const fixture = yield* owner();
+    const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
+    const receipt = yield* validateProposal(runtime, proposal(), request());
+    const first = yield* runtime.executePlan(receipt);
+    yield* TestClock.adjust('1 second');
+    const callCount = fixture.state.callRequests.length;
+    const expired = yield* Effect.flip(runtime.prepareModelInput(first));
+    expect(expired).toBeInstanceOf(SearchPlanningBudgetExceeded);
+    expect(fixture.state.callRequests).toHaveLength(callCount);
+    const second = yield* runtime.executePlan(receipt);
+    expect(second).not.toBe(first);
+    expect(yield* runtime.prepareModelInput(second)).toHaveLength(2);
+    expect(yield* Effect.flip(runtime.prepareModelInput(first))).toBeInstanceOf(SearchPlanningBudgetExceeded);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('does not renew the execution deadline at repeated model-input boundaries', () =>
+  Effect.gen(function* cumulativeModelInputDeadlines() {
+    const sleeping = yield* Queue.unbounded<true>();
+    const fixture = yield* owner(
+      {},
+      Effect.fn('PlanningTest.slowModelRead')(function* delayModelRead(call: CallExecutionRequest) {
+        if (call.name === 'authorize') {
+          const input = yield* Schema.decodeUnknownEffect(EvidenceRequestSchema)(call.input).pipe(Effect.orDie);
+          if (input.use.kind === 'model-input') {
+            yield* Queue.offer(sleeping, true);
+            yield* Effect.sleep('400 millis');
+          }
+        }
+      }),
+    );
+    const runtime = yield* makeSearchPlanningRuntime([fixture.read]);
+    const receipt = yield* validateProposal(
+      runtime,
+      proposal({
+        steps: [{ arguments: { query: 'D' }, dependsOn: [], id: 'one', limit: 1, operation: 'test.catalog.lookup' }],
+      }),
+      request(),
+    );
+    const execution = yield* runtime.executePlan(receipt);
+    for (const boundary of [1, 2]) {
+      const fiber = yield* Effect.forkChild(runtime.prepareModelInput(execution));
+      yield* Queue.take(sleeping);
+      yield* TestClock.adjust('400 millis');
+      expect(yield* Fiber.join(fiber)).toHaveLength(1);
+      expect(fixture.state.uses.filter(({ kind }) => kind === 'model-input')).toHaveLength(boundary);
+    }
+    const expired = yield* Effect.forkChild(Effect.flip(runtime.prepareModelInput(execution)));
+    yield* Queue.take(sleeping);
+    yield* TestClock.adjust('200 millis');
+    expect(yield* Fiber.join(expired)).toBeInstanceOf(SearchPlanningBudgetExceeded);
   }).pipe(Effect.scoped),
 );

@@ -20,7 +20,7 @@ import type {
   UnparsedRetrievalInput,
   RetrievalMergedHitSchema,
 } from './contracts.ts';
-import { consumeRetrievalAuthority, RetrievalSession } from './session-internal.ts';
+import { consumeRetrievalAuthority, RetrievalSession, withinRetrievalScope } from './session-internal.ts';
 import {
   coherentReadKey,
   compareRef,
@@ -335,7 +335,7 @@ export const mergeRetrievalCandidates = Effect.fn('Retrieval.merge')(function* p
   const session = yield* RetrievalSession;
   const groups = yield* session.rememberRanking(baseGroups(data, resultPaths(matches, data.request)), data.policies);
   return { coverage: 'limited-candidates', groups, kind: 'ready' } satisfies RetrievalMergeOutcome;
-});
+}, withinRetrievalScope);
 
 export type RetrievalRerankOutcome =
   | { readonly groups: readonly RankedRetrievalGroup[]; readonly kind: 'ready' }
@@ -393,9 +393,9 @@ export const readAuthorizedRetrievalGroups = Effect.fn('RetrievalRanking.read')(
   const ranking = yield* session.readRanking(identity);
   return ranking.pipe(
     Option.filter((issued) => sameGroups(issued.groups, groups)),
-    Option.map((issued) => structuredClone(issued.groups)),
+    Option.map((issued) => issued.groups),
   );
-});
+}, withinRetrievalScope);
 
 export const applyRetrievalRerank = Effect.fn('Retrieval.rerank')(function* performCandidateRerank(
   input: UnparsedRetrievalInput,
@@ -431,4 +431,4 @@ export const applyRetrievalRerank = Effect.fn('Retrieval.rerank')(function* perf
     groups: yield* session.rememberRanking(output, ranking.value.policies),
     kind: 'ready',
   } satisfies RetrievalRerankOutcome;
-});
+}, withinRetrievalScope);
