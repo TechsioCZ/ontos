@@ -547,10 +547,29 @@ catalog accepts the Commerce portal namespace for it.
 
 ### Own Consent
 
-_Implemented in the owners; the edge publishes no Consent route yet._ A storefront customer views and
+_Implemented_, owners and edge. A storefront customer views and
 withdraws their own Consent. There is no grant path, no B2B Consent and no Consent for a customer who
 did not sign in through a storefront. The wider `privacy.core.consent-self-service` Action stays
 without an authority in production.
+
+The edge publishes two Retail routes (`B2C`), each one Privacy call as the customer with audience
+`privacy` (`api/ingress/retail-consent-owner.ts`):
+
+| Route                                                    | Route key                 | Privacy operation      |
+| -------------------------------------------------------- | ------------------------- | ---------------------- |
+| `GET retail-profiles/{profileId}/consents[?scopeRef=..]` | `retail-consents.list`    | own Consent Read       |
+| `POST retail-profiles/{profileId}/consents/withdrawal`   | `retail-consent.withdraw` | own Consent withdrawal |
+
+`scopeRef` may repeat, at most 20 times. The withdrawal takes `Idempotency-Key` and
+`{ scopeRef, expectedDecisionId }`. Public refusals are `PROFILE_ACCESS_DENIED` (read) and
+`ACTION_PERMISSION_DENIED` (change) for 403, `CONSENT_UPDATE_REJECTED`, and for an unreadable
+authority `CUSTOMER_DATA_UNAVAILABLE` or `ACTION_SERVICE_UNAVAILABLE`. The same key and body answer
+the first reply again. The local deadline of the withdrawal is 30 s, since four relays happen inside
+it; one composed measurement on a loaded developer machine took 0.8 s through the edge.
+
+The composed proof is `apps/shell-super-app/tests/integration/commerce-storefront-consent.test.ts`.
+Production Privacy mounts no Notice delivery or presentation authority, so a deployment cannot yet
+record the proven Notice provision a granted decision needs; the proof writes that one row itself.
 
 | Privacy operation                          | Run-mode capability                 | Request                                             | Answer                              |
 | ------------------------------------------ | ----------------------------------- | --------------------------------------------------- | ----------------------------------- |

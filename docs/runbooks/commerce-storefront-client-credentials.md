@@ -506,7 +506,11 @@ Removing a `delegation-revalidate` grant (a deployment change) turns the delegat
 
 Needed for a customer to view and withdraw their own Consent. Beside steps 1 to 4:
 
+- the storefront's own `gateway-context` entry with `"targetAudience": "privacy"` (step 4);
 - both `delegation-revalidate` entries of step 2, `commerce-customer-context` and `party-registry`;
+- the route limit keys `retail-consents.list` and `retail-consent.withdraw` in
+  `ONTOS_STOREFRONT_ROUTE_LIMITS`, **before or with** the release. The withdrawal needs a longer
+  deadline than a route with one owner call; the local value is 30000;
 - Privacy's module credential (`ONTOS_GATEWAY_MODULE_API_KEY`) and Shell gateway URL, which it already
   uses for Party reads, and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`, updated every release;
 - `privacy.core`, `commerce.customer-context` and `party.registry` active for the Tenant;
