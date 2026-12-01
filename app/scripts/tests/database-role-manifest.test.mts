@@ -43,6 +43,7 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     return;
   }
   expect(entry.tableGrantExceptions?.map(({ privileges, table }) => ({ privileges, table }))).toEqual([
+    { privileges: ['select', 'insert'], table: 'core.search_projection_invalidations' },
     { privileges: [], table: 'core.source_execution_fences' },
     { privileges: [], table: 'core.source_execution_gate_actions' },
     { privileges: [], table: 'core.source_execution_gates' },

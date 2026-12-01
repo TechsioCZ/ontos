@@ -231,7 +231,7 @@ export const PARTY_REGISTRY_WORKER_DATABASE_GRANTS: DatabaseRoleGrants = {
       table: 'core.search_projection_invalidations',
       privileges: ['select', 'insert'],
       reason:
-        'Append-only Search invalidation receipts prevent delayed Party projection work from clearing newer fences',
+        'Core search/persistence.invalidateTransaction reads and appends Party projection invalidation receipts; tenant session scope plus Party source and writer RLS apply, with no UPDATE or DELETE',
     },
     ...PARTY_REGISTRY_WORKER_PARTY_TABLES.map((table) => ({
       table,
@@ -322,8 +322,9 @@ export const PARTY_REGISTRY_WORKER_DATABASE_GRANTS: DatabaseRoleGrants = {
   acceptedFindings: [
     {
       code: 'runtime_role_can_forge_trusted_context',
-      objects: [...PARTY_REGISTRY_WORKER_PARTY_TABLES, ...WORKER_SEARCH_TABLES],
-      reason: 'Outbox worker excluded from the trusted path: no issuer artifact; multi-tenant by design',
+      objects: [...PARTY_REGISTRY_WORKER_PARTY_TABLES, ...WORKER_SEARCH_TABLES, 'core.search_projection_invalidations'],
+      reason:
+        'Outbox worker excluded from the trusted path: no issuer artifact; multi-tenant by design. Search invalidation receipts retain the same tenant session scope and require both Party source and writer; SELECT and INSERT only',
     },
   ],
 };

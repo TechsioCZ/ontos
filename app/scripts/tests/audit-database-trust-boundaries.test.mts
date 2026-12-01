@@ -1,6 +1,7 @@
 import { Cause, Option, Redacted, Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { PARTY_REGISTRY_WORKER_DATABASE_GRANTS } from '../../verticals/party-registry/src/db/database-grants.ts';
 import { hasTrustedContextValue } from '../database-trust-audit/collect-snapshot.mts';
 import {
   assertDatabaseSessionIdentities,
@@ -1393,6 +1394,118 @@ it("accepts the outbox worker's declared session-setting forge finding", () => {
   expect(report.unacceptedFindings).toEqual([]);
   expect(findingObjects({ findings: report.acceptedFindings })).toEqual([
     'runtime_role_can_forge_trusted_context:party.parties',
+  ]);
+});
+
+const invalidationTable = 'core.search_projection_invalidations';
+const workerInvalidationSnapshot: DatabaseTrustBoundarySnapshot = {
+  ...partySnapshot,
+  columnPrivileges: [],
+  policies: (['select', 'insert'] as const).map((command) => ({
+    command,
+    policy: `core_search_invalidations_party_registry_worker_${command}`,
+    readsSessionSetting: true,
+    readsTrustedScope: false,
+    schema: 'core',
+    table: 'search_projection_invalidations',
+  })),
+  roleSettings: [],
+  routines: [],
+  runtimeRole: workerRole,
+  schemas: [{ create: false, owner: 'ontos_admin', schema: 'core', usage: true }],
+  tables: [
+    {
+      ...partySnapshot.tables[0],
+      privileges: { ...noDml, insert: true, select: true },
+      schema: 'core',
+      table: 'search_projection_invalidations',
+      tableGrants: { ...noTableGrants, insert: true, select: true },
+    },
+  ],
+  trustedContext: closedTrustedContext,
+};
+
+const workerInvalidationReport = (
+  overrides: Partial<DatabaseTrustBoundarySnapshot> = {},
+): DatabaseIdentityTrustReport =>
+  onlyIdentity(
+    auditIdentities(
+      [
+        {
+          identityId: 'party_registry_worker',
+          scopeAuthority: 'session_setting',
+          snapshot: { ...workerInvalidationSnapshot, ...overrides },
+        },
+      ],
+      {
+        manifest: [
+          {
+            grants: {
+              ...PARTY_REGISTRY_WORKER_DATABASE_GRANTS,
+              schemas: ['core'],
+              tables: PARTY_REGISTRY_WORKER_DATABASE_GRANTS.tables.filter(({ table }) => table === invalidationTable),
+            },
+            identity: { id: 'party_registry_worker', role: workerRole },
+            kind: 'explicit',
+            roleSettings: [],
+          },
+        ],
+      },
+    ),
+  );
+
+it('accepts the declared append-only Party invalidation sink without hiding its session-scope finding', () => {
+  const report = workerInvalidationReport();
+
+  expect(report.unacceptedFindings).toEqual([]);
+  expect(findingObjects({ findings: report.acceptedFindings })).toEqual([
+    `runtime_role_can_forge_trusted_context:${invalidationTable}`,
+  ]);
+  expect(
+    PARTY_REGISTRY_WORKER_DATABASE_GRANTS.tables.find(({ table }) => table === invalidationTable)?.privileges,
+  ).toEqual(['select', 'insert']);
+});
+
+it('still rejects UPDATE and DELETE authority on accepted Party invalidation receipts', () => {
+  const report = workerInvalidationReport({
+    tables: workerInvalidationSnapshot.tables.map((table) => ({
+      ...table,
+      privileges: { ...table.privileges, delete: true, update: true },
+      tableGrants: { ...table.tableGrants, delete: true, update: true },
+    })),
+  });
+
+  expect(findingObjects({ findings: report.acceptedFindings })).toEqual([
+    `runtime_role_can_forge_trusted_context:${invalidationTable}`,
+  ]);
+  expect(findingObjects({ findings: report.unacceptedFindings })).toEqual([
+    `runtime_role_privilege_outside_manifest:${invalidationTable}`,
+  ]);
+});
+
+it('does not accept an additional session-scoped sink alongside Party invalidation receipts', () => {
+  const report = workerInvalidationReport({
+    policies: [
+      ...workerInvalidationSnapshot.policies,
+      {
+        command: 'select',
+        policy: 'other_sink_tenant_select',
+        readsSessionSetting: true,
+        readsTrustedScope: false,
+        schema: 'core',
+        table: 'other_sink',
+      },
+    ],
+    tables: [
+      ...workerInvalidationSnapshot.tables,
+      ...workerInvalidationSnapshot.tables.map((table) => ({ ...table, table: 'other_sink' })),
+    ],
+  });
+
+  expect(report.acceptedFindings).toEqual([]);
+  expect(findingObjects({ findings: report.unacceptedFindings })).toEqual([
+    `runtime_role_can_forge_trusted_context:core.other_sink,${invalidationTable}`,
+    'runtime_role_privilege_outside_manifest:core.other_sink',
   ]);
 });
 
