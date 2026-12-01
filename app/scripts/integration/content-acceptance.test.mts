@@ -409,7 +409,7 @@ const storefrontSelectionSetAndReadBack = Effect.gen(function* setAndReadBack() 
   const listed = yield* j.read('editor', 'content-selection-list', { target: storefrontTarget() });
   expect(listed.status, listed.text).toBe(200);
   expect(listed.body).toMatchObject({
-    selections: [{ choice: 'VARIANT', target: storefrontTarget(), useKey: STOREFRONT_USE, variantId: own.variantId }],
+    selections: [{ choice: 'VARIANT', target: storefrontTarget(), use: storefrontUse, variantId: own.variantId }],
   });
   expect(yield* j.shownText(STOREFRONT_USE)).toMatchObject({ variantRef: j.variantRef(common.variantId) });
 
