@@ -712,9 +712,22 @@ it.layer(NodeCrypto.layer, {
         context,
       );
       const decodedQuery = yield* Schema.decodeUnknownEffect(CoreSearchQuerySchema)(query);
-      yield* admin.unsafe("update core.search_index_entries set facets_json = '{}'::jsonb where tenant_id = $1", [
-        unit.tenantId,
-      ]);
+      const candidates = yield* store.queryCandidates(decodedQuery, scope);
+      expect(candidates.map(({ ref }) => ref.resourceId)).toEqual(['item-1']);
+      // Remove a required decoder field, not archived or normalizedText: corrupt rows must
+      // still match the unchanged SQL predicates to exercise the typed storage boundary.
+      const corruptedPayload = yield* admin.unsafe<{
+        archived: boolean;
+        hasSchemaVersion: boolean;
+        resourceId: string;
+      }>(
+        `update core.search_index_entries set facets_json = facets_json - 'schemaVersion'
+         where tenant_id = $1 and source_resource_id = $2
+         returning (facets_json->>'archived')::boolean as archived,
+           facets_json ? 'schemaVersion' as "hasSchemaVersion", source_resource_id as "resourceId"`,
+        [unit.tenantId, 'item-1'],
+      );
+      expect(corruptedPayload).toEqual([{ archived: false, hasSchemaVersion: false, resourceId: 'item-1' }]);
       const payloadFailure = yield* Effect.flip(store.queryCandidates(decodedQuery, scope));
       expect(Predicate.isTagged(payloadFailure, 'CoreSearchProjectionUnavailable')).toBe(true);
       // Restore valid payload through a newer technical version, then corrupt a non-JSON row field.
@@ -738,10 +751,14 @@ it.layer(NodeCrypto.layer, {
         },
         context,
       );
-      yield* admin.unsafe('update core.search_index_entries set title = $1 where tenant_id = $2', [
-        'x'.repeat(301),
-        unit.tenantId,
-      ]);
+      const restored = yield* store.queryCandidates(decodedQuery, scope);
+      expect(restored.map(({ ref }) => ref.resourceId)).toEqual(['item-1']);
+      const corruptedRow = yield* admin.unsafe<{ resourceId: string; titleLength: number }>(
+        `update core.search_index_entries set title = $1 where tenant_id = $2 and source_resource_id = $3
+         returning source_resource_id as "resourceId", length(title) as "titleLength"`,
+        ['x'.repeat(301), unit.tenantId, 'item-1'],
+      );
+      expect(corruptedRow).toEqual([{ resourceId: 'item-1', titleLength: 301 }]);
       const rowFailure = yield* Effect.flip(store.queryCandidates(decodedQuery, scope));
       expect(Predicate.isTagged(rowFailure, 'CoreSearchProjectionUnavailable')).toBe(true);
     }),
