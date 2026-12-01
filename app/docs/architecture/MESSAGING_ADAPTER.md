@@ -5,11 +5,13 @@ transport does and does not do, and the gaps that later D22 issues (#1598) close
 shared package is fixed by [ADR-0022](../../../docs/adr/0022-optional-provider-neutral-email-delivery.md);
 domain terms are in [the Communications context](../../../docs/contexts/communications/CONTEXT.md).
 
-**No production Communications message reaches a provider today.** The email transport and the
-[Messaging Adapter](#the-messaging-adapter-1638-1641-1643-1649-1650) exist, and the production worker
-composes neither (#1619). **No provider callback can reach OntOS today:** the program that receives one
-exists and [no route calls it](#provider-callbacks-1651-1652-1653-1655). Nothing here is evidence of
-provider delivery.
+**No production Communications message reaches a provider today.** The production worker composes the
+[Messaging Adapter](#the-messaging-adapter-1638-1641-1643-1649-1650) and
+[declares its owner calls](#composition-and-workload-authority-1618-1619-1622), but no deployment has
+provider values, an integration principal's workload binding, a confirmed Privacy value or approved
+copy. **No provider callback can reach OntOS today:** the program that receives one exists and
+[no route calls it](#provider-callbacks-1651-1652-1653-1655). Nothing here is evidence of provider
+delivery.
 
 ## The shared transport (#1613)
 
@@ -80,13 +82,8 @@ Proof: `packages/email-delivery/tests/unit`, and for redirects through the real 
     idempotency key and without Communications.
   - `COMMUNICATIONS`: Auth hands them to Communications, which submits nothing today
     (`api/portal-auth/provider/communications-email-delivery.ts`).
-- The Messaging Adapter submits through it. Communications' own sources import it for types only. The
-  production composition of Communications asks Portal Auth's
-  protected release, and its handoff is `unavailableMessageHandoffLayer`, which answers
-  `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`
-  (`verticals/communications/src/composition/owner-ports.ts`). Communications declares no registered
-  workload call for the release yet (#1618), so the Shell admits none and a message stops in
-  preparation.
+- The Messaging Adapter submits through it, and the Communications worker composes the adapter.
+  Communications' own sources import the transport for types only.
 - Lean Core, staff Auth and the Shell neither depend on nor import the package
   (`scripts/tests/communications-core-absence.test.mts`).
 
@@ -325,7 +322,8 @@ and the email transport, and has no database, owner call, queue, ledger or retry
 `verticals/communications/src/integrations/resend/resend-submission.service.ts` builds
 `resendMessageHandoffLayerFrom()` from the variables and the host's `HttpClient`. It reads the
 environment itself and keeps empty values, which Effect's default provider would take for unset ones.
-**No production process composes it** and no deployment declares the variables yet (#1619).
+The worker host composes it (`composition/owner-ports.ts`), and the deployment declares the sender and
+digest key variables on the Communications services.
 
 ### Configuration (#1638)
 
@@ -419,6 +417,56 @@ Proof, with fictional configuration and doubles for the provider's HTTP side (no
 Resend): `packages/messaging-adapter/tests/unit`, and on native PostgreSQL
 `verticals/communications/tests/integration/messaging-adapter-submission.test.ts` and
 `protected-evidence-canary.test.ts`.
+
+## Composition and workload authority (#1618, #1619, #1622)
+
+Communications asks each input of its public owner. The Shell issues a call only for a registered call
+the module's manifest declares (`src/registered-workload-calls.ts`), and each owner checks the caller
+itself.
+
+| Input                                    | Owner                     | Asked                                | Refusal                        | Owner unavailable                |
+| ---------------------------------------- | ------------------------- | ------------------------------------ | ------------------------------ | -------------------------------- |
+| Pinned revision and language             | Communications            | own store, at preparation            | proven stop                    | delivery redelivered             |
+| Source state and original recipient mask | Portal Auth assessment    | intake and pre-handoff               | proven stop with Auth's reason | unproven stop, redelivered       |
+| Original address and owner slot          | Portal Auth release       | pre-handoff worker only, per attempt | proven stop with Auth's reason | `PROTECTED_RELEASE_UNAVAILABLE`  |
+| Processing eligibility                   | Privacy pre-verification  | intake and pre-handoff               | stop with Privacy's outcome    | unproven stop, redelivered       |
+| Document link                            | document owner (none yet) | pre-handoff                          | proven stop                    | unproven stop, redelivered       |
+| Provider submission                      | Messaging Adapter         | after the attempt's one call permit  | provider evidence              | `NOT_ATTEMPTED` or `UNAVAILABLE` |
+
+**The handoff relay.** The Shell issues no owner call from a system-run invocation, and the intake
+Action runs as the source worker's system principal. So `message-intent-prepared` is consumed by
+`request-message-handoff`, which presents the tenant's integration key to
+`communications.core.relay-message-handoff`. The Action accepts only a pending intent of that request
+with no attempt, stop or recovery record (`handoff_not_first` completes the delivery;
+`handoff_intent_unknown`, an intent this tenant has not, fails it), copies the intent's Legal Entity and
+queues `message-handoff-requested` for the pre-handoff worker. It calls no owner and no transport, so it
+is no second send path. Its principal can pass Core's gate of the owner Reads with its own key, and the
+module may act for it; every owner handler refuses both.
+
+The reconcile worker has no registered call: a continuation from reconciliation reaches no owner and
+sends nothing.
+
+**Ingest (#1622).** `integrations/resend/resend-evidence-ingest.ts` is the one client of the ingest
+Action: it takes the ingest key of the route a verified callback came on, buys a Shell assertion and
+calls the public Action, as [Handover and answer](#handover-and-answer-1655) describes. The key alone
+decides the tenant. Nothing calls it in production: the provider callback is not mounted.
+
+**Not available in production.** Core has no supported writer of an integration principal's workload
+binding, and an integration key cannot select a Legal Entity, so the relay, the Portal Auth relay and
+ingest cannot be enrolled and company-scoped intents have no originator.
+[Operator steps](./DEPLOYMENT.md#module-credentials-and-bindings).
+
+Proof, none of it provider or Shell-HTTP evidence:
+
+- Shell issuance and every receiving Read from the modules' own contracts, with seeded integration
+  bindings: `scripts/integration/communications-owner-admission.test.mts`.
+- The relay: `tests/integration/message-handoff-relay.test.ts`,
+  `tests/unit/handoff-relay-transport.test.ts` and `tests/unit/message-handoff-relay-access.test.ts` in
+  `verticals/communications`.
+- One composed owner path to one provider request, with a labelled provider double and fictional copy
+  and Privacy policies: `scripts/integration/auth-communications-adapter.test.mts`.
+- Ingest over HTTP, with a double of the Shell's API key exchange:
+  `verticals/communications/tests/integration/production-http-authorization.test.ts`.
 
 ## Provider callbacks (#1651, #1652, #1653, #1655)
 
@@ -764,7 +812,8 @@ Proof, with doubles for the provider (none of it is provider evidence):
 
 What is not proven or not closed:
 
-- The adapter is not composed into production (#1619), so no production message is submitted.
+- No production message is submitted: the composed adapter has no provider values and the owner calls
+  before it have no production identities.
 - Communications continues an intent whose attempts provably submitted nothing without any approved
   recovery rule (`verticals/communications/src/domain/recovery/retry-eligibility.ts`), and since #1634 a
   broken configuration also triggers that continuation by itself. The #1616 specification names such a
@@ -817,10 +866,9 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 
 | Gap                                                                                                                                                                                                                                                          | Issue                         |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
-| Production composes the unavailable handoff: the adapter is not wired and the deployment declares none of its variables                                                                                                                                      | #1619                         |
+| Core has no supported writer of an integration principal's workload binding: the relay, the Portal Auth relay and ingest cannot be enrolled in production                                                                                                    | Core owner                    |
+| An integration key cannot select a Legal Entity, so a company-scoped intent has no originator for its owner calls                                                                                                                                            | Product owner                 |
 | The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                                                                                                     | Product owner decision, #1605 |
-| Communications declares no registered workload call for the Auth release or the Privacy eligibility Read, so production releases, prepares and decides nothing                                                                                               | #1618                         |
-| No deployment calls the observation ingest as the adapter workload: no integration principal, API key or workload binding is set                                                                                                                             | #1622                         |
 | Privacy has no confirmed controller, purpose, activity or legal basis value for any message type                                                                                                                                                             | Privacy owner                 |
 | Privacy gets no provider, account or environment fact about actual or possible copies                                                                                                                                                                        | #1670                         |
 | A hashed provider reference cannot be used to look a message up, and Resend offers no lookup by key or tag                                                                                                                                                   | #1657                         |

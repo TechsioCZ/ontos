@@ -126,9 +126,21 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
   },
   {
     // Communications asks Privacy for Current Processing Eligibility, from its intake Action and from its pre-handoff
-    // Outbox Worker; Privacy is reached inside Zerops only.
-    apiDependencies: [zeropsOnly(PRIVACY_UNIT, 'ONTOS_PRIVACY_API_BASE_URL'), shellGateway],
-    credentialVariables: [],
+    // Outbox Worker; Privacy is reached inside Zerops only. The handoff relay of the Outbox Worker (#1618) calls the
+    // module's own relay Action, also inside Zerops only.
+    apiDependencies: [
+      zeropsOnly(COMMUNICATIONS_UNIT, 'ONTOS_COMMUNICATIONS_API_BASE_URL'),
+      zeropsOnly(PRIVACY_UNIT, 'ONTOS_PRIVACY_API_BASE_URL'),
+      shellGateway,
+    ],
+    // ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS is the relay's `[{ tenantId, apiKey }]` JSON array;
+    // ONTOS_COMMUNICATIONS_PROVIDER_SENDERS and ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY configure the Messaging
+    // Adapter (#1619). Without them nothing is relayed or submitted.
+    credentialVariables: [
+      'ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY',
+      'ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS',
+      'ONTOS_COMMUNICATIONS_PROVIDER_SENDERS',
+    ],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(COMMUNICATIONS_UNIT),
     operatorValues: [],
