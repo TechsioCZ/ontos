@@ -479,15 +479,17 @@ const storefrontRefusals = Effect.fnUntraced(function* storefrontRefusals({ own 
   expect((yield* j.read('storefront', SET_READ, { context })).status).toBe(403);
   expect((yield* j.read('storefront', CHANGES_READ, { after: 0, context })).status).toBe(403);
 
-  // The owner refuses the requester while its module is not usable by the Tenant: neither an answer nor an absence.
-  const refused = yield* j.world
+  // While the Registry's module is not usable by the Tenant, the Shell delegates no credential for the call: nothing is
+  // answered and nothing is changed, retryably.
+  const unusable = yield* j.world
     .setStorefrontModule('suspended')
     .pipe(
       Effect.andThen(Effect.all([askStorefront(), chooseFor({ choice: 'NONE' }, SWITCHED)], { concurrency: 1 })),
       Effect.ensuring(j.world.setStorefrontModule('active').pipe(Effect.orDie)),
     );
-  expect(refused.map(({ status }) => status)).toEqual([403, 403]);
-  expect(refusedWith(refused[1]).code).toBe('content_context_forbidden');
+  expect(unusable.map(({ status }) => status)).toEqual([503, 503]);
+  expect(refusedWith(unusable[1]).code).toBe('storefront_context_unavailable');
+  expect((yield* j.world.gatewayDiagnostics()).slice(-2).map(({ status }) => status)).toEqual([403, 403]);
 });
 
 /** The owner's stated end bounds the proof; an owner that cannot be reached is not an empty one; an end refuses. */
