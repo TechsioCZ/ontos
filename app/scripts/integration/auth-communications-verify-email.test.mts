@@ -12,6 +12,7 @@ import {
   EnrollmentAttemptIdSchema,
   EnrollmentTenantIdSchema,
   PortalAuthIssuanceRefSchema,
+  headersOf,
   user,
   verification,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
@@ -286,6 +287,39 @@ describe('Verification e-mail: real Auth source -> public Action -> durable deci
         expect(codes[0]).toBe('SOURCE_CONSUMED');
         expect(codes).not.toContain('SOURCE_STALE');
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live('[AUTH-COM-07 #1678] a queued older link stops as superseded; only the newer link is sent, once', () =>
+    Effect.gen(function* supersededLink() {
+      const { create, realm, world } = yield* setup();
+      yield* create();
+      const older = yield* onlyIntent(world);
+      // the account holder asks Auth again while the first message is still queued: Auth's own operation, a new issuance
+      yield* Effect.promise(
+        async () =>
+          await realm.auth.api.sendVerificationEmail({ body: { email: realm.email }, headers: headersOf(realm.ip) }),
+      );
+      yield* world.relay;
+      const [, newer] = pendingIntentsOf(world);
+      assert(newer !== undefined, 'the second verification request decided no pending intent');
+      const [firstToken, secondToken] = realm.issued.verification;
+      expect(secondToken).not.toBe(firstToken);
+
+      expect((yield* step(world, world.messageHandoff, older)).kind).not.toBe('HANDED_OFF');
+      expect(world.mailbox).toHaveLength(0);
+      expect(yield* attemptsOf(world)).toHaveLength(0);
+      const reasons = (yield* (yield* historyReads(world)).list()).items.flatMap(
+        ({ headline }) => headline.reasonCodes,
+      );
+      expect(reasons[0]).toBe('SOURCE_SUPERSEDED');
+
+      expect((yield* step(world, world.messageHandoff, newer)).kind).toBe('HANDED_OFF');
+      // a redelivery of either intent adds nothing
+      yield* step(world, world.messageHandoff, older);
+      yield* step(world, world.messageHandoff, newer);
+      expect(world.mailbox).toHaveLength(1);
+      expect(Option.getOrThrow(tokenFromLink(textOf(world.mailbox[0])))).toBe(secondToken);
+    }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 
   it.live(
