@@ -3,7 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Cause, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { Base64Url } from 'effect/encoding';
 import type { HttpServerRequest } from 'effect/http';
 
@@ -243,10 +243,10 @@ const forkEnrollmentAdvance = <Failure>(
   advance.pipe(
     Effect.matchCauseEffect({
       onFailure: (cause) =>
-        Effect.annotateLogs(Effect.logWarning('The Commerce enrollment continuation did not advance this Attempt'), {
-          cause: Cause.pretty(cause),
-          portalEnrollmentAttemptId,
-        }),
+        Effect.annotateLogs(
+          Effect.logWarning('The Commerce enrollment continuation did not advance this Attempt', cause),
+          { portalEnrollmentAttemptId },
+        ),
       onSuccess: (result) =>
         Option.isNone(result) || result.value.outcome === 'COMPLETE'
           ? Effect.void

@@ -1,5 +1,6 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { pricingRegistration } from '../vertical.registration.ts';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
@@ -103,7 +104,7 @@ const pricingReadinessLayer = HttpApiBuilder.group(pricingApi, 'foundation', (ha
 );
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );

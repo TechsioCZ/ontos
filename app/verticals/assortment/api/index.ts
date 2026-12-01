@@ -1,6 +1,7 @@
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { assortmentRegistration } from '../vertical.registration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   ActionAuthorizationPreflightDatabaseLive,
   makeActionRuntimeLive,
@@ -27,7 +28,7 @@ import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
-import { Layer as GovernedReadLayer, Logger, References, Result, Schema, Tracer } from 'effect';
+import { Layer as GovernedReadLayer, References, Result, Schema, Tracer, Logger } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
@@ -198,7 +199,7 @@ const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedempt
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );

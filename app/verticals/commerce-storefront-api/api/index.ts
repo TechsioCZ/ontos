@@ -5,8 +5,9 @@ import { commerceStorefrontApiApi, commerceStorefrontApiOperationContexts } from
 import type { OperationContext } from '../shared/api.ts';
 import { ultramodernApiMarker } from '../shared/ultramodern-build.ts';
 
-import { Layer, Logger, References, Tracer } from 'effect';
+import { Layer, References, Tracer, Logger } from 'effect';
 
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   CorePersistenceLive,
   DatabaseConfigLive,
@@ -55,7 +56,7 @@ const operationAttributes = (operationContext: OperationContext) => {
 
 /** The native assembly installs handlers; the owner composes actual logging and span services here. */
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );

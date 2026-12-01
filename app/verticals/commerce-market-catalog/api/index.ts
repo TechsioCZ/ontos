@@ -1,3 +1,4 @@
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   ActionCoreErrorSchema,
   ActionPayloadValidationError,
@@ -71,7 +72,7 @@ import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
-import { Ref, Context, Layer as GovernedReadLayer, Logger, References, Schema, Tracer } from 'effect';
+import { Ref, Context, Layer as GovernedReadLayer, References, Schema, Tracer, Logger } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 
@@ -146,7 +147,7 @@ const readShellOrigin = () => {
 };
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );

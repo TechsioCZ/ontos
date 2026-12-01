@@ -1,4 +1,4 @@
-import { Cause, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { CommerceAuthSha256 } from '../../../src/portal-auth/sha256.ts';
 import type { HttpServerRequest } from 'effect/http';
@@ -733,10 +733,10 @@ export const commercePortalAuthEnrollmentClaimInvitation = Effect.fn(
   yield* continuation.advance({ portalEnrollmentAttemptId, tenantId }).pipe(
     Effect.matchCauseEffect({
       onFailure: (cause) =>
-        Effect.annotateLogs(Effect.logWarning('The Commerce enrollment continuation did not advance this Attempt'), {
-          cause: Cause.pretty(cause),
-          portalEnrollmentAttemptId: String(portalEnrollmentAttemptId),
-        }),
+        Effect.annotateLogs(
+          Effect.logWarning('The Commerce enrollment continuation did not advance this Attempt', cause),
+          { portalEnrollmentAttemptId: String(portalEnrollmentAttemptId) },
+        ),
       onSuccess: () => Effect.void,
     }),
     Effect.forkDetach,

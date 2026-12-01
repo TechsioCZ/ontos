@@ -1055,6 +1055,8 @@ Never record or echo the client secret, access or gateway token, module key, ses
 cookie, invitation proof, request or response body, address, or query values. Register
 `authorization`, `x-api-key`, `ontos-customer-session`, `cookie` and `set-cookie` as redacted
 headers. Unexpected edge defects log reason classes only, as the Symmy ingress does
-(`apps/shell-super-app/api/index.ts`, `SymmyIngressDefectLive`). Owners, Core and Shell log the cause
-of an unexpected failure ([Errors](./ERRORS.md)); Core keeps the values bound to a failed database
-query out of it. A correlation ID grants no lookup.
+(`apps/shell-super-app/api/index.ts`, `SymmyIngressDefectLive`). Shell and the owner processes on
+these paths log the cause of an unexpected failure, Core's included, without what its failures state
+([Errors](./ERRORS.md)): types, error codes, SQLSTATE and constraint, a failed query's parameterized
+statement and stack frames, found by the correlation identifier. Outbox workers are not on a request
+path and are not changed. A correlation ID grants no lookup.

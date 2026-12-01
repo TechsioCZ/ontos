@@ -64,6 +64,7 @@
     "./modules/manifest": "./src/modules/manifest.ts",
     "./modules/shared-packages": "./src/modules/shared-packages.ts",
     "./modules/mcp-contribution": "./src/modules/mcp-contribution.ts",
+    "./observability/runtime-loggers": "./src/observability/runtime-loggers.ts",
     "./operations/context": "./src/operations/context.ts",
     "./operations/external-authentication": "./src/operations/external-authentication.ts",
     "./outbox/core-identity-principal-binding-activated-v1": "./src/outbox/core-identity-principal-binding-activated-v1.ts",

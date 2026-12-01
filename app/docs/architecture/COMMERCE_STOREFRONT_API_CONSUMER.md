@@ -146,13 +146,24 @@ to be counted per published operation and release in the deployment's logs. The 
 customer identifier. The platform exports no metrics and this repository has no rate view or alert over them.
 
 **Access.** No Storefront or edge route returns any of these, and knowing a correlation or invocation
-identifier grants no lookup. Logs are reached through the deployment's log access, database evidence
-through its database and owner controls.
+identifier grants no lookup. A storefront or its customer quotes the identifier to the operator. Logs
+are read only by whoever the deployment gives log access, and database evidence only through its
+database and owner controls; OntOS adds no Permission or screen for either. Failures of an unexpected
+kind are logged without what they state ([Errors](./ERRORS.md)).
 
-**Retention.** This API defines and enforces no retention period and deletes nothing. No Retention
-Rule in this repository covers these records, and none is inferred
-([Privacy language](../../../docs/contexts/privacy/CONTEXT.md#retention-and-disposition)). Retention,
-legal hold and disposition remain Privacy's (#509) and have to be decided before production use.
+**Retention inventory.** This API defines and enforces no retention period and deletes nothing. No
+Retention Rule, legal hold or disposition in this repository covers the records below, and none is
+inferred ([Privacy language](../../../docs/contexts/privacy/CONTEXT.md#retention-and-disposition)).
+They remain Privacy's (#509) and have to be decided before production use. "Kept today" states
+behaviour, not an approved period.
+
+| Record                                               | Identifies a person by                                                   | Kept today                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| Process logs of the edge, Shell, Core and the owners | client Principal, Tenant, correlation, trace and invocation identifiers  | as long as the deployment's log store keeps them; the repository sets none |
+| Action Invocations and Audit Events                  | acting Principal (the customer or the client) and Tenant                 | never deleted; a saved reply answers a repeated change key for seven days  |
+| Data Access Events                                   | acting Principal and Tenant                                              | never deleted; one row for each admitted owner Read                        |
+| Assortment Decision Evidence                         | no person: company, anonymous browse context, Product and decision facts | append-only, never deleted                                                 |
+| Audit Event of `pnpm storefront:client`              | operator, database login                                                 | never deleted                                                              |
 
 ## Limits
 

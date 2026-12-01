@@ -1,3 +1,4 @@
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { AuthenticationNamespaceRegistry } from '@app/core-runtime/auth/external-identity-admission';
 import { authenticationRequestId, isValidRequestId } from './auth/observability.ts';
 import { withShellGatewayReleaseDiagnostic } from './auth/gateway-release-diagnostic.ts';
@@ -89,7 +90,6 @@ import {
   DateTime,
   Effect,
   Exit,
-  Logger,
   ManagedRuntime,
   Match,
   Option,
@@ -100,6 +100,7 @@ import {
   References,
   Schema,
   Tracer,
+  Logger,
 } from 'effect';
 import { FetchHttpClient, HttpServerRequest } from 'effect/http';
 import { flow } from 'effect/Function';
@@ -3324,7 +3325,7 @@ const coreActionUploadAssetHandlersLive = coreActionUploadAssetGroupLive.pipe(
 // @ontos-codesmith-core-action-server-handlers:end
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.effect(Tracer.Tracer, Tracer.Tracer),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
