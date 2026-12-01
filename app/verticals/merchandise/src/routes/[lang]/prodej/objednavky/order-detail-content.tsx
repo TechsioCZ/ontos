@@ -55,15 +55,26 @@ const workflowColor = (active: boolean, done: boolean) => {
 
 const orderSourceValue = (
   storefront: boolean,
+  demo: boolean,
   brand: string | undefined,
   opportunityId: string | undefined,
   opportunityHref: string,
   t: Translate,
 ) => {
   if (storefront) {
-    return brand === undefined
-      ? t('merchandise.pages.orders.detail.storefrontSource')
-      : t('merchandise.pages.orders.detail.storefrontSourceBrand', { brand });
+    if (brand === undefined) {
+      return t(
+        demo
+          ? 'merchandise.pages.orders.detail.storefrontSource'
+          : 'merchandise.pages.orders.detail.storefrontSourceReal',
+      );
+    }
+    return t(
+      demo
+        ? 'merchandise.pages.orders.detail.storefrontSourceBrand'
+        : 'merchandise.pages.orders.detail.storefrontSourceBrandReal',
+      { brand },
+    );
   }
   return opportunityId === undefined ? (
     t('merchandise.pages.orders.source.manual')
@@ -446,7 +457,11 @@ const renderOrderFields = ({
         ? [
             {
               label: t('merchandise.pages.orders.detail.payment'),
-              value: t('merchandise.pages.orders.detail.paymentNone'),
+              value: t(
+                order.demo === true
+                  ? 'merchandise.pages.orders.detail.paymentNone'
+                  : 'merchandise.pages.orders.detail.paymentUnavailable',
+              ),
             },
           ]
         : []),
@@ -455,7 +470,7 @@ const renderOrderFields = ({
         : [{ label: t('merchandise.pages.orders.detail.note'), value: order.note }]),
       {
         label: t('merchandise.pages.orders.detail.source'),
-        value: orderSourceValue(storefront, brand, order.opportunityId, opportunityHref, t),
+        value: orderSourceValue(storefront, order.demo === true, brand, order.opportunityId, opportunityHref, t),
       },
       {
         label: t('merchandise.pages.orders.detail.createdAt'),
