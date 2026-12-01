@@ -140,7 +140,7 @@ describe('Content media Current over the production HTTP assembly', () => {
           expect(other.status, other.text).toBe(422);
         }
         expect((yield* askMedia(content, retail, editor, { channel: 'B2C' })).status).toBe(200);
-        // A Storefront context is answered only while its owner confirms it, and no owner is asked yet.
+        // A Storefront context is answered only while its owner confirms it; none is deployed beside this assembly.
         const storefrontContext = yield* askMedia(content, retail, editor, {
           channel: 'B2C',
           storefrontAppId: randomUUID(),

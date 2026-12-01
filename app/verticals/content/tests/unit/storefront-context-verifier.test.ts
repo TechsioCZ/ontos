@@ -6,7 +6,12 @@ import {
   callOkSchema,
 } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import {
+  CurrentStorefrontApplicationAuthenticationProblemSchema,
+  CurrentStorefrontApplicationForbiddenProblemSchema,
+  CurrentStorefrontApplicationResponseSchema,
+  CurrentStorefrontApplicationUnavailableProblemSchema,
+} from '@app/storefront-registry-contracts/current-storefront-application';
 import type {
   CurrentStorefrontApplicationRequest,
   CurrentStorefrontApplicationResponse,
@@ -17,6 +22,7 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  confirmationOfFailure,
   StorefrontContextVerifier,
   StorefrontContextVerifierLive,
 } from '../../src/integrations/storefront-context-verifier.ts';
@@ -149,4 +155,20 @@ describe('Content Storefront verification', () => {
       }
     }),
   );
+
+  it('says the requester is refused only for the owner refusing it, never for a credential it does not accept', () => {
+    const stated = { detail: 'stated', title: 'stated', type: 'about:blank' };
+    const refusal = Schema.decodeUnknownSync(CurrentStorefrontApplicationForbiddenProblemSchema);
+    const unaccepted = Schema.decodeUnknownSync(CurrentStorefrontApplicationAuthenticationProblemSchema);
+    const down = Schema.decodeUnknownSync(CurrentStorefrontApplicationUnavailableProblemSchema);
+    expect(
+      confirmationOfFailure(refusal({ ...stated, _tag: 'CurrentStorefrontApplicationForbiddenProblem', status: 403 })),
+    ).toEqual({ verification: 'NOT_PERMITTED' });
+    for (const failure of [
+      unaccepted({ ...stated, _tag: 'CurrentStorefrontApplicationAuthenticationProblem', status: 401 }),
+      down({ ...stated, _tag: 'CurrentStorefrontApplicationUnavailableProblem', retryable: true, status: 503 }),
+    ]) {
+      expect(confirmationOfFailure(failure)).toEqual({ verification: 'OWNER_UNAVAILABLE' });
+    }
+  });
 });

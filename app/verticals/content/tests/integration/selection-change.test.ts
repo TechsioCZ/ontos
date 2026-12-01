@@ -409,6 +409,16 @@ describe('selection change on native PostgreSQL', () => {
         }),
       );
       expect(Schema.is(ContentContextForbidden)(refused) && refused.code).toBe('content_context_forbidden');
+      // The same refusal whatever the request names: a stale version tells a refused requester nothing.
+      const stale = yield* Effect.flip(
+        model.select({
+          choice: 'NONE',
+          expectedVersion: 7,
+          target: shopCz,
+          verifier: storefrontAnswers('NOT_PERMITTED'),
+        }),
+      );
+      expect(Schema.is(ContentContextForbidden)(stale) && stale.code).toBe('content_context_forbidden');
       expect(yield* model.selectionsOf).toEqual([]);
 
       yield* model.select({ choice: 'VARIANT', target: shopCz, variantId: common.variantId, verifier: recording });

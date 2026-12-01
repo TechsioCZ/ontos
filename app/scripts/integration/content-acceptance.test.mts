@@ -392,6 +392,16 @@ const secondShopAnswer = () => storefrontAnswer(storefrontContext('B2C', SECOND_
  * Staff choose the common text for two Storefronts and then the first one's own text; the published reads, the set and
  * the change feed show exactly what each determined.
  */
+/** The media read of one variant in a Storefront context, by a person who selected their company. */
+const storefrontMedia = Effect.fnUntraced(function* storefrontMedia(
+  { contentId, variantId }: { readonly contentId: string; readonly variantId: string },
+  storefrontAppId: string,
+) {
+  const j = yield* journeys;
+  const request = { contentId, context: storefrontContext('B2C', storefrontAppId), variantId };
+  return yield* j.read('editor', MEDIA_READ, request, { company: j.world.legalEntityId });
+});
+
 const storefrontSelectionSetAndReadBack = Effect.gen(function* setAndReadBack() {
   const j = yield* journeys;
   const registrationId = yield* j.world.storefronts.register(STOREFRONT_APP, OPEN_B2C);
@@ -447,6 +457,9 @@ const storefrontSelectionSetAndReadBack = Effect.gen(function* setAndReadBack() 
   expect(changes.changes).toContainEqual(
     expect.objectContaining({ kind: 'SELECTION_CHANGED', target: storefrontTarget() }),
   );
+  // The media read relays the person with the company they selected; a text without media asks only the Registry.
+  expect((yield* storefrontMedia(own, STOREFRONT_APP)).status).toBe(200);
+  expect((yield* storefrontMedia(own, UNKNOWN_APP)).status).toBe(404);
   return { common, own, published, registrationId };
 });
 type StorefrontWorld = Effect.Success<typeof storefrontSelectionSetAndReadBack>;

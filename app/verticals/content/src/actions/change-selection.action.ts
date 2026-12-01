@@ -152,6 +152,10 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
   // Asked before any determination is locked. The version and the variant are judged after the answer, so what
   // changed while the owner was asked is seen.
   const storefront = yield* storefrontAnswer(choice, key, context);
+  // A refused requester is answered alike whatever is determined or named, before any of it is read.
+  if (Option.isSome(storefront) && storefront.value.verification === 'NOT_PERMITTED') {
+    return yield* new ContentContextForbidden({ code: 'content_context_forbidden' });
+  }
   const current = yield* context.services.lockDetermination(key);
   const previous = Option.match(current, {
     onNone: () => ({ choice: 'UNSET' as const, variantId: null }),

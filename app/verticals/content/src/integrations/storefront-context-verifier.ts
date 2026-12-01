@@ -3,7 +3,6 @@ import type { OperationalScope } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import {
-  CurrentStorefrontApplicationAuthenticationProblemSchema,
   CurrentStorefrontApplicationForbiddenProblemSchema,
   CurrentStorefrontApplicationRequestSchema,
 } from '@app/storefront-registry-contracts/current-storefront-application';
@@ -133,12 +132,14 @@ const confirm = (context: StorefrontContext, read: StorefrontRead) =>
     Effect.catchTag('SchemaError', () => Effect.succeed(OWNER_UNAVAILABLE)),
   );
 
-const isRequesterRefusal = Schema.is(
-  Schema.Union([
-    CurrentStorefrontApplicationAuthenticationProblemSchema,
-    CurrentStorefrontApplicationForbiddenProblemSchema,
-  ]),
-);
+const isRequesterRefusal = Schema.is(CurrentStorefrontApplicationForbiddenProblemSchema);
+
+/**
+ * What a failed relay means. Only the owner's refusal of the requester says so; everything else, also a relayed
+ * credential the owner does not accept, is no answer about anyone.
+ */
+export const confirmationOfFailure = <Failure>(failure: Failure): StorefrontConfirmation =>
+  isRequesterRefusal(failure) ? NOT_PERMITTED : OWNER_UNAVAILABLE;
 
 /** The tag of a failure, which names its kind and carries no credential, request or message. */
 const failureTag = <Failure>(failure: Failure): string =>
@@ -185,12 +186,14 @@ export const StorefrontContextVerifierLive = Layer.effect(
       relayRequester(context, execution, crypto).pipe(
         Effect.timeout(ACTION_ANSWER_TIMEOUT),
         Effect.matchEffect({
-          onFailure: (error) =>
-            isRequesterRefusal(error)
-              ? Effect.succeed(NOT_PERMITTED)
+          onFailure: (error) => {
+            const confirmation = confirmationOfFailure(error);
+            return confirmation.verification === 'NOT_PERMITTED'
+              ? Effect.succeed(confirmation)
               : Effect.logWarning('Storefront Registry gave no answer to a selection change', {
                   failure: failureTag(error),
-                }).pipe(Effect.as(OWNER_UNAVAILABLE)),
+                }).pipe(Effect.as(confirmation));
+          },
           onSuccess: (answer) => Effect.succeed(answer),
         }),
       );
