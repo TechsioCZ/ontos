@@ -96,6 +96,8 @@ const DEFINITIVE_ACCOUNT_CREATION_REJECTION_CODES = new Set<string>([
 const CommercePortalAuthAccountCreationProviderFailureFields = {
   providerCode: Schema.optionalKey(providerCode),
   providerUnavailable: Schema.Boolean,
+  /** The call was given up on while it may still be running. */
+  timedOut: Schema.optionalKey(Schema.Literal(true)),
 } as const;
 const CommercePortalAuthAccountCreationProviderFailureSchema = Schema.TaggedStruct(
   'CommercePortalAuthAccountCreationProviderFailure',
@@ -107,6 +109,10 @@ const CommercePortalAuthAccountCreationProviderFailureValue = Schema.TaggedError
 type CommercePortalAuthAccountCreationProviderFailure = InstanceType<
   typeof CommercePortalAuthAccountCreationProviderFailureValue
 >;
+
+/** Whether a provider call was given up on while it may still be running, so nothing it claimed is given back. */
+export const providerCallMayStillRun = (failure: Error): boolean =>
+  Schema.is(CommercePortalAuthAccountCreationProviderFailureSchema)(failure) && failure.timedOut === true;
 
 /**
  * Reads the stable request-side provider code from a Better Auth API error. Anything else — a
@@ -225,12 +231,16 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
     // operation (#1681). A composition that installs none does not build, so a replay never falls open by an absent policy.
     const verificationReplay = yield* CommercePortalAuthVerificationReplay;
     // Shared by the initial send and a correlated replay; only the failure reason differs.
-    const sendAccountVerificationEmail = (verificationEmail: string, reason: string) =>
-      auth.api
-        .sendVerificationEmail({ body: { email: verificationEmail } })
-        .pipe(
-          Effect.mapError((cause) => withCause(new CommercePortalAuthAccountCreationUnavailable({ reason }), cause)),
-        );
+    // Only a send that FAILED gives its claim back: an interrupted or timed-out one may still be running.
+    const sendAccountVerificationEmail = (
+      verificationEmail: string,
+      reason: string,
+      claimGivenBack: Effect.Effect<void>,
+    ) =>
+      auth.api.sendVerificationEmail({ body: { email: verificationEmail } }).pipe(
+        Effect.tapError((failure) => (providerCallMayStillRun(failure) ? Effect.void : claimGivenBack)),
+        Effect.mapError((cause) => withCause(new CommercePortalAuthAccountCreationUnavailable({ reason }), cause)),
+      );
     /**
      * The verification send of one enrollment operation. A replay of the SAME owner invocation stays on the route pinned on
      * its account. On Communications it names the SAME issuance: it correlates the previous issuance, its intent and its
@@ -266,14 +276,13 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
           ),
           Effect.flatMap((decision) =>
             decision === 'ISSUE'
-              ? sendAccountVerificationEmail(input.email, input.reason).pipe(
-                  // only a failed send gives its claim back; an interrupted one keeps it
-                  Effect.tapError(() =>
-                    verificationReplay.releaseUnsubmitted({
-                      ownerInvocationId: input.ownerInvocationId,
-                      providerSubjectId: input.providerSubjectId,
-                    }),
-                  ),
+              ? sendAccountVerificationEmail(
+                  input.email,
+                  input.reason,
+                  verificationReplay.releaseUnsubmitted({
+                    ownerInvocationId: input.ownerInvocationId,
+                    providerSubjectId: input.providerSubjectId,
+                  }),
                 )
               : Effect.void,
           ),
@@ -557,7 +566,10 @@ const sendVerificationEmailForRealm =
       Effect.asVoid,
       Effect.timeoutOrElse({
         duration: Duration.millis(COMMERCE_PORTAL_AUTH_POLICY.accountCreation.providerCallTimeoutMilliseconds),
-        orElse: () => Effect.fail(providerCallFailure({ reason: 'PROVIDER_TIMEOUT' })),
+        orElse: () =>
+          Effect.fail(
+            new CommercePortalAuthAccountCreationProviderFailureValue({ providerUnavailable: true, timedOut: true }),
+          ),
       }),
     );
 

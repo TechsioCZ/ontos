@@ -56,18 +56,18 @@ export const makeCommercePortalAuthVerificationResend = Effect.fn('CommercePorta
      * nothing is sent. Better Auth issues a fresh link, and the delivery of the current route carries it.
      */
     const send = Effect.fn('CommercePortalAuthVerificationResend.send')(function* sendToAccount(email: string) {
-      const account = yield* accounts.accountByAddress({ email });
+      // each failure is made safe here, before the span of this send closes over it: it may hold the address
+      const account = yield* accounts.accountByAddress({ email }).pipe(Effect.mapError(unavailable));
       if (Option.isNone(account) || account.value.emailVerified) {
         return;
       }
       const { enrollmentOwnerInvocationId, pinnedRoute } = account.value;
       if (Option.isSome(enrollmentOwnerInvocationId)) {
-        yield* replay.requireOriginalRoute({
-          ownerInvocationId: enrollmentOwnerInvocationId.value,
-          pinnedRoute,
-        });
+        yield* replay
+          .requireOriginalRoute({ ownerInvocationId: enrollmentOwnerInvocationId.value, pinnedRoute })
+          .pipe(Effect.mapError(unavailable));
       }
-      yield* provider.sendVerificationEmail({ body: { email } });
+      yield* provider.sendVerificationEmail({ body: { email } }).pipe(Effect.mapError(unavailable));
     });
 
     const request = Effect.fn('CommercePortalAuthVerificationResend.request')(function* requestNewMessage(

@@ -817,6 +817,57 @@ it.effect(
   },
 );
 
+it.effect.each([
+  ['a send that failed gives its claim back', new Error('delivery transport unavailable'), 1],
+  [
+    'a send given up on keeps its claim, because it may still be running (#1616)',
+    Object.assign(new Error('timed out'), {
+      _tag: 'CommercePortalAuthAccountCreationProviderFailure',
+      providerUnavailable: true,
+      timedOut: true,
+    }),
+    0,
+  ],
+] as const)('%s', ([_case, failure, expected]) => {
+  const returned = { count: 0 };
+  const claiming = Layer.succeed(CommercePortalAuthVerificationReplay, {
+    begin: () => Effect.succeed('ISSUE'),
+    release: () => Effect.void,
+    releaseUnsubmitted: () =>
+      Effect.sync(() => {
+        returned.count += 1;
+      }),
+    requireOriginalRoute: () => Effect.void,
+  });
+  const auth: CommercePortalAuthAccountCreationProvider = {
+    api: {
+      sendVerificationEmail: () => Effect.fail(failure),
+      signUpEmail: () => providerSuccess({ user: { id: providerSubjectId } }),
+    },
+  };
+  return Effect.flip(
+    runGatewayCreate(
+      auth,
+      {
+        emailRouteOfSubject: () => Effect.succeedNone,
+        existsByEmail: () => Effect.succeed(false),
+        existsByProviderSubject: () => Effect.succeed(true),
+        subjectForOwnerInvocation: () => Effect.succeedNone,
+        verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
+      },
+      {
+        email: 'buyer@example.test',
+        enrollmentAttemptId,
+        name: 'Buyer',
+        ownerInvocationId,
+        password: testPassword,
+        tenantId,
+      },
+      claiming,
+    ),
+  ).pipe(Effect.tap(() => Effect.sync(() => expect(returned.count).toBe(expected))));
+});
+
 it.effect('maps a malformed Better Auth success response to unavailable', () => {
   const auth: CommercePortalAuthAccountCreationProvider = {
     api: {

@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { Effect, Layer, Option } from 'effect';
 
+import { providerCallMayStillRun } from '../../../api/portal-auth/provider/account-create.ts';
 import { CommercePortalAuthAccountCreationUnavailable } from '../../../api/portal-auth/provider/account-creation-unavailable.ts';
 import { CommercePortalAuthAccountCreationProviderService } from '../../../api/portal-auth/provider/account-creation-provider-service.ts';
 import { CommercePortalAuthAccountCreationReconciliationService } from '../../../api/portal-auth/provider/account-creation-reconciliation-service.ts';
@@ -58,8 +59,12 @@ const makeCommercePortalAuthAccountCreationReconciliation = Effect.fn(
       }
       const { ownerInvocationId, providerSubjectId } = operation;
       return yield* provider.api.sendVerificationEmail({ body: { email } }).pipe(
-        // only a failed send gives its claim back; an interrupted one keeps it
-        Effect.tapError(() => verificationReplay.releaseUnsubmitted({ ownerInvocationId, providerSubjectId })),
+        // only a failed send gives its claim back: an interrupted or timed-out one may still be running
+        Effect.tapError((failure) =>
+          providerCallMayStillRun(failure)
+            ? Effect.void
+            : verificationReplay.releaseUnsubmitted({ ownerInvocationId, providerSubjectId }),
+        ),
         Effect.mapError((cause) =>
           reconciliationUnavailable(
             'Commerce portal account reconciliation could not send the verification email',
