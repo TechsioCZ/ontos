@@ -55,7 +55,11 @@ const productionActivation = (messageType: keyof typeof SLOT, overrides: Paramet
 
 describe('Activation compares a revision with its approved message type (T2-04)', () => {
   it('declares exactly one required owner-rendered slot per Portal Auth type', () => {
-    expect(approvedMessageTypes.map(({ typeId }) => typeId).toSorted()).toEqual(Object.keys(SLOT).toSorted());
+    expect(
+      approvedMessageTypes
+        .flatMap(({ purpose, typeId }) => (purpose.includes('.portal-auth.') ? [typeId] : []))
+        .toSorted(),
+    ).toEqual(Object.keys(SLOT).toSorted());
     for (const [typeId, name] of Object.entries(SLOT)) {
       const type = approvedMessageTypes.find((candidate) => candidate.typeId === typeId);
       expect(type === undefined ? undefined : templateContractOf(type).placeholders).toEqual([

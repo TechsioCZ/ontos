@@ -34,6 +34,8 @@ export interface ProtectedReleaseRequest {
   readonly ownerValueNames: readonly string[];
   readonly purpose: CommunicationPurposeKey;
   readonly recipientRef: CommunicationResourceRef;
+  /** The scope the original recipient was bound in, as references: some owners name their occurrence by it too (#1405). */
+  readonly recipientScope: RecipientScope;
   readonly sourceModule: CommunicationDecisionRequest['source']['moduleKey'];
   readonly tenantId: string;
   readonly typeId: MessageTypeId;

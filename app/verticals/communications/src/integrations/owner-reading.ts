@@ -2,6 +2,7 @@ import { Context, Data, Effect, HashMap, Option, Ref } from 'effect';
 
 import { resourceRefKey } from '../domain/catalog/vocabulary.ts';
 import type { CommunicationResourceRef } from '../domain/catalog/vocabulary.ts';
+import type { OriginalRecipientBinding } from '../domain/recipient/original-binding.ts';
 
 /** An owner that did not answer a question of this reading. */
 export class OwnerAnswerUnavailable extends Data.TaggedError('OwnerAnswerUnavailable') {}
@@ -12,6 +13,11 @@ export class OwnerAnswerUnavailable extends Data.TaggedError('OwnerAnswerUnavail
  * restart each start a new one and ask again.
  */
 interface OwnerReading {
+  /**
+   * How the source evidenced that recipient: its original contact and scope. An owner whose question is not answered by
+   * the recipient alone (the invitation owner, #1405) builds it from these; absent when no one binding can be named.
+   */
+  readonly original?: Pick<OriginalRecipientBinding, 'originalContact' | 'scope'>;
   readonly recipientRef: CommunicationResourceRef;
 }
 
@@ -39,15 +45,21 @@ export const withOwnerReading =
 
 /**
  * The reading of one intake decision: of the one recipient its request names. A request that names several has no one
- * recipient to read about, so nothing is shared in it and every adapter asks for itself.
+ * recipient to read about, so nothing is shared in it and every adapter asks for itself. How the recipient was bound is
+ * carried only when the request binds it once.
  */
 export const withSoleRecipientReading =
-  (recipientRefs: readonly CommunicationResourceRef[]) =>
+  (bindings: readonly Pick<OriginalRecipientBinding, 'originalContact' | 'recipientRef' | 'scope'>[]) =>
   <Value, Failure, Requirements>(program: Effect.Effect<Value, Failure, Requirements>) => {
-    const [first, ...others] = recipientRefs;
-    return first !== undefined && others.every((ref) => resourceRefKey(ref) === resourceRefKey(first))
-      ? withOwnerReading({ recipientRef: first })(program)
-      : program;
+    const [first, ...others] = bindings;
+    if (
+      first === undefined ||
+      !others.every(({ recipientRef }) => resourceRefKey(recipientRef) === resourceRefKey(first.recipientRef))
+    ) {
+      return program;
+    }
+    const reading = { recipientRef: first.recipientRef };
+    return withOwnerReading(others.length === 0 ? { ...reading, original: first } : reading)(program);
   };
 
 /**

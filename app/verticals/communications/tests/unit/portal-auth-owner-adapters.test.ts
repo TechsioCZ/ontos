@@ -16,11 +16,11 @@ import { RecipientCurrentGate, RecipientGateVerdict } from '../../src/domain/rec
 import type { RecipientGateQuery } from '../../src/domain/recipient/current-gate.ts';
 import { sourceVerdictStateKey } from '../../src/domain/catalog/approved-registry.ts';
 import {
-  portalAuthOwnerPortsOver,
   portalAuthRecipientCurrentGateOver,
   portalAuthSourceOccurrenceAuthorityOver,
 } from '../../src/integrations/portal-auth-owner.ts';
 import type { PortalAuthOwnerTransport } from '../../src/integrations/portal-auth-owner.ts';
+import { sourceOwnerPortsOver } from '../../src/integrations/source-owner-ports.ts';
 import { actionOwnerCall, underOwnerCall } from '../../src/integrations/owner-call.ts';
 import { withOwnerReading } from '../../src/integrations/owner-reading.ts';
 import { diagnostics, leaksIn } from '../support/diagnostics.ts';
@@ -340,7 +340,7 @@ const bothGates = <A, E>(
       source.read(sourceRequest()).pipe(underOwnerCall(call)),
       gate.check(gateQuery()).pipe(underOwnerCall(call)),
     );
-  }).pipe(Effect.provide(portalAuthOwnerPortsOver(SETTINGS, transport)));
+  }).pipe(Effect.provide(sourceOwnerPortsOver(SETTINGS, { portalAuth: transport })));
 
 describe('One assessment per owner reading (#1632, #1618 AC2, D22-R3)', () => {
   it.effect('the owner is not even reached by the asker that reuses the answer of the reading', () =>

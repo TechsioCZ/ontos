@@ -225,12 +225,27 @@ describe('Communications module contract', () => {
   it('[D-2] declares one operation requirement per consuming entrypoint and owner Read it asks, with the keys the adapters send', () => {
     const operations = communicationsManifest.requirements?.operations ?? [];
     const consumers = Object.values(OWNER_ASK_CONSUMERS);
-    const asks = ['AUTH_ISSUANCE_SOURCE', 'PRIVACY_PRE_VERIFICATION'] as const satisfies readonly OwnerAsk[];
+    const asks = [
+      'AUTH_ISSUANCE_SOURCE',
+      'INVITATION_ASSESSMENT',
+      'PRIVACY_PRE_VERIFICATION',
+    ] as const satisfies readonly OwnerAsk[];
     expect(communicationsManifest.requirements?.coreCapabilities).toEqual([
       { id: 'ontos.module-dependency-contracts', version: '1' },
     ]);
-    // plus the protected release, which only the handoff worker may ask (#1632)
-    expect(operations).toHaveLength(2 + asks.length * consumers.length + 1);
+    // plus the two protected releases, which only the handoff worker may ask (#1632, #1405)
+    const releases = ['AUTH_PROTECTED_RELEASE', 'INVITATION_RELEASE'] as const satisfies readonly OwnerAsk[];
+    expect(operations).toHaveLength(2 + asks.length * consumers.length + releases.length);
+    for (const release of releases) {
+      expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, release)).toBeUndefined();
+      expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE, release)).toBeUndefined();
+    }
+    expect(operations.filter(({ key }) => key.includes('invitation-release'))).toEqual([
+      expect.objectContaining({
+        entrypointKey: 'communications.core.prepare-message-handoff',
+        provider: OWNER_ASKS.INVITATION_RELEASE.provider,
+      }),
+    ]);
     expect(operations.filter(({ key }) => key.includes('protected-release'))).toEqual([
       expect.objectContaining({
         entrypointKey: 'communications.core.prepare-message-handoff',
@@ -242,8 +257,6 @@ describe('Communications module contract', () => {
         },
       }),
     ]);
-    expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.SUBMIT, 'AUTH_PROTECTED_RELEASE')).toBeUndefined();
-    expect(ownerAskRequirementKey(OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE, 'AUTH_PROTECTED_RELEASE')).toBeUndefined();
     for (const ask of asks) {
       const { condition, provider } = OWNER_ASKS[ask];
       for (const consumer of consumers) {
@@ -260,6 +273,7 @@ describe('Communications module contract', () => {
         left.localeCompare(right),
       ),
     ).toEqual([
+      'commerce.customer-context.api.counterparty-invitation-assessment',
       'commerce.customer-context.api.portal-auth-issuance-source',
       'privacy.core.api.pre-verification-eligibility',
     ]);

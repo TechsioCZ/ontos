@@ -85,6 +85,7 @@ const releaseRequestOf = (content: AttemptContent, boundEndpoint: BoundEndpoint)
     ownerValueNames: ownerSuppliedNames(contract, revision),
     purpose: decisionRequest.purpose,
     recipientRef: binding.recipientRef,
+    recipientScope: binding.scope,
     sourceModule: decisionRequest.source.moduleKey,
     tenantId,
     typeId: type.typeId,

@@ -33,7 +33,10 @@ import { makeOtpRealm } from './support/auth-communications-realms.spec.mts';
 
 describe('The Portal Auth vocabulary and the approved Communications catalog agree (#1406)', () => {
   it("every Auth flow has exactly one approved type, owned by Auth, with Auth's verdicts, role and contact source", () => {
-    expect(approvedMessageTypes).toHaveLength(PORTAL_AUTH_EMAIL_FLOWS.length);
+    // the other approved type is the Counterparty invitation (#1405), which is not a Portal Auth flow
+    expect(approvedMessageTypes.filter(({ purpose }) => purpose.includes('.portal-auth.'))).toHaveLength(
+      PORTAL_AUTH_EMAIL_FLOWS.length,
+    );
     for (const flow of PORTAL_AUTH_EMAIL_FLOWS) {
       const type = approvedMessageTypes.find(({ purpose }) => purpose === portalAuthCommunicationPurposeOf(flow));
       expect(type).toBeDefined();

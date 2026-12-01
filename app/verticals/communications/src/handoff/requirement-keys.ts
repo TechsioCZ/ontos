@@ -11,6 +11,8 @@ export const OWNER_ASK_CONSUMERS = {
 
 export type OwnerAskConsumer = (typeof OWNER_ASK_CONSUMERS)[keyof typeof OWNER_ASK_CONSUMERS];
 
+const CUSTOMER_CONTEXT_MODULE = 'commerce.customer-context';
+
 /**
  * The published owner Reads Communications asks. Each names the provider operation the manifest requires, the branch condition
  * and the evidence meanings it relies on, and the requirement key per entrypoint that may ask it, which the adapter sends and Core
@@ -33,7 +35,7 @@ export const OWNER_ASKS = {
     },
     provider: {
       entrypointKey: 'commerce.customer-context.api.portal-auth-protected-release',
-      moduleId: 'commerce.customer-context',
+      moduleId: CUSTOMER_CONTEXT_MODULE,
       schemaVersion: '1',
     },
   },
@@ -52,7 +54,42 @@ export const OWNER_ASKS = {
     },
     provider: {
       entrypointKey: 'commerce.customer-context.api.portal-auth-issuance-source',
-      moduleId: 'commerce.customer-context',
+      moduleId: CUSTOMER_CONTEXT_MODULE,
+      schemaVersion: '1',
+    },
+  },
+  /** The invitation owner's judgement of one committed proof, its address mask and the approved company name (#1405). */
+  INVITATION_ASSESSMENT: {
+    condition: 'communications.core.condition.current-invitation-proof',
+    evidence: [
+      'communications.core.evidence.invitation.current-release-judgement',
+      'communications.core.evidence.invitation.original-endpoint-binding',
+    ],
+    keys: {
+      [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]: 'communications.core.requirement.prepare-handoff-invitation-assessment',
+      [OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE]:
+        'communications.core.requirement.reconcile-evidence-invitation-assessment',
+      [OWNER_ASK_CONSUMERS.SUBMIT]: 'communications.core.requirement.submit-invitation-assessment',
+    },
+    provider: {
+      entrypointKey: 'commerce.customer-context.api.counterparty-invitation-assessment',
+      moduleId: CUSTOMER_CONTEXT_MODULE,
+      schemaVersion: '1',
+    },
+  },
+  /** The invitation owner's protected release of one attempt; only the handoff step asks for it. */
+  INVITATION_RELEASE: {
+    condition: 'communications.core.condition.cleared-attempt-preparation',
+    evidence: [
+      'communications.core.evidence.invitation.original-endpoint-release',
+      'communications.core.evidence.invitation.claim-link-release',
+    ],
+    keys: {
+      [OWNER_ASK_CONSUMERS.PREPARE_HANDOFF]: 'communications.core.requirement.prepare-handoff-invitation-release',
+    },
+    provider: {
+      entrypointKey: 'commerce.customer-context.api.counterparty-invitation-release',
+      moduleId: CUSTOMER_CONTEXT_MODULE,
       schemaVersion: '1',
     },
   },

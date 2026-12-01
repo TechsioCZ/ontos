@@ -214,6 +214,7 @@ describe('the prepared transport input of one attempt (#1617 AC1 AC2)', () => {
             ownerValueNames: [],
             purpose: 'fixture.single',
             recipientRef: originalRecipient('customer-1').recipientRef,
+            recipientScope: { legalEntityId: companyA, tenantId: world.tenantId },
             sourceModule: 'fixture.source',
             tenantId: world.tenantId,
             typeId: 'fixture.single-message',
@@ -839,7 +840,11 @@ describe('documents travel as pinned link references only, after one final readi
       expect(asked.map(([owner]) => owner).toSorted()).toEqual(['privacy', 'recipient']);
       const [reading] = new Set(asked.map(([, value]) => value));
       expect(new Set(asked.map(([, value]) => value)).size).toBe(1);
-      expect(reading).toEqual({ recipientRef: originalRecipient('customer-1').recipientRef });
+      // the reading names the recipient and how the source bound it (#1405)
+      expect(reading).toMatchObject({
+        original: { recipientRef: originalRecipient('customer-1').recipientRef },
+        recipientRef: originalRecipient('customer-1').recipientRef,
+      });
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

@@ -14,6 +14,10 @@ import { HandoffStoreUnavailable, processIntentHandoff } from '../../src/handoff
 import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
 import { OWNER_ASK_CONSUMERS } from '../../src/handoff/requirement-keys.ts';
 import { underOwnerCall, workerOwnerCall } from '../../src/integrations/owner-call.ts';
+import type {
+  CounterpartyInvitationAssessmentTransport,
+  CounterpartyInvitationReleaseTransport,
+} from '../../src/integrations/counterparty-invitation-owner.ts';
 import type { PortalAuthOwnerTransport, PortalAuthReleaseTransport } from '../../src/integrations/portal-auth-owner.ts';
 import type { PrivacyOwnerTransport } from '../../src/integrations/privacy-eligibility-gate.ts';
 import { setLanguageMode } from '../../src/services/language-policy-domain.service.ts';
@@ -113,6 +117,9 @@ export interface SourceOwnerWorldOptions {
  * of the release itself.
  */
 export interface SourceOwnerSeams {
+  /** How the invitation owner's two published Reads are reached (#1405); a suite without them has no such owner. */
+  readonly invitation?: CounterpartyInvitationAssessmentTransport;
+  readonly invitationRelease?: CounterpartyInvitationReleaseTransport;
   readonly portalAuth: PortalAuthOwnerTransport;
   readonly portalAuthRelease: PortalAuthReleaseTransport;
 }
@@ -247,20 +254,25 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
   const intakeOnProduction = (seams: SourceOwnerSeams) => {
     const portsFor = (catalog: readonly TransactionalMessageType[]) =>
       Layer.mergeAll(
-        communicationsOwnerPortsOver({ portalAuth: seams.portalAuth, privacy: options.privacyOwner }),
+        communicationsOwnerPortsOver({
+          invitation: seams.invitation,
+          portalAuth: seams.portalAuth,
+          privacy: options.privacyOwner,
+        }),
         // a case that overrides the approved types replaces exactly the catalog; the production one is untouched otherwise
         ...(catalog === approvedMessageTypes ? [] : [approvedCatalogLayer(catalog)]),
         ...(languageIsDouble
           ? [Layer.succeed(RecipientLanguageAuthority, { languageOf: () => Ref.get(languageRef) })]
           : []),
-        communicationsProtectedReleaseOver(seams.portalAuthRelease),
+        communicationsProtectedReleaseOver(seams.portalAuthRelease, seams.invitationRelease),
         NodeCrypto.layer,
       );
     const runner = intakeRunnerOver(database, portsFor(options.types));
     return {
       /** The REAL handler under the sealed registered-source-worker principal of `sourceModule`, in one Core transaction. */
+      // a company's request is submitted by an operation that runs in exactly that company
       submit: (request: CommunicationRequest, sourceModule: string) =>
-        runner.submit(tenantId, request, undefined, sourceModule),
+        runner.submit(tenantId, request, undefined, sourceModule, request.scope.legalEntityId),
       /** One delivery of the pre-handoff step of an intent, with the given Messaging Adapter (the REAL worker step). */
       step: (handoff: Pick<MessagingAdapterDouble, 'layer'>, intentId: string) =>
         preHandoffCall.pipe(

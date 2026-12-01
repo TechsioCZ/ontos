@@ -2063,6 +2063,9 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
+      '@app/counterparty-invitation-contracts':
+        specifier: workspace:*
+        version: link:../../packages/counterparty-invitation-contracts
       '@app/email-delivery':
         specifier: workspace:*
         version: link:../../packages/email-delivery

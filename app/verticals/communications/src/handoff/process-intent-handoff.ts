@@ -670,7 +670,9 @@ const askOwners = Effect.fn('Communications.ownerGates')(function* gates(
 
 /** The Current owner gates as ONE reading: whatever is asked in it is asked for this recipient, now. */
 const ownerGates = (document: IntentDocument, pins: OpenPins, group: HandoffGroup) =>
-  askOwners(document, pins, group).pipe(withOwnerReading({ recipientRef: pins.binding.recipientRef }));
+  askOwners(document, pins, group).pipe(
+    withOwnerReading({ original: pins.binding, recipientRef: pins.binding.recipientRef }),
+  );
 
 const finishState = (evidence: MessageHandoffResult) =>
   Match.value(evidence.outcome).pipe(

@@ -1576,7 +1576,8 @@ describe('Built-in template defaults with the real authorization engine (SpiceDB
 
           // ALLOWED: day one, the manager sees every seed text with nothing in force and no own revision
           const dayOne = Option.getOrThrow((yield* review(manager)).result);
-          expect(dayOne.entries).toHaveLength(6);
+          // the six Portal Auth seed texts and the two of the Counterparty invitation (#1405)
+          expect(dayOne.entries).toHaveLength(8);
           expect(dayOne.entries.every((entry) => entry.inForce.source === 'NONE')).toBe(true);
           expect(dayOne.entries.every((entry) => entry.builtInDefault.approval === 'PENDING-APPROVER')).toBe(true);
           expect(dayOne.entries.every((entry) => entry.revisions.length === 0)).toBe(true);

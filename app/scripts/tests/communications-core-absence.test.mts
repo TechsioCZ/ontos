@@ -637,6 +637,8 @@ it('gives every workload key of the Communications owner chain to one job, so on
   const holders = [
     ['commerce.customer-context.communications-source-assessment', handoff],
     ['commerce.customer-context.communications-protected-release', handoff],
+    ['commerce.customer-context.communications-invitation-assessment', handoff],
+    ['commerce.customer-context.communications-invitation-release', handoff],
     ['privacy.core.communications-pre-verification-check', handoff],
     ['communications.core.request-source', source],
     ['privacy.core.pre-verification-subject-source', source],

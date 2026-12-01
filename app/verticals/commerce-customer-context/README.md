@@ -201,8 +201,8 @@ invitation and its Permissions), and no other module calls the staging or releas
 The original address, the approved company name and the claim link have no supplier yet
 (`CounterpartyInvitationMessageFacts`), so a production deployment answers both Reads unavailable for every
 releasable proof. An original-address supplier MUST fail for a revoked or replaced contact point: the release judges the
-invitation, not whether the original address is still the recipient's. The Shell also issues no company-scoped call for
-this chain yet, so nothing calls the Reads in production.
+invitation, not whether the original address is still the recipient's. Communications asks both Reads for the invitation
+message (#1405), but the Shell issues no company-scoped call for this chain yet, so no such call succeeds in production.
 
 ## Commerce source routes
 

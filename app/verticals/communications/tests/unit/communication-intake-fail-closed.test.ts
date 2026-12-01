@@ -275,6 +275,7 @@ describe('The production composition fails closed (#1401)', () => {
             ownerValueNames: [],
             purpose: fixtureRequest().purpose,
             recipientRef: binding('original-recipient', 'r-1').recipientRef,
+            recipientScope: fixtureScope(),
             sourceModule: fixtureRequest().source.moduleKey,
             tenantId: fixtureRequest().tenantId,
             typeId: MessageTypeIdSchema.make('fixture.single-message'),

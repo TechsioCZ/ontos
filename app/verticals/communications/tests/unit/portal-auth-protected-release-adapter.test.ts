@@ -27,6 +27,7 @@ import type { PortalAuthReleaseTransport } from '../../src/integrations/portal-a
 import { diagnostics, leaksIn } from '../support/diagnostics.ts';
 import { FIXTURE_TENANT_ID } from './support/catalog-fixtures.ts';
 
+import { fixtureScope } from './support/recipient-fixtures.ts';
 /**
  * #1632, #1633: Communications' adapter of Auth's PUBLISHED protected release. It asks for exactly the one slot of the approved
  * type for the bound issuance and account, builds the released endpoint and recipient from what AUTH ECHOES (never from the
@@ -85,6 +86,7 @@ const releaseRequest = (
     ownerValueNames: [],
     purpose: decision.purpose,
     recipientRef: issuanceRefOf('portal-auth-account', 'subject-1'),
+    recipientScope: fixtureScope(),
     sourceModule: decision.source.moduleKey,
     tenantId: FIXTURE_TENANT_ID,
     typeId: type.typeId,

@@ -1,3 +1,5 @@
+import type { CounterpartyInvitationRefusal } from '@app/counterparty-invitation-contracts/counterparty-invitation';
+import { COUNTERPARTY_INVITATION_COMMUNICATION as INVITATION } from '@app/counterparty-invitation-contracts/counterparty-invitation-communication';
 import { Result, Schema } from 'effect';
 
 import { TransactionalMessageTypeSchema } from './message-type.ts';
@@ -74,12 +76,94 @@ const portalAuthType = (flow: string, ownerRenderedSlot: string, meaning: string
   );
 
 /**
+ * What the invitation owner's assessment answers about one proof, read as the source states of its type (#1405): whether
+ * it would be released, why not, or that it would be but no name of the inviting company is approved.
+ */
+type InvitationVerdict = 'COMPANY_NAME_MISSING' | 'CURRENT' | CounterpartyInvitationRefusal;
+export const invitationVerdictStateKey = (verdict: InvitationVerdict) =>
+  `communications.core.invitation-verdict.${verdict.toLowerCase().replaceAll('_', '-')}`;
+
+/**
+ * Why each answer other than `CURRENT` stops the invitation message. `BINDING_MISMATCH` is declared nowhere, so it stays
+ * the generic `SOURCE_STATE_INELIGIBLE`: the request names a proof its own contact is not of.
+ */
+const INVITATION_STOPS = [
+  ['AUTHORITY_LOST', 'SOURCE_NO_LONGER_VALID'],
+  ['CLAIMED', 'SOURCE_CONSUMED'],
+  ['COMPANY_NAME_MISSING', 'SOURCE_CONTENT_NOT_APPROVED'],
+  ['EXPIRED', 'SOURCE_EXPIRED'],
+  ['REVOKED', 'SOURCE_REVOKED'],
+  ['SUPERSEDED', 'SOURCE_SUPERSEDED'],
+] as const;
+
+/** The two placeholders of the invitation message, and nothing else may ever be in it (PO 1B). */
+export const INVITATION_PLACEHOLDERS = {
+  /** The owner-approved name of the inviting company, supplied by the owner with its release. */
+  companyName: 'inviting_company_name',
+  /** The link that carries the proof: owner-rendered, so no preview, history or log ever holds it. */
+  link: 'invitation_link',
+} as const;
+
+/**
+ * The Counterparty Access Invitation message (#1405). The invitation owner (#326) is the sole source owner: it alone
+ * states whether the proof is Current and alone releases the original address, the claim link and the company name.
+ * - REQUIRED: the invited person cannot continue without it, so a stop is a failure to report;
+ * - recovery `NONE` and resend `NOT_ALLOWED` (both absent): only a new invitation operation of the owner may send again;
+ * - the recipient is the invitation itself, on the contact of the proof's own delivery binding, never a later contact;
+ * - before verification the message names the inviting company only, never the intended Permissions, the target
+ *   Counterparty or anything else of the invitation (PO 1B). No document.
+ * The Privacy purpose reference is a PROPOSED name, as for the Portal Auth types.
+ */
+export const counterpartyInvitationType: TransactionalMessageType = Result.getOrThrow(
+  decodeType({
+    audience: { mode: 'INDIVIDUAL' },
+    currentness: { requireLatestSourceRevision: true },
+    eligibleSourceStates: [invitationVerdictStateKey('CURRENT')],
+    ineligibleSourceStates: INVITATION_STOPS.map(([verdict, reason]) => ({
+      reason,
+      state: invitationVerdictStateKey(verdict),
+    })),
+    meaning: 'Invites a person to continue securely to OntOS Commerce on behalf of the named inviting company.',
+    onboarding: 'ACTIVE',
+    placeholderContract: {
+      placeholders: [
+        { kind: 'text', name: INVITATION_PLACEHOLDERS.companyName, ownerSupplied: true, required: true },
+        { kind: 'owner-rendered', name: INVITATION_PLACEHOLDERS.link, required: true },
+      ],
+    },
+    privacyPurposeRefs: [INVITATION.purpose],
+    purpose: INVITATION.purpose,
+    requiredness: 'REQUIRED',
+    result: {
+      kind: 'MESSAGE_INTENTS',
+      slots: [
+        {
+          cardinality: 'EXACTLY_ONE',
+          recipientRole: INVITATION.recipientRole,
+          slotKey: INVITATION.recipientRole,
+          source: {
+            contactOwner: INVITATION.sourceModule,
+            contactResourceType: INVITATION.contactResourceType,
+            evidenceKinds: ['HISTORICAL_SNAPSHOT'],
+          },
+        },
+      ],
+    },
+    revision: 1,
+    sourceOwner: INVITATION.sourceModule,
+    status: 'ACTIVE',
+    typeId: INVITATION.messageType,
+  }),
+);
+
+/**
  * The explicit approved set of Transactional Message Types. A type enters only through an approved owner activation
  * together with its source onboarding contract; nothing is discovered and nothing is a default.
  *
  * Today the approved set is the three Commerce Portal Auth e-mails (#1406): the verification link, the password reset
- * link and the second-factor one-time code. Their text lives in approved Template Revisions, never here, and the secret
- * (link, code) is owner-rendered by Auth and never part of any request, intent, history or preview.
+ * link and the second-factor one-time code, and the Counterparty Access Invitation (#1405, PROPOSED until the product
+ * owner approves it). Their text lives in approved Template Revisions, never here, and the secret (link, code) is
+ * owner-rendered by its owner and never part of any request, intent, history or preview.
  *
  * An invalid list is never replaced by an empty registry, which would silently drop every other approved type
  * (BR-05/AC-04): the production decision layer fails to build with MessageTypeRegistryInvalid, and a unit test builds
@@ -97,4 +181,5 @@ export const approvedMessageTypes: readonly TransactionalMessageType[] = [
     'Gives the account holder the one-time link to choose a new Portal password.',
   ),
   portalAuthType('otp', 'otp_code', 'Gives the account holder the one-time code of the second sign-in step.'),
+  counterpartyInvitationType,
 ];

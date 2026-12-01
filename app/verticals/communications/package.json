@@ -40,6 +40,7 @@
   "dependencies": {
     "@app/communications-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
+    "@app/counterparty-invitation-contracts": "workspace:*",
     "@app/email-delivery": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/messaging-adapter": "workspace:*",

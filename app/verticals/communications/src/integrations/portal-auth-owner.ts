@@ -18,15 +18,14 @@ import {
   portalAuthCommunicationPurposeOf,
   PortalAuthEmailFlowSchema,
 } from '@app/portal-auth-contracts/portal-auth-issuance';
-import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Data, Effect, Layer, Match, Option, Schema } from 'effect';
+import { Data, Effect, Match, Option, Schema } from 'effect';
 import type { Duration } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { sourceVerdictStateKey } from '../domain/catalog/approved-registry.ts';
 import { CommunicationResourceRefSchema, SourceStateKeySchema } from '../domain/catalog/vocabulary.ts';
 import { containDefect } from '../domain/handoff/defect-containment.ts';
-import { ProtectedRelease, ProtectedReleaseAnswer } from '../domain/handoff/protected-release.ts';
+import { ProtectedReleaseAnswer } from '../domain/handoff/protected-release.ts';
 import type {
   ProtectedReleaseCase,
   ProtectedReleaseRequest,
@@ -34,16 +33,15 @@ import type {
 } from '../domain/handoff/protected-release.ts';
 import { ProtectedReleaseUnavailable } from '../domain/handoff/protected-release-errors.ts';
 import { safeCauseOf } from '../domain/intake/safe-cause.ts';
-import { SourceOccurrenceAuthority } from '../domain/intake/source-authority.ts';
 import type { SourceOccurrenceAuthorityService } from '../domain/intake/source-authority.ts';
 import { SourceOccurrenceUnavailable } from '../domain/intake/source-authority-errors.ts';
 import { RecipientAuthorityUnavailable } from '../domain/recipient/current-gate-errors.ts';
-import { RecipientCurrentGate, RecipientGateVerdict } from '../domain/recipient/current-gate.ts';
+import { RecipientGateVerdict } from '../domain/recipient/current-gate.ts';
 import type { RecipientCurrentGateService, RecipientGateQuery } from '../domain/recipient/current-gate.ts';
 import type { BoundEndpoint } from '../domain/recipient/original-binding.ts';
+import { delegatedToCustomerContext } from './customer-context-delegation.ts';
 import { CurrentOwnerCall } from './owner-call.ts';
 import type { OwnerCall } from './owner-call.ts';
-import type { OwnerAsk } from '../handoff/requirement-keys.ts';
 import { askOncePerReading, CurrentOwnerReading, OwnerAnswerUnavailable } from './owner-reading.ts';
 
 /**
@@ -64,8 +62,7 @@ import { askOncePerReading, CurrentOwnerReading, OwnerAnswerUnavailable } from '
 /** Auth's own names, as its published vocabulary states them: its module is the one source these adapters answer for. */
 const PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE = 'commerce.customer-context';
 
-/** The topology app of the owner and the declarations of its Reads (the published Reads' own keys). */
-const PORTAL_AUTH_AUDIENCE = 'commerce-customer-context';
+/** The declarations of the owner's Reads (the published Reads' own keys). */
 const PORTAL_AUTH_DECLARATION_KEY = 'commerce.customer-context.portal-auth-issuance-source.read';
 const PORTAL_AUTH_RELEASE_DECLARATION_KEY = 'commerce.customer-context.portal-auth-protected-release.read';
 
@@ -400,44 +397,6 @@ export const portalAuthProtectedReleaseOver = (
   }),
 });
 
-/** The two Portal Auth owner ports over one transport: the explicit composition a test or a deployment supplies. */
-export const portalAuthOwnerPortsOver = (settings: PortalAuthOwnerSettings, transport: PortalAuthOwnerTransport) =>
-  Layer.mergeAll(
-    Layer.succeed(SourceOccurrenceAuthority, portalAuthSourceOccurrenceAuthorityOver(settings, transport)),
-    Layer.succeed(RecipientCurrentGate, portalAuthRecipientCurrentGateOver(settings, transport)),
-  );
-
-/** The protected release over one transport, composed beside the two gates by the handoff worker only. */
-export const portalAuthProtectedReleaseLayer = (
-  settings: PortalAuthOwnerSettings,
-  transport: PortalAuthReleaseTransport,
-) => Layer.succeed(ProtectedRelease, portalAuthProtectedReleaseOver(settings, transport));
-
-/** A fresh delegated assertion for ONE question to Auth, under the authority of the operation in progress. */
-const delegatedToAuth = (
-  crypto: SecureRandom.SecureRandom['Service'],
-  call: OwnerCall,
-  question: {
-    readonly ask: OwnerAsk;
-    readonly declarationKey: string;
-    readonly decodedRequest: PortalAuthIssuanceSourceRequest | PortalAuthProtectedReleaseRequest;
-  },
-) =>
-  acquireDelegatedGatewayContext(
-    {
-      audience: PORTAL_AUTH_AUDIENCE,
-      legalEntityScope: 'subject',
-      requestCorrelation: call.correlation(),
-      subject: call.subjectFor(question),
-    },
-    crypto,
-  ).pipe(
-    Effect.map(({ apiBaseUrl, authorization, compositionRevision }) => ({
-      authorization,
-      options: { baseUrl: new URL(apiBaseUrl), compositionRevision },
-    })),
-  );
-
 /**
  * Auth's PUBLIC Read through its generated client, with a fresh delegated assertion on EVERY ask under the authority of the
  * operation in progress (`CurrentOwnerCall`), naming the exact declaration of the Read it asks.
@@ -445,7 +404,7 @@ const delegatedToAuth = (
 export const portalAuthOwnerTransportLive =
   (crypto: SecureRandom.SecureRandom['Service']): PortalAuthOwnerTransport =>
   (request, call) =>
-    delegatedToAuth(crypto, call, {
+    delegatedToCustomerContext(crypto, call, {
       ask: 'AUTH_ISSUANCE_SOURCE',
       declarationKey: PORTAL_AUTH_DECLARATION_KEY,
       decodedRequest: request,
@@ -459,7 +418,7 @@ export const portalAuthOwnerTransportLive =
 export const portalAuthReleaseTransportLive =
   (crypto: SecureRandom.SecureRandom['Service']): PortalAuthReleaseTransport =>
   (request, call) =>
-    delegatedToAuth(crypto, call, {
+    delegatedToCustomerContext(crypto, call, {
       ask: 'AUTH_PROTECTED_RELEASE',
       declarationKey: PORTAL_AUTH_RELEASE_DECLARATION_KEY,
       decodedRequest: request,

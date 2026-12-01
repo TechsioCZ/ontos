@@ -41,6 +41,9 @@
       "path": "../../packages/messaging-adapter"
     },
     {
+      "path": "../../packages/counterparty-invitation-contracts"
+    },
+    {
       "path": "../../packages/portal-auth-contracts"
     },
     {

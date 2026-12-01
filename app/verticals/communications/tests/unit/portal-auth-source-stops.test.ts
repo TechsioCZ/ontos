@@ -16,7 +16,7 @@ import { outcomeSummary } from './support/summaries.ts';
 const NOW = DateTime.makeUnsafe('2026-11-19T10:00:00.000Z');
 const registry = Result.getOrThrow(buildMessageTypeRegistry(approvedMessageTypes));
 const AUTH = 'commerce.customer-context';
-const TYPES = approvedMessageTypes.filter(({ sourceOwner }) => sourceOwner === AUTH);
+const TYPES = approvedMessageTypes.filter(({ purpose }) => purpose.includes('.portal-auth.'));
 const STOPS = [
   'SOURCE_CONSUMED',
   'SOURCE_EXPIRED',

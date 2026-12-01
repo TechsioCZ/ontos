@@ -6,13 +6,16 @@ import { productionCatalogLayer } from '../domain/intake/message-type-catalog.ts
 import { notEstablishedRecipientLanguageLayer } from '../domain/intake/recipient-language.ts';
 import { sourceDeclaredProcessingScopeLayer } from '../domain/intake/scope-declaration.ts';
 import { unavailableAntiResurrectionProtectionsLayer } from '../domain/retention/anti-resurrection-protections.ts';
-import { messageHandoffRequesterLive } from '../integrations/handoff-relay.ts';
 import {
-  portalAuthOwnerPortsOver,
-  portalAuthOwnerTransportLive,
-  portalAuthProtectedReleaseLayer,
-  portalAuthReleaseTransportLive,
-} from '../integrations/portal-auth-owner.ts';
+  invitationAssessmentTransportLive,
+  invitationReleaseTransportLive,
+} from '../integrations/counterparty-invitation-owner.ts';
+import type {
+  CounterpartyInvitationAssessmentTransport,
+  CounterpartyInvitationReleaseTransport,
+} from '../integrations/counterparty-invitation-owner.ts';
+import { messageHandoffRequesterLive } from '../integrations/handoff-relay.ts';
+import { portalAuthOwnerTransportLive, portalAuthReleaseTransportLive } from '../integrations/portal-auth-owner.ts';
 import type { PortalAuthOwnerTransport, PortalAuthReleaseTransport } from '../integrations/portal-auth-owner.ts';
 import {
   privacyOwnerTransportLive,
@@ -20,6 +23,7 @@ import {
 } from '../integrations/privacy-eligibility-gate.ts';
 import type { PrivacyOwnerTransport } from '../integrations/privacy-eligibility-gate.ts';
 import { resendMessageHandoffLayerFrom } from '../integrations/resend/resend-submission.service.ts';
+import { sourceOwnerPortsOver, sourceProtectedReleaseLayer } from '../integrations/source-owner-ports.ts';
 
 /**
  * Deadline of one Current-gate check. The domain has no default on purpose: a check that cannot be bounded cannot be wired, and
@@ -30,17 +34,20 @@ const GATE_CHECK_TIMEOUT = '10 seconds';
 
 /** How each owner is reached; the only thing a composition replaces, never what is asked or how an answer is read. */
 export interface CommunicationsOwnerTransports {
+  /** The invitation owner's assessment (#1405); without it that owner is unavailable. */
+  readonly invitation?: CounterpartyInvitationAssessmentTransport | undefined;
   readonly portalAuth: PortalAuthOwnerTransport;
   readonly privacy: PrivacyOwnerTransport;
 }
 
 /**
  * Every owner port of the decision, over given transports to the owners. The ports are real: the catalog approves the three
- * Portal Auth types, each ask of Auth and Privacy is made again with fresh authority (never remembered), and every port no owner
- * has published yet stays the EXPLICIT fail-closed form, so nothing is ever decided or allowed by default or by a missing adapter:
+ * Portal Auth types and the Counterparty invitation, each ask of Auth, the invitation owner and Privacy is made again with
+ * fresh authority (never remembered), and every port no owner has published yet stays the EXPLICIT fail-closed form, so
+ * nothing is ever decided or allowed by default or by a missing adapter:
  * - no owner publishes a trusted recipient language, so none is established and the default `cs` applies;
- * - Portal Auth, the sole source owner of the approved types, states the current occurrence and recipient endpoint through its
- *   published Read; a source with no adapter is an unavailable owner;
+ * - Portal Auth and the invitation owner state the current occurrence and recipient endpoint of their own types through
+ *   their published Reads, chosen by the request's purpose; a source with no adapter is an unavailable owner;
  * - a Privacy scope is only what the source published on the recipient (#1752: intended use and subject locator); without
  *   it a recipient has no scope and is stopped as an unresolved Privacy context;
  * - Core Media publishes Current and download Reads, but admits only the caller `catalog`, and no document owner publishes the
@@ -52,7 +59,10 @@ export const communicationsOwnerPortsOver = (transports: CommunicationsOwnerTran
   Layer.mergeAll(
     productionCatalogLayer,
     notEstablishedRecipientLanguageLayer,
-    portalAuthOwnerPortsOver({ checkTimeout: GATE_CHECK_TIMEOUT }, transports.portalAuth),
+    sourceOwnerPortsOver(
+      { checkTimeout: GATE_CHECK_TIMEOUT },
+      { invitation: transports.invitation, portalAuth: transports.portalAuth },
+    ),
     sourceDeclaredProcessingScopeLayer,
     privacyProcessingEligibilityGateOver({ checkTimeout: GATE_CHECK_TIMEOUT }, transports.privacy),
     unavailableDocumentLinkOwnerLayer,
@@ -64,6 +74,7 @@ export const communicationsProductionOwnerPortsLive = Layer.unwrap(
   Effect.gen(function* productionOwnerPorts() {
     const crypto = yield* SecureRandom.SecureRandom;
     return communicationsOwnerPortsOver({
+      invitation: invitationAssessmentTransportLive(crypto),
       portalAuth: portalAuthOwnerTransportLive(crypto),
       privacy: privacyOwnerTransportLive(crypto),
     });
@@ -71,16 +82,21 @@ export const communicationsProductionOwnerPortsLive = Layer.unwrap(
 );
 
 /**
- * The protected release over a given transport, bounded by the same deadline as every owner check. Portal Auth, the sole
- * source owner of the approved types, releases through its published Read; any other source cannot.
+ * The protected release over given transports, bounded by the same deadline as every owner check. Portal Auth and the
+ * invitation owner release through their published Reads, chosen by the request's purpose; any other source cannot.
  */
-export const communicationsProtectedReleaseOver = (transport: PortalAuthReleaseTransport) =>
-  portalAuthProtectedReleaseLayer({ checkTimeout: GATE_CHECK_TIMEOUT }, transport);
+export const communicationsProtectedReleaseOver = (
+  portalAuth: PortalAuthReleaseTransport,
+  invitation?: CounterpartyInvitationReleaseTransport,
+) => sourceProtectedReleaseLayer({ checkTimeout: GATE_CHECK_TIMEOUT }, { invitation, portalAuth });
 
 const productionProtectedReleaseLive = Layer.unwrap(
   Effect.gen(function* productionProtectedRelease() {
     const crypto = yield* SecureRandom.SecureRandom;
-    return communicationsProtectedReleaseOver(portalAuthReleaseTransportLive(crypto));
+    return communicationsProtectedReleaseOver(
+      portalAuthReleaseTransportLive(crypto),
+      invitationReleaseTransportLive(crypto),
+    );
   }),
 );
 

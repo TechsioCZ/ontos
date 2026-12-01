@@ -12,17 +12,29 @@ const REQUEST_SOURCE = 'communications.core.request-source';
 /** The system workload the Tenant enrols for this module (#1618); the Shell runs its owner calls under that Principal. */
 export const communicationsHandoffWorkload = registerSystemWorkload({ jobKey: HANDOFF_JOB });
 
+const CUSTOMER_CONTEXT_AUDIENCE = 'commerce-customer-context';
+
 /** What each owner Read admits: its declaration and the receiver's own workload key. */
 const RECEIVERS = {
   AUTH_ISSUANCE_SOURCE: {
-    audience: 'commerce-customer-context',
+    audience: CUSTOMER_CONTEXT_AUDIENCE,
     declarationKey: 'commerce.customer-context.portal-auth-issuance-source.read',
     workloadKey: 'commerce.customer-context.communications-source-assessment',
   },
   AUTH_PROTECTED_RELEASE: {
-    audience: 'commerce-customer-context',
+    audience: CUSTOMER_CONTEXT_AUDIENCE,
     declarationKey: 'commerce.customer-context.portal-auth-protected-release.read',
     workloadKey: 'commerce.customer-context.communications-protected-release',
+  },
+  INVITATION_ASSESSMENT: {
+    audience: CUSTOMER_CONTEXT_AUDIENCE,
+    declarationKey: 'commerce.customer-context.counterparty-invitation-assessment.read',
+    workloadKey: 'commerce.customer-context.communications-invitation-assessment',
+  },
+  INVITATION_RELEASE: {
+    audience: CUSTOMER_CONTEXT_AUDIENCE,
+    declarationKey: 'commerce.customer-context.counterparty-invitation-release.read',
+    workloadKey: 'commerce.customer-context.communications-invitation-release',
   },
   PRIVACY_PRE_VERIFICATION: {
     audience: 'privacy',
@@ -34,13 +46,16 @@ const RECEIVERS = {
   Pick<OntosRegisteredWorkloadCallInput, 'audience' | 'declarationKey' | 'workloadKey'>
 >;
 
-const callOf = (ask: OwnerAsk) => {
+const callOf = <Scope extends OntosRegisteredWorkloadCallInput['legalEntityScope']>(
+  ask: OwnerAsk,
+  legalEntityScope: Scope,
+) => {
   const { entrypointKey, schemaVersion } = OWNER_ASKS[ask].provider;
   return {
     ...RECEIVERS[ask],
     entrypointKey,
     jobKey: HANDOFF_JOB,
-    legalEntityScope: 'optional',
+    legalEntityScope,
     schemaVersion,
   } as const;
 };
@@ -52,9 +67,13 @@ const callOf = (ask: OwnerAsk) => {
  * reconciliation call can ask any owner for a secret, and the reconcile worker has no owner call at all.
  */
 export const communicationsRegisteredWorkloadCalls = [
-  { ...callOf('AUTH_ISSUANCE_SOURCE'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
-  { ...callOf('AUTH_PROTECTED_RELEASE'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
-  { ...callOf('PRIVACY_PRE_VERIFICATION'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
-  { ...callOf('AUTH_ISSUANCE_SOURCE'), sourceWorkloadKey: REQUEST_SOURCE },
-  { ...callOf('PRIVACY_PRE_VERIFICATION'), sourceWorkloadKey: REQUEST_SOURCE },
+  { ...callOf('AUTH_ISSUANCE_SOURCE', 'optional'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
+  { ...callOf('AUTH_PROTECTED_RELEASE', 'optional'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
+  { ...callOf('PRIVACY_PRE_VERIFICATION', 'optional'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
+  // the invitation owner's data is a company's, so both of its Reads are asked for that company only (#1405)
+  { ...callOf('INVITATION_ASSESSMENT', 'required'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
+  { ...callOf('INVITATION_RELEASE', 'required'), workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF },
+  { ...callOf('AUTH_ISSUANCE_SOURCE', 'optional'), sourceWorkloadKey: REQUEST_SOURCE },
+  { ...callOf('PRIVACY_PRE_VERIFICATION', 'optional'), sourceWorkloadKey: REQUEST_SOURCE },
+  { ...callOf('INVITATION_ASSESSMENT', 'required'), sourceWorkloadKey: REQUEST_SOURCE },
 ] as const satisfies readonly OntosRegisteredWorkloadCallInput[];

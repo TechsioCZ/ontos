@@ -148,6 +148,9 @@ import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization
 const ASSESS_KEY = 'commerce.customer-context.communications-source-assessment';
 const RELEASE_KEY = 'commerce.customer-context.communications-protected-release';
 const PRIVACY_ASK_KEY = 'privacy.core.communications-pre-verification-check';
+// the invitation owner's two Reads (#1405): company-scoped, so their admission is proven at the receiver's own gate (L1)
+const INVITATION_ASSESS_KEY = 'commerce.customer-context.communications-invitation-assessment';
+const INVITATION_RELEASE_KEY = 'commerce.customer-context.communications-invitation-release';
 const HANDOFF_RELAY_KEY = 'communications.core.handoff-relay';
 const REQUEST_SOURCE = 'communications.core.request-source';
 const BIND_SOURCE = 'privacy.core.pre-verification-subject-source';
@@ -858,7 +861,13 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
         const w = yield* world;
         // the enrolment of each job binds exactly its own receiver keys, so each key has one system holder (rule 3)
         expect(w.handoffIdentity).toEqual({
-          bindable: [ASSESS_KEY, RELEASE_KEY, PRIVACY_ASK_KEY].toSorted(),
+          bindable: [
+            ASSESS_KEY,
+            RELEASE_KEY,
+            INVITATION_ASSESS_KEY,
+            INVITATION_RELEASE_KEY,
+            PRIVACY_ASK_KEY,
+          ].toSorted(),
           pending: [],
         });
         expect(w.sourceIdentity).toEqual({ bindable: [REQUEST_SOURCE, BIND_SOURCE].toSorted(), pending: [] });

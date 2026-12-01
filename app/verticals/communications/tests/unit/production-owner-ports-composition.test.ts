@@ -36,8 +36,10 @@ const AUTH = 'commerce.customer-context';
 const ISSUANCE = 'pa-1';
 const ACCOUNT = 'subject-1';
 
+// the Portal Auth types; the invitation's own composition is proven in `counterparty-invitation-owner.test.ts`
 const activeTypes = approvedMessageTypes.filter(
-  ({ onboarding, status }) => status === 'ACTIVE' && onboarding === 'ACTIVE',
+  ({ onboarding, purpose, status }) =>
+    status === 'ACTIVE' && onboarding === 'ACTIVE' && purpose.includes('.portal-auth.'),
 );
 
 const ownerCall = actionOwnerCall({
@@ -141,7 +143,7 @@ const decide = (type: TransactionalMessageType, references?: SourceReferences) =
       Effect.provide(communicationsOwnerPortsOver({ portalAuth, privacy })),
       underOwnerCall(ownerCall),
       // exactly as the intake Action runs the decision: one reading about the recipient the request names
-      withSoleRecipientReading(request.originalRecipients.map(({ recipientRef }) => recipientRef)),
+      withSoleRecipientReading(request.originalRecipients),
     );
     return { authAsked, plan, privacyAsked };
   }).pipe(Effect.provide(NodeCrypto.layer));

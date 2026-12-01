@@ -260,7 +260,6 @@ describe('The approved default Portal Auth e-mail copy (#1398, #1406)', () => {
       .map((file) => path.relative(root, file));
     expect(users).toEqual([
       'src/domain/catalog/built-in-template-defaults.ts',
-      'src/services/built-in-template-default-domain.service.ts',
       'scripts/review-portal-auth-copy-draft.mts',
     ]);
     for (const file of [

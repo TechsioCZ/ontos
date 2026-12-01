@@ -129,7 +129,7 @@ export const handleSubmitCommunicationRequest = Effect.fn('SubmitCommunicationRe
     // the decision is ONE reading of the owners about the recipient: one answer states both the source and the recipient
     const plan = yield* decideRequest(payload, { policies, resend, templates }).pipe(
       underOwnerCall(actionOwnerCall(context.scope)),
-      withSoleRecipientReading(payload.originalRecipients.map(({ recipientRef }) => recipientRef)),
+      withSoleRecipientReading(payload.originalRecipients),
     );
     const stored = yield* intake.insertDecision({
       actionInvocationId: context.actionInvocationId,
