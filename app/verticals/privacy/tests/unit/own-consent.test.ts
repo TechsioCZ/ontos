@@ -11,7 +11,7 @@ import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import { OwnConsentWithdrawActionApi } from '../../shared/apis/own-consent-withdraw-action.ts';
-import { OwnConsentsApi } from '../../shared/apis/own-consents.ts';
+import { OwnConsentsApi, ownConsentsOperation } from '../../shared/apis/own-consents.ts';
 import { ConsentDecisionSchema } from '../../shared/domain/privacy-consent-decision.ts';
 import type { ConsentCurrentResolution, ConsentDecision } from '../../shared/domain/privacy-consent-decision.ts';
 import { handleOwnConsentWithdraw, ownConsentWithdrawAction } from '../../src/actions/own-consent-withdraw.action.ts';
@@ -419,4 +419,13 @@ it.effect('cannot issue a delegated credential without the module configuration,
 it('publishes in the contract package exactly the two operations Privacy serves', () => {
   expect(OpenApi.fromApi(OwnConsentsViewApi).paths).toEqual(OpenApi.fromApi(OwnConsentsApi).paths);
   expect(OpenApi.fromApi(OwnConsentWithdrawViewApi).paths).toEqual(OpenApi.fromApi(OwnConsentWithdrawActionApi).paths);
+});
+
+it('publishes the own-Consent Read as a typed Core SDK operation on the route it serves', () => {
+  expect(ownConsentsOperation).toMatchObject({
+    kind: 'read',
+    provider: { entrypointKey: 'privacy.core.api.own-consents', moduleId: 'privacy.core', schemaVersion: '1' },
+    route: { path: '/reads/own-consents' },
+  });
+  expect(Object.keys(OpenApi.fromApi(OwnConsentsApi).paths)).toEqual(['/reads/own-consents']);
 });
