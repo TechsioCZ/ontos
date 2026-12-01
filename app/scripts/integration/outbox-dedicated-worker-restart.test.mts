@@ -367,7 +367,16 @@ it.live(
         { concurrency: 2 },
       );
 
-      const composition = yield* localComposition(yield* deriveContracts(sourceRevision, [party, privacy]));
+      const contracts = yield* deriveContracts(sourceRevision, [party, privacy]);
+      const composition = yield* localComposition(contracts);
+      // The same composition approving another build of the Party owner than the running bundle.
+      const otherPartyBuild = yield* localComposition(
+        contracts.map((contract) =>
+          contract.manifest.module.id === party.moduleId
+            ? { ...contract, deployment: { ...contract.deployment, buildMarker: 'another-release' } }
+            : contract,
+        ),
+      );
       const isolated = yield* makeIsolatedNativeDatabaseFixture({
         compositionSnapshot: composition,
         mode: 'schema-only',
@@ -549,6 +558,11 @@ it.live(
       const document = yield* encodeActiveApplicationCompositionSnapshot(composition);
       const published = new Map([['/active', document]]);
       const compositionUrl = `${yield* serveHostProofSource(yield* Ref.make<ReadonlyMap<string, string>>(published))}/active`;
+      const unapprovedUrl = `${yield* serveHostProofSource(
+        yield* Ref.make<ReadonlyMap<string, string>>(
+          new Map([['/active', yield* encodeActiveApplicationCompositionSnapshot(otherPartyBuild)]]),
+        ),
+      )}/active`;
       // A second source that has not published yet: its reader's polling cycles fail with a typed error.
       const lateSource = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
       const lateSourceUrl = `${yield* serveHostProofSource(lateSource)}/active`;
@@ -688,6 +702,20 @@ it.live(
           DateTime.nowAsDate.pipe(Effect.map((now) => now.getTime() > leaseEnd + 1000)),
           '45 seconds',
         );
+        // A build the composition does not approve is a typed cycle failure too: alive, not ready, claiming nothing.
+        const unapproved = yield* startWorker(logs, 'party#unapproved', partyWorker, partyEnvironment(unapprovedUrl));
+        yield* eventually(
+          'the unapproved worker reporting a typed cycle failure',
+          unapproved.output.pipe(
+            Effect.map(
+              (text) => text.includes('Outbox polling cycle failed') && text.includes('OutboxWorkerDescriptorError'),
+            ),
+          ),
+        );
+        expect(yield* unapproved.probe).toEqual({ live: 200, ready: 503 });
+        expect(yield* unapproved.child.isRunning).toBe(true);
+        yield* unapproved.child.kill({ killSignal: 'SIGKILL' });
+        yield* Effect.flip(unapproved.child.exitCode);
         // A fatal start of a dedicated worker (its database identity is missing) exits only that process.
         const misconfigured = yield* startWorker(logs, 'party#fatal', partyWorker, {
           ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: compositionUrl,
