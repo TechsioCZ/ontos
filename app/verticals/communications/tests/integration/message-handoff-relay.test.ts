@@ -75,7 +75,10 @@ const boundary = Effect.fn('HandoffRelayTest.boundary')(function* relayBoundary(
   return { ask, queued };
 });
 
-const setup = makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database)));
+const setup = makeRuntimeDatabase().pipe(
+  // both recipients get a Privacy answer: a question that fails stores nothing, so there would be no second intent
+  Effect.flatMap((database) => intakeWorld(database, { recipients: ['customer-1', 'customer-2'] })),
+);
 
 describe('the handoff relay asks for the first evaluation of a prepared Message Intent only (#1618)', () => {
   it.live('queues the evaluation of a never-evaluated intent with identities only', () =>
