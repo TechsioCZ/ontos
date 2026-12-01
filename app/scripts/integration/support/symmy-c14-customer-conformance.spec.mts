@@ -26,7 +26,7 @@ import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
 import { SymmyCustomersResponseSchema } from '../../../apps/shell-super-app/api/symmy/customers-public-contract.ts';
-import { SymmyFixtureJobStatusSchema } from '../../../apps/shell-super-app/api/symmy/contract.ts';
+import { ingressProblems, SymmyFixtureJobStatusSchema } from '../../../apps/shell-super-app/api/symmy/contract.ts';
 import {
   bindCustomerFixtureProviderKey as bindProviderKey,
   customerFixtureUuid as uuid,
@@ -372,6 +372,45 @@ const readCustomerPage = Effect.fn('SymmyC14Customer.readCustomerPage')(function
   );
   return body;
 });
+
+const logCustomerPageFailure = Effect.fn('SymmyC14Customer.logPageFailure')(function* logPageFailure({
+  pass,
+  response,
+  shell,
+  started,
+}: {
+  readonly pass: string;
+  readonly response: Effect.Success<ReturnType<HttpClient.HttpClient['get']>>;
+  readonly shell: SearchInput['shell'];
+  readonly started: bigint;
+}) {
+  if (response.status === 200) {
+    return yield* Effect.void;
+  }
+  const elapsedSeconds = Number((yield* Clock.monotonicTimeNanos) - started) / 1e9;
+  const problem = yield* response.json.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Union(ingressProblems))),
+    Effect.match({
+      onFailure: () => 'unclassified',
+      onSuccess: (body) => body._tag,
+    }),
+  );
+  yield* Effect.logError({
+    elapsedSeconds,
+    event: 'standing-source-full-page-failed',
+    items: 50,
+    pass,
+    problem,
+    status: response.status,
+  });
+  // These fixture diagnostics contain only bounded, schema-checked outcome metadata, never customer bodies.
+  yield* shell.requestDiagnostics().pipe(Effect.flatMap((requests) => Effect.logError({ requests })));
+  yield* shell.gatewayDiagnostics().pipe(Effect.flatMap((gateway) => Effect.logError({ gateway })));
+  yield* shell.issuerDiagnostics().pipe(Effect.flatMap((issuer) => Effect.logError({ issuer })));
+  yield* shell.releaseDiagnostics().pipe(Effect.flatMap((release) => Effect.logError({ release })));
+  return yield* Effect.void;
+});
+
 const sourceKeysOf = (page: CustomerReadback) => page.customers.map(({ sourceRecordId }) => sourceRecordId);
 
 /** Paging and search over two customers: the filter runs before count, offset and limit, in source record order. */
@@ -1122,8 +1161,10 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       yield* pageWorker.child.kill();
       yield* pageWorker.child.exitCode;
       for (const pass of ['cold', 'warm']) {
+        yield* Effect.logInfo({ event: 'standing-source-full-page-started', items: 50, pass });
         const started = yield* Clock.monotonicTimeNanos;
         const response = yield* client.get(`${shell.baseUrl}/api/symmy/v1/admin/customers?limit=50`, { headers });
+        yield* logCustomerPageFailure({ pass, response, shell, started });
         expect(response.status).toBe(200);
         const page = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(customerReadbackSchema)));
         expect(page).toMatchObject({ count: 50, limit: 50, offset: 0 });
