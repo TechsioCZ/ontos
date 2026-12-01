@@ -1,7 +1,11 @@
 import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { LexicalMatchOutcomeSchema, LexicalScopeSchema } from '../../src/search/lexical/contracts.ts';
+import {
+  LexicalMatchOutcomeSchema,
+  LexicalScopeSchema,
+  MorphologyDictionary,
+} from '../../src/search/lexical/contracts.ts';
 import { LexicalAnalyzerUnavailable } from '../../src/search/lexical/analyzer-unavailable.ts';
 import { LexicalInvalid } from '../../src/search/lexical/invalid.ts';
 import { LexicalTooComplex } from '../../src/search/lexical/too-complex.ts';
@@ -101,8 +105,11 @@ const search = Effect.fn('LexicalTest.search')(function* search(
   fields: readonly LexicalField[],
   dictionary?: MorphologyDictionaryPort,
 ) {
-  const prepared = yield* prepareLexicalQuery(input, dictionary);
-  const result = yield* matchLexicalQuery(prepared, fields);
+  const prepared = yield* prepareLexicalQuery(input);
+  const matching = matchLexicalQuery(prepared, fields);
+  const result = yield* dictionary === undefined
+    ? matching
+    : matching.pipe(Effect.provideService(MorphologyDictionary, dictionary));
   expect(Schema.is(LexicalMatchOutcomeSchema)(result)).toBe(true);
   return result;
 });
@@ -594,22 +601,29 @@ it.effect(
 it.effect('does not claim CS analyzer readiness without a ready and exactly compatible real adapter', () =>
   Effect.gen(function* requireCompatibleDictionary() {
     const input = request(slots('formaa'), { policy: morphPolicy });
-    expect(Schema.is(LexicalAnalyzerUnavailable)(yield* Effect.flip(prepareLexicalQuery(input)))).toBe(true);
+    const prepared = yield* prepareLexicalQuery(input);
+    expect((yield* Effect.flip(matchLexicalQuery(prepared, [field('formab')]))).code).toBe('missing-dictionary');
     const unavailable: MorphologyDictionaryPort = {
       analyze: () => Effect.succeed({ kind: 'unknown' }),
       readiness: { kind: 'unavailable', reason: 'No production dictionary installed' },
     };
-    expect((yield* Effect.flip(prepareLexicalQuery(input, unavailable))).code).toBe('missing-dictionary');
+    expect(
+      (yield* Effect.flip(
+        matchLexicalQuery(prepared, [field('formab')]).pipe(Effect.provideService(MorphologyDictionary, unavailable)),
+      )).code,
+    ).toBe('missing-dictionary');
     const incompatible: MorphologyDictionaryPort = {
       ...testDictionary(),
       readiness: { identity: { ...dictionaryIdentity, dictionaryVersion: 'other' }, kind: 'ready' },
     };
-    expect((yield* Effect.flip(prepareLexicalQuery(input, incompatible))).code).toBe('identity');
+    expect(
+      (yield* Effect.flip(
+        matchLexicalQuery(prepared, [field('formab')]).pipe(Effect.provideService(MorphologyDictionary, incompatible)),
+      )).code,
+    ).toBe('identity');
     expect(
       Schema.is(LexicalUnsupported)(
-        yield* Effect.flip(
-          prepareLexicalQuery({ ...input, scope: { ...scope, actualLanguage: 'en' } }, testDictionary()),
-        ),
+        yield* Effect.flip(prepareLexicalQuery({ ...input, scope: { ...scope, actualLanguage: 'en' } })),
       ),
     ).toBe(true);
     const malformed: MorphologyDictionaryPort = {
@@ -666,4 +680,43 @@ it.effect(
         Schema.is(LexicalTooComplex)(yield* Effect.flip(prepareLexicalQuery(request(slots('alpha'), { rules })))),
       ).toBe(true);
     }),
+);
+
+it.effect('resolves dictionary readiness in the matching Context rather than retaining preparation services', () =>
+  Effect.gen(function* resolveExecutionDictionary() {
+    const input = request(slots('formaa'), { policy: morphPolicy });
+    const prepared = yield* prepareLexicalQuery(input).pipe(
+      Effect.provideService(MorphologyDictionary, testDictionary()),
+    );
+    expect((yield* Effect.flip(matchLexicalQuery(prepared, [field('formab')]))).code).toBe('missing-dictionary');
+    const incompatible: MorphologyDictionaryPort = {
+      ...testDictionary(),
+      readiness: { identity: { ...dictionaryIdentity, dictionaryVersion: 'new-version' }, kind: 'ready' },
+    };
+    expect(
+      (yield* Effect.flip(
+        matchLexicalQuery(prepared, [field('formab')]).pipe(Effect.provideService(MorphologyDictionary, incompatible)),
+      )).code,
+    ).toBe('identity');
+    expect(
+      (yield* matchLexicalQuery(prepared, [field('formab')]).pipe(
+        Effect.provideService(MorphologyDictionary, testDictionary()),
+      )).kind,
+    ).toBe('matched');
+  }),
+);
+
+it.effect('preserves typed dictionary adapter failures and their original causes', () =>
+  Effect.gen(function* preserveAdapterErrors() {
+    for (const code of ['missing-dictionary', 'identity', 'analysis'] as const) {
+      const failure = new LexicalAnalyzerUnavailable({ cause: { adapter: 'original' }, code });
+      const dictionary: MorphologyDictionaryPort = {
+        ...testDictionary(),
+        analyze: () => Effect.fail(failure),
+      };
+      expect(
+        yield* Effect.flip(search(request(slots('formaa'), { policy: morphPolicy }), [field('formab')], dictionary)),
+      ).toBe(failure);
+    }
+  }),
 );

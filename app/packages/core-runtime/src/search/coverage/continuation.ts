@@ -2,10 +2,6 @@ import { Schema } from 'effect';
 
 import type { OwnerReadBinding, OwnerReadConsistency, OwnerReadRow } from './contract.ts';
 
-export interface OwnerCoverageAuthority {
-  readonly kind: 'owner-coverage-authority';
-}
-
 export interface ContinuationState {
   readonly binding: OwnerReadBinding;
   readonly callName: string;
@@ -15,30 +11,16 @@ export interface ContinuationState {
   readonly rows: readonly OwnerReadRow[];
 }
 
-/** An internal receipt belongs to exactly one reader; copying fields cannot copy its authority. */
+/** Identity-only internal receipt. Retained evidence belongs to the reader's scoped session. */
 export class OwnerReadContinuation {
-  readonly #authority: OwnerCoverageAuthority;
-  readonly #fingerprint: string;
-  readonly #state: ContinuationState;
+  readonly #receipt = true;
 
-  constructor(authority: OwnerCoverageAuthority, state: ContinuationState, fingerprint: string) {
-    this.#authority = authority;
-    this.#state = state;
-    this.#fingerprint = fingerprint;
+  constructor() {
     Object.freeze(this);
   }
 
   static owns(value: OwnerReadContinuation): boolean {
-    return #authority in value && #state in value && #fingerprint in value;
-  }
-
-  static read(
-    value: OwnerReadContinuation,
-    authority: OwnerCoverageAuthority,
-  ): Readonly<{ fingerprint: string; state: ContinuationState }> | undefined {
-    return OwnerReadContinuation.owns(value) && value.#authority === authority
-      ? { fingerprint: value.#fingerprint, state: value.#state }
-      : undefined;
+    return #receipt in value && value.#receipt;
   }
 }
 

@@ -1,9 +1,10 @@
-import { Clock, Effect, HashSet, Match, Option, Schema } from 'effect';
+import { Chunk, Clock, Effect, HashSet, Match, Option, Schema } from 'effect';
 
 import { computeCanonicalValueHash } from '../../actions/repository.ts';
 import type { CallOutcome } from '../../sdk/index.ts';
 import { CoreSearchResourceRefSchema } from '../projection.ts';
 import type { CoreSearchResourceRef } from '../projection.ts';
+import { RelationshipAccess } from './access.ts';
 import {
   authorizeRelationshipPath,
   authorizeRelationshipStep,
@@ -14,12 +15,10 @@ import type { RelationshipGateUnavailable } from './authorization.ts';
 import { RelationshipBudgetSchema, RelationshipInvalid, RelationshipReadResponseSchema } from './contract.ts';
 import type {
   OwnerRelationship,
-  RelationshipCalls,
   RelationshipContext,
   RelationshipHit,
   RelationshipOutcome,
   RelationshipPathStep,
-  RelationshipPolicy,
   RelationshipReadResponse,
   RelationshipRegistration,
 } from './contract.ts';
@@ -44,9 +43,9 @@ interface Candidate {
 }
 interface TraversalState {
   readonly admittedPaths: HashSet.HashSet<string>;
-  readonly candidates: readonly Candidate[];
+  readonly candidates: Chunk.Chunk<Candidate>;
   readonly failed: boolean;
-  readonly frontier: readonly Frontier[];
+  readonly frontier: Chunk.Chunk<Frontier>;
   readonly halted: boolean;
   readonly incomplete: boolean;
   readonly nodes: HashSet.HashSet<string>;
@@ -57,10 +56,7 @@ interface OperationState {
   readonly traversal: TraversalState;
 }
 interface TraversalExecution {
-  readonly context: RelationshipContext;
   readonly input: RelationshipTraversalInput;
-  readonly policy: RelationshipPolicy;
-  readonly registry: ReadonlyMap<string, RelationshipRegistration>;
   readonly started: number;
 }
 const pathIdentity = (path: readonly RelationshipPathStep[]): string =>
@@ -98,16 +94,17 @@ const admitEdge = Effect.fn('OwnerRelationships.admitEdge')(function* admitEdge(
   registration: RelationshipRegistration,
   current: Frontier,
   execution: TraversalExecution,
-): Effect.fn.Return<OperationState, RelationshipGateUnavailable> {
+): Effect.fn.Return<OperationState, RelationshipGateUnavailable, RelationshipAccess> {
   if (state.traversal.failed) {
     return state;
   }
-  const { context, input, policy } = execution;
+  const { input } = execution;
+  const { context } = yield* RelationshipAccess;
   if (!ownerEdgeMatches(edge, registration, current, context)) {
     return { ...state, traversal: { ...state.traversal, failed: true } };
   }
   const linked = relationshipEndpoints(edge, registration.direction);
-  if (!(yield* authorizeRelationshipStep(registration, edge, linked.source, linked.target, context, policy))) {
+  if (!(yield* authorizeRelationshipStep(registration, edge, linked.source, linked.target))) {
     return state;
   }
   const targetKey = identity(linked.target);
@@ -130,11 +127,12 @@ const admitEdge = Effect.fn('OwnerRelationships.admitEdge')(function* admitEdge(
     traversal: {
       ...state.traversal,
       admittedPaths: HashSet.add(state.traversal.admittedPaths, pathKey),
-      candidates: [...state.traversal.candidates, { path, ref: linked.target }],
-      frontier: [
-        ...state.traversal.frontier,
-        { ancestors: HashSet.add(current.ancestors, targetKey), path, ref: linked.target },
-      ],
+      candidates: Chunk.append(state.traversal.candidates, { path, ref: linked.target }),
+      frontier: Chunk.append(state.traversal.frontier, {
+        ancestors: HashSet.add(current.ancestors, targetKey),
+        path,
+        ref: linked.target,
+      }),
       nodes: HashSet.add(state.traversal.nodes, targetKey),
     },
   };
@@ -161,8 +159,9 @@ const processOperation = Effect.fn('OwnerRelationships.processOperation')(functi
   current: Frontier,
   execution: TraversalExecution,
 ) {
-  const { context, input, policy, registry } = execution;
-  const registration = registry.get(name);
+  const { input } = execution;
+  const { context, registrations } = yield* RelationshipAccess;
+  const registration = registrations.find((entry) => entry.callName === name);
   if (
     state.traversal.halted ||
     state.traversal.failed ||
@@ -175,15 +174,13 @@ const processOperation = Effect.fn('OwnerRelationships.processOperation')(functi
   if (state.traversal.reads >= input.budget.reads || now - execution.started >= input.budget.durationMs) {
     return { ...state, traversal: { ...state.traversal, halted: true, incomplete: true } };
   }
-  if (!(yield* authorizeRelationshipPath(current.path, registry, context, policy))) {
+  if (!(yield* authorizeRelationshipPath(current.path))) {
     return state;
   }
-  if (!(yield* authorizeRelationshipTarget({ kind: 'resource', ref: current.ref }, context, policy))) {
+  if (!(yield* authorizeRelationshipTarget({ kind: 'resource', ref: current.ref }))) {
     return state;
   }
-  if (
-    !(yield* authorizeRelationshipTarget({ kind: 'operation', registration, source: current.ref }, context, policy))
-  ) {
+  if (!(yield* authorizeRelationshipTarget({ kind: 'operation', registration, source: current.ref }))) {
     return state;
   }
   const next = { ...state, traversal: { ...state.traversal, reads: state.traversal.reads + 1 } };
@@ -213,13 +210,14 @@ const processOperation = Effect.fn('OwnerRelationships.processOperation')(functi
 const drainFrontier = (
   state: TraversalState,
   execution: TraversalExecution,
-): Effect.Effect<TraversalState, RelationshipInvalid | RelationshipGateUnavailable> =>
+): Effect.Effect<TraversalState, RelationshipInvalid | RelationshipGateUnavailable, RelationshipAccess> =>
   Effect.suspend(() => {
-    const [current, ...frontier] = state.frontier;
-    if (current === undefined || state.halted || state.failed) {
+    const head = Chunk.head(state.frontier);
+    if (Option.isNone(head) || state.halted || state.failed) {
       return Effect.succeed(state);
     }
-    const next = { ...state, frontier };
+    const current = head.value;
+    const next = { ...state, frontier: Chunk.drop(state.frontier, 1) };
     if (current.path.length >= execution.input.budget.depth) {
       return drainFrontier({ ...next, incomplete: true }, execution);
     }
@@ -233,9 +231,9 @@ const drainFrontier = (
 const seedRoots = Effect.fn('OwnerRelationships.seedRoots')(function* seedRoots(execution: TraversalExecution) {
   const initial: TraversalState = {
     admittedPaths: HashSet.empty<string>(),
-    candidates: [],
+    candidates: Chunk.empty(),
     failed: false,
-    frontier: [],
+    frontier: Chunk.empty(),
     halted: false,
     incomplete: false,
     nodes: HashSet.empty<string>(),
@@ -245,27 +243,20 @@ const seedRoots = Effect.fn('OwnerRelationships.seedRoots')(function* seedRoots(
     execution.input.roots,
     () => initial,
     Effect.fn('OwnerRelationships.seedRoot')(function* seedRoot(state: TraversalState, ref: CoreSearchResourceRef) {
-      const allowed = yield* authorizeRelationshipTarget(
-        { kind: 'resource', ref },
-        execution.context,
-        execution.policy,
-      );
+      const allowed = yield* authorizeRelationshipTarget({ kind: 'resource', ref });
       const key = identity(ref);
       if (!allowed || HashSet.has(state.nodes, key)) {
         return state;
       }
       return {
         ...state,
-        frontier: [...state.frontier, { ancestors: HashSet.fromIterable([key]), path: [], ref }],
+        frontier: Chunk.append(state.frontier, { ancestors: HashSet.fromIterable([key]), path: [], ref }),
         nodes: HashSet.add(state.nodes, key),
       };
     }),
   );
 });
-const releaseHits = Effect.fn('OwnerRelationships.releaseHits')(function* releaseHits(
-  state: TraversalState,
-  execution: TraversalExecution,
-) {
+const releaseHits = Effect.fn('OwnerRelationships.releaseHits')(function* releaseHits(state: TraversalState) {
   return yield* Effect.reduce(
     state.candidates,
     () => new Map<string, RelationshipHit>(),
@@ -273,7 +264,7 @@ const releaseHits = Effect.fn('OwnerRelationships.releaseHits')(function* releas
       hits: Map<string, RelationshipHit>,
       candidate: Candidate,
     ) {
-      if (yield* authorizeRelationshipPath(candidate.path, execution.registry, execution.context, execution.policy)) {
+      if (yield* authorizeRelationshipPath(candidate.path)) {
         const key = identity(candidate.ref);
         const prior = hits.get(key);
         hits.set(key, { paths: [...(prior?.paths ?? []), candidate.path], ref: candidate.ref });
@@ -290,14 +281,14 @@ const releaseHits = Effect.fn('OwnerRelationships.releaseHits')(function* releas
 const compatibleInput = (
   input: RelationshipTraversalInput,
   context: RelationshipContext,
-  registry: ReadonlyMap<string, RelationshipRegistration>,
+  registrations: readonly RelationshipRegistration[],
 ): boolean =>
   input.roots.length <= input.budget.nodes &&
   input.operations.length <= input.budget.reads &&
   new Set(input.operations).size === input.operations.length &&
   input.roots.every((ref) => ref.tenantId === context.scope.tenantId) &&
   input.operations.every((name) => {
-    const registration = registry.get(name);
+    const registration = registrations.find((entry) => entry.callName === name);
     return (
       registration !== undefined &&
       registration.consumers.includes(context.consumer) &&
@@ -305,53 +296,30 @@ const compatibleInput = (
     );
   });
 
-export const makeRelationshipTraversal = (
-  registrations: readonly RelationshipRegistration[],
-  policy: RelationshipPolicy,
-) => {
-  const registry = new Map<string, RelationshipRegistration>();
-  const calls: Record<string, RelationshipCalls[string]> = {};
-  let validRegistry = true;
-  for (const entry of registrations) {
-    if (registry.has(entry.callName) || entry.declaration.operation.kind !== 'read') {
-      validRegistry = false;
-    }
-    const registration = Object.freeze({
-      ...entry,
-      consumers: Object.freeze([...entry.consumers]),
-      purposes: Object.freeze([...entry.purposes]),
-    });
-    registry.set(entry.callName, registration);
-    Object.defineProperty(calls, entry.callName, {
-      configurable: true,
-      enumerable: true,
-      value: registration.declaration,
-    });
-  }
-  const traverse = Effect.fn('OwnerRelationships.traverse')(function* traverse(
-    untrusted: RelationshipTraversalInput,
-    context: RelationshipContext,
-  ) {
+export const makeRelationshipTraversal = () => {
+  const traverse = Effect.fn('OwnerRelationships.traverse')(function* traverse(untrusted: RelationshipTraversalInput) {
+    const access = yield* RelationshipAccess;
+    const { registrations } = access;
+    const validRegistry =
+      new Set(registrations.map((entry) => entry.callName)).size === registrations.length &&
+      registrations.every((entry) => entry.declaration.operation.kind === 'read');
     const input = yield* Schema.decodeUnknownEffect(TraversalInputSchema, { onExcessProperty: 'error' })(
       untrusted,
     ).pipe(Effect.mapError((cause) => new RelationshipInvalid({ cause })));
-    if (!validRegistry || !compatibleInput(input, context, registry)) {
+    if (!validRegistry || !compatibleInput(input, access.context, registrations)) {
       return unavailable;
     }
     const run = Effect.gen(function* runTraversal() {
       const execution: TraversalExecution = {
-        context,
         input,
-        policy,
-        registry,
         started: yield* Clock.currentTimeMillis,
       };
       const state = yield* drainFrontier(yield* seedRoots(execution), execution);
-      return state.failed ? unavailable : yield* releaseHits(state, execution);
+      return state.failed ? unavailable : yield* releaseHits(state);
     }).pipe(Effect.catchTag('RelationshipGateUnavailable', () => Effect.succeed(unavailable)));
     const result = yield* run.pipe(Effect.timeoutOption(input.budget.durationMs));
     return Option.isSome(result) ? result.value : unavailable;
   });
-  return Object.freeze({ calls: Object.freeze(calls), traverse });
+  return Object.freeze({ traverse });
 };
 export type RelationshipTraversal = ReturnType<typeof makeRelationshipTraversal>;

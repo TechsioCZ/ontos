@@ -10,7 +10,6 @@ import type {
   LexicalRequestInput,
   LexicalScope,
   LexiconRule,
-  MorphologyDictionaryPort,
   MorphologyIdentity,
 } from './contracts.ts';
 import { tokenizeLexicalText } from './text.ts';
@@ -27,7 +26,7 @@ export type LexicalEdge = Readonly<{
 
 /** Produced by prepareLexicalQuery, not by accepting a client-supplied expansion plan. */
 export interface PreparedLexicalQuery {
-  readonly dictionary: MorphologyDictionaryPort | undefined;
+  readonly dictionaryIdentity: MorphologyIdentity | undefined;
   readonly edges: readonly LexicalEdge[];
   readonly request: LexicalRequest;
   readonly typoExceptions: ReadonlySet<string>;
@@ -57,32 +56,28 @@ export const sameMorphologyIdentity = (left: MorphologyIdentity, right: Morpholo
   left.dictionaryId === right.dictionaryId &&
   left.dictionaryVersion === right.dictionaryVersion;
 
-export const requireLexicalDictionary = (
-  request: LexicalRequest,
-  dictionary: MorphologyDictionaryPort | undefined,
-): Effect.Effect<void, LexicalUnsupported | LexicalAnalyzerUnavailable> => {
-  if (request.policy.morphology.kind === 'disabled') {
-    return Effect.void;
-  }
-  if (request.scope.actualLanguage !== 'cs') {
-    return Effect.fail(new LexicalUnsupported({ code: 'morphology-language' }));
-  }
-  if (dictionary === undefined) {
-    return Effect.fail(new LexicalAnalyzerUnavailable({ code: 'missing-dictionary' }));
-  }
-  const expected = request.policy.morphology.identity;
-  return Schema.decodeUnknownEffect(MorphologyReadinessSchema)(dictionary.readiness).pipe(
-    Effect.mapError((cause) => new LexicalAnalyzerUnavailable({ cause, code: 'identity' })),
-    Effect.flatMap((readiness) => {
-      if (readiness.kind !== 'ready') {
-        return Effect.fail(new LexicalAnalyzerUnavailable({ code: 'missing-dictionary' }));
-      }
-      return sameMorphologyIdentity(expected, readiness.identity)
-        ? Effect.void
-        : Effect.fail(new LexicalAnalyzerUnavailable({ code: 'identity' }));
-    }),
-  );
-};
+export const requireLexicalDictionary = Effect.fn('CoreSearch.requireLexicalDictionary')(
+  function* requireLexicalDictionary(prepared: PreparedLexicalQuery) {
+    const expected = prepared.dictionaryIdentity;
+    if (expected === undefined) {
+      return yield* Effect.void;
+    }
+    const dictionary = Option.getOrUndefined(yield* Effect.serviceOption(MorphologyDictionary));
+    if (dictionary === undefined) {
+      return yield* new LexicalAnalyzerUnavailable({ code: 'missing-dictionary' });
+    }
+    const readiness = yield* Schema.decodeUnknownEffect(MorphologyReadinessSchema)(dictionary.readiness).pipe(
+      Effect.mapError((cause) => new LexicalAnalyzerUnavailable({ cause, code: 'identity' })),
+    );
+    if (readiness.kind !== 'ready') {
+      return yield* new LexicalAnalyzerUnavailable({ code: 'missing-dictionary' });
+    }
+    if (!sameMorphologyIdentity(expected, readiness.identity)) {
+      return yield* new LexicalAnalyzerUnavailable({ code: 'identity' });
+    }
+    return yield* Effect.void;
+  },
+);
 
 const phraseTokens = (
   text: string,
@@ -231,14 +226,15 @@ const compileLexicalQuery = (request: LexicalRequest) =>
 
 export const prepareLexicalQuery = Effect.fn('CoreSearch.prepareLexicalQuery')(function* prepareLexicalQuery(
   input: LexicalRequestInput,
-  suppliedDictionary?: MorphologyDictionaryPort,
 ) {
   const request = yield* Schema.decodeUnknownEffect(LexicalRequestSchema)(input).pipe(
     Effect.mapError((cause) => new LexicalInvalid({ cause, code: 'request' })),
   );
-  const configured = yield* Effect.serviceOption(MorphologyDictionary);
-  const dictionary = suppliedDictionary ?? Option.getOrUndefined(configured);
-  yield* requireLexicalDictionary(request, dictionary);
+  if (request.policy.morphology.kind === 'enabled' && request.scope.actualLanguage !== 'cs') {
+    return yield* new LexicalUnsupported({ code: 'morphology-language' });
+  }
+  const dictionaryIdentity =
+    request.policy.morphology.kind === 'enabled' ? request.policy.morphology.identity : undefined;
   const { edges, typoExceptions } = yield* Effect.fromResult(compileLexicalQuery(request));
-  return { dictionary, edges, request, typoExceptions } satisfies PreparedLexicalQuery;
+  return { dictionaryIdentity, edges, request, typoExceptions } satisfies PreparedLexicalQuery;
 });

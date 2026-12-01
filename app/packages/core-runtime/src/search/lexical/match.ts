@@ -1,6 +1,6 @@
 import { Effect, Match, Option, Order, Result, Schema } from 'effect';
 
-import { LexicalFieldsSchema, MorphologyAnalysisSchema } from './contracts.ts';
+import { LexicalFieldsSchema, MorphologyAnalysisSchema, MorphologyDictionary } from './contracts.ts';
 import { LexicalAnalyzerUnavailable } from './analyzer-unavailable.ts';
 import { LexicalInvalid } from './invalid.ts';
 import { LexicalTooComplex } from './too-complex.ts';
@@ -41,16 +41,12 @@ const spend = (work: MatchWork, amount = 1): Effect.Effect<void, LexicalTooCompl
   return work.remaining < 0 ? Effect.fail(new LexicalTooComplex({ code: 'work' })) : Effect.void;
 };
 
-const analyze = Effect.fn('CoreSearch.lexical.analyze')(function* analyze(
-  prepared: PreparedLexicalQuery,
-  token: LexicalToken,
-  work: MatchWork,
-) {
+const analyze = Effect.fn('CoreSearch.lexical.analyze')(function* analyze(token: LexicalToken, work: MatchWork) {
   const cached = work.analyses.get(token.surface);
   if (cached !== undefined) {
     return cached;
   }
-  const { dictionary } = prepared;
+  const dictionary = Option.getOrUndefined(yield* Effect.serviceOption(MorphologyDictionary));
   if (dictionary === undefined) {
     return yield* new LexicalAnalyzerUnavailable({ code: 'missing-dictionary' });
   }
@@ -58,8 +54,11 @@ const analyze = Effect.fn('CoreSearch.lexical.analyze')(function* analyze(
   const analysis = yield* dictionary
     .analyze({ actualLanguage: 'cs', normalizedSurface: token.normalized, surface: token.surface })
     .pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(MorphologyAnalysisSchema)),
-      Effect.mapError((cause) => new LexicalAnalyzerUnavailable({ cause, code: 'analysis' })),
+      Effect.flatMap((untrustedAnalysis) =>
+        Schema.decodeUnknownEffect(MorphologyAnalysisSchema)(untrustedAnalysis).pipe(
+          Effect.mapError((cause) => new LexicalAnalyzerUnavailable({ cause, code: 'analysis' })),
+        ),
+      ),
     );
   work.analyses.set(token.surface, analysis);
   return analysis;
@@ -96,9 +95,9 @@ const matchToken = Effect.fn('CoreSearch.lexical.matchToken')(function* matchTok
     return { kind: 'prefix', ...basis };
   }
   if (policy.morphology.kind === 'enabled') {
-    const queryAnalysis = yield* analyze(prepared, query, work);
+    const queryAnalysis = yield* analyze(query, work);
     if (queryAnalysis.kind === 'attested') {
-      const candidateAnalysis = yield* analyze(prepared, candidate, work);
+      const candidateAnalysis = yield* analyze(candidate, work);
       if (candidateAnalysis.kind === 'attested') {
         const candidateLexemes = new Set(candidateAnalysis.lexemeIds);
         const [lexemeId] = queryAnalysis.lexemeIds
@@ -326,7 +325,7 @@ export const matchLexicalQuery = Effect.fn('CoreSearch.matchLexicalQuery')(funct
   prepared: PreparedLexicalQuery,
   input: LexicalFieldsInput,
 ): Effect.fn.Return<LexicalMatchOutcome, LexicalFailure> {
-  yield* requireLexicalDictionary(prepared.request, prepared.dictionary);
+  yield* requireLexicalDictionary(prepared);
   const fields = yield* Schema.decodeUnknownEffect(LexicalFieldsSchema)(input).pipe(
     Effect.mapError((cause) => new LexicalInvalid({ cause, code: 'fields' })),
   );

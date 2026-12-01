@@ -3,6 +3,7 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { RelationshipAccess } from '../../src/search/relations/access.ts';
 import { SearchOwnerModuleIdSchema } from '../../src/search/coverage/contract.ts';
 import { CoreSearchResourceRefSchema } from '../../src/search/projection.ts';
 import type { CoreSearchResourceRef } from '../../src/search/projection.ts';
@@ -24,36 +25,6 @@ import type { RelationshipTraversalInput } from '../../src/search/relations/runt
 import { callOkSchema, declaredCall, moduleOperation } from '../../src/sdk/index.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
-const ownerModuleId = Schema.decodeSync(SearchOwnerModuleIdSchema)('owner.catalog');
-const principal = Schema.decodeSync(TrustedPrincipalContextSchema)({
-  authBindingId: '00000000-0000-4000-8000-000000000003',
-  authContextRef: 'session:relationships',
-  authMethod: 'session',
-  principalId: '00000000-0000-4000-8000-000000000002',
-  tenantId,
-});
-const ref = (resourceId: string): CoreSearchResourceRef =>
-  Schema.decodeSync(CoreSearchResourceRefSchema)({
-    moduleId: 'owner.catalog',
-    resourceId,
-    resourceType: 'owner.catalog.node',
-    tenantId,
-  });
-const a = ref('a');
-const b = ref('b');
-const c = ref('c');
-const d = ref('d');
-const edge = (source: CoreSearchResourceRef, target: CoreSearchResourceRef, relation = 'link'): OwnerRelationship => ({
-  fields: [{ key: 'meaning', value: relation }],
-  ownerModuleId,
-  relation,
-  relationId: Schema.decodeSync(OwnerRelationIdSchema)(`${source.resourceId}:${relation}:${target.resourceId}`),
-  revision: '1',
-  source,
-  sourceBasis: 'owner-revision:1',
-  target,
-  validFrom: DateTime.makeUnsafe(0),
-});
 const registration = (name = 'link'): RelationshipRegistration => ({
   callName: name,
   consumers: ['ontos-search', 'commerce-search'],
@@ -73,56 +44,117 @@ const registration = (name = 'link'): RelationshipRegistration => ({
   sourceType: 'owner.catalog.node',
   targetType: 'owner.catalog.node',
 });
-const input: RelationshipTraversalInput = {
-  budget: { depth: 4, durationMs: 1000, fanout: 10, nodes: 100, reads: 20 },
-  operations: ['link'],
-  roots: [a],
-};
-const fixture = (
-  edges: readonly OwnerRelationship[],
-  authorize: RelationshipPolicy['authorizeCurrent'] = () => Effect.succeed('allowed'),
-  registrations: readonly RelationshipRegistration[] = [registration()],
-) => {
-  const reads: RelationshipReadRequest[] = [];
-  const context: RelationshipContext = {
-    call: (_name: string, ...args: readonly unknown[]) =>
-      Schema.decodeUnknownEffect(Schema.toType(RelationshipReadRequestSchema))(args[0]).pipe(
-        Effect.orDie,
-        Effect.map((request) => {
-          reads.push(request);
-          return callOkSchema(Schema.toType(RelationshipReadResponseSchema)).make({
-            value: {
-              edges: edges.filter(
-                (value) =>
-                  value.relation === request.relation &&
-                  (request.direction === 'forward' ? value.source : value.target).resourceId ===
-                    request.source.resourceId,
-              ),
-              exhausted: true,
-              kind: 'current',
-            },
-          });
-        }),
-      ),
-    consumer: 'ontos-search',
-    consumerScope: 'staff:catalog',
-    purpose: 'discovery',
-    scope: { ...principal, correlationId: 'relations:1' },
-  };
-  return { context, reads, traversal: makeRelationshipTraversal(registrations, { authorizeCurrent: authorize }) };
-};
 const denyHiddenIntermediary: RelationshipPolicy['authorizeCurrent'] = (target) =>
   Effect.succeed(target.kind === 'resource' && target.ref.resourceId === 'b' ? 'denied' : 'allowed');
 const ids = (outcome: RelationshipOutcome) =>
   outcome.kind === 'unavailable' ? [] : outcome.hits.map(({ ref: value }) => value.resourceId).toSorted();
 
+const relationshipCall =
+  (edges: readonly OwnerRelationship[], reads: RelationshipReadRequest[]): RelationshipContext['call'] =>
+  (_name: string, ...args: readonly unknown[]) =>
+    Schema.decodeUnknownEffect(Schema.toType(RelationshipReadRequestSchema))(args[0]).pipe(
+      Effect.orDie,
+      Effect.flatMap((request) => {
+        reads.push(request);
+        return Schema.decodeUnknownEffect(callOkSchema(Schema.toType(RelationshipReadResponseSchema)))({
+          _tag: 'Ok',
+          value: {
+            edges: edges.filter(
+              (value) =>
+                value.relation === request.relation &&
+                (request.direction === 'forward' ? value.source : value.target).resourceId ===
+                  request.source.resourceId,
+            ),
+            exhausted: true,
+            kind: 'current',
+          },
+        }).pipe(Effect.orDie);
+      }),
+    );
+
+const ref = (resourceId: string) =>
+  Schema.decodeUnknownEffect(CoreSearchResourceRefSchema)({
+    moduleId: 'owner.catalog',
+    resourceId,
+    resourceType: 'owner.catalog.node',
+    tenantId,
+  });
+
+const fixtures = Effect.gen(function* relationshipFixtures() {
+  const ownerModuleId = yield* Schema.decodeUnknownEffect(SearchOwnerModuleIdSchema)('owner.catalog');
+  const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+    authBindingId: '00000000-0000-4000-8000-000000000003',
+    authContextRef: 'session:relationships',
+    authMethod: 'session',
+    principalId: '00000000-0000-4000-8000-000000000002',
+    tenantId,
+  });
+  const a = yield* ref('a');
+  const b = yield* ref('b');
+  const c = yield* ref('c');
+  const d = yield* ref('d');
+  const edge = Effect.fn('RelationsTest.edge')(function* edge(
+    source: CoreSearchResourceRef,
+    target: CoreSearchResourceRef,
+    relation = 'link',
+  ) {
+    const relationId = yield* Schema.decodeUnknownEffect(OwnerRelationIdSchema)(
+      `${source.resourceId}:${relation}:${target.resourceId}`,
+    );
+    return {
+      fields: [{ key: 'meaning', value: relation }],
+      ownerModuleId,
+      relation,
+      relationId,
+      revision: '1',
+      source,
+      sourceBasis: 'owner-revision:1',
+      target,
+      validFrom: DateTime.makeUnsafe({ day: 1, month: 1, year: 1970 }),
+    } satisfies OwnerRelationship;
+  });
+  const input: RelationshipTraversalInput = {
+    budget: { depth: 4, durationMs: 1000, fanout: 10, nodes: 100, reads: 20 },
+    operations: ['link'],
+    roots: [a],
+  };
+  const fixture = (
+    edges: readonly OwnerRelationship[],
+    authorize: RelationshipPolicy['authorizeCurrent'] = () => Effect.succeed('allowed'),
+    registrations: readonly RelationshipRegistration[] = [registration()],
+  ) => {
+    const reads: RelationshipReadRequest[] = [];
+    const context: RelationshipContext = {
+      call: relationshipCall(edges, reads),
+      consumer: 'ontos-search',
+      consumerScope: 'staff:catalog',
+      purpose: 'discovery',
+      scope: { ...principal, correlationId: 'relations:1' },
+    };
+    const traversal = makeRelationshipTraversal();
+    const access = { context, policy: { authorizeCurrent: authorize }, registrations };
+    return {
+      access,
+      context,
+      reads,
+      traversal,
+      traverse: (candidateInput: RelationshipTraversalInput, authority: RelationshipContext = context) =>
+        traversal
+          .traverse(candidateInput)
+          .pipe(Effect.provideService(RelationshipAccess, { ...access, context: authority })),
+    };
+  };
+  return { a, b, c, d, edge, fixture, input };
+});
+
 it.effect('composes compatible registered reads dynamically and retains exact directed owner path evidence', () =>
   Effect.gen(function* relationsScenario1() {
-    const f = fixture([edge(a, b, 'first'), edge(b, c, 'second')], undefined, [
+    const { a, b, c, edge, fixture, input } = yield* fixtures;
+    const f = fixture([yield* edge(a, b, 'first'), yield* edge(b, c, 'second')], undefined, [
       registration('first'),
       registration('second'),
     ]);
-    const result = yield* f.traversal.traverse({ ...input, operations: ['first', 'second'] }, f.context);
+    const result = yield* f.traverse({ ...input, operations: ['first', 'second'] }, f.context);
     expect(result.kind).toBe('bounded');
     expect(ids(result)).toEqual(['b', 'c']);
     if (result.kind !== 'unavailable') {
@@ -140,10 +172,11 @@ it.effect('composes compatible registered reads dynamically and retains exact di
 
 it.effect('a hidden intermediary is never expanded or disclosed; an independent authorized path survives', () =>
   Effect.gen(function* relationsScenario2() {
-    const baseline = fixture([edge(a, c)], denyHiddenIntermediary);
-    const hidden = fixture([edge(a, b), edge(b, d), edge(a, c)], denyHiddenIntermediary);
-    const expected = yield* baseline.traversal.traverse(input, baseline.context);
-    const result = yield* hidden.traversal.traverse(input, hidden.context);
+    const { a, b, c, d, edge, fixture, input } = yield* fixtures;
+    const baseline = fixture([yield* edge(a, c)], denyHiddenIntermediary);
+    const hidden = fixture([yield* edge(a, b), yield* edge(b, d), yield* edge(a, c)], denyHiddenIntermediary);
+    const expected = yield* baseline.traverse(input, baseline.context);
+    const result = yield* hidden.traverse(input, hidden.context);
     expect(result).toEqual(expected);
     expect(hidden.reads.some(({ source }) => source.resourceId === 'b')).toBe(false);
     if (result.kind !== 'unavailable') {
@@ -156,11 +189,12 @@ it.effect('a hidden intermediary is never expanded or disclosed; an independent 
 
 it.effect('edge, used-field and owner-basis gates independently block influence and descendant reads', () =>
   Effect.gen(function* relationsScenario3() {
+    const { a, b, c, edge, fixture, input } = yield* fixtures;
     for (const deniedKind of ['edge', 'field', 'owner-basis'] as const) {
-      const f = fixture([edge(a, b), edge(b, c)], (target) =>
+      const f = fixture([yield* edge(a, b), yield* edge(b, c)], (target) =>
         Effect.succeed(target.kind === deniedKind ? 'denied' : 'allowed'),
       );
-      expect(ids(yield* f.traversal.traverse(input, f.context))).toEqual([]);
+      expect(ids(yield* f.traverse(input, f.context))).toEqual([]);
       expect(f.reads.map(({ source }) => source.resourceId)).toEqual(['a']);
     }
   }),
@@ -168,15 +202,16 @@ it.effect('edge, used-field and owner-basis gates independently block influence 
 
 it.effect('rechecks the prior path before expansion when Current relation authorization is revoked', () =>
   Effect.gen(function* relationsScenario4() {
+    const { a, b, c, edge, fixture, input } = yield* fixtures;
     let checks = 0;
-    const f = fixture([edge(a, b), edge(b, c)], (target) => {
+    const f = fixture([yield* edge(a, b), yield* edge(b, c)], (target) => {
       if (target.kind === 'owner-basis' && target.edge.source.resourceId === 'a') {
         checks += 1;
         return Effect.succeed(checks === 1 ? 'allowed' : 'denied');
       }
       return Effect.succeed('allowed');
     });
-    const result = yield* f.traversal.traverse(input, f.context);
+    const result = yield* f.traverse(input, f.context);
     expect(ids(result)).toEqual([]);
     expect(f.reads.map(({ source }) => source.resourceId)).toEqual(['a']);
   }),
@@ -184,8 +219,9 @@ it.effect('rechecks the prior path before expansion when Current relation author
 
 it.effect('terminates cycles, deduplicates identity, and preserves two independent safe proofs', () =>
   Effect.gen(function* relationsScenario5() {
-    const f = fixture([edge(a, b), edge(b, a), edge(a, c), edge(b, d), edge(c, d)]);
-    const result = yield* f.traversal.traverse(input, f.context);
+    const { a, b, c, d, edge, fixture, input } = yield* fixtures;
+    const f = fixture([yield* edge(a, b), yield* edge(b, a), yield* edge(a, c), yield* edge(b, d), yield* edge(c, d)]);
+    const result = yield* f.traverse(input, f.context);
     expect(result.kind).toBe('bounded');
     expect(ids(result)).toEqual(['b', 'c', 'd']);
     if (result.kind !== 'unavailable') {
@@ -197,8 +233,9 @@ it.effect('terminates cycles, deduplicates identity, and preserves two independe
 
 it.effect('duplicate owner edges do not consume fanout or duplicate a path', () =>
   Effect.gen(function* relationsScenario6() {
-    const f = fixture([edge(a, b), edge(a, b), edge(a, c)]);
-    const result = yield* f.traversal.traverse({ ...input, budget: { ...input.budget, fanout: 2 } }, f.context);
+    const { a, b, c, edge, fixture, input } = yield* fixtures;
+    const f = fixture([yield* edge(a, b), yield* edge(a, b), yield* edge(a, c)]);
+    const result = yield* f.traverse({ ...input, budget: { ...input.budget, fanout: 2 } }, f.context);
     expect(result.kind).toBe('bounded');
     expect(ids(result)).toEqual(['b', 'c']);
     if (result.kind !== 'unavailable') {
@@ -209,9 +246,10 @@ it.effect('duplicate owner edges do not consume fanout or duplicate a path', () 
 
 it.effect('read, node, fanout and depth limits produce truthful incomplete rather than complete sets', () =>
   Effect.gen(function* relationsScenario7() {
+    const { a, b, c, d, edge, fixture, input } = yield* fixtures;
     for (const limit of [{ reads: 1 }, { nodes: 2 }, { fanout: 1 }, { depth: 1 }]) {
-      const f = fixture([edge(a, b), edge(a, c), edge(b, d)]);
-      const result = yield* f.traversal.traverse({ ...input, budget: { ...input.budget, ...limit } }, f.context);
+      const f = fixture([yield* edge(a, b), yield* edge(a, c), yield* edge(b, d)]);
+      const result = yield* f.traverse({ ...input, budget: { ...input.budget, ...limit } }, f.context);
       expect(result.kind).toBe('incomplete');
       expect(ids(result)).not.toContain('a');
     }
@@ -220,52 +258,56 @@ it.effect('read, node, fanout and depth limits produce truthful incomplete rathe
 
 it.effect('unregistered, wrong-direction, foreign-Tenant and incompatible consumer operations are refused', () =>
   Effect.gen(function* relationsScenario8() {
-    const f = fixture([edge(a, b)]);
-    expect(yield* f.traversal.traverse({ ...input, operations: ['invented'] }, f.context)).toEqual({
+    const { a, b, edge, fixture, input } = yield* fixtures;
+    const f = fixture([yield* edge(a, b)]);
+    expect(yield* f.traverse({ ...input, operations: ['invented'] }, f.context)).toEqual({
       kind: 'unavailable',
     });
     const foreign = yield* Schema.decodeUnknownEffect(CoreSearchResourceRefSchema)({
       ...a,
       tenantId: '00000000-0000-4000-8000-000000000009',
     });
-    expect(yield* f.traversal.traverse({ ...input, roots: [foreign] }, f.context)).toEqual({ kind: 'unavailable' });
-    const internal = fixture([edge(a, b)], undefined, [{ ...registration(), consumers: ['ontos-search'] }]);
-    expect(yield* internal.traversal.traverse(input, { ...internal.context, consumer: 'commerce-search' })).toEqual({
+    expect(yield* f.traverse({ ...input, roots: [foreign] }, f.context)).toEqual({ kind: 'unavailable' });
+    const internal = fixture([yield* edge(a, b)], undefined, [{ ...registration(), consumers: ['ontos-search'] }]);
+    expect(yield* internal.traverse(input, { ...internal.context, consumer: 'commerce-search' })).toEqual({
       kind: 'unavailable',
     });
-    const reverse = fixture([edge(a, b)], undefined, [{ ...registration(), direction: 'reverse' }]);
-    expect(ids(yield* reverse.traversal.traverse(input, reverse.context))).toEqual([]);
+    const reverse = fixture([yield* edge(a, b)], undefined, [{ ...registration(), direction: 'reverse' }]);
+    expect(ids(yield* reverse.traverse(input, reverse.context))).toEqual([]);
     expect(f.reads).toHaveLength(0);
   }),
 );
 
 it.effect('expired owner evidence and an unavailable Current gate cannot release graph projection facts', () =>
   Effect.gen(function* relationsScenario9() {
-    const stale = fixture([{ ...edge(a, b), validTo: DateTime.makeUnsafe(0) }]);
-    expect(ids(yield* stale.traversal.traverse(input, stale.context))).toEqual([]);
-    const unavailable = fixture([edge(a, b)], () => Effect.succeed('unavailable'));
-    expect(yield* unavailable.traversal.traverse(input, unavailable.context)).toEqual({ kind: 'unavailable' });
+    const { a, b, edge, fixture, input } = yield* fixtures;
+    const stale = fixture([{ ...(yield* edge(a, b)), validTo: DateTime.makeUnsafe({ day: 1, month: 1, year: 1970 }) }]);
+    expect(ids(yield* stale.traverse(input, stale.context))).toEqual([]);
+    const unavailable = fixture([yield* edge(a, b)], () => Effect.succeed('unavailable'));
+    expect(yield* unavailable.traverse(input, unavailable.context)).toEqual({ kind: 'unavailable' });
     expect(unavailable.reads).toHaveLength(0);
   }),
 );
 
 it.effect('Commerce resource disclosure gates run independently from internal relation availability', () =>
   Effect.gen(function* relationsScenario10() {
-    const f = fixture([edge(a, b)], (target, context) =>
+    const { a, b, edge, fixture, input } = yield* fixtures;
+    const f = fixture([yield* edge(a, b)], (target, context) =>
       Effect.succeed(
         context.consumer === 'commerce-search' && target.kind === 'resource' && target.ref.resourceId === 'b'
           ? 'denied'
           : 'allowed',
       ),
     );
-    expect(ids(yield* f.traversal.traverse(input, f.context))).toEqual(['b']);
-    expect(ids(yield* f.traversal.traverse(input, { ...f.context, consumer: 'commerce-search' }))).toEqual([]);
+    expect(ids(yield* f.traverse(input, f.context))).toEqual(['b']);
+    expect(ids(yield* f.traverse(input, { ...f.context, consumer: 'commerce-search' }))).toEqual([]);
   }),
 );
 
 it.effect('the time budget interrupts a stalled governed read without releasing unverified paths', () =>
   Effect.scoped(
     Effect.gen(function* relationsScenario11() {
+      const { fixture, input } = yield* fixtures;
       const started = yield* Deferred.make<true>();
       const f = fixture([]);
       let interrupted = false;
@@ -281,7 +323,7 @@ it.effect('the time budget interrupts a stalled governed read without releasing 
             ),
           ),
       };
-      const fiber = yield* Effect.forkChild(f.traversal.traverse(input, context));
+      const fiber = yield* Effect.forkChild(f.traverse(input, context));
       yield* Deferred.await(started);
       yield* TestClock.adjust('1 second');
       expect(yield* Fiber.join(fiber)).toEqual({ kind: 'unavailable' });

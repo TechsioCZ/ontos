@@ -1,9 +1,10 @@
-import { Effect, Match, Option, Schema } from 'effect';
+import { Chunk, Effect, HashSet, Match, Option, Ref, Schema } from 'effect';
 
 import { computeCanonicalValueHash } from '../../actions/repository.ts';
 import type { CallOutcome } from '../../sdk/index.ts';
+import { OwnerReadAccess } from './access.ts';
 import { OwnerReadContinuation, OwnerReadContinuationSchema } from './continuation.ts';
-import type { ContinuationState, OwnerCoverageAuthority } from './continuation.ts';
+import type { ContinuationState } from './continuation.ts';
 import { OwnerCoverageInvalid, OwnerReadPageSchema, OwnerReadTimeSchema } from './contract.ts';
 import type {
   OwnerReadBinding,
@@ -12,7 +13,6 @@ import type {
   OwnerReadContext,
   OwnerReadOutcome,
   OwnerReadPage,
-  OwnerReadPolicy,
   OwnerReadRequest,
   OwnerReadRow,
   OwnerSetCoverage,
@@ -61,11 +61,16 @@ const contextFingerprint = (context: OwnerReadContext, scopeRevision: string) =>
 class CoverageStopped extends Schema.TaggedError<CoverageStopped>()('CoverageStopped', {
   reason: Schema.Literals(['denied', AUTHORIZATION_UNAVAILABLE, OWNER_UNAVAILABLE]),
 }) {}
-const currentScope = Effect.fn('OwnerCoverage.currentScope')(function* currentScope(
-  policy: OwnerReadPolicy,
-  input: OwnerReadPageInput,
-  context: OwnerReadContext,
-) {
+interface RetainedPage {
+  readonly continuation: OwnerReadContinuation;
+  readonly fingerprint: string;
+  readonly state: ContinuationState;
+}
+type SessionState = Readonly<{ kind: 'Open'; retained: Option.Option<RetainedPage> }> | Readonly<{ kind: 'Closed' }>;
+type ReadSession = Ref.Ref<SessionState>;
+
+const currentScope = Effect.fn('OwnerCoverage.currentScope')(function* currentScope(input: OwnerReadPageInput) {
+  const { context, policy } = yield* OwnerReadAccess;
   const decision = yield* policy.authorizeCurrent(context, input);
   if (decision.kind === 'allowed') {
     return decision.scopeRevision;
@@ -74,15 +79,25 @@ const currentScope = Effect.fn('OwnerCoverage.currentScope')(function* currentSc
 });
 const continuationFor = Effect.fn('OwnerCoverage.continuationFor')(function* continuationFor(
   token: OwnerReadPageInput['continuation'],
-  authority: OwnerCoverageAuthority,
+  session: ReadSession,
   callName: string,
   binding: OwnerReadBinding,
 ) {
-  if (!Schema.is(OwnerReadContinuationSchema)(token)) {
+  const retained = yield* Ref.modify(session, (current): readonly [Option.Option<RetainedPage>, SessionState] =>
+    current.kind === 'Closed'
+      ? [Option.none(), current]
+      : [current.retained, { kind: 'Open', retained: Option.none() }],
+  );
+  if (Option.isNone(retained)) {
     return Option.none<ContinuationState>();
   }
-  const stored = OwnerReadContinuation.read(token, authority);
-  if (stored === undefined || stored.state.callName !== callName || !same(stored.state.binding, binding)) {
+  const stored = retained.value;
+  if (
+    !Schema.is(OwnerReadContinuationSchema)(token) ||
+    stored.continuation !== token ||
+    stored.state.callName !== callName ||
+    !same(stored.state.binding, binding)
+  ) {
     return Option.none<ContinuationState>();
   }
   const digest = yield* fingerprint(stored.state);
@@ -91,17 +106,16 @@ const continuationFor = Effect.fn('OwnerCoverage.continuationFor')(function* con
 
 interface VerifiedRows {
   readonly changed: boolean;
-  readonly rows: readonly OwnerReadRow[];
-  readonly seen: ReadonlySet<string>;
+  readonly rows: Chunk.Chunk<OwnerReadRow>;
+  readonly seen: HashSet.HashSet<string>;
   readonly stopped: OwnerReadOutcome | null;
 }
 const rowDecision = Effect.fn('OwnerCoverage.rowDecision')(function* rowDecision(
   row: OwnerReadRow,
   input: OwnerReadPageInput,
-  context: OwnerReadContext,
   basis: OwnerReadConsistency | undefined,
-  policy: OwnerReadPolicy,
-): Effect.fn.Return<'allowed' | 'denied' | 'owner-unavailable' | 'authorization-unavailable'> {
+): Effect.fn.Return<'allowed' | 'denied' | 'owner-unavailable' | 'authorization-unavailable', never, OwnerReadAccess> {
+  const { context, policy } = yield* OwnerReadAccess;
   const access = yield* policy.authorizeRow(row, context);
   if (access === 'unavailable') {
     return AUTHORIZATION_UNAVAILABLE;
@@ -118,11 +132,10 @@ const rowDecision = Effect.fn('OwnerCoverage.rowDecision')(function* rowDecision
 const verifyRows = Effect.fn('OwnerCoverage.verifyRows')(function* verifyRows(
   rows: readonly OwnerReadRow[],
   input: OwnerReadPageInput,
-  context: OwnerReadContext,
   basis: OwnerReadConsistency | undefined,
-  policy: OwnerReadPolicy,
 ) {
-  const initial: VerifiedRows = { changed: false, rows: [], seen: new Set<string>(), stopped: null };
+  const { context } = yield* OwnerReadAccess;
+  const initial: VerifiedRows = { changed: false, rows: Chunk.empty(), seen: HashSet.empty(), stopped: null };
   return yield* Effect.reduce(
     rows,
     () => initial,
@@ -131,17 +144,17 @@ const verifyRows = Effect.fn('OwnerCoverage.verifyRows')(function* verifyRows(
         return state;
       }
       const identity = computeCanonicalValueHash(row.ref);
-      if (row.ref.tenantId !== context.scope.tenantId || state.seen.has(identity)) {
+      if (row.ref.tenantId !== context.scope.tenantId || HashSet.has(state.seen, identity)) {
         return { ...state, stopped: restart() };
       }
-      const access = yield* rowDecision(row, input, context, basis, policy);
-      const seen = new Set([...state.seen, identity]);
+      const access = yield* rowDecision(row, input, basis);
+      const seen = HashSet.add(state.seen, identity);
       if (access === OWNER_UNAVAILABLE || access === AUTHORIZATION_UNAVAILABLE) {
         return { ...state, seen, stopped: unavailable(access) };
       }
       return {
         changed: state.changed || access !== 'allowed',
-        rows: access === 'allowed' ? [...state.rows, row] : state.rows,
+        rows: access === 'allowed' ? Chunk.append(state.rows, row) : state.rows,
         seen,
         stopped: null,
       };
@@ -170,10 +183,13 @@ const continuePage = Effect.fn('OwnerCoverage.continuePage')(function* continueP
   coverage: OwnerSetCoverage,
   rows: readonly OwnerReadRow[],
   input: OwnerReadPageInput,
-  context: OwnerReadContext,
   previous: ContinuationState | undefined,
-  authority: OwnerCoverageAuthority,
-): Effect.fn.Return<OwnerReadOutcome, OwnerCoverageInvalid> {
+  session: ReadSession,
+): Effect.fn.Return<OwnerReadOutcome, OwnerCoverageInvalid, OwnerReadAccess> {
+  const { context } = yield* OwnerReadAccess;
+  if ((yield* Ref.get(session)).kind === 'Closed') {
+    return restart();
+  }
   if (page.position.kind === 'end') {
     return { coverage, kind: 'complete', rows };
   }
@@ -181,7 +197,7 @@ const continuePage = Effect.fn('OwnerCoverage.continuePage')(function* continueP
     return restart(rows);
   }
   const cursors = previous?.cursors ?? [];
-  if (new Set(cursors).has(page.position.cursor) || cursors.length >= 100) {
+  if (cursors.includes(page.position.cursor) || cursors.length >= 100) {
     return restart(rows);
   }
   const state: ContinuationState = {
@@ -193,7 +209,15 @@ const continuePage = Effect.fn('OwnerCoverage.continuePage')(function* continueP
     rows,
   };
   const digest = yield* fingerprint(state);
-  const continuation = new OwnerReadContinuation(authority, state, digest);
+  const continuation = new OwnerReadContinuation();
+  const retained = yield* Ref.modify(session, (current): readonly [boolean, SessionState] =>
+    current.kind === 'Closed'
+      ? [false, current]
+      : [true, { kind: 'Open', retained: Option.some({ continuation, fingerprint: digest, state }) }],
+  );
+  if (!retained) {
+    return restart();
+  }
   return { kind: 'incomplete', next: { continuation, kind: 'continue' }, rows };
 });
 const releasePage = Effect.fn('OwnerCoverage.releasePage')(function* releasePage(
@@ -202,11 +226,10 @@ const releasePage = Effect.fn('OwnerCoverage.releasePage')(function* releasePage
   declaration: OwnerReadCalls[string],
   previous: ContinuationState | undefined,
   input: OwnerReadPageInput,
-  context: OwnerReadContext,
-  policy: OwnerReadPolicy,
   scopeRevision: string,
-  authority: OwnerCoverageAuthority,
-): Effect.fn.Return<OwnerReadOutcome, OwnerCoverageInvalid | CoverageStopped> {
+  session: ReadSession,
+): Effect.fn.Return<OwnerReadOutcome, OwnerCoverageInvalid | CoverageStopped, OwnerReadAccess> {
+  const { context, policy } = yield* OwnerReadAccess;
   const rows = [...(previous?.rows ?? []), ...page.rows];
   if (rows.length > 10_000) {
     return restart();
@@ -214,37 +237,35 @@ const releasePage = Effect.fn('OwnerCoverage.releasePage')(function* releasePage
   const verified = yield* verifyRows(
     rows,
     input,
-    context,
     page.coverage.kind === 'owner-set' ? page.coverage.consistency : undefined,
-    policy,
   );
   if (verified.stopped !== null) {
     return verified.stopped;
   }
-  if ((yield* currentScope(policy, input, context)) !== scopeRevision) {
+  if ((yield* currentScope(input)) !== scopeRevision) {
     return restart();
   }
   if (verified.changed || page.coverage.kind !== 'owner-set') {
-    return restart(verified.rows);
+    return restart(Chunk.toReadonlyArray(verified.rows));
   }
   const { coverage } = page;
   if (!compatibleCoverage(coverage, binding, declaration, previous)) {
-    return restart(verified.rows);
+    return restart(Chunk.toReadonlyArray(verified.rows));
   }
   const proof = yield* policy.verifyCoverage(coverage, context, {
     endOfSet: page.position.kind === 'end',
-    rows: verified.rows,
+    rows: Chunk.toReadonlyArray(verified.rows),
   });
   if (proof === 'unavailable') {
     return unavailable(OWNER_UNAVAILABLE);
   }
   if (proof !== 'valid') {
-    return restart(verified.rows);
+    return restart(Chunk.toReadonlyArray(verified.rows));
   }
-  if ((yield* currentScope(policy, input, context)) !== scopeRevision) {
+  if ((yield* currentScope(input)) !== scopeRevision) {
     return restart();
   }
-  return yield* continuePage(page, coverage, verified.rows, input, context, previous, authority);
+  return yield* continuePage(page, coverage, Chunk.toReadonlyArray(verified.rows), input, previous, session);
 });
 const answeredPage = (answer: CallOutcome<OwnerReadPage>) =>
   Match.value(answer).pipe(
@@ -261,26 +282,31 @@ const answeredPage = (answer: CallOutcome<OwnerReadPage>) =>
     }),
   );
 
-/** Only descriptor-declared Core calls execute owner reads. Customer continuations retain no state. */
-export const makeOwnerCoverageReader = (calls: OwnerReadCalls, policy: OwnerReadPolicy) => {
-  const registeredCalls = Object.freeze({ ...calls });
-  const authority = Object.freeze({ kind: 'owner-coverage-authority' } satisfies OwnerCoverageAuthority);
+/** One native Scope owns the entire multi-page read; closing it permanently clears its evidence. */
+export const makeOwnerCoverageReader = Effect.fn('OwnerCoverage.makeReader')(function* makeOwnerCoverageReader() {
+  const session = yield* Effect.acquireRelease(
+    Ref.make<SessionState>({ kind: 'Open', retained: Option.none() }),
+    (state) => Ref.set(state, { kind: 'Closed' }),
+  );
   const readPage = Effect.fn('OwnerCoverage.readPage')(function* readPage(
     untrusted: OwnerReadPageInput,
-    context: OwnerReadContext,
-  ): Effect.fn.Return<OwnerReadOutcome, OwnerCoverageInvalid | CoverageStopped> {
+  ): Effect.fn.Return<OwnerReadOutcome, OwnerCoverageInvalid | CoverageStopped, OwnerReadAccess> {
+    if ((yield* Ref.get(session)).kind === 'Closed') {
+      return restart();
+    }
+    const { calls, context, policy } = yield* OwnerReadAccess;
     const input = yield* Schema.decodeUnknownEffect(
       OwnerReadPageInputSchema,
       strict,
     )(untrusted).pipe(Effect.mapError((cause) => new OwnerCoverageInvalid({ cause, code: 'schema' })));
-    const declaration = Object.hasOwn(registeredCalls, input.callName) ? registeredCalls[input.callName] : undefined;
+    const declaration = Object.hasOwn(calls, input.callName) ? calls[input.callName] : undefined;
     if (declaration === undefined || declaration.operation.kind !== 'read') {
       return unavailable('unsupported');
     }
     if ((yield* policy.validateRequest(input.callName, input)) !== 'valid') {
       return unavailable('unsupported');
     }
-    const scopeRevision = yield* currentScope(policy, input, context);
+    const scopeRevision = yield* currentScope(input);
     if (context.consumer === 'commerce-search' && input.continuation !== undefined) {
       return restart();
     }
@@ -292,7 +318,7 @@ export const makeOwnerCoverageReader = (calls: OwnerReadCalls, policy: OwnerRead
       time: input.time,
     };
     const previous = Option.getOrUndefined(
-      yield* continuationFor(input.continuation, authority, input.callName, binding),
+      yield* continuationFor(input.continuation, session, input.callName, binding),
     );
     if (input.continuation !== undefined && previous === undefined) {
       return restart();
@@ -311,16 +337,18 @@ export const makeOwnerCoverageReader = (calls: OwnerReadCalls, policy: OwnerRead
     if (page.kind !== 'page') {
       return unavailable(page.kind === 'unsupported' ? 'unsupported' : OWNER_UNAVAILABLE);
     }
-    return yield* releasePage(page, binding, declaration, previous, input, context, policy, scopeRevision, authority);
+    return yield* releasePage(page, binding, declaration, previous, input, scopeRevision, session);
   });
   return Object.freeze({
-    calls: registeredCalls,
-    readPage: (input: OwnerReadPageInput, context: OwnerReadContext) =>
-      readPage(input, context).pipe(
+    readPage: (input: OwnerReadPageInput) =>
+      readPage(input).pipe(
         Effect.catchTags({
           CoverageStopped: (failure) => Effect.succeed(unavailable(failure.reason)),
         }),
+        Effect.flatMap((outcome) =>
+          Ref.get(session).pipe(Effect.map((state) => (state.kind === 'Closed' ? restart() : outcome))),
+        ),
       ),
   });
-};
-export type OwnerCoverageReader = ReturnType<typeof makeOwnerCoverageReader>;
+});
+export type OwnerCoverageReader = Effect.Success<ReturnType<typeof makeOwnerCoverageReader>>;
