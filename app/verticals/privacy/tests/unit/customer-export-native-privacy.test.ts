@@ -8,11 +8,12 @@ import {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
   NativeOrganizationBusinessExportEvidenceSchema,
+  PersonalProfileExportCoverageSchema,
   ProfileExportContentScopes,
   SourceProcessingEligibilityRequestSchema,
   SourceProcessingEligibilityResponseSchema,
 } from '@app/privacy-contracts/source-processing-eligibility';
-import { Effect, Option, Result, Schema } from 'effect';
+import { ConfigProvider, Effect, Logger, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   evaluateSourceProcessingEligibility,
@@ -21,6 +22,8 @@ import {
   sourceSubjectMatchesRequest,
 } from '../../src/api/source-processing-eligibility.read.ts';
 import type { SourceProcessingEligibilityServices } from '../../src/api/source-processing-eligibility.read.ts';
+import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-repository.ts';
+import { ProcessingPurposePersistenceUnavailable } from '../../src/persistence/processing-purpose-repository.ts';
 import type { ResolvePrivacyEligibilityInputsInput } from '../../shared/domain/privacy-processing-eligibility.ts';
 import { resolvePrivacyApplicability } from '../../shared/domain/privacy-applicability.ts';
 import { PrivacySubjectRecordSchema } from '../../shared/domain/privacy-subject.ts';
@@ -164,7 +167,186 @@ const services = (resolved = inputs): SourceProcessingEligibilityServices => ({
   subjectExists: (_id, actual) => Effect.succeed(sourceSubjectMatchesRequest(subject, actual)),
 });
 
+const traceDecision = (current: SourceProcessingEligibilityServices, enabled: boolean) =>
+  Effect.gen(function* observeClosedTrace() {
+    const logged: unknown[] = [];
+    const logger = Logger.make(({ message }) => logged.push(message));
+    const decision = yield* evaluateSourceProcessingEligibility(
+      request,
+      nativeScope(),
+      current,
+      fixture.evaluatedAt,
+    ).pipe(
+      Effect.match({
+        onFailure: (failure) => failure,
+        onSuccess: (value) => value,
+      }),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown(enabled ? { ONTOS_C14_TRACE_PROBLEMS: 'true' } : {}),
+      ),
+      Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+    );
+    return { decision, logged };
+  });
+
 it.layer(NodeCrypto.layer)('finite native company customer export Privacy', (suite) => {
+  suite.effect('traces only closed context-selection causes without changing unavailable answers', () =>
+    Effect.gen(function* closedSelectionTrace() {
+      const cases: readonly {
+        readonly current: SourceProcessingEligibilityServices;
+        readonly stages: readonly string[];
+      }[] = [
+        { current: { ...services(), contexts: [] }, stages: ['configured-contexts-empty', 'not-evaluated:NO_CONTEXT'] },
+        {
+          current: { ...services(), contexts: [{ ...context, tenantId: 'private-test-tenant' }] },
+          stages: ['tenant-contexts-missing', 'not-evaluated:NO_CONTEXT'],
+        },
+        {
+          current: { ...services(), contexts: [{ ...context, legalEntityId: 'private-test-company' }] },
+          stages: ['company-contexts-missing', 'not-evaluated:NO_CONTEXT'],
+        },
+        {
+          current: { ...services(), contexts: [{ ...context, principalId: receiverId }] },
+          stages: ['caller-contexts-missing', 'not-evaluated:NO_CONTEXT'],
+        },
+        {
+          current: { ...services(), contexts: [{ ...context, request: { ...request, operation: 'CREATE' } }] },
+          stages: ['request-contexts-missing', 'not-evaluated:NO_CONTEXT'],
+        },
+        { current: { ...services(), contexts: [context, context] }, stages: ['not-evaluated:MULTIPLE_CONTEXTS'] },
+        {
+          current: { ...services(), contexts: [{ ...context, validUntil: fixture.from }] },
+          stages: ['not-evaluated:CONTEXT_NOT_CURRENT'],
+        },
+        {
+          current: { ...services(), purposes: { get: () => Effect.succeed(Option.none()) } },
+          stages: ['not-evaluated:PURPOSE_NOT_CURRENT'],
+        },
+        {
+          current: {
+            ...services(),
+            repository: { ...services().repository, listApplicabilityDecisions: () => Effect.succeed([]) },
+          },
+          stages: ['applicability-selection-not-current', 'not-evaluated:APPLICABILITY_NOT_CURRENT'],
+        },
+        {
+          current: {
+            ...services(),
+            repository: { ...services().repository, listApplicabilityPolicies: () => Effect.succeed([]) },
+          },
+          stages: ['applicability-reevaluation-not-current', 'not-evaluated:APPLICABILITY_NOT_CURRENT'],
+        },
+        {
+          current: { ...services(), subjectExists: () => Effect.succeed(false) },
+          stages: ['not-evaluated:SUBJECT_NOT_FOUND'],
+        },
+      ];
+      for (const { current, stages } of cases) {
+        const on = yield* traceDecision(current, true);
+        const off = yield* traceDecision(current, false);
+        expect(on.decision).toEqual(off.decision);
+        expect(Schema.is(ReadHandlerUnavailable)(on.decision)).toBe(true);
+        expect(off.logged).toEqual([]);
+        expect(on.logged).toEqual(stages.map((stage) => [{ boundary: 'privacy-source-processing', stage }]));
+      }
+    }),
+  );
+  suite.effect('traces closed failing boundaries, never their private errors, and preserves every outcome', () =>
+    Effect.gen(function* closedBoundaryTrace() {
+      const failure = new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'private-test-error' });
+      const repositoryFailure = new PrivacyOperationPersistenceError({
+        code: 'privacy_operation_persistence_unavailable',
+        reason: 'private-test-repository-error',
+      });
+      const purposeFailure = new ProcessingPurposePersistenceUnavailable({
+        code: 'privacy_processing_purpose_persistence_unavailable',
+        reason: 'private-test-purpose-error',
+      });
+      const { profileExportFields: _profileExportFields, ...withoutCoverage } = services();
+      const cases: readonly {
+        readonly current: SourceProcessingEligibilityServices;
+        readonly stage: string;
+      }[] = [
+        {
+          current: { ...services(), nativeOrganizationExport: () => Effect.fail(failure) },
+          stage: 'native-organization-unavailable',
+        },
+        {
+          current: {
+            ...services(),
+            repository: { ...services().repository, listApplicabilityDecisions: () => Effect.fail(repositoryFailure) },
+          },
+          stage: 'applicability-history-unavailable',
+        },
+        {
+          current: {
+            ...services(),
+            repository: { ...services().repository, listApplicabilityPolicies: () => Effect.fail(repositoryFailure) },
+          },
+          stage: 'applicability-policies-unavailable',
+        },
+        {
+          current: { ...services(), purposes: { get: () => Effect.fail(purposeFailure) } },
+          stage: 'purpose-read-unavailable',
+        },
+        { current: { ...services(), protections: () => Effect.fail(failure) }, stage: 'protections-read-unavailable' },
+        { current: { ...services(), subjectExists: () => Effect.fail(failure) }, stage: 'subject-read-unavailable' },
+        {
+          current: {
+            ...services(),
+            repository: { ...services().repository, resolveEligibilityInputs: () => Effect.fail(repositoryFailure) },
+          },
+          stage: 'eligibility-inputs-unavailable',
+        },
+        { current: services({ ...inputs, legalBasis: null }), stage: 'eligibility-indeterminate' },
+        { current: withoutCoverage, stage: 'profile-coverage-missing' },
+        {
+          current: { ...services(), profileExportFields: () => Effect.fail(failure) },
+          stage: 'profile-coverage-unavailable',
+        },
+        {
+          current: {
+            ...services(),
+            profileExportFields: () =>
+              Effect.succeed(
+                Schema.decodeUnknownSync(PersonalProfileExportCoverageSchema)({
+                  profileExportFields: ['PERSON_NAME'],
+                  profileExportValidUntil: fixture.from,
+                }),
+              ),
+          },
+          stage: 'profile-coverage-invalid',
+        },
+      ];
+      for (const { current, stage } of cases) {
+        const on = yield* traceDecision(current, true);
+        const off = yield* traceDecision(current, false);
+        expect(on.decision).toEqual(off.decision);
+        expect(Schema.is(ReadHandlerUnavailable)(on.decision)).toBe(true);
+        expect(off.logged).toEqual([]);
+        expect(on.logged).toEqual([[{ boundary: 'privacy-source-processing', stage }]]);
+      }
+      for (const current of [
+        services(),
+        services({
+          ...inputs,
+          objection: {
+            currentness,
+            objectionRef: 'private-test-objection',
+            scope: context.intendedScope,
+            status: 'ACTIVE',
+          },
+        }),
+      ]) {
+        const on = yield* traceDecision(current, true);
+        const off = yield* traceDecision(current, false);
+        expect(on.decision).toEqual(off.decision);
+        expect(on.logged).toEqual([]);
+        expect(off.logged).toEqual([]);
+      }
+    }),
+  );
   it('uses only the verified original integration identity and rejects unsealed caller claims or other uses', () => {
     const scope = nativeScope();
     expect(nativeCustomerExportPrincipal(scope, request)).toBe(integrationId);

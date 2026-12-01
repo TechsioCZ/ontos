@@ -99,6 +99,65 @@ const sourceProcessingSetEntrypointKey = 'privacy.core.api.source-processing-eli
 const sourceProcessingSetDeclarationKey = 'privacy.core.source-processing-eligibility-set.read';
 const symmyAppId = 'symmy-integration';
 
+type SourceProcessingTraceStage =
+  | 'services-entered'
+  | 'configuration-unavailable'
+  | 'repositories-unavailable'
+  | 'services-ready'
+  | 'evaluation-entered'
+  | 'eligibility-unavailable'
+  | 'publication-unavailable'
+  | 'source-sync-unavailable'
+  | 'native-organization-unavailable'
+  | 'configured-contexts-empty'
+  | 'tenant-contexts-missing'
+  | 'company-contexts-missing'
+  | 'caller-contexts-missing'
+  | 'request-contexts-missing'
+  | `not-evaluated:${SourceProcessingNotEvaluatedCause}`
+  | 'applicability-history-unavailable'
+  | 'applicability-policies-unavailable'
+  | 'purpose-read-unavailable'
+  | 'protections-read-unavailable'
+  | 'applicability-selection-not-current'
+  | 'applicability-reevaluation-not-current'
+  | 'subject-read-unavailable'
+  | 'eligibility-inputs-unavailable'
+  | 'eligibility-indeterminate'
+  | 'profile-coverage-missing'
+  | 'profile-coverage-unavailable'
+  | 'profile-coverage-invalid';
+
+const traceSourceStage = (stage: SourceProcessingTraceStage) =>
+  Config.Boolean('ONTOS_C14_TRACE_PROBLEMS').pipe(
+    Config.withDefault(false),
+    Effect.orElseSucceed(() => false),
+    Effect.flatMap((enabled) =>
+      enabled ? Effect.logWarning({ boundary: 'privacy-source-processing', stage }) : Effect.void,
+    ),
+  );
+
+const missingSourceContextStage = (
+  contexts: readonly SourceProcessingContext[],
+  callerContexts: readonly SourceProcessingContext[],
+  scope: OperationalScope,
+): SourceProcessingTraceStage => {
+  if (contexts.length === 0) {
+    return 'configured-contexts-empty';
+  }
+  if (!contexts.some((candidate) => candidate.tenantId === scope.tenantId)) {
+    return 'tenant-contexts-missing';
+  }
+  if (
+    !contexts.some(
+      (candidate) => candidate.tenantId === scope.tenantId && candidate.legalEntityId === scope.legalEntityId,
+    )
+  ) {
+    return 'company-contexts-missing';
+  }
+  return callerContexts.length === 0 ? 'caller-contexts-missing' : 'request-contexts-missing';
+};
+
 const unavailable = (cause?: unknown) => {
   const error = new ReadHandlerUnavailable({
     code: 'read_handler_unavailable',
@@ -539,13 +598,17 @@ const currentAllowedSourceResponse = Effect.fn('Privacy.currentAllowedSourceResp
   }
   const resolveFields = coverage.services.profileExportFields;
   if (resolveFields === undefined) {
+    yield* traceSourceStage('profile-coverage-missing');
     return yield* unavailable();
   }
-  const bounded = yield* resolveFields(context, evidence, evaluatedAt, coverage.approval);
+  const bounded = yield* resolveFields(context, evidence, evaluatedAt, coverage.approval).pipe(
+    Effect.tapError(() => traceSourceStage('profile-coverage-unavailable')),
+  );
   if (
     !Schema.is(PersonalProfileExportCoverageSchema)(bounded) ||
     !isPrivacyInstantAfter(bounded.profileExportValidUntil, evaluatedAt)
   ) {
+    yield* traceSourceStage('profile-coverage-invalid');
     return yield* unavailable();
   }
   const { profileExportFields, profileExportValidUntil } = bounded;
@@ -612,10 +675,14 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
     services: SourceProcessingEligibilityServices,
     evaluatedAt: string,
   ): Effect.fn.Return<SourceProcessingEligibilityResponse, ReadHandlerUnavailable, Crypto.Crypto> {
-    yield* assertNativeOrganizationPublication(request, scope, evaluatedAt);
+    yield* assertNativeOrganizationPublication(request, scope, evaluatedAt).pipe(
+      Effect.tapError(() => traceSourceStage('publication-unavailable')),
+    );
     const { sourceSync } = services;
     if (sourceSync !== undefined && sourceSyncProcessingPolicyMatches(sourceSync.policy, request, scope)) {
-      return yield* evaluateSourceSync(request, sourceSync, evaluatedAt);
+      return yield* evaluateSourceSync(request, sourceSync, evaluatedAt).pipe(
+        Effect.tapError(() => traceSourceStage('source-sync-unavailable')),
+      );
     }
     const communications = request.consumerModuleId === CommunicationsSourceProcessingConsumerModule;
     // Only the Communications consumer is told WHY nothing was evaluated; every other consumer keeps its exact response.
@@ -633,7 +700,10 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
     const notEvaluated = (
       reason: 'AUTHORITY_NOT_CURRENT' | 'PROCESSING_NOT_ALLOWED',
       cause: SourceProcessingNotEvaluatedCause,
-    ) => (nativeExport ? Effect.fail(unavailable()) : Effect.succeed(denied(reason, cause)));
+    ) =>
+      traceSourceStage(`not-evaluated:${cause}`).pipe(
+        Effect.andThen(nativeExport ? Effect.fail(unavailable()) : Effect.succeed(denied(reason, cause))),
+      );
     const callerContexts = services.contexts.filter(
       (context) =>
         context.tenantId === scope.tenantId &&
@@ -646,13 +716,14 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
       nativeExportPrincipal,
       evaluatedAt,
       callerContexts,
-    );
+    ).pipe(Effect.tapError(() => traceSourceStage('native-organization-unavailable')));
     if (Option.isSome(organization)) {
       return organization.value;
     }
     const exactContexts = callerContexts.filter((context) => sourceRequestMatches(context, request));
     const [context] = exactContexts;
     if (context === undefined) {
+      yield* traceSourceStage(missingSourceContextStage(services.contexts, callerContexts, scope));
       return yield* notEvaluated('AUTHORITY_NOT_CURRENT', 'NO_CONTEXT');
     }
     if (exactContexts.length !== 1) {
@@ -665,10 +736,18 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
     const authority = { ...applicabilityAuthority, asOf: evaluatedAt };
     const [history, policies, purpose, protections] = yield* Effect.all(
       [
-        services.repository.listApplicabilityDecisions(scope.tenantId, scope.legalEntityId),
-        services.repository.listApplicabilityPolicies(scope.tenantId, scope.legalEntityId),
-        services.purposes.get(scope.tenantId, scope.legalEntityId, intendedScope.purposeRef),
-        services.protections(intendedScope.subjectRef.resourceId, request),
+        services.repository
+          .listApplicabilityDecisions(scope.tenantId, scope.legalEntityId)
+          .pipe(Effect.tapError(() => traceSourceStage('applicability-history-unavailable'))),
+        services.repository
+          .listApplicabilityPolicies(scope.tenantId, scope.legalEntityId)
+          .pipe(Effect.tapError(() => traceSourceStage('applicability-policies-unavailable'))),
+        services.purposes
+          .get(scope.tenantId, scope.legalEntityId, intendedScope.purposeRef)
+          .pipe(Effect.tapError(() => traceSourceStage('purpose-read-unavailable'))),
+        services
+          .protections(intendedScope.subjectRef.resourceId, request)
+          .pipe(Effect.tapError(() => traceSourceStage('protections-read-unavailable'))),
       ],
       { concurrency: 4 },
     ).pipe(Effect.mapError(unavailable));
@@ -686,6 +765,7 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
       decision.evaluatedAt !== authority.decisionEvaluatedAt ||
       decision.outcome !== 'APPLICABLE'
     ) {
+      yield* traceSourceStage('applicability-selection-not-current');
       return yield* notEvaluated('AUTHORITY_NOT_CURRENT', 'APPLICABILITY_NOT_CURRENT');
     }
     const reevaluated = resolvePrivacyApplicability({
@@ -699,21 +779,30 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
       scope: authority.scope,
     });
     if (!privacyApplicabilityDecisionsAreEquivalent({ ...reevaluated, evaluatedAt: decision.evaluatedAt }, decision)) {
+      yield* traceSourceStage('applicability-reevaluation-not-current');
       return yield* notEvaluated('AUTHORITY_NOT_CURRENT', 'APPLICABILITY_NOT_CURRENT');
     }
     if (sourceMaterialIsProtected(context, request, protections, scope.tenantId)) {
       return denySourceProcessing(evaluatedAt, 'PROTECTED_MATERIAL');
     }
     // A known protection also blocks Party's original-source evidence read. Apply it before requesting that proof.
-    if (!(yield* services.subjectExists(intendedScope.subjectRef.resourceId, request, context.targetAdmission))) {
+    if (
+      !(yield* services
+        .subjectExists(intendedScope.subjectRef.resourceId, request, context.targetAdmission)
+        .pipe(Effect.tapError(() => traceSourceStage('subject-read-unavailable'))))
+    ) {
       return yield* notEvaluated('AUTHORITY_NOT_CURRENT', 'SUBJECT_NOT_FOUND');
     }
     const resolved = yield* services.repository
       .resolveEligibilityInputs(scope.tenantId, scope.legalEntityId, intendedScope, evaluatedAt, authority)
-      .pipe(Effect.mapError(unavailable));
+      .pipe(
+        Effect.mapError(unavailable),
+        Effect.tapError(() => traceSourceStage('eligibility-inputs-unavailable')),
+      );
     const outcome = evaluatePrivacyEligibility(resolved.input);
     if (outcome.outcome !== 'ALLOWED') {
       if (nativeExport && outcome.outcome === 'INDETERMINATE') {
+        yield* traceSourceStage('eligibility-indeterminate');
         return yield* unavailable();
       }
       // Both non-allowed outcomes stop the processing and stay DENIED/PROCESSING_NOT_ALLOWED. Only the Communications
@@ -1075,15 +1164,6 @@ const sourceConfigurationUnavailable = (cause: unknown) =>
     'cause',
     { configurable: true, value: cause },
   );
-const traceSourceStage = (stage: string) =>
-  Config.Boolean('ONTOS_C14_TRACE_PROBLEMS').pipe(
-    Config.withDefault(false),
-    Effect.orElseSucceed(() => false),
-    Effect.flatMap((enabled) =>
-      enabled ? Effect.logWarning({ boundary: 'privacy-source-processing', stage }) : Effect.void,
-    ),
-  );
-
 /** The two governed reads that answer a source processing decision: one request, or a set of them. */
 const sourceProcessingWorkloadOperations = [
   ['privacy.core.source-processing-eligibility.read', sourceProcessingEntrypointKey],
