@@ -348,6 +348,9 @@ import type {
 } from './modules/installed-module-catalog.ts';
 import { InstalledOutboxMatcherLive } from './modules/installed-outbox-matcher.ts';
 import { ShellCompositionFactoryLive } from './modules/shell-composition.ts';
+import { OntosSearchFactoryLive } from './ontos-search/service.ts';
+import { OntosSearchGateway, OntosSearchGatewayLive } from './ontos-search/transport.ts';
+import { OntosSearchReleaseFetchLive } from './ontos-search/release-fetch.ts';
 import { CapturedShellCompositionCatalog, narrowToCapturedRelease } from './modules/captured-shell-catalog.ts';
 import { ShellGovernedReadDefinitions } from './modules/shell-governed-read-definitions.ts';
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
@@ -1461,14 +1464,9 @@ const compositionGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'compo
 
 export type { ShellResourceGateways } from './modules/shell-resources.ts';
 
-const unavailableResourceGateways: ShellResourceGateways = {
-  resource: {
-    detail: () => Effect.fail(new ShellProviderUnavailableError()),
-    timeline: () => Effect.fail(new ShellProviderUnavailableError()),
-  },
-  search: {
-    search: () => Effect.fail(new ShellProviderUnavailableError()),
-  },
+const unavailableResourceGateway: ShellResourceGateways['resource'] = {
+  detail: () => Effect.fail(new ShellProviderUnavailableError()),
+  timeline: () => Effect.fail(new ShellProviderUnavailableError()),
 };
 
 const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resources', (handlers) =>
@@ -3344,7 +3342,7 @@ export const makeShellAuthenticationApiRuntime = (
     loadInstalledModuleCatalog,
     enableInstalledOutboxMatcher = false,
     contextAccessLayer = defaultContextAccessLive,
-    resourceGateways = unavailableResourceGateways,
+    resourceGateways,
     scopedModuleStateFactory = defaultScopedModuleStateFactory,
     externalIdentityDeploymentLayer = ExternalIdentityNotInstalledLive,
     accessDecisionLayer,
@@ -3452,78 +3450,81 @@ export const makeShellAuthenticationApiRuntime = (
     Layer.provide(Layer.mergeAll(actionRuntimeLayer, runtimeApiKeyServiceLive, runtimePrincipalResolverLive)),
   );
   const shellGovernedReadsLayer = Layer.unwrap(
-    GatewayIssuer.pipe(
-      Effect.map((gatewayIssuer) => {
-        const providerAssertionIssuer = {
-          issueAssertion: ({
-            appId,
-            compositionRevision,
-            context,
-          }: {
-            readonly appId: string;
-            readonly compositionRevision: string;
-            readonly context: ShellResourceContext;
-          }) =>
-            gatewayIssuer
-              .issue({
-                audience: appId,
-                compositionRevision,
-                principal: withOptionalProperty(
+    Effect.gen(function* composeShellGovernedReads() {
+      const gatewayIssuer = yield* GatewayIssuer;
+      const gateways = resourceGateways ?? {
+        resource: unavailableResourceGateway,
+        search: yield* OntosSearchGateway,
+      };
+      const providerAssertionIssuer = {
+        issueAssertion: ({
+          appId,
+          compositionRevision,
+          context,
+        }: {
+          readonly appId: string;
+          readonly compositionRevision: string;
+          readonly context: ShellResourceContext;
+        }) =>
+          gatewayIssuer
+            .issue({
+              audience: appId,
+              compositionRevision,
+              principal: withOptionalProperty(
+                withOptionalProperty(
                   withOptionalProperty(
                     withOptionalProperty(
-                      withOptionalProperty(
-                        {
-                          authMethod: context.authMethod,
-                          principalId: context.principalId,
-                          tenantId: context.tenantId,
-                        },
-                        context.legalEntityId !== undefined,
-                        'legalEntityId',
-                        context.legalEntityId,
-                        {},
-                      ),
-                      context.authBindingId !== undefined,
-                      'authBindingId',
-                      context.authBindingId,
+                      {
+                        authMethod: context.authMethod,
+                        principalId: context.principalId,
+                        tenantId: context.tenantId,
+                      },
+                      context.legalEntityId !== undefined,
+                      'legalEntityId',
+                      context.legalEntityId,
                       {},
                     ),
-                    context.authContextRef !== undefined,
-                    'authContextRef',
-                    context.authContextRef,
+                    context.authBindingId !== undefined,
+                    'authBindingId',
+                    context.authBindingId,
                     {},
                   ),
-                  context.impersonatedByPrincipalId !== undefined,
-                  'impersonatedByPrincipalId',
-                  context.impersonatedByPrincipalId,
+                  context.authContextRef !== undefined,
+                  'authContextRef',
+                  context.authContextRef,
                   {},
                 ),
-              })
-              .pipe(
-                Effect.map(({ token }) => `Bearer ${token}`),
-                Effect.catchTag('GatewayIssuerError', () => Effect.fail(new ShellProviderUnavailableError())),
+                context.impersonatedByPrincipalId !== undefined,
+                'impersonatedByPrincipalId',
+                context.impersonatedByPrincipalId,
+                {},
               ),
-        };
-        const definitionsLayer = createShellGovernedReadDefinitionsLayer(
-          resourceGateways,
-          providerAssertionIssuer,
-          scopedModuleStateFactory,
-        );
-        return Layer.unwrap(
-          Effect.gen(function* makeShellHostedReadRuntime() {
-            const registrations = yield* ShellGovernedReadDefinitions;
-            const authority = yield* ActiveApplicationCompositionService;
-            const capturedAuthority = narrowToCapturedRelease(authority);
-            return createShellGovernedReadsLayer(registrations).pipe(
-              Layer.provide(
-                makeReadRuntimeLive(ultramodernDeliveryUnit, { shellSystemReads: registrations }).pipe(
-                  Layer.provide(Layer.succeed(ActiveApplicationCompositionService, capturedAuthority)),
-                ),
+            })
+            .pipe(
+              Effect.map(({ token }) => `Bearer ${token}`),
+              Effect.catchTag('GatewayIssuerError', () => Effect.fail(new ShellProviderUnavailableError())),
+            ),
+      };
+      const definitionsLayer = createShellGovernedReadDefinitionsLayer(
+        gateways,
+        providerAssertionIssuer,
+        scopedModuleStateFactory,
+      );
+      return Layer.unwrap(
+        Effect.gen(function* makeShellHostedReadRuntime() {
+          const registrations = yield* ShellGovernedReadDefinitions;
+          const authority = yield* ActiveApplicationCompositionService;
+          const capturedAuthority = narrowToCapturedRelease(authority);
+          return createShellGovernedReadsLayer(registrations).pipe(
+            Layer.provide(
+              makeReadRuntimeLive(ultramodernDeliveryUnit, { shellSystemReads: registrations }).pipe(
+                Layer.provide(Layer.succeed(ActiveApplicationCompositionService, capturedAuthority)),
               ),
-            );
-          }),
-        ).pipe(Layer.provide(definitionsLayer));
-      }),
-    ),
+            ),
+          );
+        }),
+      ).pipe(Layer.provide(definitionsLayer));
+    }),
   ).pipe(
     Layer.provide(issuerLayer),
     Layer.provide(
@@ -3535,6 +3536,8 @@ export const makeShellAuthenticationApiRuntime = (
         contextAccessLayer,
         accessEnforcementLive,
         ShellCompositionFactoryLive,
+        OntosSearchFactoryLive,
+        OntosSearchGatewayLive.pipe(Layer.provide(OntosSearchReleaseFetchLive)),
         ShellResourceServicesFactoryLive,
       ),
     ),
@@ -3819,7 +3822,7 @@ export const shellProductionRuntimeArguments = Object.freeze([
   undefined,
   true,
   CommerceExternalIdentityContextAccessLive,
-  unavailableResourceGateways,
+  undefined,
   defaultScopedModuleStateFactory,
   CommerceExternalIdentityDeploymentLive,
 ] as const);

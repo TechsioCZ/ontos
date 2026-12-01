@@ -42,6 +42,7 @@ import {
 } from './shell-governed-read-schemas.ts';
 import { ShellResourceServicesFactory } from './shell-resources.ts';
 import type { ShellProviderAssertionIssuer, ShellResourceGateways } from './shell-resources.ts';
+import { OntosSearchFactory } from '../ontos-search/service.ts';
 
 const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
   base: Base,
@@ -131,6 +132,7 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
   const moduleStates = yield* TenantModuleStateService;
   const compositionFactory = yield* ShellCompositionFactory;
   const resourceServicesFactory = yield* ShellResourceServicesFactory;
+  const searchFactory = yield* OntosSearchFactory;
   const dependencies = {
     ...assertionIssuer,
     catalog: capturedShellCatalog,
@@ -156,7 +158,7 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
       Object.freeze({
         composition: compositionFactory.create(scopedDependencies),
         resourceDetail: resourceServicesFactory.createResourceDetail(scopedDependencies, gateways.resource),
-        search: resourceServicesFactory.createSearch(scopedDependencies, gateways.search),
+        search: searchFactory.create(scopedDependencies, gateways.search),
       }),
     );
   };

@@ -95,6 +95,7 @@ import {
   ShellInstalledModuleCatalog,
 } from '../../api/modules/installed-module-catalog.ts';
 import { ShellCompositionFactoryLive } from '../../api/modules/shell-composition.ts';
+import { makeOntosSearch, OntosSearchFactoryLive } from '../../api/ontos-search/service.ts';
 import {
   ShellGovernedReads,
   createShellGovernedReadDefinitionsLayer,
@@ -104,7 +105,6 @@ import {
   ResourceRefSchema,
   ShellProviderUnavailableError,
   ShellResourceServicesFactoryLive,
-  makeShellSearch,
 } from '../../api/modules/shell-resources.ts';
 import type { ShellResourceGateways } from '../../api/modules/shell-resources.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
@@ -1049,7 +1049,7 @@ it.live(
               generated.search,
               `/${GENERATED_OWNER.moduleId}/search/records`,
               { query },
-              authorization,
+              Redacted.value(authorization),
               correlationId,
             );
             if (!response.ok) {
@@ -1088,9 +1088,21 @@ it.live(
     expect(
       yield* gateway.search.search({
         appId: GENERATED_OWNER.appId,
-        authorization: yield* issueAuthorization(principalA1),
+        authorization: Redacted.make(yield* issueAuthorization(principalA1)),
+        catalog,
+        compositionRevision: catalog.composition.revision,
+        contributionKey: requiredValue(
+          contract.manifest.publicSurface.shellContributions.search[0],
+          'Generated owner search contribution',
+        ).contributionKey,
         correlationId: randomUUID(),
+        moduleId: GENERATED_OWNER.moduleId,
         query: 'searchable',
+        release: requiredValue(
+          catalog.composition.modules.find((module) => module.moduleId === GENERATED_OWNER.moduleId),
+          'Generated owner approved release',
+        ),
+        resourceType: GENERATED_OWNER.resourceType,
         searchKey: `${GENERATED_OWNER.moduleId}.records`,
       }),
     ).toEqual([
@@ -1099,7 +1111,7 @@ it.live(
         title: 'A1 searchable',
       },
     ]);
-    const directShellSearch = makeShellSearch(
+    const directShellSearch = makeOntosSearch(
       {
         access: accessGate,
         catalog: Effect.succeed(catalog),
@@ -1126,7 +1138,7 @@ it.live(
           correlationId: randomUUID(),
           legalEntityId: entityA1,
         },
-        'searchable',
+        { query: 'searchable' },
       ),
     ).toEqual({
       partial: false,
@@ -1191,6 +1203,7 @@ it.live(
           }),
           ShellCompositionFactoryLive,
           ShellResourceServicesFactoryLive,
+          OntosSearchFactoryLive,
         ),
       ),
     );

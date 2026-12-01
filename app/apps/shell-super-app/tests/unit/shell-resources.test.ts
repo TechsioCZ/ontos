@@ -4,12 +4,12 @@ import { DateTime, Duration, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
+import { makeOntosSearch } from '../../api/ontos-search/service.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import {
   attachShellMedia,
   makeShellResourceDetail,
-  makeShellSearch,
   ResourceRefSchema,
   ShellProviderUnavailableError,
   ShellTimelineEntrySchema,
@@ -233,22 +233,38 @@ interface CounterpartyProviderResult {
 
 /** Runs one search whose provider returns exactly the value handed in (E-BATCH needs no batching here). */
 const counterpartyProviderSearch = (value: CounterpartyProviderResult) =>
-  makeShellSearch(dependencies({ access: 'allowed' }), { search: () => Effect.succeed([value]) }).search(
-    context,
-    'canonical',
-  );
+  makeOntosSearch(dependencies({ access: 'allowed' }), { search: () => Effect.succeed([value]) }).search(context, {
+    query: 'canonical',
+  });
+
+it.effect('OntOS Search rejects malformed provider rows instead of exposing undeclared data', () =>
+  Effect.gen(function* ontosSearchRejectsMalformedProviderRows() {
+    for (const value of [
+      { kind: 'resource', ref, title: 'Unit 1' },
+      { ref, searchableText: ['Private search evidence'], title: 'Unit 1' },
+      { archived: false, matchedViaAlias: false, ref, title: 'Party without tenant' },
+    ]) {
+      const error = yield* makeOntosSearch(dependencies({ access: 'allowed' }), {
+        search: () => Effect.succeed([value]),
+      })
+        .search(context, { query: 'unit' })
+        .pipe(Effect.flip);
+      expect(Schema.is(ShellProviderUnavailableError)(error)).toBe(true);
+    }
+  }),
+);
 
 it.effect('search treats empty input as empty without touching providers or the gate', () =>
   Effect.gen(function* searchTreatsEmptyInputAsEmpty() {
     let calls = 0;
     const baseline = dependencies({ access: 'allowed' });
-    const search = makeShellSearch(baseline, {
+    const search = makeOntosSearch(baseline, {
       search: () => {
         calls += 1;
         return Effect.succeed([]);
       },
     });
-    expect(yield* search.search(context, '   ')).toEqual({
+    expect(yield* search.search(context, { query: '   ' })).toEqual({
       partial: false,
       results: [],
     });
@@ -260,7 +276,9 @@ it.effect('search treats empty input as empty without touching providers or the 
 it.effect('search asks every eligible provider in one batched decision', () =>
   Effect.gen(function* searchAsksEveryProviderInOneBatch() {
     const baseline = dependencies({ access: 'allowed' });
-    const result = yield* makeShellSearch(baseline, { search: () => Effect.succeed([]) }).search(context, 'unit');
+    const result = yield* makeOntosSearch(baseline, { search: () => Effect.succeed([]) }).search(context, {
+      query: 'unit',
+    });
     expect(result).toEqual({ partial: false, results: [] });
     // E-BATCH: one provider, one engine snapshot, no single-question call.
     expect({ batches: baseline.access.batches.length, singles: baseline.access.singleDecisions.length }).toEqual({
@@ -275,12 +293,12 @@ it.effect('omits a provider its declaration denies and reports partial provider 
   Effect.gen(function* omitsDeniedProviderAndReportsPartialFailure() {
     let calls = 0;
     expect(
-      yield* makeShellSearch(dependencies({ access: 'denied' }), {
+      yield* makeOntosSearch(dependencies({ access: 'denied' }), {
         search: () => {
           calls += 1;
           return Effect.succeed([{ ref, title: 'Unit 1' }]);
         },
-      }).search(context, ' unit '),
+      }).search(context, { query: ' unit ' }),
     ).toEqual({ partial: false, results: [] });
     expect(calls).toBe(0);
 
@@ -330,7 +348,7 @@ it.effect('omits a provider its declaration denies and reports partial provider 
       ]),
     );
     const baseline = dependencies({ access: 'allowed', extraAnswers: { [backupDeclarationKey]: 'allowed' } });
-    const partial = makeShellSearch(
+    const partial = makeOntosSearch(
       { ...baseline, catalog: Effect.succeed(catalogWithBackupSearch) },
       {
         search: ({ searchKey }) =>
@@ -339,7 +357,7 @@ it.effect('omits a provider its declaration denies and reports partial provider 
             : Effect.succeed([{ ref, title: 'Unit 1' }]),
       },
     );
-    expect(yield* partial.search(context, 'unit')).toEqual({
+    expect(yield* partial.search(context, { query: 'unit' })).toEqual({
       partial: true,
       results: [{ kind: 'resource', ref, title: 'Unit 1' }],
     });
@@ -439,7 +457,7 @@ it.effect(
       const calls: unknown[] = [];
       const baseline = dependencies({ access: 'allowed' });
       const access = makeShellTestAccessGate({ answers: { [PARTY_SEARCH_KEY]: 'allowed' } });
-      const result = yield* makeShellSearch(
+      const result = yield* makeOntosSearch(
         { ...baseline, access, catalog: Effect.succeed(partyCatalog) },
         {
           search: (input) => {
@@ -498,7 +516,7 @@ it.effect(
       const both = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([propertyContract, partyContract]));
       const calls: string[] = [];
       const access = makeShellTestAccessGate({ answers: { [PARTY_SEARCH_KEY]: 'allowed', [SEARCH_KEY]: 'allowed' } });
-      const result = yield* makeShellSearch(
+      const result = yield* makeOntosSearch(
         { ...dependencies({ access: 'allowed' }), access, catalog: Effect.succeed(both) },
         {
           search: ({ searchKey }) => {
@@ -513,7 +531,7 @@ it.effect(
             ]);
           },
         },
-      ).search(tenantContext, 'party');
+      ).search(tenantContext, { query: 'party' });
 
       // The company-scoped provider is refused and never called; only the tenant-scoped one runs.
       expect(calls).toEqual([PARTY_SEARCH_KEY]);
@@ -566,14 +584,14 @@ it.effect('admits a record-scoped search provider through the list gate, not a t
       title: 'Held Party',
     };
     const search = (withGrant: boolean) =>
-      makeShellSearch(
+      makeOntosSearch(
         {
           ...dependencies({ access: 'allowed' }),
           access: realAccess(withGrant),
           catalog: Effect.succeed(scopedCatalog),
         },
         { search: () => Effect.succeed([held]) },
-      ).search(scopedContext, 'party');
+      ).search(scopedContext, { query: 'party' });
 
     // The holder of the `all` selector sees the record through the list gate.
     expect(yield* search(true)).toEqual({
@@ -587,9 +605,9 @@ it.effect('admits a record-scoped search provider through the list gate, not a t
 
 it.effect('search fails only when every eligible provider fails', () =>
   Effect.gen(function* searchFailsOnlyWhenEveryEligible() {
-    const effect = makeShellSearch(dependencies({ access: 'allowed' }), {
+    const effect = makeOntosSearch(dependencies({ access: 'allowed' }), {
       search: () => Effect.fail(new ShellProviderUnavailableError()),
-    }).search(context, 'unit');
+    }).search(context, { query: 'unit' });
     expect(Schema.is(ShellProviderUnavailableError)(yield* Effect.flip(effect))).toBe(true);
   }),
 );
@@ -642,7 +660,7 @@ it.effect('Counterparty search preserves both identities, selected scope, roles 
     };
     const calls: unknown[] = [];
     const baseline = dependencies({ access: 'allowed' });
-    const search = makeShellSearch(
+    const search = makeOntosSearch(
       { ...baseline, catalog: Effect.succeed(filteredCatalog) },
       {
         search: (input) => {
@@ -665,7 +683,7 @@ it.effect('Counterparty search preserves both identities, selected scope, roles 
       partial: false,
       results: [{ ...value, kind: 'counterparty', title: 'Canonical Party' }],
     });
-    expect(yield* search.search(tenantContext, 'canonical')).toEqual({
+    expect(yield* search.search(tenantContext, { query: 'canonical' })).toEqual({
       partial: false,
       results: [],
     });
@@ -740,9 +758,9 @@ it.effect('keeps a search row whose governed Party name the caller may not read,
       party: unnamedParty,
       ref: { ...ref, resourceId: 'unit-0', tenantId },
     };
-    const result = yield* makeShellSearch(dependencies({ access: 'allowed' }), {
+    const result = yield* makeOntosSearch(dependencies({ access: 'allowed' }), {
       search: () => Effect.succeed([unnamed, named]),
-    }).search(context, 'canonical');
+    }).search(context, { query: 'canonical' });
     // The provider redacted the name, so the row carries no title instead of failing the whole provider.
     expect(result).toEqual({
       partial: false,
@@ -763,12 +781,12 @@ it.effect('treats a missing tenant module-state record as hidden rather than aut
       moduleStates: { getTenantModuleStates: () => Effect.succeed([]) },
     };
     expect(
-      yield* makeShellSearch(hiddenDependencies, {
+      yield* makeOntosSearch(hiddenDependencies, {
         search: () => {
           calls += 1;
           return Effect.succeed([{ ref, title: 'Unit 1' }]);
         },
-      }).search(context, 'unit'),
+      }).search(context, { query: 'unit' }),
     ).toEqual({ partial: false, results: [] });
     const gateway = {
       detail: () => {
@@ -793,9 +811,9 @@ it.effect('search fails closed when a provider decision is unavailable', () =>
     expect(
       Schema.is(ShellProviderUnavailableError)(
         yield* Effect.flip(
-          makeShellSearch(dependencies({ access: 'unavailable' }), {
+          makeOntosSearch(dependencies({ access: 'unavailable' }), {
             search: () => Effect.succeed([{ ref, title: 'Unit 1' }]),
-          }).search(context, 'unit'),
+          }).search(context, { query: 'unit' }),
         ),
       ),
     ).toBe(true);
@@ -812,13 +830,14 @@ it.effect('expired composition authority blocks search and resource providers de
     };
     let providerCalls = 0;
     yield* TestClock.adjust(Duration.millis(2));
-    const search = makeShellSearch(expiredDependencies, {
+    const search = makeOntosSearch(expiredDependencies, {
       search: () => {
         providerCalls += 1;
         return Effect.succeed([{ ref, title: 'Unit 1' }]);
       },
     });
-    expect(Schema.is(ShellProviderUnavailableError)(yield* Effect.flip(search.search(context, 'unit')))).toBe(true);
+    const searchError = yield* search.search(context, { query: 'unit' }).pipe(Effect.flip);
+    expect(Schema.is(ShellProviderUnavailableError)(searchError)).toBe(true);
     const detail = makeShellResourceDetail(expiredDependencies, {
       detail: () => {
         providerCalls += 1;
@@ -1126,7 +1145,7 @@ it.effect('search issues assertions for the release captured by its single catal
     const assertions: Parameters<ShellProviderAssertionIssuer['issueAssertion']>[0][] = [];
     const baseline = dependencies({ access: 'allowed' });
     let catalogLoads = 0;
-    const result = yield* makeShellSearch(
+    const result = yield* makeOntosSearch(
       {
         ...baseline,
         catalog: Effect.sync(() => {
@@ -1139,7 +1158,7 @@ it.effect('search issues assertions for the release captured by its single catal
         },
       },
       { search: () => Effect.succeed([{ ref, title: 'Unit 1' }]) },
-    ).search(context, 'unit');
+    ).search(context, { query: 'unit' });
     expect(result).toEqual({ partial: false, results: [{ kind: 'resource', ref, title: 'Unit 1' }] });
     expect(catalogLoads).toBe(1);
     expect(assertions).toEqual([

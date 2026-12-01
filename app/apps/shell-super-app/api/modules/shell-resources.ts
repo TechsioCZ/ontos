@@ -1,10 +1,4 @@
-import type {
-  AccessDeclaration,
-  InstalledModuleCatalog,
-  OperationalScope,
-  TenantModuleState,
-  TenantModuleStateServiceContract,
-} from '@app/core-runtime';
+import type { AccessDeclaration, OperationalScope, TenantModuleState } from '@app/core-runtime';
 import { decideModuleStateAccess } from '@app/core-runtime';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
 import { Context, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
@@ -13,75 +7,17 @@ import {
   ResourceRefSchema as SharedResourceRefSchema,
   ShellTimelineEntrySchema as SharedShellTimelineEntrySchema,
 } from '../../shared/browser-api.ts';
-import type { ShellSearchResult as SharedShellSearchResult } from '../../shared/browser-api.ts';
-import type { ShellAccessDecision, ShellAccessGate } from './shell-access-decisions.ts';
 import { shellAccessOutcome } from './shell-access-decisions.ts';
-import type { InstalledModuleCatalogUnavailableError, ShellInstalledCatalog } from './installed-module-catalog.ts';
+import { ShellProviderUnavailableError } from '../ontos-search/provider-contracts.ts';
+import type { ShellProviderDependencies, ShellSearchProviderHandler } from '../ontos-search/provider-contracts.ts';
+
+export { ShellProviderUnavailableError } from '../ontos-search/provider-contracts.ts';
+export type { ShellProviderAssertionIssuer } from '../ontos-search/provider-contracts.ts';
 
 const stableKey = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
-const PartyRoleSchema = Schema.Literals(['CUSTOMER', 'SUPPLIER']);
-const TenantIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId'));
-const LegalEntityIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('LegalEntityId'));
-type PartyRole = typeof PartyRoleSchema.Type;
 
 export const ResourceRefSchema = SharedResourceRefSchema;
 export type ResourceRef = Schema.Schema.Type<typeof ResourceRefSchema>;
-
-const LegacyShellSearchResultSchema = Schema.Struct({
-  ref: ResourceRefSchema,
-  title: stableKey,
-});
-const PartyShellSearchResultSchema = Schema.Struct({
-  archived: Schema.Boolean,
-  matchedViaAlias: Schema.Boolean,
-  ref: ResourceRefSchema.pipe(
-    Schema.check(
-      Schema.makeFilter((ref) =>
-        ref.tenantId === undefined ? 'Party search result requires Tenant identity' : undefined,
-      ),
-    ),
-  ),
-  // The Party name is a governed field: a caller without it receives the row without its title (O17, O58).
-  title: Schema.optionalKey(stableKey),
-});
-const CounterpartyShellSearchResultSchema = Schema.Struct({
-  collision: Schema.optionalKey(
-    Schema.Struct({
-      counterpartyRefs: Schema.Array(ResourceRefSchema),
-      kind: Schema.Literal('CANONICAL_PARTY_COUNTERPARTY_COLLISION'),
-    }),
-  ),
-  currentRoles: Schema.Array(PartyRoleSchema),
-  legalEntity: Schema.Struct({
-    legalEntityId: LegalEntityIdSchema,
-    tenantId: TenantIdSchema,
-  }),
-  party: Schema.Struct({
-    archived: Schema.Boolean,
-    matchedViaAlias: Schema.Boolean,
-    ref: ResourceRefSchema,
-    title: Schema.optionalKey(stableKey),
-  }),
-  ref: ResourceRefSchema.pipe(
-    Schema.check(
-      Schema.makeFilter((ref) =>
-        ref.tenantId === undefined ? 'Counterparty search result requires Tenant identity' : undefined,
-      ),
-    ),
-  ),
-});
-const RawShellSearchResultSchema = Schema.Union([
-  CounterpartyShellSearchResultSchema,
-  PartyShellSearchResultSchema,
-  LegacyShellSearchResultSchema,
-]);
-export type ShellSearchResult = SharedShellSearchResult;
-
-export interface ShellSearchRequest {
-  readonly includeArchived?: boolean;
-  readonly query: string;
-  readonly role?: PartyRole;
-}
 
 export const ShellTimelineEntrySchema = SharedShellTimelineEntrySchema;
 
@@ -95,39 +31,8 @@ const ShellResourceDetailSchema = Schema.Struct({
   title: stableKey,
 });
 
-const ProviderFailureCauseSchema = Schema.Defect();
-
-export class ShellProviderUnavailableError extends Schema.TaggedError<ShellProviderUnavailableError>()(
-  'ShellProviderUnavailableError',
-  { cause: Schema.optionalKey(ProviderFailureCauseSchema) },
-) {}
-
 /** Every Shell resource question is asked of the trusted request scope, never of loose ids (O66). */
 export type ShellResourceContext = OperationalScope;
-
-export interface ShellProviderAssertionIssuer {
-  readonly issueAssertion: (input: {
-    readonly appId: string;
-    readonly compositionRevision: string;
-    readonly context: ShellResourceContext;
-  }) => Effect.Effect<string, ShellProviderUnavailableError>;
-}
-
-interface ShellSearchProviderRequest<Authorization extends string = string> {
-  readonly appId: string;
-  readonly authorization: Authorization;
-  readonly correlationId: string;
-  readonly includeArchived?: boolean;
-  readonly query: string;
-  readonly role?: PartyRole;
-  readonly searchKey: string;
-}
-
-interface ShellSearchProviderHandler {
-  readonly search: (
-    input: ShellSearchProviderRequest,
-  ) => Effect.Effect<readonly unknown[], ShellProviderUnavailableError>;
-}
 
 interface ShellResourceProviderRequest<ApiKey extends string = string, Authorization extends string = string> {
   readonly apiKey: ApiKey;
@@ -153,22 +58,13 @@ export interface ShellResourceGateways {
   readonly search: ShellSearchProviderHandler;
 }
 
-interface ShellResourceDependencies extends ShellProviderAssertionIssuer {
-  readonly access: ShellAccessGate;
-  readonly catalog: Effect.Effect<ShellInstalledCatalog, InstalledModuleCatalogUnavailableError>;
-  readonly moduleStates: Pick<TenantModuleStateServiceContract, 'getTenantModuleStates'>;
-}
-
 type LoadStateArguments = readonly [
-  dependencies: ShellResourceDependencies,
+  dependencies: ShellProviderDependencies,
   context: ShellResourceContext,
   moduleId: string,
 ];
 
-type ProviderFailureCause = Schema.Schema.Type<typeof ProviderFailureCauseSchema>;
-
-const unavailable = (cause?: ProviderFailureCause) =>
-  new ShellProviderUnavailableError(cause === undefined ? {} : { cause });
+const unavailable = (cause?: unknown) => new ShellProviderUnavailableError(cause === undefined ? {} : { cause });
 const capture = <Success, Failure, Requirements>(
   effect: Effect.Effect<Success, Failure, Requirements>,
 ): Effect.Effect<{ readonly ok: false } | { readonly ok: true; readonly value: Success }, never, Requirements> =>
@@ -177,8 +73,6 @@ const capture = <Success, Failure, Requirements>(
       Exit.isSuccess(exit) ? ({ ok: true, value: exit.value } as const) : ({ ok: false } as const),
     ),
   );
-const resourceKey = ({ moduleId, resourceId, resourceType }: ResourceRef): string =>
-  `${moduleId}:${resourceType}:${resourceId}`;
 
 /**
  * One contribution's own declaration as the one gate question (one entrypoint, one capability).
@@ -216,278 +110,6 @@ const loadState = (
     }),
   );
 
-interface SearchProviderIdentity {
-  readonly descriptor: { readonly resourceType: string };
-  readonly moduleId: string;
-}
-
-const collisionBelongsToProvider = (
-  context: ShellResourceContext,
-  provider: SearchProviderIdentity,
-  result: Extract<ShellSearchResult, { readonly kind: 'counterparty' }>,
-): boolean =>
-  result.collision?.counterpartyRefs.every(
-    (ref) =>
-      ref.tenantId === context.tenantId &&
-      ref.moduleId === provider.moduleId &&
-      ref.resourceType === provider.descriptor.resourceType,
-  ) ?? true;
-
-const counterpartyBelongsToContext = (
-  context: ShellResourceContext,
-  result: Extract<ShellSearchResult, { readonly kind: 'counterparty' }>,
-): boolean =>
-  context.legalEntityId !== undefined &&
-  result.ref.tenantId === context.tenantId &&
-  result.party.ref.tenantId === context.tenantId &&
-  result.legalEntity.tenantId === context.tenantId &&
-  result.legalEntity.legalEntityId === context.legalEntityId;
-
-const resultBelongsToProvider = (
-  context: ShellResourceContext,
-  provider: SearchProviderIdentity,
-  result: ShellSearchResult,
-): boolean => {
-  if (
-    result.ref.moduleId !== provider.moduleId ||
-    result.ref.resourceType !== provider.descriptor.resourceType ||
-    (result.ref.tenantId !== undefined && result.ref.tenantId !== context.tenantId)
-  ) {
-    return false;
-  }
-  if (result.kind === 'party') {
-    return result.ref.tenantId === context.tenantId;
-  }
-  if (result.kind !== 'counterparty') {
-    return true;
-  }
-  return counterpartyBelongsToContext(context, result) && collisionBelongsToProvider(context, provider, result);
-};
-
-const normalizeProviderResult = (value: Schema.Schema.Type<typeof RawShellSearchResultSchema>): ShellSearchResult => {
-  if (Schema.is(CounterpartyShellSearchResultSchema)(value)) {
-    const { title } = value.party;
-    const counterparty = {
-      ...value,
-      kind: 'counterparty' as const,
-      legalEntity: value.legalEntity,
-      party: value.party,
-      ref: value.ref,
-    };
-    return title === undefined ? counterparty : { ...counterparty, title };
-  }
-  if (Schema.is(PartyShellSearchResultSchema)(value)) {
-    return { ...value, kind: 'party' };
-  }
-  return { ...value, kind: 'resource' };
-};
-
-/** A row whose governed name is not visible sorts after every named row. */
-const compareSearchTitles = (left: string | undefined, right: string | undefined): number => {
-  if (left === undefined || right === undefined) {
-    return Number(left === undefined) - Number(right === undefined);
-  }
-  return left.localeCompare(right);
-};
-
-const decodeProviderResults = (
-  values: readonly unknown[],
-): Effect.Effect<readonly ShellSearchResult[], ShellProviderUnavailableError> =>
-  Schema.decodeUnknownEffect(Schema.Array(RawShellSearchResultSchema), {
-    onExcessProperty: 'error',
-  })(values).pipe(
-    Effect.map((decoded) => decoded.map(normalizeProviderResult)),
-    Effect.mapError(unavailable),
-  );
-
-const searchProviders = (catalog: InstalledModuleCatalog) =>
-  catalog.contracts.flatMap((contract) =>
-    contract.manifest.publicSurface.shellContributions.search.flatMap((contribution) => {
-      const descriptor = contract.manifest.publicSurface.search.find(({ key }) => key === contribution.searchKey);
-      return descriptor === undefined
-        ? []
-        : [
-            {
-              appId: contract.deployment.appId,
-              contribution,
-              descriptor,
-              moduleId: contract.manifest.module.id,
-            },
-          ];
-    }),
-  );
-
-type SearchProvider = ReturnType<typeof searchProviders>[number];
-
-/**
- * The scope a provider is decided in (O7, O12, O78). The search descriptor states it directly as
- * `legalEntityScope`, the same vocabulary as the provider read's own declaration, so the Shell never
- * infers a scope from a coarse filter. A descriptor that has not been migrated yet is company-owned
- * business data, exactly as it was before the coarse filter was retired.
- */
-const providerLegalEntityScope = (provider: SearchProvider): GateInput['legalEntityScope'] =>
-  provider.descriptor.legalEntityScope ?? 'required';
-
-type ShellSearchArguments = readonly [dependencies: ShellResourceDependencies, gateway: ShellSearchProviderHandler];
-
-export const makeShellSearch = (...[dependencies, gateway]: ShellSearchArguments) => ({
-  search: Effect.fn('ShellSearch.search')(function* shellSearch(
-    context: ShellResourceContext,
-    request: ShellSearchRequest | string,
-  ) {
-    const searchRequest = Schema.is(Schema.String)(request) ? { query: request } : request;
-    const normalizedQuery = searchRequest.query.trim();
-    if (normalizedQuery.length === 0) {
-      return { partial: false, results: [] } as const;
-    }
-    const catalog = yield* dependencies.catalog.pipe(Effect.mapError(unavailable));
-    const providers = searchProviders(catalog);
-    const moduleIds = [...new Set(providers.map(({ moduleId }) => moduleId))].toSorted();
-    if (moduleIds.length === 0) {
-      return { partial: false, results: [] } as const;
-    }
-    const states = yield* dependencies.moduleStates
-      .getTenantModuleStates(context.tenantId, moduleIds)
-      .pipe(Effect.mapError(unavailable));
-    const stateKeys = states.map(({ moduleKey }) => moduleKey);
-    const moduleIdSet = new Set(moduleIds);
-    if (new Set(stateKeys).size !== stateKeys.length || stateKeys.some((moduleId) => !moduleIdSet.has(moduleId))) {
-      return yield* unavailable();
-    }
-    const stateByModule = new Map(states.map(({ moduleKey, state }) => [moduleKey, state]));
-    const stateEligible = providers.filter(({ contribution, moduleId }) => {
-      const state = stateByModule.get(moduleId);
-      return state !== undefined && decideModuleStateAccess(state, contribution.entrypoint.access) === 'allow';
-    });
-    if (stateEligible.length === 0) {
-      return { partial: false, results: [] } as const;
-    }
-    const now = yield* DateTime.nowAsDate;
-    // A provider that names record selectors is admitted through the LIST gate (R5b-4): the engine
-    // answers a predicate instead of refusing `deny.target_required`, and the owner read applies its
-    // own list gate to the rows. A scope-wide provider keeps the one batched engine snapshot (E-BATCH).
-    const scopeWide: { readonly index: number; readonly provider: SearchProvider }[] = [];
-    const recordScoped: { readonly index: number; readonly provider: SearchProvider }[] = [];
-    for (const [index, provider] of stateEligible.entries()) {
-      const target = (provider.contribution.accessDeclaration?.selectors.length ?? 0) === 0 ? scopeWide : recordScoped;
-      target.push({ index, provider });
-    }
-    const batched = yield* dependencies.access.decideMany(
-      scopeWide.map(({ provider }) =>
-        contributionGate({
-          contribution: provider.contribution,
-          legalEntityScope: providerLegalEntityScope(provider),
-          now,
-          scope: context,
-        }),
-      ),
-    );
-    const listed = yield* Effect.forEach(
-      recordScoped,
-      ({ provider }) =>
-        dependencies.access
-          .list(
-            contributionGate({
-              contribution: provider.contribution,
-              legalEntityScope: providerLegalEntityScope(provider),
-              now,
-              scope: context,
-            }),
-          )
-          .pipe(Effect.map(({ decision }) => decision)),
-      { concurrency: 1 },
-    );
-    const decisionByIndex = new Map<number, ShellAccessDecision>();
-    for (const [position, { index }] of scopeWide.entries()) {
-      const decision = batched[position];
-      if (decision !== undefined) {
-        decisionByIndex.set(index, decision);
-      }
-    }
-    for (const [position, { index }] of recordScoped.entries()) {
-      const decision = listed[position];
-      if (decision !== undefined) {
-        decisionByIndex.set(index, decision);
-      }
-    }
-    if (
-      decisionByIndex.size !== stateEligible.length ||
-      [...decisionByIndex.values()].some(({ outcome }) => outcome === 'UNAVAILABLE')
-    ) {
-      return yield* unavailable();
-    }
-    const eligible = stateEligible.filter((_provider, index) => decisionByIndex.get(index)?.outcome === 'ALLOWED');
-    if (eligible.length === 0) {
-      return { partial: false, results: [] } as const;
-    }
-    const attempts = yield* Effect.forEach(
-      eligible,
-      (provider) =>
-        dependencies
-          .issueAssertion({ appId: provider.appId, compositionRevision: catalog.composition.revision, context })
-          .pipe(
-            Effect.flatMap((authorization) => {
-              const requestFilters = new Set(provider.descriptor.requestFilters);
-              const providerRequest: ShellSearchProviderRequest = {
-                appId: provider.appId,
-                authorization,
-                correlationId: context.correlationId,
-                query: normalizedQuery,
-                searchKey: provider.contribution.searchKey,
-              };
-              const archiveFiltered =
-                requestFilters.has('includeArchived') && searchRequest.includeArchived !== undefined
-                  ? {
-                      ...providerRequest,
-                      includeArchived: searchRequest.includeArchived,
-                    }
-                  : providerRequest;
-              const roleFiltered =
-                requestFilters.has('role') && searchRequest.role !== undefined
-                  ? { ...archiveFiltered, role: searchRequest.role }
-                  : archiveFiltered;
-              return gateway.search(roleFiltered);
-            }),
-            Effect.flatMap(decodeProviderResults),
-            capture,
-            Effect.map((result) => ({ provider, result })),
-          ),
-      { concurrency: 1 },
-    );
-    const succeeded = attempts.filter(({ result }) => result.ok);
-    if (succeeded.length === 0) {
-      return yield* unavailable();
-    }
-    const candidates = succeeded.flatMap(({ provider, result }) =>
-      result.ok
-        ? result.value.flatMap((value) =>
-            resultBelongsToProvider(context, provider, value) ? [{ provider, value }] : [],
-          )
-        : [],
-    );
-    const uniqueCandidates = [
-      ...new Map(
-        candidates.map(({ provider, value }) => [
-          `${value.ref.tenantId ?? context.tenantId}:${resourceKey(value.ref)}`,
-          { provider, value },
-        ]),
-      ).values(),
-    ];
-    // Every provider filters its own rows through the list predicate of its search read (O25), so a
-    // result that reached the Shell is already the caller's to read: the Shell never re-checks rows.
-    const results = uniqueCandidates
-      .map(({ value }) => value)
-      .toSorted((left, right) => {
-        const titleOrder = compareSearchTitles(left.title, right.title);
-        return titleOrder === 0 ? left.ref.resourceId.localeCompare(right.ref.resourceId) : titleOrder;
-      });
-    return {
-      partial: succeeded.length !== attempts.length,
-      results,
-    } as const;
-  }),
-});
-
 export type MediaAffordance =
   | { readonly enabled: true; readonly reason: 'available' }
   | {
@@ -506,7 +128,7 @@ const hasMediaBinding = <Binding>(attachable: boolean, binding: Binding | undefi
   attachable && binding !== undefined;
 
 type ShellResourceDetailArguments = readonly [
-  dependencies: ShellResourceDependencies,
+  dependencies: ShellProviderDependencies,
   gateway: ShellResourceProviderHandler,
 ];
 
@@ -703,12 +325,10 @@ export const attachShellMedia = (
 
 export interface ShellResourceServicesFactoryService {
   readonly createResourceDetail: typeof makeShellResourceDetail;
-  readonly createSearch: typeof makeShellSearch;
 }
 
 const shellResourceServicesFactory = Object.freeze({
   createResourceDetail: makeShellResourceDetail,
-  createSearch: makeShellSearch,
 });
 
 export const ShellResourceServicesFactory = Context.Reference<ShellResourceServicesFactoryService>(
