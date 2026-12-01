@@ -227,7 +227,7 @@ export const CustomerOrdersList = ({
 );
 
 export const useCustomerOrders = (
-  identity: CustomerAddressIdentity,
+  identity: CustomerAddressIdentity | null,
   locale: string,
   active: boolean,
 ) => {
@@ -243,7 +243,12 @@ export const useCustomerOrders = (
   } | null>(null);
   const state: OrderPageState =
     sameSelection && snapshot?.selection === selection ? snapshot.result : { state: "loading" };
-  const shouldRead = active && sameSelection && state.state === "loading";
+  const [requested, setRequested] = useState<typeof selection | null>(null);
+  if (identity !== null && active && sameSelection && requested !== selection) {
+    setRequested(selection);
+  }
+  const shouldRead =
+    identity !== null && sameSelection && requested === selection && state.state === "loading";
   useEffect(() => {
     let current = true;
     const fiber = shouldRead

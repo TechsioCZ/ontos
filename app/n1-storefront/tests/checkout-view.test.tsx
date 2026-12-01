@@ -9,6 +9,7 @@ import type { Root } from "react-dom/client";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { CheckoutView } from "../src/features/checkout-view";
+import { CheckoutDraftProvider } from "../src/features/checkout-draft-provider";
 import { CartProvider } from "../src/features/cart-provider";
 import { PortalSessionProvider } from "../src/features/auth-view";
 import { cartStorageKey } from "../src/features/cart-state";
@@ -137,6 +138,7 @@ let recovery: typeof CheckoutRecoverySchema.Encoded = { state: "unconfirmed" };
 let accountGate: Promise<Response> | null = null;
 let recoveryGate: Promise<Response> | null = null;
 let quoteGate: Promise<Response> | null = null;
+let previewGate: Promise<Response> | null = null;
 let root: Root;
 /** One browser's Web Locks: a second request for a held name is refused, as `ifAvailable` asks. */
 const inMemoryLocks = (): CheckoutLockManager => {
@@ -179,6 +181,9 @@ const fetchOwner = async (request: Request): Promise<Response> => {
     case "/api/cart-quote": {
       const payload = await request.json();
       const { shipping } = payload;
+      if (shipping !== undefined && previewGate !== null) {
+        return await previewGate;
+      }
       const shippingPriceMinor = shipping?.method === "PPL" ? 12_900 : 0;
       const result = {
         issues: [],
@@ -220,13 +225,19 @@ const seed = ({ edited = false, guarded = true } = {}) => {
     window.localStorage.setItem(checkoutGuardKey(options.scope), JSON.stringify(guard));
   }
 };
-const mount = async (checkoutOptions: CheckoutOptions = options) => {
+const mount = async (checkoutOptions: CheckoutOptions = options, visible = true) => {
   await act(async () => {
     root.render(
       <AppRouterContext.Provider value={router}>
         <PortalSessionProvider>
           <CartProvider imageHosts={[]} scope={options.scope}>
-            <CheckoutView dictionary={d} locale="cs" locks={locks} options={checkoutOptions} />
+            <CheckoutDraftProvider>
+              {visible ? (
+                <CheckoutView dictionary={d} locale="cs" locks={locks} options={checkoutOptions} />
+              ) : (
+                <p>Catalog route</p>
+              )}
+            </CheckoutDraftProvider>
           </CartProvider>
         </PortalSessionProvider>
       </AppRouterContext.Provider>,
@@ -257,6 +268,19 @@ const amount = (label: string) =>
   [...container.querySelectorAll("dt")].find((term) => term.textContent === label)
     ?.nextElementSibling?.textContent;
 const ordersLink = () => container.querySelector('a[href="/cs/ucet?tab=orders"]');
+const observeNavigationBlock = () => {
+  let prevented: boolean | undefined;
+  container.addEventListener(
+    "click",
+    (event) => {
+      prevented = event.defaultPrevented;
+      // Observe the application's handler, then keep the test DOM on its current page.
+      event.preventDefault();
+    },
+    { once: true },
+  );
+  return () => prevented;
+};
 const expectConfirmed = () => {
   expect(container.querySelector("h1")?.textContent).toBe(d.checkout.previousOrder);
   expect(container.textContent).not.toContain(d.checkout.thankYou);
@@ -271,6 +295,7 @@ beforeEach(() => {
   accountGate = null;
   recoveryGate = null;
   quoteGate = null;
+  previewGate = null;
   profileGate = null;
   addressesGate = null;
   profile = ownerProfile;
@@ -321,6 +346,118 @@ const editCheckoutFields = async (fields: Record<string, string>) => {
     }
   });
 };
+
+it("retains the editable checkout and shipping when leaving and returning to its route", async () => {
+  seed({ guarded: false });
+  const checkoutOptions: CheckoutOptions = {
+    ...options,
+    shippingMethods: [
+      ...options.shippingMethods,
+      { id: "OSOBNI_ODBER", priceMinor: 0, title: "Pickup" },
+    ],
+  };
+  await mount(checkoutOptions);
+  const edited = {
+    city: "Praha",
+    email: "draft@example.test",
+    firstName: "Eva",
+    lastName: "Draft",
+    postalCode: "11000",
+    street: "Draft street 1",
+  };
+  await editCheckoutFields(edited);
+  await act(async () =>
+    container.querySelector<HTMLInputElement>('input[value="OSOBNI_ODBER"]')?.click(),
+  );
+  await mount(checkoutOptions, false);
+  expect(container.textContent).toContain("Catalog route");
+  await mount(checkoutOptions);
+  await eventually(() => {
+    for (const [name, value] of Object.entries(edited)) {
+      expect(checkoutInput(name).value).toBe(value);
+    }
+    expect(container.querySelector<HTMLInputElement>('input[value="OSOBNI_ODBER"]')?.checked).toBe(
+      true,
+    );
+  });
+  expect(
+    requests.filter((request) => new URL(request.url).pathname === "/api/checkout"),
+  ).toHaveLength(0);
+});
+
+it.each(["anonymous", "different-key"])(
+  "discards a retained checkout if admission changes to %s while on another route",
+  async (nextActor) => {
+    seed({ guarded: false });
+    admission = { ...ownerAdmission };
+    await mount();
+    await eventually(() =>
+      expect(checkoutInput("email").value).toBe(ownerProfile.profile.contactEmail),
+    );
+    await editCheckoutFields({
+      email: "private-draft@example.test",
+      street: "Private draft street",
+    });
+    await mount(options, false);
+    const response = Promise.withResolvers<Response>();
+    accountGate = response.promise;
+    const before = requests.filter(
+      (request) => new URL(request.url).pathname === "/api/account",
+    ).length;
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await eventually(() =>
+      expect(
+        requests.filter((request) => new URL(request.url).pathname === "/api/account").length,
+      ).toBeGreaterThan(before),
+    );
+    admission =
+      nextActor === "anonymous"
+        ? { state: "anonymous" }
+        : { ...ownerAdmission, customerKey: "b".repeat(64) };
+    await act(async () => response.resolve(Response.json(admission)));
+    await mount();
+    await eventually(() => {
+      expect(checkoutInput("email").value).not.toBe("private-draft@example.test");
+      expect(checkoutInput("street").value).not.toBe("Private draft street");
+    });
+  },
+);
+
+it("starts an empty editable draft after an accepted order and a later new cart in the same layout", async () => {
+  seed({ guarded: false });
+  await mount();
+  await editCheckoutFields({
+    city: "Praha",
+    email: "completed@example.test",
+    firstName: "Completed",
+    lastName: "Buyer",
+    postalCode: "11000",
+    street: "Completed street 1",
+  });
+  await eventually(() => expect(button(d.checkout.confirm).disabled).toBe(false));
+  const result = { ...confirmed, outcome: "PLACED" as const };
+  quoteGate = Promise.resolve(Response.json(result));
+  recovery = { result, state: "confirmed" };
+  await act(async () => button(d.checkout.confirm).click());
+  await eventually(() =>
+    expect(container.querySelector("h1")?.textContent).toBe(d.checkout.confirmed),
+  );
+  await mount(options, false);
+  seed({ guarded: false });
+  await act(async () =>
+    window.dispatchEvent(new StorageEvent("storage", { key: cartStorageKey(options.scope) })),
+  );
+  await mount();
+  await eventually(() => {
+    expect(container.querySelector("form")).not.toBeNull();
+    expect(checkoutInput("email").value).toBe("");
+    expect(checkoutInput("street").value).toBe("");
+    expect(button(d.checkout.confirm).disabled).toBe(true);
+  });
+  expect(
+    requests.filter((request) => new URL(request.url).pathname === "/api/checkout"),
+  ).toHaveLength(1);
+});
 const savedAddressTrigger = () => {
   const label = [...container.querySelectorAll("label")].find(
     (item) => item.textContent === d.checkout.savedAddresses.label,
@@ -407,6 +544,37 @@ const completeNextPurchase = async (cycle: number) => {
 };
 
 describe("checkout through public session, cart and owner boundaries", () => {
+  it("reports a failed price preview and retries it without submitting an order", async () => {
+    previewGate = Promise.resolve(
+      Response.json(
+        {
+          _tag: "CartQuoteUnavailableProblem",
+          detail: "Quote is unavailable.",
+          state: "unavailable",
+          status: 503,
+          title: "Cart quote",
+          type: "urn:n1:cart-quote",
+        },
+        { headers: { "content-type": "application/problem+json" }, status: 503 },
+      ),
+    );
+    seed({ guarded: false });
+    await mount();
+    await eventually(() => {
+      expect(container.textContent).toContain(d.checkout.unavailable);
+      expect(button(d.accountPage.reload).disabled).toBe(false);
+    });
+    previewGate = null;
+    await act(async () => button(d.accountPage.reload).click());
+    await eventually(() => {
+      expect(amount(d.checkout.total)).toBe("130\u00A0Kč");
+      expect(container.textContent).not.toContain(d.checkout.unavailable);
+    });
+    expect(
+      requests.filter((request) => new URL(request.url).pathname === "/api/checkout"),
+    ).toHaveLength(0);
+  });
+
   it("enables the single Order action only while all required form fields are valid", async () => {
     seed({ guarded: false });
     await mount();
@@ -871,6 +1039,37 @@ describe("checkout through public session, cart and owner boundaries", () => {
       scope: options.scope,
     });
   });
+
+  it.each(["/cs", "/cs/ucet?tab=orders"])(
+    "does not block %s navigation while the accepted order's receipt is still loading",
+    async (href) => {
+      await prepareSavedAddressCheckout();
+      const response = Promise.withResolvers<Response>();
+      recoveryGate = response.promise;
+      quoteGate = Promise.resolve(Response.json({ ...confirmed, outcome: "PLACED" }));
+      try {
+        await act(async () => button(d.checkout.confirm).click());
+        await eventually(() =>
+          expect(container.querySelector("h1")?.textContent).toBe(d.checkout.confirmed),
+        );
+        await eventually(() =>
+          expect(
+            requests.some((request) => new URL(request.url).pathname === "/api/checkout/status"),
+          ).toBe(true),
+        );
+        const link = container.querySelector<HTMLAnchorElement>(`a[href="${href}"]`);
+        expect(link).not.toBeNull();
+        const navigationPrevented = observeNavigationBlock();
+        await act(async () => link?.click());
+        expect(navigationPrevented()).toBe(false);
+        expect(
+          requests.filter((request) => new URL(request.url).pathname === "/api/checkout"),
+        ).toHaveLength(1);
+      } finally {
+        response.resolve(Response.json({ state: "unconfirmed" }));
+      }
+    },
+  );
 
   it("preserves confirmed prices and an edited cart while receipt enrichment fails, then succeeds", async () => {
     seed({ edited: true });

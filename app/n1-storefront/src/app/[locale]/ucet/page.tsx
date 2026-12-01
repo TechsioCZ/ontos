@@ -1,11 +1,8 @@
-import { randomUUID } from "node:crypto";
 import { headers } from "next/headers";
-import { Effect } from "effect";
 import { AccountView } from "@/features/account-view";
 import { getDictionary } from "@/i18n";
 import { getCustomerProfile } from "@/ontos/customer-profile-server";
 import { portalRequestContext } from "@/ontos/portal-server";
-import { storefrontRuntime } from "@/ontos/runtime";
 
 const AccountPage = async ({
   params,
@@ -23,13 +20,11 @@ const AccountPage = async ({
     origin === null
       ? { state: "unavailable" as const }
       : await getCustomerProfile(portalRequestContext(origin, incoming.get("cookie") ?? undefined));
-  const readId = await storefrontRuntime.runPromise(Effect.sync(randomUUID));
   return (
     <AccountView
       dictionary={getDictionary(locale)}
       initial={initial}
       initialTab={initialTab}
-      key={readId}
       locale={locale}
     />
   );

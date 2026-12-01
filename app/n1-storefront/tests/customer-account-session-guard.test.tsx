@@ -108,11 +108,12 @@ const addresses = {
   viewerEmail: "owner@example.test",
 } satisfies CustomerAddressesRead;
 const admission = {
+  customerKey: "1".repeat(64),
   email: "owner@example.test",
   name: "PRIVATE_SESSION_NAME",
   state: "admitted",
 } satisfies PortalOutcome;
-const unexpectedNavigation = () => {
+const unexpectedNavigation = (): void => {
   throw new Error("Session guard must not navigate or refresh for its verified owner");
 };
 const router = {
@@ -131,6 +132,8 @@ const holdAccountRead = () => ({
 let addressWriter: ((command: CustomerAddressCommand) => Response) | null;
 let addressRows: readonly CustomerAddress[];
 let accountGate: ReturnType<typeof holdAccountRead> | null;
+let addressReadGate: Promise<Response> | null;
+let orderReadGate: Promise<Response> | null;
 const ownerReads: string[] = [];
 let container: HTMLDivElement;
 let root: Root;
@@ -157,10 +160,11 @@ const fetchOwner = async (request: Request): Promise<Response> => {
       return Response.json(admission);
     }
     case "/api/customer-orders": {
-      return Response.json(orderInitial.data);
+      return await (orderReadGate ?? Promise.resolve(Response.json(orderInitial.data)));
     }
     case "/api/customer-addresses": {
-      return Response.json({ ...addresses, addresses: addressRows });
+      return await (addressReadGate ??
+        Promise.resolve(Response.json({ ...addresses, addresses: addressRows })));
     }
     default: {
       throw new Error(`Unexpected customer HTTP request: ${request.url}`);
@@ -237,6 +241,8 @@ const admit = async (gate: ReturnType<typeof holdAccountRead>) => {
 beforeEach(() => {
   ownerReads.length = 0;
   accountGate = null;
+  addressReadGate = null;
+  orderReadGate = null;
   addressRows = addresses.addresses;
   addressWriter = null;
   previousInterceptor = window.happyDOM.settings.fetch.interceptor;
@@ -305,7 +311,7 @@ it.each(["profile", "orders", "addresses"] as const)(
     ]) {
       expect(new XMLSerializer().serializeToString(container)).not.toContain(privateValue);
     }
-    expect(container.querySelector('[role="tablist"]')).toBeNull();
+    expect(container.querySelector('[role="tablist"]')).not.toBeNull();
     await admit(gate);
     await eventually(() => expectPanel(tab));
   },
@@ -376,9 +382,193 @@ const selectAccountTab = async (label: string) => {
   );
   expect(trigger).toBeDefined();
   await act(async () => {
+    trigger?.focus();
     trigger?.click();
   });
 };
+
+it.each([
+  { refreshDuringRetry: false, state: "admitted" as const },
+  { refreshDuringRetry: false, state: "anonymous" as const },
+  { refreshDuringRetry: true, state: "anonymous" as const },
+])(
+  "rechecks a failed session on account reload before showing $state, activation during retry=$refreshDuringRetry",
+  async ({ refreshDuringRetry, state }) => {
+    const initialRead = holdAccountRead();
+    accountGate = initialRead;
+    const refresh = rs.spyOn(router, "refresh").mockImplementation(() => {});
+    try {
+      await mount(
+        <AccountView
+          dictionary={dictionary}
+          initial={{ state: "unavailable" }}
+          initialTab="addresses"
+          locale="cs"
+        />,
+      );
+      await initialRead.arrived.promise;
+      await act(async () => {
+        initialRead.response.resolve(
+          Response.json(
+            {
+              _tag: "PortalUnavailableProblem",
+              detail: "Portal account request could not be completed.",
+              state: "unavailable",
+              status: 503,
+              title: "Portal account",
+              type: "urn:n1:portal-account",
+            },
+            { headers: { "content-type": "application/problem+json" }, status: 503 },
+          ),
+        );
+      });
+      await eventually(() =>
+        expect(container.textContent).toContain(dictionary.accountPage.unavailable),
+      );
+      const retry = holdAccountRead();
+      accountGate = retry;
+      click(dictionary.accountPage.reload);
+      await eventually(() =>
+        expect(ownerReads.filter((path) => path === "/api/account")).toHaveLength(2),
+      );
+      expect(container.textContent).not.toContain("PRIVATE_ADDRESS_RECORD");
+      let latest = retry;
+      if (refreshDuringRetry) {
+        latest = holdAccountRead();
+        accountGate = latest;
+        await act(async () => {
+          window.dispatchEvent(new Event("focus"));
+          retry.response.resolve(Response.json(admission));
+        });
+        await eventually(() =>
+          expect(ownerReads.filter((path) => path === "/api/account")).toHaveLength(3),
+        );
+        expect(container.textContent).not.toContain("PRIVATE_ADDRESS_RECORD");
+      }
+      await act(async () => {
+        latest.response.resolve(Response.json(state === "admitted" ? admission : { state }));
+      });
+      await eventually(() => {
+        if (state === "admitted") {
+          expectPanel("addresses");
+        } else {
+          expect(container.textContent).toContain(dictionary.accountPage.anonymous);
+          expect(container.querySelector('[role="tablist"]')).toBeNull();
+        }
+        expect(refresh).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      refresh.mockRestore();
+    }
+  },
+);
+
+const selectedTab = () =>
+  container.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim();
+
+it("follows a changed route tab while preserving a user selection on a same-route refresh", async () => {
+  await mount(
+    <AccountView dictionary={dictionary} initial={initial} initialTab="orders" locale="cs" />,
+  );
+  await eventually(() => expectPanel("orders"));
+  await mount(
+    <AccountView dictionary={dictionary} initial={initial} initialTab="profile" locale="cs" />,
+  );
+  await eventually(() => expectPanel("profile"));
+  await eventually(() => expect(selectedTab()).toBe(dictionary.accountPage.profile));
+  await selectAccountTab(dictionary.accountPage.addresses);
+  await eventually(() => expectPanel("addresses"));
+  await mount(
+    <AccountView
+      dictionary={dictionary}
+      initial={{ ...initial }}
+      initialTab="profile"
+      locale="cs"
+    />,
+  );
+  expectPanel("addresses");
+  expect(selectedTab()).toBe(dictionary.accountPage.addresses);
+});
+
+const editProfileDraft = async (edited: Record<string, string>) => {
+  await act(async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    for (const [name, value] of Object.entries(edited)) {
+      const input = container.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+      descriptor?.set?.call(input, value);
+      input?.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+};
+
+it("retains unsaved profile edits through verification of the same customer without exposing them while pending", async () => {
+  await mount(<AccountView dictionary={dictionary} initial={initial} locale="cs" />);
+  await eventually(() => expectPanel("profile"));
+  const edited = { displayName: "EDITED_PROFILE_DRAFT", phone: "+420777987654" };
+  await editProfileDraft(edited);
+  const gate = await revalidate();
+  expect(container.querySelector('input[name="displayName"]')).toBeNull();
+  expect(container.textContent).not.toContain(edited.displayName);
+  await admit(gate);
+  await eventually(() => {
+    for (const [name, value] of Object.entries(edited)) {
+      expect(container.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.value).toBe(value);
+    }
+  });
+});
+
+it("discards unsaved profile edits after admission is lost even if the same customer returns", async () => {
+  const refresh = rs.spyOn(router, "refresh").mockImplementation(() => {});
+  try {
+    await mount(<AccountView dictionary={dictionary} initial={initial} locale="cs" />);
+    await eventually(() => expectPanel("profile"));
+    await editProfileDraft({ displayName: "DRAFT_BEFORE_LOGOUT" });
+    const logout = await revalidate();
+    await act(async () => logout.response.resolve(Response.json({ state: "anonymous" })));
+    await eventually(() => expect(container.querySelector('input[name="displayName"]')).toBeNull());
+    const login = await revalidate();
+    await admit(login);
+    await eventually(() => expectPanel("profile"));
+  } finally {
+    refresh.mockRestore();
+  }
+});
+
+it("discards unsaved profile edits when a fresh authoritative profile revision arrives", async () => {
+  await mount(<AccountView dictionary={dictionary} initial={initial} locale="cs" />);
+  await eventually(() => expectPanel("profile"));
+  await editProfileDraft({ displayName: "DRAFT_OLD_REVISION" });
+  if (initial.state !== "ready") {
+    throw new Error("Expected ready profile fixture");
+  }
+  const updated = {
+    ...initial,
+    profile: { ...initial.profile, displayName: "NEW_SERVER_REVISION", version: "b".repeat(64) },
+  };
+  await mount(<AccountView dictionary={dictionary} initial={updated} locale="cs" />);
+  await eventually(() =>
+    expect(container.querySelector<HTMLInputElement>('input[name="displayName"]')?.value).toBe(
+      "NEW_SERVER_REVISION",
+    ),
+  );
+});
+
+it("restores an unsaved profile draft after a temporarily unavailable read of the same revision", async () => {
+  await mount(<AccountView dictionary={dictionary} initial={initial} locale="cs" />);
+  await eventually(() => expectPanel("profile"));
+  await editProfileDraft({ displayName: "DRAFT_BEFORE_READ_FAILURE" });
+  await mount(
+    <AccountView dictionary={dictionary} initial={{ state: "unavailable" }} locale="cs" />,
+  );
+  expect(container.querySelector('input[name="displayName"]')).toBeNull();
+  expect(container.textContent).not.toContain("DRAFT_BEFORE_READ_FAILURE");
+  await mount(<AccountView dictionary={dictionary} initial={initial} locale="cs" />);
+  await eventually(() =>
+    expect(container.querySelector<HTMLInputElement>('input[name="displayName"]')?.value).toBe(
+      "DRAFT_BEFORE_READ_FAILURE",
+    ),
+  );
+});
 
 it("reuses already loaded address and order reads while navigating tabs in the same session", async () => {
   await mount(
@@ -398,7 +588,110 @@ it("reuses already loaded address and order reads while navigating tabs in the s
   expect(ownerReads).toEqual(["/api/account", "/api/customer-addresses", "/api/customer-orders"]);
 });
 
-it("makes one admission read for a focus and visibility pair before reading private data again", async () => {
+it("keeps the selected account tab and loaded reads across verification of the same session", async () => {
+  await mount(
+    <AccountView dictionary={dictionary} initial={initial} initialTab="addresses" locale="cs" />,
+  );
+  await eventually(() => expectPanel("addresses"));
+  await eventually(() => expect(selectedTab()).toBe(dictionary.accountPage.addresses));
+  await selectAccountTab(dictionary.accountPage.orders);
+  await eventually(() => {
+    expectPanel("orders");
+    expect(selectedTab()).toBe(dictionary.accountPage.orders);
+  });
+  const readsBefore = ownerReads.filter((path) => path !== "/api/account");
+  const gate = await revalidate();
+  expect(container.textContent).not.toContain("PRIVATE_ORDER_RECORD");
+  await selectAccountTab(dictionary.accountPage.addresses);
+  expect(container.textContent).not.toContain("PRIVATE_ADDRESS_RECORD");
+  await admit(gate);
+  await eventually(() => {
+    expectPanel("addresses");
+    expect(selectedTab()).toBe(dictionary.accountPage.addresses);
+  });
+  await selectAccountTab(dictionary.accountPage.orders);
+  await eventually(() => {
+    expectPanel("orders");
+    expect(selectedTab()).toBe(dictionary.accountPage.orders);
+  });
+  expect(ownerReads.filter((path) => path !== "/api/account")).toEqual(readsBefore);
+});
+
+it("finishes an address read into the cache after leaving and returning to its tab", async () => {
+  const response = Promise.withResolvers<Response>();
+  addressReadGate = response.promise;
+  try {
+    await mount(
+      <AccountView dictionary={dictionary} initial={initial} initialTab="addresses" locale="cs" />,
+    );
+    await eventually(() =>
+      expect(ownerReads.filter((path) => path === "/api/customer-addresses")).toHaveLength(1),
+    );
+    await selectAccountTab(dictionary.accountPage.orders);
+    await eventually(() => expectPanel("orders"));
+    await selectAccountTab(dictionary.accountPage.addresses);
+    await act(async () => {
+      await nextTurn(0);
+    });
+    expect(ownerReads.filter((path) => path === "/api/customer-addresses")).toHaveLength(1);
+    await act(async () => response.resolve(Response.json(addresses)));
+    await eventually(() => expectPanel("addresses"));
+  } finally {
+    response.resolve(Response.json(addresses));
+  }
+});
+
+it("finishes an order read into the cache after leaving and returning to its tab", async () => {
+  const response = Promise.withResolvers<Response>();
+  orderReadGate = response.promise;
+  try {
+    await mount(
+      <AccountView dictionary={dictionary} initial={initial} initialTab="orders" locale="cs" />,
+    );
+    await eventually(() =>
+      expect(ownerReads.filter((path) => path === "/api/customer-orders")).toHaveLength(1),
+    );
+    await selectAccountTab(dictionary.accountPage.addresses);
+    await eventually(() => expectPanel("addresses"));
+    await selectAccountTab(dictionary.accountPage.orders);
+    await act(async () => {
+      await nextTurn(0);
+    });
+    expect(ownerReads.filter((path) => path === "/api/customer-orders")).toHaveLength(1);
+    await act(async () => response.resolve(Response.json(orderInitial.data)));
+    await eventually(() => expectPanel("orders"));
+  } finally {
+    response.resolve(Response.json(orderInitial.data));
+  }
+});
+
+it("keeps tab selection aligned after focus leaves a tab without lifecycle flush warnings", async () => {
+  const errors = rs.spyOn(console, "error");
+  try {
+    await mount(
+      <AccountView dictionary={dictionary} initial={initial} initialTab="addresses" locale="cs" />,
+    );
+    await eventually(() => expectPanel("addresses"));
+    await selectAccountTab(dictionary.accountPage.profile);
+    await act(async () => {
+      container.querySelector<HTMLInputElement>('input[name="displayName"]')?.focus();
+    });
+    await selectAccountTab(dictionary.accountPage.orders);
+    await eventually(() => {
+      expectPanel("orders");
+      expect(
+        container.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim(),
+      ).toBe(dictionary.accountPage.orders);
+    });
+    expect(
+      errors.mock.calls.filter((args) => args.some((arg) => String(arg).includes("flushSync"))),
+    ).toHaveLength(0);
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+it("makes one admission read for a focus and visibility pair without reloading the same customer's data", async () => {
   await mount(
     <AccountView dictionary={dictionary} initial={initial} initialTab="addresses" locale="cs" />,
   );
@@ -413,13 +706,27 @@ it("makes one admission read for a focus and visibility pair before reading priv
   expect(container.textContent).not.toContain("PRIVATE_ADDRESS_RECORD");
   await admit(gate);
   await eventually(() => expectPanel("addresses"));
-  expect(ownerReads).toEqual([
-    "/api/account",
-    "/api/customer-addresses",
-    "/api/account",
-    "/api/customer-addresses",
-  ]);
+  expect(ownerReads).toEqual(["/api/account", "/api/customer-addresses", "/api/account"]);
 });
+
+it.each(["2".repeat(64), undefined])(
+  "does not reuse private reads when the verified customer key changes to %s",
+  async (customerKey) => {
+    await mount(
+      <AccountView dictionary={dictionary} initial={initial} initialTab="addresses" locale="cs" />,
+    );
+    await eventually(() => expectPanel("addresses"));
+    const gate = await revalidate();
+    expect(container.textContent).not.toContain("PRIVATE_ADDRESS_RECORD");
+    await act(async () => {
+      gate.response.resolve(Response.json({ ...admission, customerKey }));
+    });
+    await eventually(() => {
+      expectPanel("addresses");
+      expect(ownerReads.filter((path) => path === "/api/customer-addresses")).toHaveLength(2);
+    });
+  },
+);
 
 const field = (name: string) => {
   const input = container.querySelector<HTMLInputElement>(`input[name="${name}"]`);

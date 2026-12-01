@@ -1,0 +1,36 @@
+diff --git a/dist/molecules/tabs.js b/dist/molecules/tabs.js
+index 780c6c4e45d54ed04e56d01b4cd82c2e3be442b7..5c0f409c40bd383fc1ca0b425103922588193f1e 100644
+--- a/dist/molecules/tabs.js
++++ b/dist/molecules/tabs.js
+@@ -199,7 +199,9 @@ function Tabs({ id, defaultValue, value, orientation = "horizontal", dir = "ltr"
+     useEffect(()=>{
+         const root = rootElement.current;
+         if (!root) return;
++        let disposed = false;
+         const reconcile = ()=>{
++            if (disposed) return;
+             const triggers = Array.from(root.querySelectorAll('[data-scope="tabs"][data-part="trigger"]')).filter((trigger)=>trigger.closest('[data-scope="tabs"][data-part="root"]') === root);
+             const enabled = triggers.filter((trigger)=>!trigger.disabled);
+             const values = triggers.map((trigger)=>trigger.dataset.value ?? "");
+@@ -210,7 +212,8 @@ function Tabs({ id, defaultValue, value, orientation = "horizontal", dir = "ltr"
+             reconcileTabFocus(root, triggers, enabled, previousValues.current, api, target, lastFocused, (next)=>service.context.set("focusedValue", next));
+             if (selected || null == api.value) previousValues.current = values;
+         };
+-        reconcile();
++        // Zag focus reconciliation can flush synchronously. Run after React's effect phase.
++        queueMicrotask(reconcile);
+         const observer = new MutationObserver(reconcile);
+         observer.observe(root, {
+             childList: true,
+@@ -221,7 +224,10 @@ function Tabs({ id, defaultValue, value, orientation = "horizontal", dir = "ltr"
+                 "hidden"
+             ]
+         });
+-        return ()=>observer.disconnect();
++        return ()=>{
++            disposed = true;
++            observer.disconnect();
++        };
+     });
+     return /*#__PURE__*/ jsx(TabsContext.Provider, {
+         value: {

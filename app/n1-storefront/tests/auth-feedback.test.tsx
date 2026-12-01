@@ -16,6 +16,7 @@ const renderFeedback = (
         loaded: true,
         outcome,
         pending: false,
+        refresh: () => {},
         run: () => {},
         submit: () => {},
         submitting: false,

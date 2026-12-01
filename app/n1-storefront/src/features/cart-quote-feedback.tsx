@@ -1,6 +1,7 @@
 "use client";
 
 import type { Dictionary } from "@/i18n";
+import { Button } from "@techsio/ui-kit/atoms/button";
 import type { CartQuoteFeedbackState } from "./cart-quote-state";
 import { cartIssueText, globalCartIssues } from "./cart-validation";
 
@@ -23,11 +24,15 @@ const quoteNotice = (quote: CartQuoteFeedbackState, invalid: boolean, d: Diction
 export const CartQuoteFeedback = ({
   dictionary,
   invalid,
+  onRetry: handleRetry,
   quote,
+  retryDisabled = false,
 }: {
   dictionary: Dictionary;
   invalid: boolean;
+  onRetry?: (() => void) | undefined;
   quote: CartQuoteFeedbackState;
+  retryDisabled?: boolean;
 }) => {
   const notice = quoteNotice(quote, invalid, dictionary);
   const issues =
@@ -37,9 +42,25 @@ export const CartQuoteFeedback = ({
         )
       : [];
   const messages = [...new Set([...(notice === null ? [] : [notice]), ...issues])];
-  return messages.map((message) => (
-    <output aria-live="polite" className="block" key={message}>
-      {message}
-    </output>
-  ));
+  return (
+    <>
+      {messages.map((message) => (
+        <output aria-live="polite" className="block" key={message}>
+          {message}
+        </output>
+      ))}
+      {!invalid && quote.state === "unavailable" && handleRetry !== undefined && (
+        <Button
+          appearance="outline"
+          disabled={retryDisabled}
+          onClick={handleRetry}
+          severity="secondary"
+          size="sm"
+          type="button"
+        >
+          {dictionary.accountPage.reload}
+        </Button>
+      )}
+    </>
+  );
 };

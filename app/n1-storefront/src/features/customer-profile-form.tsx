@@ -43,10 +43,14 @@ const failureNotice = (error: Effect.Error<ReturnType<typeof updateProfile>>): N
 export const CustomerProfileForm = ({
   dictionary: d,
   disabled = false,
+  initialDraft,
+  onDraftChange,
   profile,
 }: {
   dictionary: Dictionary;
   disabled?: boolean;
+  initialDraft?: Pick<CustomerProfile, "displayName" | "phone"> | null;
+  onDraftChange?: (field: "displayName" | "phone", value: string) => void;
   profile: CustomerProfile;
 }) => {
   const id = useId();
@@ -115,13 +119,14 @@ export const CustomerProfileForm = ({
       </noscript>
       <FormInput
         autoComplete="name"
-        defaultValue={profile.displayName}
+        defaultValue={initialDraft?.displayName ?? profile.displayName}
         disabled={pending || needsRead || disabled}
         id={`${id}-name`}
         label={d.accountPage.displayName}
         maxLength={300}
         name="displayName"
         onBlur={(event) => validate(event.currentTarget)}
+        onChange={(event) => onDraftChange?.("displayName", event.currentTarget.value)}
         onInvalid={(event) => validate(event.currentTarget)}
         pattern={String.raw`.*\S.*`}
         required
@@ -130,13 +135,14 @@ export const CustomerProfileForm = ({
       />
       <FormInput
         autoComplete="tel"
-        defaultValue={profile.phone}
+        defaultValue={initialDraft?.phone ?? profile.phone}
         disabled={pending || needsRead || disabled}
         id={`${id}-phone`}
         label={d.accountPage.phone}
         maxLength={100}
         name="phone"
         onBlur={(event) => validate(event.currentTarget)}
+        onChange={(event) => onDraftChange?.("phone", event.currentTarget.value)}
         onInvalid={(event) => validate(event.currentTarget)}
         size="md"
         type="tel"

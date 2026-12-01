@@ -11,6 +11,7 @@ import type { CustomerProfilePageState } from "@/ontos/customer-profile";
 import { logoutPortal } from "@/ontos/portal-client";
 import { usePortalAuth } from "./auth-view";
 import { CustomerProfileForm } from "./customer-profile-form";
+import { useAccountProfileDraft } from "./account-profile-draft";
 import type { CustomerAddressIdentity } from "@/ontos/customer-addresses-client";
 import { CustomerOrdersPanel, useCustomerOrders } from "./customer-orders-panel";
 import { CustomerAddressesPanel, useCustomerAddresses } from "./customer-addresses-panel";
@@ -23,34 +24,44 @@ const subscribeDesktop = (listener: () => void) => {
 const desktopSnapshot = () => window.matchMedia("(min-width: 48rem)").matches;
 const serverSnapshot = () => false;
 
-/** Retain reads across tab changes inside this admission only. */
-const AccountDataPanels = ({
-  dictionary,
-  identity,
-  locale,
-  tab,
-}: {
-  dictionary: Dictionary;
-  identity: CustomerAddressIdentity;
-  locale: string;
-  tab: string;
-}) => {
-  const addresses = useCustomerAddresses(identity, tab === "addresses");
-  const orders = useCustomerOrders(identity, locale, tab === "orders");
-  return (
-    <>
-      <Tabs.Content value="addresses">
-        {tab === "addresses" && (
-          <CustomerAddressesPanel dictionary={dictionary} locale={locale} query={addresses} />
-        )}
-      </Tabs.Content>
-      <Tabs.Content value="orders">
-        {tab === "orders" && (
-          <CustomerOrdersPanel dictionary={dictionary} locale={locale} query={orders} />
-        )}
-      </Tabs.Content>
-    </>
-  );
+/** Display-read continuity requires a fresh proof of the same opaque customer, never just an email. */
+const useAccountReadIdentity = (observed: CustomerAddressIdentity | null) => {
+  const [cachedIdentity, setCachedIdentity] = useState(observed);
+  const sameCustomer =
+    cachedIdentity !== null &&
+    observed !== null &&
+    cachedIdentity.customerKey !== undefined &&
+    cachedIdentity.customerKey === observed.customerKey &&
+    cachedIdentity.email === observed.email &&
+    cachedIdentity.name === observed.name;
+  const identity = sameCustomer ? cachedIdentity : observed;
+  if (cachedIdentity !== identity) {
+    setCachedIdentity(identity);
+  }
+  return identity;
+};
+
+const accountSessionLoading = (
+  auth: ReturnType<typeof usePortalAuth>,
+  initial: CustomerProfilePageState,
+) =>
+  !auth.loaded ||
+  (auth.pending && auth.outcome.state !== "admitted") ||
+  (auth.outcome.state === "admitted" &&
+    initial.state === "ready" &&
+    initial.viewerEmail !== auth.outcome.email);
+
+const useAccountTab = (initialTab: "profile" | "addresses" | "orders") => {
+  const [selection, setSelection] = useState<{ initialTab: typeof initialTab; tab: string }>({
+    initialTab,
+    tab: initialTab,
+  });
+  const tab = selection.initialTab === initialTab ? selection.tab : initialTab;
+  if (selection.initialTab !== initialTab) {
+    setSelection({ initialTab, tab: initialTab });
+  }
+  const setTab = (value: string) => setSelection({ initialTab, tab: value });
+  return { setTab, tab };
 };
 
 /** A fresh native profile is bound to its verified Portal viewer, never to its editable contact email. */
@@ -67,26 +78,57 @@ export const AccountView = ({
 }) => {
   const router = useRouter();
   const auth = usePortalAuth({ mode: "login" });
+  const reload = () => auth.refresh(() => router.refresh());
   const desktop = useSyncExternalStore(subscribeDesktop, desktopSnapshot, serverSnapshot);
-  const [tab, setTab] = useState<string>(initialTab);
+  const { setTab, tab } = useAccountTab(initialTab);
   const viewerEmail = initial.state === "ready" ? initial.viewerEmail : null;
   const email = auth.outcome.state === "admitted" ? auth.outcome.email : null;
+  const observed = auth.loaded && auth.outcome.state === "admitted" ? auth.outcome : null;
+  const identity = useAccountReadIdentity(observed);
+  const profileDraft = useAccountProfileDraft(identity, initial);
+  // Keep cache lifetimes above presentation guards; a pending admission never renders private data.
+  const addresses = useCustomerAddresses(identity, !auth.pending && tab === "addresses");
+  const orders = useCustomerOrders(identity, locale, !auth.pending && tab === "orders");
   useEffect(() => {
     if (
       auth.loaded &&
+      !auth.pending &&
+      (auth.outcome.state === "admitted" || auth.outcome.state === "anonymous") &&
       ((viewerEmail !== null && viewerEmail !== email) ||
         (initial.state === "anonymous" && email !== null))
     ) {
       router.refresh();
     }
-  }, [auth.loaded, email, initial.state, router, viewerEmail]);
+  }, [auth.loaded, auth.outcome.state, auth.pending, email, initial.state, router, viewerEmail]);
   const admitted = auth.loaded && auth.outcome.state === "admitted";
+  let profileContent;
+  if (auth.pending) {
+    profileContent = <output>{d.accountPage.loading}</output>;
+  } else if (initial.state === "ready") {
+    profileContent = (
+      <CustomerProfileForm
+        dictionary={d}
+        disabled={auth.pending}
+        initialDraft={profileDraft.fields}
+        key={initial.profile.version}
+        onDraftChange={profileDraft.handleChange}
+        profile={initial.profile}
+      />
+    );
+  } else {
+    profileContent = (
+      <div className="flex flex-col items-start gap-4">
+        <output>
+          {initial.state === "forbidden" ? d.accountPage.forbidden : d.accountPage.unavailable}
+        </output>
+        <Button appearance="outline" onClick={reload} severity="secondary" size="md">
+          {d.accountPage.reload}
+        </Button>
+      </div>
+    );
+  }
   let content;
-  if (
-    !auth.loaded ||
-    auth.pending ||
-    (admitted && initial.state === "ready" && viewerEmail !== email)
-  ) {
+  if (accountSessionLoading(auth, initial)) {
     content = <output>{d.accountPage.loading}</output>;
   } else if (admitted) {
     content = (
@@ -122,35 +164,27 @@ export const AccountView = ({
             <Tabs.Content value="profile">
               <div className="flex min-w-0 flex-col gap-2">
                 <h2 className="text-lg leading-normal font-semibold">{d.accountPage.profile}</h2>
-                {initial.state === "ready" ? (
-                  <CustomerProfileForm
-                    dictionary={d}
-                    disabled={auth.pending}
-                    key={initial.profile.version}
-                    profile={initial.profile}
-                  />
-                ) : (
-                  <div className="flex flex-col items-start gap-4">
-                    <output>
-                      {initial.state === "forbidden"
-                        ? d.accountPage.forbidden
-                        : d.accountPage.unavailable}
-                    </output>
-                    <Button
-                      appearance="outline"
-                      onClick={() => router.refresh()}
-                      severity="secondary"
-                      size="md"
-                    >
-                      {d.accountPage.reload}
-                    </Button>
-                  </div>
-                )}
+                {profileContent}
               </div>
             </Tabs.Content>
-            {auth.outcome.state === "admitted" && (
-              <AccountDataPanels dictionary={d} identity={auth.outcome} locale={locale} tab={tab} />
-            )}
+            <Tabs.Content value="addresses">
+              {auth.pending ? (
+                <output>{d.accountPage.loading}</output>
+              ) : (
+                tab === "addresses" && (
+                  <CustomerAddressesPanel dictionary={d} locale={locale} query={addresses} />
+                )
+              )}
+            </Tabs.Content>
+            <Tabs.Content value="orders">
+              {auth.pending ? (
+                <output>{d.accountPage.loading}</output>
+              ) : (
+                tab === "orders" && (
+                  <CustomerOrdersPanel dictionary={d} locale={locale} query={orders} />
+                )
+              )}
+            </Tabs.Content>
           </div>
         </div>
       </Tabs>
@@ -173,7 +207,7 @@ export const AccountView = ({
         <Button
           appearance="outline"
           disabled={auth.pending}
-          onClick={() => router.refresh()}
+          onClick={reload}
           severity="secondary"
           size="md"
         >

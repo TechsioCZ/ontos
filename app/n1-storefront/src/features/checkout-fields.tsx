@@ -29,10 +29,12 @@ import {
   initialCheckoutPostalDraft,
 } from "./checkout-saved-address";
 import type { CheckoutPostalDraft } from "./checkout-saved-address";
+import { saveCheckoutFields, useCheckoutDraft } from "./checkout-draft";
+import type { CheckoutContactField } from "./checkout-draft";
 
 type Field = keyof typeof checkoutFieldAttributes;
 type FieldErrors = Partial<Record<Field | "country", string | null>>;
-type ContactField = "firstName" | "lastName" | "email" | "phone";
+type ContactField = CheckoutContactField;
 const contactDefaults = (identity: CustomerAddressIdentity | null) => {
   const [firstName = "", ...lastName] = identity?.name.trim().split(/\s+/u) ?? [];
   return { email: identity?.email ?? "", firstName, lastName: lastName.join(" "), phone: "" };
@@ -100,21 +102,42 @@ const useCheckoutFields = (
   // Keep the draft through a pending read, while private reads/selections still require admission.
   const identity = auth.loaded && auth.outcome.state === "admitted" ? auth.outcome : null;
   const readIdentity = checkoutAddressIdentity(auth);
-  const [fieldState, setFieldState] = useState<CheckoutFieldState>(() => ({
-    contact: contactDefaults(identity),
-    epoch: 0,
-    errors: {},
-    identity,
-    postal: initialCheckoutPostalDraft(countryCodes),
-    prefillVersion: 0,
-    snapshot: null,
-    touched: {},
-  }));
+  const draftContext = useCheckoutDraft();
+  const setDraft = draftContext?.setDraft;
+  const [fieldState, setFieldState] = useState<CheckoutFieldState>(() => {
+    const saved = draftContext?.draft.fields ?? null;
+    const retained =
+      saved !== null && sameCheckoutCustomer(saved.identity, identity) ? saved : null;
+    return {
+      contact: retained?.contact ?? contactDefaults(identity),
+      epoch: 0,
+      errors: {},
+      identity,
+      postal:
+        retained === null
+          ? initialCheckoutPostalDraft(countryCodes)
+          : checkoutPostalForIdentity(retained.postal, identity, countryCodes),
+      prefillVersion: 0,
+      snapshot: null,
+      touched: retained?.touched ?? {},
+    };
+  });
   const state = checkoutFieldStateForIdentity(fieldState, identity, countryCodes);
   if (state !== fieldState) {
     // Adjust only this component atomically; its parent independently observes Portal/country changes.
     setFieldState(state);
   }
+  const { contact: draftContact, postal: draftPostal, touched: draftTouched } = state;
+  useEffect(() => {
+    setDraft?.((previous) =>
+      saveCheckoutFields(previous, {
+        contact: draftContact,
+        identity,
+        postal: draftPostal,
+        touched: draftTouched,
+      }),
+    );
+  }, [draftContact, identity, draftPostal, setDraft, draftTouched]);
   const profileEdited = useEffectEvent(() => onEdit());
   const { prefillVersion } = state;
   useEffect(() => {

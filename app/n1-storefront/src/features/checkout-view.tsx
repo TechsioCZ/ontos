@@ -11,11 +11,13 @@ import type { Dictionary } from "@/i18n";
 import type { CheckoutOptions } from "@/ontos/checkout-server";
 import type { CheckoutLockManager } from "./checkout-guard";
 import { CheckoutFields } from "./checkout-fields";
+import { useCheckoutShippingDraft } from "./checkout-draft";
 import { CheckoutItems, CheckoutShipping, CheckoutTotals } from "./checkout-panels";
 import { EmptyCartView } from "./empty-cart-view";
 import { useCartQuoteRequest } from "./use-cart-quote";
 import { requestForCart } from "./cart-quote-request";
 import { displayedCartQuote } from "./cart-quote-state";
+import { CartQuoteFeedback } from "./cart-quote-feedback";
 import { useCheckout } from "./use-checkout";
 import { useCheckoutFormValidity } from "./use-checkout-form-validity";
 import { usePortalAuth } from "./auth-view";
@@ -121,35 +123,21 @@ const checkoutNeedsBackLink = (checkout: Checkout) =>
   checkout.guarded ||
   checkout.notice === "storage";
 
-/** Account navigation uses current Portal admission and the existing receipt dismissal. */
+/** Navigation must not wait for receipt enrichment; a later filled cart resolves its confirmed guard. */
 const ConfirmedCheckoutActions = ({
   dictionary: d,
-  dismiss,
   locale,
 }: {
   dictionary: Dictionary;
-  dismiss: Checkout["dismiss"];
   locale: string;
 }) => {
   const auth = usePortalAuth({ mode: "login" });
-  const router = useRouter();
   const admitted = auth.loaded && !auth.pending && auth.outcome.state === "admitted";
   const home = `/${locale}`;
   const orders = `/${locale}/ucet?tab=orders`;
   return (
     <div className={admitted ? "grid gap-3 n1-compact:grid-cols-2" : "grid gap-3"}>
-      <LinkButton
-        appearance="solid"
-        as={NextLink}
-        block
-        href={home}
-        onClick={(event) => {
-          event.preventDefault();
-          dismiss(() => router.push(home));
-        }}
-        severity="secondary"
-        size="md"
-      >
+      <LinkButton appearance="solid" as={NextLink} block href={home} severity="secondary" size="md">
         {d.shopping.backHome}
       </LinkButton>
       {admitted && (
@@ -158,10 +146,6 @@ const ConfirmedCheckoutActions = ({
           as={NextLink}
           block
           href={orders}
-          onClick={(event) => {
-            event.preventDefault();
-            dismiss(() => router.push(orders));
-          }}
           severity="primary"
           size="md"
         >
@@ -256,9 +240,7 @@ const ConfirmedCheckout = ({
         <section className="n1-confirmation-totals flex flex-col gap-4 rounded-xs border border-border-secondary p-4">
           <h2 className="text-lg leading-n1-copy font-semibold">{d.checkout.priceSummary}</h2>
           <CheckoutTotals
-            actions={
-              <ConfirmedCheckoutActions dictionary={d} dismiss={checkout.dismiss} locale={locale} />
-            }
+            actions={<ConfirmedCheckoutActions dictionary={d} locale={locale} />}
             currency={result.scope.currency}
             dictionary={d}
             locale={locale}
@@ -372,8 +354,9 @@ const ReadyCheckout = ({
   const checkout = useCheckout(options, locale, locks);
   const [form, setForm] = useState<HTMLFormElement | null>(null);
   const formValid = useCheckoutFormValidity(form);
-  const [shippingId, setShippingId] = useState<string | null>(
-    options.shippingMethods[0]?.id ?? null,
+  const { setShippingId, shippingId } = useCheckoutShippingDraft(
+    options,
+    checkout.receipt !== null,
   );
   const method = options.shippingMethods.find((item) => item.id === shippingId);
   const cartRequest = requestForCart(checkout.cart, locale, false);
@@ -386,6 +369,7 @@ const ReadyCheckout = ({
         },
   );
   const totals = checkout.quote ?? displayedCartQuote(preview, false);
+  const handlePreviewRetry = () => preview.verify();
   const pending = checkout.progress !== "idle";
   const notice = noticeText(checkout, d);
   if (checkout.receipt !== null) {
@@ -488,6 +472,13 @@ const ReadyCheckout = ({
               result={checkout.quote}
             />
             <hr className="border-0 border-t border-border-secondary" />
+            <CartQuoteFeedback
+              dictionary={d}
+              invalid={checkout.quote !== null}
+              onRetry={handlePreviewRetry}
+              quote={preview}
+              retryDisabled={pending}
+            />
             <CheckoutTotals
               actions={
                 <CheckoutActions

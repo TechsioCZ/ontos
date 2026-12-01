@@ -18,7 +18,7 @@ import type { CartQuote } from "@/ontos/cart-quote";
 import { publicImage } from "@/ontos/catalog-model";
 import { useCart } from "./cart-provider";
 import { CartQuoteFeedback } from "./cart-quote-feedback";
-import { displayedCartQuote, verifiedCartQuote } from "./cart-quote-state";
+import { displayedCartQuote } from "./cart-quote-state";
 import {
   cartLineKey,
   cartQuantityMaximum,
@@ -425,7 +425,9 @@ export const MiniCart = ({
   );
   const [removal, setRemoval] = useState(0);
   const [mutationError, setMutationError] = useState(false);
-  const canCheckout = verifiedCartQuote(quote, invalid || mutationError) !== null;
+  // Opening checkout can retain the exact selection's totals during refresh.
+  // Checkout independently verifies prices and stock before submitting an order.
+  const canCheckout = displayedCartQuote(quote, invalid || mutationError) !== null;
   const heading = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (removal > 0 && document.activeElement === document.body) {

@@ -190,30 +190,55 @@ const miniAmount = (label: string) =>
   )?.nextElementSibling?.textContent;
 
 describe("cart controls use current owner stock", () => {
-  it("retains displayed totals during a stale cart refresh while checkout waits for the response", async () => {
-    let now = 1000;
-    rs.spyOn(performance, "now").mockImplementation(() => now);
-    await mount("cs", false, false);
-    await eventually(() => expect(requests).toHaveLength(1));
-    await network.runPromise(networkIdle);
-    const refreshed = await network.runPromise(Deferred.make<CartQuote>());
-    quoteGates.set(2, refreshed);
-    now += 31_000;
-    await mount("cs", true, false);
-    await eventually(() => expect(requests).toHaveLength(2));
-    const d = getDictionary("cs");
-    expect(miniAmount(d.checkout.total)).toBe("200,00\u00A0Kč");
-    expect(miniAmount(d.shopping.net)).toBe("165,29\u00A0Kč");
-    expect(miniAmount(d.shopping.vat)).toBe("34,71\u00A0Kč");
-    expect(document.querySelector('a[href="/cs/pokladna"]')).toBeNull();
-    await act(async () => {
-      await network.runPromise(Deferred.succeed(refreshed, quote));
-    });
-    await eventually(() => {
+  it.each([false, true])(
+    "keeps checkout navigation during refresh, then applies rejection=%s",
+    async (rejected) => {
+      let now = 1000;
+      rs.spyOn(performance, "now").mockImplementation(() => now);
+      await mount("cs", false, false);
+      await eventually(() => expect(requests).toHaveLength(1));
+      await network.runPromise(networkIdle);
+      const refreshed = await network.runPromise(Deferred.make<CartQuote>());
+      quoteGates.set(2, refreshed);
+      now += 31_000;
+      await mount("cs", true, false);
+      await eventually(() => expect(requests).toHaveLength(2));
+      const d = getDictionary("cs");
       expect(miniAmount(d.checkout.total)).toBe("200,00\u00A0Kč");
+      expect(miniAmount(d.shopping.net)).toBe("165,29\u00A0Kč");
+      expect(miniAmount(d.shopping.vat)).toBe("34,71\u00A0Kč");
       expect(document.querySelector('a[href="/cs/pokladna"]')).not.toBeNull();
-    });
-  });
+      await act(async () => {
+        await network.runPromise(
+          Deferred.succeed(
+            refreshed,
+            rejected
+              ? {
+                  ...quote,
+                  issues: [
+                    {
+                      code: "stock_exceeded",
+                      productId: entry.productId,
+                      variantId: entry.variantId,
+                    },
+                  ],
+                  outcome: "REJECTED",
+                }
+              : quote,
+          ),
+        );
+      });
+      await eventually(() => {
+        if (rejected) {
+          expect(miniAmount(d.checkout.total)).toBe(d.shopping.unresolved);
+          expect(document.querySelector('a[href="/cs/pokladna"]')).toBeNull();
+        } else {
+          expect(miniAmount(d.checkout.total)).toBe("200,00\u00A0Kč");
+          expect(document.querySelector('a[href="/cs/pokladna"]')).not.toBeNull();
+        }
+      });
+    },
+  );
 
   it("clears the previous quantity's totals until the new quantity has an owner quote", async () => {
     await mount("cs", true, false);
