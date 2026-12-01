@@ -626,6 +626,9 @@ export interface ExternalProcessingRelationship {
   readonly processingRelationshipRef: string;
   readonly providerKey: string;
   readonly subprocessor?: boolean;
+  /** When the owner says the relationship held: from `validFromMillis`, up to but not including `validUntilMillis`. */
+  readonly validFromMillis: number;
+  readonly validUntilMillis?: number;
 }
 
 export interface ExternalCopyHolder {
@@ -703,6 +706,15 @@ const byPreparation = (left: ExternalDisclosure, right: ExternalDisclosure): num
   DateTime.toEpochMillis(left.preparedAt) - DateTime.toEpochMillis(right.preparedAt) ||
   left.attemptRef.localeCompare(right.attemptRef, 'en');
 
+const millisOf = ({ preparedAt }: ExternalDisclosure): number => DateTime.toEpochMillis(preparedAt);
+
+const heldAt = ({ validFromMillis, validUntilMillis }: ExternalProcessingRelationship, millis: number): boolean =>
+  millis >= validFromMillis && (validUntilMillis === undefined || millis < validUntilMillis);
+
+/** For a holder known only from observations, with no listed attempt: every one of them falls into the period. */
+const heldThroughout = (relationship: ExternalProcessingRelationship, first: number, last: number): boolean =>
+  heldAt(relationship, first) && heldAt(relationship, last);
+
 const holdersOfProvider = (
   { accountRef, disclosures, environment, first, last, providerKey }: ProviderFacts,
   currentProviderKey: string | undefined,
@@ -724,22 +736,30 @@ const holdersOfProvider = (
   const listed = [...disclosures.values()].toSorted(byPreparation);
   const supplied = relationships.filter((relationship) => relationship.providerKey === providerKey);
   const direct = supplied.filter(({ subprocessor }) => subprocessor !== true);
-  const directHolders: readonly ExternalCopyHolder[] =
-    direct.length === 0
-      ? [{ ...held, disclosures: listed, unresolvedHolder: true }]
-      : direct.map(({ processingRelationshipRef }) => ({
-          ...held,
-          disclosures: listed,
-          processingRelationshipRef,
-          unresolvedHolder: false,
-        }));
-  // what the provider proved says nothing about a further processor: its copy of each message stays only possible
-  const possible = listed.map((disclosure): ExternalDisclosure => ({ ...disclosure, certainty: 'POSSIBLE' }));
-  const furtherHolders = supplied.flatMap(({ processingRelationshipRef, subprocessor }): ExternalCopyHolder[] =>
-    subprocessor === true
-      ? [{ ...held, disclosures: possible, processingRelationshipRef, unresolvedHolder: false }]
-      : [],
+  const directHolders: ExternalCopyHolder[] = direct.flatMap((relationship) => {
+    const { processingRelationshipRef } = relationship;
+    const covered = listed.filter((disclosure) => heldAt(relationship, millisOf(disclosure)));
+    const applies = listed.length === 0 ? heldThroughout(relationship, first, last) : covered.length > 0;
+    return applies ? [{ ...held, disclosures: covered, processingRelationshipRef, unresolvedHolder: false }] : [];
+  });
+  // what no supplied relationship covers keeps an open holder: a later relationship never inherits an earlier copy
+  const uncovered = listed.filter((disclosure) =>
+    direct.every((relationship) => !heldAt(relationship, millisOf(disclosure))),
   );
+  if (uncovered.length > 0 || directHolders.length === 0) {
+    directHolders.unshift({ ...held, disclosures: uncovered, unresolvedHolder: true });
+  }
+  // what the provider proved says nothing about a further processor: its copy of each message stays only possible
+  const furtherHolders = supplied.flatMap((relationship): ExternalCopyHolder[] => {
+    const { processingRelationshipRef, subprocessor } = relationship;
+    const possible = listed.flatMap((disclosure): ExternalDisclosure[] =>
+      heldAt(relationship, millisOf(disclosure)) ? [{ ...disclosure, certainty: 'POSSIBLE' }] : [],
+    );
+    const applies = listed.length === 0 ? heldThroughout(relationship, first, last) : possible.length > 0;
+    return subprocessor === true && applies
+      ? [{ ...held, disclosures: possible, processingRelationshipRef, unresolvedHolder: false }]
+      : [];
+  });
   return [...directHolders, ...furtherHolders];
 };
 
@@ -747,8 +767,8 @@ const holdersOfProvider = (
  * The known external holders of a copy, from every attempt that may have reached a provider and every provider
  * observation. Replacing a provider keeps every earlier holder: a provider change never erases a historical obligation
  * (#603) and nothing here asks any provider to delete anything. `currentProviderKey` is a deployment fact (step 22's
- * configured transport); without it no holder is called current. `relationships` are the owners' own; a provider with
- * none supplied stays an unresolved holder.
+ * configured transport); without it no holder is called current. `relationships` are the owners' own, each for its own
+ * period; whatever none of them covers stays an unresolved holder.
  */
 export const externalCopyInventoryOf = (
   facts: readonly ProviderObservationFact[],

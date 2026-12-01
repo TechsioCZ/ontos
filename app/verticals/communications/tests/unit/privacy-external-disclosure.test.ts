@@ -56,10 +56,27 @@ describe('the known holders', () => {
     expect(externalCopyInventoryOf(fact)[0]).not.toHaveProperty('processingRelationshipRef');
     expect(
       externalCopyInventoryOf(fact, undefined, [
-        { processingRelationshipRef: 'FICTIONAL-r1', providerKey: 'provider-a' },
-        { processingRelationshipRef: 'FICTIONAL-r2', providerKey: 'provider-a' },
-        { processingRelationshipRef: 'FICTIONAL-other', providerKey: 'provider-z' },
+        { processingRelationshipRef: 'FICTIONAL-r1', providerKey: 'provider-a', validFromMillis: 0 },
+        { processingRelationshipRef: 'FICTIONAL-r2', providerKey: 'provider-a', validFromMillis: 0 },
+        { processingRelationshipRef: 'FICTIONAL-other', providerKey: 'provider-z', validFromMillis: 0 },
       ]).map(({ processingRelationshipRef }) => processingRelationshipRef),
     ).toStrictEqual(['FICTIONAL-r1', 'FICTIONAL-r2']);
+  });
+
+  it('applies a relationship only to its own period and leaves the rest an unresolved holder', () => {
+    const relationship = {
+      processingRelationshipRef: 'FICTIONAL-r1',
+      providerKey: 'provider-a',
+      validFromMillis: 100,
+      validUntilMillis: 200,
+    };
+    const holdersAt = (observedAtMillis: number) =>
+      externalCopyInventoryOf([{ observedAtMillis, providerKey: 'provider-a' }], undefined, [relationship]).map(
+        ({ processingRelationshipRef, unresolvedHolder }) => [processingRelationshipRef, unresolvedHolder],
+      );
+    expect(holdersAt(100)).toStrictEqual([['FICTIONAL-r1', false]]);
+    for (const outside of [99, 200]) {
+      expect(holdersAt(outside)).toStrictEqual([[undefined, true]]);
+    }
   });
 });

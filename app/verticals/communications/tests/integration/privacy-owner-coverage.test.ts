@@ -106,7 +106,7 @@ describe('Communications Owner Coverage on native PostgreSQL (AC-08 AC-15)', () 
       const answer = yield* coverageOf(world, [subject('customer-1')], {
         ...withBackup(),
         externalRelationships: [
-          { processingRelationshipRef: 'FICTIONAL-relationship', providerKey: 'fixture-provider' },
+          { processingRelationshipRef: 'FICTIONAL-relationship', providerKey: 'fixture-provider', validFromMillis: 0 },
         ],
       });
       const { configuration, coverage, ownerMutationBoundary } = yield* Option.match(answer, {

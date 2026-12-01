@@ -61,7 +61,7 @@ const evaluated: PrivacyOwnerCoverageOptions = {
 };
 const related = (providerKey: string, ref = 'FICTIONAL-relationship-direct'): PrivacyOwnerCoverageOptions => ({
   ...evaluated,
-  externalRelationships: [{ processingRelationshipRef: ref, providerKey }],
+  externalRelationships: [{ processingRelationshipRef: ref, providerKey, validFromMillis: 0 }],
 });
 
 const answerOf = (world: World, options: PrivacyOwnerCoverageOptions) =>
@@ -229,8 +229,13 @@ describe('holders come from the owners that know them (#1670 AC-D2)', () => {
       const chain = yield* answerOf(world, {
         ...related(ACCOUNT_X),
         externalRelationships: [
-          { processingRelationshipRef: 'FICTIONAL-relationship-direct', providerKey: ACCOUNT_X },
-          { processingRelationshipRef: 'FICTIONAL-relationship-sub', providerKey: ACCOUNT_X, subprocessor: true },
+          { processingRelationshipRef: 'FICTIONAL-relationship-direct', providerKey: ACCOUNT_X, validFromMillis: 0 },
+          {
+            processingRelationshipRef: 'FICTIONAL-relationship-sub',
+            providerKey: ACCOUNT_X,
+            subprocessor: true,
+            validFromMillis: 0,
+          },
         ],
       });
       expect(

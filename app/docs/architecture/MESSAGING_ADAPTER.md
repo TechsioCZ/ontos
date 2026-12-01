@@ -610,8 +610,10 @@ returned.
 - Each disclosure of the requester's own message names the intent, attempt, bound sender
   configuration, provider reference, carried data kinds, document pins (links, never the Media Asset)
   and the stored Privacy intended use. An attachment cannot be handed over.
-- Processing Relationships, subprocessors included, are inputs of their owners. None is supplied, so
-  every holder is unresolved. A subprocessor's copy stays `POSSIBLE` whatever the provider proved.
+- Processing Relationships, subprocessors included, are inputs of their owners, each with the period
+  it held. It applies only to attempts prepared in that period; everything else keeps an unresolved
+  holder. None is supplied today, so every holder is unresolved. A subprocessor's copy stays
+  `POSSIBLE` whatever the provider proved.
 - The part `communications.provider-copy-working-copy-protection` finds every such attempt, so it is
   never `NO_DATA`. It stays partial while an effect is `POSSIBLE` or a holder is unresolved.
 - Its retention business start is the attempt's `prepared_at`. A callback, switch or lookup does not
