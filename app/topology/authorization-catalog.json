@@ -14372,7 +14372,8 @@
           "actor": {
             "callers": [
               "commerce-customer-context",
-              "commerce-market-catalog"
+              "commerce-market-catalog",
+              "content"
             ],
             "subject": "identity"
           }
