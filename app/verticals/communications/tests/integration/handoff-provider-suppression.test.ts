@@ -1,14 +1,15 @@
 import { DateTime, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { decideOne, historyOf, ingest, targetOf } from '../support/history-world.ts';
+import { decideOne, historyOf, ingest, intentIdAt, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
-import { handoffDouble } from '../support/intake-fixtures.ts';
-import { intakeWorld } from '../support/intake-world.ts';
+import { communicationRequest, handoffDouble } from '../support/intake-fixtures.ts';
+import { decided, intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { attemptsOf, stepWith } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 import type { ObservationDetails } from '../support/step22-observation-double.ts';
+import { binding } from '../unit/support/recipient-fixtures.ts';
 
 /**
  * [#1396 BR-10 D.5, BDD "Provider eviduje blokovaný kontakt"] A provider block of the ORIGINAL endpoint stops the message with its
@@ -46,6 +47,50 @@ const nextMessage = Effect.fn('ProviderSuppressionTest.nextMessage')(function* n
   const handoff = handoffDouble();
   const { intentId, requestId } = yield* decideOne(world, recipient, occurrenceId);
   return { handoff, intentId, processing: yield* stepWith(world, handoff, intentId), requestId };
+});
+
+/** One intent whose source evidenced the original contact so, and its handoff. */
+const nextToEvidence = Effect.fn('ProviderSuppressionTest.nextToEvidence')(function* next(
+  world: World,
+  evidence: NonNullable<Parameters<typeof binding>[3]>['evidence'],
+  occurrenceId: string,
+) {
+  const original = binding(
+    'original-recipient',
+    'customer-1',
+    'contact-customer-1',
+    evidence === undefined ? {} : { evidence },
+  );
+  const submitted = decided(
+    yield* world.runner.submit(
+      world.tenantId,
+      communicationRequest({ bindings: [original], occurrenceId, tenantId: world.tenantId }),
+    ),
+  );
+  const intentId = yield* intentIdAt(submitted.decision.kind === 'MESSAGE_INTENTS' ? submitted.decision.intents : []);
+  const handoff = handoffDouble();
+  return { handoff, intentId, processing: yield* stepWith(world, handoff, intentId) };
+});
+
+const nextToSnapshot = (world: World, snapshot: string, occurrenceId: string) =>
+  nextToEvidence(
+    world,
+    {
+      kind: 'HISTORICAL_SNAPSHOT',
+      snapshotRef: { moduleId: 'fixture.party', resourceId: snapshot, resourceType: 'fixture.contact-snapshot' },
+    },
+    occurrenceId,
+  );
+
+const handedOffToSnapshot = Effect.fn('ProviderSuppressionTest.handedOffToSnapshot')(function* send(
+  world: World,
+  snapshot: string,
+  occurrenceId: string,
+) {
+  const { intentId, processing } = yield* nextToSnapshot(world, snapshot, occurrenceId);
+  expect(processing.kind).toBe('HANDED_OFF');
+  const [attempt] = yield* attemptsOf(world, intentId);
+  return { target: targetOf(world, intentId, attempt?.attemptId ?? '') };
 });
 
 const stoppedAsProviderBounce = {
@@ -100,6 +145,52 @@ describe('a provider block of the original endpoint is fed into the last stoppab
       const first = yield* handedOff(world, 'customer-1', 'occurrence-1');
       yield* ingest(world, step22Double.bounced(first.target, details('soft-bounce-1'), 'BOUNCED_TRANSIENT'));
       expect((yield* nextMessage(world, 'customer-1', 'occurrence-2')).processing.kind).toBe('HANDED_OFF');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    'a bounce of one historical snapshot does not block another snapshot of the same contact reference (#1655 AC5)',
+    () =>
+      Effect.gen(function* distinctSnapshots() {
+        const world = yield* setup(['customer-1']);
+        const first = yield* handedOffToSnapshot(world, 'snapshot-a', 'occurrence-1');
+        yield* ingest(world, step22Double.bounced(first.target, details('bounce-a')));
+
+        const same = yield* nextToSnapshot(world, 'snapshot-a', 'occurrence-2');
+        expect(same.processing).toMatchObject(stoppedAsProviderBounce);
+        expect(same.handoff.calls).toHaveLength(0);
+        // another snapshot is another original endpoint: no revision tells them apart, the evidence does
+        const other = yield* nextToSnapshot(world, 'snapshot-b', 'occurrence-3');
+        expect(other.processing.kind).toBe('HANDED_OFF');
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a drop by one provider account blocks no later message, on that account or another (#1655 AC5)', () =>
+    Effect.gen(function* accountLevelDrop() {
+      const world = yield* setup(['customer-1']);
+      const first = yield* handedOff(world, 'customer-1', 'occurrence-1');
+      yield* ingest(world, step22Double.bounced(first.target, details('suppressed-1'), 'DROPPED_BY_PROVIDER'));
+      expect((yield* nextMessage(world, 'customer-1', 'occurrence-2')).processing.kind).toBe('HANDED_OFF');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a bounce in one Tenant blocks nothing in another that holds the same references', () =>
+    Effect.gen(function* otherTenant() {
+      const world = yield* setup(['customer-1']);
+      const other = yield* setup(['customer-1']);
+      const first = yield* handedOff(world, 'customer-1', 'occurrence-1');
+      yield* ingest(world, step22Double.bounced(first.target, details('bounce-1')));
+      expect((yield* nextMessage(other, 'customer-1', 'occurrence-2')).processing.kind).toBe('HANDED_OFF');
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a bounce of one contact revision does not block a later revision of the same contact (#1655 AC5)', () =>
+    Effect.gen(function* laterRevision() {
+      const world = yield* setup(['customer-1']);
+      const first = yield* handedOff(world, 'customer-1', 'occurrence-1');
+      yield* ingest(world, step22Double.bounced(first.target, details('bounce-1')));
+      const later = yield* nextToEvidence(world, { contactRevision: 2, kind: 'VERSIONED_SNAPSHOT' }, 'occurrence-2');
+      expect(later.processing.kind).toBe('HANDED_OFF');
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
