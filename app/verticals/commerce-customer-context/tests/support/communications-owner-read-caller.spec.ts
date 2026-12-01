@@ -86,12 +86,12 @@ export interface ReaderPrincipal {
   readonly authBindingId: string;
   /** The workload keys the principal holds, each with the incarnation of its binding. */
   readonly bindings: Readonly<Record<string, string>>;
-  readonly principalId: ReturnType<typeof randomUUID>;
+  readonly principalId: string;
 }
 
 export const readerPrincipal = (
   keys: readonly string[],
-  principalId = randomUUID(),
+  principalId: string = randomUUID(),
   authBindingId = '',
 ): ReaderPrincipal => ({
   authBindingId,
@@ -105,7 +105,8 @@ export const claimDelivery = Effect.fn('OwnerReadsSupport.claimDelivery')(functi
   workerKey: string,
 ) {
   const sql = yield* PgClient.PgClient;
-  const [eventId, messageId, deliveryId] = [randomUUID(), randomUUID(), randomUUID()];
+  const [eventId, messageId] = [randomUUID(), randomUUID()];
+  const deliveryId: string = randomUUID();
   const claimId = `admission-claim-${deliveryId}`;
   yield* sql`insert into core.domain_events (domain_event_id, tenant_id, producer_module_key, event_type, subject_module_key, subject_resource_type, subject_resource_id)
     values (${eventId}::uuid, ${tenantId}::uuid, 'communications.core', 'communications.core.admission-fixture.v1', 'communications.core', 'communications.core.message-intent', ${deliveryId})`;

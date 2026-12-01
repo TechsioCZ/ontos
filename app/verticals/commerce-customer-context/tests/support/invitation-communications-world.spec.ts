@@ -1,47 +1,29 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import {
-  ActiveApplicationCompositionService,
-  loadDatabaseConnectionPair,
-  makeActiveApplicationCompositionService,
-  ReadRuntime,
-} from '@app/core-runtime';
+import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
-import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
-import { CounterpartyInvitationAssessmentResponseSchema } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
-import type { CounterpartyInvitationAssessmentRequest } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
-import { CounterpartyInvitationReleaseResponseSchema } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
-import type { CounterpartyInvitationReleaseRequest } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
-import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Schema } from 'effect';
+import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
-import { CommerceAuthenticationNamespaceRegistryLive } from '../../api/portal-auth/authentication-namespace-registry.ts';
 import { OutboxPayloadSchema as DeliveryReferenceSchema } from '../../shared/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1.ts';
 import { AccessInstantSchema } from '../../shared/domain/access-contract.ts';
-import { CounterpartyInvitationMessageFacts } from '../../shared/domain/invitation-release-owner-ports.ts';
 import { invitationDeliveryRequestedPayload } from '../../src/actions/invitation-action-support.ts';
-import { counterpartyInvitationAssessmentRead } from '../../src/api/counterparty-invitation-assessment.read.ts';
-import { counterpartyInvitationReleaseRead } from '../../src/api/counterparty-invitation-release.read.ts';
 import type { PortalAuthSubmission } from '../../src/portal-auth/communications/communication-request-submitter.ts';
 import { PortalAuthCommunicationSourceGateway } from '../../src/workers/portal-auth-communication-source-gateway.ts';
 import { SubmitPortalAuthCommunicationRequestRejected } from '../../src/workers/submit-portal-auth-communication-request-rejected.ts';
 import { handleSubmitCounterpartyInvitationCommunicationRequest } from '../../src/workers/submit-counterparty-invitation-communication-request.worker.ts';
 import {
-  asWorkload,
   claimDelivery,
   INVITATION_ASSESS_KEY,
   INVITATION_RELEASE_KEY,
   ORIGIN_KEY,
   PREPARE_WORKER,
   readerPrincipal,
-  readRuntimeOver,
   seedReaderPrincipals,
 } from './communications-owner-read-caller.spec.ts';
-import type { ReaderTenant } from './communications-owner-read-caller.spec.ts';
 import {
   counterpartyAccessOwnerRun,
   counterpartyInvitationOwnerRequest,
@@ -58,7 +40,15 @@ import {
   tablesHolding,
 } from './counterparty-invitation-deployed-owner.spec.ts';
 import { makeCapturingCounterpartyInvitationProofSealer } from './counterparty-invitation-proof-capture.ts';
-import { invitationProofSealerLayer, testInvitationSealSecret } from './invitation-proof-sealer.fixture.ts';
+import { attachInvitationOwnerReads, INVITATION_OWNER_FICTIONS } from './invitation-owner-reads.spec.ts';
+import type { InvitationOwnerAttachment } from './invitation-owner-reads.spec.ts';
+
+export {
+  attachInvitationOwnerReads,
+  INVITATION_OWNER_FICTIONS,
+  InvitationOwnerAttachmentSchema,
+} from './invitation-owner-reads.spec.ts';
+export type { InvitationOwnerAttachment } from './invitation-owner-reads.spec.ts';
 
 /**
  * PUBLISHED TEST-ONLY seam (`@app/commerce-customer-context/testing/invitation-communications`): the REAL Counterparty
@@ -74,12 +64,6 @@ import { invitationProofSealerLayer, testInvitationSealSecret } from './invitati
  * the claimed handoff delivery that context names; the seal secret and the gateway issuer. NOT RUN: the relay hop between
  * the committed message and the source worker, the Shell, and any HTTP leg of the two Reads.
  */
-
-export const INVITATION_OWNER_FICTIONS = {
-  claimLinkBase: 'https://portal.example.test/claim#',
-  companyName: 'FICTIONAL Inviting Company',
-  intendedPermission: 'counterparty.purchase.submit',
-} as const;
 
 const SUBMIT_WORKER = 'commerce.customer-context.submit-counterparty-invitation-communication-request';
 const REQUESTED_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-requested.v1';
@@ -103,15 +87,6 @@ export interface CommittedInvitation {
   readonly revision: number;
 }
 
-interface Facts {
-  companyName: 'APPROVED' | 'MISSING';
-  /** `false` is production today: no deployment supplies the three facts, so the Reads are unavailable. */
-  composed: boolean;
-  /** The seal key of the Read process: `LOST` is a replaced key, which opens nothing the Actions sealed. */
-  sealKey: 'LOST' | 'ORIGINAL';
-}
-
-const transportOf = (correlationId: string) => ({ correlationId, targetModuleKey: OWNER });
 const nextAddress = () => `invitee-${randomUUID().slice(0, 8)}@example.test`;
 const invitationRefOf = ({ delivery }: CommittedInvitation) => delivery.invitationRef;
 
@@ -123,10 +98,6 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
   const { fixture, realm } = owner;
   const connections = yield* loadDatabaseConnectionPair();
   const admin = yield* connect(connections.admin.connectionString);
-  const runtimeExecutor = yield* testCoreDatabase.pipe(
-    Effect.provide(yield* connect(connections.runtime.connectionString)),
-  );
-
   // the Communications principals the Shell would name: the handoff job and the integration principal that started it
   const handoffSystem = readerPrincipal([INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY]);
   const handoffRelay = readerPrincipal(
@@ -150,99 +121,17 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
       )
       .pipe(Effect.ignore),
   );
-  const tenant: ReaderTenant = {
+  const attachment: InvitationOwnerAttachment = {
+    addresses: [],
     handoffRelay,
     handoffSystem,
     legalEntityId: realm.legalEntityId,
     prepare,
     revision: fixture.compositionRevision,
+    sealSecret: owner.sealSecret,
     tenantId: realm.tenantId,
   };
-
-  /** LABELLED DOUBLE of the original-address owner: the address the ORIGINAL delivery reference stands for. */
-  const addresses = new Map<string, string>();
-  const facts: Facts = { companyName: 'APPROVED', composed: true, sealKey: 'ORIGINAL' };
-  const factsDouble = Context.make(CounterpartyInvitationMessageFacts, {
-    approvedCompanyName: () =>
-      Effect.sync(() =>
-        facts.companyName === 'APPROVED' ? Option.some(INVITATION_OWNER_FICTIONS.companyName) : Option.none<string>(),
-      ),
-    claimLink: ({ proof }) =>
-      Effect.succeed(Redacted.make(`${INVITATION_OWNER_FICTIONS.claimLinkBase}${Redacted.value(proof)}`)),
-    originalAddress: ({ deliveryReference }) =>
-      Effect.sync(() => Redacted.make(addresses.get(deliveryReference) ?? '')),
-  });
-
-  const readRuntime = yield* Layer.build(
-    Layer.mergeAll(
-      readRuntimeOver(
-        Layer.succeed(CoreDatabase, { executor: runtimeExecutor }),
-        Layer.succeed(
-          ActiveApplicationCompositionService,
-          makeActiveApplicationCompositionService(Effect.succeed(owner.snapshot)),
-        ),
-      ),
-      CommerceAuthenticationNamespaceRegistryLive,
-      NodeCrypto.layer,
-    ),
-  );
-  const originalSealer = yield* Layer.build(invitationProofSealerLayer(owner.sealSecret));
-  const lostSealer = yield* Layer.build(invitationProofSealerLayer(testInvitationSealSecret()));
-
-  const servicesNow = () => {
-    const sealed = Context.merge(readRuntime, facts.sealKey === 'ORIGINAL' ? originalSealer : lostSealer);
-    return facts.composed ? Context.merge(sealed, factsDouble) : sealed;
-  };
-
-  /** Every owner Read as it was asked and answered: its kind, or the closed failure that refused it. */
-  const reads: { readonly answer: string; readonly read: 'assessment' | 'release' }[] = [];
-  /** What happens at the owner right before the next protected release answers, once. */
-  const beforeRelease = { current: Effect.void } satisfies { current: Effect.Effect<void> };
-
-  /** How Communications reaches the safe assessment: the real Read, its answer carried through the published wire form. */
-  const assessment = (question: CounterpartyInvitationAssessmentRequest) =>
-    Effect.suspend(() =>
-      ReadRuntime.use((runtime) =>
-        runtime.runRead({
-          input: question,
-          principal: asWorkload(tenant, { read: 'invitationAssessment' }),
-          registration: counterpartyInvitationAssessmentRead,
-          transport: transportOf(randomUUID()),
-        }),
-      ).pipe(Effect.provide(servicesNow())),
-    ).pipe(
-      Effect.flatMap(Schema.encodeUnknownEffect(CounterpartyInvitationAssessmentResponseSchema)),
-      Effect.flatMap(Schema.decodeUnknownEffect(CounterpartyInvitationAssessmentResponseSchema)),
-      Effect.tap(({ kind }) => Effect.sync(() => reads.push({ answer: kind, read: 'assessment' }))),
-      Effect.tapError(({ _tag }) => Effect.sync(() => reads.push({ answer: _tag, read: 'assessment' }))),
-      Effect.mapError(() => ({ status: 503 })),
-    );
-
-  /** How Communications reaches the protected release of one attempt, the same way. */
-  const release = (question: CounterpartyInvitationReleaseRequest) =>
-    Effect.suspend(() => {
-      const before = beforeRelease.current;
-      beforeRelease.current = Effect.void;
-      return before;
-    }).pipe(
-      Effect.andThen(
-        Effect.suspend(() =>
-          ReadRuntime.use((runtime) =>
-            runtime.runRead({
-              input: question,
-              principal: asWorkload(tenant, { read: 'invitationRelease' }),
-              registration: counterpartyInvitationReleaseRead,
-              transport: transportOf(randomUUID()),
-            }),
-          ).pipe(Effect.provide(servicesNow())),
-        ),
-      ),
-      Effect.flatMap(Schema.encodeUnknownEffect(CounterpartyInvitationReleaseResponseSchema)),
-      Effect.flatMap(Schema.decodeUnknownEffect(CounterpartyInvitationReleaseResponseSchema)),
-      Effect.tap(({ kind }) => Effect.sync(() => reads.push({ answer: kind, read: 'release' }))),
-      Effect.tapError(({ _tag }) => Effect.sync(() => reads.push({ answer: _tag, read: 'release' }))),
-      Effect.mapError(() => ({ status: 503 })),
-    );
+  const { addresses, beforeRelease, facts, reads, transports } = yield* attachInvitationOwnerReads(attachment);
 
   const messages = deliveryMessages(owner).pipe(
     Effect.flatMap((rows) => decodeDeliveryReferences(rows.map(({ payload }) => payload))),
@@ -348,18 +237,18 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
     return yield* openedProof(owner, row).pipe(Effect.orDie);
   });
 
-  /** Whether `proof` is the one whose digest the owner registered for this delivery message. */
-  const isProofOf = (delivery: InvitationDeliveryReference, proof: string) =>
+  /** Whether the owner registered this digest for the proof of this delivery message. */
+  const isProofDigestOf = (delivery: InvitationDeliveryReference, digest: string) =>
     proofRows(owner).pipe(
       Effect.map((rows) =>
-        rows.some(
-          (row) =>
-            row.proof_reference === delivery.proofReference &&
-            row.secret_digest === createHash('sha256').update(proof).digest('hex'),
-        ),
+        rows.some((row) => row.proof_reference === delivery.proofReference && row.secret_digest === digest),
       ),
       Effect.orDie,
     );
+
+  /** Whether `proof` is the one whose digest the owner registered for this delivery message. */
+  const isProofOf = (delivery: InvitationDeliveryReference, proof: string) =>
+    isProofDigestOf(delivery, createHash('sha256').update(proof).digest('hex'));
 
   /** Owner-role rewrites that stand for facts time or another operation would have committed. */
   const expire = (invitation: CommittedInvitation) =>
@@ -441,9 +330,15 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
       .pipe(Effect.forkChild);
     yield* Effect.addFinalizer(() => Deferred.succeed(verdict, 'ROLLBACK').pipe(Effect.asVoid));
     const delivery = yield* Deferred.await(staged);
+    const sealed = capture.staged.at(-1);
+    if (sealed === undefined) {
+      return yield* Effect.die('The open creation sealed no proof');
+    }
     return {
       address,
       delivery,
+      /** The proof the open transaction sealed, so a case can look for it where it must never be. */
+      proof: sealed.secret,
       settle: (decision: 'COMMIT' | 'ROLLBACK') =>
         Deferred.succeed(verdict, decision).pipe(
           Effect.andThen(Fiber.await(fiber)),
@@ -514,17 +409,21 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
     );
 
   return {
+    /** What another process needs to answer for this owner: the database holds the rest. */
+    attachment: Effect.sync((): InvitationOwnerAttachment => ({ ...attachment, addresses: [...addresses] })),
     beforeRelease,
     claim,
     create,
     expire,
     facts,
+    isProofDigestOf,
     isProofOf,
     legalEntityId: realm.legalEntityId,
     loseInviterAuthority: inviterPermission('counterparty.access.read'),
     messages,
     openCreation,
     ownerCounts,
+    proofOf,
     publish,
     reads,
     /** Fails the governed create at its delivery message, after the proof was sealed; the result removes the failure. */
@@ -541,7 +440,7 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
     /** Every table of Core and of this owner that holds the value anywhere in a row. */
     tablesHolding: (value: string) => tablesHolding(owner, value),
     tenantId: realm.tenantId,
-    transports: { assessment, release },
+    transports,
   };
 });
 export type InvitationOwnerWorld = Effect.Success<ReturnType<typeof makeInvitationOwnerWorld>>;
