@@ -49,7 +49,7 @@ import {
 } from '@app/symmy-integration/actions/manage-symmy-routes';
 import { ManageSymmyRoutesActionIneligibleProblemSchema } from '@app/symmy-integration/api/manage-symmy-routes-action';
 import { PgClient } from '@effect/sql-pg';
-import { Config, DateTime, Effect, Redacted, Ref, Schema, Stream } from 'effect';
+import { Config, DateTime, Effect, Option, Queue, Redacted, Ref, Schema, Stream } from 'effect';
 import { Cookies, HttpBody, HttpClient } from 'effect/http';
 import { ChildProcess } from 'effect/process';
 import { expect, it } from 'effect-rstest';
@@ -88,6 +88,27 @@ const registrationFailure = Schema.Struct({
     'https://ontos.dev/problems/shell-capability-unavailable',
   ]),
 });
+// Project only fixed Read paths and public problem identifiers from the existing owner trace channel.
+// Never put a response body, detail, title, credential, entity identifier or raw owner log in CI output.
+const nativeReadProblem = Schema.fromJsonString(
+  Schema.Struct({
+    method: Schema.Literal('POST'),
+    path: Schema.Literals([
+      '/symmy-integration-api/reads/symmy-route-context',
+      '/commerce-customer-context-api/reads/customer-profile-export-page',
+      '/party-registry-api/reads/customer-profile-export',
+      '/commerce-customer-context-api/reads/customer-profile-read',
+      '/privacy-api/reads/source-processing-eligibility',
+    ]),
+    problem: Schema.Struct({
+      _tag: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9]{0,100}$/u))),
+      code: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_.-]{0,100}$/u))),
+      type: Schema.String.check(Schema.isPattern(/^https:\/\/ontos\.dev\/problems\/[a-z][a-z0-9-]*$/u)),
+    }),
+    status: Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 400 })),
+    type: Schema.Literal('owner-http-problem'),
+  }),
+);
 const originalKey = 'integration.symmy-customer-export';
 const receivers = [
   ['commerce-customer-context', 'commerce.customer-context.customer-export'],
@@ -229,6 +250,7 @@ it.live(
         DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
         DATABASE_URL: isolated.connections.runtime.connectionString,
         ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: shell.compositionSourceUrl,
+        ONTOS_C14_TRACE_PROBLEMS: 'true',
         ONTOS_GATEWAY_ISSUER: shell.issuer,
         ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
         ONTOS_PARTY_CLIENT_SOURCE_BINDINGS: '[]',
@@ -558,6 +580,20 @@ it.live(
       yield* restartWithContexts(seeded.encodedContexts, '[]');
       const assertNativePerson = Effect.gen(function* assertRealGovernedNameRelease() {
         const response = yield* publicGet;
+        if (response.status !== 200) {
+          yield* Effect.logError({
+            nativeIssuer: yield* shell.issuerDiagnostics(),
+            nativeRelease: yield* shell.releaseDiagnostics(),
+            nativeRequestPhases: yield* shell.requestDiagnostics(),
+          });
+          for (const [appId, owner] of owners) {
+            const records = yield* Queue.takeAll(owner.receiver.output);
+            const problems = records.flatMap((record) =>
+              Option.toArray(Schema.decodeUnknownOption(nativeReadProblem)(record)),
+            );
+            yield* Effect.logError({ appId, nativeReadProblems: problems.slice(-6) });
+          }
+        }
         expect(response.status).toBe(200);
         const page = yield* response.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(SymmyCustomerExportResponseSchema, { onExcessProperty: 'error' })),
