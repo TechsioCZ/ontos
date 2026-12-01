@@ -27,24 +27,29 @@ ready to be closed as accepted except the #1415 decision.** A verdict here close
 
 Not accepted. Met only for the published subset: native allowlisted routes without Medusa or a
 generic proxy (AC-01), a real inbound OAuth2 issuer and validator (part of AC-02), an owner-resolved
-Retail Market context (part of AC-05) and anonymous Product reads. Not met: the rest of Guest reads and
-Pricing (AC-03, AC-06, AC-07), B2B beyond the published Counterparty routes (part of AC-04), Consent, preference and invitation Actions (AC-08, AC-09), measured
-limits and diagnostics (AC-10, AC-11), owner closures (AC-12), deployed E2E report and complete
-handoff (AC-13, AC-14), branch acceptance (AC-15). Published scope changes no downstream `PARK` or
-`LATER` gate.
+Retail Market context (part of AC-05), anonymous Product reads, own Consent withdrawal (part of
+AC-08), configured limits and redacted diagnostics (part of AC-10, AC-11). Not met: the rest of Guest
+reads and Pricing (AC-03, AC-06, AC-07), B2B beyond the published Counterparty routes (part of
+AC-04), preference and invitation Actions (AC-08, AC-09), measured limits (AC-10), owner closures
+(AC-12), deployed E2E report (AC-13), approved handoff wording (AC-14), branch acceptance (AC-15).
+Published scope changes no downstream `PARK` or `LATER` gate.
+
+## Sub-issue count
+
+Of the 15 sub-issues #1413 to #1427, one is done: the #1415 decision. The other 14 are partial.
 
 ## Parent roll-ups
 
 - **#1413 / #1415 — contracts and compatibility.** The contract is native and versioned
-  (inventory and error catalogue). The approved 1C scope is partly unpublished. No compatibility work
-  exists or is planned.
+  (inventory, error catalogue and examples). The approved 1C scope is partly unpublished. No
+  compatibility work exists or is planned.
 - **#1416 — connection, customer, context.** The Retail and B2B signed-in paths are proven locally end
   to end. Anonymous public Product reads are proven; Guest purchasing is not. Rows ID-01–09: seven
   PASS.
-- **#1421 — reads and changes.** Anonymous Product list and detail, Retail and Counterparty profile,
-  address book and payment term reads, and Counterparty access changes. No price, availability,
-  preference or invitation operation can be used; Consent is not proven here. Rows RD-01–07: no PASS;
-  ACT-01–07: three PASS.
-- **#1424 — errors, data protection, takeover.** The mechanisms exist and are proven in part; no row of
-  RD-08–10 or SEC-01–04 passes. Takeover by a next team is possible only for the
+- **#1421 — reads and changes.** Anonymous Product list and detail with availability, Retail and
+  Counterparty profile, address book, payment term and Consent reads, Counterparty access changes and
+  Consent withdrawal. No price or invitation operation can be used. Rows RD-01–07: one PASS;
+  ACT-01–07: five PASS.
+- **#1424 — errors, data protection, takeover.** The mechanisms exist and are proven in part; of
+  RD-08–10 and SEC-01–04 only SEC-04 passes. Takeover by a next team is possible only for the
   published routes and only as development input.
