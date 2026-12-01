@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { quoteCart } from "@/ontos/quote";
+import { clearSharedReads } from "@/ontos/shared-read";
 import { POST as quoteRoute } from "@/app/api/ontos/cart/route";
 import { testMarket } from "../support/market-fixture";
 import { browserAt, serveHttp } from "../support/http";
@@ -156,6 +157,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await network.idle();
+  clearSharedReads();
   network.requests.length = 0;
   catalog = { revision: 3, products: [product({})] };
   ownerAnswer = {
@@ -176,6 +178,78 @@ async function quoteInRequest(...args: Parameters<typeof quoteCart>) {
 }
 
 describe("server cart quote", () => {
+  it("keeps an owner packaging rejection visible after valid piece-step validation", async () => {
+    catalog = {
+      revision: 3,
+      products: [
+        product({
+          minimumQuantity: 10,
+          orderQuantityMode: "MINIMUM_MULTIPLE",
+          packageQuantity: 200,
+          priceTiers: [],
+        }),
+      ],
+    };
+    ownerAnswer = {
+      storefrontOrder: {
+        outcome: "REJECTED",
+        issues: [{ code: "PACKAGE_QUANTITY", productId: "p", variantId: "v" }],
+      },
+    };
+    const quote = await quoteInRequest(cart(20, 121));
+    expect(quote.canCheckout).toBe(false);
+    expect(quote.issues).toEqual(["Vruty (3,5 × 16): objednejte násobky 10 ks."]);
+    expect(actionRequests()).toHaveLength(1);
+  });
+  it.each([10, 20, 40, 50, 60, 80, 200, 280])(
+    "sends %s valid piece units to the owner independently of a supplier box of 200",
+    async (quantity) => {
+      catalog = {
+        revision: 3,
+        products: [
+          product({
+            minimumQuantity: 10,
+            orderQuantityMode: "MINIMUM_MULTIPLE",
+            packageQuantity: 200,
+            stockOnHand: 280,
+            priceTiers: [],
+          }),
+        ],
+      };
+      const quote = await quoteInRequest(cart(quantity, 121));
+      expect(quote.canCheckout).toBe(true);
+      expect(quote.lineIssues).toEqual([]);
+      expect(quote.cart.lines[0]).toMatchObject({
+        quantity,
+        minimumQuantity: 10,
+        quantityStep: 10,
+      });
+      expect(actionRequests()).toHaveLength(1);
+      const payload = await actionRequests()[0].json();
+      expect(payload.command.lines[0].quantity).toBe(quantity);
+    },
+  );
+  it.each([
+    [15, "PACKAGE_QUANTITY"],
+    [290, "INSUFFICIENT_STOCK"],
+  ])("rejects %s units for a configured selling multiple", async (quantity, code) => {
+    catalog = {
+      revision: 3,
+      products: [
+        product({
+          minimumQuantity: 10,
+          orderQuantityMode: "MINIMUM_MULTIPLE",
+          packageQuantity: 200,
+          stockOnHand: 280,
+          priceTiers: [],
+        }),
+      ],
+    };
+    const quote = await quoteInRequest(cart(Number(quantity), 121));
+    expect(quote.canCheckout).toBe(false);
+    expect(quote.lineIssues).toContainEqual(expect.objectContaining({ code }));
+    expect(actionRequests()).toHaveLength(0);
+  });
   it("resolves one directory and selected offer for the entire quote", async () => {
     const quote = await quoteInRequest(cart(5, 121));
     expect(quote.canCheckout).toBe(true);
@@ -211,11 +285,17 @@ describe("server cart quote", () => {
     });
     expect(actionRequests()).toHaveLength(1);
   });
-  it("quotes a quantity above an unpackaged minimum without rounding it to a multiple", async () => {
-    catalog = { revision: 3, products: [product({ minimumQuantity: 10, stockOnHand: 15 })] };
+  it("rejects off-step quantities even when no package is configured", async () => {
+    catalog = {
+      revision: 3,
+      products: [
+        product({ minimumQuantity: 10, orderQuantityMode: "MINIMUM_MULTIPLE", stockOnHand: 15 }),
+      ],
+    };
     const quote = await quoteInRequest(cart(15, 121));
-    expect(quote.canCheckout).toBe(true);
-    expect(quote.lineIssues).toEqual([]);
+    expect(quote.canCheckout).toBe(false);
+    expect(quote.lineIssues).toContainEqual(expect.objectContaining({ code: "PACKAGE_QUANTITY" }));
+    expect(actionRequests()).toHaveLength(0);
     expect(quote.cart.lines[0]).toMatchObject({
       minimumQuantity: 10,
       quantityStep: 10,
@@ -343,12 +423,21 @@ describe("cart quote messages follow the market language", () => {
     expect(await response.json()).toEqual({ message });
   });
   it("words a package-quantity issue in Slovak and English", async () => {
-    catalog = { revision: 3, products: [product({ packageQuantity: 50 })] };
+    catalog = {
+      revision: 3,
+      products: [
+        product({
+          minimumQuantity: 50,
+          orderQuantityMode: "MINIMUM_MULTIPLE",
+          packageQuantity: 200,
+        }),
+      ],
+    };
     const sk = await (await ask({ cart: cart(10, 121) }, "sk")).json();
-    expect(sk.issues).toContain("Vruty (3,5 × 16): objednajte celé balenia po 50 ks.");
+    expect(sk.issues).toContain("Vruty (3,5 × 16): objednajte násobky 50 ks.");
     const en = await (await ask({ cart: cart(10, 121) }, "en")).json();
-    expect(en.issues).toContain("Vruty (3,5 × 16): order whole packages of 50 ks.");
+    expect(en.issues).toContain("Vruty (3,5 × 16): order multiples of 50 ks.");
     const cs = await (await ask({ cart: cart(10, 121) }, "cs")).json();
-    expect(cs.issues).toContain("Vruty (3,5 × 16): objednejte celé balení po 50 ks.");
+    expect(cs.issues).toContain("Vruty (3,5 × 16): objednejte násobky 50 ks.");
   });
 });

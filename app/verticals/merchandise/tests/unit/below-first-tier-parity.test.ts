@@ -20,6 +20,17 @@ const actor = {
   tenantId: '20000000-0000-4000-8000-000000000001',
 };
 const t0 = DateTime.makeUnsafe('2026-11-14T10:00:00Z');
+
+it('shows the price of the first minimum-sized order rather than the physical box when opted in', () => {
+  const priced = {
+    grossPriceMinor: 121,
+    minimumQuantity: 10,
+    packageQuantity: 200,
+    priceTiers: [{ minimumQuantity: 100, priceExcludingVatMinor: 83, priceMinor: 100 }],
+  };
+  expect(shownGrossOf(priced, 100, 21)).toBe(100);
+  expect(shownGrossOf({ ...priced, orderQuantityMode: 'MINIMUM_MULTIPLE' }, 100, 21)).toBe(121);
+});
 const decodeCommand = Schema.decodeUnknownSync(MerchandiseCommandSchema);
 type CommandInput = typeof MerchandiseCommandSchema.Encoded;
 

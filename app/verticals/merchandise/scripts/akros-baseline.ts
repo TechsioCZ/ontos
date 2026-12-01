@@ -1,5 +1,6 @@
 // Pure AKROS baseline builder: the seed CLI (akros-catalog.mts) and the in-app admin reset build the same state.
 import { Effect, Option, Schema } from 'effect';
+import type { OrderQuantityMode } from '../shared/domain/merchandise-model.ts';
 import type { MerchandiseStateSchema } from '../shared/apis/records.ts';
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import {
@@ -124,7 +125,7 @@ const at = '2026-10-19T08:00:00.000Z';
 const vatRate = AKROS_SEED_STANDARD_RATE;
 type SourceCatalogFields = {
   -readonly [
-    Key in 'minimumQuantity' | 'packageQuantity' | 'parameters' | 'priceTiers' | 'sourceUnit'
+    Key in 'minimumQuantity' | 'orderQuantityMode' | 'packageQuantity' | 'parameters' | 'priceTiers' | 'sourceUnit'
   ]?: AkrosEncodedState['products'][number][Key];
 };
 const fieldsFor = (
@@ -132,13 +133,19 @@ const fieldsFor = (
     readonly parameters: readonly (typeof ParameterSchema.Type)[];
     readonly priceTiers: readonly (typeof TierSchema.Type)[];
   },
+  orderQuantityMode: OrderQuantityMode | undefined,
 ) => {
   const packageFields: Pick<SourceCatalogFields, 'packageQuantity'> = {};
   if (source.packageQuantity !== undefined) {
     packageFields.packageQuantity = source.packageQuantity;
   }
+  const modeFields: Pick<SourceCatalogFields, 'orderQuantityMode'> = {};
+  if (orderQuantityMode !== undefined) {
+    modeFields.orderQuantityMode = orderQuantityMode;
+  }
   return {
     minimumQuantity: source.minimumQuantity,
+    ...modeFields,
     ...packageFields,
     parameters: source.parameters.map(parameterForBaseline),
     priceTiers: source.priceTiers,
@@ -155,6 +162,7 @@ export const akrosMinimumStock = (stock: number): number =>
 export const buildAkrosEncodedFrom = Effect.fn('Akros.buildEncodedBaseline')(function* buildEncodedBaseline(
   source: AkrosSource,
   demoId: DemoId,
+  orderQuantityMode?: OrderQuantityMode,
 ): Effect.fn.Return<AkrosEncodedState, Schema.SchemaError> {
   const { catalog, categories } = source;
   // Import every source group; never silently curate the live owner catalog.
@@ -171,7 +179,7 @@ export const buildAkrosEncodedFrom = Effect.fn('Akros.buildEncodedBaseline')(fun
     return path;
   };
   const sourceProducts: AkrosEncodedState['products'] = akrosSourceProducts.map((product) => ({
-    ...fieldsFor({ ...product, ...product.detail }),
+    ...fieldsFor({ ...product, ...product.detail }, orderQuantityMode),
     active: true,
     category: byCategory.get(product.categoryId)?.name ?? 'Spojovací materiál',
     categoryId: product.categoryId,
@@ -207,7 +215,7 @@ export const buildAkrosEncodedFrom = Effect.fn('Akros.buildEncodedBaseline')(fun
     unit: productUnitOf(product.unit),
     updatedAt: at,
     variants: product.detail.variants.map((variant) => {
-      const identity = Object.assign(fieldsFor(variant), { unit: variant.unit }, { id: variant.id });
+      const identity = Object.assign(fieldsFor(variant, orderQuantityMode), { unit: variant.unit }, { id: variant.id });
       const sourceIdentity = Object.assign(identity, { sourceId: variant.sourceId }, { sku: variant.sku });
       const description = Object.assign(
         sourceIdentity,

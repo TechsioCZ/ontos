@@ -2,7 +2,12 @@ import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
-import { isOrderQuantityValid, normalizeQuantity, orderQuantityRules } from '../../shared/domain/order-quantity.ts';
+import {
+  firstOrderableQuantity,
+  isOrderQuantityValid,
+  normalizeQuantity,
+  orderQuantityRules,
+} from '../../shared/domain/order-quantity.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { formatDelta } from '../../src/routes/[lang]/provoz/produkty/products-format.ts';
 import { TEST_TAX } from '../support/tax-fixtures.ts';
@@ -117,6 +122,40 @@ it('preserves fractional-length packages and does not invent an integer package 
   expect(isOrderQuantityValid(12.4, rules)).toBe(false);
   expect(isOrderQuantityValid(1.5, orderQuantityRules({ stockOnHand: 10 }))).toBe(true);
   expect(isOrderQuantityValid(0.75, orderQuantityRules({ minimumQuantity: 0.5, stockOnHand: 10 }))).toBe(true);
+});
+
+it('uses the current minimum as a multiple only for products explicitly adopting that rule', () => {
+  const unit = {
+    minimumQuantity: 10,
+    orderQuantityMode: 'MINIMUM_MULTIPLE' as const,
+    packageQuantity: 200,
+    stockOnHand: 280,
+  };
+  const rules = orderQuantityRules(unit);
+  for (const quantity of [10, 40, 60, 80, 200, 280]) {
+    expect(isOrderQuantityValid(quantity, rules)).toBe(true);
+  }
+  for (const quantity of [0, 5, 15, 290]) {
+    expect(isOrderQuantityValid(quantity, rules)).toBe(false);
+  }
+  expect(firstOrderableQuantity(unit)).toBe(10);
+  expect(firstOrderableQuantity({ minimumQuantity: 10, packageQuantity: 200 })).toBe(200);
+  expect(isOrderQuantityValid(30, orderQuantityRules({ ...unit, minimumQuantity: 20 }))).toBe(false);
+  expect(isOrderQuantityValid(40, orderQuantityRules({ ...unit, minimumQuantity: 20 }))).toBe(true);
+});
+
+it('preserves decimal multiples, missing-minimum defaults and already-debited stock under the explicit rule', () => {
+  const unit = {
+    minimumQuantity: 0.5,
+    orderQuantityMode: 'MINIMUM_MULTIPLE' as const,
+    packageQuantity: 100,
+    stockOnHand: 1,
+  };
+  expect(isOrderQuantityValid(0.5, orderQuantityRules(unit))).toBe(true);
+  expect(isOrderQuantityValid(0.75, orderQuantityRules(unit))).toBe(false);
+  expect(isOrderQuantityValid(1.5, orderQuantityRules(unit))).toBe(false);
+  expect(isOrderQuantityValid(1.5, orderQuantityRules(unit, 0.5))).toBe(true);
+  expect(firstOrderableQuantity({ orderQuantityMode: unit.orderQuantityMode, packageQuantity: 100 })).toBe(1);
 });
 
 it('shows every supported fractional stock digit rather than a rounded zero movement', () => {

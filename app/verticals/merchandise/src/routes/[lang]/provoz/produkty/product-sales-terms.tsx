@@ -394,7 +394,11 @@ const SalesTermsFields = ({
               disabled={disabled}
               id="sales-minimum"
               inputMode="decimal"
-              label={t('merchandise.ui.minimumOrderMultiple')}
+              label={t(
+                product.orderQuantityMode === 'MINIMUM_MULTIPLE'
+                  ? 'merchandise.quantity.minimumMultipleLabel'
+                  : 'merchandise.quantity.minimumLabel',
+              )}
               name="minimumQuantity"
               {...fieldVerdict(minimum === null, 'Zadejte číslo větší než 0')}
             />

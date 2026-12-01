@@ -1,5 +1,6 @@
 import type { StoreCurrency } from "@/lib/format";
 import type { ProductStockStatus, StockBelowPackage } from "@/lib/product-stock";
+import type { OrderQuantityMode } from "@app/merchandise/domain/merchandise-model";
 
 export interface CatalogCategory {
   id: string;
@@ -42,6 +43,7 @@ export interface CatalogProductVariant {
   /** kg per sales unit (kg/ks or kg/m) from the AKROS source feed index (`src/ontos/variant-weights.ts`); absent = unknown. */
   sourceNetWeight?: number;
   minimumQuantity: number;
+  orderQuantityMode?: OrderQuantityMode;
   packageQuantity?: number;
   quantityStep?: number;
   priceMinor: number;
@@ -76,6 +78,7 @@ export type CatalogSearchVariantOffer = Pick<
   | "availabilityUnknown"
   | "belowPackage"
   | "minimumQuantity"
+  | "orderQuantityMode"
   | "packageQuantity"
   | "quantityStep"
   | "unit"
@@ -152,6 +155,7 @@ export interface CatalogProduct {
   currency: StoreCurrency;
   unit: string;
   minimumQuantity: number;
+  orderQuantityMode?: OrderQuantityMode;
   packageQuantity?: number;
   quantityStep?: number;
   /** kg per sales unit of a product without variants (source feed index); absent = unknown. */

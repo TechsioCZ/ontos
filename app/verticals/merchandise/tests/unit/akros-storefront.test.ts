@@ -73,6 +73,32 @@ const place = (quantity: number, expectedUnitPriceMinor: number, inputState = st
     { actor, now: DateTime.makeUnsafe(at), resourceId: 'order-1', tax: TEST_TAX },
   );
 
+it.effect('accepts minimum multiples while retaining physical packaging and rejects off-step orders', () =>
+  Effect.gen(function* minimumMultipleOrders() {
+    const configured = {
+      ...state,
+      products: state.products.map((product) => ({
+        ...product,
+        variants: product.variants?.map((variant) => ({
+          ...variant,
+          minimumQuantity: 10,
+          orderQuantityMode: 'MINIMUM_MULTIPLE' as const,
+          packageQuantity: 200,
+        })),
+      })),
+    };
+    for (const quantity of [10, 40, 200]) {
+      const result = yield* place(quantity, quantity >= 100 ? 7 : 10, configured);
+      expect(result.storefrontOrder?.outcome).toBe('PLACED');
+      expect(result.state.orders[0]?.lines[0]?.quantity).toBe(quantity);
+      expect(result.state.products[0]?.variants?.[0]?.packageQuantity).toBe(200);
+    }
+    const invalid = yield* place(15, 10, configured);
+    expect(invalid.storefrontOrder?.issues[0]?.code).toBe('PACKAGE_QUANTITY');
+    expect(invalid.state.orders).toHaveLength(0);
+  }),
+);
+
 it('retains exact source gross price, tiers and minimum in the read projection', () => {
   const record = recordOf(state.products[0], state.movements).variantRecords?.[0];
   expect(record?.grossPriceMinor).toBe(10);

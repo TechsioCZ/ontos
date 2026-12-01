@@ -87,20 +87,42 @@ export function CartQuoteProvider({ children }: { children: ReactNode }) {
           !response.ok ||
           typeof body?.canCheckout !== "boolean" ||
           !body.cart ||
+          !Array.isArray(body.cart.lines) ||
           !Array.isArray(body.issues)
         )
           throw new Error(quoteFailure);
         if (controller.signal.aborted) return;
+        // A rejected quote still carries current sales limits. Refresh those so
+        // the shopper can repair the cart without changing quantities or accepting prices.
+        const quotedCart: CartState = body.cart;
+        const nextCart: CartState = body.canCheckout
+          ? quotedCart
+          : {
+              ...cart,
+              lines: cart.lines.map((line) => {
+                const current = quotedCart.lines.find(
+                  (candidate) =>
+                    candidate.productId === line.productId &&
+                    candidate.variantId === line.variantId,
+                );
+                return current
+                  ? {
+                      ...line,
+                      minimumQuantity: current.minimumQuantity,
+                      quantityStep: current.quantityStep,
+                      stockCount: current.stockCount,
+                    }
+                  : line;
+              }),
+            };
         setVerified({
           quote: body,
           startedAt,
-          fingerprint: body.canCheckout
-            ? JSON.stringify({ cart: body.cart, deliveryId })
-            : fingerprint,
+          fingerprint: JSON.stringify({ cart: nextCart, deliveryId }),
         });
         setError("");
-        if (body.canCheckout && JSON.stringify(body.cart) !== JSON.stringify(cart))
-          dispatch({ type: "revalidate", cart: body.cart });
+        if (JSON.stringify(nextCart) !== JSON.stringify(cart))
+          dispatch({ type: "revalidate", cart: nextCart });
       } catch {
         if (!controller.signal.aborted) setError(quoteFailure);
       } finally {

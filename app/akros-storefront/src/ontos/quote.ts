@@ -263,7 +263,8 @@ export async function quoteCart(
           code: "MINIMUM_QUANTITY",
           message: messages.minimumQuantity(label, item.minimumQuantity, item.unit),
         });
-      const step = item.packageQuantity;
+      const step =
+        item.orderQuantityMode === "MINIMUM_MULTIPLE" ? item.minimumQuantity : item.packageQuantity;
       if (step && Math.abs(line.quantity / step - Math.round(line.quantity / step)) > 0.000001)
         lineIssues.push({
           ...ids,
@@ -282,7 +283,7 @@ export async function quoteCart(
         sku: item.sku,
         unit: item.unit,
         stockCount: item.stockCount,
-        ...purchaseConstraints(item.minimumQuantity, item.packageQuantity),
+        ...purchaseConstraints(item.minimumQuantity, item.packageQuantity, item.orderQuantityMode),
         priceMinor: price,
         priceExcludingVatMinor: tier?.priceExcludingVatMinor,
         ...(item.customerPrice ? { yourPrice: true as const } : {}),
@@ -321,7 +322,10 @@ export async function quoteCart(
             label,
             unit: item?.unit ?? cartLine?.unit,
             minimumQuantity: item?.minimumQuantity ?? cartLine?.minimumQuantity,
-            packageQuantity: item?.packageQuantity,
+            packageQuantity:
+              item?.orderQuantityMode === "MINIMUM_MULTIPLE"
+                ? item.minimumQuantity
+                : (item?.packageQuantity ?? cartLine?.quantityStep),
           },
           t,
           money,

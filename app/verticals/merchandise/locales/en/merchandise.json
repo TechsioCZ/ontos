@@ -1,5 +1,11 @@
 {
   "merchandise": {
+    "quantity": {
+      "minimumLabel": "Minimum order quantity",
+      "minimumMultipleLabel": "Minimum order quantity and storefront increment",
+      "minimumMultipleHelp": "Orders must also be multiples of this quantity. Empty means 1.",
+      "legacyMinimumHelp": "The smallest order quantity. Package size determines the required multiple."
+    },
     "language": {
       "cs": "Czech",
       "en": "English",

@@ -6,7 +6,7 @@ import { gunzipSync } from 'node:zlib';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { akrosBaselineParts } from '../../scripts/akros-baseline-parts.ts';
-import { buildSroubshopEncoded } from '../../scripts/akros-catalog.mts';
+import { buildAkrosEncoded, buildSroubshopEncoded } from '../../scripts/akros-catalog.mts';
 import { AKROS_BASELINE_SOURCE_BYTES, renderAkrosBaselineModules } from '../../scripts/generate-akros-baseline.mts';
 import { loadAkrosBaselineParts } from '../../src/services/akros-baseline.generated.ts';
 import { computeProductRecords } from '../../src/services/stock-levels.ts';
@@ -18,6 +18,25 @@ import { TEST_RATES } from '../support/tax-fixtures.ts';
 // A case that rebuilds the whole AKROS catalogue takes seconds on a shared CI runner.
 const CATALOGUE_BUILD_TIMEOUT = 30_000;
 const hash = (parts: readonly string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+
+it.effect(
+  'opts the real AKROS import into minimum multiples while retaining physical package sizes',
+  () =>
+    Effect.gen(function* akrosQuantityContract() {
+      const built = yield* buildAkrosEncoded();
+      const product = built.products.find(
+        (item) => item.variants?.some((variant) => variant.sku === '10799700040030') === true,
+      );
+      const variant = product?.variants?.find((item) => item.sku === '10799700040030');
+      expect(product?.orderQuantityMode).toBe('MINIMUM_MULTIPLE');
+      expect(variant).toMatchObject({
+        minimumQuantity: 10,
+        orderQuantityMode: 'MINIMUM_MULTIPLE',
+        packageQuantity: 200,
+      });
+    }),
+  CATALOGUE_BUILD_TIMEOUT,
+);
 
 it.effect(
   'bundled baseline parts equal the seed baseline built from the storefront feed',

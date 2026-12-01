@@ -151,3 +151,81 @@ it("marks a blocked line with its unavailable state and names the variant", asyn
     (screen.getByRole("button", { name: "Vybrat dopravu a platbu" }) as HTMLButtonElement).disabled,
   ).toBe(true);
 });
+
+it.each([false, true])(
+  "refreshes a blocked cart's sales limits so 200 can be corrected to 80 without accepting a changed price (%s)",
+  async (changePrice) => {
+    const message = "Vruty (3,5 × 16): skladem je pouze 95 ks.";
+    network = await serveHttp(async (request) => {
+      if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart")
+        return new Response("Unknown endpoint", { status: 404 });
+      const { cart: requested } = await request.json();
+      const line = requested.lines[0];
+      const insufficientStock = line.quantity > 95;
+      const priceMinor = changePrice ? 122 : 121;
+      const priceChanged = line.priceMinor !== priceMinor;
+      return Response.json({
+        cart: {
+          ...requested,
+          lines: [
+            {
+              ...line,
+              minimumQuantity: 20,
+              quantityStep: 20,
+              stockCount: 95,
+              priceMinor,
+              priceExcludingVatMinor: 101,
+            },
+          ],
+        },
+        priceChanged,
+        issues: insufficientStock ? [message] : [],
+        lineIssues: insufficientStock
+          ? [{ productId: "p", variantId: "v", code: "INSUFFICIENT_STOCK", message }]
+          : [],
+        canCheckout: !insufficientStock && !priceChanged,
+      });
+    });
+    browserAt(network.origin);
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <CartQuoteProvider>
+          <Harness />
+          <CartItemsTable />
+          <CartNavigation />
+        </CartQuoteProvider>
+      </CartProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Načíst" }));
+    const input = await screen.findByRole("spinbutton");
+    await waitFor(() => expect(input.getAttribute("aria-valuemin")).toBe("20"));
+    expect(input.getAttribute("aria-valuemax")).toBe("80");
+    const blockedLine = JSON.parse(screen.getByLabelText("Ceny").textContent!).lines[0];
+    expect(blockedLine.quantity).toBe(200);
+    expect(blockedLine.priceMinor).toBe(121);
+    expect(blockedLine.priceExcludingVatMinor).toBeUndefined();
+    await screen.findByText("Objednávku teď nelze dokončit");
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" }).disabled,
+    ).toBe(true);
+
+    await user.clear(input);
+    await user.type(input, "80");
+    await user.tab();
+    await waitFor(() =>
+      expect(JSON.parse(screen.getByLabelText("Ceny").textContent!).lines[0].quantity).toBe(80),
+    );
+    if (changePrice) {
+      await screen.findByRole("button", { name: "Přijmout nové ceny" });
+      expect(JSON.parse(screen.getByLabelText("Ceny").textContent!).lines[0].priceMinor).toBe(121);
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Vybrat dopravu a platbu" }).disabled,
+      ).toBe(true);
+      await user.click(screen.getByRole("button", { name: "Přijmout nové ceny" }));
+    }
+    await screen.findByRole("link", { name: "Vybrat dopravu a platbu" });
+    expect(JSON.parse(screen.getByLabelText("Ceny").textContent!).lines[0].quantity).toBe(80);
+    await settleBrowser();
+  },
+);

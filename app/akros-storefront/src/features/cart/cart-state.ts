@@ -58,10 +58,43 @@ const getQuantityScale = (item: CartItemSnapshot) =>
 export const getMaximumOrderQuantity = (item: CartItemSnapshot): number => {
   const scale = getQuantityScale(item);
   const step = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
-  const stock = Math.floor(item.stockCount * scale);
+  // Quantities have at most six decimal places. Remove binary multiplication noise
+  // before counting complete steps (e.g. 0.29 * 100 is just below 29).
+  const stock = Math.round(item.stockCount * scale);
+  const minimum = Math.round(item.minimumQuantity * scale);
 
-  if (step <= 0 || stock < item.minimumQuantity * scale) return 0;
-  return Math.floor(stock / step) * (step / scale);
+  if (step <= 0 || stock < minimum) return 0;
+  return (Math.floor(stock / step) * step) / scale;
+};
+
+/** Match legacy purchase rounding without changing the recorded physical package. */
+export const getPackagePurchaseQuantity = (item: CartItemSnapshot, packageQuantity: number) => {
+  if (packageQuantity <= item.minimumQuantity) return packageQuantity;
+  const scale = Math.max(getQuantityScale(item), 10 ** getDecimalPlaces(packageQuantity));
+  const increment = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
+  if (increment <= 0) return packageQuantity;
+  return (Math.ceil(Math.round(packageQuantity * scale) / increment) * increment) / scale;
+};
+
+/** Whole boxes must also satisfy the sales-unit increment, including fractional units. */
+export const getPackageQuantityConstraints = (item: CartItemSnapshot, packageQuantity: number) => {
+  const scale = Math.max(getQuantityScale(item), 10 ** getDecimalPlaces(packageQuantity));
+  const increment = Math.round((item.quantityStep ?? item.minimumQuantity) * scale);
+  const pack = Math.round(packageQuantity * scale);
+  if (increment <= 0 || pack <= 0) return { min: 1, max: 0, step: 1 };
+  let divisor = increment;
+  let remainder = pack;
+  while (remainder !== 0) {
+    [divisor, remainder] = [remainder, divisor % remainder];
+  }
+  const step = increment / divisor;
+  const minimumUnits = Math.round(item.minimumQuantity * scale);
+  const maximumUnits = Math.round(getMaximumOrderQuantity(item) * scale);
+  return {
+    min: Math.max(1, Math.ceil(minimumUnits / pack / step)) * step,
+    max: Math.floor(maximumUnits / pack / step) * step,
+    step,
+  };
 };
 
 export const normalizeOrderQuantity = (item: CartItemSnapshot, quantity: number): number => {
@@ -74,7 +107,7 @@ export const normalizeOrderQuantity = (item: CartItemSnapshot, quantity: number)
   if (step <= 0 || maximum <= 0) return 0;
 
   const normalized = Math.max(
-    Math.ceil((item.minimumQuantity * scale) / step) * step,
+    Math.ceil(Math.round(item.minimumQuantity * scale) / step) * step,
     Math.floor(requested / step) * step,
   );
   return Math.min(normalized, maximum) / scale;

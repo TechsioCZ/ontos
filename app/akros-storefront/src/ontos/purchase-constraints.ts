@@ -1,14 +1,15 @@
-import { firstOrderableQuantity } from "@app/merchandise/domain/order-quantity";
+import { firstOrderableQuantity, orderQuantityStep } from "@app/merchandise/domain/order-quantity";
+import type { OrderQuantityMode } from "@app/merchandise/domain/merchandise-model";
 
-/**
- * The owner's order rule (merchandise order-quantity): a unit sold in packages is ordered from its
- * first whole package in whole packages; an unpackaged AKROS source minimum is its order increment.
- */
-export function purchaseConstraints(minimumQuantity: number, packageQuantity?: number) {
-  return packageQuantity !== undefined && packageQuantity > 0
-    ? {
-        minimumQuantity: firstOrderableQuantity({ minimumQuantity, packageQuantity }),
-        quantityStep: packageQuantity,
-      }
-    : { minimumQuantity, quantityStep: minimumQuantity };
+/** Preserve the owner's legacy rule unless the unit explicitly uses minimum multiples. */
+export function purchaseConstraints(
+  minimumQuantity: number,
+  packageQuantity?: number,
+  orderQuantityMode?: OrderQuantityMode,
+) {
+  const unit = { minimumQuantity, packageQuantity, orderQuantityMode };
+  return {
+    minimumQuantity: firstOrderableQuantity(unit),
+    quantityStep: orderQuantityStep(unit) ?? minimumQuantity,
+  };
 }

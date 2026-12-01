@@ -98,6 +98,7 @@ import {
   isQuantityMultipleOf,
   normalizeQuantity,
   orderQuantityRules,
+  orderQuantityStep,
   QUANTITY_DECIMAL_PLACES,
 } from '../../shared/domain/order-quantity.ts';
 import { storefrontBrandOf } from '../../shared/domain/storefront-brand.ts';
@@ -2264,6 +2265,7 @@ interface PricedUnit {
   readonly grossPriceMinor: number;
   readonly minimumQuantity?: number;
   readonly name: string;
+  readonly orderQuantityMode?: Product['orderQuantityMode'];
   readonly packageQuantity?: number | undefined;
   readonly sku: string;
   readonly stock: number;
@@ -2334,6 +2336,7 @@ const sellableVariantOf = (
         0,
       minimumQuantity: variant.minimumQuantity ?? 1,
       name: product.name,
+      orderQuantityMode: variant.orderQuantityMode,
       packageQuantity: variant.packageQuantity,
       sku: variant.sku,
       stock: variant.stockOnHand,
@@ -2381,6 +2384,7 @@ const sellableUnitOf = (
         group?.grossPriceMinor ?? grossForQuantity(product, product.currentPriceMinor, tax.vatRate, line.quantity) ?? 0,
       minimumQuantity: product.minimumQuantity ?? 1,
       name: product.name,
+      orderQuantityMode: product.orderQuantityMode,
       packageQuantity: product.packageQuantity,
       sku: product.sku,
       stock: record.stockOnHand,
@@ -2435,16 +2439,13 @@ const checkedStorefrontUnit = (
       },
     };
   }
-  if (
-    unit.packageQuantity !== undefined &&
-    unit.packageQuantity > 0 &&
-    !isQuantityMultipleOf(line.quantity, unit.packageQuantity)
-  ) {
+  const step = orderQuantityStep(unit);
+  if (step !== undefined && (step <= 0 || !isQuantityMultipleOf(line.quantity, step))) {
     return {
       issue: {
         ...ids,
         code: 'PACKAGE_QUANTITY',
-        message: `${label}: objednávejte v násobcích balení ${unit.packageQuantity}.`,
+        message: `${label}: objednávejte v násobcích ${step}.`,
       },
     };
   }
@@ -2814,7 +2815,7 @@ const validateEditedStorefrontQuantity = Effect.fn('Merchandise.validateEditedSt
         unit === undefined ||
         !isOrderQuantityValid(request.quantity, orderQuantityRules(unit, alreadyDebitedQuantity))
       ) {
-        return yield* conflict('Množství musí odpovídat dostupné zásobě, minimu a velikosti balení varianty');
+        return yield* conflict('Množství musí odpovídat dostupné zásobě, minimu a prodejnímu násobku varianty');
       }
     }
     return yield* Effect.void;

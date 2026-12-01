@@ -1075,7 +1075,7 @@ export const en: Dictionary = {
       minimumQuantity: (label: string, minimum: number, unit: string) =>
         `${label}: the minimum quantity is ${count(minimum)} ${unit}.`,
       packageQuantity: (label: string, step: number, unit: string) =>
-        `${label}: order whole packages of ${count(step)} ${unit}.`,
+        `${label}: order multiples of ${count(step)} ${unit}.`,
       variantRequired: (label: string) => `${label}: choose a specific variant.`,
       stockShort: (label: string) => `${label}: the requested quantity is not in stock.`,
       quantityRejected: (label: string) =>

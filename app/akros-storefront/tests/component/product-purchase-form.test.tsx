@@ -16,6 +16,7 @@ import { renderStorefront as render } from "../support/storefront";
 const variants: CatalogProductVariant[] = [
   {
     id: "item-1",
+    orderQuantityMode: "MINIMUM_MULTIPLE",
     sourceId: "1",
     sku: "10093300020005",
     label: "M 2 × 5",
@@ -84,6 +85,69 @@ function CartLines() {
 afterEach(cleanup);
 
 describe("ProductPurchaseForm", () => {
+  it.each([45, 9])(
+    "states the exact rounded purchase quantity for an incompatible package (stock %s)",
+    async (stockCount) => {
+      const user = userEvent.setup();
+      const live = {
+        ...variants[0],
+        minimumQuantity: 4.5,
+        quantityStep: 4.5,
+        packageQuantity: 30,
+        stockCount,
+        unit: "m",
+      };
+      render(
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[live]} />
+          <CartLines />
+        </CartProvider>,
+      );
+      const input = screen.getAllByRole<HTMLInputElement>("spinbutton")[1];
+      const control = input.closest(".sf-variant-table__order--package") as HTMLElement;
+      const buy = within(control).getAllByRole<HTMLButtonElement>("button").at(-1)!;
+      expect(input.value.replace(",", ".")).toBe("31.5");
+      expect(buy.textContent).toMatch(/31,5\s*m/);
+      expect(buy.textContent).not.toMatch(/balení/);
+      expect(buy.disabled).toBe(stockCount < 31.5);
+      if (stockCount >= 31.5) {
+        await user.click(buy);
+        await waitFor(() =>
+          expect(
+            JSON.parse(screen.getByLabelText("Řádky košíku").textContent ?? "[]")[0]?.quantity,
+          ).toBe(31.5),
+        );
+      }
+      expect(live.packageQuantity).toBe(30);
+    },
+  );
+  it("enables compatible boxes when their fractional unit quantity has binary rounding noise", () => {
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm
+          product={product}
+          variants={[
+            {
+              ...variants[0],
+              minimumQuantity: 0.3,
+              quantityStep: 0.3,
+              packageQuantity: 0.2,
+              stockCount: 2,
+            },
+          ]}
+        />
+      </CartProvider>,
+    );
+    const input = screen.getAllByRole("spinbutton")[1];
+    expect((input as HTMLInputElement).value).toBe("3");
+    const order = input.closest(".sf-variant-table__order--package");
+    expect(order).not.toBeNull();
+    expect(
+      within(order as HTMLElement)
+        .getAllByRole<HTMLButtonElement>("button")
+        .at(-1)?.disabled,
+    ).toBe(false);
+  });
   it.each([
     { dimensions: [4, 4.5, 5, 6] },
     { dimensions: [0.2, 0.4, 0.6] },
@@ -173,7 +237,11 @@ describe("ProductPurchaseForm", () => {
     "sells a packaged variant only in whole packages: %j",
     async ({ first, last, ...constraints }) => {
       const user = userEvent.setup();
-      const live = { ...variants[0], ...constraints };
+      const live = {
+        ...variants[0],
+        ...constraints,
+        orderQuantityMode: "LEGACY_PACKAGES" as const,
+      };
       render(
         <CartProvider storage={null}>
           <ProductPurchaseForm product={product} variants={[live]} />
