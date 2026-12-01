@@ -11,7 +11,7 @@ import type { WorkloadBindingStatus } from './store.ts';
  * workload, even revoked, makes the Principal's keys usable by the token endpoint alone, for good: so the same
  * Principal never runs another workload, and a Principal that already has an API key is not made a client, whatever
  * else it serves. A revoked binding is final: binding the client again is a new binding the operator has to ask for,
- * never what a repeated run does. `storefront-client-enrollment-store.ts` reads the facts and writes the decision.
+ * never what a repeated run does, and only with every earlier key revoked, so no old secret obtains tokens again. `storefront-client-enrollment-store.ts` reads the facts and writes the decision.
  */
 
 /** The workload that makes a Principal a Storefront Client. */
@@ -90,10 +90,11 @@ export const decideStorefrontClientRegistration = (
     ? StorefrontClientEnrollmentWorkloadSchema.literals
     : [STOREFRONT_CLIENT_WORKLOAD];
   const missing = requested.filter((workloadKey) => !active.has(workloadKey));
-  const others = [...active].flatMap((workloadKey) => (isEnrollmentWorkload(workloadKey) ? [] : [workloadKey]));
+  const neverClient = !facts.bindings.some(({ workloadKey }) => workloadKey === STOREFRONT_CLIENT_WORKLOAD);
+  // Before it ever was a client, a Principal's identity provider workload serves something else.
+  const others = [...active].filter((workloadKey) => neverClient || !isEnrollmentWorkload(workloadKey));
   const ended = workloadKeysWithStatus(facts, 'revoked');
   const revoked = missing.filter((workloadKey) => ended.has(workloadKey));
-  const neverClient = !facts.bindings.some(({ workloadKey }) => workloadKey === STOREFRONT_CLIENT_WORKLOAD);
   const refusals = [
     ...refuseWhen(facts.tenantStatus !== 'active', 'tenant_not_active', 'The Tenant is not active'),
     ...principalRefusals(facts),
@@ -108,14 +109,16 @@ export const decideStorefrontClientRegistration = (
       `The Principal already runs another workload: ${others.toSorted().join(', ')}. Use a Principal of its own`,
     ),
     ...refuseWhen(
-      neverClient && facts.hasApiKey,
+      missing.includes(STOREFRONT_CLIENT_WORKLOAD) && facts.hasApiKey,
       'principal_has_api_key',
-      'The Principal already has an API key, which would become token-only for good. Use a new Principal and issue its key after registration',
+      neverClient
+        ? 'The Principal already has an API key, which would become token-only for good. Use a new Principal and issue its key after registration'
+        : 'The revoked client still has an API key, which would obtain tokens again. Revoke every key and issue a new one after registration',
     ),
     ...refuseWhen(
       !request.rebindRevoked && revoked.length > 0,
       'revoked_binding_not_confirmed',
-      `Revoked before: ${revoked.join(', ')}. Revoke its old keys, then confirm with --rebind-revoked`,
+      `Revoked before: ${revoked.join(', ')}. Confirm with --rebind-revoked`,
     ),
   ];
   return refusals.length === 0 ? Result.succeed(missing) : Result.fail(refusals);

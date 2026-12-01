@@ -379,12 +379,14 @@ mise exec -- pnpm storefront:client revoke --tenant-id <uuid> --principal-id <uu
 one. It refuses, and writes nothing, when:
 
 - the Tenant is not active, or the Principal is not an active `service` Principal of that Tenant;
-- the Principal runs another workload;
+- the Principal runs another workload, which for a Principal that never was a Storefront Client
+  includes `core.identity-provider`;
 - the Principal never was a Storefront Client but has an API key that is not revoked. Being a client
   is permanent and would cut off whatever uses that key, so create a new Principal;
-- a requested workload was revoked before and `--rebind-revoked` is absent. First revoke every
-  managed key issued before (steps under [Roll back](#roll-back)): after the rebinding, an old key
-  that was not revoked obtains tokens again.
+- a requested workload was revoked before and `--rebind-revoked` is absent;
+- `commerce.storefront-client` is bound again while the client has a managed key that is not revoked,
+  which would obtain tokens again. First revoke every managed key (steps under
+  [Roll back](#roll-back)), then register, then issue a new key.
 
 `revoke` ends both workloads, also for a disabled Principal or Tenant, and stops the next request,
 including one with an unexpired token. It does not revoke keys or remove the configuration entry.

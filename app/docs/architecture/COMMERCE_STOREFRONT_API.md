@@ -154,8 +154,9 @@ client's bindings with `pnpm storefront:client`
 [runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#register-and-revoke-the-workload-bindings)).
 It needs the administrative database identity; no HTTP route offers it. One transaction decides from
 Current facts, writes the bindings and records an audit event. It makes a client only of an active
-`service` Principal that has no other workload and, the first time, no API key, because token-only
-status is permanent.
+`service` Principal that has no other workload, and binds the storefront workload only while that
+Principal has no unrevoked API key: token-only status is permanent, and binding a revoked client
+again must not revive an old secret.
 
 Rotation can answer `cleanupPending: true`
 (`apps/shell-super-app/api/auth/identity-lifecycle.ts:366`). While the old Core auth binding is

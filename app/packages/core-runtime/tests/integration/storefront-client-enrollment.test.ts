@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
@@ -217,6 +217,38 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('storefront client enr
         expect(yield* world.audited(principalId)).toEqual([]);
       }
       expect(yield* world.rows(other)).toHaveLength(1);
+    }),
+  );
+
+  suite.effect('binds a revoked client again only after its key is revoked', () =>
+    Effect.gen(function* rebindingWithAKey() {
+      const world = yield* fixture;
+      const client = yield* world.principal();
+      yield* world.register(client);
+      const authBindingId = yield* nextUuid;
+      yield* world.admin.insert(principalAuthBindings).values({
+        authenticationNamespaceId: 'test.staff.better-auth.v1',
+        principalAuthBindingId: authBindingId,
+        principalId: client,
+        provider: 'better_auth',
+        providerSubjectId: `storefront-client-enrollment-${authBindingId}`,
+        status: 'active',
+        subjectType: 'api_key',
+        tenantId: world.tenantId,
+      });
+      yield* world.revoke(client);
+
+      expect(yield* refusalCodes(world.register(client, { rebindRevoked: true }))).toEqual(['principal_has_api_key']);
+      expect(yield* world.admitted(client)).toEqual([]);
+
+      yield* world.admin
+        .update(principalAuthBindings)
+        .set({ revokedAt: sql`now()`, status: 'revoked' })
+        .where(eq(principalAuthBindings.principalAuthBindingId, authBindingId));
+      expect(yield* world.register(client, { rebindRevoked: true })).toEqual({
+        activeWorkloads: [CLIENT],
+        changedWorkloads: [CLIENT],
+      });
     }),
   );
 

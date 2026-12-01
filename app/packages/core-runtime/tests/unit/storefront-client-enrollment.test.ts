@@ -103,12 +103,31 @@ describe('Storefront Client workload registration', () => {
         facts({ bindings: [held(CLIENT, 'active')], hasApiKey: true }),
       ),
     ).toEqual(Result.succeed([IDENTITY]));
+  });
+
+  it('binds a revoked client again only once its keys are revoked, so no old secret works again', () => {
+    const confirmed = { ...client, rebindRevoked: true };
+    expect(
+      codesOf(
+        decideStorefrontClientRegistration(confirmed, facts({ bindings: [held(CLIENT, 'revoked')], hasApiKey: true })),
+      ),
+    ).toEqual(['principal_has_api_key']);
+    // A client that stays bound keeps its key while only the identity provider workload comes back.
     expect(
       decideStorefrontClientRegistration(
-        { ...client, rebindRevoked: true },
-        facts({ bindings: [held(CLIENT, 'revoked')], hasApiKey: true }),
+        { ...customerClient, rebindRevoked: true },
+        facts({ bindings: [held(CLIENT, 'active'), held(IDENTITY, 'revoked')], hasApiKey: true }),
       ),
-    ).toEqual(Result.succeed([CLIENT]));
+    ).toEqual(Result.succeed([IDENTITY]));
+  });
+
+  it('refuses to make a client of a Principal that is an identity provider of something else', () => {
+    const provider = decideStorefrontClientRegistration(
+      customerClient,
+      facts({ bindings: [held(IDENTITY, 'active')] }),
+    );
+    expect(codesOf(provider)).toEqual(['conflicting_workload']);
+    expect(Result.isFailure(provider) && provider.failure[0]?.detail).toContain(IDENTITY);
   });
 
   it('binds a revoked workload again only when the operator says so', () => {
