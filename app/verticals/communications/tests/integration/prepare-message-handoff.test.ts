@@ -6,7 +6,11 @@ import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Exit, Layer, Match, Option, Redacted, Ref } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { HandoffStoreUnavailable, processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
+import {
+  HandoffStoreUnavailable,
+  processIntentHandoff,
+  requireRedeliveryWhenRetryDue,
+} from '../../src/handoff/process-intent-handoff.ts';
 import type { HandoffProcessing, ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
 import {
   communicationDecisions,
@@ -873,6 +877,29 @@ describe('A source lifecycle stop is visible under its own reason in the history
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     );
   }
+
+  it.live('an occurrence its owner no longer holds stops for good: not redelivered, never sent (#1632, #1633)', () =>
+    Effect.gen(function* lostOccurrence() {
+      const world = yield* setup();
+      const handoff = handoffDouble();
+      const { intentId, requestId } = yield* decideRequest(world, requestFor(world.tenantId));
+      world.source.state.known = false;
+      const stopped = yield* step(world, handoff, intentId);
+      expect(stopped).toMatchObject({
+        kind: 'STOPPED',
+        reasons: [{ category: 'SOURCE_OCCURRENCE_UNKNOWN', cause: 'OCCURRENCE_UNKNOWN', proven: true }],
+      });
+      // the delivery completes: nothing asks Core to deliver it again until it is dead
+      yield* requireRedeliveryWhenRetryDue(stopped);
+      expect((yield* stopSeenBySource(world, requestId)).item.headline.reasonCodes).toEqual([
+        'SOURCE_OCCURRENCE_UNKNOWN',
+      ]);
+      world.source.state.known = true;
+      expect(kindOf(yield* step(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
+      expect(world.release.requests).toEqual([]);
+      expect(handoff.calls).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
 
   it.live('an undeclared ineligible state and a moved-on revision keep their own closed reasons', () =>
     Effect.gen(function* undeclared() {

@@ -11,7 +11,13 @@ import { OutboxPayloadSchema as ProviderObservationRecordedPayloadSchema } from 
 import { IngestProviderObservationPayloadSchema } from '../../shared/provider-observation-ingest.ts';
 import { ingestProviderObservationAction } from '../../src/actions/ingest-provider-observation.action.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from '../../src/handoff/handoff-lease.ts';
-import { HandoffConfigurationUnavailable } from '../../src/handoff/process-intent-handoff.ts';
+import { MessageHandoffRelayUnavailable } from '../../src/handoff/handoff-relay-unavailable.ts';
+import {
+  HandoffConfigurationUnavailable,
+  requireRedeliveryWhenRetryDue,
+} from '../../src/handoff/process-intent-handoff.ts';
+import { MessageHandoffRequester } from '../../src/integrations/handoff-relay.ts';
+import type { RelayMessageHandoffPayload } from '../../shared/message-handoff-relay.ts';
 import type { ProviderObservationInput } from '../../src/domain/history/provider-observation.ts';
 import {
   ProviderObservationIngest,
@@ -20,6 +26,7 @@ import {
 import { handleReconcileProviderEvidence } from '../../src/workers/reconcile-provider-evidence.worker.ts';
 import { communicationsRegistration } from '../../vertical.registration.ts';
 import { privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
+import { relayAnswerOf } from '../support/handoff-relay.ts';
 import { decideOne, intentHistoryOf, minutesFromNow, scopedIn, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
@@ -233,11 +240,40 @@ describe('the Messaging Adapter hands a provider observation to the public Actio
   );
 });
 
-/** One delivery of the queued message to the worker, with the adapter double that would answer a continuation. */
-const deliver = (
+/** A relay double that applies the REAL relay read to what the reconcile delivery asks, and keeps what it admits. */
+const relayFor = (world: World) => {
+  const asked: RelayMessageHandoffPayload[] = [];
+  const admitted: RelayMessageHandoffPayload[] = [];
+  const state = { reachable: true };
+  const requester = MessageHandoffRequester.of({
+    request: (payload) =>
+      Effect.suspend(() => {
+        if (!state.reachable) {
+          return Effect.fail(
+            new MessageHandoffRelayUnavailable({ code: 'HANDOFF_RELAY_UNAVAILABLE', reason: 'fictional outage' }),
+          );
+        }
+        asked.push(payload);
+        return relayAnswerOf(world, payload).pipe(
+          Effect.map(({ kind }) => {
+            if (kind !== 'DUE') {
+              return 'NOT_FIRST' as const;
+            }
+            admitted.push(payload);
+            return 'REQUESTED' as const;
+          }),
+        );
+      }),
+  });
+  return { admitted, asked, requester, state };
+};
+
+/** One delivery of the queued message to the worker itself: no owner port of a release is of use to it. */
+const reconcileDelivery = (
   world: World,
   payload: { attemptId: string; intentId: string },
   next: ReturnType<typeof handoffDouble>,
+  relay: ReturnType<typeof relayFor>,
 ) => {
   const tenantScope = {
     run: <Failure, Requirements>(
@@ -258,7 +294,29 @@ const deliver = (
   };
   return Effect.suspend(() => handleReconcileProviderEvidence(decodePayload(payload), contextOf(world.tenantId))).pipe(
     Effect.provideService(OutboxWorkerTenantScope, tenantScope),
+    Effect.provideService(MessageHandoffRequester, relay.requester),
     Effect.provide(Layer.mergeAll(world.portsFor(world.types), next.layer, NodeCrypto.layer)),
+  );
+};
+
+/**
+ * The reconcile delivery and then what its relay ask leads to: the pre-handoff worker's own step, with the adapter double
+ * that would answer the continuation. The relay hop itself (the Action and its queued message) is not run here.
+ */
+const deliver = (
+  world: World,
+  payload: { attemptId: string; intentId: string },
+  next: ReturnType<typeof handoffDouble>,
+) => {
+  const relay = relayFor(world);
+  return reconcileDelivery(world, payload, next, relay).pipe(
+    Effect.andThen(
+      Effect.forEach(
+        relay.admitted,
+        ({ intentId }) => stepWith(world, next, intentId).pipe(Effect.flatMap(requireRedeliveryWhenRetryDue)),
+        { concurrency: 1, discard: true },
+      ),
+    ),
   );
 };
 
@@ -295,6 +353,56 @@ describe('the recorded observation reaches reconciliation through the owner work
         yield* deliver(world, payload, next);
         expect(next.calls).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    'the reconcile delivery itself asks no owner for anything and calls no transport: it asks the relay (#1632)',
+    () =>
+      Effect.gen(function* handsOver() {
+        const { attemptId, intentId, requestId, target, world } = yield* submitted(answers.timeout);
+        const adapter = yield* boundary(world);
+        const next = handoffDouble(answers.accepted);
+        const relay = relayFor(world);
+        const payload = { attemptId, intentId };
+        yield* adapter.issue(step22Double.nonAcceptanceProven(target, { key: 'recon-1', observedAt: at(3) }));
+        const asked = () => [
+          world.source.state.reads,
+          world.recipientAuthority.queries.length,
+          world.privacy.queries.length,
+          world.release.requests.length,
+        ];
+        const before = asked();
+        // a relay that cannot be asked fails the delivery, so Core keeps it
+        relay.state.reachable = false;
+        expect(yield* Effect.flip(reconcileDelivery(world, payload, next, relay))).toMatchObject({
+          code: 'HANDOFF_RELAY_UNAVAILABLE',
+        });
+        relay.state.reachable = true;
+        yield* reconcileDelivery(world, payload, next, relay);
+        expect(relay.admitted).toEqual([{ intentId, requestId }]);
+        expect(asked()).toEqual(before);
+        expect(next.calls).toEqual([]);
+        expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+        expect(yield* recoveriesOf(world, intentId)).toEqual([]);
+        // the step the relay leads to releases anew for the next attempt of the same intent
+        yield* stepWith(world, next, intentId);
+        expect(world.release.requests).toHaveLength(Number(before[3]) + 1);
+        expect(next.calls).toHaveLength(1);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('a type with no approved rule halts in the reconcile delivery and asks the relay nothing', () =>
+    Effect.gen(function* noRule() {
+      const { attemptId, intentId, target, world } = yield* submitted(answers.timeout, {});
+      const adapter = yield* boundary(world);
+      const next = handoffDouble(answers.accepted);
+      const relay = relayFor(world);
+      yield* adapter.issue(step22Double.nonAcceptanceProven(target, { key: 'recon-1', observedAt: at(3) }));
+      yield* reconcileDelivery(world, { attemptId, intentId }, next, relay);
+      expect(relay.asked).toEqual([]);
+      expect(next.calls).toEqual([]);
+      expect(yield* recoveriesOf(world, intentId)).toMatchObject([{ code: 'NO_RECOVERY_RULE', outcome: 'HALTED' }]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live(

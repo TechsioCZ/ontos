@@ -45,7 +45,7 @@ import type { Continuation, HistoryAssessment } from '../domain/recovery/retry-e
 import { isOwnerUnavailableStop, RETRY_REASON_CODE } from '../domain/recovery/vocabulary.ts';
 import type { RecoveryHaltCode } from '../domain/recovery/vocabulary.ts';
 import { ingestProviderObservation } from '../history/provider-observations.ts';
-import { StoredIntentFactsSchema, timelineFactsOfStored } from '../history/stored-intent-facts.ts';
+import { hasProvenStop, StoredIntentFactsSchema, timelineFactsOfStored } from '../history/stored-intent-facts.ts';
 import {
   workerAuthorizeCallRoutine,
   workerBeginAttemptRoutine,
@@ -257,6 +257,12 @@ export type HandoffProcessing =
   | { readonly intentId: string; readonly kind: 'HISTORY_MOVED' }
   /** Proven non-acceptance, but automatic recovery was not performed for this closed reason; the source owner decides. */
   | { readonly code: RecoveryHaltCode; readonly intentId: string; readonly kind: 'HALTED' }
+  /** The history allows another attempt, and this step was told to hand it over instead of asking any owner (#1632). */
+  | {
+      readonly intentId: string;
+      readonly kind: 'CONTINUATION_DUE';
+      readonly requestId: typeof CommunicationRequestIdSchema.Type;
+    }
   | { readonly intentId: string; readonly kind: 'SKIPPED'; readonly reason: SkipReason }
   | { readonly intentId: string; readonly kind: 'STOPPED'; readonly reasons: readonly StopReason[] };
 
@@ -440,6 +446,11 @@ interface StepInput {
    * bound passes another value.
    */
   readonly callLeaseMs?: number | undefined;
+  /**
+   * Set by a delivery that may ask no owner (reconciliation): it records every stop and halt the history and the local gates
+   * decide, and answers `CONTINUATION_DUE` where the next step would be an owner question.
+   */
+  readonly handOverContinuation?: boolean | undefined;
   readonly intentId: typeof MessageIntentIdSchema.Type;
   readonly tenantId: string;
 }
@@ -582,6 +593,16 @@ const localGates = Effect.fn('Communications.localGates')(function* gates(
 });
 
 /**
+ * What an occurrence the source owner did not state stops with. An owner that answered it holds no such occurrence is a
+ * proven fact against the message: asking again cannot change it, so the intent stops for good instead of being redelivered
+ * until its delivery is dead (#1632). An owner that could not be asked proves nothing and is asked again.
+ */
+const sourceUnreadStop = ({ reason }: SourceOccurrenceUnavailable): StopReason =>
+  reason === 'OCCURRENCE_UNKNOWN'
+    ? own('SOURCE_OCCURRENCE_UNKNOWN', reason, true)
+    : own('SOURCE_AUTHORITY_UNAVAILABLE', reason, false);
+
+/**
  * The gates that ask ANOTHER owner Now (source occurrence, original recipient and endpoint, Privacy for the stored scope).
  * They run OUTSIDE any transaction: an owner call can take as long as its timeout, and no database connection of this
  * owner may wait for it. Nothing here is transactional: what must be (a second caller, a stop, an attempt) is decided
@@ -598,10 +619,10 @@ const askOwners = Effect.fn('Communications.ownerGates')(function* gates(
   const authority = yield* SourceOccurrenceAuthority;
   const facts = yield* Effect.suspend(() => authority.read(input.decisionRequest)).pipe(
     containDefect('SOURCE_OWNER_DEFECT', () => new SourceOccurrenceUnavailable({ reason: 'OWNER_UNAVAILABLE' })),
-    Effect.option,
+    Effect.result,
   );
-  if (Option.isNone(facts)) {
-    return { reasons: [own('SOURCE_AUTHORITY_UNAVAILABLE', 'OWNER_UNAVAILABLE', false)] } satisfies GateVerdict;
+  if (Result.isFailure(facts)) {
+    return { reasons: [sourceUnreadStop(facts.failure)] } satisfies GateVerdict;
   }
   const identity: MessageIntentIdentity = {
     occurrenceId: input.decisionRequest.occurrence.occurrenceId,
@@ -635,7 +656,7 @@ const askOwners = Effect.fn('Communications.ownerGates')(function* gates(
       source: sourceCurrentnessOf(
         type,
         request.occurrence.revision,
-        facts.value,
+        facts.success,
         Option.fromNullishOr(request.occurrence.validUntil),
         now,
       ),
@@ -842,10 +863,7 @@ const skipOfDocument = (document: IntentDocument): Option.Option<SkipReason> => 
   if (document.intent.status !== 'PENDING_HANDOFF') {
     return Option.some('NOT_PENDING');
   }
-  const provenStop =
-    document.stops.some(({ proven }) => proven) ||
-    document.recoveries.some(({ outcome, proven }) => outcome === 'STOPPED' && proven);
-  return provenStop ? Option.some('ALREADY_STOPPED') : Option.none();
+  return hasProvenStop(document) ? Option.some('ALREADY_STOPPED') : Option.none();
 };
 
 /** What the first read phase found: skip, stop, halt, or "every local gate is open, ask the other owners". */
@@ -1414,6 +1432,10 @@ const planHandoff = Effect.fnUntraced(function* decide(input: StepInput, scoped:
   }
   if (loaded.kind === 'STOP') {
     return (yield* scoped((invoker) => stopIntent(invoker, loaded.document, loaded.reasons))) satisfies Prepared;
+  }
+  if (input.handOverContinuation === true) {
+    const { requestId } = loaded.document.request;
+    return { intentId: input.intentId, kind: 'CONTINUATION_DUE', requestId } satisfies Prepared;
   }
   // the next attempt number: 1, or the one after an attempt that provably did not leave (`continuation.basis` says why)
   const attemptNumber = (latestAttemptOf(loaded.document)?.attemptNumber ?? 0) + 1;

@@ -29,12 +29,13 @@ interface Services {
 }
 
 /**
- * The handoff relay (#1618): asks for the FIRST evaluation of one prepared Message Intent, under the integration
- * principal of the relay, so the pre-handoff delivery has an originator the Shell issues owner calls from. It is NOT a
- * send path: it calls no transport and no owner, and the recipient, content, type and template stay the stored intent's.
- * Anything but a pending intent of this very request with no attempt, stop or recovery record is refused for good, so a
- * repeated or late ask continues nothing. Only the self-outbox message it queues, consumed by the pre-handoff worker
- * under the intent lock and the single call permit, can lead to a call.
+ * The handoff relay (#1618): asks for an evaluation of one prepared Message Intent, under the integration principal of
+ * the relay, so the pre-handoff delivery has an originator the Shell issues owner calls from. It is NOT a send path: it
+ * calls no transport and no owner, and the recipient, content, type and template stay the stored intent's. Only a pending
+ * intent of this very request that was never evaluated, or whose history under the approved recovery rule allows another
+ * attempt (#1632, the continuation after a reconciliation), is relayed; anything else is refused for good, so a repeated
+ * or late ask continues nothing the history does not allow. Only the self-outbox message it queues, consumed by the
+ * pre-handoff worker under the intent lock and the single call permit, can lead to a call.
  */
 export const handleRelayMessageHandoff = Effect.fn('RelayMessageHandoffAction.handle')(
   function* handleRelayMessageHandoff(
@@ -48,10 +49,10 @@ export const handleRelayMessageHandoff = Effect.fn('RelayMessageHandoffAction.ha
         reason: 'This Tenant has no Message Intent of that request',
       });
     }
-    if (found.kind === 'NOT_FIRST') {
+    if (found.kind === 'NOT_DUE') {
       return yield* new RelayMessageHandoffRefused({
         code: 'handoff_not_first',
-        reason: 'Only a pending Message Intent that was never evaluated is relayed',
+        reason: 'Only a pending Message Intent that may be evaluated again, or never was, is relayed',
       });
     }
     const { legalEntityId } = found;

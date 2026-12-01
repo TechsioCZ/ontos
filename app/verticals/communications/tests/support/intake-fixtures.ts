@@ -163,6 +163,8 @@ export const catalogOf = (...types: readonly TransactionalMessageType[]) => appr
 export const sourceAuthorityDouble = (initial: { latestRevision?: number; state?: string } = {}) => {
   const state = {
     available: true,
+    /** False once the owner answers that it holds no such occurrence. */
+    known: true,
     latestRevision: initial.latestRevision ?? 1,
     reads: 0,
     state: initial.state ?? FIXTURE_OPEN_STATE,
@@ -171,6 +173,9 @@ export const sourceAuthorityDouble = (initial: { latestRevision?: number; state?
     read: (request) =>
       Effect.suspend(() => {
         state.reads += 1;
+        if (!state.known) {
+          return Effect.fail(new SourceOccurrenceUnavailable({ reason: 'OCCURRENCE_UNKNOWN' }));
+        }
         return state.available
           ? Effect.succeed({
               latestRevision: state.latestRevision,

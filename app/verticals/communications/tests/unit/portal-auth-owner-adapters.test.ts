@@ -245,13 +245,13 @@ describe('The Portal Auth source occurrence authority (#1394 BR-05, #1401 I-07)'
   );
 
   it.effect(
-    'an owner that answers nothing about the occurrence, or for another issuance, is an unknown occurrence',
+    'only an owner that holds no such occurrence makes it unknown; an answer about another issuance is no answer (#1632)',
     () =>
       Effect.gen(function* unknown() {
         const nothing = scripted(() => Effect.succeed({ kind: 'NO_FACTS' }));
         expect(yield* Effect.flip(readSource(nothing.transport))).toMatchObject({ reason: 'OCCURRENCE_UNKNOWN' });
         const other = scripted(() => Effect.succeed(sourceOnly(CURRENT, 'pa-other')));
-        expect(yield* Effect.flip(readSource(other.transport))).toMatchObject({ reason: 'OCCURRENCE_UNKNOWN' });
+        expect(yield* Effect.flip(readSource(other.transport))).toMatchObject({ reason: 'OWNER_UNAVAILABLE' });
         // an occurrence that cannot be an Auth issuance is never put to Auth
         const unaskable = scripted(() => Effect.succeed(sourceOnly(CURRENT)));
         expect(

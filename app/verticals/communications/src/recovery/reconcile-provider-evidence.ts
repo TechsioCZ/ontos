@@ -168,10 +168,11 @@ export const reconcileProviderEvidence = Effect.fn('Communications.reconcileProv
  * proven (the same intent continues only if its approved rule and every Current gate allow it), or still unknown (nothing is sent).
  */
 export const reconcileAndEvaluate = Effect.fn('Communications.reconcileAndEvaluate')(function* reconcileThenEvaluate(
-  input: ReconciliationInput & { readonly tenantId: string },
+  input: ReconciliationInput & { readonly handOverContinuation?: boolean | undefined; readonly tenantId: string },
   scoped: ScopedRunner,
 ) {
   const reconciliation = yield* reconcileProviderEvidence(input, scoped);
-  const processing = yield* processIntentHandoff({ intentId: input.intentId, tenantId: input.tenantId }, scoped);
+  const { handOverContinuation, intentId, tenantId } = input;
+  const processing = yield* processIntentHandoff({ handOverContinuation, intentId, tenantId }, scoped);
   return { processing, reconciliation };
 });

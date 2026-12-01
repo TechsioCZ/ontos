@@ -8,7 +8,10 @@ import {
   handleRelayMessageHandoff,
   relayMessageHandoffAction,
 } from '../../src/actions/relay-message-handoff.action.ts';
+import { productionCatalogLayer } from '../../src/domain/intake/message-type-catalog.ts';
 import { relayMessageHandoffService } from '../../src/services/relay-message-handoff.service.ts';
+import type { RelayMessageHandoffPayload } from '../../shared/message-handoff-relay.ts';
+import type { World } from './history-world.ts';
 
 /**
  * TEST-ONLY relay of one prepared intent (#1618): the REAL relay Action handler over its real scoped read, under a
@@ -51,8 +54,20 @@ export const relayPreparedHandoff = Effect.fn('HandoffRelayTest.relay')(function
     scope: { ...scope, correlationId: 'communications-handoff-relay-tests' },
     services,
   };
-  yield* handleRelayMessageHandoff(payload, context);
+  // the relay reads the catalog only for an intent that was already evaluated, which this helper never relays
+  yield* handleRelayMessageHandoff(payload, context).pipe(Effect.provide(productionCatalogLayer));
   const [queued] = collector.snapshot().outboxMessages;
   const { message } = yield* Effect.fromOption(Option.fromNullishOr(queued));
   return { payloadJson: message.payloadJson, topic: message.topic };
 });
+
+/** What the REAL relay read says of an intent, over the world's native store and its own approved types. */
+export const relayAnswerOf = (world: World, payload: RelayMessageHandoffPayload) =>
+  world.database
+    .inTenant(world.tenantId, (transaction) =>
+      relayMessageHandoffService(transaction).pipe(
+        Effect.flatMap(({ relay }) => relay.read(payload)),
+        Effect.provide(world.portsFor(world.types)),
+      ),
+    )
+    .pipe(Effect.orDie);

@@ -19,7 +19,7 @@ import { MessageHandoffRequester } from '../integrations/handoff-relay.ts';
  * workload's system Principal, and the Shell issues no owner call from such a delivery; this worker asks the relay
  * Action, under the relay's integration credential, to queue the evaluation from an invocation it does issue from. It
  * asks no owner, calls no transport and sends nothing. Any failure is redelivered under the generated default and then
- * stays `dead`, redrivable; an intent that needs no first evaluation any more completes the delivery.
+ * stays `dead`, redrivable; an intent no evaluation is due for any more completes the delivery.
  */
 const handleRequestMessageHandoff = Effect.fn('RequestMessageHandoffWorker.handle')(function* handle(
   payload: typeof OutboxPayloadSchema.Type,

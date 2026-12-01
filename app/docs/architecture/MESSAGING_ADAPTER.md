@@ -179,6 +179,15 @@ Portal Auth is the only source owner that publishes both Reads.
 - The released issuance is the intent's own occurrence. One account can hold several live reset
   links, so Communications stops a message whose contact names another issuance
   (`ORIGINAL_ENDPOINT_UNUSABLE`) and asks Auth for no release.
+- An issuance Auth holds no record of stops the message for good at the handoff
+  (`SOURCE_OCCURRENCE_UNKNOWN`). An Auth that cannot be asked, or answers about another issuance, is
+  asked again.
+- Auth is last asked by the protected release, after every other owner. Between it and the provider
+  call lie only Communications' own transactions: the content is held in memory, and a redelivery or
+  restart releases again. An invalidation in that interval is not seen; Auth's link or code stays the
+  authority on its use.
+- A message whose pinned revision leaves no slot for the secret its type requires stops as
+  `required_owner_slot_missing`, whatever the revision declares.
 
 Auth judges its lifecycle; Communications keeps no Auth state names. Proof, with the transports run
 in process and a labelled Messaging Adapter double: `scripts/integration/auth-communications-*`, and
@@ -457,14 +466,18 @@ no question (no declared scope) still suppress the message.
 Action runs as the source worker's system principal. So `message-intent-prepared` is consumed by
 `request-message-handoff`, which presents the tenant's integration key to
 `communications.core.relay-message-handoff`. The Action accepts only a pending intent of that request
-with no attempt, stop or recovery record (`handoff_not_first` completes the delivery;
+with no attempt, stop or recovery record, or whose stored history allows another attempt under the
+type's approved recovery rule and has no proven stop (`handoff_not_first` completes the delivery;
 `handoff_intent_unknown`, an intent this tenant has not, fails it), copies the intent's Legal Entity and
 queues `message-handoff-requested` for the pre-handoff worker. It calls no owner and no transport, so it
 is no second send path. Its principal can pass Core's gate of the owner Reads with its own key, and the
 module may act for it; every owner handler refuses both.
 
-The reconcile worker has no registered call: a continuation from reconciliation reaches no owner and
-sends nothing.
+The reconcile worker has no registered call, and its delivery comes from the ingest, from which the
+Shell issues none. It asks no owner. Where the history allows another attempt it asks the relay in the
+same way, and the pre-handoff worker evaluates the same intent with every Current gate and a new
+release. A relay that cannot be asked fails the reconcile delivery. No approved type has a recovery
+rule today, so only a fictional rule exercises this.
 
 **Ingest (#1622).** The provider callback runs the ingest Action in the API process, under the
 Tenant's system principal enrolled for `communications.core.messaging-adapter`

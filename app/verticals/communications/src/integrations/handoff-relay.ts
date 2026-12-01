@@ -65,12 +65,12 @@ const credentialOf = (tenantId: string) =>
     ),
   );
 
-/** The relay Action's answer that the intent was already evaluated or is not pending: the relay is done. */
+/** The relay Action's answer that no evaluation is due (already evaluated, or not pending): the relay is done. */
 const isNotFirst = Schema.is(
   Schema.TaggedStruct('RelayMessageHandoffActionIneligibleProblem', { code: Schema.Literal('handoff_not_first') }),
 );
 export interface MessageHandoffRequesterService {
-  /** `REQUESTED`, or `NOT_FIRST` when the intent needs no first evaluation any more. */
+  /** `REQUESTED`, or `NOT_FIRST` when no evaluation of the intent is due any more. */
   readonly request: (
     payload: RelayMessageHandoffPayload,
     context: OutboxWorkerHandlerContext,

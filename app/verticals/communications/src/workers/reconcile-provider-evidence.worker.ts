@@ -12,8 +12,7 @@ import {
   outboxTopic,
 } from '@app/communications/outbox/communications-core-provider-observation-recorded-v1';
 import { Effect } from 'effect';
-import { underOwnerCall, workerOwnerCall } from '../integrations/owner-call.ts';
-import { OWNER_ASK_CONSUMERS } from '../handoff/requirement-keys.ts';
+import { MessageHandoffRequester } from '../integrations/handoff-relay.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from '../handoff/handoff-lease.ts';
 import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../handoff/outbox-worker-defaults.ts';
 import { requireRedeliveryWhenRetryDue } from '../handoff/process-intent-handoff.ts';
@@ -23,15 +22,16 @@ import { reconcileAndEvaluate } from '../recovery/reconcile-provider-evidence.ts
 /**
  * The production entry of reconciliation (#1403, T2-09). The Action that recorded a provider observation queued this message in
  * its own transaction; Core delivers it at least once, so the step is idempotent. It reconciles what the recorded evidence
- * settles (an unanswered attempt a proven non-acceptance closes, a conflict a later reconciliation settles) and then lets the SAME
- * pre-handoff step evaluate the intent again: an acceptance sends nothing, an unknown effect sends nothing, and only a proven
- * non-acceptance lets the same intent continue, and only if its approved recovery rule and every Current gate allow it NOW.
- * No scheduler or queue is created: this is the owner's own Outbox Worker under Core's delivery and redelivery.
+ * settles (an unanswered attempt a proven non-acceptance closes, a conflict a later reconciliation settles) and then reads the
+ * history with the SAME pre-handoff step: an acceptance sends nothing, an unknown effect sends nothing, and a halt or a proven
+ * stop is recorded. No scheduler or queue is created: this is the owner's own Outbox Worker under Core's delivery and
+ * redelivery.
  *
- * The provider call of a continuation is bounded by the same lease as the pre-handoff worker's, which is what reconciliation
- * relies on before it closes a PREPARED attempt (`handoff-lease.ts`). A retry that becomes due, a broken provider
- * configuration, a refused call, a PREPARED attempt without evidence of a presence, attempts that changed under the delivery
- * and an owner that could not be asked are deferred or redelivered exactly as there.
+ * This delivery asks no owner and calls no transport (#1632): its invocation is the ingest, from which the Shell issues no
+ * owner call and no protected release. Where the history allows another attempt, it asks the handoff relay, as the first
+ * evaluation is asked, and the pre-handoff worker evaluates the SAME intent: every Current gate, a new release and the
+ * approved recovery rule. A relay that cannot be asked fails this delivery, which Core redelivers. A PREPARED attempt
+ * without evidence of a presence is deferred or redelivered exactly as there (`handoff-lease.ts`).
  */
 export const handleReconcileProviderEvidence = Effect.fn('ReconcileProviderEvidenceWorker.handle')(function* handle(
   payload: typeof OutboxPayloadSchema.Type,
@@ -39,11 +39,15 @@ export const handleReconcileProviderEvidence = Effect.fn('ReconcileProviderEvide
 ) {
   const tenantScope = yield* OutboxWorkerTenantScope;
   const scoped = tenantScopedRunner(tenantScope.run, context);
-  // the evidence is already recorded by the Action: this step only settles and evaluates
+  // the evidence is already recorded by the Action: this step only settles and reads
   const { processing, reconciliation } = yield* reconcileAndEvaluate(
-    { evidence: [], intentId: payload.intentId, tenantId: context.tenantId },
+    { evidence: [], handOverContinuation: true, intentId: payload.intentId, tenantId: context.tenantId },
     scoped,
-  ).pipe(underOwnerCall(workerOwnerCall(context, OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE)));
+  );
+  if (processing.kind === 'CONTINUATION_DUE') {
+    const requester = yield* MessageHandoffRequester;
+    yield* requester.request({ intentId: payload.intentId, requestId: processing.requestId }, context);
+  }
   yield* Effect.logInfo('Provider evidence reconciled').pipe(
     Effect.annotateLogs({
       closedAttempts: reconciliation.closedAttempts,

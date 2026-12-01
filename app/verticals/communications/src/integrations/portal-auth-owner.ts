@@ -208,7 +208,11 @@ export const portalAuthSourceOccurrenceAuthorityOver = (
     }
     const facts = factsOf(response, question);
     if (Option.isNone(facts)) {
-      return yield* new SourceOccurrenceUnavailable({ reason: 'OCCURRENCE_UNKNOWN' });
+      // only Auth saying it holds no such issuance proves it unknown, which stops for good (#1632); an answer about
+      // something else than asked is no answer
+      return yield* new SourceOccurrenceUnavailable({
+        reason: response.kind === 'NO_FACTS' ? 'OCCURRENCE_UNKNOWN' : 'OWNER_UNAVAILABLE',
+      });
     }
     const { latestRevision, verdict } = facts.value;
     return {

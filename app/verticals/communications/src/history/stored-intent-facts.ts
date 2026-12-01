@@ -82,6 +82,10 @@ export const StoredIntentFactsSchema = Schema.Struct({
 });
 export type StoredIntentFacts = typeof StoredIntentFactsSchema.Type;
 
+/** A stop a proven fact caused, of the handoff or of a recovery, is final: the intent is never evaluated again. */
+export const hasProvenStop = ({ recoveries, stops }: StoredIntentFacts): boolean =>
+  stops.some(({ proven }) => proven) || recoveries.some(({ outcome, proven }) => outcome === 'STOPPED' && proven);
+
 /** The facts the guard, the evaluator and the timeline read, in their own shape. */
 export const timelineFactsOfStored = (
   facts: StoredIntentFacts,
