@@ -15,6 +15,7 @@ import { applyCustomerGroupMembershipSourceAction } from './src/actions/apply-cu
 import { archiveCustomerGroupAction } from './src/actions/archive-customer-group.action.ts';
 import { archiveCustomerProfileAction } from './src/actions/archive-customer-profile.action.ts';
 import { assignCommerceQuantityRuleAction } from './src/actions/assign-commerce-quantity-rule.action.ts';
+import { assignConsentPortalRolesAction } from './src/actions/assign-consent-portal-roles.action.ts';
 import { assignCounterpartyPriceGroupAction } from './src/actions/assign-counterparty-price-group.action.ts';
 import { assignCustomerGroupAction } from './src/actions/assign-customer-group.action.ts';
 import { assignCustomerPriceGroupAction } from './src/actions/assign-customer-price-group.action.ts';
@@ -171,6 +172,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     archiveCustomerGroupAction,
     archiveCustomerProfileAction,
     assignCommerceQuantityRuleAction,
+    assignConsentPortalRolesAction,
     assignCounterpartyPriceGroupAction,
     assignCustomerGroupAction,
     assignCustomerPriceGroupAction,

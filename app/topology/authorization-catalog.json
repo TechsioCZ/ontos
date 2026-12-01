@@ -6836,6 +6836,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.consent-portal-roles.assign",
+            "kind": "admin",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "portal-access",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.assign-consent-portal-roles",
+            "moduleKey": "commerce.customer-context",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.counterparty-access-administrator.bootstrap",
             "kind": "admin",
             "modes": [

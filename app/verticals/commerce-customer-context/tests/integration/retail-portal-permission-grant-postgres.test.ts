@@ -149,6 +149,10 @@ const openReconciliation = scopedRoutine('open_profile_reconciliation', [
 ] as const);
 /** What a not yet replaced deployment still calls while the new one rolls out. */
 const legacyReadBinding = scopedRoutine('read_retail_portal_binding', [uuid, uuid] as const);
+const listActiveBindings = scopedRoutine('list_active_retail_portal_bindings', [
+  { nullable: true, source: 'input', type: 'uuid' },
+  { source: 'input', type: 'integer' },
+] as const);
 
 const statesOf = (read: RetailPortalPermissionStatesResponse, ...codes: readonly RetailPortalPermissionCode[]) =>
   codes.map((code) => {
@@ -664,6 +668,29 @@ it.live(
         yield* mutate('revoke', fourth, 'retail.consent.manage', { grantRevision: 1 });
         expect(yield* Effect.flip(consentBinding(fourth))).toMatchObject({ code: 'read_permission_denied' });
         expect(yield* Effect.flip(consentBinding(fourth, null))).toMatchObject({ code: 'read_permission_denied' });
+
+        // What the Consent role backfill walks: only the company's ACTIVE bindings, a bounded page at a time.
+        const activeBindings = yield* admin.execute<{
+          readonly bindingId: string;
+          readonly principalId: string;
+          readonly revision: number;
+        }>(
+          sql`select retail_portal_profile_binding_id::text as "bindingId", principal_id::text as "principalId", revision
+              from commerce_customer_context.retail_portal_profile_bindings
+              where tenant_id = ${tenantId}::uuid and legal_entity_id = ${legalEntityId}::uuid and lifecycle = 'ACTIVE'
+              order by retail_portal_profile_binding_id`,
+          'objects',
+        );
+        const activePage = (afterBindingId: string | null, limit: number) =>
+          owner((invoker) => invoker.invoke(listActiveBindings, [afterBindingId, limit])).pipe(
+            Effect.map(([row]) => row?.payload),
+          );
+        expect(activeBindings.length).toBeGreaterThan(1);
+        expect(yield* activePage(null, 100)).toStrictEqual({ bindings: activeBindings });
+        expect(yield* activePage(null, 1)).toStrictEqual({ bindings: activeBindings.slice(0, 1) });
+        expect(yield* activePage(activeBindings[0]?.bindingId ?? null, 100)).toStrictEqual({
+          bindings: activeBindings.slice(1),
+        });
 
         // An Action's owner decision serializes against a revoke that has not committed yet.
         const actionOverlay = Layer.effect(
