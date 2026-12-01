@@ -7,10 +7,13 @@ import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/contex
 import { CounterpartyAccessChangeChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { CounterpartyAccessChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access';
 import { CounterpartyAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-address-book';
+import { CounterpartyPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-payment-terms';
 import { CounterpartyProfileChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-profile';
 import { MeChannelApi } from '@app/commerce-storefront-api-contracts/me';
 import { ProductsChannelApi } from '@app/commerce-storefront-api-contracts/products';
 import { RetailAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/retail-address-book';
+import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
+import { RetailPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-terms';
 import { RetailProfileChannelApi } from '@app/commerce-storefront-api-contracts/retail-profile';
 // </generated-module-manifest-imports>
 
@@ -39,10 +42,13 @@ export const commerceStorefrontApiManifest = defineOntosModuleManifest({
       'counterparty-access': CounterpartyAccessChannelApi,
       'counterparty-access-change': CounterpartyAccessChangeChannelApi,
       'counterparty-address-book': CounterpartyAddressBookChannelApi,
+      'counterparty-payment-terms': CounterpartyPaymentTermsChannelApi,
       'counterparty-profile': CounterpartyProfileChannelApi,
       me: MeChannelApi,
       products: ProductsChannelApi,
       'retail-address-book': RetailAddressBookChannelApi,
+      'retail-payment-term-preference': RetailPaymentTermPreferenceChannelApi,
+      'retail-payment-terms': RetailPaymentTermsChannelApi,
       'retail-profile': RetailProfileChannelApi,
       // </generated-module-manifest-apis>
     },

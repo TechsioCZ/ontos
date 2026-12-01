@@ -24,6 +24,7 @@
     "@app/commerce-storefront-api-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/gateway-principal-verifier": "workspace:*",
+    "@app/payment-term-catalog-contracts": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",

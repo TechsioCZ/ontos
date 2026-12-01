@@ -3,10 +3,13 @@ import { ContextChannelApi } from '@app/commerce-storefront-api-contracts/contex
 import { CounterpartyAccessChangeChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { CounterpartyAccessChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-access';
 import { CounterpartyAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-address-book';
+import { CounterpartyPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-payment-terms';
 import { CounterpartyProfileChannelApi } from '@app/commerce-storefront-api-contracts/counterparty-profile';
 import { MeChannelApi } from '@app/commerce-storefront-api-contracts/me';
 import { ProductsChannelApi } from '@app/commerce-storefront-api-contracts/products';
 import { RetailAddressBookChannelApi } from '@app/commerce-storefront-api-contracts/retail-address-book';
+import { RetailPaymentTermPreferenceChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-term-preference';
+import { RetailPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-terms';
 import { RetailProfileChannelApi } from '@app/commerce-storefront-api-contracts/retail-profile';
 // </generated-governed-http-api-imports>
 
@@ -43,10 +46,13 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(CounterpartyAccessChangeChannelApi)
   .addHttpApi(CounterpartyAccessChannelApi)
   .addHttpApi(CounterpartyAddressBookChannelApi)
+  .addHttpApi(CounterpartyPaymentTermsChannelApi)
   .addHttpApi(CounterpartyProfileChannelApi)
   .addHttpApi(MeChannelApi)
   .addHttpApi(ProductsChannelApi)
   .addHttpApi(RetailAddressBookChannelApi)
+  .addHttpApi(RetailPaymentTermPreferenceChannelApi)
+  .addHttpApi(RetailPaymentTermsChannelApi)
   .addHttpApi(RetailProfileChannelApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

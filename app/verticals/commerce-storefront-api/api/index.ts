@@ -28,10 +28,13 @@ import { contextChannelIngressLive } from './ingress/context-ingress.ts';
 import { counterpartyAccessChangeChannelIngressLive } from './ingress/counterparty-access-change-ingress.ts';
 import { counterpartyAccessChannelIngressLive } from './ingress/counterparty-access-ingress.ts';
 import { counterpartyAddressBookChannelIngressLive } from './ingress/counterparty-address-book-ingress.ts';
+import { counterpartyPaymentTermsChannelIngressLive } from './ingress/counterparty-payment-terms-ingress.ts';
 import { counterpartyProfileChannelIngressLive } from './ingress/counterparty-profile-ingress.ts';
 import { meChannelIngressLive } from './ingress/me-ingress.ts';
 import { productsChannelIngressLive } from './ingress/products-ingress.ts';
 import { retailAddressBookChannelIngressLive } from './ingress/retail-address-book-ingress.ts';
+import { retailPaymentTermPreferenceChannelIngressLive } from './ingress/retail-payment-term-preference-ingress.ts';
+import { retailPaymentTermsChannelIngressLive } from './ingress/retail-payment-terms-ingress.ts';
 import { retailProfileChannelIngressLive } from './ingress/retail-profile-ingress.ts';
 // </generated-governed-http-handler-imports>
 
@@ -93,10 +96,13 @@ const apiHandlersLive = Layer.mergeAll(
   counterpartyAccessChangeChannelIngressLive,
   counterpartyAccessChannelIngressLive,
   counterpartyAddressBookChannelIngressLive,
+  counterpartyPaymentTermsChannelIngressLive,
   counterpartyProfileChannelIngressLive,
   meChannelIngressLive,
   productsChannelIngressLive,
   retailAddressBookChannelIngressLive,
+  retailPaymentTermPreferenceChannelIngressLive,
+  retailPaymentTermsChannelIngressLive,
   retailProfileChannelIngressLive,
   // </generated-governed-http-handler-layers>
 );

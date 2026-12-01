@@ -26,17 +26,6 @@ const both = ['B2C', 'B2B'] as const;
 const retailOnly = ['B2C'] as const;
 const counterpartyOnly = ['B2B'] as const;
 
-const customerRoute = <
-  const Channels extends ChannelRouteDeclaration['channels'],
-  const Form extends 'customerAction' | 'customerRead',
->(
-  channels: Channels,
-  form: Form,
-  ...capabilities: readonly string[]
-) => ({ channels, form, ownerCalls: [currentApplication, portalSubjects, ...capabilities] as const });
-
-const retailRead = (...capabilities: readonly string[]) => customerRoute(retailOnly, 'customerRead', ...capabilities);
-const retailChange = (slug: string) => customerRoute(retailOnly, 'customerAction', `${customerContext}.${slug}`);
 /** A route whose owner checks the stated profile or Counterparty itself needs no subject read first. */
 const ownerCheckedRoute = <
   const Channels extends ChannelRouteDeclaration['channels'],
@@ -47,8 +36,7 @@ const ownerCheckedRoute = <
   capability: string,
 ) => ({ channels, form, ownerCalls: [currentApplication, capability] as const });
 const retailProfileRead = (capability: string) => ownerCheckedRoute(retailOnly, 'customerRead', capability);
-const retailAddressChange = (slug: string) =>
-  ownerCheckedRoute(retailOnly, 'customerAction', `${customerContext}.${slug}`);
+const retailChange = (slug: string) => ownerCheckedRoute(retailOnly, 'customerAction', `${customerContext}.${slug}`);
 const counterpartyRead = (capability: string) => ownerCheckedRoute(counterpartyOnly, 'customerRead', capability);
 const counterpartyChange = (slug: string) =>
   ownerCheckedRoute(counterpartyOnly, 'customerAction', `${customerContext}.${slug}`);
@@ -57,10 +45,18 @@ const profileRead = `${customerContext}.api.customer-profile-read`;
 const addressList = `${customerContext}.api.saved-address-list`;
 const addressDetail = `${customerContext}.api.saved-address-detail`;
 const addressDefaults = `${customerContext}.api.saved-address-defaults`;
-const paymentTerms = [
-  `${customerContext}.api.customer-payment-term-entitlement-read`,
-  'payment.term-catalog.api.current-payment-terms',
-] as const;
+const paymentTermEntitlements = `${customerContext}.api.customer-payment-term-entitlement-read`;
+const currentPaymentTerms = 'payment.term-catalog.api.current-payment-terms';
+
+/**
+ * The signed-in customer's current payment terms: Customer Context answers which terms the stated profile holds, as the
+ * customer; Payment Term Catalog then names them, as the storefront workload, and is not asked when there are none.
+ */
+const paymentTermsRead = <const Channels extends ChannelRouteDeclaration['channels']>(channels: Channels) => ({
+  channels,
+  form: 'customerRead' as const,
+  ownerCalls: [currentApplication, paymentTermEntitlements, currentPaymentTerms] as const,
+});
 
 const catalogProductPage = 'commerce.catalog.api.customer-product-page';
 const catalogProductDetail = 'commerce.catalog.api.customer-product-detail';
@@ -98,11 +94,11 @@ export const channelRoutes = {
   'counterparty-address-book.set-default-billing': counterpartyChange('set-default-billing-address'),
   'counterparty-address-book.set-default-delivery': counterpartyChange('set-default-delivery-destination'),
   'counterparty-address-book.update': counterpartyChange('update-saved-address'),
+  'counterparty-payment-terms.read': paymentTermsRead(counterpartyOnly),
   'counterparty-profile.address-defaults.read': counterpartyRead(addressDefaults),
   'counterparty-profile.address.list': counterpartyRead(addressList),
   'counterparty-profile.address.read': counterpartyRead(addressDetail),
   'counterparty-profile.read': counterpartyRead(profileRead),
-  'counterparty.payment-terms.read': customerRoute(counterpartyOnly, 'customerRead', ...paymentTerms),
   /** The signed-in customer's subjects: Retail profiles for B2C, Counterparties for B2B, one owner read each. */
   'me.read': {
     channels: both,
@@ -126,18 +122,19 @@ export const channelRoutes = {
     ownerAttempts: 1 + PRODUCT_SCAN_PAGE_BUDGET * productScanPageCalls,
     ownerCalls: [currentApplication, catalogProductPage, productListing],
   },
-  'retail-address-book.add': retailAddressChange('add-saved-address'),
-  'retail-address-book.clear-default-billing': retailAddressChange('clear-default-billing-address'),
-  'retail-address-book.clear-default-delivery': retailAddressChange('clear-default-delivery-destination'),
-  'retail-address-book.remove': retailAddressChange('remove-saved-address'),
-  'retail-address-book.set-default-billing': retailAddressChange('set-default-billing-address'),
-  'retail-address-book.set-default-delivery': retailAddressChange('set-default-delivery-destination'),
-  'retail-address-book.update': retailAddressChange('update-saved-address'),
+  'retail-address-book.add': retailChange('add-saved-address'),
+  'retail-address-book.clear-default-billing': retailChange('clear-default-billing-address'),
+  'retail-address-book.clear-default-delivery': retailChange('clear-default-delivery-destination'),
+  'retail-address-book.remove': retailChange('remove-saved-address'),
+  'retail-address-book.set-default-billing': retailChange('set-default-billing-address'),
+  'retail-address-book.set-default-delivery': retailChange('set-default-delivery-destination'),
+  'retail-address-book.update': retailChange('update-saved-address'),
+  'retail-payment-term-preference.clear': retailChange('change-retail-payment-term-preference'),
+  'retail-payment-term-preference.set': retailChange('change-retail-payment-term-preference'),
+  'retail-payment-terms.read': paymentTermsRead(retailOnly),
   'retail-profile.address-defaults.read': retailProfileRead(addressDefaults),
   'retail-profile.address.list': retailProfileRead(addressList),
   'retail-profile.address.read': retailProfileRead(addressDetail),
-  'retail-profile.payment-term-preference.change': retailChange('change-retail-payment-term-preference'),
-  'retail-profile.payment-terms.read': retailRead(...paymentTerms),
   'retail-profile.read': retailProfileRead(profileRead),
 } as const satisfies Record<string, ChannelRouteDeclaration>;
 

@@ -208,6 +208,8 @@ const uncommittedUnavailableCodes: ReadonlySet<string> = new Set([
   'counterparty_access_unavailable',
   'module_state_check_unavailable',
   'operation_context_unavailable',
+  /** A domain rejection of the preference Action: the owner's transaction rolled back. */
+  'PERSISTENCE_UNAVAILABLE',
 ]);
 
 type OwnerActionProblem =

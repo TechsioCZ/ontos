@@ -15,6 +15,7 @@
     "./context": "./src/context.ts",
     "./route-inventory": "./src/route-inventory.ts",
     "./retail-address": "./src/retail-address.ts",
+    "./payment-term": "./src/payment-term.ts",
     "./retail-profile": "./src/retail-profile.ts",
     "./retail-address-book": "./src/retail-address-book.ts",
     "./me": "./src/me.ts",
@@ -23,7 +24,10 @@
     "./counterparty-address-book": "./src/counterparty-address-book.ts",
     "./counterparty-access": "./src/counterparty-access.ts",
     "./counterparty-access-grant": "./src/counterparty-access-grant.ts",
-    "./counterparty-access-change": "./src/counterparty-access-change.ts"
+    "./counterparty-access-change": "./src/counterparty-access-change.ts",
+    "./retail-payment-terms": "./src/retail-payment-terms.ts",
+    "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
+    "./counterparty-payment-terms": "./src/counterparty-payment-terms.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

@@ -246,6 +246,48 @@ const accessChangeCodes = [
   'ACTION_SERVICE_UNAVAILABLE',
 ] as const satisfies readonly StorefrontProblemCode[];
 
+/** The preference change names no saved record beyond the profile; its owner may answer a conflict or a refusal. */
+const preferenceChangeCodes = [
+  ...customerBoundaryCodes,
+  'ACTION_ALREADY_COMMITTED',
+  'ACTION_APPROVAL_REQUIRED',
+  'ACTION_AUTHENTICATION_REQUIRED',
+  'ACTION_COMMIT_UNCONFIRMED',
+  'ACTION_IDEMPOTENCY_CONFLICT',
+  'ACTION_IDEMPOTENCY_KEY_REQUIRED',
+  'ACTION_INVALID_INPUT',
+  'ACTION_PERMISSION_DENIED',
+  'ACTION_REVISION_CONFLICT',
+  'ACTION_SERVICE_UNAVAILABLE',
+  'CUSTOMER_DATA_NOT_FOUND',
+] as const satisfies readonly StorefrontProblemCode[];
+
+const preferencePermission = `${CUSTOMER_CONTEXT}.retail-payment-term-preference.change; Retail grant retail.settings.payment_term_preference.manage on the bound profile, which is not part of the launch grants`;
+/** The revision, the held terms and the preferred one of one profile. */
+const paymentTermsFields = ['preference', 'profileId', 'revision', 'terms'] as const;
+
+/** One read of a profile's current payment terms: its owner as the customer, then the catalog's names. */
+const paymentTermsRead = <
+  const RouteKey extends string,
+  const Path extends StorefrontRouteInventoryEntry['path'],
+>(entry: {
+  readonly audience: CustomerAudience;
+  readonly path: Path;
+  readonly permission: string;
+  readonly purpose: string;
+  readonly requestFields: readonly string[];
+  readonly responseFields: readonly string[];
+  readonly routeKey: RouteKey;
+}) => {
+  const owned = customerReadRoute({
+    ...entry,
+    errorCodes: customerReadCodes,
+    permission: `${entry.permission}; then the commerce.storefront-client workload admitted by Payment Term Catalog`,
+    read: 'customer-payment-term-entitlement-read',
+  });
+  return { ...owned, ownerOperations: [...owned.ownerOperations, 'payment.term-catalog.api.current-payment-terms'] };
+};
+
 /**
  * The versioned record of every published route (#1414, AC-01): what it is for, who may call it, what it accepts
  * and answers, which owner operations decide it and with which permission, and its public refusals. A route is
@@ -597,6 +639,51 @@ export const storefrontRouteInventory = {
       requestFields: ['counterpartyId', 'grantId', 'permission', 'principalId', 'scope'],
       responseFields: ['grant', 'outcome'],
       routeKey: 'counterparty-access-change.revoke',
+    }),
+    paymentTermsRead({
+      audience: retail,
+      path: '/storefront/v1/retail-profiles/:profileId/payment-terms',
+      permission: `${CUSTOMER_CONTEXT}.customer-payment-term-entitlement.read; Retail grant retail.profile.read on the bound profile`,
+      purpose:
+        'The payment terms the bound Retail profile holds now, the preferred one and the revision a change states. A held term the catalog cannot name makes the whole answer unavailable.',
+      requestFields: ['profileId'],
+      responseFields: [...paymentTermsFields],
+      routeKey: 'retail-payment-terms.read',
+    }),
+    paymentTermsRead({
+      audience: counterparty,
+      path: `${COUNTERPARTY_PROFILE_PATH}/payment-terms`,
+      permission: `${CUSTOMER_CONTEXT}.customer-payment-term-entitlement.read; Counterparty permission counterparty.profile.read on the named Counterparty`,
+      purpose:
+        'The payment terms of a Counterparty’s purchasing profile and the preferred one. No change is published.',
+      requestFields: [...counterpartyAddressFields],
+      responseFields: ['counterpartyId', ...paymentTermsFields],
+      routeKey: 'counterparty-payment-terms.read',
+    }),
+    customerChange({
+      action: 'change-retail-payment-term-preference',
+      audience: retail,
+      errorCodes: preferenceChangeCodes,
+      method: 'PUT',
+      path: '/storefront/v1/retail-profiles/:profileId/payment-term-preference',
+      permission: preferencePermission,
+      purpose:
+        'Prefers one payment term the profile already holds, from the stated instant. It grants no term and changes no definition.',
+      requestFields: ['effectiveFrom', 'expectedRevision', 'paymentTermId', 'profileId'],
+      responseFields: ['changed', 'revision'],
+      routeKey: 'retail-payment-term-preference.set',
+    }),
+    customerChange({
+      action: 'change-retail-payment-term-preference',
+      audience: retail,
+      errorCodes: preferenceChangeCodes,
+      method: 'POST',
+      path: '/storefront/v1/retail-profiles/:profileId/payment-term-preference/removal',
+      permission: preferencePermission,
+      purpose: 'Clears the preference from the stated instant. No held term is ended.',
+      requestFields: ['effectiveAt', 'expectedRevision', 'profileId'],
+      responseFields: ['changed', 'revision'],
+      routeKey: 'retail-payment-term-preference.clear',
     }),
   ],
   version: '1',

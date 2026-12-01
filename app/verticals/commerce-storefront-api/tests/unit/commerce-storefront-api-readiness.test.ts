@@ -80,7 +80,7 @@ it.live('serves readiness and publishes no undeclared or unmounted route', () =>
     expect(readiness.marker.appId).toBe('commerce-storefront-api');
     const unpublished = yield* Effect.all([
       send('/storefront/v1/products', { method: 'POST' }),
-      send('/storefront/v1/retail-profiles/11111111-1111-4111-8111-111111111111/payment-terms'),
+      send('/storefront/v1/retail-profiles/11111111-1111-4111-8111-111111111111/orders'),
       send('/storefront/v1/context', { method: 'POST' }),
       send('/commerce-storefront-api/starter-commerce-storefront-api'),
     ]);

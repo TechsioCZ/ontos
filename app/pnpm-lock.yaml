@@ -2125,6 +2125,9 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
+      '@app/payment-term-catalog-contracts':
+        specifier: workspace:*
+        version: link:../../packages/payment-term-catalog-contracts
       '@app/pricing-contracts':
         specifier: workspace:*
         version: link:../../packages/pricing-contracts

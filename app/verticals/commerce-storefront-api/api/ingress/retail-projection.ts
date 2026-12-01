@@ -39,7 +39,7 @@ export interface AddressBookScope extends RetailChannelScope {
 
 const MODULE_ID = 'commerce.customer-context' as const;
 
-const retailProfileRef = ({ tenantId }: RetailChannelScope, profileId: string) => ({
+export const retailProfileRef = ({ tenantId }: Pick<RetailChannelScope, 'tenantId'>, profileId: string) => ({
   moduleId: MODULE_ID,
   resourceId: profileId,
   resourceType: 'commerce.customer-context.retail-customer-profile' as const,

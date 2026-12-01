@@ -42,7 +42,7 @@ export const counterpartyRef = ({ tenantId }: CounterpartyChannelScope, counterp
   tenantId,
 });
 
-const purchasingProfileRef = ({ tenantId }: CounterpartyChannelScope, profileId: string) => ({
+export const purchasingProfileRef = ({ tenantId }: CounterpartyChannelScope, profileId: string) => ({
   moduleId: 'commerce.customer-context' as const,
   resourceId: profileId,
   resourceType: 'commerce.customer-context.counterparty-purchasing-profile' as const,

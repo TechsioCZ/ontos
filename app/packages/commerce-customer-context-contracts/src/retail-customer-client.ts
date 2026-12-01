@@ -7,10 +7,12 @@ import type { Redacted } from 'effect';
 
 import { CounterpartyAccessActionViewApi, CounterpartyAccessReadApi } from './counterparty-access.ts';
 import { CounterpartyProfileReadApi } from './counterparty-profile.ts';
+import { CustomerPaymentTermsReadApi } from './customer-payment-terms.ts';
 import { PortalAccessSubjectsReadApi } from './portal-access-subjects.ts';
 import { PortalCounterpartySubjectsReadApi } from './portal-counterparty-subjects.ts';
 import { SavedAddressActionViewApi } from './retail-address-changes.ts';
 import { SavedAddressReadApi } from './retail-address-book.ts';
+import { RetailPaymentTermPreferenceActionViewApi } from './retail-payment-term-preference.ts';
 import { RetailProfileReadApi } from './retail-profile.ts';
 
 export interface RetailCustomerClientRequest {
@@ -61,5 +63,17 @@ export const counterpartyAccessReadClient = (request: RetailCustomerClientReques
 export const counterpartyAccessActionClient = (request: RetailCustomerClientRequest, idempotencyKey: string) =>
   makeGovernedEffectBffClient(
     { api: CounterpartyAccessActionViewApi, ...clientConfiguration(request), idempotencyKey },
+    transport(request),
+  );
+
+export const customerPaymentTermsClient = (request: RetailCustomerClientRequest) =>
+  makeGovernedEffectBffClient(
+    { api: CustomerPaymentTermsReadApi, ...clientConfiguration(request) },
+    transport(request),
+  );
+
+export const retailPaymentTermPreferenceActionClient = (request: RetailCustomerClientRequest, idempotencyKey: string) =>
+  makeGovernedEffectBffClient(
+    { api: RetailPaymentTermPreferenceActionViewApi, ...clientConfiguration(request), idempotencyKey },
     transport(request),
   );

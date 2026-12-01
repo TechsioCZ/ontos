@@ -8,6 +8,7 @@
     "./counterparty-access": "./src/counterparty-access.ts",
     "./counterparty-profile": "./src/counterparty-profile.ts",
     "./counterparty-refs": "./src/counterparty-refs.ts",
+    "./customer-payment-terms": "./src/customer-payment-terms.ts",
     "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
     "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",
     "./portal-access-subjects": "./src/portal-access-subjects.ts",
@@ -16,6 +17,7 @@
     "./portal-session/client": "./src/portal-session-client.ts",
     "./retail-address-book": "./src/retail-address-book.ts",
     "./retail-address-changes": "./src/retail-address-changes.ts",
+    "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
     "./retail-profile": "./src/retail-profile.ts",
     "./retail-customer/client": "./src/retail-customer-client.ts"
   },
