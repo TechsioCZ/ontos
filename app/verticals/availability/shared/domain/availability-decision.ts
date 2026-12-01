@@ -62,7 +62,6 @@ export const AvailabilityEvaluationInputSchema = Schema.Struct({
 });
 export type AvailabilityEvaluationInput = typeof AvailabilityEvaluationInputSchema.Type;
 
-export { AvailabilityDecisionReasonSchema } from '@app/availability-contracts/current-availability-values';
 export type AvailabilityDecisionReason = typeof AvailabilityDecisionReasonSchema.Type;
 
 export const AvailabilityEvaluatedDecisionSchema = Schema.Struct({

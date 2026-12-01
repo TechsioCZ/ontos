@@ -757,6 +757,9 @@ importers:
 
   packages/catalog-customer-product-contracts:
     dependencies:
+      '@app/catalog-selection-contracts':
+        specifier: workspace:*
+        version: link:../catalog-selection-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../core-runtime

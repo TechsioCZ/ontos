@@ -14,7 +14,7 @@ import { DateTime, Effect, Predicate, Schema } from 'effect';
 import { OpenApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
 
-import { CustomerChangeCommitApi } from '../../shared/apis/customer-change-commit.ts';
+import { CustomerChangeCommitApi, customerChangeCommitOperation } from '../../shared/apis/customer-change-commit.ts';
 import { customerChangeCommitRead } from '../../src/api/customer-change-commit.read.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 
@@ -177,5 +177,17 @@ describe('customer change commit Read', () => {
         expect(snapshot.evidenceWrites).toBe(1);
       }),
     );
+  });
+});
+
+it('publishes customer-change-commit as a typed Core SDK operation on the route it serves', () => {
+  expect(customerChangeCommitOperation).toMatchObject({
+    kind: 'read',
+    provider: {
+      entrypointKey: 'commerce.customer-context.api.customer-change-commit',
+      moduleId: 'commerce.customer-context',
+      schemaVersion: '1',
+    },
+    route: { path: '/reads/customer-change-commit' },
   });
 });

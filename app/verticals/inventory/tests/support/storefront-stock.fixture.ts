@@ -42,7 +42,7 @@ export interface StockedVariant {
   readonly variantId: string;
 }
 
-export interface SeededStock {
+interface SeededStock {
   readonly configurationId: string;
   readonly positionIds: readonly (readonly string[])[];
 }

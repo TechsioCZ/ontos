@@ -26,6 +26,8 @@ import {
   storefrontPurchasingContextAuthority,
 } from '../../src/services/storefront-purchasing-context.service.ts';
 import type { PurchasingContextRightsServices } from '../../src/services/storefront-purchasing-context.service.ts';
+import { storefrontPurchasingContextOperation } from '../../shared/apis/storefront-purchasing-context.ts';
+import { customerPurchasingContextOperation } from '../../shared/apis/customer-purchasing-context.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -358,5 +360,29 @@ describe('Market admission of a signed-in customer’s display context', () => {
         asked,
       ),
     ).toBe(false);
+  });
+});
+
+it('publishes storefront-purchasing-context as a typed Core SDK operation on the route it serves', () => {
+  expect(storefrontPurchasingContextOperation).toMatchObject({
+    kind: 'read',
+    provider: {
+      entrypointKey: 'commerce.customer-context.api.storefront-purchasing-context',
+      moduleId: 'commerce.customer-context',
+      schemaVersion: '1',
+    },
+    route: { path: '/reads/storefront-purchasing-context' },
+  });
+});
+
+it('publishes customer-purchasing-context as a typed Core SDK operation on the route it serves', () => {
+  expect(customerPurchasingContextOperation).toMatchObject({
+    kind: 'read',
+    provider: {
+      entrypointKey: 'commerce.customer-context.api.customer-purchasing-context',
+      moduleId: 'commerce.customer-context',
+      schemaVersion: '1',
+    },
+    route: { path: '/reads/customer-purchasing-context' },
   });
 });

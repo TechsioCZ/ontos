@@ -8,7 +8,7 @@ import { DateTime, Effect, Predicate } from 'effect';
 import { OpenApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
 
-import { OwnChangeCommitApi } from '../../shared/apis/own-change-commit.ts';
+import { OwnChangeCommitApi, ownChangeCommitOperation } from '../../shared/apis/own-change-commit.ts';
 import { ownChangeCommitRead } from '../../src/api/own-change-commit.read.ts';
 import { privacyRegistration } from '../../vertical.registration.ts';
 
@@ -122,5 +122,13 @@ describe('own change commit Read', () => {
         expect(denied.snapshot.evidenceWrites).toBe(1);
       }),
     );
+  });
+});
+
+it('publishes own-change-commit as a typed Core SDK operation on the route it serves', () => {
+  expect(ownChangeCommitOperation).toMatchObject({
+    kind: 'read',
+    provider: { entrypointKey: 'privacy.core.api.own-change-commit', moduleId: 'privacy.core', schemaVersion: '1' },
+    route: { path: '/reads/own-change-commit' },
   });
 });

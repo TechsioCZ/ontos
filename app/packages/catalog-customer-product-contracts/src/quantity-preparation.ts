@@ -1,8 +1,9 @@
 /**
  * The consumer view of `commerce.catalog.api.quantity-preparation` for one display price (ADR-0035): the edge states
  * the exact Variant and quantity, and hands Catalog's answer to Pricing without reading its facts into a public
- * answer. Pricing's own contract decodes it. The owner's request and response schemas conform to these.
+ * answer. Pricing's own contract narrows it. The owner's request and response schemas conform to these.
  */
+import { CatalogQuantityHandoffSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
@@ -28,26 +29,8 @@ export const QuantityPreparationViewRequestSchema = Schema.Struct({
 });
 export type QuantityPreparationViewRequest = typeof QuantityPreparationViewRequestSchema.Type;
 
-/**
- * Catalog's quantity handoff with every field it states, as it stands. Only Pricing reads the facts: its request
- * contract decodes them, and refuses a handoff that is not `READY` and complete.
- */
-export const QuantityPreparationViewResponseSchema = Schema.Struct({
-  completeness: Schema.optionalKey(Schema.Json),
-  divisible: Schema.optionalKey(Schema.Json),
-  equivalentSelectionKey: Schema.optionalKey(Schema.Json),
-  evidence: Schema.optionalKey(Schema.Json),
-  hierarchyRevision: Schema.optionalKey(Schema.Json),
-  ownerRevision: Schema.optionalKey(Schema.Json),
-  packageContent: Schema.optionalKey(Schema.Json),
-  packageRevision: Schema.optionalKey(Schema.Json),
-  quantity: Schema.optionalKey(Schema.Json),
-  quantityBasis: Schema.optionalKey(Schema.Json),
-  reason: Schema.optionalKey(Schema.Json),
-  selection: Schema.optionalKey(Schema.Json),
-  status: Schema.Literals(['READY', 'INVALID', 'UNVERIFIABLE', 'STALE']),
-  unitRef: Schema.optionalKey(Schema.Json),
-});
+/** Catalog's own quantity handoff. A request contract decides what it prices; the edge only relays it. */
+export const QuantityPreparationViewResponseSchema = CatalogQuantityHandoffSchema;
 
 const problems = [
   makeProblemDetailsSchema('QuantityPreparationInvalidProblem', 400),
