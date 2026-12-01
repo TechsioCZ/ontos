@@ -258,7 +258,12 @@ describe('Commerce Storefront safe telemetry', () => {
       );
       expect(failure).toMatchObject({ code: 'INTERNAL_ERROR', correlationId: 'support-42', status: 500 });
       expect(logs.entries.map(({ annotations }) => annotations)).toEqual([
-        { correlationId: 'support-42', reasons: ['Die'], routeKey: 'me.read' },
+        {
+          correlationId: 'support-42',
+          reasons: ['Die'],
+          routeKey: 'me.read',
+          traceId: expect.stringMatching(/^[0-9a-f]{32}$/u),
+        },
       ]);
       expect(JSON.stringify([failure, logs.entries])).not.toContain('token-secret');
     }),

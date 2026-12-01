@@ -48,12 +48,21 @@ export const resolveChannelRequestIdentity = Effect.fn('ChannelCorrelation.resol
     : ChannelRequestIdentity.of({ correlationId });
 });
 
-/** Annotates the logs of one request with its correlation; no other module adds identity to a log. */
+/** A W3C trace identifier. A span may continue another propagation format, whose identifier is free caller text. */
+const isTraceId = Schema.is(Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/u)));
+
+/**
+ * Annotates the logs of one request with its correlation and the trace of its span; no other module adds identity to
+ * a log.
+ */
 export const annotateWithRequestIdentity = <Value, Failure, Requirements>(
   effect: Effect.Effect<Value, Failure, Requirements>,
 ) =>
-  ChannelRequestIdentity.pipe(
-    Effect.flatMap((identity) => Effect.annotateLogs(effect, 'correlationId', identity.correlationId)),
+  Effect.all([ChannelRequestIdentity, Effect.option(Effect.currentSpan)], { concurrency: 1 }).pipe(
+    Effect.flatMap(([{ correlationId }, span]) => {
+      const traceId = Option.getOrUndefined(span)?.traceId;
+      return Effect.annotateLogs(effect, isTraceId(traceId) ? { correlationId, traceId } : { correlationId });
+    }),
   );
 
 /** The only inbound facts that travel on to Shell and owners; neither grants anything. */

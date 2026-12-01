@@ -63,7 +63,7 @@ import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } 
 import { ChannelClientSlots, clientInFlightLimit } from './channel-concurrency.ts';
 import { ChannelRouteLimitsSchema, channelRouteKeys, channelRoutes } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
-import { recordChannelRequest } from './channel-telemetry.ts';
+import { answeredOutcome, recordChannelRequest } from './channel-telemetry.ts';
 import type { ChannelRequestRecord } from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
 import type { VerifiedCustomerSession } from './customer-session.ts';
@@ -90,6 +90,23 @@ interface RouteDeclaration<Key extends ChannelRouteKey> {
   readonly routeKey: Key;
 }
 
+type Outcome = Pick<ChannelRequestRecord, 'invocationId' | 'noticeCodes' | 'outcomeCode' | 'status'>;
+
+/** Where a handler leaves what its successful answer states, for the boundary to record. */
+class ChannelAnswered extends Context.Service<ChannelAnswered, Ref.Ref<Outcome>>()(
+  '@app/commerce-storefront-api/api/ingress/channel-gateway/ChannelAnswered',
+) {}
+
+const noteAnswer = <Answer>(answer: Answer) =>
+  Effect.serviceOption(ChannelAnswered).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: (answered) => Ref.set(answered, answeredOutcome(answer)),
+      }),
+    ),
+  );
+
 /**
  * A public read: no customer session and no Action. The declaration names the route and exactly the Channels the
  * route table admits, so a handler cannot be published without them.
@@ -105,6 +122,7 @@ export const publicRead =
   (request: Request) =>
     StorefrontChannelRequest.pipe(
       Effect.flatMap((channel) => load(request, channel)),
+      Effect.tap(noteAnswer),
       Effect.withSpan('ChannelIngress.publicRead', { attributes: { routeKey: declaration.routeKey } }),
     );
 
@@ -124,6 +142,7 @@ export const customerRead =
           ? channel.refuse({ code: 'CUSTOMER_SESSION_REQUIRED' })
           : load(request, { ...channel, customer: channel.customer }),
       ),
+      Effect.tap(noteAnswer),
       Effect.withSpan('ChannelIngress.customerRead', { attributes: { routeKey: declaration.routeKey } }),
     );
 
@@ -143,6 +162,7 @@ export const customerAction =
           ? channel.refuse({ code: 'ACTION_AUTHENTICATION_REQUIRED' })
           : change(request, { ...channel, change: channel.change, customer: channel.customer }),
       ),
+      Effect.tap(noteAnswer),
       Effect.withSpan('ChannelIngress.customerAction', { attributes: { routeKey: declaration.routeKey } }),
     );
 
@@ -430,8 +450,6 @@ const addResponseHeader = (name: string, value: string) =>
 
 const isStorefrontProblem = Schema.is(StorefrontProblemSchema);
 
-type Outcome = Pick<ChannelRequestRecord, 'invocationId' | 'outcomeCode' | 'status'>;
-
 const outcomeOf = (problem: StorefrontProblem): Outcome => {
   const outcome = { outcomeCode: problem.code, status: problem.status };
   return 'invocationId' in problem && problem.invocationId !== undefined
@@ -544,6 +562,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const fail: Refuse = (cause) =>
     makeStorefrontProblem(cause, correlationId).pipe(Effect.flatMap((problem) => Effect.fail(problem)));
   const facts = yield* Ref.make<RequestFacts>({ actorKind: 'application' });
+  const answered = yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 });
 
   const admitted = Effect.gen(function* admitAndAnswer() {
     if (routeKey === undefined) {
@@ -591,7 +610,9 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       );
       return yield* operation.pipe(
         Effect.provideContext(
-          Context.make(StorefrontChannelRequest, StorefrontChannelRequest.of({ ...application, ...customer })),
+          Context.make(StorefrontChannelRequest, StorefrontChannelRequest.of({ ...application, ...customer })).pipe(
+            Context.add(ChannelAnswered, answered),
+          ),
         ),
         Effect.catch((error): Effect.Effect<never, StorefrontProblem | Types.unhandled> =>
           HttpApiError.HttpApiSchemaError.is(error) ? fail({ code: 'REQUEST_INVALID' }) : Effect.fail(error),
@@ -637,7 +658,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
 
   return yield* admitted.pipe(
     sanitizeChannelDefect(routeKey ?? 'unmatched'),
-    Effect.tap(() => recorded({ outcomeCode: 'SUCCESS', status: 200 })),
+    Effect.tap(() => Ref.get(answered).pipe(Effect.flatMap(recorded))),
     Effect.tapError((failure) => answeredProblem(failure, recorded)),
     Effect.provideContext(
       Context.merge(propagation, Context.add(channelHeaderRedaction, ChannelRequestIdentity, identity)),

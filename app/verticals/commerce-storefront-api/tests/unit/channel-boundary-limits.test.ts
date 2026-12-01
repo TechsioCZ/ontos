@@ -13,7 +13,7 @@ import { CurrentStorefrontApplicationRequestSchema } from '@app/storefront-regis
 import { EXTERNAL_GATEWAY_ASSERTION_VERSION, STOREFRONT_ACCESS_TOKEN_USE } from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
-import { Clock, ConfigProvider, Context, Deferred, Effect, Fiber, Layer, Queue, Schema, Struct } from 'effect';
+import { Clock, ConfigProvider, Context, Deferred, Effect, Fiber, Layer, Logger, Queue, Schema, Struct } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient, HttpRouter, HttpServer, HttpServerRequest } from 'effect/http';
@@ -22,7 +22,7 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
-import { storefrontChannelBoundaryLive } from '../../api/ingress/channel-gateway.ts';
+import { publicRead, storefrontChannelBoundaryLive } from '../../api/ingress/channel-gateway.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
@@ -38,11 +38,11 @@ const frozenMillis = 1_700_000_000_000;
 const deadlineMillis = 5000;
 const maxBodyBytes = 8;
 const maxOwnerAttempts = 3;
-const probeText = Schema.String;
+const probeAnswer = Schema.Unknown;
 
 const probeGroup = <const Name extends 'context' | 'me'>(name: Name) =>
   HttpApiGroup.make(name)
-    .add(HttpApiEndpoint.post('read', `/${name}`, { success: probeText }))
+    .add(HttpApiEndpoint.post('read', `/${name}`, { success: probeAnswer }))
     .middleware(StorefrontChannelBoundary);
 const probeApi = HttpApi.make('ChannelBoundaryProbe').add(probeGroup('context')).add(probeGroup('me'));
 
@@ -164,6 +164,8 @@ interface EdgeOptions {
   readonly environment?: Readonly<Record<string, string>>;
   readonly handle?: Handle;
   readonly moduleState?: 'active' | 'deprecated' | 'read_only';
+  /** What the `context` route answers as the published public read, in place of `handle`. */
+  readonly published?: () => Effect.Effect<unknown>;
   /** With the platform's request logger, which, as in the runtime, brings its server span. */
   readonly serverSpan?: boolean;
 }
@@ -260,15 +262,21 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
   environment = {},
   handle = () => Effect.succeed('served'),
   moduleState = 'active',
+  published,
   serverSpan = false,
 }: EdgeOptions = {}) {
   yield* TestClock.setTime(frozenMillis);
   const { hostLive, owners, stateReads, token } = yield* makeWorld(moduleState);
   const clock = yield* Clock.Clock;
   const groupsLive = Layer.mergeAll(
-    HttpApiBuilder.group(probeApi, 'context', (handlers) => handlers.handle('read', answer(handle))).pipe(
-      Layer.provide(storefrontChannelBoundaryLive(entrypoint('context', access))),
-    ),
+    HttpApiBuilder.group(probeApi, 'context', (handlers) =>
+      handlers.handle(
+        'read',
+        published === undefined
+          ? answer(handle)
+          : publicRead({ channels: ['B2C', 'B2B'], routeKey: 'context.read' }, published),
+      ),
+    ).pipe(Layer.provide(storefrontChannelBoundaryLive(entrypoint('context', access)))),
     HttpApiBuilder.group(probeApi, 'me', (handlers) => handlers.handle('read', answer(handle))).pipe(
       Layer.provide(storefrontChannelBoundaryLive(entrypoint('me', access))),
     ),
@@ -292,9 +300,17 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
       }),
   );
 
+  /** Every log entry the edge writes while it answers. */
+  const logs: ReturnType<typeof Logger.formatStructured.log>[] = [];
+  const capture = Logger.make((options) => {
+    logs.push(Logger.formatStructured.log(options));
+  });
   const requestContext = Context.merge(
     yield* Layer.build(owners.transport),
-    Context.make(Clock.Clock, clock).pipe(Context.add(ConfigProvider.ConfigProvider, environmentOf(environment))),
+    Context.make(Clock.Clock, clock).pipe(
+      Context.add(ConfigProvider.ConfigProvider, environmentOf(environment)),
+      Context.add(Logger.CurrentLoggers, new Set([capture])),
+    ),
   );
 
   interface Sent {
@@ -338,7 +354,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
     return pending;
   });
 
-  return { get, occupy, owners, send, stateReads, token };
+  return { get, logs, occupy, owners, send, stateReads, token };
 });
 
 const limitVariable = 'ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT';
@@ -684,6 +700,74 @@ describe('Commerce Storefront module access class', () => {
     Effect.gen(function* activeWrite() {
       const edge = yield* makeEdge({ access: 'write' });
       expect((yield* edge.get(shopA)).status).toBe(200);
+    }),
+  );
+});
+
+const annotationsOf = (logs: ReturnType<typeof Logger.formatStructured.log>[], message: string) =>
+  logs.filter((entry) => entry.message === message).map(({ annotations }) => annotations);
+
+describe('Commerce Storefront request record', () => {
+  const missingTranslation = [{ code: 'PRODUCT_TRANSLATION_MISSING' }];
+
+  it.effect.each([
+    ['a Product notice', { notices: missingTranslation }, { noticeCodes: ['PRODUCT_TRANSLATION_MISSING'] }],
+    [
+      'notices of several list items, each code once',
+      { items: [{ notices: [] }, { notices: missingTranslation }, { notices: missingTranslation }] },
+      { noticeCodes: ['PRODUCT_TRANSLATION_MISSING'] },
+    ],
+    ['an unavailable section', { completeness: 'PARTIAL', unavailableSections: ['addresses'] }, {}],
+  ] as const)('records an answer with %s as partial, not as a success', ([, answered, stated]) =>
+    Effect.gen(function* partial() {
+      const edge = yield* makeEdge({ published: () => Effect.succeed(answered) });
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      expect(record).toMatchObject({ ...stated, outcomeClass: 'partial', outcomeCode: 'PARTIAL', status: 200 });
+      expect(record?.['noticeCodes']).toEqual('noticeCodes' in stated ? stated.noticeCodes : undefined);
+    }),
+  );
+
+  it.effect.each([
+    ['no notice', { items: [{ notices: [] }], notices: [] }],
+    ['every section', { completeness: 'FULL' }],
+    ['no such facts', 'served'],
+  ] as const)('records a complete answer with %s as a success', ([, answered]) =>
+    Effect.gen(function* complete() {
+      const edge = yield* makeEdge({ published: () => Effect.succeed(answered) });
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      const [record] = annotationsOf(edge.logs, 'Commerce storefront request');
+      expect(record).toMatchObject({ outcomeClass: 'success', outcomeCode: 'SUCCESS' });
+      expect(record?.['noticeCodes']).toBeUndefined();
+    }),
+  );
+});
+
+describe('Commerce Storefront edge diagnostics', () => {
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const headers = { traceparent: `00-${traceId}-00f067aa0ba902b7-01`, 'x-correlation-id': 'support-42' };
+
+  it.effect('logs a defect under its correlation and trace identifiers, never what it held', () =>
+    Effect.gen(function* tracedDefect() {
+      const edge = yield* makeEdge({ handle: () => Effect.die('person-secret'), serverSpan: true });
+      expect((yield* edge.get(shopA, { headers })).status).toBe(500);
+      expect(annotationsOf(edge.logs, 'Unexpected Commerce storefront defect')).toEqual([
+        { correlationId: 'support-42', reasons: ['Die'], routeKey: 'context.read', traceId },
+      ]);
+      expect(JSON.stringify(edge.logs)).not.toContain('person-secret');
+    }),
+  );
+
+  it.effect('logs a client over its limit under its correlation and trace identifiers', () =>
+    Effect.gen(function* tracedLimit() {
+      const edge = yield* edgeWithLimit(1, { serverSpan: true });
+      const [held] = yield* edge.occupy(shopA, 1);
+      expect(yield* edge.get(shopA, { headers })).toMatchObject(saturated);
+      expect(annotationsOf(edge.logs, 'Commerce storefront client limit reached')).toEqual([
+        { correlationId: 'support-42', traceId },
+      ]);
+      edge.owners.release();
+      yield* held ?? Effect.void;
     }),
   );
 });

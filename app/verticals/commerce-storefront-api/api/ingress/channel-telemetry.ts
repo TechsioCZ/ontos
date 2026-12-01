@@ -5,7 +5,7 @@ import {
   storefrontProblemCatalogue,
 } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontProblemCode } from '@app/commerce-storefront-api-contracts';
-import { Effect, Schema, Struct } from 'effect';
+import { Effect, Option, Schema, Struct } from 'effect';
 
 import { channelRouteKeys } from './channel-routes.ts';
 
@@ -71,6 +71,8 @@ const invocationId = identifier.pipe(Schema.brand('ActionInvocationId'), Schema.
 const storefrontAppId = identifier.pipe(Schema.brand('StorefrontAppId'), Schema.decodeTo(Schema.String));
 const tenantId = identifier.pipe(Schema.brand('TenantId'), Schema.decodeTo(Schema.String));
 
+const noticeCode = Schema.Literals(Struct.keys(storefrontNoticeCatalogue));
+
 /**
  * Other owners admit identifiers this log line does not, such as a client binding's Storefront name. Such a value is
  * left out by itself, so the request is still recorded.
@@ -91,9 +93,7 @@ const ChannelRequestRecordSchema = Schema.Struct({
   correlationId: StorefrontCorrelationIdSchema,
   invocationId: omittedWhenUnusable(invocationId),
   latencyMillis: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
-  noticeCodes: Schema.optionalKey(
-    Schema.Array(Schema.Literals(Struct.keys(storefrontNoticeCatalogue))).check(Schema.isMaxLength(10)),
-  ),
+  noticeCodes: Schema.optionalKey(Schema.Array(noticeCode).check(Schema.isMaxLength(10))),
   outcomeCode: Schema.Literals([...Struct.keys(storefrontProblemCatalogue), 'PARTIAL', 'PROPOSAL_ACCEPTED', 'SUCCESS']),
   ownerCapability: omittedWhenUnusable(identifier),
   routeKey: Schema.Literals([...channelRouteKeys, 'unmatched']),
@@ -102,6 +102,29 @@ const ChannelRequestRecordSchema = Schema.Struct({
   tenantId: omittedWhenUnusable(tenantId),
 });
 export type ChannelRequestRecord = typeof ChannelRequestRecordSchema.Type;
+
+const noticed = { notices: Schema.optionalKey(Schema.Array(Schema.Struct({ code: noticeCode }))) };
+
+/** What a successful answer states it could not resolve: notices of its resources, or an unavailable section. */
+const decodeAnswerGaps = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...noticed,
+    completeness: Schema.optionalKey(Schema.String),
+    items: Schema.optionalKey(Schema.Array(Schema.Struct(noticed))),
+  }),
+);
+
+/** The outcome of a request that was answered successfully: an answer that states a gap is partial, not a success. */
+export const answeredOutcome = <Answer>(
+  answer: Answer,
+): Pick<ChannelRequestRecord, 'noticeCodes' | 'outcomeCode' | 'status'> => {
+  const gaps = Option.getOrUndefined(decodeAnswerGaps(answer));
+  const notices = [gaps, ...(gaps?.items ?? [])].flatMap((resource) => resource?.notices ?? []);
+  if (notices.length > 0) {
+    return { noticeCodes: [...new Set(notices.map(({ code }) => code))], outcomeCode: 'PARTIAL', status: 200 };
+  }
+  return { outcomeCode: gaps?.completeness === 'PARTIAL' ? 'PARTIAL' : 'SUCCESS', status: 200 };
+};
 
 /** Writes through the existing Effect logger. An unusable record never changes the request result. */
 export const recordChannelRequest = (record: ChannelRequestRecord): Effect.Effect<void> =>
