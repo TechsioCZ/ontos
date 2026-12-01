@@ -395,8 +395,10 @@ Repeating either command changes nothing. Each run that changes something adds o
 row (`core.identity.storefront-client-workloads.registered` or `.revoked`) with the operator, the
 reason, the database login and the binding IDs.
 
-Stage and local development also declare the bindings in their installers (the `workloads` entry of
-the stage accounts file).
+The local development seed also binds its own `service` client. Do not declare these workloads in
+the stage accounts file: its `workloads` entry binds only that file's account Principals, which are
+`human`. Such a binding makes no working client, turns the account's API keys token-only, and
+`revoke` refuses it. Use this command in stage too.
 
 ## Verify
 
