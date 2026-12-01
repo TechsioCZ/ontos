@@ -210,12 +210,14 @@ const resolutionEvidenceFields = {
   requestedAt: ProfileInstantSchema,
 } as const;
 
+const PurchaseCurrencySourceSchema = Schema.Literals(['EXPLICIT_CHOICE', 'POLICY_DEFAULT']);
+
 export const PurchaseCurrencyResolvedSchema = Schema.TaggedStruct('PURCHASE_CURRENCY_RESOLVED', {
   currencyCode: CurrencyCodeSchema,
   evidence: Schema.Struct({
     ...resolutionEvidenceFields,
   }),
-  source: Schema.Literals(['EXPLICIT_CHOICE', 'POLICY_DEFAULT']),
+  source: PurchaseCurrencySourceSchema,
 });
 type PurchaseCurrencyResolved = typeof PurchaseCurrencyResolvedSchema.Type;
 
@@ -263,7 +265,7 @@ export interface PurchaseCurrencyCurrentFacts {
 const supported = (
   code: CurrencyCode,
   policy: CurrencyPolicyDecision,
-  pricing: PricingCurrencySupport,
+  pricing: Pick<PricingCurrencySupport, 'supportedCurrencies'>,
 ): 'POLICY_UNSUPPORTED' | 'PRICING_UNSUPPORTED' | 'SUPPORTED' => {
   if (!policy.allowedCurrencies.includes(code)) {
     return 'POLICY_UNSUPPORTED';
@@ -290,8 +292,25 @@ const resolved = (
   source,
 });
 
-export const resolvePurchaseCurrency = (input: PurchaseCurrencyResolutionInput): PurchaseCurrencyResolutionOutcome => {
-  const { policy, pricing, request } = input;
+export const PurchaseCurrencySelectedSchema = Schema.TaggedStruct('PURCHASE_CURRENCY_SELECTED', {
+  currencyCode: CurrencyCodeSchema,
+  source: PurchaseCurrencySourceSchema,
+});
+export type PurchaseCurrencySelection = typeof PurchaseCurrencySelectedSchema.Type | PurchaseCurrencyResolutionFailure;
+
+/**
+ * The precedence of Purchase Currency Resolution over the Current policy and Pricing support alone. It needs no Cart:
+ * a display price before one exists resolves its currency here too (ADR-0035).
+ */
+export const selectPurchaseCurrency = ({
+  explicitChoice,
+  policy,
+  pricing,
+}: {
+  readonly explicitChoice?: CurrencyCode | undefined;
+  readonly policy: CurrencyPolicyDecision;
+  readonly pricing: Pick<PricingCurrencySupport, 'supportedCurrencies'>;
+}): PurchaseCurrencySelection => {
   if (
     new Set(policy.allowedCurrencies).size !== policy.allowedCurrencies.length ||
     new Set(pricing.supportedCurrencies).size !== pricing.supportedCurrencies.length ||
@@ -303,24 +322,26 @@ export const resolvePurchaseCurrency = (input: PurchaseCurrencyResolutionInput):
     });
   }
 
-  if (request.explicitChoice !== undefined) {
-    const support = supported(request.explicitChoice, policy, pricing);
+  if (explicitChoice !== undefined) {
+    const support = supported(explicitChoice, policy, pricing);
     return support === 'SUPPORTED'
-      ? resolved(input, request.explicitChoice, 'EXPLICIT_CHOICE')
-      : ExplicitPurchaseCurrencyChoiceInvalid.make({
-          currencyCode: request.explicitChoice,
-          reason: support,
-        });
+      ? PurchaseCurrencySelectedSchema.make({ currencyCode: explicitChoice, source: 'EXPLICIT_CHOICE' })
+      : ExplicitPurchaseCurrencyChoiceInvalid.make({ currencyCode: explicitChoice, reason: support });
   }
 
-  if (policy.defaultCurrency !== null) {
-    const support = supported(policy.defaultCurrency, policy, pricing);
-    if (support === 'SUPPORTED') {
-      return resolved(input, policy.defaultCurrency, 'POLICY_DEFAULT');
-    }
+  if (policy.defaultCurrency !== null && supported(policy.defaultCurrency, policy, pricing) === 'SUPPORTED') {
+    return PurchaseCurrencySelectedSchema.make({ currencyCode: policy.defaultCurrency, source: 'POLICY_DEFAULT' });
   }
 
   return NoUsablePurchaseCurrency.make({
     reason: 'No explicit choice or valid unambiguous policy default exists',
   });
+};
+
+export const resolvePurchaseCurrency = (input: PurchaseCurrencyResolutionInput): PurchaseCurrencyResolutionOutcome => {
+  const { policy, pricing, request } = input;
+  const selection = selectPurchaseCurrency({ explicitChoice: request.explicitChoice, policy, pricing });
+  return Schema.is(PurchaseCurrencySelectedSchema)(selection)
+    ? resolved(input, selection.currencyCode, selection.source)
+    : selection;
 };

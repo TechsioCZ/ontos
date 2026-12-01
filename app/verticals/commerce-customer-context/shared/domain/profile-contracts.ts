@@ -228,6 +228,7 @@ export const RETAIL_PORTAL_PERMISSION_CATALOG = [
       'commerce.customer-context.api.customer-price-group-resolution',
       'commerce.customer-context.api.customer-profile-read',
       'commerce.customer-context.api.customer-profile-trading-gate',
+      'commerce.customer-context.api.customer-purchasing-context',
       'commerce.customer-context.api.market-subject-restrictions-current',
       'commerce.customer-context.api.payment-terms-resolution',
       'commerce.customer-context.api.portal-access-subjects',

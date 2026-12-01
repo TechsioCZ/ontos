@@ -74,6 +74,7 @@ import { CustomerProfileSourceApi } from './apis/customer-profile-source.ts';
 import { CustomerProfileSourcePageApi } from './apis/customer-profile-source-page.ts';
 import { CustomerProfileSourcePartiesApi } from './apis/customer-profile-source-parties.ts';
 import { CustomerProfileTradingGateApi } from './apis/customer-profile-trading-gate.ts';
+import { CustomerPurchasingContextApi } from './apis/customer-purchasing-context.ts';
 import { CustomerRecordVisibilityApi } from './apis/customer-record-visibility.ts';
 import { CustomerSourceRouteApi } from './apis/customer-source-route.ts';
 import { DecidePurchaseApprovalRequestActionApi } from './apis/decide-purchase-approval-request-action.ts';
@@ -118,6 +119,7 @@ import { PurchaseCurrencyResolutionApi } from './apis/purchase-currency-resoluti
 import { PurchaseLimitEvaluationApi } from './apis/purchase-limit-evaluation.ts';
 import { PurchaseLimitPolicyReadApi } from './apis/purchase-limit-policy-read.ts';
 import { PurchaseProposalBasisApi } from './apis/purchase-proposal-basis.ts';
+import { PurchasingContextResolutionApi } from './apis/purchasing-context-resolution.ts';
 import { ReactivateCustomerGroupActionApi } from './apis/reactivate-customer-group-action.ts';
 import { ReactivateCustomerProfileActionApi } from './apis/reactivate-customer-profile-action.ts';
 import { RecordAddressBookReconciliationDecisionActionApi } from './apis/record-address-book-reconciliation-decision-action.ts';
@@ -160,6 +162,7 @@ import { SetDefaultBillingAddressActionApi } from './apis/set-default-billing-ad
 import { SetDefaultDeliveryDestinationActionApi } from './apis/set-default-delivery-destination-action.ts';
 import { SourceProfileSubjectApi } from './apis/source-profile-subject.ts';
 import { StartPortalEnrollmentActionApi } from './apis/start-portal-enrollment-action.ts';
+import { StorefrontPurchasingContextApi } from './apis/storefront-purchasing-context.ts';
 import { SubmitPurchaseApprovalRequestActionApi } from './apis/submit-purchase-approval-request-action.ts';
 import { SuspendCustomerProfileActionApi } from './apis/suspend-customer-profile-action.ts';
 import { TerminatePortalEnrollmentActionApi } from './apis/terminate-portal-enrollment-action.ts';
@@ -264,6 +267,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CustomerPriceGroupAssignmentReadApi
   | typeof CustomerPriceGroupAssignmentReceiptApi
   | typeof CustomerPriceGroupResolutionApi
+  | typeof CustomerPurchasingContextApi
   | typeof CustomerProfileIcoApi
   | typeof CustomerProfileIcoMigrationApi
   | typeof CustomerProfileReadApi
@@ -310,6 +314,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof PrivacyMeasureExecutionApi
   | typeof ProfileReconciliationReadApi
   | typeof PurchaseCurrencyPolicyCurrentApi
+  | typeof PurchasingContextResolutionApi
   | typeof PurchaseCurrencyResolutionApi
   | typeof PurchaseLimitEvaluationApi
   | typeof PurchaseLimitPolicyReadApi
@@ -355,6 +360,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof SetDefaultBillingAddressActionApi
   | typeof SetDefaultDeliveryDestinationActionApi
   | typeof StartPortalEnrollmentActionApi
+  | typeof StorefrontPurchasingContextApi
   | typeof SubmitPurchaseApprovalRequestActionApi
   | typeof SuspendCustomerProfileActionApi
   | typeof TerminatePortalEnrollmentActionApi
@@ -435,6 +441,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(CustomerProfileSourcePageApi)
   .addHttpApi(CustomerProfileSourcePartiesApi)
   .addHttpApi(CustomerProfileTradingGateApi)
+  .addHttpApi(CustomerPurchasingContextApi)
   .addHttpApi(CustomerRecordVisibilityApi)
   .addHttpApi(CustomerSourceRouteApi)
   .addHttpApi(DecidePurchaseApprovalRequestActionApi)
@@ -479,6 +486,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(PurchaseLimitEvaluationApi)
   .addHttpApi(PurchaseLimitPolicyReadApi)
   .addHttpApi(PurchaseProposalBasisApi)
+  .addHttpApi(PurchasingContextResolutionApi)
   .addHttpApi(ReactivateCustomerGroupActionApi)
   .addHttpApi(ReactivateCustomerProfileActionApi)
   .addHttpApi(RecordAddressBookReconciliationDecisionActionApi)
@@ -521,6 +529,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(SetDefaultDeliveryDestinationActionApi)
   .addHttpApi(SourceProfileSubjectApi)
   .addHttpApi(StartPortalEnrollmentActionApi)
+  .addHttpApi(StorefrontPurchasingContextApi)
   .addHttpApi(SubmitPurchaseApprovalRequestActionApi)
   .addHttpApi(SuspendCustomerProfileActionApi)
   .addHttpApi(TerminatePortalEnrollmentActionApi)

@@ -67,6 +67,7 @@ import { customerProfileSourcePageRead } from './src/api/customer-profile-source
 import { customerProfileSourcePartiesRead } from './src/api/customer-profile-source-parties.read.ts';
 import { customerProfileSourceRead } from './src/api/customer-profile-source.read.ts';
 import { customerProfileTradingGateRead } from './src/api/customer-profile-trading-gate.read.ts';
+import { customerPurchasingContextRead } from './src/api/customer-purchasing-context.read.ts';
 import { customerRecordVisibilityRead } from './src/api/customer-record-visibility.read.ts';
 import { customerSourceRouteRead } from './src/api/customer-source-route.read.ts';
 import { decidePurchaseApprovalRequestAction } from './src/actions/decide-purchase-approval-request.action.ts';
@@ -103,6 +104,7 @@ import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purcha
 import { purchaseCurrencyResolutionRead } from './src/api/purchase-currency-resolution.read.ts';
 import { purchaseLimitEvaluationRead } from './src/api/purchase-limit-evaluation.read.ts';
 import { purchaseLimitPolicyReadRead } from './src/api/purchase-limit-policy-read.read.ts';
+import { purchasingContextResolutionRead } from './src/api/purchasing-context-resolution.read.ts';
 import { reactivateCustomerGroupAction } from './src/actions/reactivate-customer-group.action.ts';
 import { reactivateCustomerProfileAction } from './src/actions/reactivate-customer-profile.action.ts';
 import { reconcilePartyMergeWorker } from './src/workers/reconcile-party-merge.worker.ts';
@@ -146,6 +148,7 @@ import { setDefaultBillingAddressAction } from './src/actions/set-default-billin
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
+import { storefrontPurchasingContextRead } from './src/api/storefront-purchasing-context.read.ts';
 import { submitPortalAuthCommunicationRequestWorker } from './src/workers/submit-portal-auth-communication-request.worker.ts';
 import { submitPurchaseApprovalRequestAction } from './src/actions/submit-purchase-approval-request.action.ts';
 import { suspendCustomerProfileAction } from './src/actions/suspend-customer-profile.action.ts';
@@ -285,6 +288,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'customer-profile-source-page': () => import('./src/api/customer-profile-source-page-client.ts'),
       'customer-profile-source-parties': () => import('./src/api/customer-profile-source-parties-client.ts'),
       'customer-profile-trading-gate': () => import('./src/api/customer-profile-trading-gate-client.ts'),
+      'customer-purchasing-context': () => import('./src/api/customer-purchasing-context-client.ts'),
       'customer-record-visibility': () => import('./src/api/customer-record-visibility-client.ts'),
       'customer-source-route': () => import('./src/api/customer-source-route-client.ts'),
       'delivery-destination-resolution': () => import('./src/api/delivery-destination-resolution-client.ts'),
@@ -323,6 +327,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'purchase-limit-evaluation': () => import('./src/api/purchase-limit-evaluation-client.ts'),
       'purchase-limit-policy-read': () => import('./src/api/purchase-limit-policy-read-client.ts'),
       'purchase-proposal-basis': () => import('./src/api/purchase-proposal-basis-client.ts'),
+      'purchasing-context-resolution': () => import('./src/api/purchasing-context-resolution-client.ts'),
       'repeat-order-preparation': () => import('./src/api/repeat-order-preparation-client.ts'),
       'retail-access-decision': () => import('./src/api/retail-access-decision-client.ts'),
       'retail-consent-binding': () => import('./src/api/retail-consent-binding-client.ts'),
@@ -337,6 +342,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'saved-address-list': () => import('./src/api/saved-address-list-client.ts'),
       'saved-address-source-receipt': () => import('./src/api/saved-address-source-receipt-client.ts'),
       'source-profile-subject': () => import('./src/api/source-profile-subject-client.ts'),
+      'storefront-purchasing-context': () => import('./src/api/storefront-purchasing-context-client.ts'),
       'verify-effective-customer-group-membership-set-v1': () =>
         import('./src/api/verify-effective-customer-group-membership-set-v1-client.ts'),
       'verify-retail-purchasing-subject-current-v1': () =>
@@ -411,6 +417,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     customerProfileSourcePageRead,
     customerProfileSourcePartiesRead,
     customerProfileSourceRead,
+    customerPurchasingContextRead,
     customerSourceRouteRead,
     deliveryDestinationResolutionRead,
     effectiveCustomerGroupMembershipSetV1Read,
@@ -429,10 +436,12 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     portalCounterpartySubjectsRead,
     pricingPurchaseContextVerificationRead,
     purchaseCurrencyResolutionRead,
+    purchasingContextResolutionRead,
     retailConsentBindingRead,
     retailPortalPermissionStatesRead,
     savedAddressSourceReceiptRead,
     sourceProfileSubjectRead,
+    storefrontPurchasingContextRead,
     verifyEffectiveCustomerGroupMembershipSetV1Read,
     // </generated-module-registration-reads>
   ],

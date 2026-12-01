@@ -109,6 +109,8 @@ import { CustomerProfileSourcePartiesApi } from './shared/apis/customer-profile-
 import { customerProfileSourcePartiesRead } from './src/api/customer-profile-source-parties.read.ts';
 import { customerProfileSourceRead } from './src/api/customer-profile-source.read.ts';
 import { CustomerProfileTradingGateApi } from './shared/apis/customer-profile-trading-gate.ts';
+import { CustomerPurchasingContextApi } from './shared/apis/customer-purchasing-context.ts';
+import { customerPurchasingContextRead } from './src/api/customer-purchasing-context.read.ts';
 import { CustomerRecordVisibilityApi } from './shared/apis/customer-record-visibility.ts';
 import { CustomerSourceRouteApi } from './shared/apis/customer-source-route.ts';
 import { customerSourceRouteRead } from './src/api/customer-source-route.read.ts';
@@ -179,6 +181,8 @@ import { purchaseLimitPolicyResourceDescriptor } from './shared/resources/purcha
 import { PurchaseProposalBasisApi } from './shared/apis/purchase-proposal-basis.ts';
 import { purchaseProposalBasisResourceDescriptor } from './shared/resources/purchase-proposal-basis.ts';
 import { purchaseProposalRevisionResourceDescriptor } from './shared/resources/purchase-proposal-revision.ts';
+import { PurchasingContextResolutionApi } from './shared/apis/purchasing-context-resolution.ts';
+import { purchasingContextResolutionRead } from './src/api/purchasing-context-resolution.read.ts';
 import { reactivateCustomerGroupAction } from './src/actions/reactivate-customer-group.action.ts';
 import { reactivateCustomerProfileAction } from './src/actions/reactivate-customer-profile.action.ts';
 import { recordAddressBookReconciliationDecisionAction } from './src/actions/record-address-book-reconciliation-decision.action.ts';
@@ -230,6 +234,8 @@ import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-d
 import { SourceProfileSubjectApi } from './shared/apis/source-profile-subject.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
+import { StorefrontPurchasingContextApi } from './shared/apis/storefront-purchasing-context.ts';
+import { storefrontPurchasingContextRead } from './src/api/storefront-purchasing-context.read.ts';
 import { submitPurchaseApprovalRequestAction } from './src/actions/submit-purchase-approval-request.action.ts';
 import { suspendCustomerProfileAction } from './src/actions/suspend-customer-profile.action.ts';
 import { terminatePortalEnrollmentAction } from './src/actions/terminate-portal-enrollment.action.ts';
@@ -279,6 +285,8 @@ const partyContactPointProviderEntrypoint = 'party.registry.api.party-contact-po
  * and resolves a Retail profile's Party through the source person admission, so no source workload reaches it.
  */
 const relayedBuyerCallers = [{ kind: 'person', legalEntityScope: 'subject' }] as const;
+const marketCatalogModuleId = 'commerce.market-catalog';
+const storefrontContextMarketCondition = 'commerce.customer-context.condition.storefront-purchasing-context-market';
 const partyAddressCurrentEvidence = 'commerce.customer-context.evidence.address.party-origin-current';
 const partyAddressSourceIdentityEvidence = 'commerce.customer-context.evidence.address.source-identity-and-revision';
 
@@ -439,6 +447,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'customer-profile-source-page': CustomerProfileSourcePageApi,
       'customer-profile-source-parties': CustomerProfileSourcePartiesApi,
       'customer-profile-trading-gate': CustomerProfileTradingGateApi,
+      'customer-purchasing-context': CustomerPurchasingContextApi,
       'customer-record-visibility': CustomerRecordVisibilityApi,
       'customer-source-route': CustomerSourceRouteApi,
       'delivery-destination-resolution': DeliveryDestinationResolutionApi,
@@ -473,6 +482,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'purchase-limit-evaluation': PurchaseLimitEvaluationApi,
       'purchase-limit-policy-read': PurchaseLimitPolicyReadApi,
       'purchase-proposal-basis': PurchaseProposalBasisApi,
+      'purchasing-context-resolution': PurchasingContextResolutionApi,
       'remove-saved-address-action': RemoveSavedAddressActionApi,
       'repeat-order-preparation': RepeatOrderPreparationApi,
       'reserve-market-retirement-action': ReserveMarketRetirementActionApi,
@@ -490,6 +500,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'saved-address-list': SavedAddressListApi,
       'saved-address-source-receipt': SavedAddressSourceReceiptApi,
       'source-profile-subject': SourceProfileSubjectApi,
+      'storefront-purchasing-context': StorefrontPurchasingContextApi,
       'update-customer-group-action': UpdateCustomerGroupActionApi,
       'update-saved-address-action': UpdateSavedAddressActionApi,
       'verify-effective-customer-group-membership-set-v1': VerifyEffectiveCustomerGroupMembershipSetV1Api,
@@ -604,6 +615,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: customerProfileSourceRead,
       },
       {
+        apiKey: 'customer-purchasing-context',
+        operationKey: 'customerPurchasingContext.execute',
+        registration: customerPurchasingContextRead,
+      },
+      {
         apiKey: 'customer-source-route',
         operationKey: 'customerSourceRoute.execute',
         registration: customerSourceRouteRead,
@@ -689,6 +705,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: pricingPurchaseContextVerificationRead,
       },
       {
+        apiKey: 'purchasing-context-resolution',
+        operationKey: 'purchasingContextResolution.execute',
+        registration: purchasingContextResolutionRead,
+      },
+      {
         apiKey: 'remove-saved-address-action',
         operationKey: 'removeSavedAddressAction.execute',
         registration: removeSavedAddressAction,
@@ -722,6 +743,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'source-profile-subject',
         operationKey: 'sourceProfileSubject.execute',
         registration: sourceProfileSubjectRead,
+      },
+      {
+        apiKey: 'storefront-purchasing-context',
+        operationKey: 'storefrontPurchasingContext.execute',
+        registration: storefrontPurchasingContextRead,
       },
       {
         apiKey: 'update-customer-group-action',
@@ -1500,7 +1526,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         key: 'commerce.customer-context.requirement.bootstrap-eligible',
         provider: {
           entrypointKey: 'commerce.market-catalog.api.eligible-market-tuples',
-          moduleId: 'commerce.market-catalog',
+          moduleId: marketCatalogModuleId,
           schemaVersion: '1',
         },
       },
@@ -1517,7 +1543,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         key: 'commerce.customer-context.requirement.bootstrap-resolve',
         provider: {
           entrypointKey: 'commerce.market-catalog.api.resolve-commerce-market',
-          moduleId: 'commerce.market-catalog',
+          moduleId: marketCatalogModuleId,
           schemaVersion: '1',
         },
       },
@@ -1633,6 +1659,48 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
           'commerce.customer-context.evidence.currency.support-current',
         ],
         key: 'commerce.customer-context.requirement.purchase-currency-support',
+        provider: {
+          entrypointKey: 'commerce.pricing.api.current-supported-currencies',
+          moduleId: 'commerce.pricing',
+          schemaVersion: '1',
+        },
+      },
+      {
+        // The storefront workload is relayed as itself with its company, as the Market bootstrap relays it.
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: storefrontContextMarketCondition,
+        entrypointKey: storefrontPurchasingContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: [
+          'commerce.customer-context.evidence.market.eligible-tuples-current',
+          'commerce.customer-context.evidence.market.trusted-storefront',
+        ],
+        key: 'commerce.customer-context.requirement.storefront-context-eligible',
+        provider: {
+          entrypointKey: 'commerce.market-catalog.api.eligible-market-tuples',
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        condition: storefrontContextMarketCondition,
+        entrypointKey: storefrontPurchasingContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: [
+          'commerce.customer-context.evidence.market.selection-current',
+          'commerce.customer-context.evidence.market.bootstrap-policy-current',
+        ],
+        key: 'commerce.customer-context.requirement.storefront-context-resolve',
+        provider: {
+          entrypointKey: 'commerce.market-catalog.api.resolve-commerce-market',
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: 'commerce.customer-context.condition.storefront-purchasing-context-currency-support',
+        entrypointKey: storefrontPurchasingContextRead.descriptor.entrypoint.entrypointKey,
+        evidence: ['commerce.customer-context.evidence.currency.support-current'],
+        key: 'commerce.customer-context.requirement.storefront-context-currency-support',
         provider: {
           entrypointKey: 'commerce.pricing.api.current-supported-currencies',
           moduleId: 'commerce.pricing',

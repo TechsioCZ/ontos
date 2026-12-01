@@ -36,9 +36,11 @@ const subjectFields = (kind: 'COUNTERPARTY' | 'RETAIL', clientStorefrontId: stri
     storefrontId: clientStorefrontId,
     subject: {
       authorizationSubject,
+      counterpartyId: probeCounterpartyId,
       counterpartyRef,
       kind: kind === 'RETAIL' ? 'RETAIL_PROFILE' : kind,
       profile,
+      profileId: probeProfileId,
       profileRef,
     },
   };

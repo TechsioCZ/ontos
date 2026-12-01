@@ -1,0 +1,245 @@
+import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
+import { Base64 } from 'effect/encoding';
+import { describe, expect, it } from 'effect-rstest';
+
+import { CommerceCustomerProfileTargetSchema } from '../../shared/domain/price-group-contracts.ts';
+import { resolveCustomerPriceGroup } from '../../src/api/customer-price-group-resolution.read.ts';
+import { PortalAccessSubjectsResponseSchema } from '../../shared/apis/portal-access-subjects.ts';
+import { PortalCounterpartySubjectsResponseSchema } from '../../shared/apis/portal-counterparty-subjects.ts';
+import { PricingPurchaseContextVerificationRequestSchema } from '../../shared/apis/pricing-purchase-context-verification.ts';
+import { makePricingPurchaseContextVerificationServices } from '../../src/services/pricing-purchase-context-owner-authority.ts';
+import {
+  openPurchasingContextReference,
+  purchasingContextKey,
+  sealPurchasingContextReference,
+} from '../../src/services/purchasing-context-reference.service.ts';
+import type { PurchasingContextFacts } from '../../src/services/purchasing-context-reference.service.ts';
+import {
+  issuedPurchasingContext,
+  storefrontPurchasingContextAuthority,
+} from '../../src/services/storefront-purchasing-context.service.ts';
+import type { PurchasingContextRightsServices } from '../../src/services/storefront-purchasing-context.service.ts';
+
+const tenantId = '11111111-1111-4111-8111-111111111111';
+const legalEntityId = '22222222-2222-4222-8222-222222222222';
+const storefrontAppId = 'shop-one';
+const principalId = '33333333-3333-4333-8333-333333333333';
+const marketId = '44444444-4444-4444-8444-444444444444';
+const profileId = '55555555-5555-4555-8555-555555555555';
+
+const configuration = (byte: number) =>
+  ConfigProvider.layer(
+    ConfigProvider.fromUnknown({
+      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => byte)),
+    }),
+  );
+const configured = Layer.mergeAll(configuration(7), nodeCryptoLayer, TestClock.layer());
+const binding = { sellingLegalEntityId: legalEntityId, storefrontAppId, tenantId };
+
+const factsAt = (
+  now: number,
+  audience: PurchasingContextFacts['audience'],
+  extra: Partial<PurchasingContextFacts> = {},
+): PurchasingContextFacts => ({
+  audience,
+  channel: 'B2C',
+  currencyCode: 'CZK',
+  expiresAt: now + 300_000,
+  issuedAt: now,
+  marketId,
+  nonce: 'AAAAAAAAAAAAAAAAAAAAAA',
+  principalId,
+  ...extra,
+});
+
+const scope = (
+  overrides: { readonly principalId?: string; readonly trustedStorefrontId?: string } = {},
+): OperationalScope =>
+  Object.assign(
+    Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      authBindingId: '66666666-6666-4666-8666-666666666666',
+      authContextRef: 'api-key:test',
+      authenticationNamespaceId: 'ontos.better-auth.primary',
+      authMethod: 'api_key',
+      legalEntityId,
+      principalId: overrides.principalId ?? principalId,
+      tenantId,
+      trustedStorefrontId: overrides.trustedStorefrontId ?? storefrontAppId,
+    }),
+    { correlationId: 'correlation-one' },
+  );
+
+const retailSubjects = (state: 'ACTIVE' | 'SUSPENDED') =>
+  Schema.decodeUnknownEffect(PortalAccessSubjectsResponseSchema)({
+    _tag: 'SUBJECTS_AVAILABLE',
+    retailProfiles: [
+      {
+        profileRef: {
+          moduleId: 'commerce.customer-context',
+          resourceId: profileId,
+          resourceType: 'commerce.customer-context.retail-customer-profile',
+          tenantId,
+        },
+        state,
+      },
+    ],
+  }).pipe(Effect.orDie);
+const noCounterparties = Schema.decodeUnknownEffect(PortalCounterpartySubjectsResponseSchema)({
+  _tag: 'COUNTERPARTY_SUBJECTS_AVAILABLE',
+  counterparties: [],
+}).pipe(Effect.orDie);
+
+const rights = (state: 'ACTIVE' | 'SUSPENDED' = 'ACTIVE'): PurchasingContextRightsServices => ({
+  counterparty: { readSubjects: () => noCounterparties },
+  retail: { readSubjects: () => retailSubjects(state) },
+});
+
+const issue = Effect.fn(function* issueContext(
+  audience: PurchasingContextFacts['audience'],
+  extra: Partial<PurchasingContextFacts> = {},
+) {
+  const now = DateTime.toEpochMillis(yield* DateTime.now);
+  const key = yield* purchasingContextKey;
+  const facts = factsAt(now, audience, extra);
+  const contextRef = yield* sealPurchasingContextReference(key, binding, facts);
+  const issued = issuedPurchasingContext(facts, contextRef, tenantId);
+  const request = yield* Schema.decodeUnknownEffect(PricingPurchaseContextVerificationRequestSchema)({
+    actor: audience === 'GUEST' ? { kind: 'GUEST' } : { kind: 'AUTHENTICATED_CUSTOMER', principalId },
+    operationTime: DateTime.formatIso(DateTime.makeUnsafe(now)),
+    purchasingContext: {
+      channelId: 'B2C',
+      contextRef,
+      contextRevision: issued.contextRevision,
+      marketId,
+      sellingLegalEntityId: legalEntityId,
+    },
+    subject: issued.subject,
+    tenantId,
+  });
+  return { contextRef, facts, key, request };
+});
+
+const verifiedScope = { callingPrincipalId: principalId, legalEntityId, tenantId };
+const verify = (
+  services: PurchasingContextRightsServices,
+  trusted: OperationalScope,
+  request: typeof PricingPurchaseContextVerificationRequestSchema.Type,
+) =>
+  makePricingPurchaseContextVerificationServices(storefrontPurchasingContextAuthority(services, trusted)).verify(
+    request,
+    verifiedScope,
+  );
+
+describe('storefront purchasing context (ADR-0035)', () => {
+  it.effect('opens a reference only for the scope it was sealed for and only unaltered', () =>
+    Effect.gen(function* opensOwnReference() {
+      const { contextRef, facts, key } = yield* issue('RETAIL', { profileId });
+      expect(contextRef.length).toBeLessThanOrEqual(300);
+      expect(yield* openPurchasingContextReference(key, binding, contextRef)).toEqual(Option.some(facts));
+      for (const other of [
+        { ...binding, tenantId: legalEntityId },
+        { ...binding, sellingLegalEntityId: tenantId },
+        { ...binding, storefrontAppId: 'shop-two' },
+      ]) {
+        expect(yield* openPurchasingContextReference(key, other, contextRef)).toEqual(Option.none());
+      }
+      const altered = contextRef.replace('.CZK.', '.EUR.');
+      expect(yield* openPurchasingContextReference(key, binding, altered)).toEqual(Option.none());
+      const otherKey = yield* purchasingContextKey.pipe(Effect.provide(configuration(8)));
+      expect(yield* openPurchasingContextReference(otherKey, binding, contextRef)).toEqual(Option.none());
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect('verifies a Guest context for the storefront it was issued to, until it expires', () =>
+    Effect.gen(function* verifiesGuest() {
+      const { contextRef, request } = yield* issue('GUEST');
+      const verified = yield* verify(rights(), scope(), request);
+      expect(verified.outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+      expect((yield* verify(rights(), scope({ trustedStorefrontId: 'shop-two' }), request)).outcome).toBe(
+        'PURCHASE_CONTEXT_MISMATCH',
+      );
+      expect((yield* verify(rights(), scope({ principalId: profileId }), request)).outcome).toBe(
+        'PURCHASE_CONTEXT_MISMATCH',
+      );
+      const resolved = yield* storefrontPurchasingContextAuthority(rights(), scope()).resolve({ contextRef });
+      expect(resolved.pipe(Option.map(({ request: rebuilt }) => rebuilt.subject))).toEqual(
+        Option.some(request.subject),
+      );
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect("reads a customer's rights again at every verification", () =>
+    Effect.gen(function* rereadsRights() {
+      const { request } = yield* issue('RETAIL', { profileId });
+      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+      expect((yield* verify(rights('SUSPENDED'), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect('is unavailable, never verified, without a configured key', () =>
+    Effect.gen(function* requiresKey() {
+      const { request } = yield* issue('GUEST').pipe(Effect.provide(configured));
+      const response = yield* verify(rights(), scope(), request).pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+      );
+      expect(response.outcome).toBe('PURCHASE_CONTEXT_UNAVAILABLE');
+    }),
+  );
+
+  it.effect("answers a relayed customer about their own profile's Price Group alone", () =>
+    Effect.gen(function* ownProfileOnly() {
+      const profile = yield* Schema.decodeUnknownEffect(CommerceCustomerProfileTargetSchema)({
+        kind: 'RETAIL',
+        moduleId: 'commerce.customer-context',
+        resourceId: marketId,
+        resourceType: 'commerce.customer-context.retail-customer-profile',
+        tenantId,
+      });
+      const operationAt = yield* DateTime.now;
+      const asked: string[] = [];
+      const unasked = Effect.sync(() => asked.push('asked')).pipe(Effect.andThen(Effect.die('not reached')));
+      const failure = yield* resolveCustomerPriceGroup(
+        { authorizationSubject: { kind: 'RETAIL' }, effectiveAt: '2026-12-01T10:00:00.000Z', profile },
+        tenantId,
+        {
+          catalog: { resolveCurrent: () => unasked },
+          transaction: (body) =>
+            body(
+              {
+                now: unasked,
+                profileValidation: { inspect: () => unasked },
+                relayedCustomerRights: rights(),
+                store: {
+                  assign: () => unasked,
+                  list: () => unasked,
+                  migrate: () => unasked,
+                  remove: () => unasked,
+                  resolve: () => unasked,
+                },
+              },
+              { operationAt, sequence: 1 },
+            ),
+        },
+      ).pipe(Effect.flip);
+      expect(failure).toMatchObject({ code: 'read_handler_not_found' });
+      expect(asked).toEqual([]);
+    }),
+  );
+
+  it.effect('never treats a Market reference as a purchasing context', () =>
+    Effect.gen(function* marketReferenceIsNoContext() {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const contextRef = yield* sealPurchasingContextReference(
+        yield* purchasingContextKey,
+        binding,
+        factsAt(now, 'MARKET'),
+      );
+      const resolved = yield* storefrontPurchasingContextAuthority(rights(), scope()).resolve({ contextRef });
+      expect(resolved).toEqual(Option.none());
+    }).pipe(Effect.provide(configured)),
+  );
+});

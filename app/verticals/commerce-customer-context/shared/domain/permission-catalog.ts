@@ -221,6 +221,7 @@ export const COUNTERPARTY_PERMISSION_CATALOG = Object.freeze({
     permission: 'counterparty.profile.read',
     protectedEntrypoints: [
       'commerce.customer-context.api.customer-profile-read',
+      'commerce.customer-context.api.customer-purchasing-context',
       'commerce.customer-context.api.market-subject-restrictions-current',
       'commerce.customer-context.api.purchase-currency-resolution',
       'commerce.customer-context.api.customer-payment-term-entitlement-read',
