@@ -7,6 +7,7 @@ import {
 import type { ContentChangesRequest } from '@app/content-contracts/content-changes';
 import { ReadPolicyDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
+import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect } from 'effect';
@@ -14,7 +15,6 @@ import { Effect } from 'effect';
 import { readSelectionKey } from '../database/selection-key-columns.ts';
 import { determinedIds } from '../domain/determined-ids.ts';
 import { hostKeyOf } from '../domain/public-projection.ts';
-import { currentStorefrontApplicationOperation } from '../integrations/storefront-context-verifier.ts';
 import {
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,

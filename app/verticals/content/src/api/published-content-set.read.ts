@@ -9,6 +9,7 @@ import type { ContentScope } from '@app/content-contracts/scope';
 import { SubjectKeySchema, subjectOfKey } from '@app/content-contracts/subject';
 import { ReadPolicyDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
+import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Option, Predicate } from 'effect';
@@ -17,7 +18,6 @@ import { takeAnsweredWithinBudget, takeWithinBudget } from '../domain/answer-bud
 import { publishedDependencies } from '../domain/public-projection.ts';
 import { resolveUse } from '../domain/resolution.ts';
 import { referencedBlockVariantIds } from '../domain/wording.ts';
-import { currentStorefrontApplicationOperation } from '../integrations/storefront-context-verifier.ts';
 import {
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,

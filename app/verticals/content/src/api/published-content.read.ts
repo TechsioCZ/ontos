@@ -9,6 +9,7 @@ import { SubjectKeySchema, subjectKeyOf, subjectOfKey } from '@app/content-contr
 import { foreignReferencePaths } from '@app/content-contracts/tenant-references';
 import { ReadPolicyDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
+import { currentStorefrontApplicationOperation } from '@app/storefront-registry-contracts/current-storefront-application';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect, Option, Schema } from 'effect';
@@ -21,7 +22,6 @@ import {
   referencedTargets,
 } from '../domain/public-projection.ts';
 import { expectedContent, resolveUse } from '../domain/resolution.ts';
-import { currentStorefrontApplicationOperation } from '../integrations/storefront-context-verifier.ts';
 import {
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,

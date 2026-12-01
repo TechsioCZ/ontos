@@ -6,10 +6,7 @@ import {
   callOkSchema,
 } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import {
-  CurrentStorefrontApplicationApi,
-  CurrentStorefrontApplicationResponseSchema,
-} from '@app/storefront-registry-contracts/current-storefront-application';
+import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import type {
   CurrentStorefrontApplicationRequest,
   CurrentStorefrontApplicationResponse,
@@ -22,7 +19,6 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   StorefrontContextVerifier,
   StorefrontContextVerifierLive,
-  currentStorefrontApplicationOperation,
 } from '../../src/integrations/storefront-context-verifier.ts';
 
 /*
@@ -86,17 +82,6 @@ const owner = (stated: Stated) => (asked: CurrentStorefrontApplicationRequest) =
   answered(Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({ ...identity(asked), ...stated }));
 
 describe('Content Storefront verification', () => {
-  it('names the operation and route of the published Storefront Registry contract', () => {
-    const { path } = CurrentStorefrontApplicationApi.groups.currentStorefrontApplication.endpoints.execute;
-    expect(currentStorefrontApplicationOperation.route).toMatchObject({ path });
-    expect(currentStorefrontApplicationOperation.provider).toEqual({
-      entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
-      moduleId: 'commerce.storefront-registry',
-      schemaVersion: '1',
-    });
-    expect(currentStorefrontApplicationOperation.response).toBe(CurrentStorefrontApplicationResponseSchema);
-  });
-
   it.effect('asks about exactly the Tenant, Storefront, channel and instant, and pins no application id', () =>
     Effect.gen(function* asks() {
       const { asked } = yield* confirm(owner(current));

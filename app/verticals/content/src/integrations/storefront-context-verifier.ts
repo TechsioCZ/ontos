@@ -1,13 +1,11 @@
 import { requireModuleOperation } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { moduleOperation } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import {
   CurrentStorefrontApplicationAuthenticationProblemSchema,
   CurrentStorefrontApplicationForbiddenProblemSchema,
   CurrentStorefrontApplicationRequestSchema,
-  CurrentStorefrontApplicationResponseSchema,
 } from '@app/storefront-registry-contracts/current-storefront-application';
 import type {
   CurrentStorefrontApplicationRequest,
@@ -23,22 +21,6 @@ import { SecureRandom } from 'effect/crypto';
  * a Storefront context may be used now. Content reaches no table, source or provider of that owner, sends the requester
  * and nobody else, and asks again every time: nothing is remembered and nothing is inferred.
  */
-
-/**
- * The call a Content read declares. The published contract holds the schemas and the route of this read and no
- * operation reference, so the reference is stated here from that contract.
- */
-export const currentStorefrontApplicationOperation = moduleOperation({
-  kind: 'read',
-  path: '/reads/current-storefront-application',
-  provider: {
-    entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
-    moduleId: 'commerce.storefront-registry',
-    schemaVersion: '1',
-  },
-  request: CurrentStorefrontApplicationRequestSchema,
-  response: CurrentStorefrontApplicationResponseSchema,
-});
 
 /** The requirement of the module manifest that covers the call `selection.change` makes. */
 export const CHANGE_SELECTION_STOREFRONT_REQUIREMENT =
