@@ -211,6 +211,7 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
     expect(localStorefrontValues([])['ONTOS_STOREFRONT_CURSOR_KEY']).not.toBe(cursorKey);
     expect(
       localStorefrontValues([
+        'ONTOS_PURCHASING_CONTEXT_KEY=kept',
         'ONTOS_STOREFRONT_CLIENT_BINDINGS=[]',
         'ONTOS_STOREFRONT_CURSOR_KEY=kept',
         'ONTOS_STOREFRONT_ROUTE_LIMITS={}',
