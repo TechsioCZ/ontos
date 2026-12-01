@@ -122,6 +122,8 @@ export const pricingMcpContribution = defineOntosMcpContribution({
       },
     },
     'exact-price-resolution': 'hidden',
+    // Integration administration readback; not a general agent tool.
+    'external-price-source-policy': 'hidden',
     'price-definition': {
       title: {
         cs: 'Definice ceny',
