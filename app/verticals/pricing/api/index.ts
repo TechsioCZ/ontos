@@ -180,6 +180,11 @@ const pricingGatewayAssertionRedemptionDatabaseLive = GatewayAssertionRedemption
   Layer.provide(DatabaseConfigLive),
 );
 
+// Without it the current decision Read cannot ask Customer Context about its subject and answers unavailable.
+const currentPricingDecisionCustomerContextIssuerLive = pricingFinalizationCustomerContextGatewayIssuerLive.pipe(
+  Layer.provide(nodeCryptoLayer),
+);
+
 export const governedReadApiHandlersLive = Layer.mergeAll(
   pricingReadinessLayer,
   // <generated-governed-http-handler-layers>
@@ -194,8 +199,7 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
     Layer.provide(currentPricingDecisionEvaluationFactoryLive),
     Layer.provide(pricingOrdinaryCurrentPublicationLive),
     Layer.provide(pricingCurrentDecisionOwnerFinalFenceGatewaysLive),
-    // Without it the Read cannot ask Customer Context about its subject and answers unavailable.
-    Layer.provide(pricingFinalizationCustomerContextGatewayIssuerLive.pipe(Layer.provide(nodeCryptoLayer))),
+    Layer.provide(currentPricingDecisionCustomerContextIssuerLive),
   ),
   currentSupportedCurrenciesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   defineCommercialFeeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
