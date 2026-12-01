@@ -510,10 +510,11 @@ const presentsNoUnrecordedCombination = Effect.fn(function* presentsNoUnrecorded
   yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
   const requests = productRequests(world, yield* world.accessToken(world.storefront));
   const recorded = yield* world.accessCase.admin
-    .unsafe<{ readonly variant_id: string }>(
-      `select variant_id from catalog.product_variants
-       where product_id = '${productId}' and lifecycle_state = 'ACTIVE' and combination_key is not null
-       order by variant_id`,
+    .unsafe<{ readonly unit_id: string; readonly variant_id: string }>(
+      `select v.variant_id, d.unit_id from catalog.product_variants v
+       join catalog.variant_unit_divisibility d on d.tenant_id = v.tenant_id and d.variant_id = v.variant_id
+       where v.product_id = '${productId}' and v.lifecycle_state = 'ACTIVE' and v.combination_key is not null
+       order by v.variant_id`,
     )
     .pipe(Effect.orDie);
   expect(recorded).toHaveLength(2);
@@ -523,7 +524,7 @@ const presentsNoUnrecordedCombination = Effect.fn(function* presentsNoUnrecorded
     name: 'Observed sample',
     notices: [],
     productId,
-    variants: recorded.map(({ variant_id: variantId }) => ({ variantId })),
+    variants: recorded.map(({ unit_id: unitId, variant_id: variantId }) => ({ unitId, variantId })),
     visibilityContext: 'PUBLIC',
   };
   const answered = Effect.fn(function* answeredProduct() {

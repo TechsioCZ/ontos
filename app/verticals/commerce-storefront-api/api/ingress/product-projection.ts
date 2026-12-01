@@ -97,6 +97,8 @@ export const withProductAvailability = (
 export const projectProductDetail = (view: CustomerProductDetailResponse): StorefrontProductsDetailResponse => ({
   ...projectProduct(view),
   channel: 'B2C',
-  variants: view.variants.map(({ variantId }) => ({ variantId })),
+  variants: view.variants.map(({ unitId, variantId }) =>
+    unitId === undefined ? { variantId } : { unitId, variantId },
+  ),
   visibilityContext: 'PUBLIC',
 });

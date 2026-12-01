@@ -1,6 +1,7 @@
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import {
   CustomerProductIdSchema,
+  CustomerUnitIdSchema,
   CustomerVariantIdSchema,
 } from '@app/catalog-customer-product-contracts/customer-product';
 import type { CustomerProductId, CustomerVariantId } from '@app/catalog-customer-product-contracts/customer-product';
@@ -44,6 +45,7 @@ const summariesOf = (locale: string, productIds: readonly [CustomerProductId, ..
 });
 const smallVariant = CustomerVariantIdSchema.make(uuid(5));
 const largeVariant = CustomerVariantIdSchema.make(uuid(6));
+const unit = CustomerUnitIdSchema.make(uuid(7));
 
 const outage = new CatalogPersistenceUnavailable({
   code: 'catalog_persistence_unavailable',
@@ -76,6 +78,7 @@ const catalog = (options: {
           ? { locale, name: `Produkt ${productId}`, productId, translationStatus: 'PRESENT' }
           : { locale, productId, translationStatus: 'MISSING_TRANSLATION' },
       ),
+    variantUnitIds: () => Effect.succeed(new Map([[smallVariant, unit]])),
   };
   return { examined, services };
 };
@@ -145,7 +148,7 @@ describe('customer Product detail', () => {
         name: `Produkt ${first}`,
         productId: first,
         translationStatus: 'PRESENT',
-        variants: [{ variantId: smallVariant }, { variantId: largeVariant }],
+        variants: [{ unitId: unit, variantId: smallVariant }, { variantId: largeVariant }],
       });
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );

@@ -51,7 +51,14 @@ export const readCustomerProductDetail = Effect.fn('CustomerProductDetailRead.re
     if (variantIds.length === 0) {
       return yield* unavailable('A Catalog-ready Product has no recorded Variant');
     }
-    return { ...summary, variants: variantIds.toSorted().map((variantId) => ({ variantId })) };
+    const unitIds = yield* services.variantUnitIds(variantIds).pipe(Effect.mapError(unavailable));
+    return {
+      ...summary,
+      variants: variantIds.toSorted().map((variantId) => {
+        const unitId = unitIds.get(variantId);
+        return unitId === undefined ? { variantId } : { unitId, variantId };
+      }),
+    };
   },
 );
 

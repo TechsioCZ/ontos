@@ -113,7 +113,8 @@ export const StorefrontProductsDetailResponseSchema = Schema.Struct({
   availability: Schema.optionalKey(availability),
   channel: Schema.Literal('B2C'),
   ...productFields,
-  variants: Schema.Array(Schema.Struct({ variantId: variantSelector })).check(
+  /** `unitId` is what an exact purchase of the Variant is asked with; without one, none can be asked of it. */
+  variants: Schema.Array(Schema.Struct({ unitId: Schema.optionalKey(unitSelector), variantId: variantSelector })).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(VARIANT_MAXIMUM),
   ),

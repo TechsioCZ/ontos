@@ -9,6 +9,7 @@ import { projectProductDetail, projectProductList } from '../../api/ingress/prod
 const shown = '0b6f5a52-9d0e-4a53-9b7e-3f6f0f3c9a11';
 const untranslated = '1c7a6b63-ae1f-4b64-8c8f-4a7a1a4dab22';
 const variantId = '3e9c8d85-ca3b-4d86-8eab-6c9c3c6fcd44';
+const unitId = '4f0d9e96-db4c-4e97-9fbc-7d0d4d7ade55';
 
 const items = Schema.decodeUnknownSync(Schema.Array(CustomerProductSummarySchema))([
   { locale: 'cs-CZ', name: 'Židle', productId: shown, translationStatus: 'PRESENT' },
@@ -46,7 +47,7 @@ describe('Anonymous Product projection', () => {
       name: 'Židle',
       productId: shown,
       translationStatus: 'PRESENT',
-      variants: [{ variantId }],
+      variants: [{ unitId, variantId }, { variantId: untranslated }],
     });
     expect(projectProductDetail(view)).toStrictEqual({
       channel: 'B2C',
@@ -55,7 +56,7 @@ describe('Anonymous Product projection', () => {
       name: 'Židle',
       notices: [],
       productId: shown,
-      variants: [{ variantId }],
+      variants: [{ unitId, variantId }, { variantId: untranslated }],
       visibilityContext: 'PUBLIC',
     });
   });

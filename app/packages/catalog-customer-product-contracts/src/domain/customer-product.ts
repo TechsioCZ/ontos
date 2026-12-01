@@ -12,6 +12,12 @@ export const CustomerVariantIdSchema = Schema.String.check(Schema.isUUID(), Sche
 );
 export type CustomerVariantId = typeof CustomerVariantIdSchema.Type;
 
+/** The Catalog Product Unit `resourceId`. */
+export const CustomerUnitIdSchema = Schema.String.check(Schema.isUUID(), Schema.isTrimmed()).pipe(
+  Schema.brand('CatalogCustomerUnitId'),
+);
+export type CustomerUnitId = typeof CustomerUnitIdSchema.Type;
+
 /** Matched exactly against stored Catalog locales; no fallback language is ever substituted. */
 export const CustomerProductLocaleSchema = Schema.String.check(
   Schema.isMinLength(2),

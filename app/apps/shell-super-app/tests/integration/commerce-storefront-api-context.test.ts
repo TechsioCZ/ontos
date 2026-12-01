@@ -707,7 +707,9 @@ const browsesProductsAnonymously = Effect.fn(function* browsesProductsAnonymousl
     productId: shown,
     visibilityContext: 'PUBLIC',
   });
-  expect(product.variants).toStrictEqual(variantIds.map((variantId) => ({ variantId })));
+  // Every recorded Variant states the Unit an availability or price question about it is asked in.
+  expect(product.variants.map(({ variantId }) => variantId)).toStrictEqual(variantIds);
+  expect(product.variants.filter(({ unitId }) => unitId === undefined)).toStrictEqual([]);
   const untranslated = yield* products.detail(shown, 'locale=cs-CZ');
   expect(Schema.decodeUnknownSync(ProductDetailSchema)(untranslated.text)).toMatchObject({
     notices: [{ code: 'PRODUCT_TRANSLATION_MISSING' }],

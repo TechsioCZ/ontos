@@ -1,9 +1,14 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import {
   CustomerProductIdSchema,
+  CustomerUnitIdSchema,
   CustomerVariantIdSchema,
 } from '@app/catalog-customer-product-contracts/customer-product';
-import type { CustomerProductId, CustomerVariantId } from '@app/catalog-customer-product-contracts/customer-product';
+import type {
+  CustomerProductId,
+  CustomerUnitId,
+  CustomerVariantId,
+} from '@app/catalog-customer-product-contracts/customer-product';
 import { CUSTOMER_PRODUCT_VARIANT_MAXIMUM } from '@app/catalog-customer-product-contracts/customer-product-detail';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
@@ -12,7 +17,13 @@ import { Effect, Exit, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { catalogReadiness } from '../../shared/domain/product.ts';
-import { productLocalizedFacts, products, productVariants } from '../database/schema.ts';
+import {
+  productLocalizedFacts,
+  productUnits,
+  products,
+  productVariants,
+  variantUnitDivisibility,
+} from '../database/schema.ts';
 import { getVariants, toVariant } from './catalog-persistence.ts';
 import type { CatalogRows } from './catalog-rows.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
@@ -74,6 +85,10 @@ export interface CustomerProductReads {
     productId: CustomerProductId,
     locale: string,
   ) => Effect.Effect<CustomerProductSummary, CatalogPersistenceUnavailable>;
+  /** The ACTIVE Unit each of these Variants states its own quantity in; a Variant without one is absent. */
+  readonly variantUnitIds: (
+    variantIds: readonly CustomerVariantId[],
+  ) => Effect.Effect<ReadonlyMap<CustomerVariantId, CustomerUnitId>, CatalogPersistenceUnavailable>;
 }
 
 const unavailable = <Cause>(cause: Cause): CatalogPersistenceUnavailable => {
@@ -393,5 +408,34 @@ export const customerProductReadsForScope = (
     },
   );
 
-  return { activeProductIds, isCatalogReady, prepare, recordedVariantIds, summary };
+  const variantUnitIds: CustomerProductReads['variantUnitIds'] = Effect.fn('CustomerProductReads.variantUnitIds')(
+    function* variantUnitIds(variantIds) {
+      const rows = yield* transaction
+        .select({ unitId: variantUnitDivisibility.unitId, variantId: variantUnitDivisibility.variantId })
+        .from(variantUnitDivisibility)
+        .innerJoin(
+          productUnits,
+          and(
+            eq(productUnits.tenantId, variantUnitDivisibility.tenantId),
+            eq(productUnits.unitId, variantUnitDivisibility.unitId),
+          ),
+        )
+        .where(
+          and(
+            eq(variantUnitDivisibility.tenantId, tenantId),
+            inArray(variantUnitDivisibility.variantId, [...variantIds]),
+            eq(productUnits.lifecycleState, 'ACTIVE'),
+          ),
+        )
+        .pipe(Effect.mapError(unavailable));
+      return new Map(
+        rows.map(({ unitId, variantId }) => [
+          CustomerVariantIdSchema.make(variantId),
+          CustomerUnitIdSchema.make(unitId),
+        ]),
+      );
+    },
+  );
+
+  return { activeProductIds, isCatalogReady, prepare, recordedVariantIds, summary, variantUnitIds };
 };

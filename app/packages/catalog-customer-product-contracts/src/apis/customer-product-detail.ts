@@ -7,6 +7,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import {
   CustomerProductIdSchema,
   CustomerProductLocaleSchema,
+  CustomerUnitIdSchema,
   CustomerVariantIdSchema,
   translatedCustomerProductFields,
   untranslatedCustomerProductFields,
@@ -23,12 +24,11 @@ export const CUSTOMER_PRODUCT_VARIANT_MAXIMUM = 200;
 
 /**
  * Every ACTIVE Variant whose recorded combination Catalog verifies Current. A listed Variant is not a purchase-ready
- * Catalog Selection.
+ * Catalog Selection. `unitId` is the ACTIVE Unit the Variant's own quantity is stated in; absent, none is Current.
  */
-const customerProductVariantsSchema = Schema.Array(Schema.Struct({ variantId: CustomerVariantIdSchema })).check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM),
-);
+const customerProductVariantsSchema = Schema.Array(
+  Schema.Struct({ unitId: Schema.optionalKey(CustomerUnitIdSchema), variantId: CustomerVariantIdSchema }),
+).check(Schema.isMinLength(1), Schema.isMaxLength(CUSTOMER_PRODUCT_VARIANT_MAXIMUM));
 
 /**
  * One Catalog-ready ACTIVE Product. An absent, inactive or not Catalog-ready Product answers the same not-found
