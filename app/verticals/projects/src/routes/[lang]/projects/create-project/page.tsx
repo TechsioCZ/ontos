@@ -28,6 +28,7 @@ import { executeCreateProject } from '../../../../api/create-project-action-clie
 import { executeProjectOwnerCandidates } from '../../../../api/project-owner-candidates-client.ts';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';
+import { ownerCandidateOptions } from './owner-candidate-options.ts';
 import { OwnerLookupFailed } from './owner-lookup-failed.ts';
 import { CreateProjectRefused } from './refusals.ts';
 import { projectsI18nResources } from '../../../../i18n/resources';
@@ -86,13 +87,7 @@ const loadOwnerCandidates = Effect.fn('ProjectsPage.loadOwnerCandidates')(functi
         }),
     ),
   );
-  // A name the caller may not read is omitted. The person stays choosable by the opaque id: dropping
-  // the row would read as if nobody existed.
-  const candidates = response.candidates.map(({ displayName, principalId }) => ({
-    label: displayName ?? principalId,
-    value: principalId,
-  }));
-  return { candidates, input };
+  return { candidates: ownerCandidateOptions(response.candidates), input };
 });
 
 const ownerCandidates = browserAtomRuntime.fn(loadOwnerCandidates);
