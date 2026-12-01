@@ -448,15 +448,15 @@ it.live(
             {
               counterpartyProvenance: {
                 evidenceReference: `ci-only:company-context:${partyRef.resourceId}`,
-                method: 'MANUAL',
-                reason: 'Explicit CI company-bound purchasing context',
-                source: 'Authenticated owner setup',
+                method: 'APPROVED_COMMERCIAL_RELATIONSHIP',
+                reason: 'The authenticated fixture operator approves this synthetic company-bound commercial context',
+                source: 'Authenticated owner approval of the synthetic CI commercial relationship',
               },
               customerEvidence: {
                 evidenceReference: `ci-only:customer-role:${partyRef.resourceId}`,
-                method: 'MANUAL',
-                reason: 'Independent CI CUSTOMER relationship evidence',
-                source: 'Authenticated owner role assertion',
+                method: 'APPROVED_PURCHASING_RELATIONSHIP',
+                reason: 'Separate fixture operator approval of this synthetic CUSTOMER purchasing relationship',
+                source: 'Authenticated owner approval of the synthetic CI purchasing relationship',
               },
               partyRef,
               validFrom: DateTime.formatIso(yield* DateTime.now),
@@ -773,8 +773,8 @@ it.live(
           counterpartyRef: onboarded.counterpartyRef,
           provenance: {
             evidenceReference: `ci-only:customer-end:${onboarded.rolePeriodRef.resourceId}`,
-            method: 'MANUAL',
-            source: 'CI normal current role termination',
+            method: 'CONFIRMED_CUSTOMER_RELATIONSHIP_END',
+            source: 'Authenticated fixture operator confirms the end of the synthetic CI purchasing relationship',
           },
           rolePeriodRef: onboarded.rolePeriodRef,
           validTo: DateTime.formatIso(yield* DateTime.now),
@@ -788,8 +788,8 @@ it.live(
           counterpartyRef: onboarded.counterpartyRef,
           provenance: {
             evidenceReference: `ci-only:customer-renewal:${onboarded.counterpartyRef.resourceId}`,
-            method: 'MANUAL',
-            source: 'CI normal new current role assertion',
+            method: 'APPROVED_PURCHASING_RELATIONSHIP',
+            source: 'Authenticated fixture operator approves the renewed synthetic CI purchasing relationship',
           },
           roleType: 'CUSTOMER',
           validFrom: DateTime.formatIso(yield* DateTime.now),
