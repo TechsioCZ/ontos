@@ -161,21 +161,25 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
     onNone: () => ({ choice: 'UNSET' as const, variantId: null }),
     onSome: (row) => ({ choice: row.choice, variantId: row.variantId }),
   });
-  const version = Option.match(current, { onNone: () => 0, onSome: (row) => row.version });
+  const versionOf = (stored: typeof current) => Option.match(stored, { onNone: () => 0, onSome: (row) => row.version });
+  const version = versionOf(current);
   const selectionScope = selectionScopeKey({ language, target, use });
-  const stale = Effect.gen(function* rejectStale() {
+  const stale = Effect.fnUntraced(function* rejectStale(stored: typeof current) {
     // What was asked for, and what is determined instead.
     yield* context.recordAuditEvidence({
       choice,
-      ...determinedIds({ previousVariantId: previous.variantId, variantId }),
+      ...determinedIds({
+        previousVariantId: Option.match(stored, { onNone: () => null, onSome: (row) => row.variantId }),
+        variantId,
+      }),
       outcome: 'STALE',
       selectionScope,
-      version,
+      version: versionOf(stored),
     });
     return commitActionThenReject(new StaleVersion({ code: 'stale_version' }));
   });
   if (version !== expectedVersion) {
-    return yield* stale;
+    return yield* stale(current);
   }
   const selected = variantId === null ? undefined : yield* requireSelectable(variantId, key, context);
   yield* requireConfirmed(storefront);
@@ -197,7 +201,8 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
     principalId: context.scope.principalId,
   });
   if (Option.isNone(recorded)) {
-    return yield* stale;
+    // Another writer created the determination first; it has committed, so it is read as stored.
+    return yield* stale(yield* context.services.lockDetermination(key));
   }
   const { changePosition, selectionId } = recorded.value;
   yield* publish(

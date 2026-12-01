@@ -33,7 +33,8 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
   return {
     /**
      * The variant of exactly this Content under a row lock held to commit, so the publication version compared here is
-     * the one replaced. A variant of another Content is none, like a missing one.
+     * the one replaced. A variant of another Content is none, like a missing one. `no key update`, because a writer
+     * holding the change position may reference this variant and must not wait while we wait for that position.
      */
     lockVariant: Effect.fn('ContentPublication.lockVariant')(function* lockVariant(
       contentId: string,
@@ -48,7 +49,7 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
         })
         .from(contentVariants)
         .where(variantRow(contentId, variantId))
-        .for('update');
+        .for('no key update');
       if (row === undefined) {
         return Option.none<LockedPublication>();
       }

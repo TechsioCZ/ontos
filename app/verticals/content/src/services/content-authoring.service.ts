@@ -50,13 +50,16 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
           .returning({ contentId: contents.id, version: contents.version }),
       );
     }, withContentPersistenceFailure),
-    /** The Content under a row lock held to commit, so a version compared here is the version replaced. */
+    /**
+     * The Content under a row lock held to commit, so a version compared here is the version replaced. Referencing the
+     * held row never waits, as for variants.
+     */
     lockContent: Effect.fn('ContentAuthoring.lockContent')(function* lockContent(contentId: string) {
       const [row] = yield* transaction
         .select({ version: contents.version })
         .from(contents)
         .where(contentRow(contentId))
-        .for('update');
+        .for('no key update');
       return Option.fromNullishOr(row);
     }, withContentPersistenceFailure),
     renameContent: Effect.fn('ContentAuthoring.renameContent')(function* renameContent(
@@ -106,7 +109,7 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
         })
         .from(contentVariants)
         .where(and(variantRow(variantId), eq(contentVariants.contentId, contentId)))
-        .for('update');
+        .for('no key update');
       if (row === undefined) {
         return Option.none();
       }

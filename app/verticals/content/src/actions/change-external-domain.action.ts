@@ -32,13 +32,14 @@ const handleChangeExternalDomain = Effect.fn('ChangeExternalDomainAction.handle'
   context: Handled,
 ) {
   const current = yield* context.services.lockHost(host);
-  const version = Option.match(current, { onNone: () => 0, onSome: (row) => row.version });
-  const stale = Effect.gen(function* rejectStale() {
-    yield* context.recordAuditEvidence({ allowed, host, outcome: 'STALE', version });
+  const versionOf = (stored: typeof current) => Option.match(stored, { onNone: () => 0, onSome: (row) => row.version });
+  const version = versionOf(current);
+  const stale = Effect.fnUntraced(function* rejectStale(storedVersion: number) {
+    yield* context.recordAuditEvidence({ allowed, host, outcome: 'STALE', version: storedVersion });
     return commitActionThenReject(new StaleVersion({ code: 'stale_version' }));
   });
   if (version !== expectedVersion) {
-    return yield* stale;
+    return yield* stale(version);
   }
   // A first refusal is a decision too: the host is listed and has a history from then on.
   if (Option.exists(current, (row) => row.allowed === allowed)) {
@@ -52,7 +53,8 @@ const handleChangeExternalDomain = Effect.fn('ChangeExternalDomainAction.handle'
     principalId: context.scope.principalId,
   });
   if (Option.isNone(recorded)) {
-    return yield* stale;
+    // Another writer decided the host first; its decision has committed, so its version is read.
+    return yield* context.services.lockHost(host).pipe(Effect.map(versionOf), Effect.flatMap(stale));
   }
   const { changePosition } = recorded.value;
   const hostKey = hostKeyOf(host);
