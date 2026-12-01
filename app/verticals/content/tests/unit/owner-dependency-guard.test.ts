@@ -141,7 +141,9 @@ describe('Content owner dependency guard', () => {
       new Set(['@app/core-runtime/resources/media-asset']),
     );
     expect(
-      contentManifest.requirements?.operations.map(({ callers, key, provider: asked }) => ({ asked, callers, key })),
+      contentManifest.requirements?.operations
+        .filter(({ provider: asked }) => asked.moduleId.startsWith('core.'))
+        .map(({ callers, key, provider: asked }) => ({ asked, callers, key })),
     ).toEqual([
       {
         asked: { ...provider },
@@ -153,6 +155,65 @@ describe('Content owner dependency guard', () => {
     expect(Object.keys(contentManifest.publicSurface.api).filter((name) => name.includes('media'))).toEqual([
       'content-media-current',
     ]);
+  });
+
+  /*
+   * Content asks Storefront Registry one thing, whether a Storefront is Current for a channel, through the one read the
+   * owner admits a Content caller to. So it depends on that published contract only, exactly these files can make the
+   * call, and each consuming operation declares its own requirement.
+   */
+  it('declares and makes exactly one Storefront Registry call, the current Storefront application read', () => {
+    const published = '@app/storefront-registry-contracts/current-storefront-application';
+    const spellings = [
+      'commerce.storefront-registry.api.',
+      '/reads/current-storefront-application',
+      '/reads/verify-current-storefront-application',
+      'current-storefront-application/client',
+      'currentStorefrontApplicationOperation',
+      'verify-current-storefront-application',
+    ];
+    const spelled = ({ source }: { readonly source: string }) => spellings.some((name) => source.includes(name));
+
+    expect(
+      deliveredSources
+        .filter(spelled)
+        .map(({ file }) => path.relative(ownerRoot, file))
+        .toSorted(),
+    ).toEqual([
+      'src/api/content-changes.read.ts',
+      'src/api/content-media-current.read.ts',
+      'src/api/published-content-set.read.ts',
+      'src/api/published-content.read.ts',
+      'src/integrations/storefront-context-verifier.ts',
+      'vertical.manifest.ts',
+    ]);
+    // Never the owner's deployment, tables or services: its published contract and generated client only.
+    expect(new Set(importedPackages.filter((specifier) => specifier.includes('storefront-registry')))).toEqual(
+      new Set([published, `${published}/client`]),
+    );
+    expect(
+      contentManifest.requirements?.operations
+        .filter(({ provider }) => provider.moduleId === 'commerce.storefront-registry')
+        .map(({ callers, entrypointKey, key, provider }) => ({ callers, entrypointKey, key, provider })),
+    ).toEqual(
+      [
+        ['commerce.content.change-selection', 'change-selection'],
+        ['commerce.content.api.content-changes', 'content-changes'],
+        ['commerce.content.api.content-media-current', 'content-media'],
+        ['commerce.content.api.published-content', 'published-content'],
+        ['commerce.content.api.published-content-set', 'published-content-set'],
+      ].map(([entrypointKey, name]) => ({
+        // The requester themselves, with no company: Content's records carry none.
+        callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
+        entrypointKey,
+        key: `commerce.content.requirement.${name}-storefront-current`,
+        provider: {
+          entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
+          moduleId: 'commerce.storefront-registry',
+          schemaVersion: '1',
+        },
+      })),
+    );
   });
 
   it('declares no module requirement on those owners', () => {

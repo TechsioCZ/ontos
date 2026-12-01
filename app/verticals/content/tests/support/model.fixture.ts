@@ -13,10 +13,8 @@ import { withdrawPublicationAction } from '../../src/actions/withdraw-publicatio
 import { publishedContentRead } from '../../src/api/published-content.read.ts';
 import { selectionEvents, useSelections } from '../../src/database/schema.ts';
 import type { StorefrontVerification } from '../../src/domain/resolution.ts';
-import {
-  StorefrontContextVerifier,
-  UnapprovedStorefrontContextVerifierLive,
-} from '../../src/integrations/storefront-context-verifier.ts';
+import { StorefrontContextVerifier } from '../../src/integrations/storefront-context-verifier.ts';
+import type { StorefrontConfirmation } from '../../src/integrations/storefront-context-verifier.ts';
 import type { ContentActions } from './actions.fixture.ts';
 import type { ContentTestDatabase } from './persistence.fixture.ts';
 
@@ -24,8 +22,14 @@ import type { ContentTestDatabase } from './persistence.fixture.ts';
  * A scripted Storefront answer. It drives a branch of Content only: it is no evidence that Content and Storefront
  * Registry work together.
  */
-export const storefrontAnswers = (answer: StorefrontVerification) =>
-  Layer.succeed(StorefrontContextVerifier, { verify: () => Effect.succeed(answer) });
+export const storefrontConfirms = (confirmation: StorefrontConfirmation) =>
+  Layer.succeed(StorefrontContextVerifier, {
+    confirm: () => Effect.succeed(confirmation),
+    verify: () => Effect.succeed(confirmation),
+  });
+
+export const storefrontAnswers = (verification: StorefrontConfirmation['verification']) =>
+  storefrontConfirms({ verification });
 
 export type SelectionTarget = typeof changeSelectionAction.descriptor.payloadSchema.Encoded.target;
 type Choice = { readonly choice: 'VARIANT'; readonly variantId: string } | { readonly choice: 'NONE' | 'UNSET' };
@@ -178,7 +182,7 @@ export const contentModel = (actions: ContentActions, database: ContentTestDatab
       language = 'cs',
       target = { kind: 'TENANT' },
       useKey = 'about-us',
-      verifier = UnapprovedStorefrontContextVerifierLive,
+      verifier = storefrontAnswers('OWNER_UNAVAILABLE'),
       ...choice
     } = input;
     return actions

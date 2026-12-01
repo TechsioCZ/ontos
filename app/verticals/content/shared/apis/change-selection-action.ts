@@ -26,6 +26,7 @@ export const ChangeSelectionActionForbiddenProblemSchema = makeProblemDetailsSch
     code: Schema.Literals([
       'action_approval_required',
       'action_permission_denied',
+      'content_context_forbidden',
       'module_state_denied',
       'operation_context_denied',
       'operation_context_invalid',

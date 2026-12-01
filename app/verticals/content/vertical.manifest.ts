@@ -38,6 +38,23 @@ import { saveRevisionAction } from './src/actions/save-revision.action.ts';
 import { withdrawPublicationAction } from './src/actions/withdraw-publication.action.ts';
 // </generated-module-manifest-imports>
 
+/**
+ * Storefront Registry's published Current read, relayed for the requester and nobody else. A Storefront context or
+ * target is used only while that owner confirms it, so each operation that takes one declares its own requirement.
+ */
+const storefrontCurrentRequirement = (entrypointKey: string, name: string) => ({
+  callers: [{ kind: 'person' as const, legalEntityScope: 'tenant' as const }],
+  condition: 'commerce.content.condition.storefront-context',
+  entrypointKey,
+  evidence: ['commerce.content.evidence.storefront.application-current'],
+  key: `commerce.content.requirement.${name}-storefront-current`,
+  provider: {
+    entrypointKey: 'commerce.storefront-registry.api.current-storefront-application',
+    moduleId: 'commerce.storefront-registry',
+    schemaVersion: '1',
+  },
+});
+
 export const contentManifest = defineOntosModuleManifest({
   activation: {
     defaultState: 'inactive',
@@ -184,6 +201,14 @@ export const contentManifest = defineOntosModuleManifest({
         key: 'commerce.content.requirement.core-media-current',
         provider: { entrypointKey: 'core.media.api.asset-current', moduleId: 'core.media', schemaVersion: '1' },
       },
+      storefrontCurrentRequirement(changeSelectionAction.descriptor.entrypoint.entrypointKey, 'change-selection'),
+      storefrontCurrentRequirement(contentChangesRead.descriptor.entrypoint.entrypointKey, 'content-changes'),
+      storefrontCurrentRequirement(contentMediaCurrentRead.descriptor.entrypoint.entrypointKey, 'content-media'),
+      storefrontCurrentRequirement(publishedContentRead.descriptor.entrypoint.entrypointKey, 'published-content'),
+      storefrontCurrentRequirement(
+        publishedContentSetRead.descriptor.entrypoint.entrypointKey,
+        'published-content-set',
+      ),
     ],
     schemaVersion: '1',
   },

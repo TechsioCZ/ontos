@@ -3,6 +3,7 @@ import type { ContentScope } from '@app/content-contracts/scope';
 import { asc, eq } from 'drizzle-orm';
 import { Effect, Layer, Predicate, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import type { SecureRandom } from 'effect/crypto';
 import { inspect } from 'node:util';
 
 import { contentChanges } from '../../src/database/schema.ts';
@@ -10,6 +11,7 @@ import { StorefrontContextVerifier } from '../../src/integrations/storefront-con
 import { OutboxPayloadSchema } from '../../shared/outbox/commerce-content-selection-changed-v1.ts';
 import {
   ContentRecordNotFound,
+  ContentContextForbidden,
   ContentSelectionRejected,
   ContentUnavailable,
   ForeignTenantReference,
@@ -30,6 +32,7 @@ const channel: ContentScope = { channel: 'B2C', kind: 'CHANNEL' };
 
 /** A verifier no test path may reach. */
 const unreachableVerifier = Layer.succeed(StorefrontContextVerifier, {
+  confirm: () => Effect.die('The Storefront verifier must not be asked'),
   verify: () => Effect.die('The Storefront verifier must not be asked'),
 });
 
@@ -381,10 +384,11 @@ describe('selection change on native PostgreSQL', () => {
       const common = yield* model.variantOf();
       const asked: unknown[] = [];
       const recording = Layer.succeed(StorefrontContextVerifier, {
-        verify: (context) =>
+        confirm: () => Effect.die('An Action asks through no read'),
+        verify: (context, { scope }) =>
           Effect.sync(() => {
-            asked.push(context);
-            return 'ELIGIBLE' as const;
+            asked.push({ context, scopeTenantId: scope.tenantId });
+            return { verification: 'ELIGIBLE' as const };
           }),
       });
       const ineligible = yield* Effect.flip(
@@ -397,9 +401,26 @@ describe('selection change on native PostgreSQL', () => {
       );
       expect(Schema.is(ContentSelectionRejected)(ineligible) && ineligible.code).toBe('storefront_not_eligible');
 
+      const refused = yield* Effect.flip(
+        model.select({
+          choice: 'NONE',
+          target: shopCz,
+          verifier: storefrontAnswers('NOT_PERMITTED'),
+        }),
+      );
+      expect(Schema.is(ContentContextForbidden)(refused) && refused.code).toBe('content_context_forbidden');
+      expect(yield* model.selectionsOf).toEqual([]);
+
       yield* model.select({ choice: 'VARIANT', target: shopCz, variantId: common.variantId, verifier: recording });
       expect(asked).toEqual([
-        { channel: 'B2C', storefrontAppId: StorefrontApplicationIdSchema.make('shop-cz'), tenantId: model.tenantId },
+        {
+          context: {
+            channel: 'B2C',
+            storefrontAppId: StorefrontApplicationIdSchema.make('shop-cz'),
+            tenantId: model.tenantId,
+          },
+          scopeTenantId: model.tenantId,
+        },
       ]);
 
       // A retired Storefront's determination can still be removed.
@@ -413,6 +434,35 @@ describe('selection change on native PostgreSQL', () => {
           version: 2,
         }),
       ]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('holds no determination locked while the owner is asked, and sees what changed meanwhile', () =>
+    Effect.gen(function* recheck() {
+      const model = yield* newContentModel();
+      const common = yield* model.variantOf();
+      yield* model.select({
+        choice: 'VARIANT',
+        target: shopCz,
+        variantId: common.variantId,
+        verifier: storefrontAnswers('ELIGIBLE'),
+      });
+      // While the owner is asked, another writer removes the determination.
+      const services = yield* Effect.context<SecureRandom.SecureRandom>();
+      const removal = model
+        .select({ choice: 'UNSET', expectedVersion: 1, target: shopCz, verifier: unreachableVerifier })
+        .pipe(Effect.provide(services));
+      const interrupted = Layer.succeed(StorefrontContextVerifier, {
+        confirm: () => Effect.die('An Action asks through no read'),
+        verify: () => removal.pipe(Effect.orDie, Effect.as({ verification: 'ELIGIBLE' as const })),
+      });
+
+      const late = yield* Effect.flip(
+        model.select({ choice: 'NONE', expectedVersion: 1, target: shopCz, verifier: interrupted }),
+      );
+
+      expect(Schema.is(StaleVersion)(late)).toBe(true);
+      expect(yield* model.selectionsOf).toEqual([expect.objectContaining({ choice: 'UNSET', version: 2 })]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

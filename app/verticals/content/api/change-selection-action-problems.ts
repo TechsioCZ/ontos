@@ -28,6 +28,7 @@ type ProblemOf<Tag extends ChangeSelectionActionProblem['_tag']> = Extract<
 >;
 type DomainProblemIdentity =
   | { readonly code: 'stale_version'; readonly kind: 'conflict' }
+  | { readonly code: 'content_context_forbidden'; readonly kind: 'forbidden' }
   | { readonly code: 'storefront_not_eligible' | 'foreign_tenant_reference'; readonly kind: 'ineligible' }
   | { readonly code: 'content_record_not_found'; readonly kind: 'notFound' }
   | {
@@ -145,6 +146,7 @@ export const changeSelectionActionProblem = {
 const mapDomainIdentity = (identity: DomainProblemIdentity): ChangeSelectionActionProblem =>
   Match.value(identity).pipe(
     Match.when({ kind: 'conflict' as const }, (matched) => changeSelectionActionProblem.conflict(matched.code)),
+    Match.when({ kind: 'forbidden' as const }, (matched) => changeSelectionActionProblem.forbidden(matched.code)),
     Match.when({ kind: 'ineligible' as const }, (matched) => changeSelectionActionProblem.ineligible(matched.code)),
     Match.when({ kind: 'notFound' as const }, (matched) => changeSelectionActionProblem.notFound(matched.code)),
     Match.when({ kind: 'unavailable' as const }, (matched) => changeSelectionActionProblem.unavailable(matched.code)),
@@ -154,6 +156,7 @@ const mapDomainIdentity = (identity: DomainProblemIdentity): ChangeSelectionActi
 const mapDomainProblem = (error: DomainError): ChangeSelectionActionProblem =>
   Match.value(error).pipe(
     Match.tags({
+      ContentContextForbidden: () => changeSelectionActionProblem.forbidden('content_context_forbidden'),
       ContentRecordNotFound: () => changeSelectionActionProblem.notFound('content_record_not_found'),
       ContentSelectionRejected: () => changeSelectionActionProblem.ineligible('storefront_not_eligible'),
       ContentUnavailable: (failure) => mapDomainIdentity(contentUnavailableProblemByCode[failure.code]),

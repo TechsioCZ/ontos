@@ -9,7 +9,7 @@ import { publishRevisionAction } from '../../src/actions/publish-revision.action
 import { renameContentAction } from '../../src/actions/rename-content.action.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { withdrawPublicationAction } from '../../src/actions/withdraw-publication.action.ts';
-import { contentChangesRead } from '../../src/api/content-changes.read.ts';
+import { contentChangesCalls, contentChangesRead } from '../../src/api/content-changes.read.ts';
 import { contentExternalDomainsRead } from '../../src/api/content-external-domains.read.ts';
 import { contentHistoryRead } from '../../src/api/content-history.read.ts';
 import { contentManagementDetailRead } from '../../src/api/content-management-detail.read.ts';
@@ -17,8 +17,8 @@ import { contentManagementListRead } from '../../src/api/content-management-list
 import { contentMediaCurrentRead } from '../../src/api/content-media-current.read.ts';
 import { contentRevisionPreviewRead } from '../../src/api/content-revision-preview.read.ts';
 import { contentSelectionListRead } from '../../src/api/content-selection-list.read.ts';
-import { publishedContentSetRead } from '../../src/api/published-content-set.read.ts';
-import { publishedContentRead } from '../../src/api/published-content.read.ts';
+import { publishedContentSetCalls, publishedContentSetRead } from '../../src/api/published-content-set.read.ts';
+import { publishedContentCalls, publishedContentRead } from '../../src/api/published-content.read.ts';
 import { publishedWordingRead } from '../../src/api/published-wording.read.ts';
 
 /** Every staff read, with the capability and record selector design section 7 gives it. */
@@ -175,6 +175,18 @@ describe('Content public read declarations', () => {
         selectors: [],
         workloads: ['commerce.storefront-client'],
       })),
+    );
+  });
+
+  it('declares, for each public read, the one Storefront call under its own requirement', () => {
+    expect(
+      [publishedContentCalls, publishedContentSetCalls, contentChangesCalls].map((calls) =>
+        Object.entries(calls).map(([name, declared]) => [name, declared.requirementKey]),
+      ),
+    ).toEqual(
+      ['published-content', 'published-content-set', 'content-changes'].map((read) => [
+        ['storefrontCurrent', `commerce.content.requirement.${read}-storefront-current`],
+      ]),
     );
   });
 });

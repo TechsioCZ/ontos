@@ -136,7 +136,9 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     unitId: COMMUNICATIONS_UNIT,
   },
   {
-    // Content's media read relays its requester to Core Media's current-asset read, which the Shell serves.
+    // Content's media read relays its requester to Core Media's current-asset read, which the Shell serves, and its
+    // Storefront contexts and targets to Storefront Registry's current-application read, at the address the Shell's
+    // delegation names. Both need only the module credential and the Shell base.
     apiDependencies: [shellGateway],
     credentialVariables: [],
     moduleCredentialHolders: SERVICE_AND_WORKER,

@@ -74,11 +74,15 @@ export type PublishedContentSetEntry = typeof PublishedContentSetEntrySchema.Typ
  * A subject in a use is the stored Catalog identity; no entry says Content verified it.
  *
  * `completeness` is present only on the last page, only when no change was committed during the whole traversal, and
- * only if every cursor was sent back as received. A Storefront context never gets it: what the Storefront's owner says
- * can change without a Content change. Without it, and after a failed or unfinished traversal, the set proves nothing
- * absent: a consumer deletes nothing on its strength and serves no entry it has not confirmed by a read. It learns that
- * a held use has no determination any more by reading that use. A `commerce.content.published:v1` revision covers
- * Content's own determinations, publications and host decisions only.
+ * only if every cursor was sent back as received. Without it, and after a failed or unfinished traversal, the set
+ * proves nothing absent: a consumer deletes nothing on its strength and serves no entry it has not confirmed by a read.
+ * It learns that a held use has no determination any more by reading that use. A `commerce.content.published:v1`
+ * revision covers Content's own determinations, publications and host decisions only.
+ *
+ * A Storefront context is answered only while Storefront's owner confirms it, asked for each page. Where that owner
+ * states a moment its confirmation holds until, `completeness` carries it as `nextApplicabilityBoundary` and proves
+ * nothing from then on. Without one the owner states no limit, and its confirmation can still end at any time, which no
+ * Content change tells: the next request then answers 404.
  *
  * A `PUBLISHED` entry says what the use is determined to show, not that the published read can answer it: that read
  * counts a placed block once per place and bounds both the stored text and the answer, refusing either over its bound

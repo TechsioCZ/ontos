@@ -7,7 +7,7 @@ import { Schema } from 'effect';
 
 const contextForbiddenFields = { code: Schema.Literal('content_context_forbidden') };
 const contextForbiddenContract = Schema.TaggedStruct('ContentContextForbidden', contextForbiddenFields);
-/** The caller may not read from the context it names. Answered alike for existing and missing targets. */
+/** The caller may not read from, or determine for, the context it names. Answered alike for existing and missing targets. */
 export const ContentContextForbidden = Schema.TaggedError<typeof contextForbiddenContract.Type>()(
   'ContentContextForbidden',
   contextForbiddenFields,

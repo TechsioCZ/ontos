@@ -6,13 +6,15 @@ import {
 } from '@app/content-contracts/content-changes';
 import type { ContentChangesRequest } from '@app/content-contracts/content-changes';
 import { ReadPolicyDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
-import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
+import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect } from 'effect';
 
 import { readSelectionKey } from '../database/selection-key-columns.ts';
 import { determinedIds } from '../domain/determined-ids.ts';
 import { hostKeyOf } from '../domain/public-projection.ts';
+import { currentStorefrontApplicationOperation } from '../integrations/storefront-context-verifier.ts';
 import {
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,
@@ -22,6 +24,14 @@ import { admittedCollectionContext, publicReadRefused } from './public-read.ts';
 import { answerableOrUnavailable, contentReadUnavailable, readableResponse } from './read-failures.ts';
 
 const OWNER = 'commerce.content';
+
+/** The one owner call this read makes, for a Storefront context only: whether its owner confirms it now. */
+export const contentChangesCalls = {
+  storefrontCurrent: declaredCall(
+    currentStorefrontApplicationOperation,
+    'commerce.content.requirement.content-changes-storefront-current',
+  ),
+} as const;
 
 const contentChangesEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -61,9 +71,11 @@ const changeEntry = (tenantId: string) =>
 
 const runContentChanges = Effect.fn('ContentChangesRead.run')(function* run(
   input: ContentChangesRequest,
-  context: ReadRunContext<PublishedContentQueries, NoReadCalls, NoAccessQuestions>,
+  context: ReadRunContext<PublishedContentQueries, typeof contentChangesCalls, NoAccessQuestions>,
 ) {
-  const { target } = yield* admittedCollectionContext(input.context, context);
+  const { target } = yield* admittedCollectionContext(input.context, context, (request) =>
+    context.call('storefrontCurrent', request),
+  );
   const { after, limit = CONTENT_CHANGES_PAGE_LIMIT } = input;
   // The committed position bounds the page: positions commit in order and changes are only appended, so what is read
   // up to it has no gap and never changes.
@@ -105,6 +117,7 @@ export const contentChangesRead = defineRead(
       reason: 'The storefront client learns which of its published copies to read again',
       workloads: [STOREFRONT_CLIENT_WORKLOAD],
     },
+    calls: contentChangesCalls,
     domainErrorSchema: ReadPolicyDenied,
     entrypoint: contentChangesEntrypoint,
     evidencePolicy: {

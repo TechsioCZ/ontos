@@ -17,6 +17,7 @@ import { Array as Arr, Effect, Option } from 'effect';
 import { scopeCovers } from '../domain/scope-rules.ts';
 import { referencedBlockVariantIds } from '../domain/wording.ts';
 import { coreMediaStates } from '../integrations/core-media-owner.ts';
+import { currentStorefrontApplicationOperation } from '../integrations/storefront-context-verifier.ts';
 import { publishedContentQueryServiceForScope } from '../services/published-content-query.service.ts';
 import type { PublishedContentQueries } from '../services/published-content-query.service.ts';
 import { answeredAtOnePosition } from './one-moment.ts';
@@ -42,11 +43,16 @@ const contentMediaCurrentEntrypoint = defineTenantModuleEntrypoint({
 });
 
 /**
- * The one owner call this read makes: Core Media's current-asset read, through the SDK `call`. Core carries the
- * requester, the credential and the route to the Shell host that holds the object store; Content holds none of them.
+ * The owner calls this read makes, both through the SDK `call`: Core Media's current-asset read, and, for a Storefront
+ * context only, whether Storefront Registry confirms it now. Core carries the requester, the credential and the route
+ * to the host that answers; Content holds none of them.
  */
 export const contentMediaCurrentCalls = {
   ownerCurrent: declaredCall(coreOperations.assetCurrent, 'commerce.content.requirement.core-media-current'),
+  storefrontCurrent: declaredCall(
+    currentStorefrontApplicationOperation,
+    'commerce.content.requirement.content-media-storefront-current',
+  ),
 } as const;
 
 /** The stored facts the read uses. */
@@ -167,7 +173,9 @@ export const runContentMediaCurrent = Effect.fn('ContentMediaCurrentRead.run')(f
   input: ContentMediaCurrentRequest,
   context: ContentMediaCurrentRunContext,
 ) {
-  const { target } = yield* admittedCollectionContext(input.context, context);
+  const { target } = yield* admittedCollectionContext(input.context, context, (request) =>
+    context.call('storefrontCurrent', request),
+  );
   const read = yield* context.transaction((services) =>
     answeredAtOnePosition(answerableOrUnavailable(services.position()), publishedPlacements(services, input, target)),
   );

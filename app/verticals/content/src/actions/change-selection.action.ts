@@ -6,10 +6,11 @@ import type { SelectionChoice } from '@app/content-contracts/selection';
 import { subjectKeyOf } from '@app/content-contracts/subject';
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
 import { commitActionThenReject, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Match, Option, Schema } from 'effect';
 
 import { ChangeSelectionPayloadSchema, ChangeSelectionResultSchema } from '../../shared/action-contracts.ts';
 import {
+  ContentContextForbidden,
   ContentRecordNotFound,
   ContentSelectionRejected,
   ContentUnavailable,
@@ -20,6 +21,7 @@ import { OutboxPayloadSchema, outboxTopic } from '../../shared/outbox/commerce-c
 import type { OutboxPayload } from '../../shared/outbox/commerce-content-selection-changed-v1.ts';
 import { isSelectable } from '../domain/selection-rules.ts';
 import { StorefrontContextVerifier } from '../integrations/storefront-context-verifier.ts';
+import type { StorefrontConfirmation, StorefrontContext } from '../integrations/storefront-context-verifier.ts';
 import { determinedIds } from '../domain/determined-ids.ts';
 import { selectionDeterminationService } from '../services/selection-determination.service.ts';
 import type { DeterminationKey } from '../services/selection-determination.service.ts';
@@ -35,6 +37,7 @@ import {
 } from './content-action-support.ts';
 
 const ErrorSchema = Schema.Union([
+  ContentContextForbidden,
   ContentRecordNotFound,
   ContentSelectionRejected,
   ContentUnavailable,
@@ -54,15 +57,20 @@ const AuditEvidenceSchema = auditEvidence({
 });
 const domainEvents = { [outboxTopic]: OutboxPayloadSchema } as const;
 
-type SelectionServices = Effect.Success<ReturnType<typeof selectionDeterminationService>> &
-  Pick<(typeof StorefrontContextVerifier)['Service'], 'verify'>;
+type SelectionServices = Effect.Success<ReturnType<typeof selectionDeterminationService>> & {
+  /** Asks Storefront's owner for the requester of this execution. */
+  readonly verifyStorefront: (context: StorefrontContext) => Effect.Effect<StorefrontConfirmation>;
+};
 type Handled = ActionHandlerContext<typeof domainEvents, SelectionServices>;
 
 const makeChangeSelectionServices: ActionServiceFactory<SelectionServices, StorefrontContextVerifier> = Effect.fn(
   'ChangeSelectionAction.makeServices',
-)(function* makeServices(transaction) {
+)(function* makeServices(transaction, scope, compositionRevision) {
   const { verify } = yield* StorefrontContextVerifier;
-  return { ...(yield* selectionDeterminationService(transaction)), verify };
+  return {
+    ...(yield* selectionDeterminationService(transaction)),
+    verifyStorefront: (context: StorefrontContext) => verify(context, { compositionRevision, scope }),
+  };
 });
 
 /**
@@ -85,26 +93,36 @@ const requireSelectable = Effect.fn('ChangeSelectionAction.requireSelectable')(f
  * Determining anything for a Storefront needs its owner's confirmation. Removing a determination needs none, so a
  * retired Storefront's selection can still be removed.
  */
-const requireEligibleTarget = Effect.fn('ChangeSelectionAction.requireEligibleTarget')(function* eligible(
+const storefrontAnswer = Effect.fn('ChangeSelectionAction.storefrontAnswer')(function* ask(
   choice: SelectionChoice,
   { target }: DeterminationKey,
   context: Handled,
 ) {
   if (choice === 'UNSET' || target.kind !== 'STOREFRONT') {
-    return yield* Effect.void;
+    return Option.none();
   }
-  const verification = yield* context.services.verify({
-    channel: target.channel,
-    storefrontAppId: target.storefrontAppId,
-    tenantId: context.scope.tenantId,
-  });
-  if (verification === 'OWNER_UNAVAILABLE') {
-    return yield* new ContentUnavailable({ code: 'storefront_context_unavailable' });
-  }
-  return verification === 'ELIGIBLE'
-    ? yield* Effect.void
-    : yield* new ContentSelectionRejected({ code: 'storefront_not_eligible' });
+  return Option.some(
+    yield* context.services.verifyStorefront({
+      channel: target.channel,
+      storefrontAppId: target.storefrontAppId,
+      tenantId: context.scope.tenantId,
+    }),
+  );
 });
+
+/** Refuses what the owner did not confirm, each way of not confirming by its own error. */
+const requireConfirmed = (answer: Option.Option<StorefrontConfirmation>) =>
+  Option.match(answer, {
+    onNone: () => Effect.void,
+    onSome: ({ verification }) =>
+      Match.value(verification).pipe(
+        Match.when('ELIGIBLE', () => Effect.void),
+        Match.when('NOT_ELIGIBLE', () => new ContentSelectionRejected({ code: 'storefront_not_eligible' })),
+        Match.when('NOT_PERMITTED', () => new ContentContextForbidden({ code: 'content_context_forbidden' })),
+        Match.when('OWNER_UNAVAILABLE', () => new ContentUnavailable({ code: 'storefront_context_unavailable' })),
+        Match.exhaustive,
+      ),
+  });
 
 const publish = Effect.fn('ChangeSelectionAction.publish')(function* publishChange(
   payload: OutboxPayload,
@@ -131,6 +149,9 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
   const key = { language, subjectKey: subjectKeyOf(use.subject), target, useKey: use.useKey };
   yield* requireOwnTenant(use.subject === undefined ? null : { ...use.subject }, context.scope.tenantId);
 
+  // Asked before any determination is locked. The version and the variant are judged after the answer, so what
+  // changed while the owner was asked is seen.
+  const storefront = yield* storefrontAnswer(choice, key, context);
   const current = yield* context.services.lockDetermination(key);
   const previous = Option.match(current, {
     onNone: () => ({ choice: 'UNSET' as const, variantId: null }),
@@ -153,7 +174,7 @@ const handleChangeSelection = Effect.fn('ChangeSelectionAction.handle')(function
     return yield* stale;
   }
   const selected = variantId === null ? undefined : yield* requireSelectable(variantId, key, context);
-  yield* requireEligibleTarget(choice, key, context);
+  yield* requireConfirmed(storefront);
   const evidence = {
     choice,
     ...determinedIds({ contentId: selected?.contentId, previousVariantId: previous.variantId, variantId }),

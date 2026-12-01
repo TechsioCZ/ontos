@@ -8,8 +8,9 @@ import type { PublishedContentRequest } from '@app/content-contracts/published-c
 import { SubjectKeySchema, subjectKeyOf, subjectOfKey } from '@app/content-contracts/subject';
 import { foreignReferencePaths } from '@app/content-contracts/tenant-references';
 import { ReadPolicyDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
-import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
+import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { Effect, Option, Schema } from 'effect';
 
 import { answeredBytes } from '../domain/answer-budget.ts';
@@ -20,6 +21,7 @@ import {
   referencedTargets,
 } from '../domain/public-projection.ts';
 import { expectedContent, resolveUse } from '../domain/resolution.ts';
+import { currentStorefrontApplicationOperation } from '../integrations/storefront-context-verifier.ts';
 import {
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,
@@ -32,6 +34,14 @@ import type { AdmittedContext } from './public-read.ts';
 import { answerableOrUnavailable, contentReadUnavailable, readableResponse } from './read-failures.ts';
 
 const OWNER = 'commerce.content';
+
+/** The one owner call this read makes, for a Storefront context only: whether its owner confirms it now. */
+export const publishedContentCalls = {
+  storefrontCurrent: declaredCall(
+    currentStorefrontApplicationOperation,
+    'commerce.content.requirement.published-content-storefront-current',
+  ),
+} as const;
 
 const publishedContentEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -193,9 +203,11 @@ export const answerPublishedContent = (asked: Asked, services: PublishedContentQ
 
 const runPublishedContent = Effect.fn('PublishedContentRead.run')(function* run(
   input: PublishedContentRequest,
-  context: ReadRunContext<PublishedContentQueries, NoReadCalls, NoAccessQuestions>,
+  context: ReadRunContext<PublishedContentQueries, typeof publishedContentCalls, NoAccessQuestions>,
 ) {
-  const admitted = yield* admittedContext(input.context, context);
+  const admitted = yield* admittedContext(input.context, context, (request) =>
+    context.call('storefrontCurrent', request),
+  );
   const { tenantId } = context.scope;
   const references = { expectedContentRef: { ...input.expectedContentRef }, subject: { ...input.use.subject } };
   if (foreignReferencePaths(references, tenantId).length > 0) {
@@ -222,6 +234,7 @@ export const publishedContentRead = defineRead(
       reason: 'The storefront client reads the Tenant published Content it presents',
       workloads: [STOREFRONT_CLIENT_WORKLOAD],
     },
+    calls: publishedContentCalls,
     domainErrorSchema: ReadPolicyDenied,
     entrypoint: publishedContentEntrypoint,
     evidencePolicy: {

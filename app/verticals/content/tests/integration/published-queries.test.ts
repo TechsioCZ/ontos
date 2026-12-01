@@ -1,8 +1,8 @@
 import { ContentDocumentSchema } from '@app/content-contracts/document';
 import { ContentIdSchema } from '@app/content-contracts/identity';
-import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
+import { ReadHandlerNotFound, ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -16,11 +16,11 @@ import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { contentChangesRead } from '../../src/api/content-changes.read.ts';
 import { answerPublishedContentSet, publishedContentSetRead } from '../../src/api/published-content-set.read.ts';
 import { answerPublishedContent } from '../../src/api/published-content.read.ts';
-import type { StorefrontVerification } from '../../src/domain/resolution.ts';
 import { publishedContentQueryServiceForScope } from '../../src/services/published-content-query.service.ts';
 import type { PublishedContentQueries } from '../../src/services/published-content-query.service.ts';
 import { makeContentActions } from '../support/actions.fixture.ts';
-import { contentModel, draftPayload, storefrontAnswers } from '../support/model.fixture.ts';
+import { contentModel, draftPayload, storefrontAnswers, storefrontConfirms } from '../support/model.fixture.ts';
+import type { StorefrontConfirmation } from '../../src/integrations/storefront-context-verifier.ts';
 import { makeContentDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import type { ContentTestDatabase } from '../support/persistence.fixture.ts';
 
@@ -302,35 +302,46 @@ describe('the statements of the published reads', () => {
   );
 
   it.live(
-    '1460-R3/R4 answers a Storefront context only while its owner confirms it, and never proves its set complete',
+    '1460-R3/R4 answers a Storefront context only while its owner confirms it, and bounds its proof by what it states',
     () =>
       Effect.gen(function* storefrontContexts() {
         const model = yield* newModel();
         const context = { channel: 'B2C' as const, storefrontAppId: 'shop-cz' };
-        const set = (verification: StorefrontVerification) =>
+        const set = (confirmation: StorefrontConfirmation) =>
           model.actions
             .read(publishedContentSetRead, { context })
-            .pipe(Effect.provide(storefrontAnswers(verification)));
-        const feed = (verification: StorefrontVerification) =>
+            .pipe(Effect.provide(storefrontConfirms(confirmation)));
+        const feed = (confirmation: StorefrontConfirmation) =>
           model.actions
             .read(contentChangesRead, { after: 0, context })
-            .pipe(Effect.provide(storefrontAnswers(verification)));
+            .pipe(Effect.provide(storefrontConfirms(confirmation)));
+        const eligible = { verification: 'ELIGIBLE' } as const;
 
         // A Storefront the owner does not confirm for the channel is no context of the set or of the feed.
-        const refused = yield* Effect.all([Effect.flip(set('NOT_ELIGIBLE')), Effect.flip(feed('NOT_ELIGIBLE'))], {
+        const notEligible = { verification: 'NOT_ELIGIBLE' } as const;
+        const refused = yield* Effect.all([Effect.flip(set(notEligible)), Effect.flip(feed(notEligible))], {
           concurrency: 1,
         });
         expect(refused.map((failure) => Schema.is(ReadHandlerNotFound)(failure))).toEqual([true, true]);
-        expect(yield* feed('ELIGIBLE')).toMatchObject({ complete: true });
+        const notPermitted = yield* Effect.flip(set({ verification: 'NOT_PERMITTED' }));
+        expect(Schema.is(ReadPermissionDenied)(notPermitted)).toBe(true);
+        expect(yield* feed(eligible)).toMatchObject({ complete: true });
 
-        // What its owner says can change without any Content change, so only another context is proved complete.
-        const confirmed = yield* set('ELIGIBLE');
-        expect(confirmed).toMatchObject({ entries: [], traversalFinished: true });
-        expect(confirmed).not.toHaveProperty('completeness');
+        const unbounded = yield* set(eligible);
+        expect(unbounded).toMatchObject({ entries: [], traversalFinished: true });
+        expect(unbounded.completeness).toBeDefined();
+        expect(unbounded.completeness).not.toHaveProperty('nextApplicabilityBoundary');
+        // The proof holds no longer than the owner says its confirmation does, and none outlives that moment.
+        const boundary = '2999-01-01T00:00:00.000Z';
+        const bounded = yield* set({ ...eligible, nextApplicabilityBoundary: boundary });
+        expect(bounded.completeness?.nextApplicabilityBoundary).toEqual(DateTime.makeUnsafe(boundary));
+        const passed = yield* Effect.flip(set({ ...eligible, nextApplicabilityBoundary: '2000-01-01T00:00:00.000Z' }));
+        expect(Schema.is(ReadHandlerUnavailable)(passed)).toBe(true);
+
         const tenantWide = model.actions
           .read(publishedContentSetRead, { context: {} })
           .pipe(Effect.provide(storefrontAnswers('OWNER_UNAVAILABLE')));
-        expect(yield* tenantWide).toHaveProperty('completeness');
+        expect((yield* tenantWide).completeness).not.toHaveProperty('nextApplicabilityBoundary');
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
     120_000,
   );

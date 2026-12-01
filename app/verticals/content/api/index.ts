@@ -60,7 +60,7 @@ import { Reactivity } from 'effect/reactivity';
 import { contentApi, contentOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
 import { ContentDatabaseLive, ContentPgClientLive } from '../src/database/client.ts';
-import { UnapprovedStorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
+import { StorefrontContextVerifierLive } from '../src/integrations/storefront-context-verifier.ts';
 
 const governedTenantModuleStateServiceLive = GovernedTenantModuleStateServiceLive.pipe(
   GovernedReadLayer.provide(GovernedCorePersistenceLive),
@@ -190,8 +190,8 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
     ),
   ),
   // </generated-governed-http-handler-support-layers>
-  // No Storefront context can be confirmed until the call to Storefront Registry is approved.
-  GovernedReadLayer.provide(UnapprovedStorefrontContextVerifierLive),
+  // Storefront contexts and targets are confirmed by Storefront Registry's published Current read, or not at all.
+  GovernedReadLayer.provide(StorefrontContextVerifierLive),
   // Every Read and Action handler of this owner runs in the Core-owned Read runtime composed above.
   GovernedReadLayer.provide(governedReadRuntimeLive),
   GovernedReadLayer.provide(governedAccessEnforcementLive),

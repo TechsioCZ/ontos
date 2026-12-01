@@ -8,14 +8,16 @@ import type { PublishedContentSetRequest } from '@app/content-contracts/publishe
 import type { ContentScope } from '@app/content-contracts/scope';
 import { SubjectKeySchema, subjectOfKey } from '@app/content-contracts/subject';
 import { ReadPolicyDenied, defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
-import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
+import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { DateTime, Effect, Option, Predicate } from 'effect';
 
 import { takeAnsweredWithinBudget, takeWithinBudget } from '../domain/answer-budget.ts';
 import { publishedDependencies } from '../domain/public-projection.ts';
 import { resolveUse } from '../domain/resolution.ts';
 import { referencedBlockVariantIds } from '../domain/wording.ts';
+import { currentStorefrontApplicationOperation } from '../integrations/storefront-context-verifier.ts';
 import {
   STOREFRONT_CLIENT_WORKLOAD,
   publishedContentQueryServiceForScope,
@@ -28,6 +30,14 @@ import type { AdmittedContext } from './public-read.ts';
 import { answerableOrUnavailable, contentReadUnavailable, readableResponse } from './read-failures.ts';
 
 const OWNER = 'commerce.content';
+
+/** The one owner call this read makes, for a Storefront context only: whether its owner confirms it now. */
+export const publishedContentSetCalls = {
+  storefrontCurrent: declaredCall(
+    currentStorefrontApplicationOperation,
+    'commerce.content.requirement.published-content-set-storefront-current',
+  ),
+} as const;
 
 const publishedContentSetEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -178,16 +188,22 @@ const answerAt = Effect.fnUntraced(function* answerAt(
     return yield* readable({ changePosition, entries, nextCursor, traversalFinished: false });
   }
   const page = { changePosition, entries, traversalFinished: true };
-  // A set is complete only if no fact it is made of changed while it was traversed. What Storefront's owner says about
-  // a Storefront context can change without a Content change and states no boundary, so no proof is issued for it.
-  if (startedAt !== changePosition || target.kind === 'STOREFRONT') {
+  // A set is complete only if no fact it is made of changed while it was traversed.
+  if (startedAt !== changePosition) {
     return yield* readable(page);
   }
-  const completeness = {
+  const proof = {
     observedAt: yield* DateTime.now,
     ownerRevision: `commerce.content.published:v1:position:${changePosition}`,
     scope: { kind: 'EXACT_PREDICATE' as const, predicateRef },
   };
+  // For a Storefront context the proof holds no longer than its owner says the confirmation does. A moment already
+  // reached makes no readable proof, so such a page is answered by a retryable failure and the owner is asked again.
+  const { nextApplicabilityBoundary } = asked;
+  const completeness =
+    nextApplicabilityBoundary === undefined
+      ? proof
+      : { ...proof, nextApplicabilityBoundary: DateTime.makeUnsafe(nextApplicabilityBoundary) };
   return yield* readable({ ...page, completeness });
 });
 
@@ -201,9 +217,11 @@ export const answerPublishedContentSet = (asked: Asked, services: PublishedConte
 
 const runPublishedContentSet = Effect.fn('PublishedContentSetRead.run')(function* run(
   input: PublishedContentSetRequest,
-  context: ReadRunContext<PublishedContentQueries, NoReadCalls, NoAccessQuestions>,
+  context: ReadRunContext<PublishedContentQueries, typeof publishedContentSetCalls, NoAccessQuestions>,
 ) {
-  const admitted = yield* admittedCollectionContext(input.context, context);
+  const admitted = yield* admittedCollectionContext(input.context, context, (request) =>
+    context.call('storefrontCurrent', request),
+  );
   const predicateRef = predicateRefOf(input, admitted.target);
   // A cursor continues only the context and filter it names. The proof of the last page still rests on the caller
   // sending each cursor back as received, as the contract says.
@@ -230,6 +248,7 @@ export const publishedContentSetRead = defineRead(
       reason: 'The storefront client rebuilds its copy of the Tenant published Content',
       workloads: [STOREFRONT_CLIENT_WORKLOAD],
     },
+    calls: publishedContentSetCalls,
     domainErrorSchema: ReadPolicyDenied,
     entrypoint: publishedContentSetEntrypoint,
     evidencePolicy: {

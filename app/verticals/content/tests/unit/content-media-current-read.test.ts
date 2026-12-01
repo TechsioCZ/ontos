@@ -10,18 +10,21 @@ import {
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { coreOperations } from '@app/core-runtime/sdk/core';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Option, Predicate, Schema } from 'effect';
+import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import type { CurrentStorefrontApplicationRequest } from '@app/storefront-registry-contracts/current-storefront-application';
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { DateTime, Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { paragraph, words } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { contentMediaCurrentCalls, runContentMediaCurrent } from '../../src/api/content-media-current.read.ts';
 import type { ContentMediaQueries } from '../../src/api/content-media-current.read.ts';
 import type { VariantPublication, StorefrontVerification } from '../../src/domain/resolution.ts';
-import { StorefrontContextVerifier } from '../../src/integrations/storefront-context-verifier.ts';
+import { StorefrontContextVerifierLive } from '../../src/integrations/storefront-context-verifier.ts';
 
 /*
- * The media read over Core's stand-ins, which die on a call while a transaction is open: what it asks Core Media about,
- * and what it answers when the published revisions are not the ones it asked about. Authorization and storage are proven
+ * The media read over Core's stand-ins, which die on a call while a transaction is open: what it asks its two owners
+ * about, and what it answers when the published revisions are not the ones it asked about. Authorization and storage are proven
  * over the production assembly, and Core's own answers by the composed acceptance.
  */
 
@@ -131,6 +134,27 @@ const availableAll = (refs: readonly { readonly resourceId: string }[]): CallOut
     },
   });
 
+/** What Storefront Registry is stated to answer about what was asked. */
+const storefrontAnswer = (asked: CurrentStorefrontApplicationRequest, verification: StorefrontVerification) => {
+  if (verification === 'OWNER_UNAVAILABLE') {
+    return CallUnavailableSchema.make({ reason: 'down', retryable: true });
+  }
+  const stated =
+    verification === 'ELIGIBLE'
+      ? {
+          allowedChannels: ['B2C'],
+          effectiveInterval: { effectiveFrom: '1969-01-01T00:00:00.000Z' },
+          lifecycle: 'ACTIVE',
+          observedAt: '1969-01-01T00:00:00.000Z',
+          outcome: 'CURRENT',
+          ownerRevision: 'r1',
+        }
+      : { outcome: 'NOT_FOUND', reason: 'none' };
+  return callOkSchema(CurrentStorefrontApplicationResponseSchema).make({
+    value: Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({ ...asked, ...stated }),
+  });
+};
+
 const harness = (input: {
   readonly core?: (refs: readonly { readonly resourceId: string }[]) => CallOutcome<CoreAnswer>;
   /** What each transaction sees, by its sequence (1, 2, ...); the last one repeats. */
@@ -139,7 +163,10 @@ const harness = (input: {
 }) => {
   const core = input.core ?? availableAll;
   const standIn = makeExecutionStandIn(contentMediaCurrentCalls, {
-    answers: { ownerCurrent: (payload) => Effect.succeed(core(payload.mediaAssetRefs)) },
+    answers: {
+      ownerCurrent: (payload) => Effect.succeed(core(payload.mediaAssetRefs)),
+      storefrontCurrent: (asked) => Effect.succeed(storefrontAnswer(asked, input.storefront ?? 'OWNER_UNAVAILABLE')),
+    },
     operationAt: DateTime.makeUnsafe(at),
     services: (sequence) => queries(input.stored[sequence - 1] ?? input.stored.at(-1) ?? input.stored[0]),
   });
@@ -166,12 +193,12 @@ const harness = (input: {
           transaction: standIn.transaction,
         }),
       ),
-      Effect.provideService(StorefrontContextVerifier, {
-        verify: () => Effect.succeed(input.storefront ?? 'OWNER_UNAVAILABLE'),
-      }),
+      Effect.provide(StorefrontContextVerifierLive.pipe(Layer.provide(nodeCryptoLayer))),
     );
   return {
     run,
+    /** The calls made to Core Media; the Storefront question is not one of them. */
+    coreCalls: () => standIn.steps.filter((step) => step.kind === 'call' && step.name === 'ownerCurrent'),
     steps: () => standIn.steps.map((step) => (step.kind === 'call' ? { input: step.input } : step.kind)),
   };
 };
@@ -298,14 +325,14 @@ describe('Content media Current read', () => {
 
   it.effect('answers a Storefront context only while its owner confirms it', () =>
     Effect.gen(function* storefront() {
-      const context = { channel: 'B2C', storefrontAppId: '12121212-1212-4121-8121-121212121212' };
+      const context = { channel: 'B2C', storefrontAppId: 'shop-cz' };
       for (const [answer, expected] of [
         ['OWNER_UNAVAILABLE', 'ReadHandlerUnavailable'],
         ['NOT_ELIGIBLE', 'ReadHandlerNotFound'],
       ] as const) {
         const read = harness({ stored: [current], storefront: answer });
         yield* expectRefusal(read.run({ context }), expected);
-        expect(read.steps().filter(Predicate.isObject)).toEqual([]);
+        expect(read.coreCalls()).toEqual([]);
       }
       const confirmed = harness({ stored: [current], storefront: 'ELIGIBLE' });
       expect((yield* confirmed.run({ context })).result.placements).toHaveLength(3);
