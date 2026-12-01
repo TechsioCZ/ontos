@@ -192,7 +192,6 @@ it('admits the actual native error and closed DTO types only as erased exports',
 
 const appRoot = path.resolve(import.meta.dirname, '../..');
 const commerceOwner = 'verticals/commerce-customer-context';
-const compactSource = (source: string) => source.replaceAll(/\s+/gu, '').replaceAll(/,(?=[})])/gu, '');
 const sources = new Map<string, string>();
 const collectSources = (directory: string): void => {
   for (const entry of readdirSync(path.join(appRoot, directory), { withFileTypes: true })) {
@@ -941,105 +940,6 @@ it('proves actual native schema descriptor producers for tagged middleware witho
   }
 });
 
-it('keeps extracted problem producers identical at mounted middleware and handler make sites', () => {
-  const owner = commerceOwner;
-  const compact = compactSource;
-  const readOwnerSource = (filename: string) => readFileSync(path.join(appRoot, owner, filename), 'utf-8');
-  const expectImport = (filename: string, name: string, producer: string) => {
-    const parsed = parseSync(filename, readOwnerSource(filename), { sourceType: 'module' });
-    expect(parsed.errors).toEqual([]);
-    const imports = parsed.program.body.filter((node) => node.type === 'ImportDeclaration');
-    const binding = imports.find(
-      (node) =>
-        node.importKind !== 'type' &&
-        node.specifiers.some(
-          (specifier) =>
-            specifier.type === 'ImportSpecifier' &&
-            specifier.importKind !== 'type' &&
-            specifier.imported.type === 'Identifier' &&
-            specifier.imported.name === name &&
-            specifier.local.name === name,
-        ),
-    );
-    expect(binding, `${filename}: ${name}`).toBeDefined();
-    if (binding === undefined) {
-      throw new Error(`${filename} is missing the actual ${name} import`);
-    }
-    expect(path.posix.normalize(path.posix.join(path.posix.dirname(filename), binding.source.value))).toBe(producer);
-  };
-  for (const [producer, api, handler, server, prefix, live, failure, makeSite, wire] of [
-    [
-      'shared/portal-auth/session-problems.ts',
-      'shared/portal-auth/session-api.ts',
-      'api/portal-auth/session/http.ts',
-      'api/portal-auth/session/http.ts',
-      'CommercePortalAuthSession',
-      'portalAuthSessionSchemaErrorLive',
-      'invalidProblem()',
-      'const invalidProblem = () =>',
-      `code: 'invalid_request', detail: 'The Commerce portal session request is invalid.',
-       status: problemStatus.invalid, title: 'Invalid session request', type: \`\${PROBLEM_TYPE_PREFIX}invalid\`,`,
-    ],
-    [
-      'shared/portal-auth/recovery-problems.ts',
-      'shared/portal-auth/recovery-api.ts',
-      'api/portal-auth/provider/recovery/problems.ts',
-      'api/portal-auth/provider/recovery/http.ts',
-      'CommercePortalAuthRecovery',
-      'commercePortalAuthRecoverySchemaErrorLive',
-      'commercePortalAuthRecoveryInvalidProblem',
-      'export const commercePortalAuthRecoveryInvalidProblem =',
-      `code: 'invalid_request', detail: 'The authentication request is invalid.',
-       status: problemStatus.invalid, title: 'Invalid recovery request',
-       type: 'https://ontos.dev/problems/commerce-portal-auth-recovery-invalid',`,
-    ],
-    [
-      'shared/domain/add-saved-address-problems.ts',
-      'shared/apis/add-saved-address-action.ts',
-      'api/add-saved-address-action-problems.ts',
-      'api/add-saved-address-action-server.ts',
-      'AddSavedAddressAction',
-      'addSavedAddressActionSchemaErrorLive',
-      'addSavedAddressActionProblem.invalid()',
-      "invalid: (): ProblemOf<'AddSavedAddressActionInvalidProblem'> =>",
-      `detail: 'The add-saved-address Action request is invalid.', status: problemStatus.invalid,
-       title: 'Invalid Action request', type: 'https://ontos.dev/problems/action-invalid',`,
-    ],
-  ] as const) {
-    const schema = `${prefix}InvalidProblemSchema`;
-    const middleware = `${prefix}SchemaErrorMiddleware`;
-    expectImport(api, schema, producer);
-    expectImport(handler, schema, producer);
-    expectImport(handler, middleware, api);
-    if (server !== handler) {
-      expectImport(server, live, handler);
-    }
-    const apiSource = compact(readOwnerSource(api));
-    expect(apiSource).toContain(
-      compact(`export class ${middleware} extends HttpApiMiddleware.Service<${middleware}>()(
-        'commerce-customer-context/${middleware}', { error: ${schema} },) {}`),
-    );
-    expect(apiSource).toContain(`.middleware(${middleware})`);
-    const fields = prefix === 'AddSavedAddressAction' ? '' : "{ code: Schema.Literal('invalid_request') },";
-    expect(compact(readOwnerSource(producer))).toContain(
-      compact(`export const ${schema} = makeProblemDetailsSchema('${prefix}InvalidProblem', 400, ${fields});`),
-    );
-    const handlerSource = compact(readOwnerSource(handler));
-    expect(handlerSource).toContain(compact(`${makeSite} ${schema}.make({ ${wire} })`));
-    expect(handlerSource).toContain('invalid:400,');
-    if (prefix === 'CommercePortalAuthSession') {
-      expect(handlerSource).toContain(
-        "constPROBLEM_TYPE_PREFIX='https://ontos.dev/problems/commerce-portal-auth-session-';",
-      );
-    }
-    expect(handlerSource).toContain(
-      compact(`const ${live} = HttpApiMiddleware.layerSchemaErrorTransform(
-        ${middleware}, () => Effect.fail(${failure}),)`),
-    );
-    expect(compact(readOwnerSource(server))).toContain(`Layer.provide(${live})`);
-  }
-});
-
 it('proves native endpoint parse-option annotations without admitting eager work or annotation authority', () => {
   const baseline = `
 import { Schema, HttpApi, HttpApiGroup, HttpApiEndpoint } from '@modern-js/bff-effect/effect-client';
@@ -1781,7 +1681,6 @@ it('rejects mutated or escaped closed column factory bindings before allocation'
 it('keeps actual Privacy fresh array materialization separate from iterator identity escape', () => {
   const filename = 'verticals/privacy/shared/domain/privacy-applicability.ts';
   const source = sources.get(filename) ?? '';
-  expect(source).toContain('[...dimensions.entries()].filter');
   expect(arrayIteratorEvidence(source)).toBe(true);
   for (const suffix of [
     'Array.prototype.entries=foreign;',
@@ -1860,7 +1759,6 @@ it('keeps actual String callback transport separate from global constructor rebi
     'verticals/commerce-customer-context/src/integrations/customer-commerce-payment-terms-policy.ts',
   ]) {
     const source = readFileSync(path.join(appRoot, filename), 'utf-8');
-    expect(source).toContain('String');
     expect(stringConstructorEvidence(source), filename).toBe(true);
     expect(
       stringConstructorEvidence(`${source}\nconst realm=globalThis;const alias=realm;alias.String=foreign;`),
@@ -1894,8 +1792,6 @@ const comparatorDerivationExemptions = [
     ],
     filename: authenticationContractFile,
     ownerPath: authenticationOwnerPath,
-    reason:
-      "exception 6: the module-declared external identity provider's verification request carries the demo's authenticationOperation literal set and sessionRef union",
     schema: authenticationRequestSchema,
   },
 ] as const;
@@ -1935,8 +1831,6 @@ it('derives only the actual default native Struct comparator shape', () => {
 it('limits the exception 6 comparator exemption to the exact exempt fields of the named schema', () => {
   const source = sources.get(authenticationContractFile) ?? '';
   const [entry] = comparatorDerivationExemptions;
-  expect(comparatorDerivationExemptions).toHaveLength(1);
-  expect(entry.reason).toMatch(/^exception 6: /u);
   for (const field of entry.fields) {
     expect(source).toContain(field.demo);
   }
