@@ -46,6 +46,12 @@ it('shared path policies distinguish earliest and latest markers and script scop
 
 const cases = [
   {
+    expected: [150_000, true, 0],
+    name: 'wide AST traversal preserves order and subtree skipping without argument spreading',
+    probe: 'wide-walk',
+    source: `[${Array.from({ length: 150_000 }, (_, index) => String(index)).join(',')}];`,
+  },
+  {
     expected: ['SequenceExpression', 'MemberExpression'],
     name: 'sequence wrappers are opt-in',
     probe: 'sequence',

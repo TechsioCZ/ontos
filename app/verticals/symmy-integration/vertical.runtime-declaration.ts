@@ -5,6 +5,7 @@ import { defineVerticalRuntimeRegistration, ShellPublicComponentContributionSche
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
 import { symmyOwnerOperationRequirementKey } from './shared/domain/symmy-owner-operation-requirements.ts';
+import { symmyCustomerExportOriginalWorkload } from './shared/domain/symmy-route-workload-policy.ts';
 // <generated-module-manifest-imports>
 import { admitSymmyJobAction } from './src/actions/admit-symmy-job.action.ts';
 import { admitSymmySyncAction } from './src/actions/admit-symmy-sync.action.ts';
@@ -19,7 +20,6 @@ import { symmyJobPrivacyExecutionRead } from './src/api/symmy-job-privacy-execut
 import { SymmyJobStatusApi } from './shared/apis/symmy-job-status.ts';
 import { symmyJobStatusRead } from './src/api/symmy-job-status.read.ts';
 import { SymmyRouteContextApi } from './shared/apis/symmy-route-context.ts';
-import { symmyCustomerExportOriginalWorkload } from './shared/domain/symmy-route-workload-policy.ts';
 import { symmyRouteContextRead } from './src/api/symmy-route-context.read.ts';
 import { SymmySourceOrganizationFactsApi } from './shared/apis/symmy-source-organization-facts.ts';
 import { symmySourceOrganizationFactsRead } from './src/api/symmy-source-organization-facts.read.ts';
