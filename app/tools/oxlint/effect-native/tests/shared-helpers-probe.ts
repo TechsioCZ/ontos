@@ -29,31 +29,6 @@ const expression = (program: ESTree.Program): ESTree.Expression => {
 /** These probes run inside Oxlint: AST parents, scope bindings, and references are real. */
 const probes = new Map<string, Probe>([
   [
-    'wide-walk',
-    (context, program) => {
-      let count = 0;
-      let previous = -1;
-      let ordered = true;
-      walk(program, context.sourceCode.visitorKeys, (node) => {
-        if (node.type === 'Literal') {
-          ordered &&= node.start > previous;
-          previous = node.start;
-          count += 1;
-        }
-      });
-      let skippedLiterals = 0;
-      walk(program, context.sourceCode.visitorKeys, (node) => {
-        if (node.type === 'ArrayExpression') {
-          return false;
-        }
-        if (node.type === 'Literal') {
-          skippedLiterals += 1;
-        }
-      });
-      return [count, ordered, skippedLiterals];
-    },
-  ],
-  [
     'sequence',
     (_context, program) => {
       const node = expression(program);

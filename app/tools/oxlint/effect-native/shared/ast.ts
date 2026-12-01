@@ -200,9 +200,7 @@ export function walk(
   while (stack.length > 0) {
     const current = stack.pop()!;
     if (visit(current) === false) continue;
-    for (const child of childrenOf(current, visitorKeys, requireStart).toReversed()) {
-      stack.push(child);
-    }
+    stack.push(...childrenOf(current, visitorKeys, requireStart).reverse());
   }
 }
 
