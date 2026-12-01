@@ -41,7 +41,6 @@ import { Effect, HttpApiBuilder, Layer, Schema } from '@modern-js/bff-effect/eff
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
 import { Layer as GovernedReadLayer, References, Tracer, Logger } from 'effect';
 
-import { ownChangeCommitApiLive } from './own-change-commit-server.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
@@ -77,6 +76,7 @@ import { noticeVersionsReadApiLive } from './notice-versions-read-server.ts';
 import { organizationBusinessApplicabilityReadApiLive } from './organization-business-applicability-read-server.ts';
 import { organizationIcoApplicabilityReadApiLive } from './organization-ico-applicability-read-server.ts';
 import { organizationProfileIcoApplicabilityReadApiLive } from './organization-profile-ico-applicability-read-server.ts';
+import { ownChangeCommitReadApiLive } from './own-change-commit-read-server.ts';
 import { ownConsentsReadApiLive } from './own-consents-read-server.ts';
 import { ownConsentWithdrawActionApiLive } from './own-consent-withdraw-action-server.ts';
 import { ownerInventoryReadApiLive } from './owner-inventory-read-server.ts';
@@ -240,6 +240,13 @@ const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, p
   ),
   Layer.provide(activeApplicationCompositionLive),
   Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(nodeCryptoLayer, moduleCallHttpClientLive)))),
+  // Reads the caller's own invocation for the customer's change lookup Read; it needs persistence only.
+  Layer.provideMerge(
+    ActionCommitLookupLive.pipe(
+      Layer.provide(Layer.mergeAll(CorePersistenceLive, ActionRepositoryLive)),
+      Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
+    ),
+  ),
 );
 
 const privacyActionAuthorityUnavailableLive = Layer.mergeAll(
@@ -286,13 +293,6 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
   ),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
   Layer.provideMerge(privacyActionAuthorityUnavailableLive),
-  // Reads the caller's own invocation for the customer's change lookup; it needs persistence only.
-  Layer.provideMerge(
-    ActionCommitLookupLive.pipe(
-      Layer.provide(Layer.mergeAll(CorePersistenceLive, ActionRepositoryLive)),
-      Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
-    ),
-  ),
 );
 
 const redemptionDatabaseLive = GatewayAssertionRedemptionDatabaseLive.pipe(
@@ -323,8 +323,6 @@ export const makePrivacyApiRuntime = (
   );
   const apiHandlersLive = Layer.mergeAll(
     privacyReadinessLayer,
-    // The customer's change lookup travels beside the Action runtime; a runtime without one answers unavailable.
-    ownChangeCommitApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     // <generated-governed-http-handler-layers>
     acknowledgePrivacyNoticeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     addProcessingPurposeVersionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -355,6 +353,7 @@ export const makePrivacyApiRuntime = (
     organizationBusinessApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     organizationIcoApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     organizationProfileIcoApplicabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    ownChangeCommitReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     ownConsentsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     ownConsentWithdrawActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     ownerInventoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

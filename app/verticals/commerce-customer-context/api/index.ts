@@ -176,7 +176,6 @@ import {
   GatewayAssertionRedemptionDatabaseLive as GovernedGatewayAssertionRedemptionDatabaseLive,
   gatewayAssertionRedemptionPgClient,
 } from '../src/auth/gateway-assertion-redemption-runtime.ts';
-import { customerChangeCommitApiLive } from './customer-change-commit-server.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
@@ -245,6 +244,7 @@ import { createCounterpartyPurchasingProfileActionApiLive } from './create-count
 import { createCustomerGroupActionApiLive } from './create-customer-group-action-server.ts';
 import { createPurchaseProposalRevisionActionApiLive } from './create-purchase-proposal-revision-action-server.ts';
 import { customerArchiveReadApiLive } from './customer-archive-read-server.ts';
+import { customerChangeCommitReadApiLive } from './customer-change-commit-read-server.ts';
 import { customerGroupDefinitionSourceReadApiLive } from './customer-group-definition-source-read-server.ts';
 import { customerGroupDetailReadApiLive } from './customer-group-detail-read-server.ts';
 import { customerGroupHistoryReadApiLive } from './customer-group-history-read-server.ts';
@@ -1130,7 +1130,7 @@ const configuredProductionExternalPortsLive = commerceCustomerContextProductionE
 export const commerceCustomerContextInvitationClaimPreflightLive = invitationClaimPreflightWithOwnerServicesLive.pipe(
   Layer.provide(configuredProductionExternalPortsLive),
 );
-/** Reads the caller's own invocation for the customer's change lookup; it needs persistence only. */
+/** Reads the caller's own invocation for the customer's change lookup Read; it needs persistence only. */
 const productionActionCommitLookupLive = ActionCommitLookupLive.pipe(
   Layer.provide(Layer.mergeAll(CorePersistenceLive, ActionRepositoryLive)),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, commercePortalAuthPlatformCryptoLive)),
@@ -1138,7 +1138,6 @@ const productionActionCommitLookupLive = ActionCommitLookupLive.pipe(
 const productionActionRuntimeLive = commerceCustomerContextActionRuntime.pipe(
   Layer.provideMerge(configuredProductionExternalPortsLive),
   Layer.provideMerge(ProfileReconciliationOwnerVerifierUnavailableLive),
-  Layer.provideMerge(productionActionCommitLookupLive),
 );
 
 /**
@@ -1168,6 +1167,7 @@ const productionReadRuntimeLive = commerceCustomerContextReadRuntime.pipe(
   // the issuance-source Read answers from Auth's own protected handoff when the deployment routes its e-mails through
   // Communications, and typed unavailable when it does not (#1406)
   Layer.provideMerge(commercePortalAuthIssuanceStateLive),
+  Layer.provideMerge(productionActionCommitLookupLive),
 );
 
 const redemptionDatabaseLive = GovernedGatewayAssertionRedemptionDatabaseLive.pipe(
@@ -1232,8 +1232,6 @@ export const makeCommerceCustomerContextApiRuntime = (
     portalAuthMfaApiLive.pipe(GovernedReadLayer.provide(portalAuthRuntimeLive)),
     portalAuthRecoveryApiLive.pipe(GovernedReadLayer.provide(portalAuthRuntimeLive)),
     portalAuthStepUpApiLive.pipe(GovernedReadLayer.provide(portalAuthRuntimeLive)),
-    // The customer's change lookup travels beside the Action runtime; a runtime without one answers unavailable.
-    customerChangeCommitApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     portalAuthVerificationApiLive.pipe(
       GovernedReadLayer.provide(commercePortalAuthVerificationHttpExecutorLive),
       GovernedReadLayer.provide(
@@ -1324,6 +1322,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     createCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createPurchaseProposalRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     customerArchiveReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    customerChangeCommitReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerGroupDefinitionSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerGroupDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerGroupHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

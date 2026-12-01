@@ -1,7 +1,8 @@
 /**
- * What happened to a saved address or Counterparty access change the customer sent and got no answer for (#1423). The
- * caller states the change again, with its Idempotency-Key: only the same Tenant, company, customer Principal, Action
- * and content is found, anything else is not found. Nothing is dispatched.
+ * The consumer view of the governed Read `commerce.customer-context.api.customer-change-commit`: what happened to a
+ * saved address or Counterparty access change the customer sent and got no answer for (#1423). The caller states the
+ * change again with its Idempotency-Key: only the same Tenant, company, customer Principal, Action and content is
+ * found, anything else is not found. Nothing is dispatched.
  */
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
@@ -36,6 +37,19 @@ export const CustomerChangeLookupSchema = Schema.Union([
 ]);
 export type CustomerChangeLookup = typeof CustomerChangeLookupSchema.Type;
 
+/** The bound owners apply to the header the change was sent under. */
+const idempotencyKeyText = Schema.String.check(Schema.isPattern(/^\P{Cc}{1,200}$/u));
+const IdempotencyKeySchema = idempotencyKeyText.pipe(
+  Schema.brand('IdempotencyKey'),
+  Schema.decodeTo(idempotencyKeyText),
+);
+
+/** The change as it was sent, with the Idempotency-Key it was sent under. */
+export const CustomerChangeCommitRequestViewSchema = Schema.Struct({
+  change: CustomerChangeLookupSchema,
+  idempotencyKey: IdempotencyKeySchema,
+});
+
 const invocationId = Schema.String.pipe(Schema.brand('ActionInvocationId'), Schema.decodeTo(Schema.String));
 
 /** `OPEN`: nothing is committed and the same request may be sent again. `REJECTED`: refused, nothing changed. */
@@ -44,38 +58,21 @@ export const CustomerChangeCommitViewSchema = Schema.Struct({
   state: Schema.Literals(['COMMITTED', 'OPEN', 'REJECTED']),
 });
 
-export const CustomerChangeCommitInvalidProblemSchema = makeProblemDetailsSchema(
-  'CustomerChangeCommitInvalidProblem',
-  400,
-);
-export const CustomerChangeCommitAuthenticationProblemSchema = makeProblemDetailsSchema(
-  'CustomerChangeCommitAuthenticationProblem',
-  401,
-);
-export const CustomerChangeCommitNotFoundProblemSchema = makeProblemDetailsSchema(
-  'CustomerChangeCommitNotFoundProblem',
-  404,
-);
-export const CustomerChangeCommitUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
-  'CustomerChangeCommitUnavailableProblem',
-  503,
-);
-
-/** The one description of the endpoint; the owner declares its served API from it and the consumer its client. */
-export const customerChangeCommitEndpoint = {
-  error: [
-    CustomerChangeCommitInvalidProblemSchema,
-    CustomerChangeCommitAuthenticationProblemSchema,
-    CustomerChangeCommitNotFoundProblemSchema,
-    CustomerChangeCommitUnavailableProblemSchema,
-  ],
-  payload: CustomerChangeLookupSchema,
-  success: CustomerChangeCommitViewSchema,
-};
-export const CUSTOMER_CHANGE_COMMIT_PATH = '/commerce-customer-context/customer-change-commits/resolve';
-
 export const CustomerChangeCommitViewApi = HttpApi.make('CustomerChangeCommitApi').add(
   HttpApiGroup.make('customerChangeCommit').add(
-    HttpApiEndpoint.post('resolve', CUSTOMER_CHANGE_COMMIT_PATH, customerChangeCommitEndpoint),
+    HttpApiEndpoint.post('execute', '/reads/customer-change-commit', {
+      error: [
+        makeProblemDetailsSchema('CustomerChangeCommitInvalidProblem', 400),
+        makeProblemDetailsSchema('CustomerChangeCommitAuthenticationProblem', 401),
+        makeProblemDetailsSchema('CustomerChangeCommitForbiddenProblem', 403),
+        makeProblemDetailsSchema('CustomerChangeCommitNotFoundProblem', 404),
+        makeProblemDetailsSchema('CustomerChangeCommitPolicyConflictProblem', 409),
+        makeProblemDetailsSchema('CustomerChangeCommitPolicyProblem', 422),
+        makeRetryableProblemDetailsSchema('CustomerChangeCommitUnavailableProblem', 503),
+        makeProblemDetailsSchema('CustomerChangeCommitInternalProblem', 500),
+      ],
+      payload: CustomerChangeCommitRequestViewSchema,
+      success: CustomerChangeCommitViewSchema,
+    }),
   ),
 );

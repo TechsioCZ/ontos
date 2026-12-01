@@ -102,6 +102,11 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    must be in the value before or with the release: a missing key stops every route. `products.list`
    needs `maxOwnerAttempts` of at least 49, and its deadline also bounds its candidate scan
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#deployment-configuration-commerce-storefront-api-edge)).
+   The uncertain change routes add `retail-change-resolution.resolve`,
+   `counterparty-change-resolution.profile` and `counterparty-change-resolution.access`
+   (`maxOwnerAttempts` at least 2). A Tenant that already has the Retail, Counterparty or Consent
+   Subject portal role adopts their change lookup capability into it
+   ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#uncertain-change-resolution)).
 5. For customer routes also set the Commerce Portal realm (`COMMERCE_PORTAL_AUTH_*`),
    `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS` and `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT`.
    `zerops.yaml` supplies neither the realm values nor the external identity deployment.

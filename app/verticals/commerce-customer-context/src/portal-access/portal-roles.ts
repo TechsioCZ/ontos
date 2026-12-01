@@ -6,7 +6,8 @@ import { defineAccessPortalRole } from '@app/core-runtime/access/portal';
  * role only opens the capability, and the module's owner rule still decides every record against the
  * person's own binding or Counterparty grant. Each list is exactly the capabilities whose entrypoints that
  * owner rule governs for that kind of person, so a role never opens an entrypoint the owner rule would not
- * narrow again.
+ * narrow again. One is narrowed by Core instead: `customer-change-commit.read` finds only the person's own
+ * invocation (#1423), and stays open when the Permission of the change was revoked since.
  */
 
 const MODULE_KEY = 'commerce.customer-context';
@@ -21,6 +22,7 @@ export const RETAIL_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
     'commerce.customer-context.billing-address.clear-default',
     'commerce.customer-context.billing-address.set-default',
     'commerce.customer-context.customer-archive.read',
+    'commerce.customer-context.customer-change-commit.read',
     'commerce.customer-context.customer-payment-term-entitlement.read',
     'commerce.customer-context.customer-price-group-assignment.read',
     'commerce.customer-context.customer-price-group.resolve',
@@ -101,6 +103,7 @@ export const COUNTERPARTY_CUSTOMER_PORTAL_ROLE = defineAccessPortalRole({
     'commerce.customer-context.counterparty-price-group.remove',
     'commerce.customer-context.counterparty-purchase-limit.change',
     'commerce.customer-context.customer-archive.read',
+    'commerce.customer-context.customer-change-commit.read',
     'commerce.customer-context.customer-payment-term-entitlement.read',
     'commerce.customer-context.customer-payment-term.remove',
     'commerce.customer-context.customer-payment-terms.change',

@@ -8,6 +8,7 @@ import { DateTime, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ownConsentWithdrawAction } from '../../src/actions/own-consent-withdraw.action.ts';
+import { ownChangeCommitRead } from '../../src/api/own-change-commit.read.ts';
 import { ownConsentsRead } from '../../src/api/own-consents.read.ts';
 
 const moduleKey = ModuleKeySchema.make('privacy.core');
@@ -15,8 +16,9 @@ const { modules } = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ modules: AccessCatalogModulesSchema })),
 )(readFileSync(new URL('../../../../topology/authorization-catalog.json', import.meta.url), 'utf-8'));
 
-it('holds exactly the two own-Consent capabilities and compiles them in run mode against a Privacy release', () => {
+it('holds exactly the own-Consent capabilities and compiles them in run mode against a Privacy release', () => {
   expect(role.capabilities).toEqual([
+    ownChangeCommitRead.descriptor.accessDeclaration?.key,
     ownConsentsRead.descriptor.accessDeclaration?.key,
     ownConsentWithdrawAction.descriptor.accessDeclaration?.key,
   ]);

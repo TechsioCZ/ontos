@@ -377,6 +377,25 @@ keys begin with `retail-payment-terms.` and
 and `counterparty.payment-terms.read` keys, so add them **before or with** the release. A terms read
 makes up to three owner calls.
 
+### Uncertain change resolution
+
+A release with these routes needs the route limit keys `retail-change-resolution.resolve`,
+`counterparty-change-resolution.profile` and `counterparty-change-resolution.access` in
+`ONTOS_STOREFRONT_ROUTE_LIMITS`, **before or with** the release: a missing key stops every route.
+Each needs `maxOwnerAttempts` of at least 2 and, with a change body, a `maxBodyBytes` that covers it.
+
+The owners answer them from two governed Reads, each opened by one capability of a portal role:
+
+| Capability                                                 | Portal roles that hold it                                                                                 |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `commerce.customer-context.customer-change-commit.read`    | `commerce.customer-context.retail-customer`, `commerce.customer-context.counterparty-customer`            |
+| `privacy.core.own-change-commit.read`                      | `privacy.core.consent-subject`                                                                            |
+
+The published release must carry both. A Tenant that already has one of these portal roles keeps it
+as it is, so adopt the new capability into that role, as above; until then these routes answer
+`PROFILE_ACCESS_DENIED` to that Tenant's customers. No new delegation grant, workload binding or
+module credential is needed.
+
 ## Before the first deployment of this release
 
 Any Principal that holds, or ever held, a `commerce.storefront-client` workload binding becomes

@@ -72,9 +72,9 @@ export const customerPaymentTermsClient = (request: RetailCustomerClientRequest)
     transport(request),
   );
 
-/** The state of one change already sent, asked for under the same idempotency key. */
-export const customerChangeCommitClient = (request: RetailCustomerClientRequest, idempotencyKey: string) =>
+/** The state of one change already sent. */
+export const customerChangeCommitClient = (request: RetailCustomerClientRequest) =>
   makeGovernedEffectBffClient(
-    { api: CustomerChangeCommitViewApi, ...clientConfiguration(request), idempotencyKey },
+    { api: CustomerChangeCommitViewApi, ...clientConfiguration(request) },
     transport(request),
   );

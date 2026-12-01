@@ -77,6 +77,8 @@ import { createCounterpartyPurchasingProfileAction } from './src/actions/create-
 import { createCustomerGroupAction } from './src/actions/create-customer-group.action.ts';
 import { createPurchaseProposalRevisionAction } from './src/actions/create-purchase-proposal-revision.action.ts';
 import { CustomerArchiveApi } from './shared/apis/customer-archive.ts';
+import { CustomerChangeCommitApi } from './shared/apis/customer-change-commit.ts';
+import { customerChangeCommitRead } from './src/api/customer-change-commit.read.ts';
 import { CustomerGroupDefinitionSourceApi } from './shared/apis/customer-group-definition-source.ts';
 import { customerGroupDefinitionSourceRead } from './src/api/customer-group-definition-source.read.ts';
 import { CustomerGroupDetailApi } from './shared/apis/customer-group-detail.ts';
@@ -430,6 +432,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'create-counterparty-purchasing-profile-action': CreateCounterpartyPurchasingProfileActionApi,
       'create-customer-group-action': CreateCustomerGroupActionApi,
       'customer-archive': CustomerArchiveApi,
+      'customer-change-commit': CustomerChangeCommitApi,
       'customer-group-definition-source': CustomerGroupDefinitionSourceApi,
       'customer-group-detail': CustomerGroupDetailApi,
       'customer-group-history': CustomerGroupHistoryApi,
@@ -558,6 +561,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'create-customer-group-action',
         operationKey: 'createCustomerGroupAction.execute',
         registration: createCustomerGroupAction,
+      },
+      {
+        apiKey: 'customer-change-commit',
+        operationKey: 'customerChangeCommit.execute',
+        registration: customerChangeCommitRead,
       },
       {
         apiKey: 'customer-group-definition-source',

@@ -22,6 +22,7 @@ export const privacyRegistration = defineVerticalRuntimeRegistration({
       'organization-ico-applicability': () => import('./src/api/organization-ico-applicability-client.ts'),
       'organization-profile-ico-applicability': () =>
         import('./src/api/organization-profile-ico-applicability-client.ts'),
+      'own-change-commit': () => import('./src/api/own-change-commit-client.ts'),
       'own-consents': () => import('./src/api/own-consents-client.ts'),
       'owner-inventory': () => import('./src/api/owner-inventory-client.ts'),
       'pre-verification-bindings': () => import('./src/api/pre-verification-bindings-client.ts'),

@@ -7,7 +7,6 @@ import {
 import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
 import { identity } from 'effect';
 
-import { OwnChangeCommitApi } from './own-change-commit-api.ts';
 // <generated-governed-http-api-imports>
 import { AcknowledgePrivacyNoticeActionApi } from './apis/acknowledge-privacy-notice-action.ts';
 import { AddProcessingPurposeVersionActionApi } from './apis/add-processing-purpose-version-action.ts';
@@ -38,6 +37,7 @@ import { NoticeVersionsApi } from './apis/notice-versions.ts';
 import { OrganizationBusinessApplicabilityApi } from './apis/organization-business-applicability.ts';
 import { OrganizationIcoApplicabilityApi } from './apis/organization-ico-applicability.ts';
 import { OrganizationProfileIcoApplicabilityApi } from './apis/organization-profile-ico-applicability.ts';
+import { OwnChangeCommitApi } from './apis/own-change-commit.ts';
 import { OwnConsentsApi } from './apis/own-consents.ts';
 import { OwnConsentWithdrawActionApi } from './apis/own-consent-withdraw-action.ts';
 import { OwnerInventoryApi } from './apis/owner-inventory.ts';
@@ -271,7 +271,6 @@ export const privacyFoundationApi = HttpApi.make('PrivacyApiFoundation').add(
 
 export const privacyApi = HttpApi.make('PrivacyApi')
   .addHttpApi(privacyFoundationApi)
-  .addHttpApi(OwnChangeCommitApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(AcknowledgePrivacyNoticeActionApi)
   .addHttpApi(AddProcessingPurposeVersionActionApi)
@@ -302,6 +301,7 @@ export const privacyApi = HttpApi.make('PrivacyApi')
   .addHttpApi(OrganizationBusinessApplicabilityApi)
   .addHttpApi(OrganizationIcoApplicabilityApi)
   .addHttpApi(OrganizationProfileIcoApplicabilityApi)
+  .addHttpApi(OwnChangeCommitApi)
   .addHttpApi(OwnConsentsApi)
   .addHttpApi(OwnConsentWithdrawActionApi)
   .addHttpApi(OwnerInventoryApi)

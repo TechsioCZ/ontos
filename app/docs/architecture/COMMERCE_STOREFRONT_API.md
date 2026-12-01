@@ -1085,12 +1085,20 @@ where `request` is the body the change was sent with. The address operations are
 `clear-default-delivery`; `update` and `remove` also name `addressId`, `revoke` names `grantId`.
 
 The edge builds the owner payload with the same function as the change and asks the change's owner as
-the customer (`commerce-customer-context/customer-change-commits/resolve`,
-`privacy/own-change-commits/resolve`). Each owner admits only the customer's own assertion, pins the
-published Actions and reads Core's record
-([commit resolution](./ACTIONS.md#reconciliation)). The scope is Core's idempotency identity: Tenant,
-company, customer Principal, Action and content. It is not limited to the storefront that sent the
-change. No permission, delegation pair or schema change is added.
+the customer, through that owner's governed Read:
+
+| Read                                                   | Capability                                              | Portal roles that hold it        |
+| ------------------------------------------------------ | ------------------------------------------------------- | -------------------------------- |
+| `commerce.customer-context.api.customer-change-commit` | `commerce.customer-context.customer-change-commit.read` | Retail and Counterparty customer |
+| `privacy.core.api.own-change-commit`                   | `privacy.core.own-change-commit.read`                   | Consent Subject                  |
+
+Core checks that the owner's module is active for the Tenant, decides the capability, refuses a
+module calling for someone and records Read evidence (metadata only). The owner pins the published
+Actions and reads Core's record ([commit resolution](./ACTIONS.md#reconciliation)). The scope is
+Core's idempotency identity: Tenant, company, customer Principal, Action and content. It is not
+limited to the storefront that sent the change. The capability is not the change's own Permission:
+a customer whose change Permission was revoked since still learns what happened to their change. No
+delegation pair or schema change is added.
 
 | Answer                                 | Meaning                                                                         |
 | -------------------------------------- | ------------------------------------------------------------------------------- |
@@ -1098,6 +1106,7 @@ change. No permission, delegation pair or schema change is added.
 | 200 `OPEN`, `retryCommand: true`       | Nothing is committed. Only now may the same request go again with the same key. |
 | 200 `REJECTED`, `retryCommand: false`  | Core refused it and changed nothing. No invocation id is stated.                |
 | 404 `CUSTOMER_DATA_NOT_FOUND`          | No such change for this customer and content. It proves nothing about a commit. |
+| 403 `PROFILE_ACCESS_DENIED`            | The portal role does not open the owner's Read.                                 |
 | 503 `CUSTOMER_DATA_UNAVAILABLE` or 504 | Unknown. Ask again later.                                                       |
 
 A resolution waits for the change's own transaction. `OPEN` may still be overtaken by that change

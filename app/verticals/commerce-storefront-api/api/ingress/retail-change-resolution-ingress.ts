@@ -25,7 +25,7 @@ const profileOf = (scope: AddressBookScope, { profileId }: { readonly profileId:
   retailAddressBookProfile(scope, profileId);
 
 /** A Consent withdrawal is Privacy's; every other change of a Retail profile is Customer Context's. */
-const answerResolve = Effect.fn('RetailChangeResolutionIngress.resolve')(function* resolveRetailChange(
+export const answerResolve = Effect.fn('RetailChangeResolutionIngress.resolve')(function* resolveRetailChange(
   {
     params,
     payload,

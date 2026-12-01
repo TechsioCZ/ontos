@@ -23,7 +23,7 @@ export const counterpartyChangeResolutionChannelEntrypoint = defineTenantModuleE
   role: 'api',
 });
 
-const answerProfile = Effect.fn('CounterpartyChangeResolutionIngress.profile')(function* resolveProfileChange(
+export const answerProfile = Effect.fn('CounterpartyChangeResolutionIngress.profile')(function* resolveProfileChange(
   {
     params,
     payload,
@@ -37,7 +37,7 @@ const answerProfile = Effect.fn('CounterpartyChangeResolutionIngress.profile')(f
   return yield* askCustomerContext(channel, payload.idempotencyKey, lookup);
 });
 
-const answerAccess = Effect.fn('CounterpartyChangeResolutionIngress.access')(function* resolveAccessChange(
+export const answerAccess = Effect.fn('CounterpartyChangeResolutionIngress.access')(function* resolveAccessChange(
   {
     params,
     payload,

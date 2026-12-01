@@ -31,9 +31,6 @@ export const ownConsentWithdrawClient = (request: OwnConsentClientRequest, idemp
     transport(request),
   );
 
-/** The state of one withdrawal already sent, asked for under the same idempotency key. */
-export const ownChangeCommitClient = (request: OwnConsentClientRequest, idempotencyKey: string) =>
-  makeGovernedEffectBffClient(
-    { api: OwnChangeCommitViewApi, ...clientConfiguration(request), idempotencyKey },
-    transport(request),
-  );
+/** The state of one withdrawal already sent. */
+export const ownChangeCommitClient = (request: OwnConsentClientRequest) =>
+  makeGovernedEffectBffClient({ api: OwnChangeCommitViewApi, ...clientConfiguration(request) }, transport(request));

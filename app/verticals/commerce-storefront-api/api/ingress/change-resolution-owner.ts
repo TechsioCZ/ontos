@@ -83,8 +83,8 @@ export const askCustomerContext = Effect.fn('ChangeResolution.customerContext')(
   const owner = yield* retailOwnerRequest(channel);
   const commit = yield* callCustomerOwner(
     channel,
-    customerChangeCommitClient(owner, idempotencyKey).pipe(
-      Effect.flatMap((client) => client.customerChangeCommit.resolve({ payload: lookup })),
+    customerChangeCommitClient(owner).pipe(
+      Effect.flatMap((client) => client.customerChangeCommit.execute({ payload: { change: lookup, idempotencyKey } })),
     ),
   );
   return answer(commit);
@@ -98,8 +98,8 @@ export const askPrivacy = Effect.fn('ChangeResolution.privacy')(function* askPri
   const owner = yield* customerOwnerRequest(channel, 'privacy');
   const commit = yield* callCustomerOwner(
     channel,
-    ownChangeCommitClient(owner, idempotencyKey).pipe(
-      Effect.flatMap((client) => client.ownChangeCommit.resolve({ payload: lookup })),
+    ownChangeCommitClient(owner).pipe(
+      Effect.flatMap((client) => client.ownChangeCommit.execute({ payload: { change: lookup, idempotencyKey } })),
     ),
   );
   return answer(commit);

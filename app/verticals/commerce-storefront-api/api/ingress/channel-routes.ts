@@ -64,8 +64,8 @@ const paymentTermsRead = <const Channels extends ChannelRouteDeclaration['channe
  * What happened to a change the customer already sent (#1423): the change's owner reads its own record of exactly that
  * change for that customer. Nothing is dispatched, and one request asks one owner.
  */
-const customerChangeCommit = `${customerContext}.customer-change-commit`;
-const ownChangeCommit = 'privacy.core.own-change-commit';
+const customerChangeCommit = `${customerContext}.api.customer-change-commit`;
+const ownChangeCommit = 'privacy.core.api.own-change-commit';
 const counterpartyChangeResolution = counterpartyRead(customerChangeCommit);
 
 const catalogProductPage = 'commerce.catalog.api.customer-product-page';

@@ -312,7 +312,7 @@ const changeResolutionRoute = <
   ownerOperations: entry.ownerOperations,
   path: entry.path,
   permission:
-    'the signed-in customer’s own invocation only (same Tenant, company, Principal, Action and content); no business permission',
+    'the portal role’s change lookup capability (commerce.customer-context.customer-change-commit.read, privacy.core.own-change-commit.read); the signed-in customer’s own invocation only (same Tenant, company, Principal, Action and content), also after the change’s own Permission was revoked',
   purpose:
     'States whether a change sent under an Idempotency-Key is committed, still open or rejected. The caller states the change again; anything else under that key answers like not found. Only an open change may be sent again.',
   requestFields: entry.requestFields,
@@ -765,8 +765,8 @@ export const storefrontRouteInventory = {
       audience: retail,
       ownerOperations: [
         CURRENT_APPLICATION,
-        `${CUSTOMER_CONTEXT}.customer-change-commit`,
-        'privacy.core.own-change-commit',
+        `${CUSTOMER_CONTEXT}.api.customer-change-commit`,
+        'privacy.core.api.own-change-commit',
       ],
       path: '/storefront/v1/retail-profiles/:profileId/change-resolutions',
       requestFields: ['change', 'idempotencyKey', 'profileId'],
@@ -774,14 +774,14 @@ export const storefrontRouteInventory = {
     }),
     changeResolutionRoute({
       audience: counterparty,
-      ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.customer-change-commit`],
+      ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.api.customer-change-commit`],
       path: `${COUNTERPARTY_PROFILE_PATH}/change-resolutions`,
       requestFields: ['change', 'counterpartyId', 'idempotencyKey', 'profileId'],
       routeKey: 'counterparty-change-resolution.profile',
     }),
     changeResolutionRoute({
       audience: counterparty,
-      ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.customer-change-commit`],
+      ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.api.customer-change-commit`],
       path: `${COUNTERPARTY_PATH}/access/change-resolutions`,
       requestFields: ['change', 'counterpartyId', 'idempotencyKey'],
       routeKey: 'counterparty-change-resolution.access',

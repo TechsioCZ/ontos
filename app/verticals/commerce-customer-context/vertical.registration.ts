@@ -52,6 +52,7 @@ import { createCounterpartyPurchasingProfileAction } from './src/actions/create-
 import { createCustomerGroupAction } from './src/actions/create-customer-group.action.ts';
 import { createPurchaseProposalRevisionAction } from './src/actions/create-purchase-proposal-revision.action.ts';
 import { customerArchiveRead } from './src/api/customer-archive.read.ts';
+import { customerChangeCommitRead } from './src/api/customer-change-commit.read.ts';
 import { customerGroupDefinitionSourceRead } from './src/api/customer-group-definition-source.read.ts';
 import { customerGroupDetailRead } from './src/api/customer-group-detail.read.ts';
 import { customerGroupMembershipSourceReceiptRead } from './src/api/customer-group-membership-source-receipt.read.ts';
@@ -267,6 +268,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'counterparty-order-history': () => import('./src/api/counterparty-order-history-client.ts'),
       'counterparty-order-history-detail': () => import('./src/api/counterparty-order-history-detail-client.ts'),
       'customer-archive': () => import('./src/api/customer-archive-client.ts'),
+      'customer-change-commit': () => import('./src/api/customer-change-commit-client.ts'),
       'customer-group-definition-source': () => import('./src/api/customer-group-definition-source-client.ts'),
       'customer-group-detail': () => import('./src/api/customer-group-detail-client.ts'),
       'customer-group-history': () => import('./src/api/customer-group-history-client.ts'),
@@ -406,6 +408,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     savedAddressListRead,
     verifyRetailPurchasingSubjectCurrentV1Read,
     // <generated-module-registration-reads>
+    customerChangeCommitRead,
     customerGroupDefinitionSourceRead,
     customerGroupDetailRead,
     customerGroupMembershipSourceReceiptRead,

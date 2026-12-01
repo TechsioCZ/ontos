@@ -1,7 +1,13 @@
-import { Context, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
 
 import { preserveSystemPrincipalContextTrust } from '../auth/system-principal-context-provenance.ts';
 import { CoreDatabase } from '../db/client.ts';
+import {
+  ReadHandlerNotFound,
+  ReadHandlerUnavailable,
+  ReadInputValidationError,
+  ReadPermissionDenied,
+} from '../reads/errors.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
 import { decodeActionPayload } from './definition.ts';
 import { ActionCommitIndeterminate, ActionInvocationPersistenceError } from './errors.ts';
@@ -156,24 +162,56 @@ export interface ActionChangeCommit {
   readonly state: 'COMMITTED' | 'OPEN' | 'REJECTED';
 }
 
-/** The same lookup, with every resolved invocation stated as one commit state. */
-export const resolveActionChangeCommit = (
+/** The services of the governed Read an owner publishes for its change lookup. */
+export interface ActionChangeCommitReadServices {
+  /** Installed beside the Read runtime; without one the state is unknown, never "not found". */
+  readonly lookup: Option.Option<ActionCommitLookupService>;
+}
+
+/** The service factory of that Read. */
+export const actionChangeCommitReadServices = () =>
+  Effect.map(Effect.serviceOption(ActionCommitLookup), (lookup): ActionChangeCommitReadServices => ({ lookup }));
+
+const unreadableCommit = () =>
+  new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'The change state cannot be read now' });
+
+/**
+ * The handler of that Read: it asks about the caller's own invocation and never dispatches the Action. A commit that
+ * cannot be read is unavailable, never answered as open or as unknown.
+ */
+export const readActionChangeCommit = (
   input: ResolveActionCommitByKeyInput,
+  { lookup }: ActionChangeCommitReadServices,
 ): Effect.Effect<
   ActionChangeCommit,
-  | ActionCommitIndeterminate
-  | ActionInvocationNotFound
-  | ActionInvocationPersistenceError
-  | ActionPayloadValidationError
-  | ActionTrustedContextValidationError,
-  ActionCommitLookup
+  ReadHandlerNotFound | ReadHandlerUnavailable | ReadInputValidationError | ReadPermissionDenied
 > =>
-  ActionCommitLookup.pipe(
-    Effect.flatMap((lookup) => lookup.resolveByKey(input)),
-    Effect.map(({ invocationId }): ActionChangeCommit => ({ invocationId, state: 'OPEN' })),
-    Effect.catchTags({
-      ActionAlreadyCommitted: ({ invocationId }) =>
-        Effect.succeed<ActionChangeCommit>({ invocationId, state: 'COMMITTED' }),
-      ActionInvocationStateError: () => Effect.succeed<ActionChangeCommit>({ state: 'REJECTED' }),
-    }),
-  );
+  Option.match(lookup, {
+    onNone: () => Effect.fail(unreadableCommit()),
+    onSome: (service) =>
+      service.resolveByKey(input).pipe(
+        Effect.map(({ invocationId }): ActionChangeCommit => ({ invocationId, state: 'OPEN' })),
+        Effect.catchTags({
+          ActionAlreadyCommitted: ({ invocationId }) =>
+            Effect.succeed<ActionChangeCommit>({ invocationId, state: 'COMMITTED' }),
+          ActionCommitIndeterminate: () => Effect.fail(unreadableCommit()),
+          ActionInvocationNotFound: () =>
+            Effect.fail(
+              new ReadHandlerNotFound({ code: 'read_handler_not_found', reason: 'No such change was found' }),
+            ),
+          ActionInvocationPersistenceError: () => Effect.fail(unreadableCommit()),
+          ActionInvocationStateError: () => Effect.succeed<ActionChangeCommit>({ state: 'REJECTED' }),
+          ActionPayloadValidationError: () =>
+            Effect.fail(
+              new ReadInputValidationError({ code: 'read_input_invalid', reason: 'The change to look up is invalid' }),
+            ),
+          ActionTrustedContextValidationError: () =>
+            Effect.fail(
+              new ReadPermissionDenied({
+                code: 'read_permission_denied',
+                reason: 'This caller cannot ask about the change',
+              }),
+            ),
+        }),
+      ),
+  });

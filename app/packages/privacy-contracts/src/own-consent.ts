@@ -1,6 +1,6 @@
 /**
- * The consumer view of Privacy's two own-Consent operations, for the storefront channel: the Read
- * `privacy.core.api.own-consents` and the Action `privacy.core.own-consent-withdraw`. The credential is the
+ * The consumer view of Privacy's own-Consent operations, for the storefront channel: the Read
+ * `privacy.core.api.own-consents`, the Action `privacy.core.own-consent-withdraw` and the Read of that Action's commit. The credential is the
  * customer's own assertion for audience `privacy`; Privacy's own tests prove this view matches what it serves.
  */
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
@@ -97,15 +97,27 @@ export const OwnConsentWithdrawViewApi = HttpApi.make('OwnConsentWithdrawActionA
 );
 
 /**
- * What happened to a withdrawal the customer sent and got no answer for (#1423). The caller states it again, with its
- * Idempotency-Key: only the same Tenant, company, customer Principal and content is found, anything else is not found.
- * Nothing is dispatched.
+ * The governed Read `privacy.core.api.own-change-commit`: what happened to a withdrawal the customer sent and got no
+ * answer for (#1423). The caller states it again with its Idempotency-Key: only the same Tenant, company, customer
+ * Principal and content is found, anything else is not found. Nothing is dispatched.
  */
 export const OwnChangeLookupSchema = Schema.Struct({
   action: Schema.Literal('own-consent-withdraw'),
   payload: Schema.toEncoded(OwnConsentWithdrawPayloadSchema),
 });
 export type OwnChangeLookup = typeof OwnChangeLookupSchema.Type;
+
+/** The bound owners apply to the header the change was sent under. */
+const idempotencyKeyText = Schema.String.check(Schema.isPattern(/^\P{Cc}{1,200}$/u));
+const IdempotencyKeySchema = idempotencyKeyText.pipe(
+  Schema.brand('IdempotencyKey'),
+  Schema.decodeTo(idempotencyKeyText),
+);
+
+export const OwnChangeCommitRequestViewSchema = Schema.Struct({
+  change: OwnChangeLookupSchema,
+  idempotencyKey: IdempotencyKeySchema,
+});
 
 const invocationId = Schema.String.pipe(Schema.brand('ActionInvocationId'), Schema.decodeTo(Schema.String));
 
@@ -115,32 +127,21 @@ export const OwnChangeCommitViewSchema = Schema.Struct({
   state: Schema.Literals(['COMMITTED', 'OPEN', 'REJECTED']),
 });
 
-export const OwnChangeCommitInvalidProblemSchema = makeProblemDetailsSchema('OwnChangeCommitInvalidProblem', 400);
-export const OwnChangeCommitAuthenticationProblemSchema = makeProblemDetailsSchema(
-  'OwnChangeCommitAuthenticationProblem',
-  401,
-);
-export const OwnChangeCommitNotFoundProblemSchema = makeProblemDetailsSchema('OwnChangeCommitNotFoundProblem', 404);
-export const OwnChangeCommitUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
-  'OwnChangeCommitUnavailableProblem',
-  503,
-);
-
-/** The one description of the endpoint; the owner declares its served API from it and the consumer its client. */
-export const ownChangeCommitEndpoint = {
-  error: [
-    OwnChangeCommitInvalidProblemSchema,
-    OwnChangeCommitAuthenticationProblemSchema,
-    OwnChangeCommitNotFoundProblemSchema,
-    OwnChangeCommitUnavailableProblemSchema,
-  ],
-  payload: OwnChangeLookupSchema,
-  success: OwnChangeCommitViewSchema,
-};
-export const OWN_CHANGE_COMMIT_PATH = '/privacy/own-change-commits/resolve';
-
 export const OwnChangeCommitViewApi = HttpApi.make('OwnChangeCommitApi').add(
   HttpApiGroup.make('ownChangeCommit').add(
-    HttpApiEndpoint.post('resolve', OWN_CHANGE_COMMIT_PATH, ownChangeCommitEndpoint),
+    HttpApiEndpoint.post('execute', '/reads/own-change-commit', {
+      error: [
+        makeProblemDetailsSchema('OwnChangeCommitInvalidProblem', 400),
+        makeProblemDetailsSchema('OwnChangeCommitAuthenticationProblem', 401),
+        makeProblemDetailsSchema('OwnChangeCommitForbiddenProblem', 403),
+        makeProblemDetailsSchema('OwnChangeCommitNotFoundProblem', 404),
+        makeProblemDetailsSchema('OwnChangeCommitPolicyConflictProblem', 409),
+        makeProblemDetailsSchema('OwnChangeCommitPolicyProblem', 422),
+        makeRetryableProblemDetailsSchema('OwnChangeCommitUnavailableProblem', 503),
+        makeProblemDetailsSchema('OwnChangeCommitInternalProblem', 500),
+      ],
+      payload: OwnChangeCommitRequestViewSchema,
+      success: OwnChangeCommitViewSchema,
+    }),
   ),
 );

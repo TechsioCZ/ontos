@@ -89,7 +89,12 @@ describe('Commerce portal roles', () => {
         : [];
     });
     // The own list names no Counterparty, so no Permission lists it; its owner query narrows to the person's grants.
-    const expected = new Set([...protectedCapabilities, 'commerce.customer-context.portal-counterparty-subjects.read']);
+    // The change lookup names no record either: Core finds only the person's own invocation (#1423).
+    const expected = new Set([
+      ...protectedCapabilities,
+      'commerce.customer-context.customer-change-commit.read',
+      'commerce.customer-context.portal-counterparty-subjects.read',
+    ]);
     expect(counterpartyPermissionByOperation.has('commerce.customer-context.api.portal-counterparty-subjects')).toBe(
       false,
     );
