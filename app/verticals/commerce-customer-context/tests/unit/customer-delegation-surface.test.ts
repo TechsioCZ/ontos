@@ -38,5 +38,6 @@ it('admits delegated Privacy calls to exactly the reviewed operations', () => {
   expect(admitted.toSorted((left, right) => left.localeCompare(right))).toStrictEqual([
     'identity commerce.customer-context.api.source-profile-subject',
     'rights commerce.customer-context.api.customer-profile-organization-ico-facts',
+    'rights commerce.customer-context.api.retail-consent-binding',
   ]);
 });

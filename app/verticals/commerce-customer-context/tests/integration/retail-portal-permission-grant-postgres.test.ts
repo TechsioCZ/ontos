@@ -422,18 +422,23 @@ it.live(
             invoker.invoke(legacyReadBinding, [bound.bindingRef.resourceId, customer.principalId]),
           ).pipe(Effect.map(([row]) => ownerPayload(row)?.authorizationState));
         /** What Privacy asks before it lets the customer manage Consent. */
-        const consentBinding = (bound: Bound, partyRef: Bound['partyRef'] = bound.partyRef) =>
-          reads
+        const consentBinding = (
+          bound: Bound,
+          partyRef: Bound['partyRef'] | null = bound.partyRef,
+          resourceId: string = bound.profileRef.resourceId,
+        ) => {
+          const profileRef = { ...bound.profileRef, resourceId };
+          return reads
             .runRead({
-              input: Schema.decodeUnknownSync(RetailConsentBindingRequestSchema)({
-                partyRef,
-                profileRef: bound.profileRef,
-              }),
+              input: Schema.decodeUnknownSync(RetailConsentBindingRequestSchema)(
+                partyRef === null ? { profileRef } : { partyRef, profileRef },
+              ),
               principal: customer,
               registration: retailConsentBindingRead,
               transport: { correlationId: randomUUID() },
             })
             .pipe(Effect.provideContext(context));
+        };
         /** Where an administrator learns the revisions a grant or revoke must name. */
         const permissionStates = (bound: Bound) =>
           reads
@@ -633,6 +638,7 @@ it.live(
             sourceModuleId: 'commerce.customer-context',
             status: 'CURRENT',
           },
+          partyRef: fourth.partyRef,
           principalRef: {
             moduleId: 'core.identity',
             resourceId: customer.principalId,
@@ -647,11 +653,17 @@ it.live(
             tenantId,
           },
         });
+        // A caller that does not know the Party yet learns the Party of its own profile.
+        expect((yield* consentBinding(fourth, null)).partyRef).toStrictEqual(fourth.partyRef);
         expect(yield* Effect.flip(consentBinding(fourth, third.partyRef))).toMatchObject({
           code: 'read_handler_not_found',
         });
+        expect(yield* Effect.flip(consentBinding(fourth, null, randomUUID()))).toMatchObject({
+          code: 'read_permission_denied',
+        });
         yield* mutate('revoke', fourth, 'retail.consent.manage', { grantRevision: 1 });
         expect(yield* Effect.flip(consentBinding(fourth))).toMatchObject({ code: 'read_permission_denied' });
+        expect(yield* Effect.flip(consentBinding(fourth, null))).toMatchObject({ code: 'read_permission_denied' });
 
         // An Action's owner decision serializes against a revoke that has not committed yet.
         const actionOverlay = Layer.effect(

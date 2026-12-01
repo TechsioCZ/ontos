@@ -3321,7 +3321,7 @@ const readServices = (
         if (input.profileRef.tenantId !== scope.tenantId) {
           return yield* consentBindingNotFound();
         }
-        // The Party is the caller's claim about the profile; nothing of the profile itself is returned.
+        // A stated Party is the caller's claim about the profile; only the Party of the profile is ever returned.
         const [profileRow] = yield* transaction
           .invoke(readProfileRoutine, [input.profileRef.resourceId, 'RETAIL'])
           .pipe(Effect.mapError(readUnavailableFromRoutineFailure));
@@ -3332,7 +3332,10 @@ const readServices = (
           return yield* readUnavailable('The Retail Customer Profile cannot be verified');
         }
         const { subject } = profileRow.payload;
-        if (subject.kind !== 'RETAIL' || subject.partyResourceId !== input.partyRef.resourceId) {
+        if (
+          subject.kind !== 'RETAIL' ||
+          (input.partyRef !== undefined && subject.partyResourceId !== input.partyRef.resourceId)
+        ) {
           return yield* consentBindingNotFound();
         }
         const [principalRow] = yield* transaction
@@ -3364,6 +3367,12 @@ const readServices = (
             revision: String(binding.revision),
             sourceModuleId: 'commerce.customer-context',
             status: 'CURRENT',
+          },
+          partyRef: {
+            moduleId: 'party.registry',
+            resourceId: subject.partyResourceId,
+            resourceType: 'party.registry.party',
+            tenantId: scope.tenantId,
           },
           principalRef: {
             moduleId: 'core.identity',
