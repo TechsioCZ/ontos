@@ -42,6 +42,7 @@ import {
   ContextAccessLive,
   CorePersistenceLive,
   DatabaseConfigLive,
+  ActionCommitLookupLive,
   makeReadRuntimeLive,
   TenantModuleStateServiceLive,
 } from '@app/core-runtime';
@@ -175,6 +176,7 @@ import {
   GatewayAssertionRedemptionDatabaseLive as GovernedGatewayAssertionRedemptionDatabaseLive,
   gatewayAssertionRedemptionPgClient,
 } from '../src/auth/gateway-assertion-redemption-runtime.ts';
+import { customerChangeCommitApiLive } from './customer-change-commit-server.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
@@ -1128,9 +1130,15 @@ const configuredProductionExternalPortsLive = commerceCustomerContextProductionE
 export const commerceCustomerContextInvitationClaimPreflightLive = invitationClaimPreflightWithOwnerServicesLive.pipe(
   Layer.provide(configuredProductionExternalPortsLive),
 );
+/** Reads the caller's own invocation for the customer's change lookup; it needs persistence only. */
+const productionActionCommitLookupLive = ActionCommitLookupLive.pipe(
+  Layer.provide(Layer.mergeAll(CorePersistenceLive, ActionRepositoryLive)),
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, commercePortalAuthPlatformCryptoLive)),
+);
 const productionActionRuntimeLive = commerceCustomerContextActionRuntime.pipe(
   Layer.provideMerge(configuredProductionExternalPortsLive),
   Layer.provideMerge(ProfileReconciliationOwnerVerifierUnavailableLive),
+  Layer.provideMerge(productionActionCommitLookupLive),
 );
 
 /**
@@ -1224,6 +1232,8 @@ export const makeCommerceCustomerContextApiRuntime = (
     portalAuthMfaApiLive.pipe(GovernedReadLayer.provide(portalAuthRuntimeLive)),
     portalAuthRecoveryApiLive.pipe(GovernedReadLayer.provide(portalAuthRuntimeLive)),
     portalAuthStepUpApiLive.pipe(GovernedReadLayer.provide(portalAuthRuntimeLive)),
+    // The customer's change lookup travels beside the Action runtime; a runtime without one answers unavailable.
+    customerChangeCommitApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     portalAuthVerificationApiLive.pipe(
       GovernedReadLayer.provide(commercePortalAuthVerificationHttpExecutorLive),
       GovernedReadLayer.provide(

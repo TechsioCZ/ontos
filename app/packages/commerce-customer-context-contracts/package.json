@@ -8,6 +8,7 @@
     "./counterparty-access": "./src/counterparty-access.ts",
     "./counterparty-profile": "./src/counterparty-profile.ts",
     "./counterparty-refs": "./src/counterparty-refs.ts",
+    "./customer-change-commits": "./src/customer-change-commits.ts",
     "./customer-payment-terms": "./src/customer-payment-terms.ts",
     "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
     "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",

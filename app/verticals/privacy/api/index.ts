@@ -15,6 +15,7 @@ import {
   DatabaseConfigLive,
   makeReadRuntimeLive,
   TenantModuleStateServiceLive,
+  ActionCommitLookupLive,
 } from '@app/core-runtime';
 import type { ActionRuntime, GatewayAssertionRedemptionService, ReadRuntime } from '@app/core-runtime';
 import {
@@ -40,6 +41,7 @@ import { Effect, HttpApiBuilder, Layer, Schema } from '@modern-js/bff-effect/eff
 import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
 import { Layer as GovernedReadLayer, References, Tracer, Logger } from 'effect';
 
+import { ownChangeCommitApiLive } from './own-change-commit-server.ts';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
@@ -284,6 +286,13 @@ const productionActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUni
   ),
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
   Layer.provideMerge(privacyActionAuthorityUnavailableLive),
+  // Reads the caller's own invocation for the customer's change lookup; it needs persistence only.
+  Layer.provideMerge(
+    ActionCommitLookupLive.pipe(
+      Layer.provide(Layer.mergeAll(CorePersistenceLive, ActionRepositoryLive)),
+      Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
+    ),
+  ),
 );
 
 const redemptionDatabaseLive = GatewayAssertionRedemptionDatabaseLive.pipe(
@@ -314,6 +323,8 @@ export const makePrivacyApiRuntime = (
   );
   const apiHandlersLive = Layer.mergeAll(
     privacyReadinessLayer,
+    // The customer's change lookup travels beside the Action runtime; a runtime without one answers unavailable.
+    ownChangeCommitApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     // <generated-governed-http-handler-layers>
     acknowledgePrivacyNoticeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     addProcessingPurposeVersionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

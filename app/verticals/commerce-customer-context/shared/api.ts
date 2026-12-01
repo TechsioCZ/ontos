@@ -12,6 +12,7 @@ import { CommercePortalAuthRecoveryApi } from './portal-auth/recovery-api.ts';
 import { CommercePortalAuthSessionApi } from './portal-auth/session-api.ts';
 import { CommercePortalAuthStepUpApi } from './portal-auth/step-up-api.ts';
 import { CommercePortalAuthVerificationApi } from './portal-auth-verification.ts';
+import { CustomerChangeCommitApi } from './customer-change-commit-api.ts';
 
 // <generated-governed-http-api-imports>
 import { AddSavedAddressActionApi } from './apis/add-saved-address-action.ts';
@@ -215,6 +216,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CommercePortalAuthStepUpApi
   | typeof CommercePortalAuthEnrollmentApi
   | typeof CommercePortalAuthVerificationApi
+  | typeof CustomerChangeCommitApi
   | typeof AddSavedAddressActionApi
   | typeof AdmitCustomerGroupMembershipSnapshotActionApi
   | typeof ApplyCustomerGroupMembershipSourceActionApi
@@ -380,6 +382,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(CommercePortalAuthStepUpApi)
   .addHttpApi(CommercePortalAuthEnrollmentApi)
   .addHttpApi(CommercePortalAuthVerificationApi)
+  .addHttpApi(CustomerChangeCommitApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(AddSavedAddressActionApi)
   .addHttpApi(AdmitCustomerGroupMembershipSnapshotActionApi)

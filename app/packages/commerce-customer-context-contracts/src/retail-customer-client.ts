@@ -7,6 +7,7 @@ import type { Redacted } from 'effect';
 
 import { CounterpartyAccessActionViewApi, CounterpartyAccessReadApi } from './counterparty-access.ts';
 import { CounterpartyProfileReadApi } from './counterparty-profile.ts';
+import { CustomerChangeCommitViewApi } from './customer-change-commits.ts';
 import { CustomerPaymentTermsReadApi } from './customer-payment-terms.ts';
 import { PortalAccessSubjectsReadApi } from './portal-access-subjects.ts';
 import { PortalCounterpartySubjectsReadApi } from './portal-counterparty-subjects.ts';
@@ -68,5 +69,12 @@ export const counterpartyAccessActionClient = (request: RetailCustomerClientRequ
 export const customerPaymentTermsClient = (request: RetailCustomerClientRequest) =>
   makeGovernedEffectBffClient(
     { api: CustomerPaymentTermsReadApi, ...clientConfiguration(request) },
+    transport(request),
+  );
+
+/** The state of one change already sent, asked for under the same idempotency key. */
+export const customerChangeCommitClient = (request: RetailCustomerClientRequest, idempotencyKey: string) =>
+  makeGovernedEffectBffClient(
+    { api: CustomerChangeCommitViewApi, ...clientConfiguration(request), idempotencyKey },
     transport(request),
   );

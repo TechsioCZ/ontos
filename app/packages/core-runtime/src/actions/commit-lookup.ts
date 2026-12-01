@@ -141,15 +141,29 @@ export const actionCommitLookup = Effect.gen(function* makeActionCommitLookup() 
 
 export const ActionCommitLookupLive = Layer.effect(ActionCommitLookup, actionCommitLookup);
 
-export const resolveActionCommitByKey = (
+/** `OPEN`: nothing committed and the same request may be sent again. `REJECTED` is terminal and changed nothing. */
+export interface ActionChangeCommit {
+  readonly invocationId?: string;
+  readonly state: 'COMMITTED' | 'OPEN' | 'REJECTED';
+}
+
+/** The same lookup, with every resolved invocation stated as one commit state. */
+export const resolveActionChangeCommit = (
   input: ResolveActionCommitByKeyInput,
 ): Effect.Effect<
-  ActionCommitOpen,
-  | ActionAlreadyCommitted
+  ActionChangeCommit,
   | ActionInvocationNotFound
   | ActionInvocationPersistenceError
-  | ActionInvocationStateError
   | ActionPayloadValidationError
   | ActionTrustedContextValidationError,
   ActionCommitLookup
-> => ActionCommitLookup.pipe(Effect.flatMap((lookup) => lookup.resolveByKey(input)));
+> =>
+  ActionCommitLookup.pipe(
+    Effect.flatMap((lookup) => lookup.resolveByKey(input)),
+    Effect.map(({ invocationId }): ActionChangeCommit => ({ invocationId, state: 'OPEN' })),
+    Effect.catchTags({
+      ActionAlreadyCommitted: ({ invocationId }) =>
+        Effect.succeed<ActionChangeCommit>({ invocationId, state: 'COMMITTED' }),
+      ActionInvocationStateError: () => Effect.succeed<ActionChangeCommit>({ state: 'REJECTED' }),
+    }),
+  );

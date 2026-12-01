@@ -95,3 +95,52 @@ export const OwnConsentWithdrawViewApi = HttpApi.make('OwnConsentWithdrawActionA
     }),
   ),
 );
+
+/**
+ * What happened to a withdrawal the customer sent and got no answer for (#1423). The caller states it again, with its
+ * Idempotency-Key: only the same Tenant, company, customer Principal and content is found, anything else is not found.
+ * Nothing is dispatched.
+ */
+export const OwnChangeLookupSchema = Schema.Struct({
+  action: Schema.Literal('own-consent-withdraw'),
+  payload: Schema.toEncoded(OwnConsentWithdrawPayloadSchema),
+});
+export type OwnChangeLookup = typeof OwnChangeLookupSchema.Type;
+
+const invocationId = Schema.String.pipe(Schema.brand('ActionInvocationId'), Schema.decodeTo(Schema.String));
+
+/** `OPEN`: nothing is committed and the same request may be sent again. `REJECTED`: refused, nothing changed. */
+export const OwnChangeCommitViewSchema = Schema.Struct({
+  invocationId: Schema.optionalKey(invocationId),
+  state: Schema.Literals(['COMMITTED', 'OPEN', 'REJECTED']),
+});
+
+export const OwnChangeCommitInvalidProblemSchema = makeProblemDetailsSchema('OwnChangeCommitInvalidProblem', 400);
+export const OwnChangeCommitAuthenticationProblemSchema = makeProblemDetailsSchema(
+  'OwnChangeCommitAuthenticationProblem',
+  401,
+);
+export const OwnChangeCommitNotFoundProblemSchema = makeProblemDetailsSchema('OwnChangeCommitNotFoundProblem', 404);
+export const OwnChangeCommitUnavailableProblemSchema = makeRetryableProblemDetailsSchema(
+  'OwnChangeCommitUnavailableProblem',
+  503,
+);
+
+/** The one description of the endpoint; the owner declares its served API from it and the consumer its client. */
+export const ownChangeCommitEndpoint = {
+  error: [
+    OwnChangeCommitInvalidProblemSchema,
+    OwnChangeCommitAuthenticationProblemSchema,
+    OwnChangeCommitNotFoundProblemSchema,
+    OwnChangeCommitUnavailableProblemSchema,
+  ],
+  payload: OwnChangeLookupSchema,
+  success: OwnChangeCommitViewSchema,
+};
+export const OWN_CHANGE_COMMIT_PATH = '/privacy/own-change-commits/resolve';
+
+export const OwnChangeCommitViewApi = HttpApi.make('OwnChangeCommitApi').add(
+  HttpApiGroup.make('ownChangeCommit').add(
+    HttpApiEndpoint.post('resolve', OWN_CHANGE_COMMIT_PATH, ownChangeCommitEndpoint),
+  ),
+);
