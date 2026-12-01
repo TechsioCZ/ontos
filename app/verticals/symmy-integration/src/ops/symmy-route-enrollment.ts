@@ -50,6 +50,7 @@ import {
   onboardOperation,
   organizationIcoOperation,
   retailProfileOperation,
+  updateOrganizationNameOperation,
 } from '../persistence/symmy-customer-plan.ts';
 import { reviseOperation } from '../persistence/symmy-price-batch-plan.ts';
 import { groupOperation, priceOperation } from '../persistence/symmy-price-list-plan.ts';
@@ -385,11 +386,12 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, Omit<SymmyRouteIn
       companyRequired: true,
       completePlans: [
         [createPartyOperation, retailProfileOperation],
-        [createPartyOperation, onboardOperation, counterpartyProfileOperation],
+        [createPartyOperation, updateOrganizationNameOperation, onboardOperation, counterpartyProfileOperation],
       ],
       family: 'customers',
       operations: [
         executor(createPartyOperation, { required: true }),
+        executor(updateOrganizationNameOperation, { reads: [read('party.registry.api.organization-record-facts')] }),
         executor(onboardOperation),
         executor(addContactOperation),
         executor(retailProfileOperation),

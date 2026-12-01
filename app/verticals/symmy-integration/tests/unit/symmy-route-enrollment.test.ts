@@ -10,6 +10,7 @@ import {
   onboardOperation,
   organizationIcoOperation,
   retailProfileOperation,
+  updateOrganizationNameOperation,
 } from '../../src/persistence/symmy-customer-plan.ts';
 import { reviseOperation } from '../../src/persistence/symmy-price-batch-plan.ts';
 import { stockOperation } from '../../src/persistence/symmy-stock-plan.ts';
@@ -437,6 +438,7 @@ describe('Symmy route inventories', () => {
       ['priceListPricesBatch', priceOperation, 'PRICE'],
       ['priceListPricesBatch', reviseOperation, 'PRICE'],
       ['customersBatch', createPartyOperation, undefined],
+      ['customersBatch', updateOrganizationNameOperation, undefined],
       ['customersBatch', onboardOperation, undefined],
       ['customersBatch', addContactOperation, undefined],
       ['customersBatch', retailProfileOperation, undefined],
@@ -652,6 +654,13 @@ describe('Symmy route request refusals', () => {
       codes(
         withConfiguration('customersBatch', {
           items: [item('CUSTOMER', [createParty, onboard, counterpartyProfile])],
+        }),
+      ),
+    ).toEqual(['required_operation_missing']);
+    expect(
+      codes(
+        withConfiguration('customersBatch', {
+          items: [item('CUSTOMER', [createParty, updateOrganizationNameOperation, onboard, counterpartyProfile])],
         }),
       ),
     ).toEqual([]);

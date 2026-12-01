@@ -9,6 +9,13 @@ import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-ex
 import { SymmyPartyCommerceIntentSchema } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import { buildSymmyCustomerPlan } from '../../src/persistence/symmy-customer-plan.ts';
 import { symmyRequestItemKey } from '../../src/persistence/symmy-job-execution-store.ts';
+import { SymmyRouteSettingsSchema } from '../../shared/actions/manage-symmy-routes.ts';
+import { symmyManagedRouteRequest } from '../../src/ops/symmy-route-templates.ts';
+import {
+  SymmyRouteEnrollmentRequestSchema,
+  symmyRouteInventoryOf,
+  symmyRouteRequestRefusals,
+} from '../../src/ops/symmy-route-enrollment.ts';
 
 type PlanItem = SymmyFixtureExecutionPlan['items'][number];
 type PlanEffect = PlanItem['effects'][number];
@@ -121,6 +128,50 @@ const occurrenceOf = (item: PlanItem) => item.sourceOccurrenceId;
 const withAddresses = (count: number) => person({ addresses: addressesOf(count) });
 
 describe('Symmy customer plan from the public rows', () => {
+  it.effect('the actual managed customer template admits and plans the governed organization-name path', () =>
+    Effect.gen(function* managedOrganizationPlan() {
+      const route = Result.getOrThrow(
+        symmyManagedRouteRequest({
+          routeKey: 'customersBatch',
+          scope: { legalEntityId, principalId: '44444444-4444-4444-8444-444444444444', tenantId },
+          settings: Schema.decodeUnknownSync(SymmyRouteSettingsSchema)({
+            retentionDays: 30,
+            source: { issuerId: 'route-issuer', sourceNamespace: 'route-namespace' },
+          }),
+        }),
+      );
+      const inventory = Option.getOrThrow(symmyRouteInventoryOf('customersBatch'));
+      expect(symmyRouteRequestRefusals(route, inventory)).toEqual([]);
+      expect(
+        inventory.operations.find(({ entrypointKey }) => entrypointKey === 'party.registry.update-party'),
+      ).toMatchObject({
+        reads: [{ entrypointKey: 'party.registry.api.organization-record-facts', schemaVersion: '1' }],
+      });
+      const template = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)(route.configuration);
+      const plan = Option.getOrThrow(yield* build(rowsOf(organization()), { template }));
+      expect(plan.items.flatMap(({ effects }) => effects.map(({ intent }) => intent?._tag))).toContain(
+        'UpdateOrganizationNameFromParty',
+      );
+      const withoutNameUpdate = Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema)({
+        ...route,
+        configuration: {
+          ...route.configuration,
+          items: route.configuration.items.map((item) => ({
+            ...item,
+            effects: item.effects.filter(({ operation }) => operation.entrypointKey !== 'party.registry.update-party'),
+          })),
+        },
+      });
+      expect(symmyRouteRequestRefusals(withoutNameUpdate, inventory)).toEqual([]);
+      expect(
+        Option.isNone(
+          yield* build(rowsOf(organization()), {
+            template: Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)(withoutNameUpdate.configuration),
+          }),
+        ),
+      ).toBe(true);
+    }),
+  );
   it.effect('plans a person as a Party create then its retail profile, in dependency order', () =>
     Effect.gen(function* plansPerson() {
       const plan = Option.getOrThrow(yield* build(rowsOf(person())));
