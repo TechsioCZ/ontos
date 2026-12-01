@@ -11,7 +11,7 @@ import { bindGovernedActionHttp } from '@app/core-runtime/http/action-runner';
 import type { ActionRegistration, DomainEventContractMap, TrustedPrincipalContext } from '@app/core-runtime';
 
 import {
-  authenticateOperationPrincipal,
+  authenticateDirectOperationPrincipal,
   verifyOperationPrincipalWithoutRedemption,
 } from '../../auth/action-principal.ts';
 import { commerceCustomerContextApi } from '../../../shared/api.ts';
@@ -668,7 +668,7 @@ const startEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.start')(func
   // One redemption for the whole composed start. The gate above only read the assertion, so this is
   // the single place it is spent, and both governed Actions below are handed the principal it
   // produced rather than the header it came from.
-  const principal = yield* authenticateOperationPrincipal(Redacted.make(request.headers['authorization']), {
+  const principal = yield* authenticateDirectOperationPrincipal(Redacted.make(request.headers['authorization']), {
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
@@ -903,7 +903,7 @@ const readEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.read')(functi
   request: HttpServerRequest.HttpServerRequest,
 ) {
   yield* noStoreHeaders;
-  const principal = yield* authenticateOperationPrincipal(Redacted.make(request.headers['authorization']), {
+  const principal = yield* authenticateDirectOperationPrincipal(Redacted.make(request.headers['authorization']), {
     authentication: () => commercePortalAuthEnrollmentAuthenticationProblem,
     unavailable: () => commercePortalAuthEnrollmentUnavailableProblem(),
   });
