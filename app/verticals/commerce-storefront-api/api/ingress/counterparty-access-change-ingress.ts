@@ -2,20 +2,15 @@
 // @ontos-channel-ingress counterparty-access-change
 import { counterpartyAccessActionClient } from '@app/commerce-customer-context-contracts/retail-customer/client';
 import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
-import type { StorefrontCounterpartyAccessChangeRequest } from '@app/commerce-storefront-api-contracts/counterparty-access-change';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Effect } from 'effect';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
-import { CHANGE_REASON } from './address-book-changes.ts';
+import { grantAccessPayload, revokeAccessPayload } from './counterparty-access-payloads.ts';
+import type { GrantChange, RevokeChange } from './counterparty-access-payloads.ts';
 import { customerAction, forwardCustomerChange, storefrontChannelBoundaryLive } from './channel-gateway.ts';
-import {
-  accessGrantRef,
-  counterpartyRef,
-  ownerPermissionScope,
-  projectAccessGrant,
-} from './counterparty-projection.ts';
+import { projectAccessGrant } from './counterparty-projection.ts';
 import { retailOwnerRequest } from './retail-owner.ts';
 
 export const counterpartyAccessChangeChannelEntrypoint = defineTenantModuleEntrypoint({
@@ -31,18 +26,6 @@ export const counterpartyAccessChangeChannelEntrypoint = defineTenantModuleEntry
  * signed-in customer with the storefront's own idempotency key. The owner decides whether the customer may administer
  * that Counterparty and scope, which permissions are delegable and who is eligible; the edge only builds references.
  */
-const ownerChange = (
-  channel: StorefrontChangeChannelContext,
-  counterpartyId: string,
-  { permission, principalId, scope }: StorefrontCounterpartyAccessChangeRequest,
-) => ({
-  counterpartyRef: counterpartyRef(channel, counterpartyId),
-  permission,
-  reason: CHANGE_REASON,
-  recipient: { principalId, tenantId: channel.tenantId },
-  scope: ownerPermissionScope(channel, scope),
-});
-
 type OwnerActions = Effect.Success<ReturnType<typeof counterpartyAccessActionClient>>;
 
 const forward = Effect.fnUntraced(function* forwardAccessChange<Answer, Failure, Requirements>(
@@ -56,35 +39,24 @@ const forward = Effect.fnUntraced(function* forwardAccessChange<Answer, Failure,
   );
 });
 
-interface GrantChange {
-  readonly params: { readonly counterpartyId: string };
-  readonly payload: StorefrontCounterpartyAccessChangeRequest;
-}
-interface RevokeChange extends GrantChange {
-  readonly params: { readonly counterpartyId: string; readonly grantId: string };
-}
-
 const answerGrant = Effect.fn('CounterpartyAccessChangeIngress.grant')(function* grantAccess(
-  { params, payload }: GrantChange,
+  change: GrantChange,
   channel: StorefrontChangeChannelContext,
 ) {
-  const owned = ownerChange(channel, params.counterpartyId, payload);
+  const payload = grantAccessPayload(change, channel);
   const { grant, outcome } = yield* forward(channel, (actions) =>
-    actions.grantCounterpartyCommerceAccessAction.execute({ payload: owned }),
+    actions.grantCounterpartyCommerceAccessAction.execute({ payload }),
   );
   return { grant: projectAccessGrant(grant), outcome };
 });
 
 const answerRevoke = Effect.fn('CounterpartyAccessChangeIngress.revoke')(function* revokeAccess(
-  { params, payload }: RevokeChange,
+  change: RevokeChange,
   channel: StorefrontChangeChannelContext,
 ) {
-  const owned = {
-    ...ownerChange(channel, params.counterpartyId, payload),
-    grantRef: accessGrantRef(channel, params.grantId),
-  };
+  const payload = revokeAccessPayload(change, channel);
   const { grant, outcome } = yield* forward(channel, (actions) =>
-    actions.revokeCounterpartyCommerceAccessAction.execute({ payload: owned }),
+    actions.revokeCounterpartyCommerceAccessAction.execute({ payload }),
   );
   // A mismatched request is answered no grant: the named one is not the grant the customer described.
   return outcome === 'SCOPE_MISMATCH' ? { outcome } : { grant: projectAccessGrant(grant), outcome };

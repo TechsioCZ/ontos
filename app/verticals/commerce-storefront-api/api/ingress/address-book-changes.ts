@@ -52,31 +52,30 @@ const forward = Effect.fnUntraced(function* forwardAddressChange<Answer, Failure
 /** A client states postal facts only: Party-backed addresses and sources are not part of the channel. */
 const commerceOnly = (postalAddress: PostalAddressView) => ({ kind: 'COMMERCE_ONLY' as const, postalAddress });
 
-/** The seven changes of one kind of address book, whose owner profile the token and path selectors name. */
-export const addressBookChanges = <Selectors>(
+/**
+ * The owner payload of each of the seven changes of one kind of address book: a pure function of the public request
+ * and the verified context, so a change and a later question about it state the same content.
+ */
+export const addressBookPayloads = <Selectors>(
   profileOf: (scope: AddressBookScope, params: Selectors) => AddressBookProfileView,
 ) => {
-  const add = Effect.fn('AddressBook.add')(function* addAddress(
+  const add = (
     { params, payload }: Change<Selectors, StorefrontRetailAddressBookAddRequest>,
     channel: StorefrontChangeChannelContext,
-  ) {
+  ) => {
     const { postalAddress, ...stated } = payload;
-    const owned = {
+    return {
       ...stated,
       origin: commerceOnly(postalAddress),
       profile: profileOf(channel, params),
       reason: CHANGE_REASON,
     };
-    const { address, outcome } = yield* forward(channel, (actions) =>
-      actions.addSavedAddressAction.execute({ payload: owned }),
-    );
-    return { address: projectAddress(address), outcome };
-  });
+  };
 
-  const update = Effect.fn('AddressBook.update')(function* updateAddress(
+  const update = (
     { params, payload }: Change<Selectors & AddressSelectors, StorefrontRetailAddressBookUpdateRequest>,
     channel: StorefrontChangeChannelContext,
-  ) {
+  ) => {
     const { postalAddress, ...stated } = payload;
     const kept = {
       ...stated,
@@ -84,32 +83,22 @@ export const addressBookChanges = <Selectors>(
       reason: CHANGE_REASON,
       savedAddressRef: savedAddressRef(channel, params.addressId),
     };
-    const owned = postalAddress === undefined ? kept : { ...kept, origin: commerceOnly(postalAddress) };
-    const { address, clearedDefaults, outcome } = yield* forward(channel, (actions) =>
-      actions.updateSavedAddressAction.execute({ payload: owned }),
-    );
-    return { address: projectAddress(address), clearedDefaults, outcome };
-  });
+    return postalAddress === undefined ? kept : { ...kept, origin: commerceOnly(postalAddress) };
+  };
 
-  const remove = Effect.fn('AddressBook.remove')(function* removeAddress(
+  const remove = (
     { params, payload }: Change<Selectors & AddressSelectors, StorefrontRetailAddressBookRemoveRequest>,
     channel: StorefrontChangeChannelContext,
-  ) {
-    const owned = {
-      ...payload,
-      profile: profileOf(channel, params),
-      reason: CHANGE_REASON,
-      savedAddressRef: savedAddressRef(channel, params.addressId),
-    };
-    const { address, clearedDefaults, outcome } = yield* forward(channel, (actions) =>
-      actions.removeSavedAddressAction.execute({ payload: owned }),
-    );
-    return { address: projectAddress(address), clearedDefaults, outcome };
+  ) => ({
+    ...payload,
+    profile: profileOf(channel, params),
+    reason: CHANGE_REASON,
+    savedAddressRef: savedAddressRef(channel, params.addressId),
   });
 
   const defaultSelection = (
-    channel: StorefrontChangeChannelContext,
     { params, payload }: Change<Selectors, StorefrontRetailAddressBookSetDefaultRequest>,
+    channel: StorefrontChangeChannelContext,
   ) => ({
     expectedDefaultsRevision: payload.expectedDefaultsRevision,
     profile: profileOf(channel, params),
@@ -118,15 +107,57 @@ export const addressBookChanges = <Selectors>(
   });
 
   const defaultClearance = (
-    channel: StorefrontChangeChannelContext,
     { params, payload }: Change<Selectors, StorefrontRetailAddressBookClearDefaultRequest>,
+    channel: StorefrontChangeChannelContext,
   ) => ({ ...payload, profile: profileOf(channel, params), reason: CHANGE_REASON });
+
+  return { add, defaultClearance, defaultSelection, remove, update };
+};
+
+/** The seven changes of one kind of address book, whose owner profile the token and path selectors name. */
+export const addressBookChanges = <Selectors>(
+  profileOf: (scope: AddressBookScope, params: Selectors) => AddressBookProfileView,
+) => {
+  const owned = addressBookPayloads(profileOf);
+
+  const add = Effect.fn('AddressBook.add')(function* addAddress(
+    change: Change<Selectors, StorefrontRetailAddressBookAddRequest>,
+    channel: StorefrontChangeChannelContext,
+  ) {
+    const payload = owned.add(change, channel);
+    const { address, outcome } = yield* forward(channel, (actions) =>
+      actions.addSavedAddressAction.execute({ payload }),
+    );
+    return { address: projectAddress(address), outcome };
+  });
+
+  const update = Effect.fn('AddressBook.update')(function* updateAddress(
+    change: Change<Selectors & AddressSelectors, StorefrontRetailAddressBookUpdateRequest>,
+    channel: StorefrontChangeChannelContext,
+  ) {
+    const payload = owned.update(change, channel);
+    const { address, clearedDefaults, outcome } = yield* forward(channel, (actions) =>
+      actions.updateSavedAddressAction.execute({ payload }),
+    );
+    return { address: projectAddress(address), clearedDefaults, outcome };
+  });
+
+  const remove = Effect.fn('AddressBook.remove')(function* removeAddress(
+    change: Change<Selectors & AddressSelectors, StorefrontRetailAddressBookRemoveRequest>,
+    channel: StorefrontChangeChannelContext,
+  ) {
+    const payload = owned.remove(change, channel);
+    const { address, clearedDefaults, outcome } = yield* forward(channel, (actions) =>
+      actions.removeSavedAddressAction.execute({ payload }),
+    );
+    return { address: projectAddress(address), clearedDefaults, outcome };
+  });
 
   const setDefaultBilling = Effect.fn('AddressBook.setDefaultBilling')(function* setBilling(
     change: Change<Selectors, StorefrontRetailAddressBookSetDefaultRequest>,
     channel: StorefrontChangeChannelContext,
   ) {
-    const payload = defaultSelection(channel, change);
+    const payload = owned.defaultSelection(change, channel);
     const { defaults, outcome } = yield* forward(channel, (actions) =>
       actions.setDefaultBillingAddressAction.execute({ payload }),
     );
@@ -137,7 +168,7 @@ export const addressBookChanges = <Selectors>(
     change: Change<Selectors, StorefrontRetailAddressBookSetDefaultRequest>,
     channel: StorefrontChangeChannelContext,
   ) {
-    const payload = defaultSelection(channel, change);
+    const payload = owned.defaultSelection(change, channel);
     const { defaults, outcome } = yield* forward(channel, (actions) =>
       actions.setDefaultDeliveryDestinationAction.execute({ payload }),
     );
@@ -148,7 +179,7 @@ export const addressBookChanges = <Selectors>(
     change: Change<Selectors, StorefrontRetailAddressBookClearDefaultRequest>,
     channel: StorefrontChangeChannelContext,
   ) {
-    const payload = defaultClearance(channel, change);
+    const payload = owned.defaultClearance(change, channel);
     const { defaults, outcome } = yield* forward(channel, (actions) =>
       actions.clearDefaultBillingAddressAction.execute({ payload }),
     );
@@ -159,7 +190,7 @@ export const addressBookChanges = <Selectors>(
     change: Change<Selectors, StorefrontRetailAddressBookClearDefaultRequest>,
     channel: StorefrontChangeChannelContext,
   ) {
-    const payload = defaultClearance(channel, change);
+    const payload = owned.defaultClearance(change, channel);
     const { defaults, outcome } = yield* forward(channel, (actions) =>
       actions.clearDefaultDeliveryDestinationAction.execute({ payload }),
     );

@@ -68,27 +68,32 @@ export const listRetailConsents = Effect.fn('RetailConsentOwner.list')(function*
   return { consents: view.consents.map(projectConsent) } satisfies StorefrontRetailConsentsListResponse;
 });
 
+/** The owner payload of a withdrawal: a pure function of the public request. */
+export const withdrawalPayload = ({
+  params,
+  payload,
+}: {
+  readonly params: ProfileSelectors;
+  readonly payload: StorefrontRetailConsentWithdrawRequest;
+}) => ({
+  expectedDecisionId: payload.expectedDecisionId,
+  retailProfileId: params.profileId,
+  scopeRef: payload.scopeRef,
+});
+
 /**
  * One withdrawal Action, sent once with the storefront's own idempotency key. The owner payload is a pure function of
  * the public request, so a repeated request keeps its owner hash.
  */
 export const withdrawRetailConsent = Effect.fn('RetailConsentOwner.withdraw')(function* withdraw(
-  { params, payload }: { readonly params: ProfileSelectors; readonly payload: StorefrontRetailConsentWithdrawRequest },
+  change: { readonly params: ProfileSelectors; readonly payload: StorefrontRetailConsentWithdrawRequest },
   channel: StorefrontChangeChannelContext,
 ) {
   const owner = yield* customerOwnerRequest(channel, 'privacy');
   const answer = yield* forwardCustomerChange(
     channel,
     ownConsentWithdrawClient(owner, channel.change.idempotencyKey).pipe(
-      Effect.flatMap((client) =>
-        client.ownConsentWithdrawAction.execute({
-          payload: {
-            expectedDecisionId: payload.expectedDecisionId,
-            retailProfileId: params.profileId,
-            scopeRef: payload.scopeRef,
-          },
-        }),
-      ),
+      Effect.flatMap((client) => client.ownConsentWithdrawAction.execute({ payload: withdrawalPayload(change) })),
     ),
   );
   if (!('outcome' in answer)) {
