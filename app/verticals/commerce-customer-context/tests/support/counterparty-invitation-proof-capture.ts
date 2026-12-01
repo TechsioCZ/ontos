@@ -52,11 +52,14 @@ const noting = (
     ),
 });
 
-export const makeCapturingCounterpartyInvitationProofSealer = (): CapturingCounterpartyInvitationProofSealer => {
+export const makeCapturingCounterpartyInvitationProofSealer = (
+  /** The seal secret, when another process of the same case must open what this one sealed. */
+  secret: string = testInvitationSealSecret(),
+): CapturingCounterpartyInvitationProofSealer => {
   const staged: CapturedCounterpartyInvitationProof[] = [];
   const live = Layer.effect(
     CounterpartyInvitationProofSealer,
     CounterpartyInvitationProofSealer.pipe(Effect.map((sealer) => noting(sealer, staged))),
-  ).pipe(Layer.provide(invitationProofSealerLayer(testInvitationSealSecret())));
+  ).pipe(Layer.provide(invitationProofSealerLayer(secret)));
   return { live, staged };
 };

@@ -2,53 +2,28 @@ import { randomUUID } from 'node:crypto';
 
 import {
   ActiveApplicationCompositionService,
-  ContextAccessLive,
-  OwnerAuthorizationOverlay,
   ReadRuntime,
   makeActiveApplicationCompositionService,
-  makeReadRuntimeLive,
-  TenantModuleStateServiceLive,
-  TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
-import {
-  ModuleEntrypointGatewayLive,
-  ModuleStateGateLive,
-  OperationalScopeResolverLive,
-} from '@app/core-runtime/actions/runtime-wiring';
-import {
-  AccessDecisionGate,
-  AccessDecisionLive,
-  AccessDecisionLog,
-  AccessIntent,
-  AccessPrincipalKindSourceLive,
-  AccessWorkloadBindingSourceLive,
-  DecisionCheck,
-  LegalEntityCandidates,
-} from '@app/core-runtime/access/enforcement';
+import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionService } from '@app/core-runtime/access/enforcement';
-import { AccessScopeIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
   readVerifiedGatewayActor,
-  RegisteredGatewayWorkloadSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { inertAccessEnforcementPorts } from '@app/core-runtime/testing/access-gate';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
-import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
-import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommerceAuthenticationNamespaceRegistryLive } from '../../api/portal-auth/authentication-namespace-registry.ts';
 import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { CounterpartyInvitationAssessmentRequestSchema } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
 import { CounterpartyInvitationReleaseRequestSchema } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import { AccessInstantSchema } from '../../shared/domain/access-contract.ts';
@@ -64,7 +39,6 @@ import type { CounterpartyInvitationRealm } from '../support/counterparty-invita
 import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
 import { portalAuthIssuanceSourceRead } from '../../src/api/portal-auth-issuance-source.read.ts';
 import { portalAuthProtectedReleaseRead } from '../../src/api/portal-auth-protected-release.read.ts';
-import { makeCommerceCustomerContextOwnerAuthorizationOverlay } from '../../src/persistence/owner-authorization-overlay.ts';
 import {
   CommercePortalAuthProtectedHandoff,
   protectedHandoffLayer,
@@ -76,6 +50,22 @@ import {
   makeCommunicationStoreDouble,
 } from '../support/portal-auth-communication-store.double.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
+import {
+  ASSESS_KEY,
+  asWorkload,
+  claimDelivery,
+  INVITATION_ASSESS_KEY,
+  INVITATION_RELEASE_KEY,
+  ORIGIN_KEY,
+  PREPARE_WORKER,
+  readerContext,
+  readerPrincipal,
+  readRuntimeOver,
+  RECONCILE_WORKER,
+  RELEASE_KEY,
+  seedReaderPrincipals,
+} from '../support/communications-owner-read-caller.spec.ts';
+import type { OwnerReadName, ReaderPrincipal } from '../support/communications-owner-read-caller.spec.ts';
 
 /**
  * #1632, #1633, #1663: WHO can read Auth's two owner answers about an issuance and the invitation owner's two answers. A Shell-only test would not prove this: a principal
@@ -92,45 +82,12 @@ import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollm
  * one). The Shell cannot yet issue a company-scoped call for this chain, so these contexts prove admission only.
  */
 
-const ASSESS_KEY = 'commerce.customer-context.communications-source-assessment';
-const RELEASE_KEY = 'commerce.customer-context.communications-protected-release';
-const INVITATION_ASSESS_KEY = 'commerce.customer-context.communications-invitation-assessment';
-const INVITATION_RELEASE_KEY = 'commerce.customer-context.communications-invitation-release';
 const INVITEE_ADDRESS = 'invitee@example.test';
 const INVITING_COMPANY = 'FICTIONAL Inviting Company';
 const CLAIM_LINK = 'https://portal.example.test/claim#';
-/** The key under which the integration principal that started the delivery was admitted. */
-const ORIGIN_KEY = 'communications.core.handoff-relay';
-const PREPARE_WORKER = 'communications.core.prepare-message-handoff';
-const RECONCILE_WORKER = 'communications.core.reconcile-provider-evidence';
-const JOB = 'communications.core.message-handoff';
 const ADDRESS = 'holder@example.test';
 const SECRET = 'https://portal.example.test/verify?token=fictional-admission-token';
 const ISSUANCE = Schema.decodeSync(PortalAuthIssuanceRefSchema)('pa-admission-1');
-
-const registrations = {
-  assessment: {
-    declarationKey: 'commerce.customer-context.portal-auth-issuance-source.read',
-    entrypointKey: 'commerce.customer-context.api.portal-auth-issuance-source',
-    workloadKey: ASSESS_KEY,
-  },
-  invitationAssessment: {
-    declarationKey: 'commerce.customer-context.counterparty-invitation-assessment.read',
-    entrypointKey: 'commerce.customer-context.api.counterparty-invitation-assessment',
-    workloadKey: INVITATION_ASSESS_KEY,
-  },
-  invitationRelease: {
-    declarationKey: 'commerce.customer-context.counterparty-invitation-release.read',
-    entrypointKey: 'commerce.customer-context.api.counterparty-invitation-release',
-    workloadKey: INVITATION_RELEASE_KEY,
-  },
-  release: {
-    declarationKey: 'commerce.customer-context.portal-auth-protected-release.read',
-    entrypointKey: 'commerce.customer-context.api.portal-auth-protected-release',
-    workloadKey: RELEASE_KEY,
-  },
-} as const;
-type ReadName = keyof typeof registrations;
 
 const assessmentInput = { issuanceRef: ISSUANCE, recipientSubjectId: 'subject-1' };
 const releaseInput = {
@@ -164,100 +121,22 @@ const everyPersonGranted = Layer.effect(
   }),
 );
 
-/**
- * Core resolves a subject's scope before it decides a delegated call's actor, so the scripted intent answers that one question
- * (the Tenant scope, no membership end); every grant question stays unanswered.
- */
-const scopeOnlyIntent = Layer.succeed(AccessIntent, {
-  authorityFor: (scope) => ({
-    ...inertAccessEnforcementPorts().intent.authorityFor(scope),
-    readScope: ({ holders }) => {
-      const tenantId = TenantIdSchema.make(scope.tenantId);
-      return Effect.succeed(
-        Option.some({
-          deadlines: [],
-          holderDeadlines: holders.map((holder) => ({ deadlines: [], holder })),
-          scope: { _tag: 'TenantContext' as const, tenantId },
-          scopeId: AccessScopeIdSchema.make(randomUUID()),
-          tenantId,
-        }),
-      );
-    },
-  }),
-});
-
-const accessPorts = Layer.mergeAll(
-  scopeOnlyIntent,
-  Layer.succeed(AccessDecisionLog, { record: () => Effect.void }),
-  Layer.succeed(LegalEntityCandidates, { listCandidateIds: () => Effect.succeed([]) }),
-  Layer.succeed(DecisionCheck, {
-    checkBulk: (items) => Effect.succeed(items.map(() => ({ permissionship: 'has' as const }))),
-  }),
-  AccessPrincipalKindSourceLive,
-  AccessWorkloadBindingSourceLive,
-);
-
-/** Core's real Read runtime of this owner over one database and one approved Application Composition. */
-const readRuntimeOver = (
-  persistence: Layer.Layer<CoreDatabase>,
-  composition: Layer.Layer<ActiveApplicationCompositionService>,
-) => {
-  const access = everyPersonGranted.pipe(
-    Layer.provide(AccessDecisionLive),
-    Layer.provideMerge(accessPorts),
-    Layer.provide(persistence),
-  );
-  const moduleState = ModuleStateGateLive.pipe(
-    Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(persistence))),
-  );
-  return makeReadRuntimeLive(ultramodernApiMarker, commerceCustomerContextRegistration).pipe(
-    Layer.provide(composition),
-    // the owner registration also reads other verticals, so its host must be able to route there; neither Read here does
-    Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer)))),
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.sync(OwnerAuthorizationOverlay, makeCommerceCustomerContextOwnerAuthorizationOverlay),
-        persistence,
-        ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleState)),
-        OperationalScopeResolverLive.pipe(Layer.provide(Layer.mergeAll(persistence, ContextAccessLive, access))),
-        ContextAccessLive,
-        access,
-      ),
-    ),
-    Layer.provide(NodeCrypto.layer),
-  );
-};
-
 const platform = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
 );
 
-interface Principal {
-  /** Empty for a principal that has no session or API key binding. */
-  readonly authBindingId: string;
-  /** The workload keys the principal holds, each with the incarnation of its binding. */
-  readonly bindings: Readonly<Record<string, string>>;
-  readonly principalId: ReturnType<typeof randomUUID>;
-}
-
 /** A person's id starts so the scripted grant knows a person from the integration principals. */
-const personId = (): Principal['principalId'] => `aaaaaaaa-0000-4000-8000-${randomUUID().slice(24)}`;
-
-const principal = (keys: readonly string[], principalId = randomUUID(), authBindingId = ''): Principal => ({
-  authBindingId,
-  bindings: Object.fromEntries(keys.map((key) => [key, randomUUID()])),
-  principalId,
-});
+const personId = (): ReaderPrincipal['principalId'] => `aaaaaaaa-0000-4000-8000-${randomUUID().slice(24)}`;
 
 /** Seeds one Tenant with its principals, bindings, active module and one claimed delivery per handoff worker. */
 const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision: string) {
   const sql = yield* PgClient.PgClient;
   const tenantId = randomUUID();
   /** S_C: the system principal enrolled for the Communications handoff job. */
-  const handoffSystem = principal([ASSESS_KEY, RELEASE_KEY, INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY]);
+  const handoffSystem = readerPrincipal([ASSESS_KEY, RELEASE_KEY, INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY]);
   /** I_C: the integration principal whose Action started the delivery; it must hold the receiver keys. */
-  const handoffRelay = principal(
+  const handoffRelay = readerPrincipal(
     [ORIGIN_KEY, ASSESS_KEY, RELEASE_KEY, INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY],
     randomUUID(),
     randomUUID(),
@@ -265,10 +144,10 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
   const legalEntityId = randomUUID();
   const otherLegalEntityId = randomUUID();
   /** I_P: the Portal Auth relay integration principal, which holds the assessment key for the intake chain. */
-  const sourceRelay = principal([ASSESS_KEY], randomUUID(), randomUUID());
-  const person = principal([], personId(), randomUUID());
-  const personWithKey = principal([], personId(), randomUUID());
-  const unbound = principal([]);
+  const sourceRelay = readerPrincipal([ASSESS_KEY], randomUUID(), randomUUID());
+  const person = readerPrincipal([], personId(), randomUUID());
+  const personWithKey = readerPrincipal([], personId(), randomUUID());
+  const unbound = readerPrincipal([]);
   const principals = [
     { ...handoffSystem, kind: 'system', subjectType: '' },
     { ...handoffRelay, kind: 'integration', subjectType: 'api_key' },
@@ -286,30 +165,7 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
     (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
     values (${legalEntityId}::uuid, ${tenantId}::uuid, 'FICTIONAL admission company', 'CZ', ${legalEntityId}, 'active'),
       (${otherLegalEntityId}::uuid, ${tenantId}::uuid, 'FICTIONAL other company', 'CZ', ${otherLegalEntityId}, 'active')`;
-  for (const seeded of principals) {
-    yield* sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-      values (${seeded.principalId}::uuid, ${tenantId}::uuid, ${seeded.kind}, 'FICTIONAL', 'active')`;
-    if (seeded.subjectType !== '') {
-      yield* sql`insert into core.principal_auth_bindings
-        (principal_auth_binding_id, tenant_id, principal_id, provider, subject_type, provider_subject_id, status, authentication_namespace_id)
-        values (${seeded.authBindingId}::uuid, ${tenantId}::uuid, ${seeded.principalId}::uuid, 'better_auth', ${seeded.subjectType}, ${seeded.principalId}, 'active', ${STAFF_AUTHENTICATION_NAMESPACE_ID})`;
-    }
-    for (const [workloadKey, incarnation] of Object.entries(seeded.bindings)) {
-      yield* sql`insert into core.access_workload_bindings (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
-        values (${randomUUID()}::uuid, ${tenantId}::uuid, ${seeded.principalId}::uuid, ${workloadKey}, ${incarnation}::uuid, 'active')`;
-    }
-  }
-  const claimDelivery = Effect.fn('AdmissionTest.claimDelivery')(function* claim(workerKey: string) {
-    const [eventId, messageId, deliveryId] = [randomUUID(), randomUUID(), randomUUID()];
-    const claimId = `admission-claim-${deliveryId}`;
-    yield* sql`insert into core.domain_events (domain_event_id, tenant_id, producer_module_key, event_type, subject_module_key, subject_resource_type, subject_resource_id)
-      values (${eventId}::uuid, ${tenantId}::uuid, 'communications.core', 'communications.core.admission-fixture.v1', 'communications.core', 'communications.core.message-intent', ${deliveryId})`;
-    yield* sql`insert into core.outbox_messages (outbox_message_id, tenant_id, domain_event_id, producer_module_key, topic)
-      values (${messageId}::uuid, ${tenantId}::uuid, ${eventId}::uuid, 'communications.core', 'communications.core.admission-fixture.v1')`;
-    yield* sql`insert into core.outbox_deliveries (outbox_delivery_id, outbox_message_id, worker_key, consumer_module_key, status, claimed_by, claimed_at, claim_expires_at)
-      values (${deliveryId}::uuid, ${messageId}::uuid, ${workerKey}, 'communications.core', 'processing', ${claimId}, now(), now() + interval '10 minutes')`;
-    return { claimId, deliveryId, workerKey };
-  });
+  yield* seedReaderPrincipals(tenantId, principals);
   return {
     handoffRelay,
     handoffSystem,
@@ -317,8 +173,8 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
     otherLegalEntityId,
     person,
     personWithKey,
-    prepare: yield* claimDelivery(PREPARE_WORKER),
-    reconcile: yield* claimDelivery(RECONCILE_WORKER),
+    prepare: yield* claimDelivery(tenantId, PREPARE_WORKER),
+    reconcile: yield* claimDelivery(tenantId, RECONCILE_WORKER),
     revision,
     sourceRelay,
     tenantId,
@@ -328,74 +184,19 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
 
 type Tenant = Effect.Success<ReturnType<typeof seedTenant>>;
 
-const context = (input: Omit<typeof TrustedPrincipalContextSchema.Encoded, 'authContextRef'>) =>
-  Schema.decodeSync(TrustedPrincipalContextSchema)({ authContextRef: `fixture:${randomUUID()}`, ...input });
-
-interface WorkloadCall {
-  readonly delivery?: Tenant['prepare'];
-  readonly mode?: 'admission' | 'worker';
-  readonly overrides?: Readonly<Record<string, string>>;
-  readonly read: ReadName;
-  readonly subject?: Principal;
-}
-
-/** The context the Shell signs for a registered Communications workload call. */
-const asWorkload = (tenant: Tenant, call: WorkloadCall): TrustedPrincipalContext => {
-  const { delivery = tenant.prepare, mode = 'worker', overrides = {}, read, subject = tenant.handoffSystem } = call;
-  const target = registrations[read];
-  // the invitation Reads require the company of the intent; Auth's are Tenant-wide
-  const company = read.startsWith('invitation') ? { legalEntityId: tenant.legalEntityId } : {};
-  const claimed =
-    mode === 'worker'
-      ? {
-          claimId: delivery.claimId,
-          runReference: delivery.deliveryId,
-          workerKey: delivery.workerKey,
-          workerModuleKey: 'communications.core',
-        }
-      : { runReference: randomUUID() };
-  const workload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
-    admissionInvocationId: randomUUID(),
-    bindingIncarnation: subject.bindings[target.workloadKey] ?? randomUUID(),
-    declarationKey: target.declarationKey,
-    entrypointKey: target.entrypointKey,
-    jobKey: JOB,
-    legalEntityScope: read.startsWith('invitation') ? 'required' : 'optional',
-    ...company,
-    originalOwnerBindingIncarnation: tenant.handoffRelay.bindings[target.workloadKey],
-    originalPrincipalId: tenant.handoffRelay.principalId,
-    originalWorkloadBindingIncarnation: tenant.handoffRelay.bindings[ORIGIN_KEY],
-    originalWorkloadKey: ORIGIN_KEY,
-    schemaVersion: '1',
-    sourceAppId: 'communications',
-    sourceBuildMarker: 'fixture-build',
-    sourceMode: mode,
-    workloadKey: target.workloadKey,
-    ...claimed,
-    ...overrides,
-  });
-  return trustVerifiedGatewayPrincipalContext(
-    Schema.decodeSync(TrustedPrincipalContextSchema)({
-      authContextRef: `job:${JOB}:run:${workload.runReference}`,
-      authMethod: 'system',
-      principalId: subject.principalId,
-      tenantId: tenant.tenantId,
-    }),
-    tenant.revision,
-    undefined,
-    undefined,
-    workload,
-  );
-};
-
 /** The same context selected into a company, when one is named. */
-const inCompany = (input: Parameters<typeof context>[0], legalEntityId: string | undefined) =>
+const inCompany = (input: Parameters<typeof readerContext>[0], legalEntityId: string | undefined) =>
   legalEntityId === undefined ? input : { ...input, legalEntityId };
 
 /** A person or integration principal calling as themselves, with a session or their own API key. */
-const asThemselves = (tenant: Tenant, caller: Principal, authMethod: 'api_key' | 'session', legalEntityId?: string) =>
+const asThemselves = (
+  tenant: Tenant,
+  caller: ReaderPrincipal,
+  authMethod: 'api_key' | 'session',
+  legalEntityId?: string,
+) =>
   trustVerifiedGatewayPrincipalContext(
-    context(
+    readerContext(
       inCompany(
         {
           authBindingId: caller.authBindingId,
@@ -411,9 +212,9 @@ const asThemselves = (tenant: Tenant, caller: Principal, authMethod: 'api_key' |
   );
 
 /** A call made BY the Communications module on behalf of a person: the delegated `act` form. */
-const asActFor = (tenant: Tenant, caller: Principal, legalEntityId?: string) =>
+const asActFor = (tenant: Tenant, caller: ReaderPrincipal, legalEntityId?: string) =>
   trustVerifiedGatewayPrincipalContext(
-    context(
+    readerContext(
       inCompany(
         {
           authBindingId: caller.authBindingId,
@@ -555,6 +356,7 @@ const world = Effect.gen(function* admissionWorld() {
           ActiveApplicationCompositionService,
           makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
         ),
+        everyPersonGranted,
       ),
       CommerceAuthenticationNamespaceRegistryLive,
       NodeCrypto.layer,
@@ -577,7 +379,7 @@ const world = Effect.gen(function* admissionWorld() {
   );
 
   /** The outcome of one Read: its answer, or the closed failure that refused it. */
-  const read = (name: ReadName, principalContext: TrustedPrincipalContext) => {
+  const read = (name: OwnerReadName, principalContext: TrustedPrincipalContext) => {
     const transport = {
       correlationId: randomUUID(),
       targetModuleKey: 'commerce.customer-context',
