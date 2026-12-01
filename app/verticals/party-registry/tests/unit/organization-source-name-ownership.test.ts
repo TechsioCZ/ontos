@@ -154,7 +154,7 @@ it('CAS compares the actual read assertion identity and metadata version, indepe
 });
 it.effect('a genuine owner no-op or exact replay produces neither another Party event nor an outbox delivery', () =>
   Effect.gen(function* noOpEvents() {
-    const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authMethod: 'session',
       authBindingId: 'ab150000-0000-4000-8000-000000000001',
       authContextRef: 'test-session:name-noop',

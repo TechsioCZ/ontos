@@ -34,12 +34,14 @@ export const CustomerProfileExportAvailableSchema = Schema.Struct({
     }),
   ).check(Schema.isMaxLength(256)),
 }).check(
-  Schema.makeFilter((party) =>
-    party.partyType === 'PERSON'
-      ? party.businessName === undefined || 'A person export cannot substitute an organization name'
-      : (party.firstName === undefined && party.lastName === undefined) ||
-        'An organization export cannot disclose person names',
-  ),
+  Schema.makeFilter((party) => {
+    if (party.partyType === 'PERSON') {
+      return party.businessName === undefined ? undefined : 'A person export cannot substitute an organization name';
+    }
+    return party.firstName === undefined && party.lastName === undefined
+      ? undefined
+      : 'An organization export cannot disclose person names';
+  }),
 );
 export const CustomerProfileExportResponseSchema = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal('NOT_AVAILABLE') }),

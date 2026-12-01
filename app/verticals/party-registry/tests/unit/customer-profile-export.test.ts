@@ -106,7 +106,7 @@ it.effect('requires an ACTIVE customer role in the native Party query, not only 
           return [];
         }),
       );
-      const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
         authContextRef: 'job:party.registry.customer-export:run:1',
         authMethod: 'system',
         principalId: '10000000-0000-4000-8000-000000000003',
