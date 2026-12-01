@@ -920,9 +920,13 @@ reduce `ON_HAND`. Until one does, `AVAILABLE` needs enough stock free even if ev
 `UNAVAILABLE` needs a request above the physical stock (or a proven empty set), and a request in
 between is `INDETERMINATE` (product-owner decision open).
 
+Those five Inventory Reads admit Availability's call for the storefront workload. A person relayed
+through Availability needs the same Inventory permissions as for calling the Read directly, and
+without them gets `INDETERMINATE`.
+
 **Not available in production.** Availability binds these two to an unavailable implementation
-(`verticals/availability/shared/domain/availability-evidence-owners.ts`), so its Read is 503 and the
-edge answers the notice:
+(`verticals/availability/shared/domain/availability-evidence-owners.ts`), so its Read decides only
+`INDETERMINATE` and the edge answers the notice:
 
 | Missing operation                                                                                      | Owner      |
 | ------------------------------------------------------------------------------------------------------ | ---------- |

@@ -71,7 +71,13 @@ const availabilityApi = Effect.fn(function* availabilityApi(world: World) {
   return Effect.fn(function* ask(
     subject: Subject,
     quantity: string,
-    options: { readonly contextRef?: string; readonly previousResultRef?: string; readonly unitId: string },
+    options: {
+      /** A credential sent instead of the delegated one. */
+      readonly bearer?: string;
+      readonly contextRef?: string;
+      readonly previousResultRef?: string;
+      readonly unitId: string;
+    },
   ) {
     const issued = yield* issueDelegatedGatewayContext(
       {
@@ -111,7 +117,7 @@ const availabilityApi = Effect.fn(function* availabilityApi(world: World) {
         options.previousResultRef === undefined ? body : { ...body, previousResultRef: options.previousResultRef },
       ),
       headers: {
-        authorization: `Bearer ${issued.token}`,
+        authorization: `Bearer ${options.bearer ?? issued.token}`,
         'content-type': 'application/json',
         'x-correlation-id': 'd24-availability',
         'x-ontos-composition-revision': issued.compositionRevision,
@@ -279,17 +285,20 @@ const decidesFromInventoryFacts = withAccessAdminCase((accessCase) =>
       // An earlier result is not retained and cannot be presented.
       const replayed = yield* ask(stocked, '2', { previousResultRef: 'earlier-result', unitId });
       expect(replayed.status).toBe(503);
-      // A caller without the delegated credential of an admitted module gets nothing.
-      const direct = yield* send(`${world.availabilityOrigin}/availability-api/reads/current-availability`, {
-        body: '{}',
-        headers: {
-          authorization: `Bearer ${yield* world.accessToken(world.storefront)}`,
-          'content-type': 'application/json',
-        },
-        method: 'POST',
-      });
-      expect([400, 401, 403]).toContain(direct.status);
+      // A caller without the delegated credential of an admitted module gets nothing for the same well-formed question.
+      const direct = yield* ask(stocked, '2', { bearer: yield* world.accessToken(world.storefront), unitId });
+      expect(direct.status).toBe(401);
       expect(direct.text).not.toContain(stocked.variantId);
+      // A context sealed for another selling company establishes no subject under this one.
+      const foreignContext = yield* sealGuestPurchasingContext({
+        keyBase64: purchasingContextKey,
+        marketId: world.marketId,
+        principalId: world.storefront.principalId,
+        sellingLegalEntityId: world.siblingCompany,
+        storefrontAppId: 'shop-cz',
+        tenantId: world.tenantA,
+      });
+      expect((yield* ask(stocked, '2', { contextRef: foreignContext, unitId })).status).toBe(503);
 
       // Through the storefront no context can be issued here, so a requested availability is never claimed (RD-03).
       const requests = productRequests(world, yield* world.accessToken(world.storefront));

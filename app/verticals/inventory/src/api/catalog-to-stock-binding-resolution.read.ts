@@ -78,7 +78,7 @@ export const catalogToStockBindingResolutionRead = defineRead(
     accessActor: {
       callers: ['availability'],
       reason: 'Availability resolves the Current Stock Item of the exact Selection the subject asks about',
-      subject: 'identity',
+      subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {

@@ -11197,7 +11197,7 @@
             "callers": [
               "availability"
             ],
-            "subject": "identity",
+            "subject": "rights",
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]
@@ -11342,7 +11342,7 @@
             "callers": [
               "availability"
             ],
-            "subject": "identity",
+            "subject": "rights",
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]
@@ -12089,7 +12089,7 @@
             "callers": [
               "availability"
             ],
-            "subject": "identity",
+            "subject": "rights",
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]
@@ -12124,7 +12124,7 @@
             "callers": [
               "availability"
             ],
-            "subject": "identity",
+            "subject": "rights",
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]
@@ -12271,7 +12271,7 @@
             "callers": [
               "availability"
             ],
-            "subject": "identity",
+            "subject": "rights",
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]

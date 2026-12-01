@@ -44,7 +44,7 @@ export const currentRelevantStockPositionSetRead = defineRead(
       callers: ['availability'],
       reason:
         'Availability reads the complete candidate Stock Position set for the subject it decides availability for',
-      subject: 'identity',
+      subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {

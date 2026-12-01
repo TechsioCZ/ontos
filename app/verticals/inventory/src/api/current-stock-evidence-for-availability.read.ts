@@ -50,7 +50,7 @@ export const currentStockEvidenceForAvailabilityRead = defineRead(
     accessActor: {
       callers: ['availability'],
       reason: 'Availability reads stock evidence of each candidate Stock Position and discloses only its own decision',
-      subject: 'identity',
+      subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {

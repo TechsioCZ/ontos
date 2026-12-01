@@ -50,7 +50,7 @@ export const stockSharingEligibilityResolutionRead = defineRead(
       callers: ['availability'],
       reason:
         'Availability asks whether one Stock Position is shared into the verified purchasing context of the subject',
-      subject: 'identity',
+      subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
