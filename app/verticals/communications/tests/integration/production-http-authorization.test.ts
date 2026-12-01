@@ -55,7 +55,7 @@ import {
   WORKLOAD_GATEWAY_ASSERTION_VERSION,
 } from '@app/shared-contracts';
 import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { ConfigProvider, Context, DateTime, Deferred, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { Exit } from 'effect';
@@ -90,7 +90,7 @@ import { PrivacyMeasureReporter, privacyMeasureReporterService } from '../../src
 import type { PrivacyMeasureReporterService } from '../../src/services/privacy-measure-reporter.ts';
 import { handleReceivePrivacyMeasure } from '../../src/workers/receive-privacy-measure.worker.ts';
 import { reportPrivacyOwnerOutcomeWorker } from '../../src/workers/report-privacy-owner-outcome.worker.ts';
-import { decideOne, step } from '../support/history-world.ts';
+import { decideOne, step, targetOf } from '../support/history-world.ts';
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import type { SetLanguagePolicyPayloadSchema } from '../../shared/language-policy.ts';
 import { EffectiveLanguagePolicySchema, SetLanguagePolicyResultSchema } from '../../shared/language-policy.ts';
@@ -99,7 +99,10 @@ import { MessageHistoryListResultSchema } from '../../shared/message-history-rea
 import { decided, intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
-import { communicationRequests, messageIntents } from '../../src/database/schema.ts';
+import { communicationRequests, messageIntents, providerObservations } from '../../src/database/schema.ts';
+import { submitProviderObservation } from '../../src/integrations/provider-observation-ingest-client.ts';
+import { answers, attemptsOf } from '../support/recovery-world.ts';
+import { step22Double } from '../support/step22-observation-double.ts';
 import type { SubmitCommunicationRequestPayloadSchema } from '../../shared/communication-intake.ts';
 import { PortalAuthIssuanceRefSchema } from '@app/portal-auth-contracts/portal-auth-issuance';
 import { portalAuthVerificationRequest } from '../support/portal-auth-request.fixture.ts';
@@ -2083,5 +2086,223 @@ describe('submit-communication-request over real HTTP, the registered workload g
           expect(asks.every(({ authorization }) => authorization === 'Bearer fictional-auth-owner-token')).toBe(true);
         }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
       ),
+  );
+});
+
+/**
+ * [#1622] The Messaging Adapter workload's ingest path over HTTP: the REAL ingest client, the production HTTP assembly
+ * (real gate, real redemption, real SpiceDB, native PostgreSQL) and the real scoped ingest routine. The Shell's exchange
+ * of an API key for an assertion is a LABELLED DOUBLE that signs the Shell-shaped assertion of the key's principal; the
+ * Shell's own API-key issuance is NOT run. The principals and their workload bindings are seeded rows: Core has no
+ * supported production writer of an integration principal's workload binding. The evidence is the labelled step 22 double.
+ */
+const MESSAGING_ADAPTER = 'communications.core.messaging-adapter';
+
+interface IngestCaller {
+  readonly legalEntityId?: string;
+  readonly principal: Principal;
+}
+
+/** One principal of the Tenant with its API key binding, holding exactly `workloads`. */
+const seedKeyPrincipal = Effect.fnUntraced(function* seedKeyPrincipal(
+  core: Effect.Success<ReturnType<typeof publishComposition>>['core'],
+  tenantId: string,
+  kind: 'agent' | 'integration',
+  workloads: readonly string[],
+) {
+  const principalId = randomUUID();
+  const authBindingId = randomUUID();
+  const providerKeyId = `fictional-key-${principalId}`;
+  yield* core.transaction((transaction) =>
+    Effect.gen(function* insertRows() {
+      yield* transaction.execute(
+        sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+            values (${principalId}::uuid, ${tenantId}::uuid, ${kind}, 'FICTIONAL adapter principal', 'active')`,
+        'objects',
+      );
+      yield* transaction.execute(
+        sql`insert into core.principal_auth_bindings (principal_auth_binding_id, tenant_id, principal_id,
+              authentication_namespace_id, provider, subject_type, provider_subject_id, status)
+            values (${authBindingId}::uuid, ${tenantId}::uuid, ${principalId}::uuid, ${STAFF_AUTHENTICATION_NAMESPACE_ID},
+              'better_auth', 'api_key', ${providerKeyId}, 'active')`,
+        'objects',
+      );
+      for (const workload of workloads) {
+        yield* transaction.execute(bindWorkload(tenantId, principalId, workload, randomUUID()), 'objects');
+      }
+    }),
+  );
+  return {
+    authBindingId,
+    authContextRef: `better-auth-api-key:${providerKeyId}`,
+    authMethod: 'api_key',
+    principalId,
+    tenantId,
+  } satisfies Principal;
+});
+
+describe('provider observation ingest by the Messaging Adapter workload over real HTTP (#1622)', () => {
+  it.live(
+    'records only what the bound workload of the Tenant hands over; every other caller is refused and changes nothing',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* ingest() {
+          const { core, document, snapshot } = yield* publishComposition();
+          const { revision } = snapshot.composition;
+          const gateway = yield* makeGateway();
+          const runtime = yield* mountRuntime(gateway, document);
+          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+          const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
+            const fixture = yield* makeLiveOperationFixture({
+              access: 'allowed',
+              additionalLegalEntity: 'same-tenant',
+              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+              compositionRevision: revision,
+              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+            });
+            yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+            yield* activateCommunications(core, fixture.tenantId);
+            return fixture;
+          });
+          const tenant = yield* fixtureOf();
+          const foreign = yield* fixtureOf();
+          const { tenantId } = tenant;
+
+          // one accepted attempt of the Tenant, which evidence can be about
+          const world = yield* intakeWorld(yield* makeRuntimeDatabase(), { tenantId }).pipe(
+            Effect.provide(nativeServices),
+          );
+          const { intentId } = yield* decideOne(world).pipe(Effect.provide(nativeServices));
+          yield* step(world, handoffDouble(answers.accepted, 'fixture-provider'), intentId).pipe(
+            Effect.provide(nativeServices),
+          );
+          const [attempt] = yield* attemptsOf(world, intentId);
+          const target = targetOf(world, intentId, attempt?.attemptId ?? '');
+          const delivered = (observedAt: string) =>
+            step22Double.delivered(target, {
+              key: 'fictional-provider-event-1',
+              observedAt: DateTime.makeUnsafe(observedAt),
+              providerKey: 'fixture-provider',
+              providerRef: 'ref-1',
+            });
+          const stored = world.read((transaction) =>
+            transaction
+              .select({ kind: providerObservations.kind })
+              .from(providerObservations)
+              .where(eq(providerObservations.tenantId, tenantId)),
+          );
+
+          const callers = new Map<string, IngestCaller>([
+            ['adapter', { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]) }],
+            ['unbound', { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', []) }],
+            [
+              'other-workload',
+              {
+                principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [
+                  'communications.core.handoff-relay',
+                ]),
+              },
+            ],
+            ['agent', { principal: yield* seedKeyPrincipal(core, tenantId, 'agent', []) }],
+            ['person', { principal: tenant.manager }],
+            [
+              'foreign-adapter',
+              { principal: yield* seedKeyPrincipal(core, foreign.tenantId, 'integration', [MESSAGING_ADAPTER]) },
+            ],
+          ]);
+          const adapter = Option.getOrThrow(Option.fromNullishOr(callers.get('adapter')));
+          callers.set('company', {
+            legalEntityId: Option.getOrThrow(Option.fromNullishOr(tenant.secondaryLegalEntity?.legalEntityId)),
+            principal: adapter.principal,
+          });
+
+          /** The status the production runtime answered each handover with, in order. */
+          const statuses: number[] = [];
+          /** The Shell double: it answers the key's exchange with the assertion signed for its principal. */
+          const wireFor = (token: string | undefined) => async (input: RequestInfo | URL, init?: RequestInit) => {
+            const request = new Request(input, init);
+            if (new URL(request.url).pathname.endsWith('/auth/api-key/gateway-context')) {
+              return token === undefined
+                ? new Response(null, { status: 401 })
+                : Response.json({
+                    apiBaseUrl: '/communications-api',
+                    compositionRevision: revision,
+                    expiresAt: 4_070_908_800,
+                    token,
+                  });
+            }
+            const response = await runtime.handler(request);
+            statuses.push(response.status);
+            return response;
+          };
+          const assertionOfKey = (apiKey: string) =>
+            Option.match(Option.fromNullishOr(callers.get(apiKey)), {
+              onNone: () => Effect.succeed(Option.none<string>()),
+              onSome: ({ legalEntityId, principal }) =>
+                assertionFor(
+                  gateway,
+                  revision,
+                  legalEntityId === undefined ? principal : { ...principal, legalEntityId },
+                ).pipe(Effect.map(Option.some)),
+            });
+          const environment = {
+            ONTOS_COMMUNICATIONS_API_BASE_URL: ORIGIN,
+            ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shell.communications-production-http.test',
+          };
+          const handOver = (
+            apiKey: string,
+            observation: ReturnType<typeof delivered>,
+            configuration: Readonly<Record<string, string>> = environment,
+          ) =>
+            assertionOfKey(apiKey).pipe(
+              Effect.flatMap((token) =>
+                submitProviderObservation({
+                  apiKey: Redacted.make(apiKey),
+                  observation,
+                  requestCorrelation: `ingest-${randomUUID()}`,
+                }).pipe(Effect.provideService(FetchHttpClient.Fetch, wireFor(Option.getOrUndefined(token)))),
+              ),
+              Effect.match({
+                onFailure: ({ code }) => code,
+                onSuccess: (outcome) => outcome,
+              }),
+              Effect.provide(FetchHttpClient.layer),
+              Effect.provideService(
+                ActiveApplicationCompositionService,
+                makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+              ),
+              Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(configuration)),
+            );
+          const first = delivered('2026-11-30T10:00:00.000Z');
+
+          // every caller but the bound workload of this Tenant is refused, and nothing is stored
+          for (const apiKey of ['person', 'agent', 'unbound', 'other-workload', 'company']) {
+            expect([apiKey, yield* handOver(apiKey, first)]).toEqual([apiKey, 'INGEST_UNAVAILABLE']);
+          }
+          expect(statuses).toHaveLength(5);
+          expect(
+            statuses.every((status) => status === 403),
+            JSON.stringify(statuses),
+          ).toBe(true);
+          // the bound workload of ANOTHER Tenant is admitted in its own Tenant: the claimed Tenant binds nothing
+          expect(yield* handOver('foreign-adapter', first)).toBe('UNBOUND');
+          // no address configured, or no usable key: nothing is asked of Communications
+          expect(yield* handOver('adapter', first, {})).toBe('INGEST_NOT_CONFIGURED');
+          expect(yield* handOver('revoked-key', first)).toBe('INGEST_UNAVAILABLE');
+          expect(yield* stored).toEqual([]);
+
+          const late = Option.getOrThrow(Option.fromNullishOr(callers.get('unbound'))).principal;
+          yield* core.transaction((transaction) =>
+            transaction.execute(bindWorkload(tenantId, late.principalId, MESSAGING_ADAPTER, randomUUID()), 'objects'),
+          );
+          // the evidence that was refused before the binding is not lost: handing it over again records it
+          expect(yield* handOver('unbound', first)).toBe('RECORDED');
+          // the same evidence replays, another content under the same event conflicts
+          expect(yield* handOver('adapter', first)).toBe('DUPLICATE');
+          expect(yield* handOver('adapter', delivered('2026-11-30T11:00:00.000Z'))).toBe('CONFLICT');
+          expect(yield* stored).toHaveLength(1);
+        }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
+      ),
+    240_000,
   );
 });
