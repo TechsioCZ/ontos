@@ -295,6 +295,32 @@ const consentWithdrawalCodes = [
 const ownConsentPermission = (capability: string) =>
   `privacy.core.own-consent.${capability}; Privacy then asks Customer Context for the customer’s own Active binding with Retail grant retail.consent.manage on the profile, and Party Registry whether its Party is a current person`;
 
+/** What happened to a change already sent; the owner alone finds it, and nothing is sent to an Action. */
+const changeResolutionRoute = <
+  const RouteKey extends string,
+  const Path extends StorefrontRouteInventoryEntry['path'],
+>(entry: {
+  readonly audience: CustomerAudience;
+  readonly ownerOperations: readonly string[];
+  readonly path: Path;
+  readonly requestFields: readonly string[];
+  readonly routeKey: RouteKey;
+}) => ({
+  ...entry.audience,
+  errorCodes: [...customerReadCodes].toSorted(),
+  method: 'POST' as const,
+  ownerOperations: entry.ownerOperations,
+  path: entry.path,
+  permission:
+    'the signed-in customer’s own invocation only (same Tenant, company, Principal, Action and content); no business permission',
+  purpose:
+    'States whether a change sent under an Idempotency-Key is committed, still open or rejected. The caller states the change again; anything else under that key answers like not found. Only an open change may be sent again.',
+  requestFields: entry.requestFields,
+  requestHeaders: [...customerRequestHeaders],
+  responseFields: ['invocationId', 'retryCommand', 'state'],
+  routeKey: entry.routeKey,
+});
+
 /**
  * The versioned record of every published route (#1414, AC-01): what it is for, who may call it, what it accepts
  * and answers, which owner operations decide it and with which permission, and its public refusals. A route is
@@ -735,6 +761,31 @@ export const storefrontRouteInventory = {
       responseFields: ['consent', 'outcome'],
       routeKey: 'retail-consent.withdraw',
     },
+    changeResolutionRoute({
+      audience: retail,
+      ownerOperations: [
+        CURRENT_APPLICATION,
+        `${CUSTOMER_CONTEXT}.customer-change-commit`,
+        'privacy.core.own-change-commit',
+      ],
+      path: '/storefront/v1/retail-profiles/:profileId/change-resolutions',
+      requestFields: ['change', 'idempotencyKey', 'profileId'],
+      routeKey: 'retail-change-resolution.resolve',
+    }),
+    changeResolutionRoute({
+      audience: counterparty,
+      ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.customer-change-commit`],
+      path: `${COUNTERPARTY_PROFILE_PATH}/change-resolutions`,
+      requestFields: ['change', 'counterpartyId', 'idempotencyKey', 'profileId'],
+      routeKey: 'counterparty-change-resolution.profile',
+    }),
+    changeResolutionRoute({
+      audience: counterparty,
+      ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.customer-change-commit`],
+      path: `${COUNTERPARTY_PATH}/access/change-resolutions`,
+      requestFields: ['change', 'counterpartyId', 'idempotencyKey'],
+      routeKey: 'counterparty-change-resolution.access',
+    }),
   ],
   version: '1',
 } as const satisfies { readonly routes: readonly StorefrontRouteInventoryEntry[]; readonly version: string };

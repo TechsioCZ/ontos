@@ -2345,6 +2345,291 @@
           }
         }
       ]
+    },
+    "retail-change-resolution.resolve": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "change": {
+                "operation": "withdraw-consent",
+                "request": {
+                  "expectedDecisionId": "example-decision-1",
+                  "scopeRef": "example-scope-1"
+                }
+              },
+              "idempotencyKey": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              "retryCommand": false,
+              "state": "COMMITTED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "change": {
+                "operation": "withdraw-consent",
+                "request": {
+                  "expectedDecisionId": "example-decision-1",
+                  "scopeRef": "example-scope-1"
+                }
+              },
+              "idempotencyKey": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              "retryCommand": true,
+              "state": "OPEN"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "change": {
+                "operation": "withdraw-consent",
+                "request": {
+                  "expectedDecisionId": "example-decision-1",
+                  "scopeRef": "example-scope-1"
+                }
+              },
+              "idempotencyKey": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadované údaje nebyly nalezeny.",
+              "status": 404,
+              "title": "customer data not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
+              "code": "CUSTOMER_DATA_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-change-resolution.profile": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "change": {
+                "operation": "clear-default-billing",
+                "request": {
+                  "expectedDefaultsRevision": 1
+                }
+              },
+              "idempotencyKey": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              "retryCommand": false,
+              "state": "COMMITTED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "change": {
+                "operation": "clear-default-billing",
+                "request": {
+                  "expectedDefaultsRevision": 1
+                }
+              },
+              "idempotencyKey": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              "retryCommand": true,
+              "state": "OPEN"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/change-resolutions",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "change": {
+                "operation": "clear-default-billing",
+                "request": {
+                  "expectedDefaultsRevision": 1
+                }
+              },
+              "idempotencyKey": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadované údaje nebyly nalezeny.",
+              "status": 404,
+              "title": "customer data not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
+              "code": "CUSTOMER_DATA_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-change-resolution.access": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/change-resolutions",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "change": {
+                "operation": "grant",
+                "request": {
+                  "permission": "counterparty.profile.read",
+                  "principalId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                  "scope": "COUNTERPARTY"
+                }
+              },
+              "idempotencyKey": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              "retryCommand": false,
+              "state": "COMMITTED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/change-resolutions",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "change": {
+                "operation": "grant",
+                "request": {
+                  "permission": "counterparty.profile.read",
+                  "principalId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                  "scope": "COUNTERPARTY"
+                }
+              },
+              "idempotencyKey": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "invocationId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+              "retryCommand": true,
+              "state": "OPEN"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/change-resolutions",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "body": {
+              "change": {
+                "operation": "grant",
+                "request": {
+                  "permission": "counterparty.profile.read",
+                  "principalId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                  "scope": "COUNTERPARTY"
+                }
+              },
+              "idempotencyKey": "example-intent-1"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadované údaje nebyly nalezeny.",
+              "status": 404,
+              "title": "customer data not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
+              "code": "CUSTOMER_DATA_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
     }
   }
 }

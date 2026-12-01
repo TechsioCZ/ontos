@@ -60,6 +60,14 @@ const paymentTermsRead = <const Channels extends ChannelRouteDeclaration['channe
   ownerCalls: [currentApplication, paymentTermEntitlements, currentPaymentTerms] as const,
 });
 
+/*
+ * What happened to a change the customer already sent (#1423): the change's owner reads its own record of exactly that
+ * change for that customer. Nothing is dispatched, and one request asks one owner.
+ */
+const customerChangeCommit = `${customerContext}.customer-change-commit`;
+const ownChangeCommit = 'privacy.core.own-change-commit';
+const counterpartyChangeResolution = counterpartyRead(customerChangeCommit);
+
 const catalogProductPage = 'commerce.catalog.api.customer-product-page';
 const catalogProductDetail = 'commerce.catalog.api.customer-product-detail';
 const productListing = 'commerce.assortment.api.storefront-product-listing';
@@ -101,6 +109,8 @@ export const channelRoutes = {
   'counterparty-address-book.set-default-billing': counterpartyChange('set-default-billing-address'),
   'counterparty-address-book.set-default-delivery': counterpartyChange('set-default-delivery-destination'),
   'counterparty-address-book.update': counterpartyChange('update-saved-address'),
+  'counterparty-change-resolution.access': counterpartyChangeResolution,
+  'counterparty-change-resolution.profile': counterpartyChangeResolution,
   'counterparty-payment-terms.read': paymentTermsRead(counterpartyOnly),
   'counterparty-profile.address-defaults.read': counterpartyRead(addressDefaults),
   'counterparty-profile.address.list': counterpartyRead(addressList),
@@ -149,6 +159,12 @@ export const channelRoutes = {
   'retail-address-book.set-default-billing': retailChange('set-default-billing-address'),
   'retail-address-book.set-default-delivery': retailChange('set-default-delivery-destination'),
   'retail-address-book.update': retailChange('update-saved-address'),
+  'retail-change-resolution.resolve': {
+    channels: retailOnly,
+    form: 'customerRead',
+    ownerAttempts: 2,
+    ownerCalls: [currentApplication, customerChangeCommit, ownChangeCommit],
+  },
   /** Privacy itself asks the profile and Party owners for the customer; the edge calls Privacy once. */
   'retail-consent.withdraw': ownerCheckedRoute(retailOnly, 'customerAction', ownConsentWithdrawal),
   'retail-consents.list': retailProfileRead(ownConsents),

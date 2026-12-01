@@ -59,59 +59,59 @@ const commerceOnly = (postalAddress: PostalAddressView) => ({ kind: 'COMMERCE_ON
 export const addressBookPayloads = <Selectors>(
   profileOf: (scope: AddressBookScope, params: Selectors) => AddressBookProfileView,
 ) => {
-  const add = (
+  const addition = (
     { params, payload }: Change<Selectors, StorefrontRetailAddressBookAddRequest>,
-    channel: StorefrontChangeChannelContext,
+    scope: AddressBookScope,
   ) => {
     const { postalAddress, ...stated } = payload;
     return {
       ...stated,
       origin: commerceOnly(postalAddress),
-      profile: profileOf(channel, params),
+      profile: profileOf(scope, params),
       reason: CHANGE_REASON,
     };
   };
 
   const update = (
     { params, payload }: Change<Selectors & AddressSelectors, StorefrontRetailAddressBookUpdateRequest>,
-    channel: StorefrontChangeChannelContext,
+    scope: AddressBookScope,
   ) => {
     const { postalAddress, ...stated } = payload;
     const kept = {
       ...stated,
-      profile: profileOf(channel, params),
+      profile: profileOf(scope, params),
       reason: CHANGE_REASON,
-      savedAddressRef: savedAddressRef(channel, params.addressId),
+      savedAddressRef: savedAddressRef(scope, params.addressId),
     };
     return postalAddress === undefined ? kept : { ...kept, origin: commerceOnly(postalAddress) };
   };
 
   const remove = (
     { params, payload }: Change<Selectors & AddressSelectors, StorefrontRetailAddressBookRemoveRequest>,
-    channel: StorefrontChangeChannelContext,
+    scope: AddressBookScope,
   ) => ({
     ...payload,
-    profile: profileOf(channel, params),
+    profile: profileOf(scope, params),
     reason: CHANGE_REASON,
-    savedAddressRef: savedAddressRef(channel, params.addressId),
+    savedAddressRef: savedAddressRef(scope, params.addressId),
   });
 
   const defaultSelection = (
     { params, payload }: Change<Selectors, StorefrontRetailAddressBookSetDefaultRequest>,
-    channel: StorefrontChangeChannelContext,
+    scope: AddressBookScope,
   ) => ({
     expectedDefaultsRevision: payload.expectedDefaultsRevision,
-    profile: profileOf(channel, params),
+    profile: profileOf(scope, params),
     reason: CHANGE_REASON,
-    savedAddressRef: savedAddressRef(channel, payload.addressId),
+    savedAddressRef: savedAddressRef(scope, payload.addressId),
   });
 
   const defaultClearance = (
     { params, payload }: Change<Selectors, StorefrontRetailAddressBookClearDefaultRequest>,
-    channel: StorefrontChangeChannelContext,
-  ) => ({ ...payload, profile: profileOf(channel, params), reason: CHANGE_REASON });
+    scope: AddressBookScope,
+  ) => ({ ...payload, profile: profileOf(scope, params), reason: CHANGE_REASON });
 
-  return { add, defaultClearance, defaultSelection, remove, update };
+  return { addition, defaultClearance, defaultSelection, remove, update };
 };
 
 /** The seven changes of one kind of address book, whose owner profile the token and path selectors name. */
@@ -124,7 +124,7 @@ export const addressBookChanges = <Selectors>(
     change: Change<Selectors, StorefrontRetailAddressBookAddRequest>,
     channel: StorefrontChangeChannelContext,
   ) {
-    const payload = owned.add(change, channel);
+    const payload = owned.addition(change, channel);
     const { address, outcome } = yield* forward(channel, (actions) =>
       actions.addSavedAddressAction.execute({ payload }),
     );

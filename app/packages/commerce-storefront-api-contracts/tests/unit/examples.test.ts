@@ -12,6 +12,7 @@ import { ContextChannelApi } from '../../src/context.ts';
 import { CounterpartyAccessChangeChannelApi } from '../../src/counterparty-access-change.ts';
 import { CounterpartyAccessChannelApi } from '../../src/counterparty-access.ts';
 import { CounterpartyAddressBookChannelApi } from '../../src/counterparty-address-book.ts';
+import { CounterpartyChangeResolutionChannelApi } from '../../src/counterparty-change-resolution.ts';
 import { CounterpartyPaymentTermsChannelApi } from '../../src/counterparty-payment-terms.ts';
 import { CounterpartyProfileChannelApi } from '../../src/counterparty-profile.ts';
 import {
@@ -23,6 +24,7 @@ import {
 import { MeChannelApi } from '../../src/me.ts';
 import { ProductsChannelApi } from '../../src/products.ts';
 import { RetailAddressBookChannelApi } from '../../src/retail-address-book.ts';
+import { RetailChangeResolutionChannelApi } from '../../src/retail-change-resolution.ts';
 import { RetailConsentChannelApi } from '../../src/retail-consent.ts';
 import { RetailConsentsChannelApi } from '../../src/retail-consents.ts';
 import { RetailPaymentTermsChannelApi } from '../../src/retail-payment-terms.ts';
@@ -40,11 +42,13 @@ const api = HttpApi.make('StorefrontExamples')
   .addHttpApi(CounterpartyAccessChangeChannelApi)
   .addHttpApi(CounterpartyAccessChannelApi)
   .addHttpApi(CounterpartyAddressBookChannelApi)
+  .addHttpApi(CounterpartyChangeResolutionChannelApi)
   .addHttpApi(CounterpartyPaymentTermsChannelApi)
   .addHttpApi(CounterpartyProfileChannelApi)
   .addHttpApi(MeChannelApi)
   .addHttpApi(ProductsChannelApi)
   .addHttpApi(RetailAddressBookChannelApi)
+  .addHttpApi(RetailChangeResolutionChannelApi)
   .addHttpApi(RetailConsentChannelApi)
   .addHttpApi(RetailConsentsChannelApi)
   .addHttpApi(RetailPaymentTermsChannelApi)
