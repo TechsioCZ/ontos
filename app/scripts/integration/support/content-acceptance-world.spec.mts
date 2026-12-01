@@ -3,14 +3,16 @@
  *
  * Real, each as itself: the built Content server (`.output`) and the built Privacy server, each in its own process; the
  * Shell's production runtime in a process of its own (the Core Media proof's fixture), which authenticates the API key
- * of the person and of the storefront client and issues every assertion;
- * PostgreSQL (a clone of the migrated schema, with the deployment roles and RLS); SpiceDB; and Core's Outbox runtime.
+ * of the person and of the storefront client, issues every assertion, delegates to Content's own module credential and
+ * serves Core Media's routes and current-asset read; PostgreSQL (a clone of the migrated schema, with the deployment
+ * roles and RLS); SpiceDB; an S3-compatible object store EMULATOR (MinIO, not a real provider); and Core's Outbox
+ * runtime.
  *
  * The person's own API keys come from the Shell's self-service route in their signed-in session. A browser session's
  * assertion names the selected company, which Tenant-level operations refuse, so it is not the carrier here.
  *
- * Fixtures, not a claim: the Tenants, Principals, sign-in bindings, grants and module states are seeded as an
- * installation would; the Application Composition is sealed from the published deployment documents; and the one
+ * Fixtures, not a claim: the Tenants, Principals, sign-in bindings, module credentials, grants and module states are
+ * seeded as an installation would; the Application Composition is sealed from the published deployment documents; and the one
  * Outbox consumer is a reference consumer of this suite. Nothing stands in for another owner's answer.
  */
 import { randomUUID } from 'node:crypto';
@@ -67,9 +69,14 @@ const STOREFRONT_WORKLOAD = 'commerce.storefront-client';
 export const EDITOR_CAPABILITIES = [
   ...CONTENT_CAPABILITIES,
   'core.identity.self-api-key.bind',
+  'core.media.asset.confirm',
   'core.media.asset.upload',
   'privacy.core.notice-version.create',
 ] as const;
+
+/** The module credentials of the composition: the Shell fixture's own relay source, and Content, which calls Core. */
+const RELAY_SOURCE_APP = 'commerce-customer-context';
+const CONTENT_APP = 'content';
 
 /** The deployments the composition names beside Content: Privacy and the owners its manifest requires operations of. */
 const privacyDeployments = [
@@ -110,6 +117,8 @@ export interface Exchange {
 export interface CallOptions {
   /** Another address of the same server, to inject a transport fault. */
   readonly baseUrl?: string;
+  /** Ask the Shell for the assertion of this company of the Tenant. */
+  readonly company?: string;
   readonly idempotencyKey?: string;
   /** Ask the Shell for the assertion of the Tenant's company. */
   readonly legalEntity?: boolean;
@@ -117,12 +126,16 @@ export interface CallOptions {
 
 const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   const fs = yield* FileSystem.FileSystem;
-  // Reserving a Media Asset needs a configured object store; no case sends it a byte.
-  yield* Config.String('CORE_MEDIA_S3_ENDPOINT').pipe(
+  // The Shell reaches the object store emulator only through a relay of this suite, so a case can cut it.
+  const objectStore = yield* Config.all({
+    port: Config.Port('ONTOS_CI_MINIO_PORT'),
+    relayPort: Config.Port('ONTOS_CI_CORE_MEDIA_S3_RELAY_PORT'),
+  }).pipe(
     Effect.mapError(
       () => new ContentAcceptanceUnavailable({ reason: 'Run this suite through scripts/ci/run-content-acceptance.sh' }),
     ),
   );
+  const objectStoreRelay = yield* cuttableRelay(objectStore.port, objectStore.relayPort);
   const [contentPort, privacyPort] = yield* nativePortList(2);
   if (contentPort === undefined || privacyPort === undefined) {
     return yield* new ContentAcceptanceUnavailable({ reason: 'No loopback ports' });
@@ -176,8 +189,10 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   const adminUrl = Redacted.make(database.connections.admin.connectionString);
   const admin = yield* PgClient.make({ url: adminUrl });
   const shell = yield* makeApiKeyGatewayNativeFixture({
+    additionalRelaySources: [{ sourceAppId: CONTENT_APP }],
     ownedDatabase: database,
     productionGate: true,
+    relaySource: { sourceAppId: RELAY_SOURCE_APP },
     snapshotJson: yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
       snapshot,
     ),
@@ -206,7 +221,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
 
   const seedPrincipal = Effect.fn('ContentAcceptance.principal')(function* seedPrincipal(
     tenant: string,
-    kind: 'human' | 'integration',
+    kind: 'human' | 'integration' | 'service',
   ) {
     const principalId = randomUUID();
     yield* admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
@@ -232,6 +247,26 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   const storefrontKey = yield* shell.issueFixtureProviderKey({ ...storefront, issuerPrincipalId: editor.principalId });
   yield* bindProvider(storefront, 'api_key', storefrontKey.providerKeyId);
   yield* storefrontKey.acknowledgeBinding;
+
+  // One module credential per source, each a service Principal's own key; the Shell serves once both are bound.
+  const moduleSource = Effect.fn('ContentAcceptance.moduleSource')(function* moduleSource(providerUserId?: string) {
+    if (providerUserId === undefined) {
+      return yield* new ContentAcceptanceUnavailable({ reason: 'The Shell fixture created no module key issuer' });
+    }
+    const issuer = yield* seedPrincipal(tenantId, 'human');
+    yield* bindProvider(issuer, 'user', providerUserId);
+    const principal = yield* seedPrincipal(tenantId, 'service');
+    return { ...principal, issuerPrincipalId: issuer.principalId };
+  });
+  const relayPrincipal = yield* moduleSource(shell.relaySourceProviderUserId);
+  const relayKey = yield* shell.issueFixtureRelaySourceProviderKey(relayPrincipal);
+  yield* bindProvider(relayPrincipal, 'api_key', relayKey.providerKeyId);
+  yield* relayKey.acknowledgeBinding;
+  const [contentUser] = shell.additionalRelaySourceProviderUsers;
+  const contentPrincipal = yield* moduleSource(contentUser?.providerUserId);
+  const contentKey = yield* shell.issueFixtureModuleProviderKey({ ...contentPrincipal, sourceAppId: CONTENT_APP });
+  yield* bindProvider(contentPrincipal, 'api_key', contentKey.providerKeyId);
+  yield* contentKey.acknowledgeBinding;
   const session = yield* shell.fixtureHumanSession();
   const outsider = yield* seedPrincipal(outsideTenantId, 'human');
   yield* bindProvider(outsider, 'user', shell.providerUserId);
@@ -310,6 +345,10 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   runtimeUrl.port = String(databaseRelay.port);
   const [engineHost, enginePort] = spiceConfig.SPICEDB_ENDPOINT.split(':');
   const engineRelay = yield* cuttableRelay(Number(enginePort));
+  // Content reaches the Shell's delegation through a relay too: a case can cut the way to Core Media there.
+  const shellUrl = new URL(shellApi);
+  const gatewayRelay = yield* cuttableRelay(Number(shellUrl.port));
+  shellUrl.port = String(gatewayRelay.port);
   const ownerEnvironment = {
     ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: shell.compositionSourceUrl,
     ONTOS_GATEWAY_ISSUER: shell.issuer,
@@ -322,6 +361,9 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     environment: {
       ...ownerEnvironment,
       DATABASE_URL: runtimeUrl.href,
+      // Content holds no object store: it can only learn about a stored file by asking Core Media.
+      ONTOS_GATEWAY_MODULE_API_KEY: Redacted.value(contentKey.secret),
+      ONTOS_SHELL_GATEWAY_BASE_URL: shellUrl.href,
       SPICEDB_ENDPOINT: `${engineHost}:${engineRelay.port}`,
     },
     port: contentPort,
@@ -396,9 +438,9 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
   yield* switchTenant(tenantId);
 
   const keys = { editor: editorKey, outsider: outsiderKey, storefront: storefrontKey.secret } as const;
-  const assertionOf = (actor: Actor, application: Application, company: boolean) => {
+  const assertionOf = (actor: Actor, application: Application, company?: string) => {
     const request = { audience: application, compositionRevision };
-    const scoped = company ? { ...request, legalEntityId } : request;
+    const scoped = company === undefined ? request : { ...request, legalEntityId: company };
     if (actor === 'browser') {
       return cookieHeader.pipe(Effect.flatMap((cookie) => issueGatewayContext(scoped, { baseUrl: shellApi, cookie })));
     }
@@ -426,7 +468,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
 
   /** What a published Content client takes for one call: the actor's fresh authorization and the server's address. */
   const clientAccess = (actor: Actor) =>
-    assertionOf(actor, 'content', false).pipe(
+    assertionOf(actor, 'content').pipe(
       Effect.map(({ token }) => ({
         authorization: `Bearer ${token}`,
         baseUrl: content.baseUrl,
@@ -442,7 +484,8 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     body: HttpBody.HttpBody,
     options: CallOptions,
   ) {
-    const gateway = yield* assertionOf(actor, application, options.legalEntity === true);
+    const company = options.company ?? (options.legalEntity === true ? legalEntityId : undefined);
+    const gateway = yield* assertionOf(actor, application, company);
     const headers = {
       authorization: `Bearer ${gateway.token}`,
       'x-correlation-id': `d23-acceptance-${randomUUID()}`,
@@ -501,6 +544,7 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
       });
       return { status: response.status, text };
     }),
+    /** Sends the reserved bytes: Core Media verifies and seals them, and only then is the asset usable. */
     reserve: <Input,>(input: Input) =>
       sessionPost('/core/actions/upload-asset', input, { 'idempotency-key': randomUUID() }).pipe(
         Effect.flatMap((response) => response.text.pipe(Effect.map((text) => ({ status: response.status, text })))),
@@ -515,9 +559,43 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
           }),
         ),
       ),
+    store: Effect.fn('ContentAcceptance.store')(function* store(assetId: string, bytes: Uint8Array) {
+      const path = `/core/media/assets/${assetId}/bytes`;
+      const response = yield* client.put(`${shellApi}${path}`, {
+        body: HttpBody.uint8Array(bytes, 'application/octet-stream'),
+        headers: { cookie: yield* cookieHeader, origin: session.origin },
+      });
+      const text = yield* response.text;
+      yield* record({
+        actor: 'browser',
+        application: 'shell',
+        path,
+        response: text.slice(0, 600),
+        status: response.status,
+      });
+      return { status: response.status, text };
+    }),
   };
 
+  /** Another company of the first Tenant that the person may act in, added when a case first needs it. */
+  const addCompany = Effect.fn('ContentAcceptance.addCompany')(function* addCompany(
+    capabilityKeys: readonly [string, ...string[]],
+  ) {
+    const company = randomUUID();
+    yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
+      values(${company},${tenantId},'D23 second company','CZ','D23-A2','active')`;
+    yield* grantTestTenantRoleAccess({
+      adminConnectionString: adminUrl,
+      holders: [{ capabilityKeys, principalId: editor.principalId }],
+      legalEntityIds: [company],
+      spiceDb,
+      tenantId,
+    });
+    return company;
+  });
+
   return {
+    addCompany,
     admin,
     beginCase,
     call,
@@ -528,10 +606,13 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     editor,
     editorRoles,
     engineRelay,
+    gatewayDiagnostics: shell.gatewayDiagnostics,
+    gatewayRelay,
     legalEntityId,
     losingContent: { ...losingContent, baseUrl: `${losingContent.origin}${new URL(content.baseUrl).pathname}` },
     losingPrivacy: { ...losingPrivacy, baseUrl: `${losingPrivacy.origin}${new URL(privacy.baseUrl).pathname}` },
     media,
+    objectStoreRelay,
     outsideTenantId,
     record,
     registerStorefrontClient,

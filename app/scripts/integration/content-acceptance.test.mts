@@ -1,11 +1,13 @@
 /*
- * D23 Content acceptance (#1462): cases C4-01 to C4-10 and the D23 share of C4-11, composed. See
+ * D23 Content acceptance (#1462): cases C4-01 to C4-10 and the D23 share of C4-11, composed, with C4-08 (a) to (c) of
+ * #1456. See
  * `support/content-acceptance-world.spec.mts` for what is real and what is a fixture. No case skips: a case this run cannot
  * execute fails, and what depends on another owner or an open decision is not a case here but is listed as such in the
  * evidence record (`scripts/ci/content-acceptance-evidence.mts`).
  *
  * Needs the built (`.output`) Content and Privacy servers, the Shell's built runtime contract and the published
- * contracts of Privacy's required owners from one commit, PostgreSQL with every migration, and SpiceDB.
+ * contracts of Privacy's required owners from one commit, PostgreSQL with every migration, SpiceDB and the object
+ * store emulator the run script names.
  */
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -17,6 +19,8 @@ import { Reactivity } from 'effect/reactivity';
 
 import { ContentChangesResponseSchema } from '../../packages/content-contracts/src/apis/content-changes.ts';
 import { ContentExternalDomainsResponseSchema } from '../../packages/content-contracts/src/apis/content-external-domains.ts';
+import { ContentMediaCurrentResponseSchema } from '../../packages/content-contracts/src/apis/content-media-current.ts';
+import type { ContentMediaCurrentResponse } from '../../packages/content-contracts/src/apis/content-media-current.ts';
 import { ContentRevisionPreviewResponseSchema } from '../../packages/content-contracts/src/apis/content-revision-preview.ts';
 import { PublishedWordingResponseSchema } from '../../packages/content-contracts/src/apis/published-wording.ts';
 import { ContentAssetRefSchema } from '../../packages/content-contracts/src/document/blocks/media-placement.ts';
@@ -55,10 +59,39 @@ const services = NodeChildProcessSpawner.layer.pipe(
 );
 const world = ContentAcceptanceWorldLive.pipe(Layer.provideMerge(services));
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
-const slogan = (headline: string) => ({
-  blocks: [{ blockId: 'slogan', headline, type: 'marketing' }],
-  title: 'Termoska',
+
+const CURRENT_RIGHT = 'core.media.asset-current.read';
+const DOWNLOAD_RIGHT = 'core.media.asset-download.read';
+const MEDIA_READ = 'content-media-current';
+
+/** A file reserved in Core Media by the person: it exists, and is usable only once its bytes are stored. */
+const reserveFile = Effect.fnUntraced(function* reserveFile(name: string, text: string) {
+  const { media } = yield* ContentAcceptanceWorld;
+  const bytes = new TextEncoder().encode(text);
+  const reserved = yield* media.reserve({
+    declaredByteSize: bytes.byteLength,
+    declaredContentSha256: createHash('sha256').update(bytes).digest('hex'),
+    displayFilename: `${name}.pdf`,
+    ingestionSource: 'user',
+    mimeType: 'application/pdf',
+  });
+  expect(reserved.status, reserved.text).toBe(200);
+  const { mediaAssetRef } = yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(Schema.Struct({ mediaAssetRef: ContentAssetRefSchema })),
+  )(reserved.text);
+  const store = media
+    .store(mediaAssetRef.resourceId, bytes)
+    .pipe(Effect.tap(({ status, text: answer }) => Effect.sync(() => expect(status, answer).toBe(200))));
+  return { ref: mediaAssetRef, store, text };
 });
+
+const mediaPlacement = <Ref,>(blockId: string, assetRef: Ref, alt: string) => ({
+  alt,
+  assetRef,
+  blockId,
+  type: 'mediaPlacement' as const,
+});
+
 const collectionEntry = <Product,>(blockId: string, productRef: Product, label: string) => ({
   blockId,
   label,
@@ -93,6 +126,139 @@ const FOREIGN_USE = 'c402-foreign';
 const DELIVERY_USE = 'c402-delivery';
 const ABOUT_USE = 'c401-about';
 
+/** The media read of one variant as the person, who may name a company. */
+const askMedia = Effect.fnUntraced(function* askMedia(
+  { contentId, variantId }: { readonly contentId: string; readonly variantId: string },
+  company?: string,
+) {
+  const j = yield* journeys;
+  const options = company === undefined ? undefined : { company };
+  return yield* j.read('editor', MEDIA_READ, { contentId, context: {}, variantId }, options);
+});
+const answeredMedia = (variant: { readonly contentId: string; readonly variantId: string }, company?: string) =>
+  askMedia(variant, company).pipe(Effect.flatMap((response) => accepted(ContentMediaCurrentResponseSchema, response)));
+const statedIn = ({ placements }: ContentMediaCurrentResponse) =>
+  placements.map(({ blockId, state }) => `${blockId} ${state}`);
+const mediaStates = (variant: { readonly contentId: string; readonly variantId: string }, company?: string) =>
+  answeredMedia(variant, company).pipe(Effect.map(statedIn));
+/** The three placements of the C4-08b page, each in its state. */
+const mediaStated = (photo: string, inner: string, gone: string) => [
+  `photo ${photo}`,
+  `inner ${inner}`,
+  `gone ${gone}`,
+];
+const everyPlacement = (state: string) => mediaStated(state, state, state);
+
+const mediaPage = <Ref, Slot>(photoRef: Ref, slot: Slot, neverRef: Ref) => ({
+  blocks: [mediaPlacement('photo', photoRef, 'Fotografie'), slot, mediaPlacement('gone', neverRef, 'Návod')],
+  title: 'Obrázky',
+});
+
+/** One stored and one merely reserved file, one identity Core Media never issued, on a page with a placed block. */
+const publishedMediaPage = Effect.gen(function* publishedMediaPage() {
+  const j = yield* journeys;
+  const photo = yield* reserveFile('foto', 'D23 media: the stored photograph');
+  yield* photo.store;
+  const manual = yield* reserveFile('navod', 'D23 media: reserved and not yet stored');
+  const never = { ...photo.ref, resourceId: randomUUID() };
+  const block = yield* j.publishedVariant('NAMED_BLOCK', {
+    blocks: [mediaPlacement('inner', manual.ref, 'Schéma údržby')],
+    title: 'Údržba',
+  });
+  const slot = { blockId: 'slot', blockVariantRef: j.variantRef(block.variantId), type: 'blockReference' };
+  const page = yield* j.publishedVariant('PAGE', mediaPage(photo.ref, slot, never));
+  yield* j.select(page, { useKey: 'c408-current' });
+  return { block, manual, never, page, photo, slot };
+});
+type MediaPageWorld = Effect.Success<typeof publishedMediaPage>;
+
+/** The exact placements, the person's own delegated call, and an answer that follows Core Media's state alone. */
+const answersAsCoreMediaStands = Effect.fnUntraced(function* answersAsCoreMediaStands({
+  block,
+  manual,
+  never,
+  page,
+  photo,
+}: MediaPageWorld) {
+  const { gatewayDiagnostics } = yield* ContentAcceptanceWorld;
+  const delegatedBefore = (yield* gatewayDiagnostics()).length;
+  const answer = yield* answeredMedia(page);
+  expect(answer).toMatchObject({ contentId: page.contentId, revisionId: page.revisionId });
+  const onPage = { revisionId: page.revisionId, variantId: page.variantId };
+  expect(answer.placements).toEqual([
+    { ...onPage, assetRef: photo.ref, blockId: 'photo', state: 'AVAILABLE' },
+    {
+      assetRef: manual.ref,
+      blockId: 'inner',
+      revisionId: block.revisionId,
+      state: 'UNVERIFIED',
+      variantId: block.variantId,
+    },
+    { ...onPage, assetRef: never, blockId: 'gone', state: 'ABSENT' },
+  ]);
+  expect(memberNames(answer).filter((name) => /url|href|download|size|digest|filename/iu.test(name))).toEqual([]);
+  // Content fetched its own delegated credential from the Shell for this very call.
+  expect((yield* gatewayDiagnostics()).slice(delegatedBefore)).toEqual([{ problem: 'success', status: 200 }]);
+  // Only Core Media's own state changes: the same publication now answers AVAILABLE.
+  yield* manual.store;
+  expect(yield* mediaStates(page)).toEqual(mediaStated('AVAILABLE', 'AVAILABLE', 'ABSENT'));
+});
+
+/** The company narrowing, the two outages and who else may not ask. */
+const narrowsAndFailsApart = Effect.fnUntraced(function* narrowsAndFailsApart({ page }: MediaPageWorld) {
+  const j = yield* journeys;
+  const { addCompany, gatewayRelay, legalEntityId, objectStoreRelay } = j.world;
+  const usual = mediaStated('AVAILABLE', 'AVAILABLE', 'ABSENT');
+
+  // The company the person selects narrows the answer: another company's asset is as absent as no asset.
+  expect(yield* mediaStates(page, legalEntityId)).toEqual(usual);
+  const otherCompany = yield* addCompany([CURRENT_RIGHT, 'commerce.content.media.read']);
+  expect(yield* mediaStates(page, otherCompany)).toEqual(everyPlacement('ABSENT'));
+
+  // The object store cannot answer: unavailable per asset, and nothing is promoted or called missing.
+  const storeDown = yield* objectStoreRelay.cut.pipe(
+    Effect.andThen(mediaStates(page)),
+    Effect.ensuring(objectStoreRelay.restore),
+  );
+  expect(storeDown).toEqual(mediaStated('UNAVAILABLE', 'UNAVAILABLE', 'ABSENT'));
+  expect(yield* mediaStates(page)).toEqual(usual);
+
+  // Core Media cannot be reached at all: the whole read is unavailable, and the text stays readable.
+  const unreachable = yield* gatewayRelay.cut.pipe(
+    Effect.andThen(askMedia(page)),
+    Effect.ensuring(gatewayRelay.restore),
+  );
+  expect(unreachable.status, unreachable.text).toBe(503);
+  expect(unreachable.text).not.toMatch(/AVAILABLE|ABSENT|UNVERIFIED|placements/u);
+  const shown = yield* j.shownText('c408-current');
+  expect(shown).toMatchObject({ outcome: 'PUBLISHED', title: 'Obrázky' });
+  expect(memberNames(shown).filter((name) => /url|href|download|available|state/iu.test(name))).toEqual([]);
+  expect(yield* mediaStates(page)).toEqual(usual);
+
+  // Neither the storefront client nor another Tenant reaches this read.
+  const request = { contentId: page.contentId, context: {}, variantId: page.variantId };
+  expect((yield* j.read('storefront', MEDIA_READ, request)).status).toBe(403);
+  const foreign = yield* j.read(OUTSIDER, MEDIA_READ, request);
+  expect(foreign.status, foreign.text).toBe(404);
+});
+
+/** A new file is another asset, placed by a new revision; the read follows what is published now. */
+const followsThePublication = Effect.fnUntraced(function* followsThePublication({ never, page, slot }: MediaPageWorld) {
+  const j = yield* journeys;
+  const replacement = yield* reserveFile('nove-foto', 'D23 media: the replacement photograph');
+  const revised = yield* j.save(page, mediaPage(replacement.ref, slot, never), { head: page.revisionId });
+  expect((yield* answeredMedia(page)).revisionId).toBe(page.revisionId);
+  yield* j.publish(page, revised, 1);
+  expect((yield* answeredMedia(page)).placements[0]).toMatchObject({
+    assetRef: replacement.ref,
+    revisionId: revised,
+    state: 'UNVERIFIED',
+  });
+});
+const slogan = (headline: string) => ({
+  blocks: [{ blockId: 'slogan', headline, type: 'marketing' }],
+  title: 'Termoska',
+});
 /**
  * One change of each published kind, then one pass of the worker entry: every topic arrives once, with the ids and the
  * change position that the Action answered.
@@ -886,20 +1052,12 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
     'C4-08a keeps the exact asset reference and its Czech words, and gives no file access with them',
     () =>
       Effect.gen(function* mediaReference() {
-        const j = yield* openCase('C4-08');
+        const j = yield* openCase('C4-08a');
         const { editorRoles, media, tenantId } = j.world;
-        const bytes = new TextEncoder().encode('D23 acceptance: a file that is reserved and never opened');
-        const reserved = yield* media.reserve({
-          declaredByteSize: bytes.byteLength,
-          declaredContentSha256: createHash('sha256').update(bytes).digest('hex'),
-          displayFilename: 'navod.pdf',
-          ingestionSource: 'user',
-          mimeType: 'application/pdf',
-        });
-        expect(reserved.status, reserved.text).toBe(200);
-        const { mediaAssetRef } = yield* Schema.decodeUnknownEffect(
-          Schema.fromJsonString(Schema.Struct({ mediaAssetRef: ContentAssetRefSchema })),
-        )(reserved.text);
+        const { ref: mediaAssetRef } = yield* reserveFile(
+          'navod',
+          'D23 acceptance: a file that is reserved and never opened',
+        );
         expect(mediaAssetRef.tenantId).toBe(tenantId);
 
         const page = yield* j.publishedVariant('PAGE', {
@@ -939,11 +1097,68 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         expect(withoutRight.status, withoutRight.text).toBe(403);
         expect((yield* media.download(mediaAssetRef.resourceId, false)).status).toBe(401);
         // Control: with the file's own permission the same request reaches the asset, which holds no bytes yet.
-        const downloader = yield* editorRoles.capabilityRole(['core.media.asset-download.read']);
+        const downloader = yield* editorRoles.capabilityRole([DOWNLOAD_RIGHT]);
         yield* downloader.grant();
         const allowed = yield* download.pipe(Effect.ensuring(downloader.revoke()));
         expect(allowed.status, allowed.text).toBe(409);
         expect((yield* download).status).toBe(403);
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-08b asks Core Media for the placed assets as the person and keeps every answer its own',
+    () =>
+      Effect.gen(function* mediaCurrent() {
+        const j = yield* openCase('C4-08b');
+        const media = yield* publishedMediaPage;
+        // The media permission alone asks Core Media nothing the person may not ask themselves.
+        expect(yield* mediaStates(media.page)).toEqual(everyPlacement('FORBIDDEN'));
+
+        const current = yield* j.world.editorRoles.capabilityRole([CURRENT_RIGHT]);
+        yield* current.grant();
+        yield* answersAsCoreMediaStands(media).pipe(
+          Effect.andThen(narrowsAndFailsApart(media)),
+          Effect.andThen(followsThePublication(media)),
+          Effect.ensuring(current.revoke()),
+        );
+        // Revoked: the next read asks nothing on the person's behalf again.
+        expect(yield* mediaStates(media.page)).toEqual(everyPlacement('FORBIDDEN'));
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-08c gives the exact bytes only to a person with the download right, whatever Content and Current say',
+    () =>
+      Effect.gen(function* mediaDownload() {
+        const j = yield* openCase('C4-08c');
+        const { editorRoles, media } = j.world;
+        const guide = yield* reserveFile('pruvodce', 'D23 media: the guide only its readers may open');
+        yield* guide.store;
+        const page = yield* j.publishedVariant('PAGE', {
+          blocks: [mediaPlacement('guide', guide.ref, 'Průvodce údržbou')],
+          title: 'Průvodce',
+        });
+        const download = media.download(guide.ref.resourceId, true);
+        const current = yield* editorRoles.capabilityRole([CURRENT_RIGHT]);
+        yield* current.grant();
+        yield* Effect.gen(function* currentIsNoDownload() {
+          expect(yield* mediaStates(page)).toEqual(['guide AVAILABLE']);
+          // Available is a statement about the file, not a right to open it.
+          const withoutRight = yield* download;
+          expect(withoutRight.status, withoutRight.text).toBe(403);
+          expect(withoutRight.text).not.toContain(guide.text);
+          expect((yield* media.download(guide.ref.resourceId, false)).status).toBe(401);
+
+          const downloader = yield* editorRoles.capabilityRole([DOWNLOAD_RIGHT]);
+          yield* downloader.grant();
+          const allowed = yield* download.pipe(Effect.ensuring(downloader.revoke()));
+          expect(allowed.status).toBe(200);
+          expect(allowed.text).toBe(guide.text);
+          // Revoked: the reference the page still holds opens nothing.
+          expect((yield* download).status).toBe(403);
+        }).pipe(Effect.ensuring(current.revoke()));
       }).pipe(Effect.scoped),
     CASE_TIMEOUT,
   );

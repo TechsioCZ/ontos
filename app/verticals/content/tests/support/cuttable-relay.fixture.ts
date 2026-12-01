@@ -11,8 +11,9 @@ import type { Socket } from 'effect/socket';
 
 const pump = (from: Socket.Reader, to: Socket.Writer) => from.pull.pipe(Effect.flatMap(to.writeAll), Effect.forever);
 
-export const cuttableRelay = Effect.fnUntraced(function* cuttableRelay(port: number) {
-  const server = yield* NodeSocketServer.make({ host: '127.0.0.1', port: 0 });
+/** `listenPort` fixes the relay's own port, for a service whose address is given before the relay starts. */
+export const cuttableRelay = Effect.fnUntraced(function* cuttableRelay(port: number, listenPort = 0) {
+  const server = yield* NodeSocketServer.make({ host: '127.0.0.1', port: listenPort });
   let partition = yield* Deferred.make<boolean>();
   let relayed = 0;
   const relay = Effect.fnUntraced(function* relay(client: Socket.Socket) {

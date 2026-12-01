@@ -12,6 +12,7 @@ import { executeContentExternalDomainsWithAuthorization } from '../../../package
 import { executeContentHistoryWithAuthorization } from '../../../packages/content-contracts/src/api/content-history-client.ts';
 import { executeContentManagementDetailWithAuthorization } from '../../../packages/content-contracts/src/api/content-management-detail-client.ts';
 import { executeContentManagementListWithAuthorization } from '../../../packages/content-contracts/src/api/content-management-list-client.ts';
+import { executeContentMediaCurrentWithAuthorization } from '../../../packages/content-contracts/src/api/content-media-current-client.ts';
 import { executeContentRevisionPreviewWithAuthorization } from '../../../packages/content-contracts/src/api/content-revision-preview-client.ts';
 import { executeContentSelectionListWithAuthorization } from '../../../packages/content-contracts/src/api/content-selection-list-client.ts';
 import { executePublishedContentWithAuthorization } from '../../../packages/content-contracts/src/api/published-content-client.ts';
@@ -149,6 +150,11 @@ export const publishedClientRoundTrip = Effect.gen(function* publishedClientRoun
     executeContentRevisionPreviewWithAuthorization({ contentId, revisionId, variantId }, ...invocation),
   );
   expect(preview).toMatchObject({ revision: { revisionId }, status: 'PREVIEW' });
+  const media = yield* read('editor', (...invocation) =>
+    executeContentMediaCurrentWithAuthorization({ contentId, context: {}, variantId }, ...invocation),
+  );
+  // This page places nothing.
+  expect(media).toMatchObject({ placements: [], revisionId });
   const selections = yield* read('editor', (...invocation) =>
     executeContentSelectionListWithAuthorization({ useKey }, ...invocation),
   );

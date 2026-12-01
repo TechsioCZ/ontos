@@ -17,6 +17,8 @@ const CASES = [
   'C4-06 ',
   ALLOW_LIST_CASE,
   'C4-08a ',
+  'C4-08b ',
+  'C4-08c ',
   'C4-09 ',
   'C4-10 and C4-11 ',
   'Published clients: ',
@@ -55,7 +57,11 @@ it('passes only when every executed case of the matrix ran and passed', () => {
   expect(evidence.status).toBe('PASS');
   // The cases this suite cannot execute stay listed, and never as passed.
   const unexecuted = evidence.cases.filter((entry) => 'reason' in entry);
-  expect(unexecuted.map(({ caseId }) => caseId)).toContain('C4-08 (b)');
+  // The emulator proves no real provider, and public delivery is another owner's.
+  expect(unexecuted.map(({ caseId }) => caseId)).toEqual(
+    expect.arrayContaining(['C4-08 (c), against a real object store provider', 'C4-08 (d)']),
+  );
+  expect(evidence.cases).toContainEqual(expect.objectContaining({ caseId: 'C4-08 (b)', status: 'PASS' }));
   expect(unexecuted.every(({ status }) => status === 'BLOCKED_UPSTREAM' || status === 'NOT_RUN')).toBe(true);
 });
 

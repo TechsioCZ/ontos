@@ -351,6 +351,9 @@ const selectsContentAcceptance = (changedPath: string) =>
 
 it('runs the Content acceptance when Content or an owner it composes is affected', () => {
   expect(selectsContentAcceptance('app/verticals/content/src/services/content-publication.service.ts')).toBe(true);
+  // The composed case of Content's Core Media call lives here, and so does what it depends on in Core.
+  expect(selectsContentAcceptance('app/verticals/content/src/integrations/core-media-owner.ts')).toBe(true);
+  expect(selectsContentAcceptance('app/packages/core-runtime/src/generated-reads/asset-current.ts')).toBe(true);
   expect(selectsContentAcceptance('app/verticals/privacy/vertical.manifest.ts')).toBe(true);
   for (const owner of ['commerce-customer-context', 'communications', 'party-registry', 'symmy-integration']) {
     expect(selectsContentAcceptance(`app/verticals/${owner}/vertical.manifest.ts`)).toBe(true);

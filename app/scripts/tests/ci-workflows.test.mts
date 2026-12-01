@@ -2508,7 +2508,7 @@ it('names every package integration suite and keeps native proofs one per runner
   }
 });
 
-it('gives the one Core Media row its object store before the suites and keeps their evidence record', () => {
+it('gives the Core Media and Content acceptance rows an object store and keeps the Core Media evidence record', () => {
   const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
   const { steps } = jobs[OWNER_INTEGRATION_JOB];
   const named = (name: string) => steps.findIndex((step) => step.name === name);
@@ -2518,7 +2518,10 @@ it('gives the one Core Media row its object store before the suites and keeps th
   const selected = "matrix.suite == 'integration' && contains(matrix.tasks, 'whole:core-media')";
   expect(start).toBeGreaterThan(named(INSTALL_APP_STEP));
   expect(start < tests && tests < upload).toBe(true);
-  expect(steps[start]?.if).toBe(selected);
+  // The Content acceptance stores and downloads a file through Core Media, so its row needs the emulator too.
+  expect(steps[start]?.if).toBe(
+    "matrix.suite == 'integration' && (contains(matrix.tasks, 'whole:core-media') || contains(matrix.tasks, 'whole:content-acceptance'))",
+  );
   expect(steps[start]?.run).toBe('bash scripts/ci/start-core-media-object-store.sh');
   expect(steps[tests]?.env?.['CORE_MEDIA_EVIDENCE_DIR']).toBe(`${RUNNER_TEMP_EXPRESSION}/core-media-evidence`);
   // Kept when a case failed too: the record then says which one. A run that never reached the suites has none.
