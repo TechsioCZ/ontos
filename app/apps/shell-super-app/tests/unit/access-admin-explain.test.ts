@@ -398,6 +398,29 @@ it.effect('answers an unreadable authority-metadata decision as a retryable 503 
   }),
 );
 
+it.effect('reads and returns no provenance on a tenant question whose authority decision is unreadable', () =>
+  Effect.gen(function* unreadableAuthorityDisclosesNoProvenance() {
+    const pageKey = 'shell-super-app.access-roles.view';
+    const { bff, provenanceReads } = bffOf({
+      answers: {
+        [AUTHORITY_KEY]: { outcome: 'UNAVAILABLE' },
+        [pageKey]: { evidence: [evidenceOf()], outcome: 'ALLOWED' },
+        [SURFACE_KEY]: { outcome: 'ALLOWED' },
+      },
+      catalog: published([capability(pageKey, { kind: 'admin', modes: ['run'] })]),
+      provenance: [machineProvenance],
+    });
+
+    const response = yield* bff.explain(new Headers(), tenantQuestion(pageKey));
+
+    expect(response.outcome).toBe('ALLOWED');
+    expect(response.authorityMetadata).not.toBe('included');
+    expect(provenanceReads).toEqual([]);
+    expect(JSON.stringify(response)).not.toContain(ASSIGNER);
+    expect(JSON.stringify(response)).not.toContain(WORKER);
+  }),
+);
+
 it.effect('answers a denial as an explanation and never as a forbidden problem', () =>
   Effect.gen(function* explainsDenial() {
     const directory = directoryOf({ people: [{ displayName: 'Jana Nováková', principalId: PERSON }] });
