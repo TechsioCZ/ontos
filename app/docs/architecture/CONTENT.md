@@ -145,6 +145,8 @@ It is asked by `published-content`, `published-content-set`, `content-changes` a
 | refuses the requester                                                      | `403 content_context_forbidden`      | `403`               | `403`                        |
 | cannot say, answers about something else, or cannot be reached             | `503 storefront_context_unavailable` | `503`               | `503`                        |
 
+A refused requester is the owner's own answer. When the Shell delegates no credential for the call (Storefront Registry or Content is not usable by the Tenant, or Content's credential or binding is missing or stale), there is no answer of the owner at all: `503`, as for every call between modules.
+
 A read asks through the SDK `call` with no transaction open, and then reads Content at one position. `change-selection` asks inside Core's Action transaction but before it locks any determination; the version and the variant are judged after the answer. It waits at most 10 seconds.
 
 The storefront client is refused every channel and Storefront context with `403` before anyone is asked: its credential names a Tenant only. The binding is `verticals/content/src/integrations/storefront-context-verifier.ts`.
