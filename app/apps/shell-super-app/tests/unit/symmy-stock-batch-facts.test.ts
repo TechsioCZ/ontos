@@ -164,19 +164,19 @@ const harness = (
         { headers: { 'content-type': 'application/problem+json' }, status: 409 },
       );
     }
+    // The owner answers one outcome per submitted row.
+    const sent = await Schema.decodeUnknownPromise(syncPayloadSchema)(await request.clone().json());
     return Response.json({
-      items: [
-        {
-          effects: [
-            {
-              effectId: '99999999-9999-4999-8999-999999999999',
-              owner: 'commerce.inventory',
-              status: 'accepted_change',
-            },
-          ],
-          itemId: '99999999-9999-4999-8999-999999999998',
-        },
-      ],
+      items: sent.stock.map(() => ({
+        effects: [
+          {
+            effectId: '99999999-9999-4999-8999-999999999999',
+            owner: 'commerce.inventory',
+            status: 'accepted_change',
+          },
+        ],
+        itemId: '99999999-9999-4999-8999-999999999998',
+      })),
     });
   };
   const dispatch = makeSymmyGovernedDispatch(Effect.succeed('transport-id'));

@@ -1,12 +1,19 @@
-import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
+import { ActiveApplicationCompositionUnavailableError } from '@app/core-runtime';
+import {
+  ActiveApplicationCompositionService,
+  makeActiveApplicationCompositionService,
+} from '@app/core-runtime/modules/active-application-composition';
+import type { ActiveApplicationCompositionServiceContract } from '@app/core-runtime/modules/active-application-composition';
+import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
+import { ModuleReleaseTransportError, moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { SymmyCustomerGroupRowsSchema } from '@app/symmy-integration/symmy-internal-contracts';
-import { Effect, Redacted, Schema } from 'effect';
+import { Effect, Layer, Logger, ManagedRuntime, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import { SymmyClientIdempotencyKeySchema } from '../../api/symmy/contract.ts';
-import { makeSymmyGovernedDispatch } from '../../api/symmy/governed-dispatch.ts';
+import { forwardSymmyOwnerRelease, makeSymmyGovernedDispatch } from '../../api/symmy/governed-dispatch.ts';
 import { SymmyPriceListsBatchRequestSchema } from '../../api/symmy/price-lists-batch-upsert-request-contract.ts';
 import type { SymmyIngressAdmission, SymmyIngressDispatch } from '../../api/symmy/transport.ts';
 
@@ -74,36 +81,41 @@ interface Probe {
   readonly apply: Admission;
   readonly submit: Admission;
 }
-const dispatchWith = (owner: OwnerReply): Probe => {
+const dispatchOver = (relay: typeof fetch, compositionRevision = 'b'.repeat(64)): Probe => {
   const admissions: string[] = [];
-  const fakeFetch: typeof fetch = async (input, init) => {
+  const observedFetch: typeof fetch = async (input, init) => {
     const path = new URL(new Request(input, init).url).pathname;
     admissions.push(path.split('/').at(-1) ?? path);
-    return owner() ?? (await Promise.reject(new TypeError('socket closed after the request was sent')));
+    return await relay(input, init);
   };
   const admission: SymmyIngressAdmission = {
     acquireRouteAssertion: () =>
       Effect.succeed({
         apiBaseUrl: base,
         assertion: Redacted.make('scoped-assertion'),
-        compositionRevision: 'b'.repeat(64),
+        compositionRevision,
         route,
       }),
     apiBaseUrl: base,
     assertion: Redacted.make('tenant-assertion'),
-    compositionRevision: 'b'.repeat(64),
+    compositionRevision,
   };
   const dispatch = makeSymmyGovernedDispatch(Effect.succeed('outcome-correlation'));
   return {
     admissions,
     apply: dispatch
       .apply({ admission, request: { customerGroups, idempotencyKey: key, route: 'customerGroupsBatch' } })
-      .pipe(Effect.asVoid, Effect.provideService(FetchHttpClient.Fetch, fakeFetch)),
+      .pipe(Effect.asVoid, Effect.provideService(FetchHttpClient.Fetch, observedFetch)),
     submit: dispatch
       .submit({ admission, request: { idempotencyKey: key, priceLists, route: 'priceListsBatchUpsert' } })
-      .pipe(Effect.asVoid, Effect.provideService(FetchHttpClient.Fetch, fakeFetch)),
+      .pipe(Effect.asVoid, Effect.provideService(FetchHttpClient.Fetch, observedFetch)),
   };
 };
+
+const dispatchWith = (owner: OwnerReply): Probe =>
+  dispatchOver(
+    async () => owner() ?? (await Promise.reject(new TypeError('socket closed after the request was sent'))),
+  );
 
 const unresolved = {
   _tag: 'SymmyCommitUnresolvedProblem',
@@ -122,6 +134,7 @@ const forbidden = { _tag: 'GatewayForbiddenProblem', status: 403 };
 const unauthenticated = { _tag: 'GatewayAuthenticationRequiredProblem', status: 401 };
 const conflict = { _tag: 'SymmyFixtureIntentConflictProblem', status: 409 };
 const invalid = { _tag: 'SymmyInvalidProblem', status: 400 };
+const approvalRequired = { _tag: 'SymmyApprovalRequiredProblem', status: 403 };
 
 const unansweredCases: readonly (readonly [string, OwnerReply])[] = [
   ['a lost response', () => null],
@@ -131,8 +144,15 @@ const unansweredCases: readonly (readonly [string, OwnerReply])[] = [
 ];
 
 const sync = 'AdmitSymmySyncAction';
+const itemAnswer = (suffix: string) => ({
+  effects: [
+    { effectId: `20000000-0000-4000-8000-00000000000${suffix}`, owner: 'commerce.customer-context', status: 'stale' },
+  ],
+  itemId: `30000000-0000-4000-8000-00000000000${suffix}`,
+});
 const syncCases: readonly (readonly [string, OwnerReply, object])[] = [
   ...unansweredCases.map(([name, owner]) => [name, owner, unresolved] as const),
+  ['an answer for more items than were sent', reply({ items: [itemAnswer('1'), itemAnswer('2')] }, 200), unresolved],
   [
     'commit indeterminate',
     problem(`${sync}CommitIndeterminateProblem`, 503, commitFacts('RESOLVE_COMMIT')),
@@ -154,7 +174,11 @@ const syncCases: readonly (readonly [string, OwnerReply, object])[] = [
     problem(`${sync}ForbiddenProblem`, 403, { code: 'symmy_sync_stock_assertion_denied' }),
     forbidden,
   ],
-  ['a needed approval', problem(`${sync}ForbiddenProblem`, 403, { code: 'action_approval_required' }), forbidden],
+  [
+    'a needed approval',
+    problem(`${sync}ForbiddenProblem`, 403, { code: 'action_approval_required', reasons: ['owner detail'] }),
+    approvalRequired,
+  ],
   ['authentication', problem(`${sync}AuthenticationProblem`, 401), unauthenticated],
   ['an intent conflict', problem(`${sync}ConflictProblem`, 409, { code: 'symmy_sync_intent_conflict' }), conflict],
   ['an invalid request', problem(`${sync}InvalidProblem`, 400), invalid],
@@ -183,6 +207,11 @@ const jobCases: readonly (readonly [string, OwnerReply, object])[] = [
   ['an owner internal failure', problem(`${job}InternalProblem`, 500), unresolved],
   ['a route denial', problem('AdmitSymmyJobRouteDeniedProblem', 403, { code: 'symmy_job_route_denied' }), forbidden],
   ['a permission denial', problem(`${job}ForbiddenProblem`, 403, { code: 'action_permission_denied' }), forbidden],
+  [
+    'a needed approval',
+    problem(`${job}ForbiddenProblem`, 403, { code: 'action_approval_required', reasons: ['owner detail'] }),
+    approvalRequired,
+  ],
   ['a policy denial', problem(`${job}IneligibleProblem`, 422, { code: 'action_policy_denied' }), forbidden],
   ['authentication', problem(`${job}AuthenticationProblem`, 401), unauthenticated],
   [
@@ -191,8 +220,13 @@ const jobCases: readonly (readonly [string, OwnerReply, object])[] = [
     conflict,
   ],
   ['a plan limit', problem('AdmitSymmyJobPlanLimitProblem', 400, { code: 'symmy_job_plan_limit_exceeded' }), invalid],
-  ['an invalid request', problem(`${job}InvalidProblem`, 400), unavailable],
-  ['a Core conflict', problem(`${job}ConflictProblem`, 409, { code: 'action_request_hash_conflict' }), unavailable],
+  ['an invalid request', problem(`${job}InvalidProblem`, 400), invalid],
+  ['a Core conflict', problem(`${job}ConflictProblem`, 409, { code: 'action_request_hash_conflict' }), conflict],
+  [
+    'an unusable invocation',
+    problem(`${job}ConflictProblem`, 409, { code: 'action_invocation_state_invalid' }),
+    conflict,
+  ],
   ['a missing invocation', problem(`${job}NotFoundProblem`, 404, { code: 'action_invocation_not_found' }), unavailable],
   ['a missing precondition', problem(`${job}PreconditionProblem`, 428), unavailable],
   ['a rolled back transaction', retryable(`${job}UnavailableProblem`, 'action_transaction_failed'), unavailable],
@@ -222,5 +256,94 @@ describe('Symmy admission outcomes keep the original effect recoverable', () => 
         }),
       );
     }
+  }
+});
+
+const marker = 'fixture-build';
+const composition = (appId: string, buildMarker = marker) =>
+  makeApplicationCompositionSnapshotFixture([appId], buildMarker);
+
+/** The in-process relay as the Shell runs it: a rejection it raises rejects the fetch of the generated client. */
+const relayed = (authority: ActiveApplicationCompositionServiceContract, revision: string): Probe => {
+  const runtime = ManagedRuntime.make(Layer.succeed(ActiveApplicationCompositionService, authority));
+  return dispatchOver(async (input, init) => await runtime.runPromise(forwardSymmyOwnerRelease(input, init)), revision);
+};
+/** The two relay answers, told apart by what they claim rather than by tag. */
+const retryableAnswer = { retryable: true, status: 503, type: 'https://ontos.dev/problems/symmy-unavailable' };
+const unresolvedAnswer = { resolution: 'RESOLVE_COMMIT', retryCommand: false, status: 503 };
+
+const notForwarded = Effect.gen(function* releaseRejections() {
+  const current = yield* composition('symmy-integration');
+  const unadmitted = yield* composition('catalog');
+  const rebuilt = yield* composition('symmy-integration', 'another-build');
+  const authority = (snapshot: typeof current) => makeActiveApplicationCompositionService(Effect.succeed(snapshot));
+  return [
+    ['a stale composition revision', relayed(authority(current), 'b'.repeat(64))],
+    ['a module the release does not admit', relayed(authority(unadmitted), unadmitted.composition.revision)],
+    ['a changed owner build', relayed(authority(rebuilt), rebuilt.composition.revision)],
+    [
+      'an unavailable composition',
+      relayed(
+        makeActiveApplicationCompositionService(
+          Effect.fail(new ActiveApplicationCompositionUnavailableError({ reason: 'No active release' })),
+        ),
+        'b'.repeat(64),
+      ),
+    ],
+  ] as const;
+});
+
+describe('Symmy admission through the owner release relay', () => {
+  it.effect('answers a release the relay refused before forwarding as retryable unavailable', () =>
+    Effect.gen(function* refusedBeforeForwarding() {
+      for (const [name, current] of yield* notForwarded) {
+        expect(yield* Effect.flip(current.apply), name).toMatchObject(retryableAnswer);
+        expect(yield* Effect.flip(current.submit), name).toMatchObject(retryableAnswer);
+      }
+    }),
+  );
+  it.effect('keeps a failure of the owner transport itself unresolved', () =>
+    Effect.gen(function* afterForwarding() {
+      const current = dispatchOver(
+        async () => await Promise.reject(new ModuleReleaseTransportError({ reason: 'The owner response timed out' })),
+      );
+      expect(yield* Effect.flip(current.apply)).toMatchObject(unresolvedAnswer);
+      expect(yield* Effect.flip(current.submit)).toMatchObject(unresolvedAnswer);
+    }),
+  );
+});
+
+describe('Symmy unresolved admissions are logged for reconciliation', () => {
+  const loggedCases: readonly (readonly [string, OwnerReply, number])[] = [
+    ['a typed uncertain commit', problem(`${job}CommitIndeterminateProblem`, 503, commitFacts('RESOLVE_COMMIT')), 1],
+    ['a lost response', () => null, 1],
+    ['an out of contract body', problem('GatewayUnavailableProblem', 503, { retryable: true }), 1],
+    ['a rolled back transaction', retryable(`${job}UnavailableProblem`, 'action_transaction_failed'), 0],
+  ];
+  for (const [name, owner, entries] of loggedCases) {
+    it.effect(`logs ${name} with its operation and correlation only`, () =>
+      Effect.gen(function* logged() {
+        const logs: ReturnType<typeof Logger.formatStructured.log>[] = [];
+        yield* Effect.flip(dispatchWith(owner).submit).pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make((options) => {
+                logs.push(Logger.formatStructured.log(options));
+              }),
+            ]),
+          ),
+        );
+        expect(logs).toHaveLength(entries);
+        for (const entry of logs) {
+          expect(entry.annotations).toMatchObject({
+            correlationId: 'outcome-correlation',
+            operation: 'integration.symmy.admit-symmy-job',
+          });
+        }
+        for (const secret of ['scoped-assertion', 'outcome-key', 'Wholesale', invocationId, 'owner detail']) {
+          expect(JSON.stringify(logs)).not.toContain(secret);
+        }
+      }),
+    );
   }
 });

@@ -63,10 +63,12 @@ export const SymmyMethodNotAllowedProblemSchema = makeProblemDetailsSchema('Symm
  * The two write outcomes after which the caller must not send the command again. Neither is retryable, and neither
  * names the owner invocation: the caller's own Idempotency-Key and body stay the identity of the original request.
  */
-const SymmyCommitUnresolvedProblemSchema = makeProblemDetailsSchema('SymmyCommitUnresolvedProblem', 503, {
+export const SymmyCommitUnresolvedProblemSchema = makeProblemDetailsSchema('SymmyCommitUnresolvedProblem', 503, {
   resolution: Schema.Literal('RESOLVE_COMMIT'),
   retryCommand: Schema.Literal(false),
 });
+/** A write that an approval, not a permission, stands in front of. Nothing was committed. */
+const SymmyApprovalRequiredProblemSchema = makeProblemDetailsSchema('SymmyApprovalRequiredProblem', 403);
 const SymmyAlreadyCommittedProblemSchema = makeProblemDetailsSchema('SymmyAlreadyCommittedProblem', 409, {
   resolution: Schema.Literal('REFRESH_GOVERNED_READS'),
   retryCommand: Schema.Literal(false),
@@ -109,6 +111,13 @@ export const symmyAlreadyCommittedProblem = SymmyAlreadyCommittedProblemSchema.m
   status: SymmyAlreadyCommittedProblemSchema.fields.status.literal,
   title: 'Integration request already committed',
   type: 'https://ontos.dev/problems/symmy-already-committed',
+});
+
+export const symmyApprovalRequiredProblem = SymmyApprovalRequiredProblemSchema.make({
+  detail: 'This integration operation needs an approval before it can run. Nothing was committed.',
+  status: SymmyApprovalRequiredProblemSchema.fields.status.literal,
+  title: 'Integration approval required',
+  type: 'https://ontos.dev/problems/symmy-approval-required',
 });
 
 export const symmyMethodNotAllowedProblem = SymmyMethodNotAllowedProblemSchema.make({
@@ -320,6 +329,7 @@ const writeProblems = [
   SymmyFixtureIntentConflictProblemSchema,
   SymmyCommitUnresolvedProblemSchema,
   SymmyAlreadyCommittedProblemSchema,
+  SymmyApprovalRequiredProblemSchema,
 ];
 export const symmyReadOptions = { ...base, query: SymmyInternalReadQuerySchema, success: SymmyFixtureReadSchema };
 export const symmyWriteOptions = {

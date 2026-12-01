@@ -1,7 +1,9 @@
-import { Effect } from 'effect';
+import { ActiveApplicationCompositionUnavailableError } from '@app/core-runtime';
+import { Effect, Schema } from 'effect';
 
+import { ModuleApiDispatchError } from '../../src/module-api/admission.ts';
 import { dispatchModuleApiRequest } from '../../src/module-api/transport.ts';
-import { symmyUnavailableProblem } from './contract.ts';
+import { SymmyUnavailableProblemSchema, symmyUnavailableProblem } from './contract.ts';
 
 const relayOrigin = 'https://symmy-owner-relay.invalid';
 const shellApiMount = '/shell-super-app-api';
@@ -59,6 +61,14 @@ export const resolveSymmyOwnerReleaseBase = Effect.fn('SymmyOwnerRelay.resolve')
   const url = new URL(relative, relayOrigin);
   return url.pathname === relative ? url : yield* Effect.fail(symmyUnavailableProblem);
 });
+
+/**
+ * The rejections `forwardSymmyOwnerRelease` raises while it has forwarded nothing: its own closed operation list,
+ * the active composition read and release admission. A failure of the owner transport is not one of them.
+ */
+export const isSymmyReleaseNotForwarded = Schema.is(
+  Schema.Union([SymmyUnavailableProblemSchema, ActiveApplicationCompositionUnavailableError, ModuleApiDispatchError]),
+);
 
 export const forwardSymmyOwnerRelease = Effect.fn('SymmyOwnerRelay.forward')(function* forward(
   input: RequestInfo | URL,

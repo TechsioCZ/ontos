@@ -51,6 +51,7 @@ import type {
   SymmyRegionFieldName,
   SymmyClientIdempotencyKeySchema,
   symmyAlreadyCommittedProblem,
+  symmyApprovalRequiredProblem,
   symmyCommitUnresolvedProblem,
   symmyFixtureIntentConflictProblem,
   symmyFixtureJobNotFoundProblem,
@@ -92,6 +93,7 @@ import type {
 } from './read-projection-contracts.ts';
 
 import { SymmyAdmittedCaller } from './admitted-caller.ts';
+import { failSymmyAdmissionUnresolved } from './http-error-seam.ts';
 import { SymmyRouteNotFoundProblemSchema, symmyRouteNotFoundProblem } from './defect-boundary.ts';
 
 export const SymmyHostMount = Context.Reference<boolean>('@app/shell-super-app/api/symmy/transport/SymmyHostMount', {
@@ -236,6 +238,7 @@ type FixtureJobState =
 type SymmyWriteProblem =
   | SymmyIngressProblem
   | typeof symmyAlreadyCommittedProblem
+  | typeof symmyApprovalRequiredProblem
   | typeof symmyCommitUnresolvedProblem
   | typeof symmyFixtureIntentConflictProblem;
 type FixtureDispatch<Request extends SymmyIngressRequest, Result, Problem = SymmyIngressProblem> = (
@@ -571,6 +574,10 @@ const handlePriceListsRead = handle(SymmyPriceListsResponseSchema, (ingress, inp
       ),
     ),
 );
+/** A synchronous answer that does not pair with the submitted rows says nothing reliable about what committed. */
+const syncItemCountMismatch = failSymmyAdmissionUnresolved('item_count_mismatch').pipe(
+  Effect.annotateLogs({ operation: 'integration.symmy.admit-symmy-sync' }),
+);
 /** One result per submitted group, in request order, each carrying the code of the group it answers. */
 const handleGroupApply = handle(SymmyCustomerGroupsBatchResponseSchema, (ingress, input: FixtureInput<GroupApply>) =>
   (input.request.idempotencyKey === undefined
@@ -585,7 +592,7 @@ const handleGroupApply = handle(SymmyCustomerGroupsBatchResponseSchema, (ingress
               code: group.code,
             })),
           })
-        : Effect.die('Invalid Symmy customer groups response'),
+        : syncItemCountMismatch,
     ),
   ),
 );
@@ -604,7 +611,7 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
               locationKey: row.locationKey,
             })),
           })
-        : Effect.die('Invalid Symmy stock response'),
+        : syncItemCountMismatch,
     ),
   ),
 );

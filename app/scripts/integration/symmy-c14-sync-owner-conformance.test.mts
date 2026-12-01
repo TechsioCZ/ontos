@@ -644,13 +644,13 @@ it.live(
           body: yield* groupBody([groupRow]),
           headers: { ...headers, 'idempotency-key': 'INTERNAL_C14_GROUP_REVOKED_WRITER' },
         });
-        expect(deniedGroupWrite.status).toBe(503);
+        expect(deniedGroupWrite.status).toBe(403);
         yield* deniedGroupWrite.json.pipe(
           Effect.flatMap((body) =>
             decodeInternalSyncProblem({
               body,
               phase: 'group-revoked-writer',
-              schema: syncNegativeResponseSchemas.unavailable,
+              schema: syncNegativeResponseSchemas.forbidden,
               status: deniedGroupWrite.status,
             }),
           ),
@@ -1473,8 +1473,8 @@ it.live(
             ]),
             headers: { ...headers, 'idempotency-key': idempotencyKey },
           });
-          // The owner refuses the admission as ineligible, which the Shell answers as unavailable, as for a revoked writer.
-          expect(unretained.status).toBe(503);
+          // The owner refuses the admission as ineligible, which the Shell answers as forbidden, as for a revoked writer.
+          expect(unretained.status).toBe(403);
           yield* unretained.json.pipe(
             Effect.flatMap((body) =>
               decodeInternalSyncProblem({
@@ -1483,7 +1483,7 @@ it.live(
                   idempotencyKey === 'INTERNAL_C14_GROUP_WITHOUT_POLICY'
                     ? 'group-without-lifecycle-policy'
                     : 'group-unconfigured-lifecycle-policy',
-                schema: syncNegativeResponseSchemas.unavailable,
+                schema: syncNegativeResponseSchemas.forbidden,
                 status: unretained.status,
               }),
             ),
@@ -1559,13 +1559,13 @@ it.live(
         expect(yield* submitStock(stockRevision2Key, [stockRevision2])).toEqual(stockResult);
         yield* retryTransport.deactivate;
         const deniedStockWrite = yield* putStockRaw(stockBody(staleRows), 'INTERNAL_C14_STOCK_REVOKED_WRITER');
-        expect(deniedStockWrite.status).toBe(503);
+        expect(deniedStockWrite.status).toBe(403);
         yield* deniedStockWrite.json.pipe(
           Effect.flatMap((body) =>
             decodeInternalSyncProblem({
               body,
               phase: 'stock-revoked-writer',
-              schema: syncNegativeResponseSchemas.unavailable,
+              schema: syncNegativeResponseSchemas.forbidden,
               status: deniedStockWrite.status,
             }),
           ),
@@ -1600,7 +1600,7 @@ it.live(
             decodeInternalSyncProblem({
               body,
               phase: 'stock-cancelled-replay',
-              schema: syncNegativeResponseSchemas.unavailable,
+              schema: syncNegativeResponseSchemas.unresolved,
               status: cancelledReplay.status,
             }),
           ),

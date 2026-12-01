@@ -1629,6 +1629,60 @@ it.effect('answers an unresolved or already committed write without a retry clai
     expect(committed.body).not.toContain(invocationId);
     expect(committed.body).not.toContain('invocationId');
     expect(paths).toEqual(oneAdmission);
+
+    admissionReplies.push(
+      Response.json(
+        {
+          _tag: 'AdmitSymmyJobActionForbiddenProblem',
+          code: 'action_approval_required',
+          detail: 'owner approval wording',
+          reasons: ['owner approval reason'],
+          status: 403,
+          title: 'Action forbidden',
+          type: 'https://ontos.dev/problems/action-forbidden',
+        },
+        { headers: { 'content-type': 'application/problem+json' }, status: 403 },
+      ),
+    );
+    const approval = yield* post();
+    expect(approval.status).toBe(403);
+    expect(JSON.parse(approval.body)).toMatchObject({ type: 'https://ontos.dev/problems/symmy-approval-required' });
+    expect(approval.body).not.toContain('owner approval');
+  }),
+);
+
+it.effect('reports a synchronous answer that does not cover every submitted item as unresolved', () =>
+  Effect.gen(function* partialSynchronousAnswer() {
+    const only = yield* decodeSymmyItemOutcome({
+      effects: [{ effectId: '20000000-0000-4000-8000-000000000001', owner: 'commerce.inventory', status: 'stale' }],
+      itemId: '30000000-0000-4000-8000-000000000001',
+    });
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          dispatch: {
+            apply: () => Effect.succeed([only]),
+            poll: () => Effect.fail(symmyUnavailableProblem),
+            read: () => Effect.fail(symmyUnavailableProblem),
+            submit: () => Effect.fail(symmyUnavailableProblem),
+          },
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const headers = { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey };
+    for (const [path, body] of [
+      [SYMMY_ROUTES.customerGroupsBatch.path, customerGroupsJson(['first', 'second']).body],
+      [SYMMY_ROUTES.inventoryStockBatch.path, JSON.stringify({ stock: [stockRow('a'), stockRow('b')] })],
+    ] as const) {
+      const response = yield* Effect.promise(() => server.request(path, { body, headers, method: 'PUT' }));
+      expect(response.status, path).toBe(503);
+      expect(yield* Effect.promise(() => response.json()), path).toMatchObject({
+        resolution: 'RESOLVE_COMMIT',
+        retryCommand: false,
+        type: 'https://ontos.dev/problems/symmy-commit-unresolved',
+      });
+    }
   }),
 );
 
@@ -2255,9 +2309,10 @@ it.effect('serves the public stock batch route with one keyed result per row and
     ]);
     expect(forwarded[0]).not.toHaveProperty('contractVersion');
     expect(forwarded[0]).not.toHaveProperty('plan');
-    // A replayed answer carries no extra or missing result: the pairing is by position, so a count mismatch is a defect.
+    // A replayed answer carries no extra or missing result: the pairing is by position, so a count mismatch leaves
+    // what committed unknown.
     results = [accepted];
-    expect((yield* post(stockBatchJson(rows), authorized)).status).toBe(500);
+    expect((yield* post(stockBatchJson(rows), authorized)).status).toBe(503);
   }),
 );
 
