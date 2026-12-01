@@ -60,7 +60,7 @@ import { HttpApiError } from 'effect/http-api';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } from './channel-admission.ts';
-import { ChannelClientSlots, clientInFlightLimit } from './channel-concurrency.ts';
+import { ChannelClientSlots, clientInFlightLimit, clientRequestRate } from './channel-concurrency.ts';
 import { ChannelRouteLimitsSchema, channelRouteKeys, channelRoutes } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
 import { answeredOutcome, recordChannelRequest } from './channel-telemetry.ts';
@@ -480,10 +480,10 @@ type RequestFacts = Pick<
   | 'tenantId'
 >;
 
-/** A client over its in-flight limit: the retryable limit, with the shortest delay a response can state. */
-const refuseSaturatedClient = (refuse: Refuse) =>
-  addResponseHeader('retry-after', '1').pipe(
-    Effect.andThen(annotateWithRequestIdentity(Effect.logWarning('Commerce storefront client limit reached'))),
+/** A client over one of its limits: the retryable limit, with the delay after which it can be admitted again. */
+const refuseLimitedClient = (refuse: Refuse, reached: string, retryAfterSeconds: number) =>
+  addResponseHeader('retry-after', String(retryAfterSeconds)).pipe(
+    Effect.andThen(annotateWithRequestIdentity(Effect.logWarning(reached))),
     Effect.andThen(refuse({ code: 'REQUEST_LIMIT_EXCEEDED' })),
   );
 
@@ -542,8 +542,8 @@ const deadlineCause = Effect.fnUntraced(function* deadlineCause(routeKey: Channe
 const customerActorKind = { B2B: 'b2b', B2C: 'retail' } as const;
 
 /**
- * Admission of one route in the design's order: size and token before anything is decoded, the client's in-flight
- * limit, module state, Channel, Current application, and the customer session of a customer route.
+ * Admission of one route in the design's order: size and token before anything is decoded, the client's request rate
+ * and in-flight limit, module state, Channel, Current application, and the customer session of a customer route.
  */
 const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* applyBoundary(
   entrypoint: ChannelEntrypoint,
@@ -574,7 +574,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     const route = channelRoutes[routeKey];
     const sent = yield* Ref.make(false);
 
-    const inFlightLimit = yield* clientInFlightLimit.pipe(
+    const [inFlightLimit, requestRate] = yield* Config.all([clientInFlightLimit, clientRequestRate]).pipe(
       Effect.catchTag('ConfigError', () => fail(authorizationUnavailable)),
     );
     const slots = yield* ChannelClientSlots;
@@ -631,8 +631,19 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
         storefrontAppId: token.storefrontAppId,
         tenantId: token.tenantId,
       }));
+      yield* slots.withinRate({
+        client: token,
+        rate: requestRate,
+        refused: (retryAfterSeconds) =>
+          refuseLimitedClient(fail, 'Commerce storefront client request rate reached', retryAfterSeconds),
+      });
+      // A saturated client frees a slot at no stated time, so the shortest delay a response can state is answered.
       return yield* serve(token).pipe(
-        slots.withSlot({ client: token, limit: inFlightLimit, refused: refuseSaturatedClient(fail) }),
+        slots.withSlot({
+          client: token,
+          limit: inFlightLimit,
+          refused: refuseLimitedClient(fail, 'Commerce storefront client limit reached', 1),
+        }),
       );
     });
 

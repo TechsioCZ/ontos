@@ -94,7 +94,16 @@ references; `pnpm env:local:ensure` writes local defaults.
   An absent value uses the default; `0` or any other unusable value answers every route 503.
   `zerops.yaml` does not declare it, so a deployment there runs on the default until the variable is
   set on the edge service. The default is not measured: size it from load measurement, together with
-  the number of instances and the owners' capacity. Limit request rates at the ingress.
+  the number of instances and the owners' capacity.
+
+- `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT`: optional JSON `{ "requests": 300, "windowSeconds": 5 }`
+  (the default; `requests` 1 to 1000000, `windowSeconds` 1 to 3600): how many requests one Storefront
+  Client may send at once **to one instance**, got back evenly over the window. N instances admit up
+  to N times the rate together. A request over it answers 429 `REQUEST_LIMIT_EXCEEDED` with
+  `Retry-After` and calls no owner; the edge log then has
+  `Commerce storefront client request rate reached`. An absent value uses the default; an unusable one
+  answers every route 503. `zerops.yaml` does not declare it, so a deployment there runs on the
+  default until the variable is set on the edge service. The default is not measured.
 
 - `ONTOS_STOREFRONT_CURSOR_KEY`: secret, 32 random bytes in base64 (`openssl rand -base64 32`), no
   default. It seals the anonymous Product list cursor. Set it before or with the release; without a

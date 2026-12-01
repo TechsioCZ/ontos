@@ -7,6 +7,8 @@ import {
   ChannelClientSlotsLive,
   DEFAULT_CLIENT_IN_FLIGHT_LIMIT,
   clientInFlightLimit,
+  DEFAULT_CLIENT_REQUEST_RATE,
+  clientRequestRate,
 } from '../../api/ingress/channel-concurrency.ts';
 
 const Saturated = Schema.TaggedError<Error>()('Saturated', {});
@@ -136,6 +138,26 @@ describe('Commerce Storefront client limit configuration', () => {
       for (const value of ['0', '-1', '1.5', 'many', 'Infinity']) {
         expect(Exit.isFailure(yield* configured({ [variable]: value }))).toBe(true);
       }
+    }),
+  );
+});
+
+const statedRate = (value: string) =>
+  clientRequestRate.pipe(
+    Effect.provide(
+      ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT: value })),
+    ),
+    Effect.exit,
+  );
+
+describe('Commerce Storefront client request rate configuration', () => {
+  it.effect('has a default and lets a stated rate override it', () =>
+    Effect.gen(function* defaulted() {
+      expect(DEFAULT_CLIENT_REQUEST_RATE).toEqual({ requests: 300, windowSeconds: 5 });
+      expect(yield* statedRate('')).toEqual(Exit.succeed(DEFAULT_CLIENT_REQUEST_RATE));
+      expect(yield* statedRate('{"requests":10,"windowSeconds":1}')).toEqual(
+        Exit.succeed({ requests: 10, windowSeconds: 1 }),
+      );
     }),
   );
 });

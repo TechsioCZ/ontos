@@ -536,6 +536,71 @@ describe('Commerce Storefront requests in flight per client', () => {
   );
 });
 
+const rateVariable = 'ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT';
+
+const edgeWithRate = (requests: number, windowSeconds: number, options: EdgeOptions = {}) =>
+  makeEdge({ ...options, environment: { [rateVariable]: JSON.stringify({ requests, windowSeconds }) } });
+
+describe('Commerce Storefront request rate per client', () => {
+  it.effect('refuses the request over the rate before any owner or module call, stating when to try again', () =>
+    Effect.gen(function* overTheRate() {
+      const edge = yield* edgeWithRate(2, 10);
+      expect([(yield* edge.get(shopA)).status, (yield* edge.get(shopA)).status]).toEqual([200, 200]);
+      const { delegations } = edge.owners.state;
+      const stateReads = edge.stateReads.length;
+      const refused = yield* edge.get(shopA);
+      expect(refused).toMatchObject({ cacheControl: 'no-store', retryAfter: '5', status: 429 });
+      expect(JSON.parse(refused.text)).toMatchObject({
+        code: 'REQUEST_LIMIT_EXCEEDED',
+        messageKey: 'storefront.request.limitExceeded',
+        retryable: true,
+        status: 429,
+      });
+      expect(edge.owners.state.delegations).toBe(delegations);
+      expect(edge.stateReads).toHaveLength(stateReads);
+      expect(edge.logs.map(({ message }) => message)).toContain('Commerce storefront client request rate reached');
+
+      // A refused request spends nothing, so the stated delay is enough.
+      yield* TestClock.adjust('5 seconds');
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      expect((yield* edge.get(shopA)).status).toBe(429);
+    }),
+  );
+
+  it.effect('counts each connected storefront application and Tenant by itself', () =>
+    Effect.gen(function* keyedByClient() {
+      const edge = yield* edgeWithRate(1, 60);
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      // Another principal, seller, route or Channel of the same application shares its rate.
+      expect((yield* edge.get({ ...shopA, principalId: shopB.principalId }, { group: 'me' })).status).toBe(429);
+      expect((yield* edge.get(shopB)).status).toBe(200);
+      expect((yield* edge.get({ ...shopA, tenantId: '50000000-0000-4000-8000-000000000002' })).status).toBe(200);
+    }),
+  );
+
+  it.effect('counts nothing for a request without a valid token', () =>
+    Effect.gen(function* unauthenticated() {
+      const edge = yield* edgeWithRate(1, 60);
+      for (const token of ['not-a-token', '', 'not-a-token']) {
+        expect(yield* edge.get(shopA, { token })).toMatchObject({ retryAfter: null, status: 401 });
+      }
+      expect((yield* edge.get(shopA)).status).toBe(200);
+    }),
+  );
+
+  it.effect('answers unavailable for a stated rate it cannot use', () =>
+    Effect.gen(function* unusableRate() {
+      for (const value of ['many', '{"requests":0,"windowSeconds":1}', '{"requests":1}']) {
+        const edge = yield* makeEdge({ environment: { [rateVariable]: value } });
+        const response = yield* edge.get(shopA);
+        expect(response.status, value).toBe(503);
+        expect(response.text, value).toContain('AUTHORIZATION_UNAVAILABLE');
+        expect(edge.owners.state.delegations, value).toBe(0);
+      }
+    }),
+  );
+});
+
 describe('Commerce Storefront runtime', () => {
   // The runtime keeps the real clock, so the held request gets a deadline no load can reach within this test.
   it.live('holds one allowance per client for all of its published routes', () =>

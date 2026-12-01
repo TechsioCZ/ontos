@@ -965,13 +965,38 @@ needs an owner-declared validity first.
 ## Limits
 
 Required configuration, with no unlimited default: maximum body bytes, page size, owner calls per
-request, candidate pages scanned per product page, and route deadline. Concurrent requests per client
-have a default, below. Size and authentication are checked before buffering or decoding. A deadline
-cancels reads; after an Action was sent it yields the unconfirmed-commit result. Reads may be retried
-only for a retryable outcome inside the same budget. Request-rate limiting per client is an ingress
-responsibility, since the unit keeps no shared state; managed keys have no provider rate limit
-(`apps/shell-super-app/api/auth/api-key-service.ts:250`). Numbers are set from measurement before
-release. Token endpoint limits are Shell's, above.
+request, candidate pages scanned per product page, and route deadline. The request rate and the
+concurrent requests per client have defaults, below. Size and authentication are checked before
+buffering or decoding. A deadline cancels reads; after an Action was sent it yields the
+unconfirmed-commit result. Reads may be retried only for a retryable outcome inside the same budget.
+Managed keys have no provider rate limit (`apps/shell-super-app/api/auth/api-key-service.ts:250`).
+Numbers are set from measurement before release. Token endpoint limits are Shell's, above.
+
+### Request rate per client
+
+_Implemented_ (`api/ingress/channel-concurrency.ts`).
+
+- **Limit.** `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` is optional JSON
+  `{ "requests": n, "windowSeconds": s }` and defaults to 300 requests in 5 seconds. It is a token
+  bucket: a client may send `requests` at once and gets them back evenly over the window. A stated
+  value that is not usable answers every route 503. There is no unlimited value. One value applies to
+  every client; no client has its own.
+- **Client.** As for requests in flight, below: the Tenant and Storefront Application of the verified
+  access token. A request without a valid token is answered 401 and counts nothing.
+- **Order.** After token verification, before the in-flight slot, the module gate and any owner call.
+  Every request with a valid token counts, whatever it is then answered; one the rate refuses does
+  not.
+- **Over the limit.** No module-state read and no owner call; 429 `REQUEST_LIMIT_EXCEEDED` with
+  `retryable: true` and `Retry-After` in whole seconds until the client has a request again. Nothing
+  of a change was forwarded, so it can be repeated with the same `Idempotency-Key`. The log has
+  `Commerce storefront client request rate reached` beside the request record.
+- **Per instance**, as the in-flight limit: N instances admit up to N times the rate between them,
+  and a restart refills every bucket. It is no fleet-wide quota.
+- **Memory.** One bucket for each application that has presented a verified token since the instance
+  started.
+- **Work behind one request.** The rate counts public requests, not owner calls; each route's owner
+  attempts are bounded separately.
+- **Not measured.** The default is a judgement, not a capacity figure.
 
 ### Requests in flight per client
 
@@ -993,7 +1018,7 @@ edge, per instance, rather than in deployment ingress.
   forwarded, so it can be repeated with the same `Idempotency-Key`. The log has
   `Commerce storefront client limit reached` beside the request record.
 - **Per instance.** Each running process counts by itself: N instances admit up to N times the number
-  between them, and a restart starts from zero. It is no fleet-wide quota and no request rate.
+  between them, and a restart starts from zero. It is no fleet-wide quota.
 - **Memory.** One counter for each client that has a request in flight, and none otherwise.
 - **The number is not measured.** 32 is a conservative judgement: room for a storefront backend
   serving several visitors at once, while one application cannot queue unbounded work on the owners
