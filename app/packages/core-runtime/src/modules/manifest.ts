@@ -468,7 +468,12 @@ export interface OntosModuleManifestInput {
 /** Owner-authored backend declaration consumed by the existing runtime registration, without UI values. */
 export type OntosRuntimeManifestInput = Pick<
   OntosModuleManifestInput,
-  'executorEnrollments' | 'internalWorkloads' | 'module' | 'requirements' | 'systemWorkloads'
+  | 'executorEnrollments'
+  | 'internalWorkloads'
+  | 'module'
+  | 'registeredWorkloadCalls'
+  | 'requirements'
+  | 'systemWorkloads'
 > & {
   readonly publicSurface: Pick<
     OntosAuthoredPublicSurface,

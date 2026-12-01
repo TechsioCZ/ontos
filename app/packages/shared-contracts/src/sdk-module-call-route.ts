@@ -5,9 +5,11 @@
  * revision and the governed request headers. Every vertical host provides `ModuleCallRouteLive` to its
  * read runtime, with `Crypto` and its fetch client (no cache, no redirect) composed at its root.
  */
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { ModuleCallRoute, RouteAnswerSchema } from '@app/core-runtime/execution/module-call-route';
 import type { CallRouteRequest, RouteAnswer } from '@app/core-runtime/execution/module-call-route';
-import { ModuleOperationRouteSchema } from '@app/core-runtime/sdk';
+import { ModuleOperationRouteSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
 import { Cause, Crypto, Effect, Layer, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
@@ -37,11 +39,30 @@ const problem = (status: number, reason: string, code: string | undefined): Rout
 /**
  * The gateway delegation subject of the selected caller: the person relayed as an `Assertion` of the
  * execution's verified scope; the module registered for the principal as a `RegisteredAssertion` naming
- * the requirement, the pinned principal and the recovery request when present. A worker delivery
+ * the requirement, the pinned principal and the recovery request when present. A verified native Read
+ * keeps its existing subject for an unpinned, subject-scoped registered workload call. A worker delivery
  * (`workload`) and an in-process caller never reach this route today.
  */
 const delegationSubjectOf = (request: CallRouteRequest): Option.Option<GatewayDelegationSubject> => {
   const scope = request.execution.callerSource.principal;
+  if (readVerifiedGatewayRouteScope(scope)?.nativeReadReceiver !== undefined) {
+    const { caller } = request;
+    const { identity } = request.execution.facts;
+    return caller.kind === 'registered' &&
+      caller.legalEntityScope === 'subject' &&
+      caller.expectedPrincipalId === undefined &&
+      caller.recoveryRequestHash === undefined &&
+      Schema.is(RequestExecutionSchema)(identity) &&
+      identity.via === 'workload' &&
+      request.operation.kind === 'read'
+      ? Option.some<GatewayDelegationSubject>({
+          _tag: 'NativeRouteRead',
+          operationRequirementKey: request.requirement.requirementKey,
+          requestHash: computeCanonicalValueHash(request.encodedInput),
+          scope,
+        })
+      : Option.none();
+  }
   return Match.value(request.caller).pipe(
     Match.discriminatorsExhaustive('kind')({
       in_process: () => Option.none(),

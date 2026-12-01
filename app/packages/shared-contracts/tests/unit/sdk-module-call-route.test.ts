@@ -1,9 +1,15 @@
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
+import {
+  RegisteredGatewayRouteScopeSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { RouteAnswerSchema } from '@app/core-runtime/execution/module-call-route';
 import type { CallRouteRequest, RouteAnswer, SelectedCaller } from '@app/core-runtime/execution/module-call-route';
 import { moduleOperation } from '@app/core-runtime/sdk';
+import type { RequestExecution } from '@app/core-runtime/sdk';
 import { SHELL_HOST_APP_ID, coreOperations } from '@app/core-runtime/sdk/core';
-import { Effect, Fiber, Match, Option, Predicate, Schema } from 'effect';
+import { Effect, Fiber, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
@@ -71,6 +77,59 @@ const requestOf = (caller: SelectedCaller, admittedRevision: string): CallRouteR
     requirementKey,
   },
 });
+
+const nativeRouteScope = Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
+  legalEntityId: '30000000-0000-4000-8000-000000000002',
+  nativeReadReceiver: {
+    bindingIncarnation: '40000000-0000-4000-8000-000000000001',
+    enrollmentLegalEntityId: '30000000-0000-4000-8000-000000000002',
+    originalPrincipalId: '10000000-0000-4000-8000-000000000002',
+    originalWorkloadBindingIncarnation: '40000000-0000-4000-8000-000000000002',
+    originalWorkloadKey: 'integration.symmy-customer-export',
+    requestHash: 'b'.repeat(64),
+    workloadKey: 'commerce.customer-context.customer-export',
+  },
+  operations: [{ entrypointKey: 'commerce.customer-context.api.customer-profile-export-page', schemaVersion: '1' }],
+  principalId,
+  routeId: '40000000-0000-4000-8000-000000000003',
+  routeKey: 'adminCustomerExport',
+  routeRevision: '1',
+  sourceRouteId: '40000000-0000-4000-8000-000000000003',
+  sourceRouteRevision: '1',
+  tenantId: principal.tenantId,
+});
+const nativePrincipal = trustVerifiedGatewayPrincipalContext(
+  Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    authContextRef: `job:integration.symmy.route-read:run:${nativeRouteScope.routeId}`,
+    authMethod: 'system',
+    principalId,
+    tenantId: principal.tenantId,
+  }),
+  revision,
+  { assertion: Redacted.make('fixture-signed-source-proof'), audience: 'commerce-customer-context' },
+  undefined,
+  undefined,
+  nativeRouteScope,
+  undefined,
+  undefined,
+  'native_company',
+);
+const nativeRequest: CallRouteRequest = {
+  ...requestOf(
+    { declarationKey: 'party.registry.customer-profile-export.read', kind: 'registered', legalEntityScope: 'subject' },
+    revision,
+  ),
+  execution: {
+    callerSource: { _tag: 'RequestPrincipal', principal: nativePrincipal },
+    facts: {
+      compositionRevision: revision,
+      identity: { _tag: 'Request', via: 'workload' },
+      operationKey: 'commerce.customer-context.api.customer-profile-export-page',
+      owningModuleKey: 'commerce.customer-context',
+    },
+    scope: { ...nativePrincipal, correlationId: 'correlation-route', traceId: 'trace-route' },
+  },
+};
 
 interface Sent {
   readonly body: string;
@@ -270,13 +329,138 @@ it.effect('builds a RegisteredAssertion with the requirement, the pinned princip
     });
     const plain = yield* sendWith(
       {},
-      requestOf({ declarationKey, kind: 'registered', legalEntityScope: 'tenant' }, revision),
+      requestOf({ declarationKey, kind: 'registered', legalEntityScope: 'subject' }, revision),
     );
     expect(registeredOf(plain.delegations[0])).toEqual({
       declarationKey,
       operationRequirementKey: requirementKey,
       scope: principal,
     });
+  }),
+);
+
+it.effect('keeps verified native Read custody and hashes exactly the encoded outgoing request', () =>
+  Effect.gen(function* nativeRead() {
+    const requestSchema = Schema.Struct({ requestedAt: Schema.DateTimeUtcFromString });
+    const decoded = yield* Schema.decodeUnknownEffect(requestSchema)({ requestedAt: '2026-09-28T09:00:00.000Z' });
+    const encodedInput = yield* Schema.encodeEffect(requestSchema)(decoded);
+    const request: CallRouteRequest = {
+      ...nativeRequest,
+      encodedInput,
+      operation: moduleOperation({
+        kind: 'read',
+        path: '/reads/customer-profile-export',
+        provider,
+        request: requestSchema,
+        response: Schema.Struct({ ok: Schema.Boolean }),
+      }),
+      requirement: {
+        ...nativeRequest.requirement,
+        requirementKey: 'commerce.customer-context.requirement.customer-profile-export-party',
+      },
+    };
+    const { answer, delegations, sent } = yield* sendWith({}, request);
+    expect(isAnswered(answer)).toBe(true);
+    expect(delegations).toHaveLength(1);
+    yield* Match.value(delegations[0]?.subject).pipe(
+      Match.tag('NativeRouteRead', ({ operationRequirementKey, requestHash, scope }) =>
+        Effect.sync(() => {
+          expect(operationRequirementKey).toBe(request.requirement.requirementKey);
+          expect(requestHash).toBe(computeCanonicalValueHash(encodedInput));
+          expect(scope).toBe(nativePrincipal);
+        }),
+      ),
+      Match.orElse(() => Effect.die('The verified native Read subject was lost')),
+    );
+    expect(computeCanonicalValueHash(encodedInput)).not.toBe(computeCanonicalValueHash(decoded));
+    expect(computeCanonicalValueHash(encodedInput)).not.toBe(nativeRouteScope.nativeReadReceiver?.requestHash);
+    expect(JSON.parse(sent[0]?.body ?? '')).toEqual(encodedInput);
+
+    const mismatch = yield* sendWith(
+      {},
+      {
+        ...request,
+        execution: { ...request.execution, facts: { ...request.execution.facts, compositionRevision: 'c'.repeat(64) } },
+      },
+    );
+    expect(mismatch.answer).toMatchObject({ code: 'composition_revision_mismatch', status: 503 });
+    expect(mismatch.sent).toHaveLength(0);
+    const failing = yield* sendWith({ delegationFails: true }, request);
+    expect(isUnreachable(failing.answer)).toBe(true);
+    expect(failing.sent).toHaveLength(0);
+  }),
+);
+
+it.effect('does not accept a raw native route shape or a copy without verified custody as a native subject', () =>
+  Effect.gen(function* forgedNativeRead() {
+    const raw = {
+      ...nativePrincipal,
+      nativeReadReceiver: nativeRouteScope.nativeReadReceiver,
+      routeScope: nativeRouteScope,
+    };
+    for (const scope of [raw, { ...nativePrincipal }]) {
+      const { delegations } = yield* sendWith(
+        {},
+        {
+          ...nativeRequest,
+          execution: { ...nativeRequest.execution, callerSource: { _tag: 'RequestPrincipal', principal: scope } },
+        },
+      );
+      expect(registeredOf(delegations[0])).toEqual({
+        declarationKey: 'party.registry.customer-profile-export.read',
+        operationRequirementKey: requirementKey,
+        scope,
+      });
+    }
+  }),
+);
+
+it.effect('refuses native caller mismatches rather than bypassing selected caller restrictions', () =>
+  Effect.gen(function* nativeCallerMismatch() {
+    const callers: readonly SelectedCaller[] = [
+      asPerson,
+      { kind: 'in_process' },
+      { declarationKey, kind: 'workload', legalEntityScope: 'subject' },
+      { declarationKey, kind: 'registered', legalEntityScope: 'tenant' },
+      { declarationKey, expectedPrincipalId: principalId, kind: 'registered', legalEntityScope: 'subject' },
+      { declarationKey, kind: 'registered', legalEntityScope: 'subject', recoveryRequestHash: 'f'.repeat(64) },
+    ];
+    for (const caller of callers) {
+      const { answer, delegations, sent } = yield* sendWith({}, { ...nativeRequest, caller });
+      expect(answer).toMatchObject({ code: 'module_route_unsupported', status: 500 });
+      expect(delegations).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+    }
+    const otherOrigins: readonly RequestExecution['via'][] = ['person', 'recovery', 'system'];
+    for (const via of otherOrigins) {
+      const { answer, delegations } = yield* sendWith(
+        {},
+        {
+          ...nativeRequest,
+          execution: {
+            ...nativeRequest.execution,
+            facts: { ...nativeRequest.execution.facts, identity: { _tag: 'Request', via } },
+          },
+        },
+      );
+      expect(answer).toMatchObject({ code: 'module_route_unsupported', status: 500 });
+      expect(delegations).toHaveLength(0);
+    }
+  }),
+);
+
+it.effect('keeps worker and in-process module routes unsupported without native custody', () =>
+  Effect.gen(function* unsupportedCallers() {
+    const callers: readonly SelectedCaller[] = [
+      { kind: 'in_process' },
+      { declarationKey, kind: 'workload', legalEntityScope: 'subject' },
+    ];
+    for (const caller of callers) {
+      const { answer, delegations, sent } = yield* sendWith({}, requestOf(caller, revision));
+      expect(answer).toMatchObject({ code: 'module_route_unsupported', status: 500 });
+      expect(delegations).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+    }
   }),
 );
 

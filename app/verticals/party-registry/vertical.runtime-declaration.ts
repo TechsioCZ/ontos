@@ -13,6 +13,7 @@ import {
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
 import { partyRegistryCommandsApi } from './shared/command-api.ts';
+import { partyRegistryRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 import {
   partyOrganizationPrivacyRequirementKey,
   partySourcePrivacyRequirementKey,
@@ -637,11 +638,20 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       timelines: [],
     },
   },
+  registeredWorkloadCalls: partyRegistryRegisteredWorkloadCalls,
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
     operations: [
       {
+        callers: [
+          {
+            declarationKey: 'commerce.customer-context.customer-profile.read',
+            kind: 'registered',
+            legalEntityScope: 'subject',
+            pinPrincipal: false,
+          },
+        ],
         condition: 'party.registry.condition.company-customer-export',
         entrypointKey: 'party.registry.api.customer-profile-export',
         evidence: ['party.registry.evidence.current-company-customer-profile'],
@@ -653,6 +663,14 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         },
       },
       {
+        callers: [
+          {
+            declarationKey: 'privacy.core.source-processing-eligibility.read',
+            kind: 'registered',
+            legalEntityScope: 'subject',
+            pinPrincipal: false,
+          },
+        ],
         condition: 'party.registry.condition.native-profile-export-privacy',
         entrypointKey: 'party.registry.api.customer-profile-export',
         evidence: [

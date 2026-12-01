@@ -840,6 +840,14 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     intrinsic: [],
     operations: [
       {
+        callers: [
+          {
+            declarationKey: 'party.registry.customer-profile-export.read',
+            kind: 'registered',
+            legalEntityScope: 'subject',
+            pinPrincipal: false,
+          },
+        ],
         condition: 'commerce.customer-context.condition.company-customer-export',
         entrypointKey: 'commerce.customer-context.api.customer-profile-export-page',
         evidence: ['commerce.customer-context.evidence.current-company-customer-profile'],

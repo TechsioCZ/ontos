@@ -1,5 +1,5 @@
 import { DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
-import { ReadHandlerUnavailable } from '@app/core-runtime';
+import { extractVerticalRuntimeSafeDescriptors, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import type { CallFailure, CallOutcome } from '@app/core-runtime/sdk';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
@@ -21,6 +21,7 @@ import { KernelSessionsLive } from '../../../../packages/core-runtime/src/execut
 import { KernelTransactionsLive } from '../../../../packages/core-runtime/src/execution/transaction.ts';
 import { RequestExecutionSchema } from '@app/core-runtime/sdk';
 import { customerProfileExportCalls, runCustomerProfileExport } from '../../src/api/customer-profile-export.read.ts';
+import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
@@ -239,6 +240,28 @@ it.effect('owner and indeterminate Privacy failures stay unavailable rather than
     expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(exportCustomerProfile(input, current)))).toBe(true);
   }),
 );
+it('registers both native export SDK dependencies with their existing registered callers', () => {
+  const safe = extractVerticalRuntimeSafeDescriptors(partyRegistryBackendRegistration);
+  for (const [key, declarationKey, entrypointKey] of [
+    [
+      'party.registry.requirement.customer-profile-export-profile',
+      'commerce.customer-context.customer-profile.read',
+      'commerce.customer-context.api.customer-profile-read',
+    ],
+    [
+      'party.registry.requirement.customer-profile-export-privacy',
+      'privacy.core.source-processing-eligibility.read',
+      'privacy.core.api.source-processing-eligibility',
+    ],
+  ]) {
+    const requirement = safe.requirements?.operations.find((candidate) => candidate.key === key);
+    expect(requirement?.callers).toEqual([
+      { declarationKey, kind: 'registered', legalEntityScope: 'subject', pinPrincipal: false },
+    ]);
+    expect(requirement?.provider.entrypointKey).toBe(entrypointKey);
+  }
+});
+
 it('requires a valid finite private wire deadline', () => {
   const { profileExportValidUntil: _deadline, ...withoutDeadline } = available;
   expect(Schema.is(CustomerProfileExportAvailableSchema)(withoutDeadline)).toBe(false);

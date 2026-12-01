@@ -1,5 +1,5 @@
 // @rstest-environment node
-import { Deferred, Effect, Fiber, Redacted, Schema, Struct } from 'effect';
+import { Deferred, Effect, Fiber, Option, Redacted, Schema, Struct } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -440,7 +440,7 @@ it.effect('the public export codec retains Party name and contact constraints wi
     const validatePublicWire = Schema.decodeUnknownOption(SymmyCustomerExportResponseSchema, {
       onExcessProperty: 'error',
     });
-    expect(validatePublicWire({ ...page, customers: [item] })._tag).toBe('None');
+    expect(Option.isNone(validatePublicWire({ ...page, customers: [item] }))).toBe(true);
   }),
 );
 it.effect('rejects cross-company, duplicate or wrong-source owner responses instead of disclosing them', () =>
