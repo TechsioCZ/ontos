@@ -53,6 +53,7 @@ export {
 export type { PartyDetailResponse } from '../../shared/api.ts';
 
 export * from './ares-lookup-client.ts';
+export * from './contact-point-original-email-client.ts';
 export * from './counterparties-search-client.ts';
 export * from './counterparty-read-client.ts';
 export * from './counterparty-role-history-client.ts';

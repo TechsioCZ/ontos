@@ -12,6 +12,7 @@ export const partyRegistryRegistration = defineVerticalRuntimeRegistration({
       'party-commands': () => import('./src/api/party-command-client.ts'),
       // <generated-module-registration-apis>
       'ares-lookup': () => import('./src/api/ares-lookup-client.ts'),
+      'contact-point-original-email': () => import('./src/api/contact-point-original-email-client.ts'),
       'counterparty-migration-correlation': () => import('./src/api/counterparty-migration-correlation-client.ts'),
       'counterparty-organization-ico-facts': () => import('./src/api/counterparty-organization-ico-facts-client.ts'),
       'counterparty-read': () => import('./src/api/counterparty-read-client.ts'),
