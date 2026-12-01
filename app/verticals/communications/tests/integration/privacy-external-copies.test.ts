@@ -4,15 +4,18 @@ import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 
-import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
+import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { deliveryAttemptBindings, messageIntents, COMMUNICATIONS_TABLES } from '../../src/database/schema.ts';
 import type { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
+import { ProcessingScopeDeclaration } from '../../src/domain/intake/scope-declaration.ts';
 import { processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
 import { currentResendProviderKeyOf } from '../../src/integrations/resend/resend-submission.service.ts';
 import { privacyOwnerCoverageForScope } from '../../src/services/privacy-owner-coverage.service.ts';
 import type { PrivacyOwnerCoverageOptions } from '../../src/services/privacy-owner-coverage.service.ts';
 import { assetRef, LINK_CANARY } from '../support/document-owner-double.ts';
 import { documentWorld } from '../support/document-world.spec.ts';
+import { intakeRunnerOver } from '../support/intake-runner.ts';
+import { baseIdentity, seedLanguages } from '../support/language-fixtures.ts';
 import { decideOne, ingest, intentIdAt, minutesFromNow, scopedIn, step, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
@@ -23,7 +26,14 @@ import { attemptsOf } from '../support/recovery-world.ts';
 import { providerAnswering, resendAdapter, senderOf, variablesOf } from '../support/resend-adapter-world.ts';
 import type { ProviderSide } from '../support/resend-adapter-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
-import { ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
+import {
+  FIXTURE_APPROVER_ROLE,
+  FIXTURE_CONTACT_OWNER,
+  FIXTURE_CONTACT_RESOURCE_TYPE,
+  nRecipientPolicyType,
+} from '../unit/support/catalog-fixtures.ts';
+import { processingScope } from '../unit/support/privacy-fixtures.ts';
+import { binding, ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
 
 /**
  * [#1670, #1671] The external copies of one subject, read by the owner coverage from the stored attempts, their bindings and
@@ -212,6 +222,106 @@ describe('each submission answer has its own external fact, on the original bind
       const answer = yield* answerOf(world, evaluated);
       expect(answer.externalCopies).toStrictEqual([]);
       expect(copyPart(answer)).toStrictEqual({ found: [], reason: null, status: 'COMPLETE' });
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('the safe scope references of a disclosure (#1670 GOLD)', () => {
+  it.live('carries the declared data categories and the Legal Entity the request was scoped to, as stored', () =>
+    Effect.gen(function* declared() {
+      const world = yield* setup();
+      const legalEntityId = '40000000-0000-4000-8000-000000000001';
+      const narrowed = Layer.succeed(ProcessingScopeDeclaration, {
+        declare: ({ binding: original }) =>
+          Effect.succeed(processingScope(original.recipientRef.resourceId, { dataCategoryRefs: ['fixture:contact'] })),
+      });
+      const runner = intakeRunnerOver(world.database, Layer.mergeAll(world.portsFor(world.types), narrowed));
+      const run = yield* runner.submit(
+        world.tenantId,
+        communicationRequest({
+          bindings: [originalRecipient('customer-1')],
+          legalEntityId,
+          tenantId: world.tenantId,
+        }),
+        undefined,
+        undefined,
+        legalEntityId,
+      );
+      const { decision } = decided(run);
+      const intentId = yield* intentIdAt(decision.kind === 'MESSAGE_INTENTS' ? decision.intents : []);
+      const adapter = resendAdapter(providerAnswering(200, { id: 'provider-message-scoped' }));
+      yield* stepOver(world, adapter.deployed(variablesOf(senderOf(world.tenantId))), intentId);
+      expect(adapter.requests).toHaveLength(1);
+
+      expect(disclosuresOf(yield* answerOf(world, evaluated))).toMatchObject([
+        { dataCategoryRefs: ['fixture:contact'], legalEntityId },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('another recipient reached through a shared contact is no holder of this subject (#1670 AC-D2)', () => {
+  it.live("lists neither the other recipient's provider, account nor times, and keeps the part open", () =>
+    Effect.gen(function* shared() {
+      const database = yield* makeRuntimeDatabase();
+      const world = yield* intakeWorld(database, {
+        recipients: ['customer-1', 'customer-2'],
+        types: [nRecipientPolicyType],
+      });
+      yield* database.withPorts(world.tenantId, (templates) =>
+        seedLanguages(templates, ['cs'], { ...baseIdentity, messageType: nRecipientPolicyType.typeId }),
+      );
+      const run = yield* world.runner.submit(
+        world.tenantId,
+        communicationRequest({
+          bindings: [
+            binding(FIXTURE_APPROVER_ROLE, 'customer-1'),
+            // the second approver shares the first one's contact point
+            binding(FIXTURE_APPROVER_ROLE, 'customer-2', 'contact-customer-1'),
+          ],
+          purpose: nRecipientPolicyType.purpose,
+          tenantId: world.tenantId,
+        }),
+      );
+      expect(decided(run).decision.kind).toBe('MESSAGE_INTENTS');
+      const intents = yield* world.read((tx) => tx.select().from(messageIntents));
+      const other = yield* Option.match(
+        Option.fromNullishOr(intents.find(({ recipientId }) => recipientId === 'customer-2')),
+        { onNone: () => Effect.die('the shared recipient has no intent'), onSome: Effect.succeed },
+      );
+      const adapter = resendAdapter(lostConnection);
+      // only the OTHER recipient's message ever left
+      yield* stepOver(
+        world,
+        adapter.deployed(variablesOf(senderOf(world.tenantId))),
+        MessageIntentIdSchema.make(other.intentId),
+      );
+      expect(adapter.requests).toHaveLength(1);
+
+      const lookups = [
+        subject('customer-1'),
+        {
+          _tag: 'CONTACT_REFERENCE',
+          lookupRef: 'lookup-contact',
+          moduleId: FIXTURE_CONTACT_OWNER,
+          resourceId: 'contact-customer-1',
+          resourceType: FIXTURE_CONTACT_RESOURCE_TYPE,
+        },
+      ] as const;
+      const answer = yield* coverageOf(world, lookups, evaluated).pipe(
+        Effect.flatMap(Option.match({ onNone: () => Effect.die('not found'), onSome: Effect.succeed })),
+      );
+      expect(answer.externalCopies).toStrictEqual([]);
+      expect(copyPart(answer)).toMatchObject({
+        found: [],
+        reason: 'CONTENT_OF_OTHER_RECIPIENTS_REACHED_THROUGH_A_SHARED_CONTACT_REFERENCE',
+        status: 'PARTIAL',
+      });
+      // control: the copy exists and is listed for the recipient it belongs to
+      const own = yield* coverageOf(world, [subject('customer-2')], evaluated).pipe(
+        Effect.flatMap(Option.match({ onNone: () => Effect.die('not found'), onSome: Effect.succeed })),
+      );
+      expect(own.externalCopies).toMatchObject([{ accountRef: 'account-x' }]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });

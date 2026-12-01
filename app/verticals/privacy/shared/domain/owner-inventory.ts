@@ -1,5 +1,6 @@
 import { PrivacyIsoTimestampSchema } from './privacy-subject.ts';
 import { Schema } from 'effect';
+import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
 
 import type { PrivacyOwnerResourceRef } from './privacy-owner-resource-ref.ts';
 
@@ -74,12 +75,14 @@ const OwnerExternalDisclosureSchema = Schema.Struct({
   attemptRef: Text,
   certainty: Schema.Literals(['ACCEPTED', 'POSSIBLE', 'TRANSMITTED_NOT_ACCEPTED']),
   configurationRef: Schema.optionalKey(Text),
+  dataCategoryRefs: Schema.optionalKey(Schema.Array(Text)),
   dataKinds: Schema.Array(
     Schema.Literals(['DOCUMENT_LINK', 'MESSAGE_CONTENT', 'PROVIDER_CORRELATION', 'RECIPIENT_ENDPOINT']),
   ),
   documentPinRefs: Schema.optionalKey(Schema.Array(Text)),
   intendedUse: Schema.optionalKey(Schema.Struct({ ref: Text, version: Text })),
   intentRef: Text,
+  legalEntityId: Schema.optionalKey(Schema.toEncoded(LegalEntityRefSchema.fields.resourceId)),
   preparedAt: Timestamp,
   providerRef: Schema.optionalKey(Text),
 });

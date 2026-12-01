@@ -1,3 +1,4 @@
+import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
 import { PrivacyIntendedUseRefSchema } from '@app/privacy-contracts/domain/privacy-intended-use-ref';
 import { DateTime, Option, Schema } from 'effect';
 
@@ -62,8 +63,12 @@ const AttemptEvidenceSchema = Schema.Struct({
   reason: Schema.optional(Schema.String),
 });
 const readEvidence = Schema.decodeUnknownOption(AttemptEvidenceSchema);
-const IntentScopeSchema = Schema.Struct({ intendedUse: PrivacyIntendedUseRefSchema });
+const IntentScopeSchema = Schema.Struct({
+  dataCategoryRefs: Schema.optionalKey(Schema.Array(Schema.String)),
+  intendedUse: PrivacyIntendedUseRefSchema,
+});
 const readIntentScope = Schema.decodeUnknownOption(IntentScopeSchema);
+const readLegalEntityId = Schema.decodeUnknownOption(LegalEntityRefSchema.fields.resourceId);
 
 const evidenceOf = ({ evidence }: Pick<Attempt, 'evidence'>) =>
   Option.getOrElse(readEvidence(evidence), (): typeof AttemptEvidenceSchema.Type => ({}));
@@ -106,6 +111,27 @@ type LeftAttempt = ReturnType<typeof attemptsThatMayHaveLeft>[number];
 const bindingOf = (data: Gathered, { attemptId }: Attempt) =>
   data.bindings.find((candidate) => candidate.attemptId === attemptId);
 
+/** The safe references the stored intent and its request declare: what Privacy decided the message under, and for whom. */
+const declaredScopeOf = (data: Gathered, intentId: string) => {
+  const intent = data.intents.find((candidate) => candidate.intentId === intentId);
+  // the request's scope key is `tenant|legal entity|…`, with an empty part for a request of the Tenant alone
+  const legalEntityId = readLegalEntityId(
+    data.requests.find(({ requestId }) => requestId === intent?.requestId)?.scopeKey.split('|')[1],
+  );
+  const declared: Pick<DisclosureDraft, 'dataCategoryRefs' | 'intendedUse' | 'legalEntityId'> = {};
+  if (Option.isSome(legalEntityId)) {
+    declared.legalEntityId = legalEntityId.value;
+  }
+  const scope = readIntentScope(intent?.processingScope);
+  if (Option.isSome(scope)) {
+    declared.intendedUse = scope.value.intendedUse;
+    if (scope.value.dataCategoryRefs !== undefined) {
+      declared.dataCategoryRefs = scope.value.dataCategoryRefs;
+    }
+  }
+  return declared;
+};
+
 const disclosureOf = (data: Gathered, { attempt, certainty, observations }: LeftAttempt): ExternalDisclosure => {
   const { attemptId, intentId, preparedAt } = attempt;
   const pins = data.documentPins.filter((pin) => pin.intentId === intentId).toSorted((a, b) => a.position - b.position);
@@ -126,10 +152,7 @@ const disclosureOf = (data: Gathered, { attempt, certainty, observations }: Left
       communicationsContentRef(REF_KIND.documentPin, `${intentId}:${position}`),
     );
   }
-  const scope = readIntentScope(data.intents.find((candidate) => candidate.intentId === intentId)?.processingScope);
-  if (Option.isSome(scope)) {
-    disclosure.intendedUse = scope.value.intendedUse;
-  }
+  Object.assign(disclosure, declaredScopeOf(data, intentId));
   const providerRef =
     evidenceOf(attempt).providerRef ?? observations.find((seen) => seen.providerRef !== null)?.providerRef;
   if (providerRef !== undefined && providerRef !== null) {
@@ -157,10 +180,10 @@ const factOf = (
   data: Gathered,
   { attempt }: LeftAttempt,
   providerKey: string | undefined,
-  disclosure: ExternalDisclosure | undefined,
+  disclosure: ExternalDisclosure,
   at: Date,
 ): ProviderObservationFact => {
-  const fact: FactDraft = { observedAtMillis: DateTime.toEpochMillis(DateTime.makeUnsafe(at)) };
+  const fact: FactDraft = { disclosure, observedAtMillis: DateTime.toEpochMillis(DateTime.makeUnsafe(at)) };
   if (providerKey !== undefined) {
     fact.providerKey = providerKey;
   }
@@ -169,15 +192,13 @@ const factOf = (
     fact.accountRef = binding.accountRef;
     fact.environment = binding.environment;
   }
-  if (disclosure !== undefined) {
-    fact.disclosure = disclosure;
-  }
   return fact;
 };
 
 /**
  * One fact per attempt, provider that may hold it and time it was seen; a possible effect with no known provider stays
- * listed. The safe references of a disclosure are given only for the requester's own intents.
+ * listed. Only the requester's own intents give facts: an attempt of another recipient, reached through a shared contact,
+ * names no holder of this subject, not even its provider, account or times. That shared contact keeps the part PARTIAL.
  */
 export const externalCopyFactsOf = (
   data: Gathered | undefined,
@@ -186,10 +207,11 @@ export const externalCopyFactsOf = (
   if (data === undefined) {
     return [];
   }
-  return attemptsThatMayHaveLeft(data).flatMap((left) => {
+  const own = attemptsThatMayHaveLeft(data).filter(({ attempt }) => !foreignIntentIds.has(attempt.intentId));
+  return own.flatMap((left) => {
     const { attempt, observations } = left;
     const named = providersNamedFor(data, left);
-    const disclosure = foreignIntentIds.has(attempt.intentId) ? undefined : disclosureOf(data, left);
+    const disclosure = disclosureOf(data, left);
     const times = [attempt.finishedAt ?? attempt.preparedAt, ...observations.map(({ recordedAt }) => recordedAt)];
     return (named.size === 0 ? [undefined] : [...named]).flatMap((providerKey) =>
       times.map((at) => factOf(data, left, providerKey, disclosure, at)),

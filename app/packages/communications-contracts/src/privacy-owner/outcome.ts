@@ -1,3 +1,4 @@
+import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
 import { DateTime, Match, Schema } from 'effect';
 import { PrivacyOwnerExecutionStatusSchema, PrivacyOwnerScopeSchema } from '@app/shared-contracts';
 import type {
@@ -594,12 +595,16 @@ export const ExternalDisclosureSchema = Schema.Struct({
   certainty: ExternalDisclosureCertaintySchema,
   /** The sender configuration the attempt was bound to before it could be called; absent without a binding. */
   configurationRef: Schema.optionalKey(Schema.String),
+  /** The Personal Data Categories the source declared, as stored; absent means the whole intended use. References only. */
+  dataCategoryRefs: Schema.optionalKey(Schema.Array(Schema.String)),
   dataKinds: Schema.Array(DisclosedDataKindSchema),
   /** The message's document pins whose links the copy carries: the pin, never the Media Asset or the link itself. */
   documentPinRefs: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The Privacy intended use the message was decided under, as stored; a reference, never a permission. */
   intendedUse: Schema.optionalKey(Schema.Struct({ ref: Schema.String, version: Schema.String })),
   intentRef: Schema.String,
+  /** The Legal Entity the message's request was scoped to; absent for a request of the Tenant alone. */
+  legalEntityId: Schema.optionalKey(LegalEntityRefSchema.fields.resourceId),
   /** The ORIGINAL business event of the copy; no later switch, callback or lookup moves it. */
   preparedAt: Schema.DateTimeUtcFromString,
   providerRef: Schema.optionalKey(Schema.String),

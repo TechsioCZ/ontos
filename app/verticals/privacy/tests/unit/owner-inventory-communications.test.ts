@@ -320,8 +320,10 @@ describe('Privacy owner inventory with Communications coverage', () => {
         const disclosure = {
           attemptRef: 'communications.core.attempt:a1',
           certainty: 'POSSIBLE' as const,
+          dataCategoryRefs: ['fixture:contact'],
           dataKinds: ['RECIPIENT_ENDPOINT' as const],
           intentRef: 'communications.core.intent:i1',
+          legalEntityId: '40000000-0000-4000-8000-000000000001',
           preparedAt: DateTime.makeUnsafe('2026-11-01T00:00:00.000Z'),
         };
         const copy = {
