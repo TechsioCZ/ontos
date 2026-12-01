@@ -17,9 +17,10 @@ import { VerificationReplayUnavailable } from './verification-replay-unavailable
  * or issue a second link on mere uncertainty or because the deployment's route changed.
  *
  * An operation is a Communications one when its pin says so or Auth holds its deterministic issuance. Any other operation
- * (pinned `DIRECT`, or from before the pin with no issuance, so no Communication Request was ever committed for it) is sent
- * again directly as before, only while the deployment is still on `DIRECT`; otherwise nothing is sent
- * (`PREVIOUS_ROUTE_DIFFERS`).
+ * (pinned `DIRECT`, or from before the pin with no issuance, so no Communication Request was ever committed for it) is
+ * answered only while the deployment is still on `DIRECT`; otherwise nothing is sent (`PREVIOUS_ROUTE_DIFFERS`). On
+ * `DIRECT` it is sent only while the account's record proves that no verification e-mail ever left; while one may have
+ * left the outcome is unknown and stays unknown (`PREVIOUS_OUTCOME_UNKNOWN`, #1616); a verified account needs none.
  *
  * A Communications operation causes ONE verification issuance; the issuance has its own identity, derived from the invocation
  * under a fixed namespace, so a replay of the same invocation names the SAME issuance and therefore the same Communication
@@ -38,10 +39,30 @@ import { VerificationReplayUnavailable } from './verification-replay-unavailable
  * - STOPPED: Communications decided no message leaves; the replay does not repair it by issuing another one;
  * - the outcome cannot be established: nothing is sent either.
  *
- * Only Auth itself issues a new issuance (a user-initiated resend through the provider), never a replay.
+ * Only Auth itself issues a new issuance (a user-initiated resend through the provider), never a replay. The enrollment
+ * continuation asks this same rule before it sends, and sends only on `ISSUE`.
  */
 export const VerificationReplayDecisionSchema = Schema.Literals(['ISSUE', 'NO_NEW_ISSUANCE']);
 export type VerificationReplayDecision = typeof VerificationReplayDecisionSchema.Type;
+
+/** What Auth's own account row proves about the verification e-mails of the account. */
+export const VerificationSubmissionRecordSchema = Schema.Literals([
+  'NEVER_SUBMITTED',
+  'POSSIBLY_SUBMITTED',
+  'VERIFIED',
+]);
+export type VerificationSubmissionRecord = typeof VerificationSubmissionRecordSchema.Type;
+
+export const verificationSubmissionRecordOf = (account: {
+  readonly emailVerified: boolean;
+  readonly possibleSubmissions: number | null;
+}): VerificationSubmissionRecord => {
+  if (account.emailVerified) {
+    return 'VERIFIED';
+  }
+  // no record at all proves nothing
+  return account.possibleSubmissions === 0 ? 'NEVER_SUBMITTED' : 'POSSIBLY_SUBMITTED';
+};
 
 export interface VerificationReplayService {
   /**
@@ -56,17 +77,11 @@ export interface VerificationReplayService {
     readonly pinnedRoute: Option.Option<PortalAuthEmailRoute>;
     readonly providerSubjectId: string;
     readonly replay: boolean;
+    /** Read from the account of a replayed operation; only a direct operation is decided by it. */
+    readonly submissionRecord: VerificationSubmissionRecord;
   }) => Effect.Effect<VerificationReplayDecision, VerificationReplayUnavailable>;
   /** Drops the reservation once the provider call is over, so a later issuance of the same subject (a user-initiated resend) can never borrow it. */
   readonly release: (input: { readonly providerSubjectId: string }) => Effect.Effect<void>;
-  /**
-   * Fails unless the deployment is on the route the operation started on: its pin, or else `COMMUNICATIONS` when Auth holds
-   * its deterministic issuance and `DIRECT` when it holds none. The enrollment continuation asks this before it sends.
-   */
-  readonly requireOriginalRoute: (input: {
-    readonly ownerInvocationId: string;
-    readonly pinnedRoute: Option.Option<PortalAuthEmailRoute>;
-  }) => Effect.Effect<void, VerificationReplayUnavailable>;
 }
 
 export class CommercePortalAuthVerificationReplay extends Context.Service<
@@ -126,20 +141,8 @@ export const makeVerificationReplay = Effect.fn('CommercePortalAuthVerificationR
     );
     const heldIssuanceOf = (issuanceRef: PortalAuthIssuanceRef) =>
       handoff.issuanceOf(issuanceRef).pipe(Effect.mapError(unavailable));
-    const requireOriginalRoute: VerificationReplayService['requireOriginalRoute'] = Effect.fn(
-      'CommercePortalAuthVerificationReplay.requireOriginalRoute',
-    )(function* originalRoute({ ownerInvocationId, pinnedRoute }) {
-      const route = yield* currentRoute;
-      const started = Option.isSome(pinnedRoute)
-        ? pinnedRoute.value
-        : yield* issuanceRefOf(ownerInvocationId).pipe(
-            Effect.flatMap(heldIssuanceOf),
-            Effect.map((held) => (Option.isSome(held) ? ('COMMUNICATIONS' as const) : ('DIRECT' as const))),
-          );
-      return yield* started === route ? Effect.void : Effect.fail(routeDiffers());
-    });
     const begin: VerificationReplayService['begin'] = Effect.fn('CommercePortalAuthVerificationReplay.begin')(
-      function* beginIssuance({ ownerInvocationId, pinnedRoute, providerSubjectId, replay }) {
+      function* beginIssuance({ ownerInvocationId, pinnedRoute, providerSubjectId, replay, submissionRecord }) {
         const route = yield* currentRoute;
         const operation = { ownerInvocationId, providerSubjectId };
         if (!replay) {
@@ -149,8 +152,14 @@ export const makeVerificationReplay = Effect.fn('CommercePortalAuthVerificationR
         const held = yield* heldIssuanceOf(issuanceRef);
         const pinnedToCommunications = Option.contains(pinnedRoute, 'COMMUNICATIONS');
         if (Option.isNone(held) && !pinnedToCommunications) {
-          // never a Communications operation: the direct send of an enrollment replay, only while the deployment is direct
-          return route === 'DIRECT' ? yield* issueOn(route, operation) : yield* routeDiffers();
+          // never a Communications operation: answered only while the deployment is direct
+          if (route !== 'DIRECT') {
+            return yield* routeDiffers();
+          }
+          if (submissionRecord === 'POSSIBLY_SUBMITTED') {
+            return yield* new VerificationReplayUnavailable({ reason: 'PREVIOUS_OUTCOME_UNKNOWN' });
+          }
+          return submissionRecord === 'VERIFIED' ? NO_NEW_ISSUANCE : yield* issueOn(route, operation);
         }
         const outcome = yield* outcomes.outcomeOf({ flow: VERIFY_EMAIL, issuanceRef });
         if (outcome === 'NOT_SUBMITTED') {
@@ -176,7 +185,7 @@ export const makeVerificationReplay = Effect.fn('CommercePortalAuthVerificationR
     );
     const release: VerificationReplayService['release'] = ({ providerSubjectId }) =>
       handoff.takeReservation(VERIFY_EMAIL, providerSubjectId).pipe(Effect.asVoid);
-    return { begin, release, requireOriginalRoute } satisfies VerificationReplayService;
+    return { begin, release } satisfies VerificationReplayService;
   },
 );
 

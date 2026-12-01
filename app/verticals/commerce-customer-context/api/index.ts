@@ -98,7 +98,6 @@ import {
   commercePortalAuthIssuedFactsLive,
   commercePortalAuthNoRealmIssuanceStateLive,
   routeGuardedEmailDeliveryLive,
-  routePinnedAccountCreationReconciliationLive,
 } from './portal-auth/provider/email-routes.ts';
 import { CommercePortalAuthOtpChallengeKeyReaderLive } from './portal-auth/provider/otp-challenge-key.ts';
 import { communicationOutcomeReaderLayer } from '../src/portal-auth/communications/communication-outcome-feed-reader.ts';
@@ -622,21 +621,18 @@ const commerceEnrollmentOwnerTransactionRunnerProductionLive = CommerceEnrollmen
 const commercePortalAuthAccountLookupRealmLive = CommercePortalAuthAccountLookupLive.pipe(
   Layer.provide(CommercePortalAuthDatabaseLive),
 );
-const commercePortalAuthAccountCreationReconciliationRealmLive = routePinnedAccountCreationReconciliationLive.pipe(
-  Layer.provide(
-    CommercePortalAuthAccountCreationReconciliationLive.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          CommercePortalAuthDatabaseLive,
-          CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(commercePortalAuthProviderRealmLive)),
-        ),
+const commercePortalAuthAccountCreationReconciliationRealmLive =
+  CommercePortalAuthAccountCreationReconciliationLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        CommercePortalAuthDatabaseLive,
+        CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(commercePortalAuthProviderRealmLive)),
       ),
     ),
-  ),
-  // the replay rule of the realm's own route, and the account directory the pin is read from
-  Layer.provide(Layer.merge(commercePortalAuthAccountLookupRealmLive, commercePortalAuthProviderRealmLive)),
-  Layer.provide(Layer.mergeAll(CommercePortalAuthConfigLive, ResendEmailDeliveryConfigLive)),
-);
+    // the replay rule of the realm's own route, and the account directory the pin and the send record are read from
+    Layer.provide(Layer.merge(commercePortalAuthAccountLookupRealmLive, commercePortalAuthProviderRealmLive)),
+    Layer.provide(Layer.mergeAll(CommercePortalAuthConfigLive, ResendEmailDeliveryConfigLive)),
+  );
 /**
  * The private provider account-creation capability the enrollment start route dispatches through.
  * It is a two-party operation and both parties are separate visible requirements here: the owner
@@ -1021,6 +1017,7 @@ const commercePortalAuthAccountLookupUnavailableLive = Layer.succeed(CommercePor
   existsByEmail: commercePortalAuthAccountDirectoryUnavailable,
   existsByProviderSubject: commercePortalAuthAccountDirectoryUnavailable,
   subjectForOwnerInvocation: commercePortalAuthAccountDirectoryUnavailable,
+  verificationRecordOfSubject: commercePortalAuthAccountDirectoryUnavailable,
 });
 const deploymentEnrollmentAccountLookupLive = Layer.unwrap(
   portalAuthRealmConfigured.pipe(

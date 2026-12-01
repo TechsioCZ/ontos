@@ -64,9 +64,9 @@ import {
   verificationReplayLayer,
 } from '../../src/portal-auth/communications/verification-replay.ts';
 import { EmailDeliveryService } from '@app/email-delivery/server';
+import type { EmailDeliveryError } from '@app/email-delivery/server';
 import { commercePortalAuthEmailRouteOf } from '../../api/index.ts';
 import { CommercePortalAuthAccountCreationReconciliationService } from '../../api/portal-auth/provider/account-creation-reconciliation-service.ts';
-import { routePinnedAccountCreationReconciliationLive } from '../../api/portal-auth/provider/email-routes.ts';
 import { CommercePortalAuthAccountCreationReconciliationLive } from '../../src/portal-auth/persistence/portal-auth-account-creation-reconciliation.ts';
 import {
   CommercePortalAuthEmailRoute,
@@ -487,26 +487,48 @@ export interface EnrollmentGatewayOptions {
 }
 
 /** The enrollment account-creation gateway over the realm with the given verification replay rule. */
-const makeGatewayOverReplay = Effect.fn('PortalAuthCommunicationsRealm.gatewayOverReplay')(function* makeGatewayOver(
-  realm: PostgresRealm,
-  replay: Layer.Layer<CommercePortalAuthVerificationReplay>,
-) {
-  const lookupLive = CommercePortalAuthAccountLookupLive.pipe(
-    Layer.provide(Layer.succeed(CommercePortalAuthDatabase, realm.database)),
-  );
-  const gatewayLive = CommercePortalAuthAccountCreationGatewayLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        CommercePortalAuthAccountCreationProviderLive.pipe(
-          Layer.provide(Layer.succeed(CommercePortalAuthInstance, realm.auth)),
+export const makeGatewayOverReplay = Effect.fn('PortalAuthCommunicationsRealm.gatewayOverReplay')(
+  function* makeGatewayOver(realm: PostgresRealm, replay: Layer.Layer<CommercePortalAuthVerificationReplay>) {
+    const lookupLive = CommercePortalAuthAccountLookupLive.pipe(
+      Layer.provide(Layer.succeed(CommercePortalAuthDatabase, realm.database)),
+    );
+    const gatewayLive = CommercePortalAuthAccountCreationGatewayLive.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          CommercePortalAuthAccountCreationProviderLive.pipe(
+            Layer.provide(Layer.succeed(CommercePortalAuthInstance, realm.auth)),
+          ),
+          lookupLive,
+          replay,
         ),
-        lookupLive,
-        replay,
       ),
-    ),
-  );
-  return yield* CommercePortalAuthAccountCreationGatewayService.pipe(Effect.provide(gatewayLive));
-});
+    );
+    return yield* CommercePortalAuthAccountCreationGatewayService.pipe(Effect.provide(gatewayLive));
+  },
+);
+
+/** The enrollment continuation's reconciliation of one operation, as `api/index.ts` composes it over the realm and its replay rule. */
+export const makeEnrollmentContinuation = Effect.fn('PortalAuthCommunicationsRealm.continuation')(
+  function* continuationOf(realm: PostgresRealm, replay: Layer.Layer<CommercePortalAuthVerificationReplay>) {
+    const built = yield* Layer.build(
+      CommercePortalAuthAccountCreationReconciliationLive.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(CommercePortalAuthDatabase, realm.database),
+            CommercePortalAuthAccountCreationProviderLive.pipe(
+              Layer.provide(Layer.succeed(CommercePortalAuthInstance, realm.auth)),
+            ),
+            CommercePortalAuthAccountLookupLive.pipe(
+              Layer.provide(Layer.succeed(CommercePortalAuthDatabase, realm.database)),
+            ),
+            replay,
+          ),
+        ),
+      ),
+    );
+    return Context.get(built, CommercePortalAuthAccountCreationReconciliationService).settleCreatedAccount;
+  },
+);
 
 /** The enrollment account-creation gateway over the realm, with the verification replay rule installed (or not). */
 export const makeEnrollmentGateway = Effect.fn('PortalAuthCommunicationsRealm.gateway')(function* makeGateway(
@@ -619,6 +641,8 @@ export const makeRoutedRealm = Effect.fn('PortalAuthCommunicationsRealm.routed')
   readonly caseName: string;
   readonly declaration: PortalAuthEmailRouteDeclaration;
   readonly tenantId: string;
+  /** What the LABELLED transport double answers after counting a hand-over; it accepts when absent. */
+  readonly transport?: (() => Option.Option<EmailDeliveryError>) | undefined;
 }) {
   const configuration = yield* realmConfiguration;
   const storage = yield* acquireOutlivingCleanup(
@@ -641,7 +665,16 @@ export const makeRoutedRealm = Effect.fn('PortalAuthCommunicationsRealm.routed')
           Layer.succeed(CommercePortalAuthConfig, configuration),
           Layer.succeed(EmailDeliveryService, {
             send: () =>
-              Ref.update(sent, (count) => count + 1).pipe(Effect.as({ accepted: true as const, id: 'fictional-id' })),
+              Ref.update(sent, (count) => count + 1).pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    Option.match(options.transport?.() ?? Option.none(), {
+                      onNone: () => Effect.succeed({ accepted: true as const, id: 'fictional-id' }),
+                      onSome: (failure) => Effect.fail(failure),
+                    }),
+                  ),
+                ),
+              ),
           }),
           commercePortalAuthPlatformCryptoLive,
           NodeCrypto.layer,
@@ -671,35 +704,13 @@ export const makeRoutedRealm = Effect.fn('PortalAuthCommunicationsRealm.routed')
     Layer.succeed(CommercePortalAuthVerificationReplay, Context.get(route, CommercePortalAuthVerificationReplay)),
   );
   yield* Effect.addFinalizer(() => removeOutboxOf(realm, options.tenantId));
-  // the enrollment continuation's own send, as `api/index.ts` composes it over this realm and its route
-  const reconciliation = yield* Layer.build(
-    routePinnedAccountCreationReconciliationLive.pipe(
-      Layer.provide(
-        CommercePortalAuthAccountCreationReconciliationLive.pipe(
-          Layer.provide(
-            Layer.merge(
-              Layer.succeed(CommercePortalAuthDatabase, realm.database),
-              CommercePortalAuthAccountCreationProviderLive.pipe(
-                Layer.provide(Layer.succeed(CommercePortalAuthInstance, realm.auth)),
-              ),
-            ),
-          ),
-        ),
-      ),
-      Layer.provide(
-        Layer.merge(
-          CommercePortalAuthAccountLookupLive.pipe(
-            Layer.provide(Layer.succeed(CommercePortalAuthDatabase, realm.database)),
-          ),
-          Layer.succeed(CommercePortalAuthVerificationReplay, Context.get(route, CommercePortalAuthVerificationReplay)),
-        ),
-      ),
-    ),
+  const continuation = yield* makeEnrollmentContinuation(
+    realm,
+    Layer.succeed(CommercePortalAuthVerificationReplay, Context.get(route, CommercePortalAuthVerificationReplay)),
   );
   return {
-    /** The enrollment continuation's reconciliation of one operation, which sends a verification e-mail. */
-    continuation: Context.get(reconciliation, CommercePortalAuthAccountCreationReconciliationService)
-      .reissueVerificationEmail,
+    /** The enrollment continuation's reconciliation of one operation. */
+    continuation,
     /** What Auth committed for one account: its pin, its issuances and the requests of its outbox. */
     committedFor: (providerSubjectId: string) =>
       Effect.all(

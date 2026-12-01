@@ -530,13 +530,14 @@ describe('Verification e-mail: real Auth source -> public Action -> durable deci
   );
 
   it.live(
-    '[regression] a deployment WITHOUT Communications keeps the direct behaviour: a replay reissues the link',
+    '[regression #1616] a deployment WITHOUT Communications sends no second link on a replay of the same invocation',
     () =>
-      Effect.gen(function* legacy() {
+      Effect.gen(function* direct() {
         const { create, realm } = yield* setup({ mode: 'B' }, { withReplay: false });
         yield* create();
-        yield* create();
-        expect(realm.issued.verification).toHaveLength(2);
+        // the first link may have left, so the replay stays unavailable instead of sending another
+        yield* Effect.flip(create());
+        expect(realm.issued.verification).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 });

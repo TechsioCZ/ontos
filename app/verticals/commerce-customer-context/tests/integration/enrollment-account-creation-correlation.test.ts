@@ -43,6 +43,8 @@ import type {
 import { providerObservationFor } from '../../src/enrollment/orchestration/owner-transition-composition.ts';
 import { commerceEnrollmentPortalAuthOwnerReconciliationForLookup } from '../../src/enrollment/orchestration/provider-owner-effect.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
+import { makeCommercePortalAuthEmailDelivery } from '../../api/portal-auth/provider/recovery/email-delivery.ts';
+import { CommercePortalAuthRecoveryStoreLive } from '../../src/portal-auth/persistence/portal-auth-recovery-store.ts';
 import { CommercePortalAuthCommunicationOutcomeReader } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
 import type { PortalAuthSourceOutcome } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
 import { verificationReplayLayer } from '../../src/portal-auth/communications/verification-replay.ts';
@@ -310,25 +312,35 @@ const makeVerificationSendFixture = Effect.fn('CommerceEnrollmentAccountCorrelat
     const database = yield* acquireOutlivingCleanup(makeCommercePortalAuthDatabase(configuration));
     const sends = { count: 0 };
     const deliveredTokens: string[] = [];
+    // behind the ledger registration and its send record, exactly where the deployment installs a delivery
+    const emailDelivery = yield* makeCommercePortalAuthEmailDelivery({
+      sendOTP: () => Promise.resolve(),
+      sendResetPassword: () => Promise.resolve(),
+      sendVerificationEmail: ({ token }) => {
+        sends.count += 1;
+        // The first send fails after Better Auth has already committed the user row. Creation awaits this call directly
+        // (`sendOnSignUp` is off), so this failure must surface as the creation's own outcome rather than being swallowed.
+        if (options.failFirstSend && sends.count === 1) {
+          return Promise.reject(new Error('simulated transactional email outage'));
+        }
+        deliveredTokens.push(token);
+        return Promise.resolve();
+      },
+    }).pipe(
+      Effect.provide(
+        CommercePortalAuthRecoveryStoreLive.pipe(
+          Layer.provide(
+            Layer.merge(Layer.succeed(CommercePortalAuthDatabase, database), commercePortalAuthPlatformCryptoLive),
+          ),
+        ),
+      ),
+    );
     const auth = yield* makeCommercePortalAuth({
       configuration,
       // the route the enrollment account is pinned to, which its replay must keep (#1681)
       currentEmailRoute: Effect.succeed(options.replay ? ('COMMUNICATIONS' as const) : ('DIRECT' as const)),
       databaseAdapter: database.adapter,
-      emailDelivery: {
-        sendOTP: () => Promise.resolve(),
-        sendResetPassword: () => Promise.resolve(),
-        sendVerificationEmail: ({ token }) => {
-          sends.count += 1;
-          // The first send fails after Better Auth has already committed the user row. Creation awaits this call directly
-          // (`sendOnSignUp` is off), so this failure must surface as the creation's own outcome rather than being swallowed.
-          if (options.failFirstSend && sends.count === 1) {
-            return Promise.reject(new Error('simulated transactional email outage'));
-          }
-          deliveredTokens.push(token);
-          return Promise.resolve();
-        },
-      },
+      emailDelivery,
     });
     const outcome: ScriptedOutcomeCell = { current: 'NOT_SUBMITTED' };
     const outcomeReader = Layer.succeed(CommercePortalAuthCommunicationOutcomeReader, {
@@ -411,17 +423,16 @@ const spendVerificationLink = Effect.fn('CommerceEnrollmentAccountCorrelation.sp
 );
 
 /**
- * LEGACY DIRECT DELIVERY (a deployment that has NOT moved the verification e-mail onto Communications). The first send is simulated
- * as failing after the user row committed. Creation awaits that send, so the outcome is unavailable rather than CREATED, and the
- * retry converges on the already-committed account and reissues it: nothing else records what the earlier send did, so a reissue
- * is the only way such a deployment can complete. The reissued token is proven usable by spending it through Better Auth's own
- * `/verify-email`. A deployment that adopts Communications changes exactly this behaviour: see the replay tests below (#1406).
+ * DIRECT DELIVERY (a deployment that has NOT moved the verification e-mail onto Communications). The first send fails after
+ * the user row committed, with nothing that proves it was never submitted. Creation awaits that send, so the outcome is
+ * unavailable rather than CREATED, and a retry sends no second message (#1616). The user's own request to Auth still
+ * delivers a link, proven usable by spending it through Better Auth's own `/verify-email`; the retry then converges.
  */
 it.live(
-  'legacy direct delivery: reports unavailable when the first send fails, then converges and reissues on retry',
+  'direct delivery: an unknown first send is not repeated by a retry, and the user’s own request still sends',
   () =>
     Effect.scoped(
-      Effect.gen(function* reportsUnavailableThenReissuesOnRetry() {
+      Effect.gen(function* reportsUnavailableWithoutResending() {
         const fixture = yield* makeVerificationSendFixture({ failFirstSend: true, replay: false });
 
         const firstFailure = yield* Effect.flip(fixture.attemptOnce());
@@ -436,27 +447,30 @@ it.live(
         const committedSubjectId =
           committedRow?.id ?? (yield* Effect.die('The user row did not commit before the send failed'));
 
+        const retryFailure = yield* Effect.flip(fixture.attemptOnce());
+        expect(Schema.is(CommercePortalAuthAccountCreationUnavailable)(retryFailure)).toBe(true);
+        expect(fixture.sends.count).toBe(1);
+
+        yield* Effect.promise(
+          async () =>
+            await fixture.auth.api.sendVerificationEmail({
+              body: { email: fixture.email },
+              headers: new Headers({ origin: ORIGIN }),
+            }),
+        );
+        expect(fixture.sends.count).toBe(2);
+        const token =
+          fixture.deliveredTokens.at(0) ?? (yield* Effect.die('The user request delivered no verification token'));
+        yield* spendVerificationLink(fixture, token);
+
         const retried = yield* fixture.attemptOnce();
         expect(retried.providerSubjectId).toBe(committedSubjectId);
         expect(fixture.sends.count).toBe(2);
-        expect(fixture.deliveredTokens).toHaveLength(1);
-        const token =
-          fixture.deliveredTokens.at(0) ?? (yield* Effect.die('The retry reissue delivered no verification token'));
-        const signedIn = yield* spendVerificationLink(fixture, token);
-        expect(signedIn.response.user.id).toBe(retried.providerSubjectId);
       }),
     ),
+  180_000,
 );
 
-/**
- * THE NEW TRUTH once the verification e-mail runs through Communications (#1406, AUTH-COM-09). A replay of the SAME owner invocation
- * correlates the previous issuance and its last outcome instead of issuing a fresh link:
- * - nothing was ever submitted for the issuance: the replay is the continuation and issues the link (the only usable one);
- * - the previous message is on its way, accepted, uncertain or continuing under the recovery rule of the SAME intent: the replay
- *   sends nothing and issues nothing, and still reports the committed subject;
- * - the previous message was stopped, or the outcome cannot be established: the replay sends nothing and the creation stays
- *   retryable, because only Auth itself ever issues a new link.
- */
 it.live(
   'with Communications: a replay of the same invocation correlates the previous issuance and sends nothing on uncertainty',
   () =>

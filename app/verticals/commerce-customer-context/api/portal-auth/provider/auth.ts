@@ -330,14 +330,26 @@ const userCreateBeforeEffect = Effect.fn('CommercePortalAuth.userCreateBeforeEff
   context: GenericEndpointContext | null,
   currentEmailRoute: CommercePortalAuthOptionsInput['currentEmailRoute'],
 ): Effect.fn.Return<
-  boolean | { readonly data: User & { readonly emailRoute?: string; readonly enrollmentOwnerInvocationId: string } },
+  | boolean
+  | {
+      readonly data: User & {
+        readonly emailRoute?: string;
+        readonly enrollmentOwnerInvocationId: string;
+        readonly verificationPossibleSubmissions: number;
+      };
+    },
   APIError
 > {
   const correlation = yield* accountCreationCorrelationOf(context);
   if (Option.isNone(correlation)) {
     return true;
   }
-  const enrolled = { ...newUser, enrollmentOwnerInvocationId: correlation.value.ownerInvocationId };
+  const enrolled = {
+    ...newUser,
+    enrollmentOwnerInvocationId: correlation.value.ownerInvocationId,
+    // nothing has been handed to the delivery for an account that is only being committed (#1616)
+    verificationPossibleSubmissions: 0,
+  };
   if (currentEmailRoute === undefined) {
     return { data: enrolled };
   }
@@ -624,6 +636,12 @@ const makeCommercePortalAuthOptionsWithAdapter = (
           required: false,
           returned: false,
           type: 'string',
+        },
+        verificationPossibleSubmissions: {
+          input: false,
+          required: false,
+          returned: false,
+          type: 'number',
         },
       },
       changeEmail: {

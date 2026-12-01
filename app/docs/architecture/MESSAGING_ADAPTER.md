@@ -37,9 +37,9 @@ Four things that must stay apart:
 | Stored intent and attempt | Communications (D21) | Message Intent, Delivery Attempt, provider observations: the only business history               |
 | Next attempt              | Communications (D21) | Recovery decides it from proven non-acceptance or proven non-submission. Never from an error tag |
 
-The last two rows hold for Communications messages only. The Auth direct sender stores no attempt, and
-an existing Auth flow sends again after an unknown outcome
-([open gap](#open-the-enrollment-continuation-sends-the-verification-e-mail-again)).
+The last two rows hold for Communications messages only. The Auth direct sender stores no attempt; an
+enrollment keeps only a count of verification e-mails that may have left, and sends nothing again while
+one may have ([enrollment](#the-enrollment-sends-no-second-verification-e-mail)).
 
 A second `send` with the same message is a second provider request. An idempotency key is forwarded
 when the caller supplies one and is not a send approval.
@@ -845,8 +845,8 @@ The demo turns every `EmailDeliveryUnavailable` into `RETRY` (`deliveryOutcomeOf
 `src/dispatcher/plan.ts`) and its ledger sends again for up to 24 hours. Its Cloudflare REST transport
 reports a 5xx that way, so a message accepted before the error could be sent twice. **That rule is not
 adopted.** Neither the transport nor an adapter decides a next attempt; for a Communications message,
-Communications does (#1403). **The property does not hold for every live send path**: see the open gap
-below.
+Communications does (#1403). The Portal Auth enrollment holds the same property for its verification
+e-mail: see below.
 
 | Communications handoff outcome                            | What it proves                | Next submission                                                       |
 | --------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------- |
@@ -915,58 +915,53 @@ What is not proven or not closed:
   call and its record is recovered only by the provider's own later evidence.
 - End-to-end acceptance and live provider evidence belong to #1612 (#1678 to #1682). Not run.
 
-### Open: the enrollment continuation sends the verification e-mail again
+### The enrollment sends no second verification e-mail
 
-**Not closed.** The existing Commerce Portal Auth enrollment continuation sends the verification e-mail
-again after an unknown outcome, so one account creation can reach the provider more than once. This is
-Auth behaviour that D22 did not change. Changing it needs the product owner's decision. Paths are under
+Product owner decision of 2026-12-01: after an unknown outcome the Portal Auth enrollment sends no
+verification e-mail again and issues no new link. The unknown outcome stays unknown. Paths are under
 `verticals/commerce-customer-context/`.
 
-1. Account creation commits the user row and then sends
-   (`api/portal-auth/provider/account-create.ts`). Any failed send, a 5xx, timeout or lost answer
-   included, ends the request as unavailable and no outcome is recorded.
-2. After the 30 second lease, the sweeper of the API host
-   (`src/workers/enrollment-continuation-sweeper.ts`) or a read of the Attempt
-   (`api/portal-auth/enrollment/http.ts`) resumes the Attempt.
-3. The resume reconciles `provider.account.create`
-   (`src/enrollment/continuation/enrollment-continuation.ts`,
-   `src/enrollment/orchestration/owner-effect-registry.ts` and
-   `owner-transition-composition.ts`), and
-   `src/portal-auth/persistence/portal-auth-account-creation-reconciliation.ts` calls the provider's
-   `sendVerificationEmail`. It does not read what the first send did. While the account is still
-   unverified, Better Auth sends: a second provider request, without an idempotency key.
+Two things run the enrollment again: the continuation (the sweeper of the API host or a read of the
+Attempt) and a repeated start of the same owner invocation. Both ask one replay rule
+(`src/portal-auth/communications/verification-replay.ts`) and send only when it answers that nothing
+ever left:
 
-- A provider that accepted the first message and answered 500 gets a second one. So does a host that
-  stopped after an accepted send and before the outcome was recorded.
-- A failed second send leaves the operation `INDETERMINATE` and due again. The sweeper stops after 8
-  sweeps of one Attempt revision (`SWEEP_BUDGET`); that budget does not limit resumes by a read.
-- The behaviour is locked by `tests/integration/enrollment-journeys-http.test.ts`, "reissues
-  verification through continuation before reconciling a committed account as successful": the first
-  answer is 503 and the continuation makes the second request.
-- On the direct route a repeated creation of the same owner invocation also sends again
-  (`verification-replay.ts`), locked by
-  `tests/integration/enrollment-account-creation-correlation.test.ts`, "legacy direct delivery".
-- On the Communications route, read from the code and not covered by a test: the reconciliation does
-  not ask the replay rule whether to issue, so the callback finds no reservation and commits a new
-  issuance with a new Communication Request, although the earlier one may be unknown.
-- Since #1681 the continuation sends only while the deployment is on the route its operation started
-  on, so a route switch is not a way to a second message
-  (`tests/integration/portal-auth-route-pinning.test.ts`). On that route it behaves as above.
+- **Direct route.** `commerce_auth."user".verification_possible_submissions` starts at 0 for an
+  enrollment account. The delivery wrapper (`api/portal-auth/provider/recovery/email-delivery.ts`) adds
+  one before it hands a verification e-mail to the delivery, and takes it back only for a failure that
+  proves nothing was submitted: transport `configuration` or an invalid message. Zero allows the send.
+  A larger count, or no count (accounts from before this record), sends nothing. An accepted message,
+  a timeout, a 5xx, a refusal and a process that stopped after the count all stay counted.
+- **Communications route.** The continuation sends only for an operation whose issuance Auth never
+  committed and for which Communications reads no request; the send is the one deterministic issuance
+  of that operation. The API composes no outcome Read, so there this cannot be proven and nothing is
+  sent.
+- **Verified address.** Nothing needs sending and the account reconciles.
+
+Otherwise the `provider.account.create` transition stays unresolved. It settles once the user verifies
+the address, with a message that did arrive or with a new one they ask Auth for: the realm's own
+`/send-verification-email` is unchanged and sends as often as Auth's limits allow. The sweeper stops
+after its budget (`SWEEP_BUDGET`); a later read of the Attempt resumes it. No operator action marks a
+message as not sent.
+
+Proof, with doubles for the transport and the Communications outcome Read:
+`tests/integration/portal-auth-verification-resend.test.ts`,
+`enrollment-journeys-http.test.ts`, `enrollment-account-creation-correlation.test.ts` and
+`portal-auth-route-pinning.test.ts`. No live provider evidence.
 
 ## Gaps and their owners
 
-| Gap                                                                                                                                                                                                                                                          | Issue                         |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
-| Core has no supported writer of an integration principal's workload binding: the relay and the Portal Auth relay cannot be enrolled in production                                                                                                            | Core owner                    |
-| An integration key cannot select a Legal Entity, so a company-scoped intent has no originator for its owner calls                                                                                                                                            | Product owner                 |
-| The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                                                                                                     | Product owner decision, #1605 |
-| Privacy has no confirmed controller, purpose, activity or legal basis value for any message type                                                                                                                                                             | Privacy owner                 |
-| No owner supplies a Processing Relationship, role holder or subprocessor of a provider account, so every external copy has an unresolved holder                                                                                                              | Privacy owner, #1670          |
-| A hashed provider reference cannot be used to look a message up, and Resend offers no lookup by key or tag                                                                                                                                                   | #1657                         |
-| Resend documents no account or team scope of an idempotency key                                                                                                                                                                                              | Provider evidence, not run    |
-| For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                            | none                          |
-| For a direct caller of the shared transport, a key or API key outside Latin-1 passes its checks: on Node no request is made and the outcome reads as unknown; on Workers the request is sent (the adapter refuses such a credential and builds an ASCII key) | none                          |
-| The public provider webhook has no ingress limit on rate, concurrency or body size before the framework buffers it                                                                                                                                           | Platform owner, #1651         |
-| Nothing obtains evidence about an unknown outcome (no provider lookup, and no endpoint registered at Resend), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                        | #1622, #1651                  |
-| The neutral message has no attachment field                                                                                                                                                                                                                  | #1668 (later)                 |
-| No end-to-end proof of the composed path, and no live provider evidence                                                                                                                                                                                      | #1678 to #1682                |
+| Gap                                                                                                                                                                                                                                                          | Issue                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
+| Core has no supported writer of an integration principal's workload binding: the relay and the Portal Auth relay cannot be enrolled in production                                                                                                            | Core owner                 |
+| An integration key cannot select a Legal Entity, so a company-scoped intent has no originator for its owner calls                                                                                                                                            | Product owner              |
+| Privacy has no confirmed controller, purpose, activity or legal basis value for any message type                                                                                                                                                             | Privacy owner              |
+| No owner supplies a Processing Relationship, role holder or subprocessor of a provider account, so every external copy has an unresolved holder                                                                                                              | Privacy owner, #1670       |
+| A hashed provider reference cannot be used to look a message up, and Resend offers no lookup by key or tag                                                                                                                                                   | #1657                      |
+| Resend documents no account or team scope of an idempotency key                                                                                                                                                                                              | Provider evidence, not run |
+| For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                            | none                       |
+| For a direct caller of the shared transport, a key or API key outside Latin-1 passes its checks: on Node no request is made and the outcome reads as unknown; on Workers the request is sent (the adapter refuses such a credential and builds an ASCII key) | none                       |
+| The public provider webhook has no ingress limit on rate, concurrency or body size before the framework buffers it                                                                                                                                           | Platform owner, #1651      |
+| Nothing obtains evidence about an unknown outcome (no provider lookup, and no endpoint registered at Resend), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                        | #1622, #1651               |
+| The neutral message has no attachment field                                                                                                                                                                                                                  | #1668 (later)              |
+| No end-to-end proof of the composed path, and no live provider evidence                                                                                                                                                                                      | #1678 to #1682             |

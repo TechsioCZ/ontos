@@ -135,8 +135,14 @@ const preparationAuthorityLive = Effect.fnUntraced(function* preparationAuthorit
   const realmLive = yield* configuredRealmLive();
   const accountCreationReconciliationLive = CommercePortalAuthAccountCreationReconciliationLive.pipe(
     Layer.provide(
-      Layer.mergeAll(databaseLive, CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(realmLive))),
+      Layer.mergeAll(
+        databaseLive,
+        accountLookupLive,
+        CommercePortalAuthAccountCreationProviderLive.pipe(Layer.provide(realmLive)),
+      ),
     ),
+    // the replay rule of the realm's own route, as `api/index.ts` composes it
+    Layer.provide(realmLive),
   );
   const subjectResolverLive = CommerceEnrollmentPreparationSubjectResolverLive.pipe(
     Layer.provide(Layer.mergeAll(transactionRunnerLive, coreIdentityLive, coreIdentityConfigurationLive)),

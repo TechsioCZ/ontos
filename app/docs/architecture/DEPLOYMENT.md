@@ -1026,7 +1026,9 @@ in the insert that creates the account. A replay or the enrollment continuation 
 nothing and reports the operation unavailable; return to the original route to continue it. An account
 from before this column counts as `COMMUNICATIONS` when Auth holds its issuance and as `DIRECT`
 otherwise. Password reset and one-time code are new user decisions each time and follow the current
-route.
+route. On its own route an enrollment sends no second verification e-mail while an earlier one may have
+left; it stays unresolved until the user verifies the address
+([the Messaging Adapter](./MESSAGING_ADAPTER.md#the-enrollment-sends-no-second-verification-e-mail)).
 
 **Before the deploy.** Create `COMMERCE_PORTAL_AUTH_EMAIL_ROUTE` explicitly in every environment,
 also where Communications is not used: set `DIRECT` there. A deployment that already names the relay
@@ -1036,8 +1038,9 @@ service variable (not a secret) that `commerce-customer-context`, `commerce-cust
 and `outbox-worker-host` reference as `${migrator_COMMERCE_PORTAL_AUTH_EMAIL_ROUTE}`; create it
 before the first deploy that carries the reference. This repository does not show what Zerops passes
 for a reference to a variable that does not exist, and any value other than blank, `DIRECT` or
-`COMMUNICATIONS` blocks Portal Auth e-mail and enrollment account creation. Apply the Auth migration
-that adds `email_route` before the new API starts.
+`COMMUNICATIONS` blocks Portal Auth e-mail and enrollment account creation. Apply the Auth migrations
+that add `email_route` and `verification_possible_submissions` before the new API starts. An account
+the previous release created has no count, so no enrollment verification e-mail is sent again for it.
 
 **Prove every Privacy key before the Portal Auth relay is switched on.** With `privacy.core` active,
 prove `privacy.core.pre-verification-subject-source` for the Portal Auth relay's integration principal,

@@ -216,6 +216,7 @@ describe('Portal Auth issuance states and the one-time code state (#1406)', () =
           pinnedRoute: Option.some('COMMUNICATIONS'),
           providerSubjectId: 'subject-1',
           replay: true,
+          submissionRecord: 'POSSIBLY_SUBMITTED',
         });
         const first = yield* begin;
         // the first creation held its issuance and submitted; the replays now race while the answer is lost

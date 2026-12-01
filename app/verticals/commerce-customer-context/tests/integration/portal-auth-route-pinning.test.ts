@@ -40,6 +40,7 @@ const refusalOf = <Value>(create: Effect.Effect<Value, unknown>) =>
 const NOT_ESTABLISHED = 'could not establish the previous verification message';
 const OTHER_ROUTE = 'started on another e-mail route';
 const NO_ROUTE = 'cannot send while the e-mail route is not determined';
+const OUTCOME_UNKNOWN = 'does not know what happened to the earlier verification email';
 
 const deployment = (tenantId: string) => (declaration: Parameters<typeof makeRoutedRealm>[0]['declaration']) =>
   makeRoutedRealm({ caseName: `pin-${declaration.toLowerCase().replaceAll('_', '-')}`, declaration, tenantId });
@@ -92,10 +93,10 @@ describe('a COMMUNICATIONS operation stays one across every switch (#1681 AC-D1 
       const untouched = yield* communications.committedFor(providerSubjectId);
       expect([untouched.issuances, untouched.requests, yield* communications.sent]).toEqual([[], [], 0]);
 
-      // back on DIRECT the replay behaves as a direct one always did: the link is issued again
+      // back on DIRECT the earlier message may have left, so the replay sends no second one (#1616)
       const restored = yield* deploy('DIRECT');
-      yield* restored.gateway.create(enrollment);
-      expect(yield* restored.sent).toBe(1);
+      expect(yield* refusalOf(restored.gateway.create(enrollment))).toContain(OUTCOME_UNKNOWN);
+      expect(yield* restored.sent).toBe(0);
       expect((yield* restored.committedFor(providerSubjectId)).requests).toEqual([]);
     }).pipe(Effect.scoped),
   );
@@ -108,15 +109,16 @@ describe('a COMMUNICATIONS operation stays one across every switch (#1681 AC-D1 
       const { providerSubjectId } = yield* direct.gateway.create(enrollment);
       yield* direct.realm.database.executor
         .update(user)
-        .set({ emailRoute: null })
+        .set({ emailRoute: null, verificationPossibleSubmissions: null })
         .where(eq(user.id, providerSubjectId));
 
       const communications = yield* deploy('COMMUNICATIONS');
       expect(yield* refusalOf(communications.gateway.create(enrollment))).toContain(OTHER_ROUTE);
       expect((yield* communications.committedFor(providerSubjectId)).requests).toEqual([]);
 
-      yield* direct.gateway.create(enrollment);
-      expect(yield* direct.sent).toBe(2);
+      // nothing records what became of its message, so it is not sent again either (#1616)
+      expect(yield* refusalOf(direct.gateway.create(enrollment))).toContain(OUTCOME_UNKNOWN);
+      expect(yield* direct.sent).toBe(1);
     }).pipe(Effect.scoped),
   );
 });
@@ -131,16 +133,19 @@ describe('the enrollment continuation sends only on the route its operation star
       const committed = yield* communications.committedFor(providerSubjectId);
       const operation = { ownerInvocationId: enrollment.ownerInvocationId };
 
-      for (const declaration of ['DIRECT', 'ROUTE_NOT_DECLARED'] as const) {
+      for (const [declaration, refusal] of [
+        ['DIRECT', 'earlier verification message is unresolved'],
+        ['ROUTE_NOT_DECLARED', 'does not send on another e-mail route'],
+      ] as const) {
         const switched = yield* deploy(declaration);
-        expect(yield* refusalOf(switched.continuation(operation))).toContain('does not send on another e-mail route');
+        expect(yield* refusalOf(switched.continuation(operation))).toContain(refusal);
         expect(yield* switched.sent).toBe(0);
         expect(yield* switched.committedFor(providerSubjectId)).toEqual(committed);
       }
     }).pipe(Effect.scoped),
   );
 
-  it.live('a direct operation is not moved to Communications, and on DIRECT continues as before', () =>
+  it.live('a direct operation is not moved to Communications, and on DIRECT is not sent twice', () =>
     Effect.gen(function* directContinuation() {
       const deploy = deployment(randomUUID());
       const direct = yield* deploy('DIRECT');
@@ -153,9 +158,9 @@ describe('the enrollment continuation sends only on the route its operation star
       const untouched = yield* communications.committedFor(providerSubjectId);
       expect([untouched.issuances, untouched.requests, yield* communications.sent]).toEqual([[], [], 0]);
 
-      // unchanged on its own route: the continuation sends the verification e-mail again (owner decision pending)
-      yield* direct.continuation(operation);
-      expect(yield* direct.sent).toBe(2);
+      // on its own route the earlier message may have left, so the continuation sends no second one (#1616)
+      expect(yield* refusalOf(direct.continuation(operation))).toContain('earlier verification message is unresolved');
+      expect(yield* direct.sent).toBe(1);
     }).pipe(Effect.scoped),
   );
 });

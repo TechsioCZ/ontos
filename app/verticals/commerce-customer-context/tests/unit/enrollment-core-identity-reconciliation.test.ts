@@ -213,9 +213,10 @@ const registryLive = (bindingStatus: 'active' | 'pending') =>
           existsByEmail: unreachable('existsByEmail'),
           existsByProviderSubject: unreachable('existsByProviderSubject'),
           subjectForOwnerInvocation: unreachable('subjectForOwnerInvocation'),
+          verificationRecordOfSubject: unreachable('verificationRecordOfSubject'),
         }),
         Layer.succeed(CommercePortalAuthAccountCreationReconciliationService, {
-          reissueVerificationEmail: unreachable('reissueVerificationEmail'),
+          settleCreatedAccount: unreachable('settleCreatedAccount'),
         }),
         nodeCryptoLayer,
       ),

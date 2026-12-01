@@ -1,0 +1,1 @@
+ALTER TABLE "commerce_auth"."user" ADD COLUMN "verification_possible_submissions" integer;

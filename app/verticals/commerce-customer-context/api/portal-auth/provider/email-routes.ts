@@ -1,5 +1,5 @@
 import { EmailDeliveryService, EmailDeliveryUnavailable } from '@app/email-delivery/server';
-import { Effect, Layer, Option } from 'effect';
+import { Effect, Layer } from 'effect';
 
 import { CommercePortalAuthEmailRoute } from '../../../src/portal-auth/communications/email-route.ts';
 import { PortalAuthIssuanceStateUnavailable } from '../../../src/portal-auth/communications/issuance-state-unavailable.ts';
@@ -8,13 +8,7 @@ import {
   CommercePortalAuthProtectedHandoff,
   protectedHandoffLayerOverProbe,
 } from '../../../src/portal-auth/communications/protected-handoff.ts';
-import {
-  CommercePortalAuthVerificationReplay,
-  verificationReplayLayer,
-} from '../../../src/portal-auth/communications/verification-replay.ts';
-import { CommercePortalAuthAccountCreationReconciliationService } from './account-creation-reconciliation-service.ts';
-import { CommercePortalAuthAccountCreationUnavailable } from './account-creation-unavailable.ts';
-import { CommercePortalAuthAccountLookupService } from './account-lookup-service.ts';
+import { verificationReplayLayer } from '../../../src/portal-auth/communications/verification-replay.ts';
 import { CommercePortalAuthCommunicationsEmailLive } from './communications-email-delivery.ts';
 import { ledgerProbeOver } from './communications-ledger-probe.ts';
 import { CommercePortalAuthRecoveryStoreService } from './recovery/store-service.ts';
@@ -74,40 +68,6 @@ export const routeGuardedEmailDeliveryLive = Layer.effect(
       Effect.filterOrFail((route) => route === 'DIRECT', blocked),
     );
     return { send: (message) => onlyDirect.pipe(Effect.andThen(delivery.send(message))) };
-  }),
-);
-
-/**
- * The enrollment continuation's own verification send, held to the route its operation started on (#1681): it is asked of the
- * replay rule first, and a route that differs or cannot be told leaves the operation unavailable, with nothing sent. On the
- * original route the continuation behaves exactly as without this.
- */
-export const routePinnedAccountCreationReconciliationLive = Layer.effect(
-  CommercePortalAuthAccountCreationReconciliationService,
-  Effect.gen(function* makeRoutePinnedReconciliation() {
-    const reconciliation = yield* CommercePortalAuthAccountCreationReconciliationService;
-    const lookup = yield* CommercePortalAuthAccountLookupService;
-    const replay = yield* CommercePortalAuthVerificationReplay;
-    const reissueVerificationEmail = Effect.fn('CommercePortalAuth.reissueOnOriginalRoute')(function* reissue(input: {
-      readonly ownerInvocationId: string;
-    }) {
-      const subject = yield* lookup.subjectForOwnerInvocation(input);
-      if (Option.isSome(subject)) {
-        const pinnedRoute = yield* lookup.emailRouteOfSubject({ providerSubjectId: subject.value });
-        yield* replay.requireOriginalRoute({ ownerInvocationId: input.ownerInvocationId, pinnedRoute }).pipe(
-          Effect.mapError((cause) =>
-            withSafeCause(
-              new CommercePortalAuthAccountCreationUnavailable({
-                reason: 'Commerce portal account reconciliation does not send on another e-mail route',
-              }),
-              cause,
-            ),
-          ),
-        );
-      }
-      return yield* reconciliation.reissueVerificationEmail(input);
-    });
-    return { reissueVerificationEmail };
   }),
 );
 

@@ -52,6 +52,8 @@ const replayUnavailableReason = {
     'Commerce portal account creation found the previous verification link expired before it could be sent and does not reissue it',
   PREVIOUS_ISSUANCE_STOPPED:
     'Commerce portal account creation found that no verification message will leave for the previous issuance and does not repair it',
+  PREVIOUS_OUTCOME_UNKNOWN:
+    'Commerce portal account creation does not know what happened to the earlier verification email and does not send another',
   PREVIOUS_ROUTE_DIFFERS:
     'Commerce portal account creation started on another e-mail route and does not send its verification on this one',
   ROUTE_UNDETERMINED: 'Commerce portal account creation cannot send while the e-mail route is not determined',
@@ -220,7 +222,7 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
     // REQUIRED, never optional (#1282): the one replay rule over the deployment's e-mail route and the route pinned on the
     // operation (#1681). A composition that installs none does not build, so a replay never falls open by an absent policy.
     const verificationReplay = yield* CommercePortalAuthVerificationReplay;
-    // Shared by the initial send and the correlated-replay reissue; only the failure reason differs.
+    // Shared by the initial send and a correlated replay; only the failure reason differs.
     const sendAccountVerificationEmail = (verificationEmail: string, reason: string) =>
       auth.api
         .sendVerificationEmail({ body: { email: verificationEmail } })
@@ -230,8 +232,9 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
     /**
      * The verification send of one enrollment operation. A replay of the SAME owner invocation stays on the route pinned on
      * its account. On Communications it names the SAME issuance: it correlates the previous issuance, its intent and its
-     * last outcome, and it sends or issues nothing on uncertainty (AUTH-COM-09). Only a replay with no previous submission
-     * issues the link, and only Auth itself ever issues a new one.
+     * last outcome, and it sends or issues nothing on uncertainty (AUTH-COM-09). On the direct route it sends nothing while
+     * an earlier message may have left (#1616). Only a replay with no previous submission issues the link, and only Auth
+     * itself ever issues a new one.
      */
     const issueVerificationEmail = (input: {
       readonly email: string;
@@ -240,6 +243,7 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
       readonly providerSubjectId: string;
       readonly reason: string;
       readonly replay: boolean;
+      readonly submissionRecord: Parameters<typeof verificationReplay.begin>[0]['submissionRecord'];
     }) =>
       verificationReplay
         .begin({
@@ -247,6 +251,7 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
           pinnedRoute: input.pinnedRoute,
           providerSubjectId: input.providerSubjectId,
           replay: input.replay,
+          submissionRecord: input.submissionRecord,
         })
         .pipe(
           Effect.mapError((cause) =>
@@ -283,18 +288,24 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
         ownerInvocationId: input.ownerInvocationId,
       });
       if (Option.isSome(correlatedSubject)) {
-        // The prior attempt's own send may never have run or may have failed after the user
-        // committed, and nothing else in this realm ever retries it. Reissuing here is what makes
-        // the retry actually able to sign in, not just able to report CREATED again; a reissue
-        // failure keeps the Attempt retryable instead of quietly completing without a usable link.
-        const pinnedRoute = yield* accountLookup.emailRouteOfSubject({ providerSubjectId: correlatedSubject.value });
+        // The prior attempt's own send may never have run after the user committed; the replay rule sends only when that
+        // is proven. Anything else keeps the Attempt retryable instead of quietly completing without a usable link.
+        const subject = { providerSubjectId: correlatedSubject.value };
+        const { pinnedRoute, submissionRecord } = yield* Effect.all(
+          {
+            pinnedRoute: accountLookup.emailRouteOfSubject(subject),
+            submissionRecord: accountLookup.verificationRecordOfSubject(subject),
+          },
+          { concurrency: 1 },
+        );
         yield* issueVerificationEmail({
           email: normalizedEmail,
           ownerInvocationId: input.ownerInvocationId,
           pinnedRoute,
           providerSubjectId: correlatedSubject.value,
-          reason: 'Commerce portal account creation could not reissue the verification email',
+          reason: 'Commerce portal account creation could not send the verification email',
           replay: true,
+          submissionRecord,
         });
         return { providerSubjectId: correlatedSubject.value };
       }
@@ -388,6 +399,7 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
         providerSubjectId,
         reason: 'Commerce portal account creation could not send the verification email',
         replay: false,
+        submissionRecord: 'NEVER_SUBMITTED',
       });
       // `response.token` is deliberately never read or copied into the result.
       return { providerSubjectId };

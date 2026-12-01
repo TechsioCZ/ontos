@@ -114,6 +114,7 @@ const replayOf = (options: {
         pinnedRoute: Option.fromNullishOr(options.pin),
         providerSubjectId: SUBJECT,
         replay: true,
+        submissionRecord: 'NEVER_SUBMITTED',
       })
       .pipe(Effect.match({ onFailure: ({ reason }) => reason, onSuccess: (value) => value }));
     const reserved = yield* store.takeReservation('verify-email', SUBJECT);

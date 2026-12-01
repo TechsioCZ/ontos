@@ -380,6 +380,21 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
       },
     );
 
+    const countVerificationSubmission = (providerSubjectId: string, change: 1 | -1) =>
+      database
+        .update(user)
+        // NULL + 1 stays NULL: an account with no record never gains one
+        .set({ verificationPossibleSubmissions: sql`${user.verificationPossibleSubmissions} + ${change}` })
+        .where(eq(user.id, providerSubjectId))
+        .pipe(
+          Effect.asVoid,
+          Effect.mapError((cause) => unavailable('verification-submission-record', cause)),
+        );
+    const recordVerificationSubmission: CommercePortalAuthRecoveryStore['recordVerificationSubmission'] = (input) =>
+      countVerificationSubmission(input.providerSubjectId, 1);
+    const withdrawVerificationSubmission: CommercePortalAuthRecoveryStore['withdrawVerificationSubmission'] = (input) =>
+      countVerificationSubmission(input.providerSubjectId, -1);
+
     const reserveEmailVerificationSubject = Effect.fn(
       'CommercePortalAuthRecoveryStore.reserveEmailVerificationSubject',
     )(function* reserveEmailVerificationSubjectEffect(input: {
@@ -1294,10 +1309,12 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
       readOtpIssuanceState,
       readPasswordResetIssuanceState,
       recordRecoveryReconciliation,
+      recordVerificationSubmission,
       registerEmailVerificationToken,
       registerPasswordResetToken,
       releasePasswordResetLedger,
       reserveEmailVerificationSubject,
+      withdrawVerificationSubmission,
     };
   },
 );

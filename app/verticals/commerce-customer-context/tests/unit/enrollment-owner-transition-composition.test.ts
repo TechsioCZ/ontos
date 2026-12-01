@@ -68,6 +68,7 @@ const accountLookupNeverRead: CommercePortalAuthAccountLookup = {
   existsByProviderSubject: () =>
     Effect.fail(new CommercePortalAuthAccountCreationUnavailable({ reason: 'not part of this preparation' })),
   subjectForOwnerInvocation: () => Effect.succeedNone,
+  verificationRecordOfSubject: () => Effect.succeed('NEVER_SUBMITTED'),
 };
 
 const portFor = (attemptFailure: CommerceEnrollmentAttemptError) =>
@@ -78,7 +79,7 @@ const portFor = (attemptFailure: CommerceEnrollmentAttemptError) =>
     }),
     Effect.provideService(CommercePortalAuthAccountLookupService, accountLookupNeverRead),
     Effect.provideService(CommercePortalAuthAccountCreationReconciliationService, {
-      reissueVerificationEmail: () => Effect.succeedNone,
+      settleCreatedAccount: () => Effect.succeedNone,
     }),
   );
 
@@ -133,7 +134,7 @@ it.effect('opens exactly one owner transaction for the claim phase and never rea
       }),
       Effect.provideService(CommercePortalAuthAccountLookupService, accountLookupNeverRead),
       Effect.provideService(CommercePortalAuthAccountCreationReconciliationService, {
-        reissueVerificationEmail: () => Effect.succeedNone,
+        settleCreatedAccount: () => Effect.succeedNone,
       }),
     );
     yield* port.prepare(claimBinding);

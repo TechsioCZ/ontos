@@ -121,9 +121,10 @@ const registryLive = CommerceEnrollmentOwnerEffectRegistryLive.pipe(
         existsByEmail: unreachable('existsByEmail'),
         existsByProviderSubject: unreachable('existsByProviderSubject'),
         subjectForOwnerInvocation: unreachable('subjectForOwnerInvocation'),
+        verificationRecordOfSubject: unreachable('verificationRecordOfSubject'),
       }),
       Layer.succeed(CommercePortalAuthAccountCreationReconciliationService, {
-        reissueVerificationEmail: unreachable('reissueVerificationEmail'),
+        settleCreatedAccount: unreachable('settleCreatedAccount'),
       }),
       nodeCryptoLayer,
     ),

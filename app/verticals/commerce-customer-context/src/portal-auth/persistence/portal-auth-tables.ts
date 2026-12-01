@@ -62,6 +62,12 @@ export const user = commercePortalAuthSchema.table(
     name: text('name').notNull(),
     twoFactorEnabled: boolean('two_factor_enabled').default(false),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    /**
+     * How many verification e-mails of this account may have left (#1616): counted before each hand-over to the delivery and
+     * taken back only when the delivery proves nothing was submitted. Zero proves that none ever left. NULL, the value of
+     * accounts outside enrollment and from before this record, proves nothing.
+     */
+    verificationPossibleSubmissions: integer('verification_possible_submissions'),
   },
   (table) => [
     // One governed invocation may create at most one account. The index is partial because every
