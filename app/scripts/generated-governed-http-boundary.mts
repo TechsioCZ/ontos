@@ -15,6 +15,7 @@ import type {
   Statement,
 } from 'oxc-parser';
 
+import { strictSuccessGroupReceiver } from './strict-success-parse-options.mts';
 import {
   DelimiterDepth,
   matchingDelimiter,
@@ -4447,7 +4448,11 @@ const httpContractEndpointExpression = (
   const escapedApiValue = escapeRegExp(apiValue);
   const expression = assignedExpression(source, new RegExp(`export const ${escapedApiValue}\\s*=\\s*`, 'u'));
   const groupExpression = addedContractMember(expression, 'HttpApi', apiValue);
-  const endpointExpression = addedContractMember(groupExpression, 'HttpApiGroup', group);
+  const nativeGroup =
+    groupExpression === undefined
+      ? undefined
+      : (strictSuccessGroupReceiver(source, groupExpression) ?? groupExpression);
+  const endpointExpression = addedContractMember(nativeGroup, 'HttpApiGroup', group);
   return isExecuteEndpoint(endpointExpression, endpointPath) ? endpointExpression : undefined;
 };
 

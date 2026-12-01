@@ -15,6 +15,7 @@ import type {
 import { LanguageVariant, SyntaxKind, createScanner } from 'tsrs/ast';
 
 import { DelimiterDepth, toCamelCase } from './boundary-source-structure.mts';
+import { withoutStrictGroupSuccessParseOptions } from './strict-success-parse-options.mts';
 
 const REGISTRATION_API_SLOT = [
   '// <generated-module-registration-apis>',
@@ -1012,16 +1013,28 @@ const hasInvocationClosure = (tokens: readonly GovernedClientToken[], start: num
     ),
   );
 
-/** Every governed client sends only its payload; contracts declare no empty header/path/query codecs. */
-const generatedInvocationPayloads: readonly (readonly ExpectedToken[])[] = ([false, true] as const).map(
+/** Empty optional header codecs leave authority with the existing governed transport. */
+const generatedInvocationPayloads: readonly (readonly ExpectedToken[])[] = ([false, true] as const).flatMap(
   (hasTrailingComma) =>
-    [
-      [SyntaxKind.OpenBraceToken],
-      [SyntaxKind.Identifier, 'payload'],
-      ...(hasTrailingComma ? ([[SyntaxKind.CommaToken]] as const) : []),
-      [SyntaxKind.CloseBraceToken],
-      [SyntaxKind.CloseParenToken],
-    ] satisfies readonly ExpectedToken[],
+    [false, true].map(
+      (hasEmptyHeaders) =>
+        [
+          [SyntaxKind.OpenBraceToken],
+          ...(hasEmptyHeaders
+            ? ([
+                [SyntaxKind.Identifier, 'headers'],
+                [SyntaxKind.ColonToken],
+                [SyntaxKind.OpenBraceToken],
+                [SyntaxKind.CloseBraceToken],
+                [SyntaxKind.CommaToken],
+              ] satisfies readonly ExpectedToken[])
+            : []),
+          [SyntaxKind.Identifier, 'payload'],
+          ...(hasTrailingComma ? ([[SyntaxKind.CommaToken]] as const) : []),
+          [SyntaxKind.CloseBraceToken],
+          [SyntaxKind.CloseParenToken],
+        ] satisfies readonly ExpectedToken[],
+    ),
 );
 
 const clientHelperShadowsImports = (
@@ -1793,7 +1806,7 @@ const exportedOperationsUseClientHelperAndGateway = (
 };
 
 export const generatedApiGroup = (source: string, ownerApiValue: string): string | undefined => {
-  const tokens = tokenizeGovernedClient(source);
+  const tokens = tokenizeGovernedClient(withoutStrictGroupSuccessParseOptions(source, ownerApiValue));
   const apiDeclaration = findTopLevelSequence(
     tokens,
     [
@@ -1880,7 +1893,7 @@ const hasGeneratedEndpointContract = (
   groupName: string,
   endpointPath: string,
 ): boolean => {
-  const tokens = tokenizeGovernedClient(source);
+  const tokens = tokenizeGovernedClient(withoutStrictGroupSuccessParseOptions(source, ownerApiValue));
   const declaration = findTopLevelSequence(
     tokens,
     [

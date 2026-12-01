@@ -57,21 +57,23 @@ export const CounterpartiesProviderInternalProblemSchema = makeProblemDetailsSch
 );
 
 export const CounterpartiesSearchApi = HttpApi.make('CounterpartiesSearchApi').add(
-  HttpApiGroup.make('counterpartiesSearch').add(
-    HttpApiEndpoint.post('execute', '/party.registry/search/counterparties', {
-      error: [
-        CounterpartiesProviderInvalidProblemSchema,
-        CounterpartiesProviderAuthenticationProblemSchema,
-        CounterpartiesProviderForbiddenProblemSchema,
-        CounterpartiesProviderNotFoundProblemSchema,
-        CounterpartiesProviderPolicyConflictProblemSchema,
-        CounterpartiesProviderPolicyProblemSchema,
-        CounterpartiesProviderUnavailableProblemSchema,
-        CounterpartiesProviderInternalProblemSchema,
-      ],
-      headers: SearchTransportHeadersSchema,
-      payload: CounterpartiesProviderRequestSchema,
-      success: CounterpartiesProviderResponseSchema,
-    }).annotate(HttpApi.SuccessParseOptions, { onExcessProperty: 'error' }),
-  ),
+  HttpApiGroup.make('counterpartiesSearch')
+    .add(
+      HttpApiEndpoint.post('execute', '/party.registry/search/counterparties', {
+        error: [
+          CounterpartiesProviderInvalidProblemSchema,
+          CounterpartiesProviderAuthenticationProblemSchema,
+          CounterpartiesProviderForbiddenProblemSchema,
+          CounterpartiesProviderNotFoundProblemSchema,
+          CounterpartiesProviderPolicyConflictProblemSchema,
+          CounterpartiesProviderPolicyProblemSchema,
+          CounterpartiesProviderUnavailableProblemSchema,
+          CounterpartiesProviderInternalProblemSchema,
+        ],
+        headers: SearchTransportHeadersSchema,
+        payload: CounterpartiesProviderRequestSchema,
+        success: CounterpartiesProviderResponseSchema,
+      }),
+    )
+    .annotate(HttpApi.SuccessParseOptions, { onExcessProperty: 'error' }),
 );

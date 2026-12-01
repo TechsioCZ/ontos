@@ -37,21 +37,23 @@ export const PartiesProviderPolicyConflictProblemSchema = makeProblemDetailsSche
 export const PartiesProviderInternalProblemSchema = makeProblemDetailsSchema('PartiesProviderInternalProblem', 500);
 
 export const PartiesSearchApi = HttpApi.make('PartiesSearchApi').add(
-  HttpApiGroup.make('partiesSearch').add(
-    HttpApiEndpoint.post('execute', '/party.registry/search/parties', {
-      error: [
-        PartiesProviderInvalidProblemSchema,
-        PartiesProviderAuthenticationProblemSchema,
-        PartiesProviderForbiddenProblemSchema,
-        PartiesProviderNotFoundProblemSchema,
-        PartiesProviderPolicyConflictProblemSchema,
-        PartiesProviderPolicyProblemSchema,
-        PartiesProviderUnavailableProblemSchema,
-        PartiesProviderInternalProblemSchema,
-      ],
-      headers: SearchTransportHeadersSchema,
-      payload: PartiesProviderRequestSchema,
-      success: PartiesProviderResponseSchema,
-    }).annotate(HttpApi.SuccessParseOptions, { onExcessProperty: 'error' }),
-  ),
+  HttpApiGroup.make('partiesSearch')
+    .add(
+      HttpApiEndpoint.post('execute', '/party.registry/search/parties', {
+        error: [
+          PartiesProviderInvalidProblemSchema,
+          PartiesProviderAuthenticationProblemSchema,
+          PartiesProviderForbiddenProblemSchema,
+          PartiesProviderNotFoundProblemSchema,
+          PartiesProviderPolicyConflictProblemSchema,
+          PartiesProviderPolicyProblemSchema,
+          PartiesProviderUnavailableProblemSchema,
+          PartiesProviderInternalProblemSchema,
+        ],
+        headers: SearchTransportHeadersSchema,
+        payload: PartiesProviderRequestSchema,
+        success: PartiesProviderResponseSchema,
+      }),
+    )
+    .annotate(HttpApi.SuccessParseOptions, { onExcessProperty: 'error' }),
 );

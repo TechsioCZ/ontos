@@ -61,6 +61,7 @@ import {
   hasValidActionGateway,
 } from './published-outbox-contracts.mts';
 import { isAllowedCompositionSeam } from './check-lean-core-dependencies.mts';
+import { provePublishedNativeEffectClient } from './native-owner-client-publication.mts';
 import { isProblemDetailsFactory, isSdkOperationReferenceFactory } from './api-contract-schema-rules.mts';
 import {
   PublicContractOwnerAppIdSchema,
@@ -3844,11 +3845,45 @@ const hasStrictPublishedOwnerContract = (
     return false;
   }
   try {
+    const target = exports[exportKey];
+    const module = target === undefined ? undefined : state.graph.module(nodePath.join(state.root, owner, target));
+    const nativeClient =
+      module === undefined || target === undefined || pkg.metadata.modernjs?.apiRuntime !== 'effect'
+        ? undefined
+        : provePublishedNativeEffectClient({
+            exportKey,
+            graph: state.graph,
+            isOwnerContract: (source, expression) => {
+              const file = nodePath.relative(state.root, source.path).replaceAll('\\', '/');
+              return (
+                deploymentOwner(state, file) === owner &&
+                !privateImplementationPath.test(file) &&
+                isImmutablePublicContract(state, file, new Set(), false, expression)
+              );
+            },
+            isOwnerImport: (statement) => {
+              const file = nodePath.relative(state.root, module.path).replaceAll('\\', '/');
+              const imported = ownershipDeclarationTarget(state, file, statement.source.value);
+              if (
+                imported === undefined ||
+                deploymentOwner(state, imported) !== owner ||
+                privateImplementationPath.test(imported) ||
+                !isImmutablePublicContract(state, imported)
+              ) {
+                return false;
+              }
+              return statement.specifiers.length > 0;
+            },
+            module,
+            ownerPackageName: pkg.metadata.name,
+            target,
+          });
     assertPublishedCrossMicroVerticalContractUsage({
       dependencyDeclared,
       dependencyPackageJson: { ...pkg.metadata, exports },
       dependencyPackageName: pkg.metadata.name,
       moduleSpecifiers: [`${pkg.metadata.name}${exportKey.slice(1)}`],
+      nativeEffectClientContracts: nativeClient === undefined ? [] : [nativeClient],
       projectReferenceDeclared:
         consumerPackage !== undefined &&
         (references.success.references ?? []).some(
@@ -4426,17 +4461,83 @@ const requiresGeneratedModuleApiSeam = (
     )) &&
   !hasCachedCompleteModuleApiSeam(state, file, state.owners.get(file.slice(0, -'/shared/api.ts'.length)), diagnostics);
 
-const requiresModuleApiScaffold = (sourceMap: ReadonlyMap<string, string>, file: string, source: string): boolean =>
+const exportedContractSchemaCount = (
+  state: BoundaryCheckState,
+  module: SourceModule,
+  statement: SchemaNode,
+): number | undefined => {
+  if (statement.type !== 'ExportNamedDeclaration') {
+    return 0;
+  }
+  if ((statement.source !== null && statement.source !== undefined) || statement.specifiers.length > 0) {
+    return undefined;
+  }
+  const { declaration } = statement;
+  if (declaration?.type === 'TSTypeAliasDeclaration' || declaration?.type === 'TSInterfaceDeclaration') {
+    return 0;
+  }
+  if (declaration?.type !== 'VariableDeclaration' || declaration.kind !== 'const') {
+    return undefined;
+  }
+  return declaration.declarations.every(
+    (variable) =>
+      variable.init !== null &&
+      variable.init !== undefined &&
+      hasCanonicalSchemaConstructor(state, module, variable.init),
+  )
+    ? declaration.declarations.length
+    : undefined;
+};
+
+/** Schema codecs under shared/apis declare no endpoint and need no executable scaffolding. */
+const isImmutableSchemaOnlyApiContract = (state: BoundaryCheckState, file: string): boolean => {
+  if (!isImmutablePublicContract(state, file)) {
+    return false;
+  }
+  const module = state.graph.module(nodePath.join(state.root, file));
+  let exportedSchemas = 0;
+  let endpoint = false;
+  traverseFast(module.file, (node) => {
+    if (node.type !== 'CallExpression') {
+      return;
+    }
+    if (
+      state.graph
+        .evaluate(module, node.callee)
+        .some(
+          (value) =>
+            value.kind === 'external' &&
+            ['effect/http-api', EFFECT_CLIENT_PROVIDER].includes(value.specifier) &&
+            ['HttpApi', 'HttpApiGroup', 'HttpApiEndpoint', 'HttpApiMiddleware'].includes(value.name),
+        )
+    ) {
+      endpoint = true;
+    }
+  });
+  if (endpoint) {
+    return false;
+  }
+  for (const statement of module.file.program.body) {
+    const count = exportedContractSchemaCount(state, module, statement);
+    if (count === undefined) {
+      return false;
+    }
+    exportedSchemas += count;
+  }
+  return exportedSchemas > 0;
+};
+
+const requiresModuleApiScaffold = (state: BoundaryCheckState, file: string, source: string): boolean =>
   /\/shared\/apis\/[^/]+\.ts$/u.test(`/${file}`) &&
   !hasGeneratedSourceHeader(source, MODULE_API_GENERATOR_HEADER) &&
   !hasGeneratedGovernedContributionHeader(source) &&
-  !isGeneratedActionHttpContract(sourceMap, file, source) &&
+  !isGeneratedActionHttpContract(state.sourceMap, file, source) &&
   !isGeneratedDomainProblemSchema(file, source) &&
-  !hasPublishedGeneratedActionContractShim(sourceMap, file, source);
+  !hasPublishedGeneratedActionContractShim(state.sourceMap, file, source) &&
+  !isImmutableSchemaOnlyApiContract(state, file);
 
 const validateVerticalApiSource = (state: BoundaryCheckState, file: string, source: string) =>
   Effect.gen(function* validateVerticalApiSourceEffect() {
-    const { sourceMap } = state;
     const diagnostics: string[] = [];
     if (requiresGeneratedModuleApiSeam(state, file, source, diagnostics)) {
       yield* fail(
@@ -4444,7 +4545,7 @@ const validateVerticalApiSource = (state: BoundaryCheckState, file: string, sour
         `module APIs require an approved Codesmith generator, structured api registration, trusted context, and server ModuleEntrypointGateway integration first (failed: ${diagnostics.join('; ')})`,
       );
     }
-    if (requiresModuleApiScaffold(sourceMap, file, source)) {
+    if (requiresModuleApiScaffold(state, file, source)) {
       yield* fail(file, 'module APIs must be created with scaffold:module-api');
     }
   });
