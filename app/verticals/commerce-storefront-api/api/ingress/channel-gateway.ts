@@ -63,6 +63,7 @@ import {
   ChannelRequestIdentity,
   annotateWithRequestIdentity,
   channelHeaderRedaction,
+  channelTracePropagation,
   resolveChannelRequestIdentity,
 } from './request-identity-seam.ts';
 
@@ -522,6 +523,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const startedAt = yield* Clock.currentTimeMillis;
   const identity = yield* resolveChannelRequestIdentity(request.headers).pipe(Effect.orDie);
   const { correlationId } = identity;
+  const propagation = yield* channelTracePropagation;
   const routeKey = Option.getOrUndefined(decodeRouteKey(operationName));
   yield* addResponseHeader('cache-control', 'no-store');
   yield* addResponseHeader('x-correlation-id', correlationId);
@@ -624,7 +626,9 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     sanitizeChannelDefect(routeKey ?? 'unmatched'),
     Effect.tap(() => recorded({ outcomeCode: 'SUCCESS', status: 200 })),
     Effect.tapError((failure) => answeredProblem(failure, recorded)),
-    Effect.provideContext(Context.add(channelHeaderRedaction, ChannelRequestIdentity, identity)),
+    Effect.provideContext(
+      Context.merge(propagation, Context.add(channelHeaderRedaction, ChannelRequestIdentity, identity)),
+    ),
   );
 });
 

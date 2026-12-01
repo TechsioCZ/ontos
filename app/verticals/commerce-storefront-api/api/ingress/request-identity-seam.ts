@@ -1,7 +1,7 @@
 import { StorefrontCorrelationIdSchema, StorefrontTraceparentSchema } from '@app/commerce-storefront-api-contracts';
-import { Context, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { Headers, UrlParams } from 'effect/http';
+import { FetchHttpClient, Headers, HttpTraceContext, UrlParams } from 'effect/http';
 
 /** Header values that are credentials. They are redacted in every span and log of the platform. */
 const credentialHeaderNames = ['authorization', 'cookie', 'ontos-customer-session', 'set-cookie', 'x-api-key'];
@@ -61,4 +61,34 @@ export const channelPropagationHeaders = Effect.gen(function* propagationHeaders
   const { correlationId, traceparent } = yield* ChannelRequestIdentity;
   const headers = { 'x-correlation-id': correlationId };
   return traceparent === undefined ? headers : { ...headers, traceparent };
+});
+
+/** `send` with the trace context of one request on every call; it answers what `send` answers. */
+const withTraceHeaders =
+  <Input, Answer>(
+    send: (input: Input, init?: RequestInit) => Answer,
+    trace: { readonly id: string; readonly parent: string },
+  ) =>
+  (input: Input, init?: RequestInit): Answer => {
+    const headers = new globalThis.Headers(init?.headers);
+    if (!headers.has('traceparent')) {
+      headers.set('traceparent', trace.parent);
+    }
+    headers.set('x-trace-id', trace.id);
+    return send(input, { ...init, headers });
+  };
+
+/**
+ * The outbound transport of one request with its trace context. The published owner clients propagate none of their own,
+ * so a call that states no `traceparent` takes the one of the request's span, which continues a valid inbound trace,
+ * and every call names that trace as the identifier Core records.
+ */
+export const channelTracePropagation = Effect.gen(function* tracePropagation() {
+  const fetch = yield* FetchHttpClient.Fetch;
+  const span = yield* Effect.option(Effect.currentSpan);
+  if (Option.isNone(span)) {
+    return Context.make(FetchHttpClient.Fetch, fetch);
+  }
+  const { traceparent: parent = '' } = HttpTraceContext.toHeaders(span.value);
+  return Context.make(FetchHttpClient.Fetch, withTraceHeaders(fetch, { id: span.value.traceId, parent }));
 });

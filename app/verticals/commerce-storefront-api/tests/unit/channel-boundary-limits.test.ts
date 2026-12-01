@@ -107,9 +107,12 @@ const json = (status: number, body: Schema.JsonObject) =>
 const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: string, issuedMillis: number) {
   const arrivals = yield* Queue.unbounded<number>();
   const waiting: ((response: Response) => void)[] = [];
+  /** The headers of every outbound call, by its path. */
+  const calls: (readonly [pathname: string, headers: Headers])[] = [];
   const state = { delegations: 0, holding: false };
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
+    calls.push([new URL(request.url).pathname, request.headers]);
     if (new URL(request.url).pathname.endsWith('/auth/delegated/gateway-context')) {
       state.delegations += 1;
       if (state.holding) {
@@ -137,6 +140,7 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
     });
   };
   return {
+    calls,
     hold: () => {
       state.holding = true;
     },
@@ -160,6 +164,8 @@ interface EdgeOptions {
   readonly environment?: Readonly<Record<string, string>>;
   readonly handle?: Handle;
   readonly moduleState?: 'active' | 'deprecated' | 'read_only';
+  /** With the platform's request logger, which, as in the runtime, brings its server span. */
+  readonly serverSpan?: boolean;
 }
 
 /** What the edge's host composes and what it calls: a signing Shell, an active module and the owners above. */
@@ -254,6 +260,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
   environment = {},
   handle = () => Effect.succeed('served'),
   moduleState = 'active',
+  serverSpan = false,
 }: EdgeOptions = {}) {
   yield* TestClock.setTime(frozenMillis);
   const { hostLive, owners, stateReads, token } = yield* makeWorld(moduleState);
@@ -275,7 +282,7 @@ const makeEdge = Effect.fnUntraced(function* makeEdge({
           Layer.provide(HttpServer.layerServices),
           Layer.provide(nodeCryptoLayer),
         ),
-        { disableLogger: true },
+        { disableLogger: !serverSpan },
       ),
     ),
     (resource) =>
@@ -340,6 +347,37 @@ const edgeWithLimit = (limit: number, options: EdgeOptions = {}) =>
   makeEdge({ ...options, environment: { [limitVariable]: String(limit), ...options.environment } });
 
 const saturated = { cacheControl: 'no-store', retryAfter: '1', status: 429 };
+
+describe('Commerce Storefront trace context', () => {
+  const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+  it.effect('continues the trace of the request on its Shell exchange and its owner calls', () =>
+    Effect.gen(function* forwardsTrace() {
+      const edge = yield* makeEdge({ serverSpan: true });
+      const headers = { traceparent: `00-${traceId}-00f067aa0ba902b7-01`, 'x-correlation-id': 'support-42' };
+      expect((yield* edge.get(shopA, { headers })).status).toBe(200);
+      expect(edge.owners.calls.length).toBeGreaterThanOrEqual(2);
+      for (const [pathname, sent] of edge.owners.calls) {
+        expect(sent.get('traceparent')?.split('-')[1], pathname).toBe(traceId);
+        expect(sent.get('x-trace-id'), pathname).toBe(traceId);
+        expect(sent.get('x-correlation-id'), pathname).toBe('support-42');
+      }
+    }),
+  );
+
+  it.effect('starts a trace of its own when the request states none that is valid', () =>
+    Effect.gen(function* startsTrace() {
+      const edge = yield* makeEdge({ serverSpan: true });
+      expect((yield* edge.get(shopA, { headers: { traceparent: 'not-a-trace' } })).status).toBe(200);
+      const traces = edge.owners.calls.map(([, sent]) => sent.get('x-trace-id'));
+      expect(traces[0]).toMatch(/^[0-9a-f]{32}$/u);
+      expect(new Set(traces).size).toBe(1);
+      for (const [pathname, sent] of edge.owners.calls) {
+        expect(sent.get('traceparent')?.split('-')[1], pathname).toBe(traces[0]);
+      }
+    }),
+  );
+});
 
 describe('Commerce Storefront requests in flight per client', () => {
   it.effect('refuses the request over the limit before any owner or module call, as the retryable limit', () =>
