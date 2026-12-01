@@ -502,7 +502,8 @@ one.
 ### Delegating a signed-in customer
 
 _Implemented in Shell, dormant_ ([ADR-0034](../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md)).
-No deployment grants it. Its published user is [own Consent](#own-consent).
+No deployment grants it. Its published users are [own Consent](#own-consent) and the signed-in
+[price](#price).
 
 An owner that calls another owner while serving a customer relays the customer assertion through
 `POST /auth/delegated/gateway-context`. For a Commerce-namespace session subject, `Assertion` only,
@@ -626,9 +627,11 @@ published in v1.
 _Implemented_ (`api/ingress/products-ingress.ts`, `B2C` only, route keys `products.list` and
 `products.detail`). Both answer with the storefront token alone: no Account, login, Guest session or
 cookie, and none is created. Responses carry allowlisted identity, `name`, `description`, locale,
-notices and, on detail, the identifiers of the recorded active Variants. They carry no price or
-content, and only a detail that asks for it carries [availability](#availability-on-product-detail). A
-missing translation is the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
+notices and, on detail, the identifiers of the recorded active Variants, each with the `unitId` its
+quantity is stated in (absent where Catalog holds no Current one). They carry no content, the list
+carries no price, and only a detail that asks about an exact purchase carries
+[availability](#availability-on-product-detail) and a [display price](#price). A missing translation is
+the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
 
 | Query                             | Route  | Meaning                                                             |
 | --------------------------------- | ------ | ------------------------------------------------------------------- |
@@ -636,7 +639,7 @@ missing translation is the `PRODUCT_TRANSLATION_MISSING` notice; no other langua
 | `marketId`                        | both   | optional Market selector; Assortment and Market Catalog decide it   |
 | `limit`                           | list   | the most Products a page lists, 1 to 50, default 24                 |
 | `cursor`                          | list   | `nextCursor` of the previous page of the same request context       |
-| `variantId`, `quantity`, `unitId` | detail | optional, all or none: asks the availability of that exact purchase |
+| `variantId`, `quantity`, `unitId` | detail | optional, all or none: asks availability and price of that purchase |
 
 - **Identifiers.** `productId` and `marketId` are lower-case UUIDs with a UUID version and variant, as
   Catalog and Assortment define them. Anything else is 400 `REQUEST_INVALID` before any owner is
@@ -908,8 +911,8 @@ context is the `AVAILABILITY_INDETERMINATE` notice.
 Availability gets three quarters of the route deadline and its failure never fails the Product.
 `evaluatedAt` is present only for an Availability decision. The value reserves nothing, promises no
 date and is not a purchase permission; a later step has to ask again. The edge reads no Inventory,
-Symmy or provider data and has no fallback. The client must already know `unitId`: Catalog's
-customer-safe detail publishes no Unit identifiers.
+Symmy or provider data and has no fallback. The client takes `unitId` from the Variant of the same
+Product detail (`variants[].unitId`).
 
 Availability decides from Inventory's published reads: backend configuration, Catalog→Stock binding,
 the potentially relevant Position set, sharing per Position and stock evidence per Position. It reuses
@@ -935,26 +938,75 @@ without them gets `INDETERMINATE`.
 
 ## Price
 
-_Not published_ ([#895](https://github.com/TechsioCZ/ontos/issues/895)). No route, field or notice
-states a price, and the edge calls no price operation. Pricing's `current-pricing-decision` Read and
-its customer-safe `PRE_TAX` projection exist, but no storefront request can obtain the owner proofs it
-needs. What is missing:
+_Implemented_ for display on `B2C` only ([ADR-0035](../../../docs/adr/0035-display-price-before-a-cart.md),
+[#895](https://github.com/TechsioCZ/ontos/issues/895)). A price is no Quotation, reserves and commits
+nothing and is never an input to an Order. It needs no Cart, login or Guest session.
 
-| Missing                                                                                                                                                                                                                                         | Owner or decision                                            |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| A Commerce Purchasing Context for a read before any Cart: issuing it and verifying it back. Only preproposal and Order finalization contexts are verified; any other is `PURCHASE_CONTEXT_UNAVAILABLE` in production.                           | Customer Context                                             |
-| Purchase Currency resolution without a Cart. Its request requires `cartId`, and its purchasing context provider is unavailable in production.                                                                                                   | Customer Context; product decision                           |
-| Guest session evidence: no module issues or verifies the Guest session and evidence references Pricing requires, and their lifetime, revocation and presentation are undecided.                                                                 | Owner to be named; product decision                          |
-| Anonymous admission: the reads Pricing calls for a decision, the context verification included, name no `commerce.storefront-client` subject workload.                                                                                          | Each owner, once Guest evidence exists                       |
-| Signed-in relay: Pricing calls Customer Context, Catalog, Market Catalog and Price Group Catalog as the same Principal, and [ADR-0034](../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md) lists no pair with Pricing as source. | Security decision                                            |
-| Signed-in admission: a customer role holds no Pricing capability and the decision Read admits no calling module.                                                                                                                                | Pricing; follows the relay decision                          |
-| A caller for Catalog's quantity preparation, which makes the priced line. It admits Cart and Customer Context only.                                                                                                                             | Catalog, once the composer of the Pricing request is decided |
+| Route                                                                                                    | Route key                   | Who                       |
+| -------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------- |
+| `GET products/{productId}?locale&variantId&quantity&unitId[&marketId]`                                   | `products.detail`           | anonymous visitor         |
+| `GET retail-profiles/{profileId}/products/{productId}/price?locale&variantId&quantity&unitId[&marketId]` | `retail-product-price.read` | signed-in Retail customer |
 
-A relay is a single hop, so Customer Context cannot call further owners while it verifies a context
-Pricing presents for a signed-in customer. It has to answer from its own current facts or a record it
-kept when it issued the context.
+`unitId` is the one the same Product detail states for the Variant (`variants[].unitId`). Only the
+Variant's own Unit and an exact quantity Catalog need not round or convert are priced.
 
-Until these exist, a missing price is never zero, an estimate or a value from another subject.
+**Visibility first.** Both routes decide the public visibility exactly as Product detail does:
+Assortment, then Catalog only for a disclosable Product, and only a recorded Variant. A signed-in
+customer is therefore never priced for a Product the storefront shows nobody
+(404 `PRODUCT_NOT_FOUND_OR_VISIBLE`; an unrecorded Variant is 400 `REQUEST_INVALID`).
+
+**Composition** (`api/ingress/product-price.ts`). The edge holds no amount, currency or context:
+
+1. Customer Context `storefront-purchasing-context`, as the storefront workload, for the Market
+   Assortment decided. It decides the Purchase Currency and, on `B2C`, issues the one-request Guest
+   context. Product detail asks once and shares it with availability.
+2. Signed-in only: Customer Context `customer-purchasing-context`, as the customer, from that
+   reference and the named Retail profile.
+3. Catalog `quantity-preparation`, as the storefront workload.
+4. Pricing `current-pricing-decision`: as the storefront workload, or as the customer. Pricing then
+   asks Customer Context, Catalog and Market Catalog as that same subject; for a customer that is
+   [delegation](#delegating-a-signed-in-customer), which stays refused until an operator opts Pricing
+   in by name.
+
+```json
+"price": {
+  "authority": "DISPLAY_ONLY",
+  "amount": "24.90",
+  "currencyCode": "EUR",
+  "evaluatedAt": "2026-12-01T12:00:00.000Z",
+  "outcome": "PRICED",
+  "quantity": "2",
+  "taxBasis": "PRE_TAX",
+  "unitId": "<unit>",
+  "variantId": "<variant>"
+}
+```
+
+`amount` is the total of the asked quantity before Tax. Without `PRICED` there is no amount, currency
+or time, never zero, an estimate or another subject's price.
+
+| Pricing answer                                                    | `outcome`       | Notice                          |
+| ----------------------------------------------------------------- | --------------- | ------------------------------- |
+| `PRICE_RESOLVED`                                                  | `PRICED`        | none                            |
+| `NO_APPLICABLE_PRICE`                                             | `NO_PRICE`      | `PRICE_NOT_APPLICABLE`          |
+| `PRICING_CONFIGURATION_ERROR`                                     | `INDETERMINATE` | `PRICE_CONFIGURATION_ERROR`     |
+| `PRICING_CONFLICT`, or Catalog cannot state the asked quantity    | `INDETERMINATE` | `PRICE_CONTEXT_CONFLICT`        |
+| `PRICING_STALE`                                                   | `INDETERMINATE` | `PRICE_STALE`                   |
+| `PRICING_INDETERMINATE`, no context, no answer, refusal or outage | `INDETERMINATE` | `PRICE_TEMPORARILY_UNAVAILABLE` |
+
+The price gets three quarters of the route deadline and its failure never fails the answer. The
+signed-in route refuses, instead of answering without an amount: a profile that is not the customer's
+own (403 `PROFILE_ACCESS_DENIED`), a profile under reconciliation (409
+`PROFILE_RECONCILIATION_REQUIRED`) and every session failure. A relay Shell refuses reads as
+`INDETERMINATE`, and the edge log has `The price was not answered`.
+
+**Not published.**
+
+- **B2B price.** Which Products a business customer may see is an open product-owner question, so no
+  `B2B` route or field states a price.
+- **A customer with an assigned Price Group** gets no amount: resolving it needs a second hop ADR-0034
+  refuses. It is never answered with the general price.
+- **Price in the Product list, Tax, discounts as separate facts, Quotation.**
 
 ## Required owner registrations
 

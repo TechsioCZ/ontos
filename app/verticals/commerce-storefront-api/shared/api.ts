@@ -11,6 +11,7 @@ import { RetailAddressBookChannelApi } from '@app/commerce-storefront-api-contra
 import { RetailConsentChannelApi } from '@app/commerce-storefront-api-contracts/retail-consent';
 import { RetailConsentsChannelApi } from '@app/commerce-storefront-api-contracts/retail-consents';
 import { RetailPaymentTermsChannelApi } from '@app/commerce-storefront-api-contracts/retail-payment-terms';
+import { RetailProductPriceChannelApi } from '@app/commerce-storefront-api-contracts/retail-product-price';
 import { RetailProfileChannelApi } from '@app/commerce-storefront-api-contracts/retail-profile';
 // </generated-governed-http-api-imports>
 
@@ -55,6 +56,7 @@ export const commerceStorefrontApiApi = HttpApi.make('CommerceStorefrontApiApi')
   .addHttpApi(RetailConsentChannelApi)
   .addHttpApi(RetailConsentsChannelApi)
   .addHttpApi(RetailPaymentTermsChannelApi)
+  .addHttpApi(RetailProductPriceChannelApi)
   .addHttpApi(RetailProfileChannelApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })

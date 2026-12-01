@@ -36,8 +36,9 @@ describe('Commerce Storefront route table', () => {
       const { channels, ownerCalls } = channelRoutes[routeKey];
       expect(channels.length).toBeGreaterThan(0);
       expect(ownerCalls[0]).toBe('commerce.storefront-registry.api.current-storefront-application');
-      // Product detail also asks for a purchasing context and the availability a storefront requested.
-      expect(ownerCalls.length).toBeLessThanOrEqual(routeKey === 'products.detail' ? 5 : 4);
+      // The routes about an exact purchase also ask for its purchasing context, availability or price.
+      const exactPurchase = routeKey === 'products.detail' || routeKey === 'retail-product-price.read';
+      expect(ownerCalls.length).toBeLessThanOrEqual(exactPurchase ? 7 : 4);
     }
   });
 

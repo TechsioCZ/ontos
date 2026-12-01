@@ -315,7 +315,8 @@ const decidesFromInventoryFacts = withAccessAdminCase((accessCase) =>
       });
       const uncertain = {
         availability: { authority: 'INFORMATIONAL_ONLY', outcome: 'INDETERMINATE' },
-        notices: [{ code: 'AVAILABILITY_INDETERMINATE' }],
+        notices: [{ code: 'AVAILABILITY_INDETERMINATE' }, { code: 'PRICE_TEMPORARILY_UNAVAILABLE' }],
+        price: { authority: 'DISPLAY_ONLY', outcome: 'INDETERMINATE' },
       };
       expect(yield* storefront(stocked, '10')).toMatchObject(uncertain);
       const unasked = yield* requests.detail(stocked.productId, 'locale=en');

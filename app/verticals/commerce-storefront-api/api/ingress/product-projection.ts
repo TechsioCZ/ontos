@@ -7,6 +7,7 @@ import type { CustomerProductSummary } from '@app/catalog-customer-product-contr
 import type { AvailabilityConsumerResponse } from '@app/availability-contracts/current-availability-values';
 import { Option } from 'effect';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
+import type { PricedPurchase } from './product-price.ts';
 import type {
   StorefrontProduct,
   StorefrontProductAvailability,
@@ -93,6 +94,12 @@ export const withProductAvailability = (
   availability,
   notices: [...product.notices, ...availabilityNotices[availability.outcome]],
 });
+
+/** The display price of the asked purchase beside the Product; without an amount its notice says why. */
+export const withProductPrice = (
+  product: StorefrontProductsDetailResponse,
+  { notices, price }: Pick<PricedPurchase, 'notices' | 'price'>,
+): StorefrontProductsDetailResponse => ({ ...product, notices: [...product.notices, ...notices], price });
 
 export const projectProductDetail = (view: CustomerProductDetailResponse): StorefrontProductsDetailResponse => ({
   ...projectProduct(view),

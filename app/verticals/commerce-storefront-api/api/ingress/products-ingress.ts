@@ -3,18 +3,11 @@
 import { StorefrontProductListingRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import type { StorefrontProductListingResponse } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import { executeStorefrontProductListingWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-listing/client';
-import { StorefrontProductVisibilityRequestSchema } from '@app/assortment-storefront-contracts/storefront-product-visibility';
-import { executeStorefrontProductVisibilityWithAuthorization } from '@app/assortment-storefront-contracts/storefront-product-visibility/client';
-import { CustomerProductDetailRequestSchema } from '@app/catalog-customer-product-contracts/customer-product-detail';
-import { executeCustomerProductDetailWithAuthorization } from '@app/catalog-customer-product-contracts/customer-product-detail/client';
 import type { CustomerProductId } from '@app/catalog-customer-product-contracts/customer-product';
 import { CustomerProductPageRequestSchema } from '@app/catalog-customer-product-contracts/customer-product-page';
 import type { CustomerProductPageRequest } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { executeCustomerProductPageWithAuthorization } from '@app/catalog-customer-product-contracts/customer-product-page/client';
-import type {
-  StorefrontChannelRequestContext,
-  StorefrontOwnerDelegation,
-} from '@app/commerce-storefront-api-contracts/channel-request';
+import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { STOREFRONT_PRODUCT_PAGE_DEFAULT } from '@app/commerce-storefront-api-contracts/products';
 import type {
   StorefrontProductsDetailQuery,
@@ -22,20 +15,20 @@ import type {
 } from '@app/commerce-storefront-api-contracts/products';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Config, Effect, Redacted, Schema } from 'effect';
+import { Effect } from 'effect';
 import type { Array as EffectArray } from 'effect';
 import { Aead } from 'effect/crypto';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
-import { ChannelRouteLimitsSchema, PRODUCT_SCAN_PAGE_SIZE } from './channel-routes.ts';
+import { PRODUCT_SCAN_PAGE_SIZE } from './channel-routes.ts';
 import {
   mapAssortmentReadFailure,
-  mapCatalogProductDetailFailure,
   mapCatalogProductPageFailure,
   productVisibilityRefusals,
 } from './owner-outcome-mapping.ts';
 import { readProductAvailability } from './product-availability.ts';
+import { readPrice } from './product-price.ts';
 import { openProductCursor, productCursorKey, sealProductCursor } from './product-cursor.ts';
 import type { ProductCursorBinding } from './product-cursor.ts';
 import {
@@ -43,9 +36,18 @@ import {
   projectProductDetail,
   projectProductList,
   withProductAvailability,
+  withProductPrice,
 } from './product-projection.ts';
 import { scanProducts } from './product-scan.ts';
-import { askStorefrontPurchasingContext } from './purchasing-context.ts';
+import { askStorefrontPurchasingContext, issuedPriceContext } from './purchasing-context.ts';
+import {
+  assortmentCredential,
+  catalogCredential,
+  finishByOf,
+  ownerCall,
+  ownerRequest,
+  readVisibleProduct,
+} from './visible-product.ts';
 
 export const productsChannelEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -54,32 +56,6 @@ export const productsChannelEntrypoint = defineTenantModuleEntrypoint({
   moduleKey: 'commerce.storefront-api',
   role: 'api',
 });
-
-/** The transport of one owner call under a fresh single-use credential of the storefront workload. */
-const ownerCall = (delegation: StorefrontOwnerDelegation) =>
-  [
-    Redacted.value(delegation.authorization),
-    { baseUrl: delegation.apiBaseUrl, compositionRevision: delegation.compositionRevision },
-  ] as const;
-
-/**
- * Assortment decides for the storefront and company of the token. Catalog's customer reads forbid a Legal Entity, so
- * their credential is Tenant-scoped.
- */
-const assortmentCredential = (channel: StorefrontChannelRequestContext) => channel.delegate('assortment');
-const catalogCredential = (channel: StorefrontChannelRequestContext) => channel.delegate('catalog', 'tenant');
-
-/** An owner request this edge cannot state is the owner's data being unavailable, never an empty answer. */
-const ownerRequest = <A, I>(channel: StorefrontChannelRequestContext, schema: Schema.Codec<A, I>, input: I) =>
-  Schema.decodeEffect(schema)(input).pipe(
-    Effect.catchTag('SchemaError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
-  );
-
-const routeLimits = Config.schema(Schema.fromJsonString(ChannelRouteLimitsSchema), 'ONTOS_STOREFRONT_ROUTE_LIMITS');
-
-/** Optional work ends with a quarter of the route's deadline to spare, counted from the start of the request. */
-const finishByOf = (routeKey: 'products.detail' | 'products.list', startedAtMillis: number) =>
-  routeLimits.pipe(Effect.map((limits) => startedAtMillis + (limits[routeKey].deadlineMillis * 3) / 4));
 
 /** One question to Catalog's customer Product list read, under its own single-use credential. */
 const askCatalogList = Effect.fnUntraced(function* askCatalogList(
@@ -185,43 +161,13 @@ const answerList = Effect.fn('ProductsIngress.list')(function* listProducts(
   return projectProductList(items, nextCursor);
 });
 
-/*
- * Assortment answers first and Catalog is read only for a disclosable Product, so a hidden and an absent Product
- * cannot be told apart.
- */
 const answerDetail = Effect.fn('ProductsIngress.detail')(function* readProduct(
   { params, query }: { readonly params: { readonly productId: string }; readonly query: StorefrontProductsDetailQuery },
   channel: StorefrontChannelRequestContext,
 ) {
-  const { locale, marketId } = query;
   const { productId } = params;
-  const visibilityPayload = yield* ownerRequest(
-    channel,
-    StorefrontProductVisibilityRequestSchema,
-    marketId === undefined ? { productId } : { marketId, productId },
-  );
-  const [assortment, assortmentOptions] = ownerCall(yield* assortmentCredential(channel));
-  const visibility = yield* callStorefrontOwner(
-    channel,
-    executeStorefrontProductVisibilityWithAuthorization(
-      visibilityPayload,
-      assortment,
-      channel.correlationId,
-      assortmentOptions,
-    ),
-    mapAssortmentReadFailure,
-  );
-  if (visibility.outcome !== 'DISCLOSABLE') {
-    return yield* channel.refuse(productVisibilityRefusals[visibility.outcome]);
-  }
-  const payload = yield* ownerRequest(channel, CustomerProductDetailRequestSchema, { locale, productId });
-  const [catalog, catalogOptions] = ownerCall(yield* catalogCredential(channel));
-  const product = yield* callStorefrontOwner(
-    channel,
-    executeCustomerProductDetailWithAuthorization(payload, catalog, channel.correlationId, catalogOptions),
-    mapCatalogProductDetailFailure,
-  );
-  const detail = projectProductDetail(product);
+  const visible = yield* readVisibleProduct(channel, { ...query, productId });
+  const detail = projectProductDetail(visible.product);
   const { quantity, unitId, variantId } = query;
   if (quantity === undefined || unitId === undefined || variantId === undefined) {
     return detail;
@@ -234,9 +180,22 @@ const answerDetail = Effect.fn('ProductsIngress.detail')(function* readProduct(
   const finishBy = yield* finishByOf('products.detail', channel.startedAtMillis).pipe(
     Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
   );
-  const purchasingContext = askStorefrontPurchasingContext(channel, visibility.marketId);
-  const answer = yield* readProductAvailability(channel, purchasingContext, question, finishBy);
-  return withProductAvailability(detail, projectProductAvailability(question, answer));
+  // Availability and the price are about the same purchase in the same context, which is issued once.
+  const purchasingContext = yield* Effect.cached(askStorefrontPurchasingContext(channel, visible.marketId));
+  const [answer, priced] = yield* Effect.all(
+    [
+      readProductAvailability(channel, purchasingContext, question, finishBy),
+      readPrice(
+        channel,
+        question,
+        purchasingContext.pipe(Effect.map(issuedPriceContext)),
+        channel.delegate('pricing'),
+        finishBy,
+      ),
+    ],
+    { concurrency: 2 },
+  );
+  return withProductPrice(withProductAvailability(detail, projectProductAvailability(question, answer)), priced);
 });
 
 export const productsChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'products', (handlers) =>

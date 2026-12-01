@@ -143,7 +143,8 @@ references; `pnpm env:local:ensure` writes local defaults.
 Set these **before or with** the release:
 
 1. **Route limit.** `products.detail` in `ONTOS_STOREFRONT_ROUTE_LIMITS` needs `maxOwnerAttempts` of
-   at least 5. A smaller value answers every route 503.
+   at least 7, availability and [price](#display-price) together. A smaller value answers every route
+   503.
 2. **Availability database.** Run the `availability` migration stream (gateway assertion redemptions).
 3. **Availability's module binding.** Its module credential (`ONTOS_GATEWAY_MODULE_API_KEY`, in Zerops
    `ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY`) and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`,
@@ -160,6 +161,29 @@ Customer Context also needs its purchasing context key, Pricing's currency suppo
 Currency policy to issue the context. Until the missing Catalog and Assortment operations exist, every requested availability is
 answered `INDETERMINATE` with `AVAILABILITY_INDETERMINATE`, and the edge log has
 `The optional availability was not answered`.
+
+## Display price
+
+The Product detail asks Pricing when the request names `variantId`, `quantity` and `unitId`, and
+`GET /storefront/v1/retail-profiles/{profileId}/products/{productId}/price` prices a signed-in Retail
+customer ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price)). Set these
+**before or with** the release:
+
+1. **Route limits.** `products.detail` needs `maxOwnerAttempts` of at least 7, and the new key
+   `retail-product-price.read` at least 7 with a deadline for several relays (locally 30000). A
+   missing key or a smaller number answers every route 503.
+2. **Modules active** for the Tenant: `commerce.pricing`, `commerce.customer-context`,
+   `commerce.market-catalog` and `commerce.catalog`.
+3. **Pricing's module binding.** Pricing calls Customer Context, Catalog and Market Catalog while it
+   answers: its module credential, Shell gateway URL and entry in `ONTOS_GATEWAY_MODULE_BINDINGS`,
+   updated with every release.
+4. **Customer Context** purchasing context key (`ONTOS_PURCHASING_CONTEXT_KEY`), a Current Purchase
+   Currency policy and Pricing's supported currencies.
+5. **Pricing data:** a Current price of the Variant for the Market, Channel and currency.
+6. **Anonymous price:** the storefront Principal holds the Reads the owners ask as a Permission,
+   `commerce.pricing.decision.read` among them.
+7. **Signed-in price:** the [Pricing relay](#display-price-pricing-to-customer-context-catalog-and-market-catalog),
+   after its security review. Without it the signed-in route answers without an amount.
 
 ## Staff: publish and revoke visibility rules
 

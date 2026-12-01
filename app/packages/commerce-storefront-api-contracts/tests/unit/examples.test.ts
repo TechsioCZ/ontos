@@ -26,6 +26,7 @@ import { RetailAddressBookChannelApi } from '../../src/retail-address-book.ts';
 import { RetailConsentChannelApi } from '../../src/retail-consent.ts';
 import { RetailConsentsChannelApi } from '../../src/retail-consents.ts';
 import { RetailPaymentTermsChannelApi } from '../../src/retail-payment-terms.ts';
+import { RetailProductPriceChannelApi } from '../../src/retail-product-price.ts';
 import { RetailProfileChannelApi } from '../../src/retail-profile.ts';
 import { storefrontRouteInventory } from '../../src/route-inventory.ts';
 
@@ -47,6 +48,7 @@ const api = HttpApi.make('StorefrontExamples')
   .addHttpApi(RetailConsentChannelApi)
   .addHttpApi(RetailConsentsChannelApi)
   .addHttpApi(RetailPaymentTermsChannelApi)
+  .addHttpApi(RetailProductPriceChannelApi)
   .addHttpApi(RetailProfileChannelApi);
 
 const mounted = Object.values(api.groups).flatMap((group) =>

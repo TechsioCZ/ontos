@@ -5,6 +5,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
 import { StorefrontNoticesSchema } from './notices.ts';
+import { StorefrontExactQuantitySchema as quantity, StorefrontPriceSchema } from './price.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
 /** The most Products one page lists, and how many it lists when the storefront states no `limit`. */
@@ -26,12 +27,16 @@ const locale = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64)
 const pageCursor = Schema.String.check(Schema.isMaxLength(512), Schema.isPattern(/^[\w-]+$/u));
 const text = (maximum: number) => Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maximum));
 const unitSelector = Schema.toEncoded(selector.pipe(Schema.brand('ProductUnitId')));
-/** A positive exact decimal in the stated Unit; it is never rounded or converted. */
-const quantity = Schema.String.check(
-  Schema.isMaxLength(40),
-  Schema.isPattern(/^(?=.*[1-9])(?:0|[1-9]\d{0,17})(?:\.\d{1,9})?$/u),
-);
 const instant = Schema.toEncoded(Schema.DateTimeUtcFromString);
+/** The selectors of one Product detail question, shared with the other routes that ask about an exact purchase. */
+export const storefrontPurchaseSelectors = {
+  locale,
+  marketId: marketSelector,
+  productId: productSelector,
+  quantity,
+  unitId: unitSelector,
+  variantId: variantSelector,
+} as const;
 
 /** The accepted query selectors; an undeclared one is refused. */
 export const StorefrontProductsListQuerySchema = Schema.Struct({
@@ -78,7 +83,7 @@ const StorefrontProductsDetailParamsSchema = Schema.Struct({
 });
 /**
  * The accepted query selectors; an undeclared one is refused. `variantId`, `quantity` and `unitId` are stated together
- * or not at all: together they ask for the availability of that exact purchase.
+ * or not at all: together they ask for the availability and the display price of that exact purchase.
  */
 export const StorefrontProductsDetailQuerySchema = Schema.Struct({
   locale,
@@ -112,8 +117,10 @@ export type StorefrontProductAvailability = typeof availability.Type;
 export const StorefrontProductsDetailResponseSchema = Schema.Struct({
   availability: Schema.optionalKey(availability),
   channel: Schema.Literal('B2C'),
+  /** Present exactly when the exact purchase was asked about (ADR-0035). */
+  price: Schema.optionalKey(StorefrontPriceSchema),
   ...productFields,
-  /** `unitId` is what an exact purchase of the Variant is asked with; without one, none can be asked of it. */
+  /** `unitId` is what `availability` and `price` are asked with; without one, neither can be asked of the Variant. */
   variants: Schema.Array(Schema.Struct({ unitId: Schema.optionalKey(unitSelector), variantId: variantSelector })).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(VARIANT_MAXIMUM),

@@ -66,6 +66,9 @@ const productListing = 'commerce.assortment.api.storefront-product-listing';
 const productVisibility = 'commerce.assortment.api.storefront-product-visibility';
 const currentAvailability = 'commerce.availability.api.current-availability';
 const storefrontPurchasingContext = 'commerce.customer-context.api.storefront-purchasing-context';
+const customerPurchasingContext = 'commerce.customer-context.api.customer-purchasing-context';
+const quantityPreparation = 'commerce.catalog.api.quantity-preparation';
+const currentPricingDecision = 'commerce.pricing.api.current-pricing-decision';
 
 /*
  * The Product list scan. These are constants, not deployment configuration, because they decide what a page may reveal.
@@ -112,8 +115,9 @@ export const channelRoutes = {
   },
   /**
    * Retail only: anonymous Assortment visibility is decided for B2C (#701). Assortment answers before Catalog.
-   * Availability is asked last, only when the storefront asks for it, for the purchasing context Customer Context
-   * issues then; a failure of either never fails the Product.
+   * Availability and the display price (ADR-0035) are asked last, only when the storefront asks about an exact
+   * purchase, for the one purchasing context Customer Context issues then; a failure of any of them never fails the
+   * Product.
    */
   'products.detail': {
     channels: retailOnly,
@@ -124,6 +128,8 @@ export const channelRoutes = {
       catalogProductDetail,
       storefrontPurchasingContext,
       currentAvailability,
+      quantityPreparation,
+      currentPricingDecision,
     ],
   },
   /**
@@ -147,6 +153,23 @@ export const channelRoutes = {
   'retail-consent.withdraw': ownerCheckedRoute(retailOnly, 'customerAction', ownConsentWithdrawal),
   'retail-consents.list': retailProfileRead(ownConsents),
   'retail-payment-terms.read': paymentTermsRead(retailOnly),
+  /**
+   * A signed-in Retail customer's display price (ADR-0035), only for a Product the public visibility already shows.
+   * Customer Context issues the customer's own context and Pricing is asked as the customer.
+   */
+  'retail-product-price.read': {
+    channels: retailOnly,
+    form: 'customerRead',
+    ownerCalls: [
+      currentApplication,
+      productVisibility,
+      catalogProductDetail,
+      storefrontPurchasingContext,
+      customerPurchasingContext,
+      quantityPreparation,
+      currentPricingDecision,
+    ],
+  },
   'retail-profile.address-defaults.read': retailProfileRead(addressDefaults),
   'retail-profile.address.list': retailProfileRead(addressList),
   'retail-profile.address.read': retailProfileRead(addressDetail),

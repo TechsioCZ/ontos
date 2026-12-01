@@ -71,9 +71,13 @@ const LOCAL_STOREFRONT_TOKEN_LIMITS =
 
 /**
  * The withdrawal of a Consent makes Privacy relay the customer to the profile and Party owners twice each, one after
- * another, inside its Action: it needs longer than a route with one owner call.
+ * another, inside its Action, and a signed-in customer's price makes Pricing relay the customer to the owners of its
+ * decision: both need longer than a route with one owner call.
  */
-const localRouteDeadlineMillis = new Map<ChannelRouteKey, number>([['retail-consent.withdraw', 30_000]]);
+const localRouteDeadlineMillis = new Map<ChannelRouteKey, number>([
+  ['retail-consent.withdraw', 30_000],
+  ['retail-product-price.read', 30_000],
+]);
 
 /** Local deadlines and budgets of every declared edge route; a deployment sets its own measured values. */
 const localStorefrontRouteLimits = () =>

@@ -47,7 +47,8 @@ or format (#1415).
 | Business context (Seller, Channel, Market)              | Published                                                    |
 | Product list and detail                                 | Published for anonymous `B2C` visitors only                  |
 | Product browsing of a signed-in customer                | Not published; visibility for it is undecided                |
-| Current price, Guest Quotation                          | Not published; owner proofs are missing (#895)               |
+| Display price (before Tax, no Quotation)                | Anonymous on Product detail; signed-in Retail; no `B2B`      |
+| Guest Quotation                                         | Not published                                                |
 | Availability                                            | On Product detail, on request; production is `INDETERMINATE` |
 | Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)  |
 | The signed-in customer's subjects (`/me`)               | Published                                                    |
@@ -73,6 +74,8 @@ is a selector the owner checks, never proof.
 | `context.read`                                           | None (Guest)       | optional `marketId`, `sellingLegalEntityId` | Customer Context, Market Catalog                |
 | `products.list`, `products.detail`                       | None (Guest)       | optional `marketId`; `locale`; `productId`  | Assortment (with Market Catalog), Catalog       |
 | `products.detail` availability                           | None (Guest)       | optional `variantId`, `quantity`, `unitId`  | Availability (with Inventory)                   |
+| `products.detail` price                                  | None (Guest)       | the same                                    | Customer Context, Catalog, Pricing              |
+| `retail-product-price.read`                              | Customer Principal | `profileId`, `productId`, the same          | Assortment, Catalog, Customer Context, Pricing  |
 | `me.read`                                                | Customer Principal | none                                        | Customer Context                                |
 | `retail-profile.*`, `retail-address-book.*`              | Customer Principal | `profileId`, `addressId`                    | Customer Context                                |
 | `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`  | Customer Context                                |
@@ -106,11 +109,15 @@ the response:
 | `NONE`                           | Do not repeat.                                                                      |
 
 There is no public commit-resolution operation. A partial notice accompanies a successful answer
-only; the ones published routes answer are `PRODUCT_TRANSLATION_MISSING` and, for a requested
-[availability](./COMMERCE_STOREFRONT_API.md#availability-on-product-detail),
-`AVAILABILITY_INDETERMINATE` and `PRODUCT_NOT_AVAILABLE`. Show `INDETERMINATE` as unknown, never as
-sold out. Price, content and invitation codes are in the catalogue for operations that are not
-published.
+only; the ones published routes answer are `PRODUCT_TRANSLATION_MISSING`, for a requested
+[availability](./COMMERCE_STOREFRONT_API.md#availability-on-product-detail)
+`AVAILABILITY_INDETERMINATE` and `PRODUCT_NOT_AVAILABLE`, and for a requested
+[price](./COMMERCE_STOREFRONT_API.md#price) the `PRICE_*` codes. Show `INDETERMINATE` as unknown,
+never as sold out, and a missing price as no price, never as zero. Content and invitation codes are in
+the catalogue for operations that are not published.
+
+To ask availability or a price, take `variantId` and its `unitId` from the Variants of the Product
+detail and send them with an exact `quantity`.
 
 ## Caching
 

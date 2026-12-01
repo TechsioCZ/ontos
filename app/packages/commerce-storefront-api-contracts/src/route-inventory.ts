@@ -89,6 +89,9 @@ const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page';
 const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availability';
 const STOREFRONT_PURCHASING_CONTEXT = 'commerce.customer-context.api.storefront-purchasing-context';
 const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-detail';
+const CUSTOMER_PURCHASING_CONTEXT = 'commerce.customer-context.api.customer-purchasing-context';
+const QUANTITY_PREPARATION = 'commerce.catalog.api.quantity-preparation';
+const PRICING_DECISION = 'commerce.pricing.api.current-pricing-decision';
 
 /** The refusals of both anonymous Product routes. */
 const anonymousProductCodes = [
@@ -248,7 +251,6 @@ const accessChangeCodes = [
   'ACTION_SERVICE_UNAVAILABLE',
 ] as const satisfies readonly StorefrontProblemCode[];
 
-/** The preference change names no saved record beyond the profile; its owner may answer a conflict or a refusal. */
 /** The revision, the held terms and the preferred one of one profile. */
 const paymentTermsFields = ['preference', 'profileId', 'revision', 'terms'] as const;
 
@@ -346,8 +348,15 @@ export const storefrontRouteInventory = {
       errorCodes: [...anonymousProductCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],
       path: '/storefront/v1/products/:productId',
       purpose:
-        'One Product an anonymous visitor of the storefront may see. A hidden and an absent Product answer the same refusal.',
-      reads: [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL, STOREFRONT_PURCHASING_CONTEXT, CURRENT_AVAILABILITY],
+        'One Product an anonymous visitor of the storefront may see, with the informational availability and the display price of an exact purchase when asked. A hidden and an absent Product answer the same refusal.',
+      reads: [
+        PRODUCT_VISIBILITY,
+        CATALOG_PRODUCT_DETAIL,
+        STOREFRONT_PURCHASING_CONTEXT,
+        CURRENT_AVAILABILITY,
+        QUANTITY_PREPARATION,
+        PRICING_DECISION,
+      ],
       requestFields: ['locale', 'marketId', 'productId', 'quantity', 'unitId', 'variantId'],
       responseFields: [
         'availability',
@@ -356,6 +365,7 @@ export const storefrontRouteInventory = {
         'locale',
         'name',
         'notices',
+        'price',
         'productId',
         'variants',
         'visibilityContext',
@@ -656,6 +666,37 @@ export const storefrontRouteInventory = {
       responseFields: [...paymentTermsFields],
       routeKey: 'retail-payment-terms.read',
     }),
+    {
+      ...retail,
+      errorCodes: [
+        ...customerReadCodes,
+        'ASSORTMENT_VERIFICATION_UNAVAILABLE' as const,
+        'MARKET_SELECTION_REQUIRED' as const,
+        'MARKET_UNAVAILABLE_FOR_SELECTION' as const,
+        'PRODUCT_DATA_UNAVAILABLE' as const,
+        'PRODUCT_NOT_FOUND_OR_VISIBLE' as const,
+        'PROFILE_RECONCILIATION_REQUIRED' as const,
+      ].toSorted(),
+      method: 'GET',
+      ownerOperations: [
+        CURRENT_APPLICATION,
+        PRODUCT_VISIBILITY,
+        CATALOG_PRODUCT_DETAIL,
+        STOREFRONT_PURCHASING_CONTEXT,
+        CUSTOMER_PURCHASING_CONTEXT,
+        QUANTITY_PREPARATION,
+        PRICING_DECISION,
+      ],
+      path: '/storefront/v1/retail-profiles/:profileId/products/:productId/price',
+      permission:
+        'As the customer: commerce.customer-context.customer-purchasing-context.read with retail.profile.read on the named profile, and commerce.pricing.decision.read. The other owner reads are the storefront workload’s',
+      purpose:
+        'The signed-in Retail customer’s own display price of one exact purchase, only for a Product the public visibility context shows. A customer with an assigned price group has no amount, never a general price. No B2B price is published.',
+      requestFields: ['locale', 'marketId', 'productId', 'profileId', 'quantity', 'unitId', 'variantId'],
+      requestHeaders: customerRequestHeaders,
+      responseFields: ['channel', 'notices', 'price', 'productId', 'profileId', 'visibilityContext'],
+      routeKey: 'retail-product-price.read',
+    },
     paymentTermsRead({
       audience: counterparty,
       path: `${COUNTERPARTY_PROFILE_PATH}/payment-terms`,

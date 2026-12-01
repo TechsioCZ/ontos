@@ -31,7 +31,8 @@
     "./retail-consents": "./src/retail-consents.ts",
     "./retail-consent-view": "./src/retail-consent-view.ts",
     "./retail-consent": "./src/retail-consent.ts",
-    "./examples/storefront-v1.json": "./examples/storefront-v1.json"
+    "./examples/storefront-v1.json": "./examples/storefront-v1.json",
+    "./retail-product-price": "./src/retail-product-price.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

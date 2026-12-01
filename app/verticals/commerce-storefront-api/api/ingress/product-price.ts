@@ -219,10 +219,12 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
  * The price beside an answer that stands without it: a refusal, a failure or an answer later than `finishBy` leaves it
  * unverified. `pricing` is the credential Pricing is asked with: the storefront's, or the signed-in customer's own.
  */
-export const readPrice = Effect.fn('StorefrontPrice.read')(function* read(
+export const readPrice = Effect.fn('StorefrontPrice.read')(function* read<
+  ContextError extends { readonly _tag: string },
+>(
   channel: StorefrontChannelRequestContext,
   purchase: ExactPurchase,
-  context: Effect.Effect<Option.Option<IssuedPriceContext>, StorefrontProblem>,
+  context: Effect.Effect<Option.Option<IssuedPriceContext>, ContextError>,
   pricing: Effect.Effect<StorefrontOwnerDelegation, StorefrontProblem>,
   finishBy: number,
 ) {
