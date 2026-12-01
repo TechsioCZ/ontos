@@ -72,15 +72,15 @@ Saving a draft changes neither what is published nor the change feed. Publishing
 
 A context is exactly what the caller states (nothing, a channel, or a channel and Storefront application) and reads only its own target: a broader selection does not cover a narrower context. Content derives no context from a host name, address or locale.
 
-| Outcome (200)            | Meaning                                                                                    |
-| ------------------------ | ------------------------------------------------------------------------------------------ |
-| `PUBLISHED`              | the selected variant's Current revision                                                    |
-| `NO_SELECTION`           | nothing, or explicitly nothing, is selected                                                |
-| `LANGUAGE_MISSING`       | with `expectedContentRef`: that Content published for this context only in other languages |
-| `SELECTED_NOT_PUBLISHED` | the selected variant has no publication yet                                                |
-| `SELECTED_WITHDRAWN`     | the selected variant was withdrawn                                                         |
-| `NOT_FOUND`              | the expected Content does not exist, or the Storefront is not current for the channel      |
-| `CONFIGURATION_CONFLICT` | more than one determination exists                                                         |
+| Outcome (200)            | Meaning                                                                                                                           |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLISHED`              | the selected variant's Current revision                                                                                           |
+| `NO_SELECTION`           | nothing, or explicitly nothing, is selected; with `expectedContentRef`, also a use selected for another Content                   |
+| `LANGUAGE_MISSING`       | with `expectedContentRef` and nothing determined in the language: that Content published for this context only in other languages |
+| `SELECTED_NOT_PUBLISHED` | the selected variant has no publication yet                                                                                       |
+| `SELECTED_WITHDRAWN`     | the selected variant was withdrawn                                                                                                |
+| `NOT_FOUND`              | the expected Content does not exist, or the Storefront is not current for the channel                                             |
+| `CONFIGURATION_CONFLICT` | more than one determination exists                                                                                                |
 
 No other variant, language, target or older revision ever stands in. A placed named block answers its own Current revision, or an empty slot with `NOT_PUBLISHED` or `WITHDRAWN` while the page stays.
 
@@ -120,7 +120,7 @@ An answer is read at one position: if the position moved, the read retries once 
 - **Core Media.** A media placement keeps the exact asset reference and its words (alternative text or decorative flag, caption, summary, transcript). Content never asks Core Media: nothing says that the file exists, is usable or may be downloaded, and no address is made.
 - **External links.** Only canonical `https` addresses are stored. A link is usable in a published answer only while the Tenant allows its exact host; otherwise its target carries neither the address nor the host.
 - **Content links** are usable only while their target use resolves to that Content for the same context.
-- **Privacy.** `published-wording` answers the exact plain text of a published revision with its language, publication identity, change position and SHA-256, and flags text longer than a Notice Version holds. Creating the Notice Version is the consumer's own second step in Privacy; Content calls nothing there and records nothing about it. A published page is not a Notice Provision, an acceptance or a consent.
+- **Privacy.** `published-wording` answers the exact plain text of a published revision with its language, publication identity, change position and SHA-256, and flags text longer than a Notice Version holds. It is a staff read of the stored text: the external-host allow list is not applied to it, so a consumer must not turn its addresses into live links. Creating the Notice Version is the consumer's own second step in Privacy; Content calls nothing there and records nothing about it. A published page is not a Notice Provision, an acceptance or a consent.
 - **Storefront Registry.** A Storefront context or target is accepted only when a verifier confirms the Storefront. No verifier is wired in production, so these answer `storefront_context_unavailable`.
 
 ## Operating it

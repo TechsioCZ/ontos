@@ -42,7 +42,8 @@ const PublishedWordingBlockRevisionSchema = Schema.Struct({
  *
  * `wording` holds no file, purpose or context: what the revisions state beside their text is in the members beside it.
  * A `<...>` inside `wording` is not authoritative, because typed text can look like an address; the addresses the
- * revisions really link to are `externalLinkUrls`.
+ * revisions really link to are `externalLinkUrls`. This is a staff read of the stored text: the external-host allow
+ * list is not applied to it, so a consumer must not turn any of these addresses into a live link.
  *
  * A 409 means there is no complete published wording for what was asked, and a 422 that what is published cannot be
  * stated whole as plain text: it is longer than 1,000,000 characters, or a collection entry in it has no words at all.
