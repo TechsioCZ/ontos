@@ -274,7 +274,10 @@ _Implemented_: all steps. A public route refuses a presented customer session as
 1. Match a published route; anything else is 404 with no downstream call.
 2. Enforce header and body size (the server drops, unread, every body but a bounded JSON one of a
    published change path and method), verify the token before decoding the body, take a slot of the
-   verified client ([Limits](#limits)), then apply the module gate.
+   verified client ([Limits](#limits)), then apply the module gate. A body that is not JSON is
+   parsed with the payload, after admission, and answered `REQUEST_INVALID`: the edge passes a JSON
+   body to HttpApi without its media type, because the platform would otherwise answer it first,
+   outside the error contract.
 3. Read `Ontos-Channel` (`B2C` or `B2B`). It selects; it grants nothing. It must be in the route's
    `channels`: Retail profile routes are B2C only and Counterparty routes B2B only. Customer
    assertions carry no Channel, so the adapter is where this is enforced.
@@ -282,6 +285,12 @@ _Implemented_: all steps. A public route refuses a presented customer session as
    `storefrontAppId` and Tenant. `CURRENT` continues; `NOT_FOUND`, `NOT_CURRENT` and
    `CHANNEL_NOT_ALLOWED` are 403; `UNVERIFIABLE` and `UNAVAILABLE` are 503.
 5. If `Ontos-Customer-Session` is present, verify it, whatever the route.
+
+An expired session is `CUSTOMER_SESSION_INVALID` too. The portal realm's provider answers an expired
+session like an unknown one and removes it, so the realm reports no session.
+`CUSTOMER_SESSION_EXPIRED` is answered only when the realm itself refuses a session the provider still
+returns as `session_expired`, which idle expiry never does. Telling idle expiry apart would need the
+realm to keep evidence of a removed session; that is not implemented.
 
 Tenant, Storefront and Selling Legal Entity come only from the token. Market, profile and
 Counterparty identifiers from the client are selectors that the owner checks. A storefront serving
@@ -973,6 +982,19 @@ Accept a bounded safe `x-correlation-id`, otherwise generate one; forward it wit
 to Shell and owners and return it. Per request record route key, client Principal, Tenant,
 Storefront, Channel, actor kind, outcome code, status, latency, owner capability and Composition
 revision.
+
+_Implemented._ The trace context is that of the edge's request span, which continues a valid inbound
+`traceparent` and otherwise starts a trace. Every Shell and owner call carries `traceparent` and the
+trace identifier as `x-trace-id`, which Core records on an Action Invocation. The edge adds them to
+its own outbound transport; the published owner clients are unchanged.
+
+Core leaves the invocation of a refused or failed change open
+([Actions](./ACTIONS.md)), so the owner's log is where its outcome is found. Under the request's
+correlation and trace identifiers it holds `An Action request did not succeed`, with the invocation
+and the failure tags and codes, and `An owner routine invocation failed`, with the routine key,
+SQLSTATE and constraint. Neither holds a payload, argument, row, statement or reason text. A Read has
+no such request record; what runs inside it, a failed routine included, logs under the correlation
+identifier. Core's data access events have no field for it.
 
 Never record or echo the client secret, access or gateway token, module key, session credential,
 cookie, invitation proof, request or response body, address, or query values. Register

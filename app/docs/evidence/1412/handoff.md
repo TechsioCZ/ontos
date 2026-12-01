@@ -45,9 +45,11 @@ are absent from the inventory are not mounted.
   change. On `RESOLVE_COMMIT`, read Current state before doing anything else.
 - Localize by `messageKey`; follow `recovery`; never derive meaning from the status alone.
 - Send every change as well-formed JSON with a declared `Content-Length`. The served edge does not
-  read a body without one, and answers malformed JSON with a 400 that is not Problem Details.
-- An expired customer session answers `CUSTOMER_SESSION_INVALID`, not `CUSTOMER_SESSION_EXPIRED`.
-- Quote the correlation id when reporting a request. A `traceparent` is not carried to the owners.
+  read a body without one. A malformed body is 400 `REQUEST_INVALID`.
+- An idle-expired customer session answers `CUSTOMER_SESSION_INVALID`; `CUSTOMER_SESSION_EXPIRED`
+  appears only when the portal realm refuses a session it still holds. Sign in again for both.
+- Quote the correlation id when reporting a request. A valid `traceparent` is continued to Shell and
+  owners.
 - **Guest Checkout without registration or Commerce Portal login stays a Launch invariant** for D29
   and D33–D34 (#341). A technical anonymous Guest session is allowed. The edge today creates, accepts
   and forwards no Guest session or evidence, and D24 proves no Cart, Checkout or Order.
@@ -136,10 +138,14 @@ Stated without reproduction detail; the repository is public.
 - Later owner-to-owner hops recheck the credential only.
 - Redaction was checked locally for the Retail address, profile and Product paths only; there are no
   diagnostic access or retention rules.
-- An owner write failure can leave no log line at all, and a refused change leaves its invocation
-  without a recorded owner outcome, so diagnosis rests on the edge's record.
-- The platform handler reads a declared body up to its server bound before authentication; the route
-  limit applies after. Nothing bounds how slowly a client sends it except the server's own timeout.
+- A refused or failed change is found in the owner's log; Core's invocation stays open without an
+  outcome. Owner read evidence carries no correlation id, and a successful owner read leaves no owner
+  log line under it.
+- Unexpected defects are logged with their full cause
+  ([errors](../../architecture/ERRORS.md)). No composed test drives such a defect, so what that log
+  may hold is unproven.
+- A JSON body is read only after authentication, up to the route limit. Nothing bounds how slowly a
+  client sends it except the server's own timeout.
 - The operator command for Storefront Client workload bindings was not run in this evidence.
 - No independent security review of the final revision is recorded here. Shell availability bounds
   all public traffic.
@@ -206,7 +212,8 @@ Observed on 1 December 2026:
 
 23. A repeated change key still answers the original reply after the Retail manage Permission was
     revoked, within Core's seven days; it adds nothing and a new key is refused. Accept?
-24. An expired session is reported as invalid. Is the separate `CUSTOMER_SESSION_EXPIRED` message
-    required, which needs the portal realm to tell expiry apart?
-25. Malformed JSON is refused by the platform handler outside the error contract. Fix in the platform
-    or accept for Launch?
+24. An idle-expired session is reported as invalid, not expired. Is `CUSTOMER_SESSION_EXPIRED`
+    required for it? The portal realm would have to keep evidence of removed sessions, with retention
+    under #509.
+25. #1426 forbids sensitive data in exception capture, while unexpected defects are logged with their
+    full cause. Which sanitizing rule should apply?
