@@ -186,7 +186,9 @@ purpose version, activity or legal basis.
   pre-verification policy and its revision. It is context, never an ALLOWED, and it is not the subject
   locator (`PreVerificationBindingRef`).
 - The Portal Auth submit worker binds the account first and publishes both references on the original
-  recipient (`privacy`). A refused bind publishes nothing and the message stops.
+  recipient (`privacy`). A refused bind publishes nothing and the message stops. A committed bind whose
+  reply Privacy withholds (`ActionAlreadyCommitted`) is not a refusal: nothing is submitted and the
+  delivery asks again while the issuance is usable.
 - Communications stores `{intendedUse, subject, channel, catalogPurposeRef, recipient}` with the intent
   and asks the same question at the decision and before the handoff. Privacy resolves the policy by the
   reference, requires the recipient to be the bound account, and evaluates nothing for an unknown or

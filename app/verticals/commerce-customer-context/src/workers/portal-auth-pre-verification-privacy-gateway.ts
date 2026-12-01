@@ -38,8 +38,10 @@ const configuration = Config.schema(GatewayHttpUrlSchema, PORTAL_AUTH_COMMUNICAT
  * link or code; a failure keeps only its safe kind.
  *
  * Privacy's final answer that binds nothing (its published refusal, a refused payload, a conflicting replay) is final: the
- * request is still submitted and Communications stops it for lack of a binding. An unreachable Privacy stays retryable.
- * A binding is returned so the worker can submit Privacy's references with the request (#1752).
+ * request is still submitted and Communications stops it for lack of a binding. An unreachable Privacy stays retryable, and
+ * so does `ActionAlreadyCommitted`: the bind DID commit and only its saved reply is withheld (Core refuses the replay now),
+ * so submitting without references would end the message for good (#1752). The delivery asks again while the issuance is
+ * usable. A binding is returned so the worker can submit Privacy's references with the request.
  */
 export interface PortalAuthPreVerificationPrivacyGatewayService {
   readonly bind: (
@@ -61,7 +63,6 @@ export class PortalAuthPreVerificationPrivacyGateway extends Context.Service<
 /** Privacy's answers that settle the bind for good without a binding. */
 const FinalPrivacyAnswerSchema = Schema.Struct({
   _tag: Schema.Literals([
-    'BindPreVerificationSubjectActionAlreadyCommittedProblem',
     'BindPreVerificationSubjectActionConflictProblem',
     'BindPreVerificationSubjectActionIneligibleProblem',
     'BindPreVerificationSubjectActionInvalidProblem',

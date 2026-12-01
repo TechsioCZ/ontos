@@ -61,8 +61,9 @@ import { commerceCustomerContextRegistration } from '../../vertical.registration
  * decision service (its declared registered workload `commerce.customer-context.portal-auth-communication-relay`), the Domain
  * Event and Outbox Message Core commits for it, Core's own outbox matching, claim, lease, retry, deferral and dead-letter
  * settlement of that delivery, the module's registered `submit-portal-auth-communication-request` worker, and its production
- * source gateway (`PortalAuthCommunicationSourceGatewayLive`): the delegated registered-workload request it sends to the Shell
- * and the public Action call it sends to Communications, over real HTTP.
+ * source gateway (`PortalAuthCommunicationSourceGatewayLive`) and Privacy bind gateway
+ * (`PortalAuthPreVerificationPrivacyGatewayLive`): the delegated registered-workload requests they send to the Shell and the
+ * public Action calls they send to Communications and Privacy, over real HTTP.
  *
  * LABELLED: the workload registry port answers the relay principal's workload in ONE Tenant (Core's registry would, under
  * row-level security); the Shell and Communications are one loopback HTTP peer that records what it is sent, issues a FICTIONAL
@@ -115,8 +116,10 @@ const servePeers = Effect.fnUntraced(function* servePeers(
   outage: Ref.Ref<number>,
   tenantId: string,
   refusal: SubmitRefusal | undefined,
+  bindReplyWithheld: boolean,
 ) {
   const received = yield* Ref.make<readonly Received[]>([]);
+  const answeredBinds = yield* Ref.make(0);
   const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
   yield* server.serve(
     HttpServerRequest.HttpServerRequest.use((request) =>
@@ -142,6 +145,24 @@ const servePeers = Effect.fnUntraced(function* servePeers(
           });
         }
         if (path.endsWith(BIND_PATH)) {
+          const earlierBinds = yield* Ref.getAndUpdate(answeredBinds, (count) => count + 1);
+          if (bindReplyWithheld && earlierBinds > 0) {
+            // Core's published answer for a committed bind whose saved reply it does not replay now
+            return yield* HttpServerResponse.json(
+              {
+                _tag: 'BindPreVerificationSubjectActionAlreadyCommittedProblem',
+                code: 'action_already_committed',
+                detail: 'Fictional withheld reply',
+                invocationId: 'fictional-invocation',
+                resolution: 'REFRESH_GOVERNED_READS',
+                retryCommand: false,
+                status: 409,
+                title: 'Action already committed',
+                type: 'about:blank',
+              },
+              { contentType: 'application/problem+json', status: 409 },
+            );
+          }
           // a FICTIONAL binding in the shape of Privacy's published bind result, never Privacy evidence
           return yield* HttpServerResponse.json({
             bindingRef: '00000000-0000-4000-8000-00000000b1d0',
@@ -231,6 +252,8 @@ const frozenClock = (real: Clock.Clock, now: Date): Clock.Clock => {
 };
 
 const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(function* scenario(input: {
+  /** Privacy answers the first bind and then withholds the committed reply from every redelivery. */
+  readonly bindReplyWithheld?: boolean;
   readonly outageCalls: number;
   /** Communications refuses the submission once it answers. */
   readonly refusal?: SubmitRefusal;
@@ -359,7 +382,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
       .pipe(Effect.result);
   };
   const outage = yield* Ref.make(input.outageCalls);
-  const peers = yield* servePeers(revision, outage, tenantId, input.refusal);
+  const peers = yield* servePeers(revision, outage, tenantId, input.refusal, input.bindReplyWithheld ?? false);
   // the worker host's configuration: read when the gateway layer is built AND when each delegation is acquired
   const configuration = ConfigProvider.layer(
     ConfigProvider.fromUnknown({
@@ -610,6 +633,32 @@ it.live(
         expect(received.filter(({ path }) => path.endsWith(SUBMIT_PATH))).toHaveLength(1);
         // a report would erase the protected value of a message the first committed request may still send
         expect(yield* Ref.get(world.reported)).toStrictEqual([]);
+      }),
+    ),
+  { timeout: 180_000 },
+);
+
+it.live(
+  '#1752: a committed Privacy bind whose reply is withheld never submits the request without references or erases its value',
+  () =>
+    native(
+      Effect.gen(function* withheld() {
+        // the bind commits, the first submission is lost to an outage, and every later bind withholds its saved reply
+        const world = yield* scenario({ bindReplyWithheld: true, outageCalls: 1, validForMinutes: 1 });
+        yield* world.relayAs(world.relayPrincipalId);
+        const settled = yield* settleDelivery(world, world.startedAt);
+        const received = yield* Ref.get(world.peers.received);
+        // only the attempt that held Privacy's references submitted; Communications never decided an unbound request
+        const submissions = received.filter(({ path }) => path.endsWith(SUBMIT_PATH));
+        expect(submissions).toHaveLength(1);
+        expect(submissions[0]?.body).toMatchObject({
+          originalRecipients: [{ privacy: { subject: { kind: 'PRIVACY_BINDING' } } }],
+        });
+        // a reported decision would erase the protected value: nothing was decided, so only the expiry ends it
+        expect(yield* Ref.get(world.reported)).toStrictEqual([]);
+        expect(received.filter(({ path }) => path.endsWith(BIND_PATH)).length).toBeGreaterThanOrEqual(5);
+        // the delivery was asked again while the issuance was usable and ended, as Core decides, past its expiry
+        expect(settled.status).toBe('dead');
       }),
     ),
   { timeout: 180_000 },
