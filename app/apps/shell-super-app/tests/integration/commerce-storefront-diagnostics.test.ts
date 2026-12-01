@@ -26,6 +26,7 @@ import {
   registry,
   send,
   signIn,
+  storefrontCorrelationId,
   uuid,
   withRouteDeadline,
 } from '../support/commerce-storefront-world.ts';
@@ -234,8 +235,7 @@ const makesFollowedRequests = Effect.fn(function* makesFollowedRequests(
   const refused = yield* follow('refused');
 
   yield* expectStatus(world, yield* shopper.read('/addresses', traceOf(read)), 200);
-  // The change's Shell and owner calls carry its correlation id, and its Shell exchanges stay in its trace. The owner
-  // calls carry no trace context: the published module clients add none and the edge passes them none.
+  // The change's Shell and owner calls carry its correlation id and stay in its trace.
   const propagated: (readonly [string, string | null, string | null])[] = [];
   yield* expectStatus(
     world,
@@ -255,7 +255,7 @@ const makesFollowedRequests = Effect.fn(function* makesFollowedRequests(
   );
   const [, traceId] = change.traceparent.split('-');
   for (const [pathname, , traceparent] of propagated) {
-    expect(traceparent?.split('-')[1], pathname).toBe(isOwnerCall(pathname) ? undefined : traceId);
+    expect(traceparent?.split('-')[1], pathname).toBe(traceId);
   }
   yield* expectCatalogued(
     world,
@@ -440,6 +440,13 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
     send(url, { body, headers: headers(bearer), method: 'POST' }).pipe(Effect.map((answer) => seen(ledger, answer)));
   expect(Buffer.byteLength(padded(maxBodyBytes))).toBe(maxBodyBytes);
   yield* expectCatalogued(world, yield* sendRaw(padded(maxBodyBytes)), { code: 'REQUEST_INVALID', status: 400 });
+  // A body that is not JSON is judged by the edge, after the token: the declared problem, and nothing recorded.
+  const malformed = '{"label":';
+  yield* expectCatalogued(world, yield* sendRaw(malformed), { code: 'REQUEST_INVALID', status: 400 });
+  yield* expectCatalogued(world, yield* sendRaw(malformed, 'not-a-token'), {
+    code: 'STOREFRONT_AUTHENTICATION_FAILED',
+    status: 401,
+  });
   for (const bytes of [maxBodyBytes + 1, 1_048_576]) {
     yield* expectCatalogued(world, yield* sendRaw(padded(bytes)), { code: 'REQUEST_TOO_LARGE', status: 413 });
   }
@@ -535,33 +542,94 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
   expect(yield* savedAddresses(world, shopper)).toBe(addresses + 1);
 });
 
+/** The log entries of one process under one correlation id that hold a message. */
+const entriesOf = (transcript: string, correlationId: string, message: string) =>
+  transcript
+    .split(/^(?=\[\d{2}:\d{2}:\d{2}\.\d{3}\] )/mu)
+    .filter((entry) => entry.includes(message) && entry.includes(`'${correlationId}'`));
+
 /**
  * SEC-02: a failure inside the owner whose own error carries the customer's row, and an expired session. Neither the
- * answer nor any log may repeat what the customer sent.
+ * answer nor any log may repeat what the customer sent. The first failed write is followed for SEC-01.
  */
-const fails = Effect.fn(function* failsWithPersonalData(world: World, shopper: Shopper) {
+const fails = Effect.fn(function* failsWithPersonalData(world: World, ledger: Ledger, shopper: Shopper) {
   const marker = `Selhani-${shopper.marker}`;
+  remember(ledger, 'value of the failed row', marker);
+  const followed = yield* follow('failed');
   yield* world.sql(
     `alter table commerce_customer_context.saved_addresses
      add constraint d24_refuses_marked_rows check (position('${marker}' in coalesce(label, '')) = 0)`,
   );
   const body = { ...addressBody(shopper, '-e'), label: marker };
   const addresses = yield* savedAddresses(world, shopper);
-  const failed = yield* shopper.change('addresses', body, `fail-${shopper.marker}`);
+  const failed = yield* shopper.change('addresses', body, `fail-${shopper.marker}`, traceOf(followed));
   const retried = yield* shopper.change('addresses', body, `fail-${shopper.marker}`);
   yield* world.sql('alter table commerce_customer_context.saved_addresses drop constraint d24_refuses_marked_rows');
-  for (const answer of [failed, retried]) {
-    yield* expectCatalogued(world, answer, { code: 'ACTION_SERVICE_UNAVAILABLE', retryable: true, status: 503 });
+  for (const [answer, correlationId] of [
+    [failed, followed.correlationId],
+    [retried, storefrontCorrelationId],
+  ] as const) {
+    yield* expectCatalogued(world, answer, {
+      code: 'ACTION_SERVICE_UNAVAILABLE',
+      correlationId,
+      retryable: true,
+      status: 503,
+    });
     expect(answer.text).not.toContain(shopper.marker);
     expect(answer.text).not.toContain('d24_refuses_marked_rows');
   }
   expect(yield* savedAddresses(world, shopper)).toBe(addresses);
-  yield* world.sql(
-    `update commerce_auth.session set created_at = now() - interval '400 days', expires_at = now() - interval '1 day'
-     where user_id = (select id from commerce_auth."user" where email = '${shopper.account.email}')`,
-  );
-  // The realm answers no session for an expired one, so the edge cannot name it expired.
+  const age = (times: string) =>
+    world.sql(
+      `update commerce_auth.session set ${times}
+       where user_id = (select id from commerce_auth."user" where email = '${shopper.account.email}')`,
+    );
+  // A session the provider still returns but the realm no longer admits: here past its absolute lifetime.
+  yield* age(`created_at = now() - interval '400 days'`);
+  yield* expectCatalogued(world, yield* shopper.read(), { code: 'CUSTOMER_SESSION_EXPIRED', status: 401 });
+  // The provider answers an expired session like an unknown one, so neither the realm nor the edge can name it expired.
+  yield* age(`expires_at = now() - interval '1 day'`);
   yield* expectCatalogued(world, yield* shopper.read(), { code: 'CUSTOMER_SESSION_INVALID', status: 401 });
+  return followed;
+});
+
+/**
+ * SEC-01: Core keeps a refused or failed change's invocation open without an outcome, so the owner's own log names it:
+ * the invocation, what it was refused or failed with, and the metadata of a routine that could not write.
+ */
+const findsOwnerOutcomes = Effect.fn(function* findsOwnerOutcomes(
+  world: World,
+  input: {
+    readonly failed: Followed;
+    readonly rejected: Followed;
+    readonly shopper: Shopper;
+    readonly transcript: string;
+  },
+) {
+  const { failed, rejected, shopper, transcript } = input;
+  for (const [request, principalId, code] of [
+    [rejected, undefined, 'saved_address_conflict'],
+    [failed, shopper.account.principalId, 'address_book_unavailable'],
+  ] as const) {
+    const owned = principalId === undefined ? '' : `and principal_id = '${principalId}'`;
+    const rows = yield* world.accessCase.admin
+      .unsafe<{ readonly action_invocation_id: string; readonly status: string; readonly trace_id: string | null }>(
+        `select action_invocation_id::text, status, trace_id from core.action_invocations
+         where correlation_id = '${request.correlationId}' ${owned}`,
+      )
+      .pipe(Effect.orDie);
+    const [, traceId] = request.traceparent.split('-');
+    expect(rows, request.name).toMatchObject([{ status: 'received', trace_id: traceId }]);
+    const [record, ...more] = entriesOf(transcript, request.correlationId, 'An Action request did not succeed');
+    expect(more, request.name).toStrictEqual([]);
+    for (const part of [`'${rows[0]?.action_invocation_id}'`, `'${code}'`, `'${traceId}'`]) {
+      expect(record, `${request.name}: ${part}`).toContain(part);
+    }
+  }
+  const [routine] = entriesOf(transcript, failed.correlationId, 'An owner routine invocation failed');
+  for (const part of ["'23514'", "'d24_refuses_marked_rows'", "'commerce.customer-context'"]) {
+    expect(routine, part).toContain(part);
+  }
 });
 
 /** One printed `key: value,` line of a log record, without its quotes and comma. */
@@ -573,17 +641,14 @@ const fieldOf = (line: string) => {
 
 /** The request records the edge wrote under one correlation id. */
 const recordsOf = (transcript: string, correlationId: string) =>
-  transcript
-    .split(/^(?=\[\d{2}:\d{2}:\d{2}\.\d{3}\] )/mu)
-    .filter((entry) => entry.includes('Commerce storefront request {') && entry.includes(`'${correlationId}'`))
-    .map((entry) =>
-      Object.fromEntries(
-        entry
-          .split('\n')
-          .filter((line) => line.startsWith(' '))
-          .map(fieldOf),
-      ),
-    );
+  entriesOf(transcript, correlationId, 'Commerce storefront request {').map((entry) =>
+    Object.fromEntries(
+      entry
+        .split('\n')
+        .filter((line) => line.startsWith(' '))
+        .map(fieldOf),
+    ),
+  );
 
 /**
  * SEC-01: from a correlation id alone, the edge's record names the route, safe outcome, scope, owner and release, and
@@ -666,7 +731,13 @@ const findsEveryFollowedRequest = Effect.fn(function* findsFollowed(
   expect(new Set(tenants).size).toBe(2);
 
   const changed = yield* invocations(followed.change);
-  expect(changed).toMatchObject([{ action_key: expect.stringContaining('add-saved-address'), status: 'succeeded' }]);
+  expect(changed).toMatchObject([
+    {
+      action_key: expect.stringContaining('add-saved-address'),
+      status: 'succeeded',
+      trace_id: followed.change.traceparent.split('-')[1],
+    },
+  ]);
   expect(changed[0]?.outcomes).toContain('succeeded');
   const conflicted = yield* invocations(followed.rejected);
   expect(conflicted).toHaveLength(1);
@@ -791,7 +862,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* keepsCustomerDataToItsOwner(world, ledger, { neighbour, shopper });
               yield* followsVisibilityOnAnOldCursor(world, ledger);
               yield* boundsEveryRequest(world, ledger, { limits, shopper });
-              yield* fails(world, neighbour);
+              const failed = yield* fails(world, ledger, neighbour);
 
               // The customer's owner is gone: what it served before is not served from anywhere else.
               yield* world.processes.get(customerContext)?.child.kill().pipe(Effect.orDie) ?? Effect.void;
@@ -804,6 +875,13 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               const logs = [...(yield* transcriptsOf(world)), ['shell', shellLog.join('\n')] as const];
               const edgeLog = logs.find(([source]) => source === edge)?.[1] ?? '';
               yield* findsEveryFollowedRequest(world, followed, { shopper, transcript: edgeLog });
+              const ownerLog = logs.find(([source]) => source === customerContext)?.[1] ?? '';
+              yield* findsOwnerOutcomes(world, {
+                failed,
+                rejected: followed.rejected,
+                shopper: neighbour,
+                transcript: ownerLog,
+              });
               // The scan is of live logs: every process and the Shell recorded the requests it served.
               for (const [source, text] of logs) {
                 expect(text, source).toContain('Sent HTTP response');
