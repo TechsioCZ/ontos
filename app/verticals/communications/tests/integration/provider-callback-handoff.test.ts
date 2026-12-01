@@ -38,7 +38,14 @@ import { activateCommunications, publishComposition } from '../support/productio
 import { attemptsOf, conflictsOf, observationsOf, recoverableType } from '../support/recovery-world.ts';
 import { providerAnswering, resendAdapter, senderOf, sentText, variablesOf } from '../support/resend-adapter-world.ts';
 import type { ProviderSide } from '../support/resend-adapter-world.ts';
-import { configuredWith, deliveryTo, routeOf, webhookVariables } from '../support/resend-callback-world.ts';
+import {
+  callbackBody,
+  configuredWith,
+  deliveryTo,
+  freshSigningSecret,
+  routeOf,
+  webhookVariables,
+} from '../support/resend-callback-world.ts';
 import type { CallbackCase, RouteCase } from '../support/resend-callback-world.ts';
 
 /**
@@ -357,6 +364,44 @@ describe('a callback of a real submission reaches the history through the protec
         expect(yield* context.deliver([context.route], yield* sent.request(delivered))).toBe('RECORDED');
         expect(context.network.ingestRequests).toBe(2);
         expect(yield* kindsOf(context, sent.intentId)).toStrictEqual([['DELIVERY_PROVEN', ACCOUNT]]);
+        expect(sent.adapter.requests).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(services), Effect.provide(nativeServices)),
+  );
+
+  it.live('a callback of forged origin is refused before the owner is asked and changes no evidence (#1679)', () =>
+    Effect.scoped(
+      Effect.gen(function* forged() {
+        const context = yield* harness();
+        const sent = yield* submitted(context);
+        const bounced = sent.event({
+          data: { bounce: { subType: 'General', type: 'Permanent' } },
+          type: 'email.bounced',
+        });
+        const genuine = yield* sent.request(bounced);
+        const attacker = { ...context.route, signingSecrets: [freshSigningSecret()] };
+
+        const cases = [
+          // signed with a secret the route does not hold (never had, or revoked)
+          ['ResendCallbackRejected', yield* deliveryTo(attacker, bounced)],
+          // a genuine signature over another body
+          [
+            'ResendCallbackRejected',
+            { ...genuine, rawBody: new TextEncoder().encode(callbackBody({ ...bounced, emailId: randomUUID() })) },
+          ],
+          ['ResendWebhookRouteUnknown', { ...genuine, routeKey: 'no-such-route' }],
+        ] as const;
+        for (const [refusal, request] of cases) {
+          expect(yield* context.deliver([context.route], request)).toBe(refusal);
+        }
+        // no assertion was asked, the ingest Action was never reached and the history is untouched
+        expect([context.network.tokens, context.network.ingestRequests]).toStrictEqual([[], 0]);
+        expect(yield* observationsOf(context.world, sent.intentId)).toStrictEqual([]);
+        expect(yield* conflictsOf(context.world, sent.intentId)).toStrictEqual([]);
+        expect((yield* attemptsOf(context.world, sent.intentId)).map(({ state }) => state)).toStrictEqual(['ACCEPTED']);
+
+        // control: the same evidence, authentically signed, is recorded
+        expect(yield* context.deliver([context.route], genuine)).toBe('RECORDED');
         expect(sent.adapter.requests).toHaveLength(1);
       }),
     ).pipe(Effect.provide(services), Effect.provide(nativeServices)),

@@ -217,6 +217,39 @@ describe('Communication Request intake: one stored decision per source identity 
   );
 
   it.live(
+    '[#1679] the same identity with other material content is a conflict: no new intent, no work, the first stored request stands',
+    () =>
+      Effect.gen(function* changedContent() {
+        const t = yield* setup();
+        const aboutInput = (resourceId: string) => ({
+          bindings: [originalRecipient('customer-1')],
+          safeReferences: [{ key: 'order', resourceId }],
+          tenantId: t.tenantId,
+        });
+        const about = (resourceId: string) => communicationRequest(aboutInput(resourceId));
+        const expiring = communicationRequest({
+          ...aboutInput('order-1'),
+          validUntil: DateTime.makeUnsafe(Date.UTC(2099, 0, 1)),
+        });
+        const first = decided(yield* t.runner.submit(t.tenantId, about('order-1')));
+        const stored = yield* t.read((tx) => tx.select().from(communicationRequests));
+        const intents = yield* t.read((tx) => tx.select().from(messageIntents));
+
+        // the content the message would be written about, and the source's own expiry of it
+        for (const other of [about('order-2'), expiring]) {
+          const run = yield* t.runner.submit(t.tenantId, other);
+          expect(run.result).toMatchObject({ originalDecisionId: first.decisionId, outcome: 'CONFLICT' });
+          expect(run.outbox).toEqual([]);
+        }
+        expect(yield* t.read((tx) => tx.select().from(communicationRequests))).toEqual(stored);
+        expect(yield* t.read((tx) => tx.select().from(messageIntents))).toEqual(intents);
+        expect(yield* t.read((tx) => tx.select().from(communicationRequestConflicts))).toHaveLength(2);
+        expect(yield* t.read((tx) => tx.select().from(deliveryAttempts))).toEqual([]);
+        expect(decided(yield* t.runner.submit(t.tenantId, about('order-1')))).toEqual({ ...first, replayed: true });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
     '[#1752] a redelivery that learned a newer intended-use version replays the first decision; other references conflict',
     () =>
       Effect.gen(function* privacyReferences() {

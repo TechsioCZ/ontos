@@ -1,7 +1,7 @@
 import { PROVIDER_SENDERS_VARIABLE } from '@app/messaging-adapter/configuration';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
-import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
+import { DateTime, Effect, Exit, Layer, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 
@@ -13,6 +13,9 @@ import {
   processIntentHandoff,
   requireRedeliveryWhenRetryDue,
 } from '../../src/handoff/process-intent-handoff.ts';
+import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
+import { ANSWER, diesBefore } from '../support/call-boundary-world.spec.ts';
+import { diagnostics, leaksIn } from '../support/diagnostics.ts';
 import { decideOne, ingest, intentHistoryOf, scopedIn, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { intakeWorld } from '../support/intake-world.ts';
@@ -35,8 +38,13 @@ const ACCOUNT_Y = 'resend:account-y:production';
 
 const setup = () => makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database)));
 
-const stepOver = (world: World, handoff: Layer.Layer<MessageHandoff>, intentId: typeof MessageIntentIdSchema.Type) =>
-  processIntentHandoff({ intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
+const stepOver = (
+  world: World,
+  handoff: Layer.Layer<MessageHandoff>,
+  intentId: typeof MessageIntentIdSchema.Type,
+  scoped: ScopedRunner = scopedIn(world),
+) =>
+  processIntentHandoff({ intentId, tenantId: world.tenantId }, scoped).pipe(
     Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff, NodeCrypto.layer)),
   );
 
@@ -368,5 +376,101 @@ describe('without a usable configuration no request is made (#1638 AC3)', () => 
       expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['UNAVAILABLE', 'ACCEPTED']);
       expect(adapter.requests).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('two workers of one intent over the real adapter (#1679)', () => {
+  it.live('one request reaches the provider for each intent, whichever worker wins', () =>
+    Effect.gen(function* twoWorkers() {
+      const world = yield* setup();
+      const adapter = resendAdapter(providerAnswering(200, { id: 'provider-message-1' }));
+      const variables = variablesOf(senderOf(world.tenantId));
+      for (let occurrence = 1; occurrence <= 4; occurrence += 1) {
+        const { intentId } = yield* decideOne(world, 'customer-1', `occurrence-${String(occurrence)}`);
+        // each worker builds its own adapter over the one deployment
+        yield* Effect.forEach(
+          [adapter.deployed(variables), adapter.deployed(variables), adapter.deployed(variables)],
+          (handoff) => Effect.exit(stepOver(world, handoff, intentId)),
+          { concurrency: 'unbounded' },
+        );
+        expect(adapter.requests).toHaveLength(occurrence);
+        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['ACCEPTED']);
+        expect(yield* bindingsOf(world, intentId)).toHaveLength(1);
+        expect(yield* permitsOf(world, intentId)).toHaveLength(1);
+      }
+      expect(new Set(adapter.requests.map((request) => request.headers['idempotency-key'])).size).toBe(4);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('a worker dies after the provider got the message, before the answer is stored (#1679)', () => {
+  it.live('a restart on another account sends nothing; the stored binding decides whose evidence counts', () =>
+    Effect.gen(function* died() {
+      const { adapter, intentId, requestId, world } = yield* decidedWith(
+        providerAnswering(200, { id: 'provider-message-1' }),
+      );
+      const crashed = yield* Effect.exit(
+        stepOver(world, adapter.deployed(variablesOf(senderOf(world.tenantId))), intentId, diesBefore(world, ANSWER)),
+      );
+      expect([Exit.isFailure(crashed), adapter.requests.length]).toStrictEqual([true, 1]);
+      const bound = yield* bindingsOf(world, intentId);
+      expect(bound.map(({ providerKey }) => providerKey)).toStrictEqual([ACCOUNT_X]);
+
+      const restarted = adapter.deployed(
+        variablesOf(senderOf(world.tenantId, { accountRef: 'account-y', apiKey: 're_fictional_y' })),
+      );
+      expect(kindOf(yield* stepOver(world, restarted, intentId))).toBe('PREPARED_CALL_UNRESOLVED');
+      expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['PREPARED']);
+      expect(yield* bindingsOf(world, intentId)).toStrictEqual(bound);
+
+      const [attempt] = yield* attemptsOf(world, intentId);
+      const target = targetOf(world, intentId, attempt?.attemptId ?? '');
+      const observedAt = yield* DateTime.now;
+      const evidence = (key: string, providerKey: string) =>
+        ingest(world, step22Double.acceptanceProven(target, { key, observedAt, providerKey }, 'PROVIDER_EVENT'));
+      expect(yield* evidence('from-account-y', ACCOUNT_Y)).toBe('PROVIDER_MISMATCH');
+      expect(yield* evidence('from-account-x', ACCOUNT_X)).toBe('RECORDED');
+
+      yield* stepOver(world, restarted, intentId);
+      expect((yield* intentHistoryOf(world, requestId)).history.summary.status).toBe('PROVIDER_ACCEPTED');
+      expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+      expect(adapter.requests).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('an invalid or revoked credential (#1679)', () => {
+  const answers = [
+    [401, 'restricted_api_key'],
+    [403, 'invalid_api_key'],
+  ] as const;
+
+  it.live.each(answers)(
+    '%i %s: a typed refusal, nothing resent after the key is replaced, no key kept',
+    ([status, name]) =>
+      Effect.gen(function* refusedKey() {
+        const { adapter, intentId, requestId, world } = yield* decidedWith(providerAnswering(status, { name }));
+        const sink = diagnostics();
+        yield* sink.capture(stepOver(world, adapter.deployed(variablesOf(senderOf(world.tenantId))), intentId));
+        const replaced = adapter.deployed(variablesOf(senderOf(world.tenantId, { apiKey: 're_fictional_x_replaced' })));
+        yield* sink.capture(stepOver(world, replaced, intentId));
+
+        expect(yield* stored(world, intentId)).toStrictEqual([
+          { evidence: expect.objectContaining({ kind: 'REJECTED', reason: 'provider_rejected' }), state: 'REJECTED' },
+        ]);
+        expect((yield* intentHistoryOf(world, requestId)).history.summary.status).toBe('FAILED');
+        expect(adapter.requests).toHaveLength(1);
+
+        expect(sink.logs.join('\n')).toContain('PROVIDER_SUBMISSION_REFUSED');
+        const rows = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(
+          yield* world.database.everyRowOf(world.tenantId, {
+            schemas: ['communications'],
+            tables: ['core.outbox_messages', 'core.outbox_deliveries'],
+          }),
+        );
+        expect(
+          leaksIn(['re_fictional_x', ORIGINAL_ADDRESS], [...sink.logs, ...sink.spans, ...sink.output, rows]),
+        ).toStrictEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
