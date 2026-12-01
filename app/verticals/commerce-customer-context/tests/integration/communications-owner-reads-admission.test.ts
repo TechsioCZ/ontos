@@ -49,6 +49,19 @@ import { CommerceAuthenticationNamespaceRegistryLive } from '../../api/portal-au
 import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
+import { CounterpartyInvitationAssessmentRequestSchema } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
+import { CounterpartyInvitationReleaseRequestSchema } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
+import { AccessInstantSchema } from '../../shared/domain/access-contract.ts';
+import { CounterpartyInvitationMessageFacts } from '../../shared/domain/invitation-release-owner-ports.ts';
+import { counterpartyInvitationAssessmentRead } from '../../src/api/counterparty-invitation-assessment.read.ts';
+import { counterpartyInvitationReleaseRead } from '../../src/api/counterparty-invitation-release.read.ts';
+import {
+  counterpartyAccessOwnerRun,
+  counterpartyInvitationOwnerRequest,
+  withCounterpartyAccessPort,
+} from '../support/counterparty-invitation-acceptance.ts';
+import type { CounterpartyInvitationRealm } from '../support/counterparty-invitation-acceptance.ts';
+import { makeCapturingCounterpartyInvitationProofSealer } from '../support/counterparty-invitation-proof-capture.ts';
 import { portalAuthIssuanceSourceRead } from '../../src/api/portal-auth-issuance-source.read.ts';
 import { portalAuthProtectedReleaseRead } from '../../src/api/portal-auth-protected-release.read.ts';
 import { makeCommerceCustomerContextOwnerAuthorizationOverlay } from '../../src/persistence/owner-authorization-overlay.ts';
@@ -65,7 +78,7 @@ import {
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 
 /**
- * #1632, #1633: WHO can read Auth's two owner answers about an issuance. A Shell-only test would not prove this: a principal
+ * #1632, #1633, #1663: WHO can read Auth's two owner answers about an issuance and the invitation owner's two answers. A Shell-only test would not prove this: a principal
  * that merely holds the receiver's workload key passes Core's gate as itself, so the handler is the barrier.
  *
  * What is REAL: Core's Read runtime, scope resolution, module state, access decision service over the PostgreSQL principal-kind
@@ -73,10 +86,19 @@ import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollm
  * Reads. What is scripted: the grant engine answers "has" and every person is treated as granted (the worst case), the context
  * is sealed here with exactly the workload the Shell would sign (the Shell issuing it is not run), and Auth's issuance store is
  * the labelled in-memory double. Every value is FICTIONAL.
+ *
+ * The invitation Reads are Legal-Entity-scoped: their invitation is a committed one made by the owner port over the same
+ * database, and the original-address, company-name and claim-link owners are labelled doubles (no deployment composes
+ * one). The Shell cannot yet issue a company-scoped call for this chain, so these contexts prove admission only.
  */
 
 const ASSESS_KEY = 'commerce.customer-context.communications-source-assessment';
 const RELEASE_KEY = 'commerce.customer-context.communications-protected-release';
+const INVITATION_ASSESS_KEY = 'commerce.customer-context.communications-invitation-assessment';
+const INVITATION_RELEASE_KEY = 'commerce.customer-context.communications-invitation-release';
+const INVITEE_ADDRESS = 'invitee@example.test';
+const INVITING_COMPANY = 'FICTIONAL Inviting Company';
+const CLAIM_LINK = 'https://portal.example.test/claim#';
 /** The key under which the integration principal that started the delivery was admitted. */
 const ORIGIN_KEY = 'communications.core.handoff-relay';
 const PREPARE_WORKER = 'communications.core.prepare-message-handoff';
@@ -91,6 +113,16 @@ const registrations = {
     declarationKey: 'commerce.customer-context.portal-auth-issuance-source.read',
     entrypointKey: 'commerce.customer-context.api.portal-auth-issuance-source',
     workloadKey: ASSESS_KEY,
+  },
+  invitationAssessment: {
+    declarationKey: 'commerce.customer-context.counterparty-invitation-assessment.read',
+    entrypointKey: 'commerce.customer-context.api.counterparty-invitation-assessment',
+    workloadKey: INVITATION_ASSESS_KEY,
+  },
+  invitationRelease: {
+    declarationKey: 'commerce.customer-context.counterparty-invitation-release.read',
+    entrypointKey: 'commerce.customer-context.api.counterparty-invitation-release',
+    workloadKey: INVITATION_RELEASE_KEY,
   },
   release: {
     declarationKey: 'commerce.customer-context.portal-auth-protected-release.read',
@@ -223,9 +255,15 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
   const sql = yield* PgClient.PgClient;
   const tenantId = randomUUID();
   /** S_C: the system principal enrolled for the Communications handoff job. */
-  const handoffSystem = principal([ASSESS_KEY, RELEASE_KEY]);
+  const handoffSystem = principal([ASSESS_KEY, RELEASE_KEY, INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY]);
   /** I_C: the integration principal whose Action started the delivery; it must hold the receiver keys. */
-  const handoffRelay = principal([ORIGIN_KEY, ASSESS_KEY, RELEASE_KEY], randomUUID(), randomUUID());
+  const handoffRelay = principal(
+    [ORIGIN_KEY, ASSESS_KEY, RELEASE_KEY, INVITATION_ASSESS_KEY, INVITATION_RELEASE_KEY],
+    randomUUID(),
+    randomUUID(),
+  );
+  const legalEntityId = randomUUID();
+  const otherLegalEntityId = randomUUID();
   /** I_P: the Portal Auth relay integration principal, which holds the assessment key for the intake chain. */
   const sourceRelay = principal([ASSESS_KEY], randomUUID(), randomUUID());
   const person = principal([], personId(), randomUUID());
@@ -244,6 +282,10 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
     values (${tenantId}::uuid, ${slug}, 'FICTIONAL admission Tenant', 'active', 'en')`;
   yield* sql`insert into core.tenant_module_states (tenant_id, module_key, state)
     values (${tenantId}::uuid, 'commerce.customer-context', 'active')`;
+  yield* sql`insert into core.legal_entities
+    (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
+    values (${legalEntityId}::uuid, ${tenantId}::uuid, 'FICTIONAL admission company', 'CZ', ${legalEntityId}, 'active'),
+      (${otherLegalEntityId}::uuid, ${tenantId}::uuid, 'FICTIONAL other company', 'CZ', ${otherLegalEntityId}, 'active')`;
   for (const seeded of principals) {
     yield* sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
       values (${seeded.principalId}::uuid, ${tenantId}::uuid, ${seeded.kind}, 'FICTIONAL', 'active')`;
@@ -271,6 +313,8 @@ const seedTenant = Effect.fn('AdmissionTest.seedTenant')(function* seed(revision
   return {
     handoffRelay,
     handoffSystem,
+    legalEntityId,
+    otherLegalEntityId,
     person,
     personWithKey,
     prepare: yield* claimDelivery(PREPARE_WORKER),
@@ -299,6 +343,8 @@ interface WorkloadCall {
 const asWorkload = (tenant: Tenant, call: WorkloadCall): TrustedPrincipalContext => {
   const { delivery = tenant.prepare, mode = 'worker', overrides = {}, read, subject = tenant.handoffSystem } = call;
   const target = registrations[read];
+  // the invitation Reads require the company of the intent; Auth's are Tenant-wide
+  const company = read.startsWith('invitation') ? { legalEntityId: tenant.legalEntityId } : {};
   const claimed =
     mode === 'worker'
       ? {
@@ -314,7 +360,8 @@ const asWorkload = (tenant: Tenant, call: WorkloadCall): TrustedPrincipalContext
     declarationKey: target.declarationKey,
     entrypointKey: target.entrypointKey,
     jobKey: JOB,
-    legalEntityScope: 'optional',
+    legalEntityScope: read.startsWith('invitation') ? 'required' : 'optional',
+    ...company,
     originalOwnerBindingIncarnation: tenant.handoffRelay.bindings[target.workloadKey],
     originalPrincipalId: tenant.handoffRelay.principalId,
     originalWorkloadBindingIncarnation: tenant.handoffRelay.bindings[ORIGIN_KEY],
@@ -341,29 +388,43 @@ const asWorkload = (tenant: Tenant, call: WorkloadCall): TrustedPrincipalContext
   );
 };
 
+/** The same context selected into a company, when one is named. */
+const inCompany = (input: Parameters<typeof context>[0], legalEntityId: string | undefined) =>
+  legalEntityId === undefined ? input : { ...input, legalEntityId };
+
 /** A person or integration principal calling as themselves, with a session or their own API key. */
-const asThemselves = (tenant: Tenant, caller: Principal, authMethod: 'api_key' | 'session') =>
+const asThemselves = (tenant: Tenant, caller: Principal, authMethod: 'api_key' | 'session', legalEntityId?: string) =>
   trustVerifiedGatewayPrincipalContext(
-    context({
-      authBindingId: caller.authBindingId,
-      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      authMethod,
-      principalId: caller.principalId,
-      tenantId: tenant.tenantId,
-    }),
+    context(
+      inCompany(
+        {
+          authBindingId: caller.authBindingId,
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+          authMethod,
+          principalId: caller.principalId,
+          tenantId: tenant.tenantId,
+        },
+        legalEntityId,
+      ),
+    ),
     tenant.revision,
   );
 
 /** A call made BY the Communications module on behalf of a person: the delegated `act` form. */
-const asActFor = (tenant: Tenant, caller: Principal) =>
+const asActFor = (tenant: Tenant, caller: Principal, legalEntityId?: string) =>
   trustVerifiedGatewayPrincipalContext(
-    context({
-      authBindingId: caller.authBindingId,
-      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      authMethod: 'session',
-      principalId: caller.principalId,
-      tenantId: tenant.tenantId,
-    }),
+    context(
+      inCompany(
+        {
+          authBindingId: caller.authBindingId,
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+          authMethod: 'session',
+          principalId: caller.principalId,
+          tenantId: tenant.tenantId,
+        },
+        legalEntityId,
+      ),
+    ),
     tenant.revision,
     undefined,
     { appId: 'communications', buildMarker: 'fixture-build', principalId: randomUUID() },
@@ -392,6 +453,83 @@ const owner = Effect.gen(function* authOwner() {
     { request, supersede: true, tenantId: randomUUID() },
   );
   return handoff;
+});
+
+/** One committed invitation of the Tenant's company, issued by the owner port over the same database. */
+const seedInvitation = Effect.fn('AdmissionTest.seedInvitation')(function* seed(
+  tenant: Tenant,
+  runtimeConnectionString: string,
+  capture: ReturnType<typeof makeCapturingCounterpartyInvitationProofSealer>,
+) {
+  const sql = yield* PgClient.PgClient;
+  const { legalEntityId, tenantId } = tenant;
+  const realm: CounterpartyInvitationRealm = {
+    counterpartyPurchasingProfileId: randomUUID(),
+    counterpartyResourceId: `counterparty-${randomUUID()}`,
+    inviterAuthBindingId: randomUUID(),
+    inviterPrincipalId: randomUUID(),
+    legalEntityId,
+    recipientAuthBindingId: randomUUID(),
+    recipientPrincipalId: randomUUID(),
+    storefrontAuthBindingId: randomUUID(),
+    storefrontPrincipalId: randomUUID(),
+    tenantId,
+  };
+  yield* sql.withTransaction(
+    Effect.gen(function* counterpartyRows() {
+      yield* sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', ${legalEntityId}, true)`;
+      yield* sql`insert into commerce_customer_context.customer_profiles
+        (customer_profile_id, tenant_id, legal_entity_id, profile_kind, lifecycle, revision)
+        values (${realm.counterpartyPurchasingProfileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'COUNTERPARTY', 'ACTIVE', 1)`;
+      yield* sql`insert into commerce_customer_context.counterparty_purchasing_profiles
+        (counterparty_purchasing_profile_id, tenant_id, legal_entity_id, counterparty_resource_id)
+        values (${realm.counterpartyPurchasingProfileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${realm.counterpartyResourceId})`;
+      yield* sql`insert into commerce_customer_context.counterparty_commerce_access_grants
+        (tenant_id, legal_entity_id, counterparty_purchasing_profile_id, lifecycle, permission_code,
+         principal_id, revision, action_invocation_id, actor_principal_id)
+        values (${tenantId}::uuid, ${legalEntityId}::uuid, ${realm.counterpartyPurchasingProfileId}::uuid, 'ACTIVE',
+                'counterparty.access.manage', ${realm.inviterPrincipalId}::uuid, 1, ${randomUUID()}::uuid, ${realm.inviterPrincipalId}::uuid)`;
+    }),
+  );
+  const inviting = yield* counterpartyAccessOwnerRun(realm, runtimeConnectionString);
+  const expiresAt = Schema.decodeUnknownSync(AccessInstantSchema)(yield* inviting.expiryInOneDay);
+  yield* inviting.run((transaction) =>
+    withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
+      port.createInvitation({
+        ...counterpartyInvitationOwnerRequest(realm),
+        actionInvocationId: randomUUID(),
+        deliveryMethod: 'VERIFIED_CONTACT_POINT',
+        deliveryReference: 'FICTIONAL-contact-point',
+        expiresAt,
+        intendedPermissions: ['counterparty.purchase.submit'],
+        reason: 'FICTIONAL admission invitation',
+      }),
+    ).pipe(Effect.orDie),
+  );
+  const sealed = capture.staged.at(-1);
+  if (sealed === undefined) {
+    return yield* Effect.die('The owner sealed no proof');
+  }
+  const { binding, secret } = sealed;
+  const subject = Schema.decodeUnknownSync(CounterpartyInvitationAssessmentRequestSchema)({
+    contactProofReference: binding.proofReference,
+    counterpartyId: binding.counterpartyResourceId,
+    invitationId: binding.invitationId,
+    issueActionInvocationId: binding.issueActionInvocationId,
+    proofReference: binding.proofReference,
+  });
+  const release = Schema.decodeUnknownSync(CounterpartyInvitationReleaseRequestSchema)({
+    ...subject,
+    binding: { attemptId: 'attempt-1', intentId: 'intent-1', templateContentDigest: 'digest-1' },
+  });
+  return { assessment: subject, release, secret };
+});
+
+/** LABELLED DOUBLE of the three owner facts no deployment composes yet; every answer is FICTIONAL. */
+const invitationMessageFactsDouble = Context.make(CounterpartyInvitationMessageFacts, {
+  approvedCompanyName: () => Effect.succeed(Option.some(INVITING_COMPANY)),
+  claimLink: ({ proof }) => Effect.succeed(Redacted.make(`${CLAIM_LINK}${Redacted.value(proof)}`)),
+  originalAddress: () => Effect.succeed(Redacted.make(INVITEE_ADDRESS)),
 });
 
 const connect = (url: string) =>
@@ -425,7 +563,14 @@ const world = Effect.gen(function* admissionWorld() {
   const tenant = yield* seedTenant(snapshot.composition.revision).pipe(Effect.provide(admin));
   const otherTenant = yield* seedTenant(snapshot.composition.revision).pipe(Effect.provide(admin));
   const handoff = yield* owner;
+  const capture = makeCapturingCounterpartyInvitationProofSealer();
+  // committed once, by the first case that asks the invitation Reads: the Portal Auth cases need none
+  const committedInvitation = yield* Effect.cached(
+    seedInvitation(tenant, isolated.connections.runtime.connectionString, capture).pipe(Effect.provide(admin)),
+  );
   const services = runtime.pipe(
+    Context.merge(yield* Layer.build(capture.live)),
+    Context.merge(invitationMessageFactsDouble),
     Context.add(CommercePortalAuthProtectedHandoff, handoff),
     // the realm of this deployment operates in ONE Tenant
     Context.add(CommercePortalAuthTrustedScope, { current: Effect.succeed({ tenantId: tenant.tenantId }) }),
@@ -439,6 +584,24 @@ const world = Effect.gen(function* admissionWorld() {
     };
     const executed = Effect.gen(function* runRead() {
       const reads = yield* ReadRuntime;
+      if (name === 'invitationAssessment') {
+        const { assessment } = yield* committedInvitation;
+        return yield* reads.runRead({
+          input: assessment,
+          principal: principalContext,
+          registration: counterpartyInvitationAssessmentRead,
+          transport,
+        });
+      }
+      if (name === 'invitationRelease') {
+        const { release } = yield* committedInvitation;
+        return yield* reads.runRead({
+          input: release,
+          principal: principalContext,
+          registration: counterpartyInvitationReleaseRead,
+          transport,
+        });
+      }
       return name === 'assessment'
         ? yield* reads.runRead({
             input: assessmentInput,
@@ -482,7 +645,7 @@ const world = Effect.gen(function* admissionWorld() {
       .join('\n');
   }).pipe(Effect.provide(admin));
 
-  return { coreRows, otherTenant, read, tenant };
+  return { committedInvitation, coreRows, otherTenant, read, tenant };
 });
 
 const REFUSAL = /^(?:ReadPermissionDenied|OperationAccessDenied|OperationContextDenied)$/u;
@@ -559,5 +722,101 @@ describe("Who can read Portal Auth's owner answers (#1632, #1633)", () => {
         'the reconcile worker',
       );
     }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+});
+
+describe("Who can read the invitation owner's answers (#1663)", () => {
+  it.live(
+    'admits the Communications workload in the company: the assessment at the handoff and at intake, the release only at the handoff',
+    () =>
+      Effect.gen(function* admitted() {
+        const { committedInvitation, coreRows, read, tenant } = yield* world;
+        const invitation = yield* committedInvitation;
+        const assessed = yield* read('invitationAssessment', asWorkload(tenant, { read: 'invitationAssessment' }));
+        expect(Option.getOrThrow(assessed.answer)).toMatchObject({
+          endpointMask: 'i***@example.test',
+          invitingCompanyName: { kind: 'APPROVED', name: INVITING_COMPANY },
+          kind: 'CURRENT',
+        });
+        const safe = JSON.stringify(Option.getOrThrow(assessed.answer));
+        for (const secret of [INVITEE_ADDRESS, invitation.secret, CLAIM_LINK, 'counterparty.']) {
+          expect(safe).not.toContain(secret);
+        }
+        const intake = yield* read(
+          'invitationAssessment',
+          asWorkload(tenant, { mode: 'admission', read: 'invitationAssessment' }),
+        );
+        expect(Option.getOrThrow(intake.answer)).toMatchObject({ kind: 'CURRENT' });
+
+        const released = yield* read('invitationRelease', asWorkload(tenant, { read: 'invitationRelease' }));
+        expect(Option.getOrThrow(released.answer)).toMatchObject({
+          binding: invitation.release.binding,
+          invitationId: invitation.release.invitationId,
+          kind: 'RELEASED',
+          proofReference: invitation.release.proofReference,
+        });
+        // a Read result is never stored: no Core row of the Tenant holds the address, the proof or the link
+        const stored = yield* coreRows;
+        expect(stored).toContain('counterparty-invitation-release');
+        for (const secret of [INVITEE_ADDRESS, invitation.secret, CLAIM_LINK]) {
+          expect(stored).not.toContain(secret);
+        }
+      }).pipe(Effect.scoped, Effect.provide(platform)),
+    120_000,
+  );
+
+  it.live(
+    'refuses a person, any own API key, another app, key or principal and every act call',
+    () =>
+      Effect.gen(function* refused() {
+        const { otherTenant, read, tenant } = yield* world;
+        const company = tenant.legalEntityId;
+        for (const name of ['invitationAssessment', 'invitationRelease'] as const) {
+          const cases: readonly (readonly [string, TrustedPrincipalContext])[] = [
+            ['a person holding the grant', asThemselves(tenant, tenant.person, 'session', company)],
+            ["a person's API key", asThemselves(tenant, tenant.personWithKey, 'api_key', company)],
+            [
+              "the handoff relay's own API key, which holds the receiver key",
+              asThemselves(tenant, tenant.handoffRelay, 'api_key', company),
+            ],
+            ['another calling app', asWorkload(tenant, { overrides: { sourceAppId: 'privacy' }, read: name })],
+            ['another workload key', asWorkload(tenant, { overrides: { workloadKey: ORIGIN_KEY }, read: name })],
+            ['a principal without the binding', asWorkload(tenant, { read: name, subject: tenant.unbound })],
+            ['a call made on behalf of a person', asActFor(tenant, tenant.person, company)],
+            [
+              "this Tenant's principal in another Tenant",
+              asWorkload(otherTenant, { read: name, subject: tenant.handoffSystem }),
+            ],
+          ];
+          for (const [why, principalContext] of cases) {
+            const label = [name, why].join(': ');
+            expectRefused(yield* read(name, principalContext), label);
+          }
+        }
+        // The owner serves every Tenant: another Tenant's admitted workload is answered about its own company only, where no
+        // such invitation was ever committed, and learns nothing of this one
+        for (const name of ['invitationAssessment', 'invitationRelease'] as const) {
+          const foreign = yield* read(name, asWorkload(otherTenant, { read: name }));
+          expect(Option.getOrThrow(foreign.answer)).toEqual({ kind: 'UNCONFIRMED' });
+          // the same holds for a call in another company of the same Tenant
+          const otherCompany = yield* read(
+            name,
+            asWorkload(tenant, { overrides: { legalEntityId: tenant.otherLegalEntityId }, read: name }),
+          );
+          expect(Option.getOrThrow(otherCompany.answer)).toEqual({ kind: 'UNCONFIRMED' });
+        }
+        expectRefused(
+          yield* read('invitationRelease', asWorkload(tenant, { mode: 'admission', read: 'invitationRelease' })),
+          'an intake-time context',
+        );
+        expectRefused(
+          yield* read(
+            'invitationRelease',
+            asWorkload(tenant, { delivery: tenant.reconcile, read: 'invitationRelease' }),
+          ),
+          'the reconcile worker',
+        );
+      }).pipe(Effect.scoped, Effect.provide(platform)),
+    120_000,
   );
 });

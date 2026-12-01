@@ -5,6 +5,7 @@ import { Deferred, Effect, Fiber, Redacted, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { AccessInstantSchema } from '../../shared/domain/access-contract.ts';
+import { CounterpartyInvitationProofSealer } from '../../shared/domain/invitation-proof-sealer.ts';
 import { releaseCounterpartyInvitationProof } from '../../src/services/counterparty-invitation-release.service.ts';
 import type { CounterpartyInvitationReleaseSubject } from '../../src/persistence/invitation-claim-authority-persistence.ts';
 import {
@@ -36,12 +37,14 @@ const world = Effect.fnUntraced(function* world() {
   const release = (subject: CounterpartyInvitationReleaseSubject, asking: CounterpartyInvitationRealm = realm) =>
     Effect.gen(function* releaseInScope() {
       const scoped = asking === realm ? owner : yield* counterpartyAccessOwnerRun(asking);
+      const sealer = yield* CounterpartyInvitationProofSealer.pipe(Effect.provide(capture.live));
       return yield* scoped.run((transaction) =>
         releaseCounterpartyInvitationProof(
           transaction,
           { legalEntityId: asking.legalEntityId, tenantId: asking.tenantId },
           subject,
-        ).pipe(Effect.provide(capture.live), Effect.result),
+          sealer,
+        ).pipe(Effect.result),
       );
     });
 

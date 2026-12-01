@@ -7467,6 +7467,12 @@
       "package": "@app/portal-auth-contracts",
       "path": "packages/portal-auth-contracts",
       "description": "Portal Auth-owned issuance source Read contract, generated client and issuance vocabulary that Communications imports."
+    },
+    {
+      "id": "counterparty-invitation-contracts",
+      "package": "@app/counterparty-invitation-contracts",
+      "path": "packages/counterparty-invitation-contracts",
+      "description": "Invitation-owner assessment and protected release Read contracts and generated clients that Communications consumes."
     }
   ],
   "validation": {

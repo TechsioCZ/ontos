@@ -3,10 +3,8 @@ import { Effect, Option, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
-import {
-  CounterpartyInvitationProofSealer,
-  unavailableCounterpartyInvitationProofSealer,
-} from '../../shared/domain/invitation-proof-sealer.ts';
+import { unavailableCounterpartyInvitationProofSealer } from '../../shared/domain/invitation-proof-sealer.ts';
+import type { CounterpartyInvitationProofSealerService } from '../../shared/domain/invitation-proof-sealer.ts';
 import type { CounterpartyAccessScopedRoutineInvoker } from '../../src/persistence/access-persistence.ts';
 import { releaseCounterpartyInvitationProof } from '../../src/services/counterparty-invitation-release.service.ts';
 
@@ -21,14 +19,6 @@ const subject = {
   proofReference: 'proof-reference-one',
   storefrontResourceId: null,
 };
-const releasableRow = {
-  delivery_method: 'VERIFIED_CONTACT_POINT',
-  delivery_reference: 'contact-point-one',
-  expires_at: '2026-12-10T09:00:00.000Z',
-  inviter_principal_id: '40000000-0000-4000-8000-000000000001',
-  sealed_delivery_material: 'v1.c2VhbA.bWF0ZXJpYWw',
-  verdict: 'RELEASABLE',
-};
 interface ScriptedReleaseRow {
   readonly delivery_method: string | null;
   readonly delivery_reference: string | null;
@@ -37,6 +27,16 @@ interface ScriptedReleaseRow {
   readonly sealed_delivery_material: string | null;
   readonly verdict: string;
 }
+const INVITER = '40000000-0000-4000-8000-000000000001';
+const SEALED = 'v1.c2VhbA.bWF0ZXJpYWw';
+const releasableRow: ScriptedReleaseRow = {
+  delivery_method: 'VERIFIED_CONTACT_POINT',
+  delivery_reference: 'contact-point-one',
+  expires_at: '2026-12-10T09:00:00.000Z',
+  inviter_principal_id: INVITER,
+  sealed_delivery_material: SEALED,
+  verdict: 'RELEASABLE',
+};
 const stoppedRow = (verdict: string): ScriptedReleaseRow => ({
   delivery_method: null,
   delivery_reference: null,
@@ -49,9 +49,9 @@ const grantRow = {
   counterparty_resource_id: subject.counterpartyResourceId,
   grant_id: '80000000-0000-4000-8000-000000000001',
   granted_at: '2026-11-01T09:00:00.000Z',
-  granted_by: releasableRow.inviter_principal_id,
+  granted_by: INVITER,
   permission_code: 'counterparty.access.manage',
-  principal_id: releasableRow.inviter_principal_id,
+  principal_id: INVITER,
   reason: null,
   revision: 1,
   revoked_at: null,
@@ -91,28 +91,28 @@ const transaction = (
 });
 
 /** A sealer that records an opening and answers a fixed proof: no release may reach it before it is allowed. */
-const openingSealer = (opened: string[]) =>
-  CounterpartyInvitationProofSealer.of({
-    open: (_binding, sealed) =>
-      Effect.sync(() => {
-        opened.push(sealed);
-        return Redacted.make('FICTIONAL-proof');
-      }),
-    seal: () => Effect.die('A release never seals'),
-  });
+const openingSealer = (opened: string[]): Pick<CounterpartyInvitationProofSealerService, 'open'> => ({
+  open: (_binding, sealed) =>
+    Effect.sync(() => {
+      opened.push(sealed);
+      return Redacted.make('FICTIONAL-proof');
+    }),
+});
 
 const judge = (
   release: ScriptedReleaseRow | undefined,
   grants: Option.Option<readonly (typeof grantRow)[]>,
-  sealer?: typeof CounterpartyInvitationProofSealer.Service,
+  sealer?: Pick<CounterpartyInvitationProofSealerService, 'open'>,
 ) =>
   Effect.gen(function* judgeRelease() {
     const asked: string[] = [];
     const opened: string[] = [];
-    const answer = yield* releaseCounterpartyInvitationProof(transaction(release, grants, asked), scope, subject).pipe(
-      Effect.provideService(CounterpartyInvitationProofSealer, sealer ?? openingSealer(opened)),
-      Effect.result,
-    );
+    const answer = yield* releaseCounterpartyInvitationProof(
+      transaction(release, grants, asked),
+      scope,
+      subject,
+      sealer ?? openingSealer(opened),
+    ).pipe(Effect.result);
     return { answer, asked, opened };
   });
 
@@ -136,7 +136,7 @@ it.effect('opens the proof only while the inviter still manages the access', () 
   Effect.gen(function* inviterAuthority() {
     const current = yield* judge(releasableRow, Option.some([grantRow]));
     expect(current.answer).toMatchObject({ success: { kind: 'RELEASED' } });
-    expect(current.opened).toEqual([releasableRow.sealed_delivery_material]);
+    expect(current.opened).toEqual([SEALED]);
 
     const lost = yield* judge(releasableRow, Option.some([]));
     expect(lost.answer).toEqual(Result.succeed({ kind: 'REFUSED', reason: 'AUTHORITY_LOST' }));

@@ -1,11 +1,14 @@
+import type { CounterpartyInvitationRefusal } from '@app/counterparty-invitation-contracts/counterparty-invitation';
 import { Effect, Schema } from 'effect';
 import type { Redacted } from 'effect';
 
 import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
 import type { CounterpartyAccessDomainError } from '../../shared/domain/access-error.ts';
 import { InvitationClaimProofReferenceSchema } from '../../shared/domain/invitation-contract.ts';
-import { CounterpartyInvitationProofSealer } from '../../shared/domain/invitation-proof-sealer.ts';
-import type { CounterpartyInvitationProofSealBinding } from '../../shared/domain/invitation-proof-sealer.ts';
+import type {
+  CounterpartyInvitationProofSealBinding,
+  CounterpartyInvitationProofSealerService,
+} from '../../shared/domain/invitation-proof-sealer.ts';
 import { currentOwnerAccessForTransaction } from '../persistence/access-persistence.ts';
 import type { CounterpartyAccessScopedRoutineInvoker } from '../persistence/access-persistence.ts';
 import { readInvitationProofRelease } from '../persistence/invitation-claim-authority-persistence.ts';
@@ -19,18 +22,8 @@ import type { CounterpartyInvitationReleaseSubject } from '../persistence/invita
  * Three answers are kept apart: a REFUSED proof is proven not deliverable; an UNCONFIRMED one is not (yet) visible as
  * committed work and is neither releasable nor invalid; an owner that cannot answer is unavailable.
  */
-export const CounterpartyInvitationReleaseRefusalSchema = Schema.Literals([
-  'AUTHORITY_LOST',
-  'BINDING_MISMATCH',
-  'CLAIMED',
-  'EXPIRED',
-  'REVOKED',
-  'SUPERSEDED',
-]);
-export type CounterpartyInvitationReleaseRefusal = typeof CounterpartyInvitationReleaseRefusalSchema.Type;
-
 type CounterpartyInvitationNotReleasable =
-  | { readonly kind: 'REFUSED'; readonly reason: CounterpartyInvitationReleaseRefusal }
+  | { readonly kind: 'REFUSED'; readonly reason: CounterpartyInvitationRefusal }
   | { readonly kind: 'UNCONFIRMED' };
 
 export type CounterpartyInvitationReleaseDecision =
@@ -64,7 +57,7 @@ const unavailable = (cause?: unknown) => {
   return cause === undefined ? failure : Object.defineProperty(failure, 'cause', { value: cause });
 };
 
-const refused = (reason: CounterpartyInvitationReleaseRefusal) => ({ kind: 'REFUSED' as const, reason });
+const refused = (reason: CounterpartyInvitationRefusal) => ({ kind: 'REFUSED' as const, reason });
 
 /** The judgement without the proof: nothing is opened and nothing protected is returned beyond the sealed value. */
 export const decideCounterpartyInvitationRelease = Effect.fn('CounterpartyInvitationRelease.decide')(
@@ -132,13 +125,13 @@ export const releaseCounterpartyInvitationProof = Effect.fn('CounterpartyInvitat
     transaction: CounterpartyAccessScopedRoutineInvoker,
     scope: CounterpartyInvitationReleaseScope,
     subject: CounterpartyInvitationReleaseSubject,
+    proofSeal: { readonly open: CounterpartyInvitationProofSealerService['open'] },
   ) {
     const decision = yield* decideCounterpartyInvitationRelease(transaction, scope, subject);
     if (decision.kind !== 'RELEASABLE') {
       return decision satisfies CounterpartyInvitationProofRelease;
     }
-    const sealer = yield* CounterpartyInvitationProofSealer;
-    const proof = yield* sealer.open(decision.sealBinding, decision.sealed);
+    const proof = yield* proofSeal.open(decision.sealBinding, decision.sealed);
     const { deliveryMethod, deliveryReference } = decision.sealBinding;
     return { deliveryMethod, deliveryReference, kind: 'RELEASED', proof } satisfies CounterpartyInvitationProofRelease;
   },

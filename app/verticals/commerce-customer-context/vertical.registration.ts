@@ -43,6 +43,8 @@ import { counterpartyAllOrderHistoryRead } from './src/api/counterparty-all-orde
 import { counterpartyCommerceAccessCheckRead } from './src/api/counterparty-commerce-access-check.read.ts';
 import { counterpartyCommerceAccessDetailRead } from './src/api/counterparty-commerce-access-detail.read.ts';
 import { counterpartyCommerceAccessListRead } from './src/api/counterparty-commerce-access-list.read.ts';
+import { counterpartyInvitationAssessmentRead } from './src/api/counterparty-invitation-assessment.read.ts';
+import { counterpartyInvitationReleaseRead } from './src/api/counterparty-invitation-release.read.ts';
 import { counterpartyOrderHistoryDetailRead } from './src/api/counterparty-order-history-detail.read.ts';
 import { counterpartyOrderHistoryRead } from './src/api/counterparty-order-history.read.ts';
 import { createApprovalHierarchyAction } from './src/actions/create-approval-hierarchy.action.ts';
@@ -244,6 +246,10 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'counterparty-commerce-access-check': () => import('./src/api/counterparty-commerce-access-check-client.ts'),
       'counterparty-commerce-access-detail': () => import('./src/api/counterparty-commerce-access-detail-client.ts'),
       'counterparty-commerce-access-list': () => import('./src/api/counterparty-commerce-access-list-client.ts'),
+      'counterparty-invitation-assessment': () =>
+        import('@app/counterparty-invitation-contracts/counterparty-invitation-assessment/client'),
+      'counterparty-invitation-release': () =>
+        import('@app/counterparty-invitation-contracts/counterparty-invitation-release/client'),
       'counterparty-order-history': () => import('./src/api/counterparty-order-history-client.ts'),
       'counterparty-order-history-detail': () => import('./src/api/counterparty-order-history-detail-client.ts'),
       'customer-archive': () => import('./src/api/customer-archive-client.ts'),
@@ -380,6 +386,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     savedAddressListRead,
     verifyRetailPurchasingSubjectCurrentV1Read,
     // <generated-module-registration-reads>
+    counterpartyInvitationAssessmentRead,
+    counterpartyInvitationReleaseRead,
     customerGroupDefinitionSourceRead,
     customerGroupDetailRead,
     customerGroupMembershipSourceReceiptRead,

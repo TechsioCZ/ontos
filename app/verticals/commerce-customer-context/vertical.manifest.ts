@@ -67,6 +67,10 @@ import { CounterpartyCommerceAccessCheckApi } from './shared/apis/counterparty-c
 import { CounterpartyCommerceAccessDetailApi } from './shared/apis/counterparty-commerce-access-detail.ts';
 import { counterpartyCommerceAccessGrantResourceDescriptor } from './shared/resources/counterparty-commerce-access-grant.ts';
 import { CounterpartyCommerceAccessListApi } from './shared/apis/counterparty-commerce-access-list.ts';
+import { CounterpartyInvitationAssessmentApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
+import { counterpartyInvitationAssessmentRead } from './src/api/counterparty-invitation-assessment.read.ts';
+import { CounterpartyInvitationReleaseApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
+import { counterpartyInvitationReleaseRead } from './src/api/counterparty-invitation-release.read.ts';
 import { CounterpartyOrderHistoryApi } from './shared/apis/counterparty-order-history.ts';
 import { CounterpartyOrderHistoryDetailApi } from './shared/apis/counterparty-order-history-detail.ts';
 import { counterpartyPurchasingProfileResourceDescriptor } from './shared/resources/counterparty-purchasing-profile.ts';
@@ -397,6 +401,8 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'counterparty-commerce-access-check': CounterpartyCommerceAccessCheckApi,
       'counterparty-commerce-access-detail': CounterpartyCommerceAccessDetailApi,
       'counterparty-commerce-access-list': CounterpartyCommerceAccessListApi,
+      'counterparty-invitation-assessment': CounterpartyInvitationAssessmentApi,
+      'counterparty-invitation-release': CounterpartyInvitationReleaseApi,
       'counterparty-order-history': CounterpartyOrderHistoryApi,
       'counterparty-order-history-detail': CounterpartyOrderHistoryDetailApi,
       'create-counterparty-purchasing-profile-action': CreateCounterpartyPurchasingProfileActionApi,
@@ -514,6 +520,16 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'change-organization-customer-profile-ico-action',
         operationKey: 'changeOrganizationCustomerProfileIcoAction.execute',
         registration: changeOrganizationCustomerProfileIcoAction,
+      },
+      {
+        apiKey: 'counterparty-invitation-assessment',
+        operationKey: 'counterpartyInvitationAssessment.execute',
+        registration: counterpartyInvitationAssessmentRead,
+      },
+      {
+        apiKey: 'counterparty-invitation-release',
+        operationKey: 'counterpartyInvitationRelease.execute',
+        registration: counterpartyInvitationReleaseRead,
       },
       {
         apiKey: 'create-counterparty-purchasing-profile-action',

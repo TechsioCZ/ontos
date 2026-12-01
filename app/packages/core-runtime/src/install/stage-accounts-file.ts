@@ -93,6 +93,8 @@ export const STAGE_DECLARED_WORKLOAD_KEYS: ReadonlySet<string> = new Set([
   'commerce.customer-context.portal-auth-communication-relay',
   'commerce.customer-context.communications-source-assessment',
   'commerce.customer-context.communications-protected-release',
+  'commerce.customer-context.communications-invitation-assessment',
+  'commerce.customer-context.communications-invitation-release',
 ]);
 const StageWorkloadKeySchema = WorkloadKeySchema.check(
   Schema.makeFilter((key) =>

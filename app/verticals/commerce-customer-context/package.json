@@ -257,6 +257,7 @@
     "@app/commerce-order-contracts": "workspace:*",
     "@app/communications-contracts": "workspace:*",
     "@app/core-runtime": "workspace:*",
+    "@app/counterparty-invitation-contracts": "workspace:*",
     "@app/customer-market-retirement-contracts": "workspace:*",
     "@app/customer-payment-term-contracts": "workspace:*",
     "@app/email-delivery": "workspace:*",

@@ -173,10 +173,26 @@ no submission. The proof is opened only by the owner's release judgement
 (`src/services/counterparty-invitation-release.service.ts`), asked anew each time: the issuing operation is
 committed, the asked binding is the stored one, the invitation and proof are Current and the inviting
 administrator still manages the Counterparty's access. Work that is not visible as committed is
-unconfirmed, which releases nothing and proves nothing invalid. No job clears stored sealed values: their retention is an owner and Privacy decision. A value
-sealed under a replaced secret can no longer be opened, so it is never released. Set the secret only after
-the consumer of the message is deployed: Core does not backfill a message published before a consumer
-subscribed.
+unconfirmed, which releases nothing and proves nothing invalid.
+
+No job clears stored sealed values: their retention is an owner and Privacy decision. A value sealed under a
+replaced secret can no longer be opened, so it is never released. Set the secret only after the consumer of
+the message is deployed: Core does not backfill a message published before a consumer subscribed.
+
+Communications asks through two Reads published in `@app/counterparty-invitation-contracts`, both
+Legal-Entity-scoped and answered only to the Communications module calling as the exact registered workload.
+No other public operation confirms a release (`counterparty-access-invitation-read` is a person's Read of the
+invitation and its Permissions), and no other module calls the staging or release routines:
+
+- `counterparty-invitation-assessment` (`…communications-invitation-assessment`): the judgement, a mask of the
+  original address and the approved inviting-company name or its absence. It opens nothing.
+- `counterparty-invitation-release` (`…communications-invitation-release`, handoff delivery only): for one
+  attempt, the original address, the claim link, the company name and an echo of the binding.
+
+The original address, the approved company name and the claim link have no supplier yet
+(`CounterpartyInvitationMessageFacts`), so a production deployment answers both Reads unavailable for every
+releasable proof. The Shell also issues no company-scoped call for this chain yet, so nothing calls them in
+production.
 
 ## Commerce source routes
 

@@ -104,6 +104,9 @@
       "path": "packages/portal-auth-contracts"
     },
     {
+      "path": "packages/counterparty-invitation-contracts"
+    },
+    {
       "path": "verticals/commerce-order"
     },
     {

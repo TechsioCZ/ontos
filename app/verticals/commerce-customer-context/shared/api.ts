@@ -47,6 +47,8 @@ import { CounterpartyAllOrderHistoryDetailApi } from './apis/counterparty-all-or
 import { CounterpartyCommerceAccessCheckApi } from './apis/counterparty-commerce-access-check.ts';
 import { CounterpartyCommerceAccessDetailApi } from './apis/counterparty-commerce-access-detail.ts';
 import { CounterpartyCommerceAccessListApi } from './apis/counterparty-commerce-access-list.ts';
+import { CounterpartyInvitationAssessmentApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
+import { CounterpartyInvitationReleaseApi } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import { CounterpartyOrderHistoryApi } from './apis/counterparty-order-history.ts';
 import { CounterpartyOrderHistoryDetailApi } from './apis/counterparty-order-history-detail.ts';
 import { CreateApprovalHierarchyActionApi } from './apis/create-approval-hierarchy-action.ts';
@@ -234,6 +236,8 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CounterpartyCommerceAccessCheckApi
   | typeof CounterpartyCommerceAccessDetailApi
   | typeof CounterpartyCommerceAccessListApi
+  | typeof CounterpartyInvitationAssessmentApi
+  | typeof CounterpartyInvitationReleaseApi
   | typeof CounterpartyOrderHistoryApi
   | typeof CounterpartyOrderHistoryDetailApi
   | typeof CreateApprovalHierarchyActionApi
@@ -386,6 +390,8 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(CounterpartyCommerceAccessCheckApi)
   .addHttpApi(CounterpartyCommerceAccessDetailApi)
   .addHttpApi(CounterpartyCommerceAccessListApi)
+  .addHttpApi(CounterpartyInvitationAssessmentApi)
+  .addHttpApi(CounterpartyInvitationReleaseApi)
   .addHttpApi(CounterpartyOrderHistoryApi)
   .addHttpApi(CounterpartyOrderHistoryDetailApi)
   .addHttpApi(CreateApprovalHierarchyActionApi)

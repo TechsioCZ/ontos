@@ -303,9 +303,11 @@ class InvitationOwnerDatabase extends Context.Service<
  */
 export const counterpartyAccessOwnerRun = Effect.fnUntraced(function* counterpartyAccessOwnerRun(
   realm: CounterpartyInvitationRealm,
+  /** The runtime connection of another database than the environment's, for an isolated fixture. */
+  runtimeConnectionString?: string,
 ) {
-  const connections = yield* loadDatabaseConnectionPair();
-  const client = yield* acquireFixturePgClient(connections.runtime.connectionString, 2);
+  const connectionString = runtimeConnectionString ?? (yield* loadDatabaseConnectionPair()).runtime.connectionString;
+  const client = yield* acquireFixturePgClient(connectionString, 2);
   const database = yield* InvitationOwnerDatabase.pipe(
     Effect.provide(layerTestDatabaseFromClient(InvitationOwnerDatabase, client, commerceCustomerContextRelations)),
   );

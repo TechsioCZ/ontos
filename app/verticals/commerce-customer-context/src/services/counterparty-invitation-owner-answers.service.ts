@@ -1,0 +1,228 @@
+import { CounterpartyInvitationReleasedTextSchema } from '@app/counterparty-invitation-contracts/counterparty-invitation';
+import type { CounterpartyInvitationRefusal } from '@app/counterparty-invitation-contracts/counterparty-invitation';
+import type {
+  CounterpartyInvitationAssessmentRequest,
+  CounterpartyInvitationAssessmentResponse,
+} from '@app/counterparty-invitation-contracts/counterparty-invitation-assessment';
+import type {
+  CounterpartyInvitationReleaseRequest,
+  CounterpartyInvitationReleaseResponse,
+} from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
+import { OperationContextUnavailable, ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
+import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { Cause, DateTime, Effect, Exit, Option, Redacted, Schema } from 'effect';
+
+import { CounterpartyInvitationProofSealer } from '../../shared/domain/invitation-proof-sealer.ts';
+import { CounterpartyInvitationMessageFacts } from '../../shared/domain/invitation-release-owner-ports.ts';
+import type { CounterpartyInvitationReleaseSubject } from '../persistence/invitation-claim-authority-persistence.ts';
+import { isReaderOf } from '../portal-auth/communications/communications-reader.ts';
+import type { CommunicationsReaderRule } from '../portal-auth/communications/communications-reader.ts';
+import { maskedAddressOf } from '../portal-auth/communications/owner-facts.ts';
+import {
+  decideCounterpartyInvitationRelease,
+  releaseCounterpartyInvitationProof,
+} from './counterparty-invitation-release.service.ts';
+import type { CounterpartyInvitationReleaseScope } from './counterparty-invitation-release.service.ts';
+
+/**
+ * The owner's answers to its two published invitation Reads (#1663). Only the Communications module, calling as the exact
+ * registered workload of the Read, is answered: Core's gate also admits a principal that merely holds that workload key,
+ * so the handler is the barrier. The Tenant and Legal Entity are the verified scope of the call, never request input.
+ */
+
+const unavailable = () =>
+  new ReadHandlerUnavailable({
+    code: 'read_handler_unavailable',
+    reason: 'The Counterparty invitation answer is unavailable',
+  });
+
+export const admitCounterpartyInvitationReader = (
+  scope: OperationalScope,
+  rule: CommunicationsReaderRule,
+): Effect.Effect<void, ReadPermissionDenied> =>
+  isReaderOf(scope, rule)
+    ? Effect.void
+    : Effect.fail(
+        new ReadPermissionDenied({
+          code: 'read_permission_denied',
+          reason: 'Only the registered Communications workload may read this Counterparty invitation answer',
+        }),
+      );
+
+/**
+ * A failure or defect of an owner port or of the seal ends here, before any span of the Read closes: it may carry the
+ * address, the link or the proof, so nothing of it is kept. An interrupted call stays interrupted.
+ */
+const contained = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+  effect.pipe(
+    Effect.exit,
+    Effect.flatMap((exit) => {
+      if (Exit.isSuccess(exit)) {
+        return Effect.succeed(exit.value);
+      }
+      return Cause.hasInterruptsOnly(exit.cause) ? Effect.interrupt : Effect.fail(unavailable());
+    }),
+  );
+
+const releasedText = (value: string) =>
+  Schema.is(CounterpartyInvitationReleasedTextSchema)(value) ? Effect.succeed(value) : Effect.fail(unavailable());
+
+/** The owner of one Read transaction. A part the deployment does not compose leaves the Read unavailable. */
+export const counterpartyInvitationReadServicesForTransaction = (
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+) => {
+  const { legalEntityId, tenantId } = scope;
+  if (legalEntityId === undefined) {
+    return Effect.fail(
+      new OperationContextUnavailable({
+        code: 'operation_context_unavailable',
+        reason: 'A Counterparty invitation answer requires a trusted Legal Entity scope',
+      }),
+    );
+  }
+  const owner: CounterpartyInvitationReleaseScope = { legalEntityId, tenantId };
+  return Effect.all(
+    { facts: Effect.serviceOption(CounterpartyInvitationMessageFacts), sealer: CounterpartyInvitationProofSealer },
+    { concurrency: 1 },
+  ).pipe(
+    Effect.map(({ facts, sealer }) => ({
+      decide: (subject: CounterpartyInvitationReleaseSubject) =>
+        decideCounterpartyInvitationRelease(transaction, owner, subject),
+      facts,
+      owner,
+      release: (subject: CounterpartyInvitationReleaseSubject) =>
+        releaseCounterpartyInvitationProof(transaction, owner, subject, sealer),
+    })),
+  );
+};
+
+export type CounterpartyInvitationReadServices = Effect.Success<
+  ReturnType<typeof counterpartyInvitationReadServicesForTransaction>
+>;
+
+const refused = (reason: CounterpartyInvitationRefusal) => ({ kind: 'REFUSED' as const, reason });
+
+const subjectOf = (input: CounterpartyInvitationAssessmentRequest): CounterpartyInvitationReleaseSubject => ({
+  counterpartyResourceId: input.counterpartyId,
+  invitationId: input.invitationId,
+  issueActionInvocationId: input.issueActionInvocationId,
+  proofReference: input.proofReference,
+  storefrontResourceId: input.storefrontId ?? null,
+});
+
+const ownerScopeOf = (input: CounterpartyInvitationAssessmentRequest, owner: CounterpartyInvitationReleaseScope) => ({
+  counterpartyResourceId: input.counterpartyId,
+  legalEntityId: owner.legalEntityId,
+  storefrontResourceId: input.storefrontId ?? null,
+  tenantId: owner.tenantId,
+});
+
+const messageFacts = (services: CounterpartyInvitationReadServices) =>
+  Option.match(services.facts, { onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed });
+
+const originalAddress = Effect.fn('CounterpartyInvitationOwnerAnswers.originalAddress')(function* address(
+  services: CounterpartyInvitationReadServices,
+  input: CounterpartyInvitationAssessmentRequest,
+  binding: {
+    readonly deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY';
+    readonly deliveryReference: string;
+  },
+) {
+  const facts = yield* messageFacts(services);
+  const resolved = yield* contained(facts.originalAddress({ ...ownerScopeOf(input, services.owner), ...binding }));
+  yield* releasedText(Redacted.value(resolved));
+  return resolved;
+});
+
+const approvedCompanyName = Effect.fn('CounterpartyInvitationOwnerAnswers.approvedCompanyName')(function* name(
+  services: CounterpartyInvitationReadServices,
+  input: CounterpartyInvitationAssessmentRequest,
+) {
+  const facts = yield* messageFacts(services);
+  const approved = yield* contained(facts.approvedCompanyName(ownerScopeOf(input, services.owner)));
+  return Option.isNone(approved) ? approved : Option.some(yield* releasedText(approved.value));
+});
+
+/** The safe assessment: the same judgement as the release, which opens nothing. */
+export const counterpartyInvitationAssessmentAnswer = Effect.fn('CounterpartyInvitationOwnerAnswers.assessment')(
+  function* assessment(
+    input: CounterpartyInvitationAssessmentRequest,
+    services: CounterpartyInvitationReadServices,
+  ): Effect.fn.Return<CounterpartyInvitationAssessmentResponse, ReadHandlerUnavailable> {
+    if (input.contactProofReference !== input.proofReference) {
+      return refused('BINDING_MISMATCH');
+    }
+    const decision = yield* contained(services.decide(subjectOf(input)));
+    if (decision.kind === 'UNCONFIRMED') {
+      return { kind: 'UNCONFIRMED' };
+    }
+    if (decision.kind === 'REFUSED') {
+      return refused(decision.reason);
+    }
+    const [address, company] = yield* Effect.all(
+      [originalAddress(services, input, decision.sealBinding), approvedCompanyName(services, input)],
+      { concurrency: 1 },
+    );
+    const expiresAt = yield* Option.match(DateTime.make(decision.sealBinding.expiresAt), {
+      onNone: () => Effect.fail(unavailable()),
+      onSome: (instant) => Effect.succeed(DateTime.toUtc(instant)),
+    });
+    return {
+      endpointMask: maskedAddressOf(address),
+      expiresAt,
+      invitationId: input.invitationId,
+      invitingCompanyName: Option.match(company, {
+        onNone: () => ({ kind: 'MISSING' as const }),
+        onSome: (approved) => ({ kind: 'APPROVED' as const, name: approved }),
+      }),
+      kind: 'CURRENT',
+      proofReference: input.proofReference,
+    };
+  },
+);
+
+/** The protected release of one attempt. Anything missing for a complete message releases nothing. */
+export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvitationOwnerAnswers.release')(
+  function* release(
+    input: CounterpartyInvitationReleaseRequest,
+    services: CounterpartyInvitationReadServices,
+  ): Effect.fn.Return<CounterpartyInvitationReleaseResponse, ReadHandlerUnavailable> {
+    if (input.contactProofReference !== input.proofReference) {
+      return refused('BINDING_MISMATCH');
+    }
+    const released = yield* contained(services.release(subjectOf(input)));
+    if (released.kind === 'UNCONFIRMED') {
+      return { kind: 'UNCONFIRMED' };
+    }
+    if (released.kind === 'REFUSED') {
+      return refused(released.reason);
+    }
+    const [endpoint, company] = yield* Effect.all(
+      [originalAddress(services, input, released), approvedCompanyName(services, input)],
+      { concurrency: 1 },
+    );
+    if (Option.isNone(company)) {
+      return yield* unavailable();
+    }
+    const facts = yield* messageFacts(services);
+    const claimLink = yield* contained(
+      facts.claimLink({
+        ...ownerScopeOf(input, services.owner),
+        invitationId: input.invitationId,
+        proof: released.proof,
+        proofReference: input.proofReference,
+      }),
+    );
+    yield* releasedText(Redacted.value(claimLink));
+    return {
+      binding: input.binding,
+      claimLink,
+      endpoint,
+      invitationId: input.invitationId,
+      invitingCompanyName: company.value,
+      kind: 'RELEASED',
+      proofReference: input.proofReference,
+    };
+  },
+);

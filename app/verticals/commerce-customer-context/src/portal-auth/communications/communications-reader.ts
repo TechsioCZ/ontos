@@ -11,7 +11,7 @@ import type { PortalAuthTrustedScopeService } from './trusted-scope.ts';
  * the gate as itself too, so the handler is the barrier: only the Communications module calling as the exact registered
  * workload of the Read, in the Tenant of this realm. Auth's issuances name no Tenant, so the realm's trusted Tenant is theirs.
  */
-interface CommunicationsReaderRule {
+export interface CommunicationsReaderRule {
   /** The exact delivery the call must come from; absent when any admitted Communications operation may ask. */
   readonly worker?: { readonly moduleKey: string; readonly workerKey: string };
   readonly workloadKey: string;
@@ -33,7 +33,7 @@ const realmUnavailable = (cause: unknown) =>
     { configurable: true, value: cause },
   );
 
-const isReaderOf = (scope: OperationalScope, rule: CommunicationsReaderRule) => {
+export const isReaderOf = (scope: OperationalScope, rule: CommunicationsReaderRule) => {
   const workload = readVerifiedGatewayWorkload(scope);
   return (
     workload !== undefined &&
