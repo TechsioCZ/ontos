@@ -119,6 +119,24 @@ it.live('answers unavailable while the required route limits are not configured'
   }),
 );
 
+/** The platform would answer an unparsable body itself, before admission and without the error contract. */
+it.live('leaves a malformed JSON body to the edge admission', () =>
+  Effect.gen(function* malformedBody() {
+    const send = yield* startRuntime({ ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits });
+    for (const contentType of ['application/json', 'Application/JSON; charset=utf-8']) {
+      const response = yield* send('/storefront/v1/retail-profiles/11111111-1111-4111-8111-111111111111/addresses', {
+        body: '{"label":',
+        headers: { 'content-type': contentType, 'ontos-channel': 'B2C', 'x-correlation-id': 'edge-unit' },
+        method: 'POST',
+      });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('x-correlation-id')).toBe('edge-unit');
+      expect(response.headers.get('content-type')).toContain('application/problem+json');
+      expect(yield* Effect.promise(() => response.text())).toContain('STOREFRONT_AUTHENTICATION_FAILED');
+    }
+  }),
+);
+
 /** The framework's batch alias would dispatch up to 16 route calls under the one outer Authorization. */
 it.live('serves no batch endpoint', () =>
   Effect.gen(function* refusesBatch() {

@@ -126,6 +126,24 @@ const channelGatewayDependenciesLive = Layer.mergeAll(
   nodeCryptoLayer,
 );
 
+/**
+ * The platform answers an unparsable `application/json` body itself, before any edge code and without the error
+ * contract or a correlation id. Without the media type it passes the body on unread, and HttpApi, whose default media
+ * type is JSON, parses it after the edge's admission and answers a failure as the declared `REQUEST_INVALID`.
+ */
+const leaveJsonBodyToHttpApi = <Answer>({
+  next,
+  request,
+}: {
+  readonly next: () => Answer;
+  readonly request: Request;
+}) => {
+  if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json') {
+    request.headers.delete('content-type');
+  }
+  return next();
+};
+
 export const makeCommerceStorefrontApiApiRuntime = (
   channelGatewayDependencies: typeof channelGatewayDependenciesLive = channelGatewayDependenciesLive,
 ) =>
@@ -133,6 +151,7 @@ export const makeCommerceStorefrontApiApiRuntime = (
     api: commerceStorefrontApiApi,
     // The framework's batch alias would run up to 16 route calls under one outer Authorization.
     dataPlatform: { batch: { enabled: false } },
+    interceptRequest: leaveJsonBodyToHttpApi,
     layer: HttpApiBuilder.layer(commerceStorefrontApiApi).pipe(
       Layer.provide(
         apiHandlersLive.pipe(
