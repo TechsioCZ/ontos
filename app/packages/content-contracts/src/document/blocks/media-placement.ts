@@ -6,9 +6,9 @@ import { boundedText } from '../../domain/text.ts';
 import { BlockIdSchema } from '../block-base.ts';
 
 /**
- * A Core Media asset by identity only: no file, URL, version or access is part of Content. Content never asks Core
- * Media, so a placed reference says nothing of whether the asset exists, can be used or can be downloaded. New bytes
- * are another asset, placed by a new revision.
+ * A Core Media asset by identity only: no file, URL, version or access is part of Content. The stored reference says
+ * nothing of whether the asset exists, can be used or can be downloaded; only the `content-media-current` read asks
+ * Core Media. New bytes are another asset, placed by a new revision.
  */
 export const ContentAssetRefSchema = MediaAssetRefSchema.check(isCanonicalReference);
 

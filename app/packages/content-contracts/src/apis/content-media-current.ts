@@ -22,7 +22,8 @@ export type ContentMediaCurrentRequest = typeof ContentMediaCurrentRequestSchema
  * - `UNVERIFIED`: the asset exists, but Core Media does not confirm it as usable.
  * - `ABSENT`: no such asset for the requester, also one of another company than the requester selected.
  * - `UNAVAILABLE`: the file's store cannot answer now; ask again.
- * - `FORBIDDEN`: the requester may not ask Core Media, so nothing is known about any placement.
+ * - `FORBIDDEN`: the call was refused, because the requester may not ask Core Media or Content's relayed request was
+ *   not accepted, so nothing is known about any placement.
  * - `INVALID_REFERENCE`: the stored reference cannot be asked, or Core Media's answer was about another asset.
  */
 export const ContentMediaStateSchema = Schema.Literals([
@@ -54,7 +55,8 @@ const ContentMediaPlacementSchema = Schema.Struct({
  * A 404 means no such record, also a Storefront its owner does not confirm. A 409 means the variant publishes nothing
  * now. A 422 means the variant is written for another context, or its published text is too large to read. A 503 means
  * Content, Core Media or the owner of a Storefront context cannot answer now, or the published revisions changed while
- * Core Media answered; it is never an empty or available answer. The text stays readable by the published reads.
+ * Core Media answered; it is never an empty or available answer. The text stays readable by the published reads. All
+ * distinct assets are asked in one time-limited call, so a text placing very many can answer 503 each time.
  */
 export const ContentMediaCurrentResponseSchema = Schema.Struct({
   contentId: ContentIdSchema,

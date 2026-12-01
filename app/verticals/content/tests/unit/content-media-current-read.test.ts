@@ -81,6 +81,8 @@ interface Stored {
   readonly block?: VariantPublication;
   readonly page?: VariantPublication | undefined;
   readonly pageDocument?: typeof page;
+  /** The change positions seen one look after another; the last one repeats. */
+  readonly positions?: readonly number[];
   readonly scope?: { readonly kind: 'TENANT' } | { readonly channel: 'B2C'; readonly kind: 'CHANNEL' };
 }
 
@@ -88,6 +90,7 @@ const published = (revisionId: string): VariantPublication => ({ revisionId, sta
 
 const queries = (stored: Stored): ContentMediaQueries => {
   const block = stored.block ?? published(blockRevision);
+  const positions = [...(stored.positions ?? [1])];
   return {
     blockVariants: () => Effect.succeed([{ bytes: 1, contentId, publication: block, variantId: blockVariantId }]),
     documents: (revisionIds) =>
@@ -117,7 +120,7 @@ const queries = (stored: Stored): ContentMediaQueries => {
         storefrontAppId: null,
         subjectKey: '',
       }),
-    position: () => Effect.succeed(1),
+    position: () => Effect.sync(() => (positions.length > 1 ? (positions.shift() ?? 1) : (positions[0] ?? 1))),
     storefrontClient: Effect.succeed(false),
   };
 };
@@ -270,6 +273,21 @@ describe('Content media Current read', () => {
         stored: [current],
       });
       yield* expectRefusal(read.run(), 'ReadHandlerUnavailable');
+    }),
+  );
+
+  it.effect('reads its placements again when a change lands while they are read', () =>
+    Effect.gen(function* settles() {
+      const read = harness({ stored: [{ ...current, positions: [1, 2, 2] }, current] });
+      expect((yield* read.run()).result.placements).toHaveLength(3);
+    }),
+  );
+
+  it.effect('is unavailable, asking Core about nothing, while changes keep landing', () =>
+    Effect.gen(function* restless() {
+      const read = harness({ stored: [{ ...current, positions: [1, 2, 3, 4] }] });
+      yield* expectRefusal(read.run(), 'ReadHandlerUnavailable');
+      expect(read.coreCalls()).toEqual([]);
     }),
   );
 
