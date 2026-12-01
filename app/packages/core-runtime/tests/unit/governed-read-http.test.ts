@@ -457,6 +457,38 @@ it.effect('passes only payload, trusted principal, registration, and correlation
   }),
 );
 
+it.effect('names the request on every log written while its Read runs', () =>
+  Effect.gen(function* identifyReadLogs() {
+    // What an owner's handler or routine logs while the Read runs.
+    const loggingRuntime: ReadRuntimeService = {
+      ...readRuntime,
+      runRead: () =>
+        Effect.logWarning('An owner routine invocation failed').pipe(
+          Effect.andThen(
+            Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'unavailable' })),
+          ),
+        ),
+    };
+    const handler = makeGovernedReadHttpHandler({
+      authenticatePrincipal: () => Effect.succeed(principal),
+      problems,
+      registration,
+    });
+    const logEntries: string[] = [];
+    yield* handler({
+      payload: { query: 'fixture' },
+      request: { headers: Headers.fromInput({ 'x-correlation-id': 'correlation-read' }) },
+    }).pipe(
+      Effect.exit,
+      Effect.provideService(ReadRuntime, loggingRuntime),
+      Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
+      Effect.provide(capturedLoggerLayer(logEntries)),
+    );
+    expect(logEntries).toHaveLength(1);
+    expect(logEntries[0]).toContain('"correlationId":"correlation-read"');
+  }),
+);
+
 it.effect('sanitizes unexpected defects at the complete governed handler boundary', () =>
   Effect.gen(function* sanitizeHandlerDefects() {
     // SAFETY: This test double exercises only the handler's runRead call and deliberately omits no

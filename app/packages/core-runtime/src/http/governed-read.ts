@@ -526,6 +526,8 @@ export function makeGovernedReadHttpHandler<
           transport: { correlationId },
         })
         .pipe(
+          // The owner's handler and routines log under the request they serve.
+          Effect.annotateLogs('correlationId', correlationId),
           Effect.catch(
             (
               error,

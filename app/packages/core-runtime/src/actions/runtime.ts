@@ -160,6 +160,7 @@ import type {
   FlushActionSuccessInput,
   LoadActionCommittedReplyInput,
 } from './repository.ts';
+import { recordFailedActionRequest } from './request-record.ts';
 import {
   ActionRepository,
   computeActionRequestHash,
@@ -1051,6 +1052,8 @@ interface ActionAttemptState<Payload, Success, DomainError> {
   commitObserved: boolean;
   committedRejection: DomainError | undefined;
   disposition: 'unstarted' | 'uncommitted' | 'indeterminate' | 'committed';
+  /** The durable invocation of this request, once Core has created or resolved it. */
+  invocationId: string | undefined;
   original: ActionAttemptOriginal<Payload> | undefined;
   /**
    * The replay decision for a staged saved reply: `true` answers it, `false` refuses the replay (its
@@ -1374,6 +1377,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       commitObserved: false,
       committedRejection: undefined,
       disposition: 'unstarted',
+      invocationId: undefined,
       original: undefined,
       replayAllowed: undefined,
       revision: undefined,
@@ -1881,6 +1885,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               }),
             ),
           );
+        attempt.invocationId = invocation.actionInvocationId;
         notifyStage('invocation_prepared');
         if (postAttemptHook !== undefined && invocation.requestHash === requestHash) {
           const ownedPayload = freezeActionPostAttemptValue(
@@ -3385,10 +3390,16 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       }
       return yield* exit;
     });
+    const recordFailure = <Failure>(cause: Cause.Cause<Failure>) =>
+      recordFailedActionRequest(cause, attempt.invocationId);
     if (postAttemptHook === undefined) {
-      return yield* Effect.exit(executeAttempt()).pipe(Effect.map(answerSavedReply), Effect.flatMap(answer));
+      return yield* Effect.exit(executeAttempt()).pipe(
+        Effect.map(answerSavedReply),
+        Effect.flatMap(answer),
+        Effect.tapCause(recordFailure),
+      );
     }
-    return yield* answer(yield* Effect.exit(settleWithOwner(postAttemptHook)));
+    return yield* answer(yield* Effect.exit(settleWithOwner(postAttemptHook))).pipe(Effect.tapCause(recordFailure));
   });
 
   /**
