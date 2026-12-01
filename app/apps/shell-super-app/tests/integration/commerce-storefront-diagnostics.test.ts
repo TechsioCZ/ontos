@@ -1,5 +1,3 @@
-import { inspect } from 'node:util';
-
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Deferred, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -16,6 +14,7 @@ import { PORTAL_PASSWORD, seedPortalAccount, seedRetailProfile } from '../suppor
 import { expectCatalogued } from '../support/commerce-storefront-problems.ts';
 import { assortmentPolicyOf, seedCatalogProducts } from '../support/commerce-storefront-products.ts';
 import {
+  assortment,
   catalog,
   customerContext,
   diagnostics,
@@ -31,6 +30,22 @@ import {
   withRouteDeadline,
 } from '../support/commerce-storefront-world.ts';
 import type { Answer, ShellInterceptor, Unit, World } from '../support/commerce-storefront-world.ts';
+import {
+  captureShellLog,
+  entriesOf,
+  expectServedReads,
+  keepsSecretsOutOfLogs,
+  logOf,
+  logsOf,
+  makeLedger,
+  remember,
+  rememberAccessToken,
+  rememberClient,
+  rememberEnvironment,
+  rememberSession,
+  seen,
+} from '../support/commerce-storefront-evidence.ts';
+import type { Ledger } from '../support/commerce-storefront-evidence.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
 /*
@@ -56,46 +71,14 @@ const expectStatus = Effect.fn(function* expectStatus(world: World, answer: Answ
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status });
 });
 
-/** What the suite handled that no log or refusal may repeat, and every refusal it was answered. */
-interface Ledger {
-  readonly refusals: string[];
-  readonly secrets: Map<string, string>;
-}
-
-const remember = (ledger: Ledger, name: string, value: string) => {
-  if (value.length >= 8) {
-    ledger.secrets.set(value, name);
-  }
-};
-
-const seen = (ledger: Ledger, answer: Answer) => {
-  if (answer.status >= 400) {
-    ledger.refusals.push(`${answer.text} ${[...answer.headers].join(' ')}`);
-  }
-  return answer;
-};
-
-/** Every value of the session cookie, so that neither the cookie nor its token alone may appear anywhere. */
-const rememberSession = (ledger: Ledger, cookie: string) => {
-  remember(ledger, 'session cookie', cookie);
-  for (const pair of cookie.split('; ')) {
-    const value = pair.slice(pair.indexOf('=') + 1);
-    remember(ledger, 'session value', value);
-    remember(ledger, 'session value', decodeURIComponent(value));
-    remember(ledger, 'session token', decodeURIComponent(value).split('.')[0] ?? '');
-  }
-};
-
 const accessTokenOf = Effect.fn(function* accessTokenOf(
   world: World,
   ledger: Ledger,
   client: World['storefront'] = world.storefront,
 ) {
   const bearer = yield* world.accessToken(client);
-  remember(ledger, 'access token', bearer);
-  remember(ledger, 'access token signature', bearer.split('.')[2] ?? '');
-  remember(ledger, 'client secret', client.secret);
-  remember(ledger, 'client basic credential', Buffer.from(`${client.principalId}:${client.secret}`).toString('base64'));
+  rememberAccessToken(ledger, bearer);
+  rememberClient(ledger, client);
   return bearer;
 });
 
@@ -394,7 +377,21 @@ const followsVisibilityOnAnOldCursor = Effect.fn(function* followsVisibility(wor
   expect(down.text).not.toContain(first);
 });
 
-/** Sends the start of a body and never ends it: an answer proves that the edge did not wait for all of it. */
+/** SEC-01: the two public reads, each under its own correlation id, for their owners' records. */
+const followsPublicReads = Effect.fn(function* followsPublicReads(world: World, ledger: Ledger) {
+  const bearer = yield* accessTokenOf(world, ledger);
+  const context = yield* follow('context');
+  const products = yield* follow('products');
+  const answered = [
+    yield* world.storefrontCall({ bearer, path: 'context', ...traceOf(context) }),
+    yield* world.storefrontCall({ bearer, path: 'products?locale=en', ...traceOf(products) }),
+  ];
+  for (const answer of answered) {
+    yield* expectStatus(world, answer, 200);
+  }
+  return { context, products };
+});
+
 /**
  * RD-10: the route's body limit, the client's requests in flight, the route deadline and the fan-out. This receiver
  * mounts the owner without `server/modern.server.ts`, so it reads a whole body before the route refuses it; refusing
@@ -542,12 +539,6 @@ const boundsEveryRequest = Effect.fn(function* boundsEveryRequest(
   expect(yield* savedAddresses(world, shopper)).toBe(addresses + 1);
 });
 
-/** The log entries of one process under one correlation id that hold a message. */
-const entriesOf = (transcript: string, correlationId: string, message: string) =>
-  transcript
-    .split(/^(?=\[\d{2}:\d{2}:\d{2}\.\d{3}\] )/mu)
-    .filter((entry) => entry.includes(message) && entry.includes(`'${correlationId}'`));
-
 /**
  * SEC-02: a failure inside the owner whose own error carries the customer's row, and an expired session. Neither the
  * answer nor any log may repeat what the customer sent. The first failed write is followed for SEC-01.
@@ -650,6 +641,32 @@ const recordsOf = (transcript: string, correlationId: string) =>
     ),
   );
 
+/** SEC-01: each owner of a followed Read recorded under that correlation id what became of it. */
+const findsOwnerReads = (
+  logs: readonly (readonly [string, string])[],
+  followed: Readonly<Record<'context' | 'products' | 'read' | 'refused', Followed>>,
+) => {
+  const currentApplication = {
+    readKey: 'commerce.storefront-registry.api.current-storefront-application',
+    unit: registry,
+  } as const;
+  expectServedReads(logs, followed.context.correlationId, [
+    currentApplication,
+    { readKey: 'commerce.customer-context.api.market-bootstrap-resolution', unit: customerContext },
+  ]);
+  expectServedReads(logs, followed.products.correlationId, [
+    currentApplication,
+    { readKey: 'commerce.catalog.api.customer-product-page', unit: catalog },
+    { readKey: 'commerce.assortment.api.storefront-product-listing', unit: assortment },
+  ]);
+  expectServedReads(logs, followed.read.correlationId, [
+    currentApplication,
+    { readKey: 'commerce.customer-context.api.saved-address-list', unit: customerContext },
+  ]);
+  const refusals = entriesOf(logOf(logs, customerContext), followed.refused.correlationId, 'A governed Read did not');
+  expect(refusals.join('\n')).toContain('readKey');
+};
+
 /**
  * SEC-01: from a correlation id alone, the edge's record names the route, safe outcome, scope, owner and release, and
  * Core's invocation of a change names the owner outcome.
@@ -747,59 +764,6 @@ const findsEveryFollowedRequest = Effect.fn(function* findsFollowed(
   expect(yield* invocations(followed.recovered)).toStrictEqual([]);
 });
 
-/** Everything the Shell, which runs in this process, logs while the case runs. */
-const captureConsole = (lines: string[]) =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      const originals = (['debug', 'error', 'info', 'log', 'warn'] as const).map(
-        (method) => [method, console[method]] as const,
-      );
-      for (const [method, original] of originals) {
-        console[method] = (...args: readonly unknown[]) => {
-          lines.push(inspect(args, { breakLength: Number.POSITIVE_INFINITY, depth: 8, maxStringLength: null }));
-          original(...args);
-        };
-      }
-      return originals;
-    }),
-    (originals) =>
-      Effect.sync(() => {
-        for (const [method, original] of originals) {
-          console[method] = original;
-        }
-      }),
-  );
-
-const transcriptsOf = (world: World) =>
-  Effect.forEach([...world.processes], ([unit, child]) =>
-    child.transcript.pipe(Effect.map((text) => [unit, text] as const)),
-  );
-
-/** SEC-02: no credential, session or personal value in any log of any process, or in any refusal. */
-const keepsSecretsOutOfLogs = (ledger: Ledger, logs: readonly (readonly [string, string])[]) => {
-  expect(ledger.secrets.size).toBeGreaterThan(20);
-  const found: string[] = [];
-  for (const [value, name] of ledger.secrets) {
-    for (const [source, text] of logs) {
-      if (text.includes(value)) {
-        found.push(`${name} in the log of ${source}`);
-      }
-    }
-    if (ledger.refusals.some((refusal) => refusal.includes(value))) {
-      found.push(`${name} in a refusal`);
-    }
-  }
-  for (const [source, text] of logs) {
-    // Any signed assertion, whether or not this suite held it.
-    if (/eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{20,}/u.test(text)) {
-      found.push(`a signed token in the log of ${source}`);
-    }
-  }
-  expect([...new Set(found)]).toStrictEqual([]);
-};
-
-const secretSettings = /(?:API_KEY|CURSOR_KEY|PRESHARED_KEY|AUTH_SECRET|DATABASE_URL|DATABASE_ADMIN_URL)$/u;
-
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(
   'diagnostics and bounds of the Commerce Storefront API',
   (suite) => {
@@ -810,15 +774,11 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
           Effect.scoped(
             Effect.gen(function* storefrontDiagnostics() {
               const shellLog: string[] = [];
-              yield* captureConsole(shellLog);
-              const ledger: Ledger = { refusals: [], secrets: new Map() };
+              yield* captureShellLog(shellLog);
+              const ledger = makeLedger();
               let limits: typeof LimitsSchema.Type = {};
               const unitEnvironment = (unit: Unit, environment: Readonly<Record<string, string>>) => {
-                for (const [name, value] of Object.entries(environment)) {
-                  if (secretSettings.test(name)) {
-                    remember(ledger, name, value);
-                  }
-                }
+                rememberEnvironment(ledger, environment);
                 if (unit !== edge) {
                   return environment;
                 }
@@ -861,6 +821,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               const followed = yield* makesFollowedRequests(world, ledger, { neighbour, shopper });
               yield* keepsCustomerDataToItsOwner(world, ledger, { neighbour, shopper });
               yield* followsVisibilityOnAnOldCursor(world, ledger);
+              const publicReads = yield* followsPublicReads(world, ledger);
               yield* boundsEveryRequest(world, ledger, { limits, shopper });
               const failed = yield* fails(world, ledger, neighbour);
 
@@ -872,21 +833,22 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 expect(gone.text).not.toContain(shopper.marker);
               }
 
-              const logs = [...(yield* transcriptsOf(world)), ['shell', shellLog.join('\n')] as const];
-              const edgeLog = logs.find(([source]) => source === edge)?.[1] ?? '';
+              const logs = yield* logsOf(world, shellLog);
+              const edgeLog = logOf(logs, edge);
               yield* findsEveryFollowedRequest(world, followed, { shopper, transcript: edgeLog });
-              const ownerLog = logs.find(([source]) => source === customerContext)?.[1] ?? '';
+              findsOwnerReads(logs, { ...publicReads, read: followed.read, refused: followed.refused });
+              const ownerLog = logOf(logs, customerContext);
               yield* findsOwnerOutcomes(world, {
                 failed,
                 rejected: followed.rejected,
                 shopper: neighbour,
                 transcript: ownerLog,
               });
-              // The scan is of live logs: every process and the Shell recorded the requests it served.
-              for (const [source, text] of logs) {
-                expect(text, source).toContain('Sent HTTP response');
-              }
-              keepsSecretsOutOfLogs(ledger, logs);
+              keepsSecretsOutOfLogs(
+                ledger,
+                logs,
+                logs.map(([source]) => source),
+              );
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
           ),
         ),

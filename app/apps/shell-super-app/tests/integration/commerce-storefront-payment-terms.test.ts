@@ -23,9 +23,11 @@ import {
 import {
   customerContext,
   diagnostics,
+  edge,
   expectProblem,
   makeWorld,
   paymentTermCatalog,
+  registry,
   seedStorefront,
   send,
   signIn,
@@ -34,6 +36,17 @@ import {
 } from '../support/commerce-storefront-world.ts';
 import type { Answer, World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+import {
+  captureShellLog,
+  expectServedReads,
+  followedCorrelationId,
+  keepsSecretsOutOfLogs,
+  logsOf,
+  makeLedger,
+  recordingWorld,
+  remember,
+  rememberingEnvironment,
+} from '../support/commerce-storefront-evidence.ts';
 
 /*
  * The signed-in customer's current payment terms and preference (#1422, #1423, #1419, #332) through the real processes:
@@ -443,7 +456,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
         withAccessAdminCase((accessCase) =>
           Effect.scoped(
             Effect.gen(function* storefrontPaymentTerms() {
-              const world = yield* makeWorld(
+              const shellLog: string[] = [];
+              yield* captureShellLog(shellLog);
+              const ledger = makeLedger();
+              const composed = yield* makeWorld(
                 accessCase,
                 {
                   makeAuthDatabase,
@@ -460,8 +476,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                   ],
                   paymentTerms: true,
                   routeDeadlineMillis: 60_000,
+                  unitEnvironment: rememberingEnvironment(ledger),
                 },
               );
+              const world = recordingWorld(composed, ledger);
               yield* seedStorefront(accessCase, {
                 allowedChannels: '["B2B"]',
                 appId: B2B_APP,
@@ -469,6 +487,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               });
               const staffPrincipalId = accessCase.ids.get('member')?.principalId ?? '';
               const { secret } = yield* world.bindKey(staffPrincipalId, world.tenantA);
+              remember(ledger, 'staff key', secret);
+              remember(ledger, 'revalidation key', world.revalidator.secret);
               yield* accessCase.assignRole({
                 capabilityKeys: [
                   'commerce.customer-context.customer-payment-terms.change',
@@ -484,10 +504,28 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 bearer: yield* world.accessToken(client),
                 cookie: yield* signIn(world, counterparties.representative.email),
               };
+              remember(ledger, 'customer e-mail', counterparties.representative.email);
               yield* readsCounterpartyTerms(world, session, counterparties, terms);
               yield* readsAndRefusesRetail(world, terms.netId);
+              const correlationId = yield* followedCorrelationId('terms');
+              const path = counterpartyPath(counterparties.held, counterparties.held);
+              yield* expectStatus(
+                world,
+                yield* world.storefrontCall({ ...session, channel: 'B2B', correlationId, path }),
+                200,
+              );
               // Last: it changes the preference and leaves the revalidation key disabled.
               yield* relaysTheCustomerToTheCatalog(world, session, counterparties, terms);
+              const logs = yield* logsOf(world, shellLog);
+              expectServedReads(logs, correlationId, [
+                { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
+                {
+                  readKey: 'commerce.customer-context.api.customer-payment-term-entitlement-read',
+                  unit: customerContext,
+                },
+                { readKey: 'payment.term-catalog.api.current-payment-terms', unit: paymentTermCatalog },
+              ]);
+              keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, paymentTermCatalog, 'shell']);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
           ),
         ),

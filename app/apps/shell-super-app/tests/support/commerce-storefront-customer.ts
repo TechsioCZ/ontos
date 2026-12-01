@@ -321,12 +321,19 @@ const grantPortalCapabilities = Effect.fn(function* grantPortalCapabilities(
     readonly companies: readonly [string, ...string[]];
     readonly principalId: string;
     readonly tenantId: string;
+    readonly withoutRun?: readonly string[];
   },
 ) {
   yield* grantTestTenantRoleAccess({
     adminConnectionString: Redacted.make(accessCase.databases.admin.connectionString),
     assignmentScope: 'companies',
-    holders: [{ capabilityKeys: input.capabilityKeys, principalId: input.principalId }],
+    holders: [
+      {
+        capabilityKeys: input.capabilityKeys,
+        principalId: input.principalId,
+        withoutRun: input.withoutRun ?? [],
+      },
+    ],
     legalEntityIds: input.companies,
     spiceDb: yield* loadSpiceDbConfig().pipe(Effect.orDie),
     tenantId: input.tenantId,
@@ -341,6 +348,8 @@ export const seedPortalAccount = Effect.fn(function* seedPortalAccount(
   accessCase: AccessAdminCase,
   scope: { readonly legalEntityId: string; readonly tenantId: string },
   companies: readonly string[] = accessCase.companies,
+  /** Capabilities of the role that the account may propose but not run. */
+  withoutRun: readonly string[] = [],
 ) {
   const account = yield* seedPortalIdentity(accessCase, scope);
   const [first = scope.legalEntityId, ...others] = companies;
@@ -349,6 +358,7 @@ export const seedPortalAccount = Effect.fn(function* seedPortalAccount(
     companies: [first, ...others],
     principalId: account.principalId,
     tenantId: scope.tenantId,
+    withoutRun,
   });
   return account;
 });

@@ -32,15 +32,29 @@ import {
   seedPortalIdentity,
 } from '../support/commerce-storefront-customer.ts';
 import {
+  customerContext,
   diagnostics,
+  edge,
   expectProblem,
   makeWorld,
+  registry,
   seedStorefront,
   signIn,
   uuid,
 } from '../support/commerce-storefront-world.ts';
 import type { Answer, World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+import {
+  captureShellLog,
+  expectServedReads,
+  followedCorrelationId,
+  keepsSecretsOutOfLogs,
+  logsOf,
+  makeLedger,
+  recordingWorld,
+  remember,
+  rememberingEnvironment,
+} from '../support/commerce-storefront-evidence.ts';
 
 /*
  * The B2B routes of the composed Commerce Storefront API (#1418-#1423, #1427 rows ID-08, ACT-01, ACT-03, ACT-04): the
@@ -49,8 +63,11 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
  */
 
 const B2B_APP = 'shop-b2b';
-const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
-const newAddress = { label: 'Sklad', postalAddress, purposes: ['BILLING', 'DELIVERY'] };
+/** Distinct enough to be looked for in every log: none of them may be there. */
+const postalAddress = { addressLine1: 'Soukromá-b2b 4417', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
+const newAddress = { label: 'Sklad-b2b-4417', postalAddress, purposes: ['BILLING', 'DELIVERY'] };
+const renamedLabel = 'Centrála-b2b-4417';
+const personalValues = [postalAddress.addressLine1, newAddress.label, renamedLabel];
 
 const expectStatus = Effect.fn(function* expectStatus(world: World, answer: Answer, status: number) {
   const log = answer.status === status ? '' : yield* diagnostics(world);
@@ -233,7 +250,7 @@ const maintainsTheSharedAddressBook = Effect.fn(function* maintainsAddressBook(
   const idempotencyKey = yield* uuid;
   const add = () => session.call(`${book}/addresses`, { body: newAddress, idempotencyKey, method: 'POST' });
   const added = yield* decoded(world, yield* add(), StorefrontRetailAddressBookAddResponseSchema);
-  expect(added).toMatchObject({ address: { label: 'Sklad', postalAddress }, outcome: 'ADDED' });
+  expect(added).toMatchObject({ address: { label: newAddress.label, postalAddress }, outcome: 'ADDED' });
   const repeated = yield* decoded(world, yield* add(), StorefrontRetailAddressBookAddResponseSchema);
   expect(repeated).toStrictEqual(added);
   yield* expectProblem(
@@ -284,14 +301,14 @@ const maintainsTheSharedAddressBook = Effect.fn(function* maintainsAddressBook(
   const updated = yield* decoded(
     world,
     yield* changesOnce(world, session, {
-      body: { expectedRevision: revision, label: 'Centrála' },
+      body: { expectedRevision: revision, label: renamedLabel },
       changed: { expectedRevision: revision, label: 'Pobočka' },
       method: 'PUT',
       path: `${book}/addresses/${addressId}`,
     }),
     StorefrontRetailAddressBookUpdateResponseSchema,
   );
-  expect(updated.address.label).toBe('Centrála');
+  expect(updated.address.label).toBe(renamedLabel);
   yield* changesOnce(world, session, {
     body: { expectedRevision: updated.address.revision },
     changed: { expectedRevision: updated.address.revision + 1 },
@@ -455,7 +472,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
         withAccessAdminCase((accessCase) =>
           Effect.scoped(
             Effect.gen(function* storefrontCounterparties() {
-              const world = yield* makeWorld(
+              const shellLog: string[] = [];
+              yield* captureShellLog(shellLog);
+              const ledger = makeLedger();
+              const composed = yield* makeWorld(
                 accessCase,
                 {
                   makeAuthDatabase,
@@ -471,8 +491,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                     { sellingLegalEntityIds: accessCase.companies.slice(0, 1), storefrontAppId: B2B_APP },
                   ],
                   routeDeadlineMillis: 60_000,
+                  unitEnvironment: rememberingEnvironment(ledger),
                 },
               );
+              const world = recordingWorld(composed, ledger);
               yield* seedStorefront(accessCase, {
                 allowedChannels: '["B2B"]',
                 appId: B2B_APP,
@@ -482,6 +504,9 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               expect(client).toBeDefined();
               const bearer = yield* world.accessToken(client ?? world.storefront);
               const seeded = yield* seedCounterparties(world);
+              for (const value of [seeded.representative.email, seeded.colleague.email, ...personalValues]) {
+                remember(ledger, 'personal value', value);
+              }
               const cookie = yield* signIn(world, seeded.representative.email);
               const representative = sessionOf(world, bearer, cookie);
               yield* listsOwnCounterparties(world, representative, seeded);
@@ -489,8 +514,21 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* readsOnlyWithTheExactPermission(world, representative, seeded);
               yield* maintainsTheSharedAddressBook(world, representative, seeded);
               yield* delegatesAndRevokesAccess(world, { bearer, representative }, seeded);
+              const correlationId = yield* followedCorrelationId('counterparty');
+              const path = profilePath(seeded.administered);
+              yield* expectStatus(
+                world,
+                yield* world.storefrontCall({ bearer, channel: 'B2B', cookie, correlationId, path }),
+                200,
+              );
               // Last: it leaves the profiles under an open case.
               yield* withholdsSubjectsUnderReconciliation(world, representative, seeded);
+              const logs = yield* logsOf(world, shellLog);
+              expectServedReads(logs, correlationId, [
+                { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
+                { readKey: 'commerce.customer-context.api.customer-profile-read', unit: customerContext },
+              ]);
+              keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, 'shell']);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
           ),
         ),

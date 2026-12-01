@@ -68,9 +68,9 @@ const expectStatus = Effect.fn(function* expectStatus(world: World, answer: Answ
 });
 
 /** One person with one bound Retail profile, signed in at the storefront. */
-const seedShopper = Effect.fn(function* seedShopper(world: World) {
+const seedShopper = Effect.fn(function* seedShopper(world: World, withoutRun: readonly string[] = []) {
   const scope = { legalEntityId: world.companyA, tenantId: world.tenantA };
-  const account = yield* seedPortalAccount(world.accessCase, scope);
+  const account = yield* seedPortalAccount(world.accessCase, scope, world.accessCase.companies, withoutRun);
   const profile = yield* seedRetailProfile(world.accessCase, scope, account.principalId, account);
   const bearer = yield* world.accessToken(world.storefront);
   const cookie = yield* signIn(world, account.email);
@@ -379,6 +379,11 @@ const validatesAndAudits = Effect.fn(function* validatesAndAudits(world: World, 
     { code: 'ACTION_REVISION_CONFLICT', status: 409 },
     shopper.change(`addresses/${addressId}`, { expectedRevision: 9, label: 'Staré' }, 'act01-stale', 'PUT'),
   );
+  // Well formed for the edge but blank once the owner trims it: the owner refuses the request itself as invalid.
+  yield* refusesUnchanged(
+    { code: 'ACTION_INVALID_INPUT', status: 400 },
+    shopper.change('addresses', addition('Auditní 8', ['DELIVERY'], '   '), 'act01-blank-label'),
+  );
   // Refused by the declared request contract before any owner Action: no invocation is recorded at all.
   const before = yield* effectsOf(world, shopper);
   yield* expectCatalogued(world, yield* shopper.change('addresses', addition('Neplatná', []), 'act01-empty'), {
@@ -597,6 +602,47 @@ const answersCommittedIntentsLater = Effect.fn(function* answersCommittedLater(w
   expect(yield* effectsOf(world, shopper)).toStrictEqual(before);
 });
 
+/** RD-08: Core's own gate tells a person who may propose adding an address, but not run it, to seek an approval. */
+const asksForAnApproval = Effect.fn(function* asksForAnApproval(world: World) {
+  const shopper = yield* seedShopper(world, ['commerce.customer-context.saved-address.add']);
+  const before = yield* effectsOf(world, shopper);
+  yield* expectCatalogued(world, yield* shopper.change('addresses', addition('Schvalovací 11'), 'rd08-approval'), {
+    code: 'ACTION_APPROVAL_REQUIRED',
+    status: 403,
+  });
+  expect({ ...(yield* effectsOf(world, shopper)), invocations: 0 }).toStrictEqual({ ...before, invocations: 0 });
+});
+
+/**
+ * RD-08: no request makes an owner fail unexpectedly, so the owner's declared internal problem is put in the place of
+ * its answer at the Shell's module transport. The edge answers the catalogued internal error and nothing the owner sent.
+ */
+const answersAnOwnersInternalProblem = Effect.fn(function* answersInternal(world: World, shopper: Shopper) {
+  const detail = 'rd08 owner internal detail';
+  const answer = yield* Effect.scoped(
+    world
+      .intercept((call, forward) =>
+        call.pathname.endsWith('/actions/add-saved-address')
+          ? Effect.succeed(
+              Response.json(
+                {
+                  _tag: 'AddSavedAddressActionInternalProblem',
+                  detail,
+                  status: 500,
+                  title: 'Action failed',
+                  type: 'https://ontos.dev/problems/action-failed',
+                },
+                { headers: { 'content-type': 'application/problem+json' }, status: 500 },
+              ),
+            )
+          : forward,
+      )
+      .pipe(Effect.andThen(shopper.change('addresses', addition('Vnitřní 12'), 'rd08-internal'))),
+  );
+  yield* expectCatalogued(world, answer, { code: 'INTERNAL_ERROR', status: 500 });
+  expect(answer.text).not.toContain(detail);
+});
+
 /** RD-08: Customer Context cannot ask the authorization engine: nothing is changed and no data is answered. */
 const refusesWithoutTheEngine = Effect.fn(function* refusesWithoutTheEngine(
   world: World,
@@ -706,6 +752,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* survivesALostCommit(world, uncertain, relay);
               yield* survivesElapsedDeadlines(world, yield* seedShopper(world));
               yield* answersCommittedIntentsLater(world);
+              yield* asksForAnApproval(world);
+              yield* answersAnOwnersInternalProblem(world, yield* seedShopper(world));
               // Last: Customer Context's engine connection is cut.
               yield* refusesWithoutTheEngine(world, yield* seedShopper(world), engine);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),

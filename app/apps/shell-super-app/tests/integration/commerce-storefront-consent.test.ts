@@ -19,10 +19,12 @@ import { seedPortalIdentity, seedRetailProfile } from '../support/commerce-store
 import {
   customerContext,
   diagnostics,
+  edge,
   expectProblem,
   makeWorld,
   partyRegistry,
   privacy,
+  registry,
   send,
   signIn,
   storefrontCorrelationId,
@@ -30,6 +32,18 @@ import {
 } from '../support/commerce-storefront-world.ts';
 import type { Answer, World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+import {
+  captureShellLog,
+  expectServedReads,
+  followedCorrelationId,
+  keepsSecretsOutOfLogs,
+  logsOf,
+  makeLedger,
+  recordingWorld,
+  remember,
+  rememberingEnvironment,
+} from '../support/commerce-storefront-evidence.ts';
+import type { Ledger } from '../support/commerce-storefront-evidence.ts';
 
 /*
  * The signed-in Retail customer's own Consent (#332, #1412, #1422 RD-06, #1423, #1427 ACT-02) through the real
@@ -45,6 +59,8 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
 const { apiPrefix } = shellAuthenticationApiContract;
 const namespace = 'ontos.commerce.portal.better-auth.v1';
 const controllerRef = 'controller:d24-consent';
+/** The persons' names, distinct enough to be looked for in every log: none of them may be there. */
+const personNames = { earlier: 'Earlier-souhlas-4417', first: 'Alena-souhlas-4417', second: 'Boris-souhlas-4417' };
 const purposeFrom = '2026-01-01T00:00:00.000Z';
 const grantedAt = '2026-06-01T00:00:00.000Z';
 
@@ -832,10 +848,15 @@ const refusesAfterRevocation = Effect.fn(function* refusesAfterRevocation(
  * A binding activated before the Consent Subject role existed, made here by the owner's routine with only the Retail
  * capabilities such a binding already had, has no own Consent route until the operator's backfill assigns the role.
  */
-const backfillsEarlierBindings = Effect.fn(function* backfillsEarlierBindings(world: World, staff: Staff) {
+const backfillsEarlierBindings = Effect.fn(function* backfillsEarlierBindings(
+  world: World,
+  staff: Staff,
+  ledger: Ledger,
+) {
   const account = yield* seedPortalIdentity(world.accessCase, scope(world));
+  remember(ledger, 'customer e-mail', account.email);
   yield* grantAccount(world, account.principalId, ['commerce.customer-context.retail-consent-binding.read']);
-  const partyId = yield* createPerson(world, staff, 'Earlier');
+  const partyId = yield* createPerson(world, staff, personNames.earlier);
   const { profileId } = yield* seedRetailProfile(world.accessCase, scope(world), account.principalId, account, partyId);
   const session = yield* sessionOf(world, account.email);
   yield* expectProblem(world, yield* list(world, session, profileId), 403, 'PROFILE_ACCESS_DENIED');
@@ -859,7 +880,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
         withAccessAdminCase((accessCase) =>
           Effect.scoped(
             Effect.gen(function* storefrontConsent() {
-              const world = yield* makeWorld(
+              const shellLog: string[] = [];
+              yield* captureShellLog(shellLog);
+              const ledger = makeLedger();
+              const composed = yield* makeWorld(
                 accessCase,
                 {
                   makeAuthDatabase,
@@ -871,10 +895,14 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                   makeShellAuthenticationApiRuntime,
                 },
                 // The local route limits as they are: the withdrawal must complete within its own deadline.
-                { consentOwners: true, customerDelegation: true },
+                { consentOwners: true, customerDelegation: true, unitEnvironment: rememberingEnvironment(ledger) },
               );
+              const world = recordingWorld(composed, ledger);
               const staffPrincipalId = accessCase.ids.get('member')?.principalId ?? '';
               const { secret } = yield* world.bindKey(staffPrincipalId, world.tenantA);
+              remember(ledger, 'staff key', secret);
+              remember(ledger, 'revalidation key', world.revalidator.secret);
+              remember(ledger, 'direct workload key', world.directWorkload.secret);
               yield* accessCase.assignRole({
                 capabilityKeys: staffCapabilities,
                 legalEntityId: world.companyA,
@@ -882,8 +910,8 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               });
               yield* accessCase.assignRole({ capabilityKeys: staffTenantCapabilities, persona: 'member' });
               const staff = makeStaff(world, secret);
-              const first = yield* bindCustomer(world, staff, 'Alena');
-              const second = yield* bindCustomer(world, staff, 'Boris', [
+              const first = yield* bindCustomer(world, staff, personNames.first);
+              const second = yield* bindCustomer(world, staff, personNames.second, [
                 'commerce.customer-context.retail-portal-profile-binding.revoke',
               ]);
               const proof: Proof = {
@@ -901,6 +929,12 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 }),
               };
               const { session } = first;
+              for (const value of [first.email, second.email, ...Object.values(personNames)]) {
+                remember(ledger, 'personal value', value);
+              }
+              const correlationId = yield* followedCorrelationId('consent');
+              const path = consentsPath(first.profileId);
+              yield* expectStatus(world, yield* world.storefrontCall({ ...session, correlationId, path }), 200);
               yield* readsOnlyOwnConsent(world, session, proof);
               yield* refusesACustomerWithoutAStorefront(world, session, proof);
               yield* survivesOwnerOutages(world, session, proof);
@@ -909,7 +943,15 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* withdrawsExactlyOne(world, session, proof);
               // Last two: they change who may act at all.
               yield* refusesAfterRevocation(world, staff, proof);
-              yield* backfillsEarlierBindings(world, staff);
+              yield* backfillsEarlierBindings(world, staff, ledger);
+              const logs = yield* logsOf(world, shellLog);
+              expectServedReads(logs, correlationId, [
+                { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
+                { readKey: 'privacy.core.api.own-consents', unit: privacy },
+                { readKey: 'commerce.customer-context.api.retail-consent-binding', unit: customerContext },
+                { readKey: 'party.registry.api.person-party-evidence', unit: partyRegistry },
+              ]);
+              keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, privacy, partyRegistry, 'shell']);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
           ),
         ),
