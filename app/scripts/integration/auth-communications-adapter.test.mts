@@ -29,6 +29,7 @@ import {
 } from './support/auth-communications-checks.spec.mts';
 import {
   PASSWORD,
+  REPLACEMENT_PASSWORD,
   headersOf,
   makeEnrollmentGateway,
   makeOtpRealm,
@@ -109,6 +110,14 @@ const issue = {
       email: realm.email,
       issued: () => realm.issued,
       replayOwner: Effect.void,
+      /** The account owner uses the secret through Auth itself. */
+      spend: Effect.promise(
+        async () =>
+          await realm.auth.api.verifyTwoFactorOTP({
+            body: { code: realm.issued[0] ?? '' },
+            headers: challenge.headers,
+          }),
+      ).pipe(Effect.asVoid),
       stillOpen: realm.authenticatedSessionCount.pipe(Effect.map((sessions) => sessions === 0)),
     };
   }),
@@ -124,6 +133,12 @@ const issue = {
       email: realm.email,
       issued: () => realm.issued.reset,
       replayOwner: Effect.void,
+      spend: realm.recovery
+        .resetPassword({
+          newPassword: Redacted.make(REPLACEMENT_PASSWORD),
+          token: Redacted.make(realm.issued.reset[0] ?? ''),
+        })
+        .pipe(Effect.asVoid),
       stillOpen: realm.store
         .peekPasswordResetLedger({ token: Redacted.make(realm.issued.reset[0] ?? '') })
         .pipe(Effect.map(Option.isSome)),
@@ -146,6 +161,9 @@ const issue = {
       email: realm.email,
       issued: () => realm.issued.verification,
       replayOwner: Effect.asVoid(create),
+      spend: Effect.suspend(() =>
+        realm.recovery.verifyEmail({ token: Redacted.make(realm.issued.verification[0] ?? '') }),
+      ).pipe(Effect.asVoid),
       stillOpen: realm.database.executor
         .select({ verified: user.emailVerified })
         .from(user)
@@ -349,6 +367,25 @@ describe('each Portal Auth e-mail, from its real issuance to the provider edge (
         expect(owner.issued()).toEqual([secret]);
         // Auth's own reason, not a provider refusal
         expect((yield* (yield* historyReads(world)).list()).items[0]?.headline.reasonCodes).toEqual(['SOURCE_REVOKED']);
+      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+    300_000,
+  );
+
+  it.live.each(FLOWS)(
+    '%s: a secret the account owner already used reaches no provider, as Auth itself reads it',
+    (flow) =>
+      Effect.gen(function* spent() {
+        const { intentId, owner, secret, world } = yield* issued(flow);
+        const adapter = resendAdapter(accepting());
+        yield* owner.spend;
+
+        expect(
+          (yield* world.step({ layer: adapter.deployed(variablesOf(senderOf(world.tenantId))) }, intentId)).kind,
+        ).toBe('STOPPED');
+        expect(adapter.requests).toHaveLength(0);
+        expect(yield* world.attemptRows).toHaveLength(0);
+        expect(owner.issued()).toEqual([secret]);
+        expect((yield* (yield* historyReads(world)).list()).items[0]?.headline.reasonCodes[0]).toBe('SOURCE_CONSUMED');
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
     300_000,
   );
