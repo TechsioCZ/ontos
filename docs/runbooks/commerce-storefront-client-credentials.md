@@ -104,6 +104,8 @@ references; `pnpm env:local:ensure` writes local defaults.
   `Commerce storefront client request rate reached`. An absent value uses the default; an unusable one
   answers every route 503. `zerops.yaml` does not declare it, so a deployment there runs on the
   default until the variable is set on the edge service. The default is not measured.
+  All visitors of a storefront share its allowance, and a revoked but unexpired token still spends it.
+  Requests without a valid token are not counted; limit those at the ingress.
 
 - `ONTOS_STOREFRONT_CURSOR_KEY`: secret, 32 random bytes in base64 (`openssl rand -base64 32`), no
   default. It seals the anonymous Product list cursor. Set it before or with the release; without a

@@ -1039,7 +1039,9 @@ _Implemented_ (`api/ingress/channel-concurrency.ts`).
   value that is not usable answers every route 503. There is no unlimited value. One value applies to
   every client; no client has its own.
 - **Client.** As for requests in flight, below: the Tenant and Storefront Application of the verified
-  access token. A request without a valid token is answered 401 and counts nothing.
+  access token. All visitors of a storefront share its allowance. Revocation is decided at Shell,
+  after the request was counted, so a revoked but unexpired token still spends it. A request without
+  a valid token is answered 401 and counts nothing; limit those at the ingress.
 - **Order.** After token verification, before the in-flight slot, the module gate and any owner call.
   Every request with a valid token counts, whatever it is then answered; one the rate refuses does
   not.

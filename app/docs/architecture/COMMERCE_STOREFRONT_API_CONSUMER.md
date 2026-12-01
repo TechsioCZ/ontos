@@ -164,6 +164,7 @@ behaviour, not an approved period.
 | Record                                               | Identifies a person by                                                   | Kept today                                                                 |
 | ---------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
 | Process logs of the edge, Shell, Core and the owners | client Principal, Tenant, correlation, trace and invocation identifiers  | as long as the deployment's log store keeps them; the repository sets none |
+| Platform request log of the edge                     | URL paths, which carry Retail profile and Counterparty identifiers       | as long as the deployment's log store keeps it; the repository sets none   |
 | Action Invocations and Audit Events                  | acting Principal (the customer or the client) and Tenant                 | never deleted; a saved reply answers a repeated change key for seven days  |
 | Data Access Events                                   | acting Principal and Tenant                                              | never deleted; one row for each admitted owner Read                        |
 | Assortment Decision Evidence                         | no person: company, anonymous browse context, Product and decision facts | append-only, never deleted                                                 |
@@ -176,7 +177,8 @@ and the token endpoint limits are deployment configuration
 ([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md)). Their meaning is in
 [Limits](./COMMERCE_STOREFRONT_API.md#limits). Product pages hold at most 50 Products and one Consent
 list request names at most 20 scopes. The rate and in-flight limits count one Storefront Application
-of one Tenant on one edge instance. Either answers 429 `REQUEST_LIMIT_EXCEEDED`: wait the
+of one Tenant on one edge instance: all its visitors share one allowance, and a revoked but unexpired
+token still spends it. Either answers 429 `REQUEST_LIMIT_EXCEEDED`: wait the
 `Retry-After` seconds, then the request, a change with its same `Idempotency-Key`, can be sent again.
 
 ## Not covered by this API
