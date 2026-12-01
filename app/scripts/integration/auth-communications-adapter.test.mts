@@ -9,10 +9,11 @@ import {
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import type { PortalAuthEmailFlow } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import { eq } from 'drizzle-orm';
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { assert, describe, expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 
+import { diagnostics, leaksIn } from '../../verticals/communications/tests/support/diagnostics.ts';
 import {
   providerAnswering,
   resendAdapter,
@@ -22,9 +23,9 @@ import {
 } from '../../verticals/communications/tests/support/resend-adapter-world.ts';
 import type { ProviderSide } from '../../verticals/communications/tests/support/resend-adapter-world.ts';
 import {
-  captureLogs,
   expectNoSecretAnywhere,
   historyReads,
+  occursIn,
   tokenFromLink,
 } from './support/auth-communications-checks.spec.mts';
 import {
@@ -54,7 +55,9 @@ import type { AuthWorld } from './support/auth-communications-world.spec.mts';
  *
  * providerMode: CONTROLLED_DOUBLE. LABELLED DOUBLES: the provider's HTTP side (it counts what reaches it), every key and
  * sender, the copy and the Privacy policies (FICTIONAL). A double is never delivery, inbox or provider evidence; no live
- * provider run exists, and no production path to a send exists yet.
+ * provider run exists, and no production path to a send exists yet. The enrollment replay also reads the Communications
+ * outcome through a TEST transport (`outcomeFeedOfWorld`): the production Auth API has none (its Read is unavailable, see
+ * `auth-communications-route.test.mts`), so there a replay fails instead of converging; it sends nothing in both.
  */
 const SentSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -86,27 +89,86 @@ const answerLost: ProviderSide = (request) =>
     }),
   );
 
+const SHORT_SECRET_LENGTH = 12;
+const CONTROL = 'capture-control';
+/** Spans of the real flow, from Auth's issuance to the handoff step, that a sink must have seen. */
+const FLOW_SPANS = [
+  'CommercePortalAuthCommunicationsEmail.issue',
+  'PortalAuthCommunicationRelay.relayRow',
+  'Communications.processIntentHandoff',
+] as const;
+const ALWAYS_PROTECTED = [
+  PASSWORD,
+  REPLACEMENT_PASSWORD,
+  're_fictional_x',
+  'fictional-digest-key-of-at-least-32-bytes',
+];
+
+/**
+ * Runs a whole flow, issuance included, under a sink for every log level, console and stream write and span, and proves
+ * that none of them holds what `run` returns as protected, nor a password or a provider key. Controls first, so that an
+ * empty capture cannot pass: a line logged and one printed inside the run, and the flow's own spans. A successful
+ * submission logs no line of its own. A short code is looked for as a whole word; the longer texts in any encoding.
+ */
+const sayingNothingProtected = <Failure, Requirements>(run: Effect.Effect<readonly string[], Failure, Requirements>) =>
+  Effect.gen(function* observed() {
+    const sink = diagnostics();
+    const returned = yield* sink.capture(
+      Effect.logInfo(CONTROL).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            console.info(CONTROL);
+          }),
+        ),
+        Effect.andThen(run),
+      ),
+    );
+    expect([sink.logs, sink.output].map((lines) => lines.some((line) => line.includes(CONTROL)))).toEqual([true, true]);
+    expect(FLOW_SPANS.filter((name) => !sink.spans.some((span) => span.startsWith(`${name} `)))).toEqual([]);
+    const said = [...sink.logs, ...sink.output, ...sink.spans];
+    const protectedTexts = [...returned, ...ALWAYS_PROTECTED];
+    expect(protectedTexts.every((text) => text.length > 0)).toBe(true);
+    expect([
+      ...leaksIn(
+        protectedTexts.filter((text) => text.length >= SHORT_SECRET_LENGTH),
+        said,
+      ),
+      ...protectedTexts
+        .filter((text) => text.length < SHORT_SECRET_LENGTH)
+        .flatMap((code) => said.filter((line) => occursIn(code, line))),
+    ]).toStrictEqual([]);
+    return sink;
+  });
+
+/** Auth asks its provider for a code, which may run the callback in the background: relay until its request is submitted. */
+const sendCode = Effect.fn('AuthAdapterE2E.sendCode')(function* send(
+  world: AuthWorld,
+  realm: Effect.Success<ReturnType<typeof makeOtpRealm>>,
+  headers: Headers,
+) {
+  const before = world.submissions.length;
+  yield* Effect.promise(async () => await realm.auth.api.sendTwoFactorOTP({ body: { trustDevice: false }, headers }));
+  for (let attempt = 0; attempt < POLL_LIMIT && world.submissions.length === before; attempt += 1) {
+    yield* realm.realm.relay;
+    if (world.submissions.length === before) {
+      yield* Effect.sleep(POLL_MS);
+    }
+  }
+});
+
 /**
  * One real issuance of a flow, committed with its request and relayed once. `replayOwner` runs the owner operation that
  * issued it again (only enrollment has one: another reset or code request is a NEW issuance Auth itself decides on).
+ * `askAgain` is the account owner asking Auth for a new message.
  * `stillOpen` reads Auth's own state: whether the account operation the message serves is still not done.
  */
 const issue = {
   otp: Effect.fn('AuthAdapterE2E.otp')(function* otp(world: AuthWorld) {
     const realm = yield* makeOtpRealm(world);
     const challenge = yield* realm.pendingChallenge;
-    const before = world.submissions.length;
-    yield* Effect.promise(
-      async () => await realm.auth.api.sendTwoFactorOTP({ body: { trustDevice: false }, headers: challenge.headers }),
-    );
-    // the provider may run the code callback in the background: relay until its committed request has been submitted
-    for (let attempt = 0; attempt < POLL_LIMIT && world.submissions.length === before; attempt += 1) {
-      yield* realm.realm.relay;
-      if (world.submissions.length === before) {
-        yield* Effect.sleep(POLL_MS);
-      }
-    }
+    yield* sendCode(world, realm, challenge.headers);
     return {
+      askAgain: sendCode(world, realm, challenge.headers),
       email: realm.email,
       issued: () => realm.issued,
       replayOwner: Effect.void,
@@ -124,12 +186,13 @@ const issue = {
   'reset-password': Effect.fn('AuthAdapterE2E.reset')(function* reset(world: AuthWorld) {
     const realm = yield* makePostgresRealm(world, 'reset');
     yield* signUp(realm);
-    yield* Effect.promise(
+    const requestReset = Effect.promise(
       async () =>
         await realm.auth.api.requestPasswordReset({ body: { email: realm.email }, headers: headersOf(realm.ip) }),
-    );
-    yield* realm.relay;
+    ).pipe(Effect.andThen(realm.relay), Effect.asVoid);
+    yield* requestReset;
     return {
+      askAgain: requestReset,
       email: realm.email,
       issued: () => realm.issued.reset,
       replayOwner: Effect.void,
@@ -158,6 +221,10 @@ const issue = {
     const create = gateway.create(enrollment).pipe(Effect.tap(() => realm.relay));
     yield* create;
     return {
+      askAgain: Effect.promise(
+        async () =>
+          await realm.auth.api.sendVerificationEmail({ body: { email: realm.email }, headers: headersOf(realm.ip) }),
+      ).pipe(Effect.andThen(realm.relay), Effect.asVoid),
       email: realm.email,
       issued: () => realm.issued.verification,
       replayOwner: Effect.asVoid(create),
@@ -248,145 +315,231 @@ describe('each Portal Auth e-mail, from its real issuance to the provider edge (
   it.live.each(FLOWS)(
     '%s: one request with the original address and secret, acceptance only, and a replay sends and issues nothing',
     (flow) =>
-      Effect.gen(function* accepted() {
-        const { intentId, owner, secret, world } = yield* issued(flow);
-        const adapter = resendAdapter(accepting());
-        const handoff = { layer: adapter.deployed(variablesOf(senderOf(world.tenantId))) };
-        const { lines, result } = yield* captureLogs(world.step(handoff, intentId));
-        expect(result.kind).toBe('HANDED_OFF');
+      sayingNothingProtected(
+        Effect.gen(function* accepted() {
+          const { intentId, owner, secret, world } = yield* issued(flow);
+          const adapter = resendAdapter(accepting());
+          const handoff = { layer: adapter.deployed(variablesOf(senderOf(world.tenantId))) };
+          expect((yield* world.step(handoff, intentId)).kind).toBe('HANDED_OFF');
 
-        const [attempt, ...moreAttempts] = yield* world.attemptRows;
-        expect([attempt?.state, moreAttempts.length]).toEqual(['ACCEPTED', 0]);
-        expect(adapter.requests.map(({ headers, method }) => [method, headers['idempotency-key']])).toEqual([
-          ['POST', `ontos-attempt-${attempt?.attemptId ?? ''}`],
-        ]);
-        const body = sentOf(adapter);
-        expect([body.to, body.from]).toEqual([[owner.email], 'no-reply@x.example.test']);
-        // the pinned Czech revision of this flow, with Auth's own slot filled and none left open
-        expect(body.subject).toBe(`${FICTIONAL_COPY} cs ${flow}`);
-        for (const content of [body.text, body.html ?? body.text]) {
-          expect(content).toContain(secret);
-          expect(content).not.toContain('{{');
-        }
-        expect(body.subject).not.toContain(secret);
-        expect(world.releaseAsked).toHaveLength(1);
+          const [attempt, ...moreAttempts] = yield* world.attemptRows;
+          expect([attempt?.state, moreAttempts.length]).toEqual(['ACCEPTED', 0]);
+          expect(adapter.requests.map(({ headers, method }) => [method, headers['idempotency-key']])).toEqual([
+            ['POST', `ontos-attempt-${attempt?.attemptId ?? ''}`],
+          ]);
+          const body = sentOf(adapter);
+          expect([body.to, body.from]).toEqual([[owner.email], 'no-reply@x.example.test']);
+          // the pinned Czech revision of this flow, with Auth's own slot filled and none left open, in both parts
+          expect(body.subject).toBe(`${FICTIONAL_COPY} cs ${flow}`);
+          assert.isDefined(body.html, 'the message goes out with its HTML part');
+          for (const content of [body.text, body.html]) {
+            expect(content).toContain(secret);
+            expect(content).not.toContain('{{');
+          }
+          expect(body.subject).not.toContain(secret);
+          expect(world.releaseAsked).toHaveLength(1);
 
-        // acceptance is a transport fact: not delivery, and Auth's own operation is still not done
-        const reads = yield* historyReads(world);
-        const page = yield* reads.list();
-        expect(page.items).toHaveLength(1);
-        expect(page.items[0]).toMatchObject({
-          headline: { deliveryProven: false, providerAccepted: true, status: 'PROVIDER_ACCEPTED' },
-          template: { language: 'cs', mode: 'B', revisionNumber: 1 },
-        });
-        expect(yield* owner.stillOpen).toBe(true);
-        expect(yield* world.handoff.currentness(issuanceRefOf(world))).toBe('CURRENT');
+          // acceptance is a transport fact: not delivery, and Auth's own operation is still not done
+          const reads = yield* historyReads(world);
+          const page = yield* reads.list();
+          expect(page.items).toHaveLength(1);
+          expect(page.items[0]).toMatchObject({
+            headline: { deliveryProven: false, providerAccepted: true, status: 'PROVIDER_ACCEPTED' },
+            template: { language: 'cs', mode: 'B', revisionNumber: 1 },
+          });
+          expect(yield* owner.stillOpen).toBe(true);
+          expect(yield* world.handoff.currentness(issuanceRefOf(world))).toBe('CURRENT');
 
-        // the same request, the same owner operation and the same work again: one decision, one issuance, one request
-        const [entry] = world.submissions;
-        assert(entry !== undefined);
-        expect(yield* world.submitter.submit(entry.request)).toMatchObject({
-          decisionId: decisionIdOf(entry.submission),
-          replayed: true,
-        });
-        yield* owner.replayOwner;
-        yield* world.step(handoff, intentId);
-        expect(adapter.requests).toHaveLength(1);
-        expect(owner.issued()).toEqual([secret]);
-        expect(yield* world.attemptRows).toHaveLength(1);
-        expect(yield* world.intentRows).toHaveLength(1);
+          // the same request, the same owner operation and the same work again: one decision, one issuance, one request
+          const [entry] = world.submissions;
+          assert(entry !== undefined);
+          expect(yield* world.submitter.submit(entry.request)).toMatchObject({
+            decisionId: decisionIdOf(entry.submission),
+            replayed: true,
+          });
+          yield* owner.replayOwner;
+          yield* world.step(handoff, intentId);
+          expect(adapter.requests).toHaveLength(1);
+          expect(owner.issued()).toEqual([secret]);
+          expect(yield* world.attemptRows).toHaveLength(1);
+          expect(yield* world.intentRows).toHaveLength(1);
 
-        // the secret, its link, the address, the password and the provider keys are in no row, history, request or log
-        const link = /https?:\/\/\S+/u.exec(body.text)?.[0];
-        if (flow !== 'otp') {
-          assert.isDefined(link, 'the link flows send a link');
-          expect(Option.getOrUndefined(tokenFromLink(link))).toBe(secret);
-        }
-        const found = yield* expectNoSecretAnywhere(
-          world,
-          [
-            secret,
-            ...(link === undefined ? [] : [link]),
-            owner.email,
-            PASSWORD,
-            're_fictional_x',
-            'fictional-digest-key-of-at-least-32-bytes',
-          ],
-          lines,
-        );
-        expect(found).toStrictEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+          // the secret, its link, the address, the password and the provider keys are in no row, history or request
+          const link = /https?:\/\/\S+/u.exec(body.text)?.[0];
+          if (flow !== 'otp') {
+            assert.isDefined(link, 'the link flows send a link');
+            expect(Option.getOrUndefined(tokenFromLink(link))).toBe(secret);
+          }
+          const kept = [secret, ...(link === undefined ? [] : [link]), owner.email];
+          expect(yield* expectNoSecretAnywhere(world, [...kept, ...ALWAYS_PROTECTED])).toStrictEqual([]);
+          return kept;
+        }),
+      ).pipe(Effect.scoped, Effect.provide(worldServices)),
     300_000,
   );
 
   it.live.each(FLOWS)(
     '%s: a lost provider answer stays unknown through redelivery and replay, with one request and no new issuance',
     (flow) =>
-      Effect.gen(function* lost() {
-        const { intentId, owner, secret, world } = yield* issued(flow);
-        const adapter = resendAdapter(answerLost);
-        const variables = variablesOf(senderOf(world.tenantId));
-        // each delivery builds the adapter anew, as a restarted worker does
-        expect((yield* world.step({ layer: adapter.deployed(variables) }, intentId)).kind).toBe('HANDED_OFF');
-        // the same committed request again, and for enrollment the same owner operation again
-        const [entry] = world.submissions;
-        assert(entry !== undefined);
-        expect(yield* world.submitter.submit(entry.request)).toMatchObject({ replayed: true });
-        yield* owner.replayOwner;
-        yield* world.restartAuth;
-        yield* world.step({ layer: adapter.deployed(variables) }, intentId);
-        yield* world.step({ layer: adapter.deployed(variables) }, intentId);
+      sayingNothingProtected(
+        Effect.gen(function* lost() {
+          const { intentId, owner, secret, world } = yield* issued(flow);
+          const adapter = resendAdapter(answerLost);
+          const variables = variablesOf(senderOf(world.tenantId));
+          // each delivery builds the adapter anew, as a restarted worker does
+          expect((yield* world.step({ layer: adapter.deployed(variables) }, intentId)).kind).toBe('HANDED_OFF');
+          // the same committed request again, and for enrollment the same owner operation again
+          const [entry] = world.submissions;
+          assert(entry !== undefined);
+          expect(yield* world.submitter.submit(entry.request)).toMatchObject({ replayed: true });
+          yield* owner.replayOwner;
+          yield* world.restartAuth;
+          yield* world.step({ layer: adapter.deployed(variables) }, intentId);
+          yield* world.step({ layer: adapter.deployed(variables) }, intentId);
 
-        expect(adapter.requests).toHaveLength(1);
-        expect(owner.issued()).toEqual([secret]);
-        expect((yield* world.attemptRows).map(({ evidence, state }) => [state, evidence])).toEqual([
-          ['INDETERMINATE', expect.objectContaining({ kind: 'INDETERMINATE', reason: 'transport' })],
-        ]);
-        expect((yield* (yield* historyReads(world)).list()).items.map(({ headline }) => headline)).toEqual([
-          expect.objectContaining({ attention: 'UNKNOWN', deliveryProven: false, providerAccepted: false }),
-        ]);
-        expect(yield* owner.stillOpen).toBe(true);
-      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+          expect(adapter.requests).toHaveLength(1);
+          expect(owner.issued()).toEqual([secret]);
+          expect((yield* world.attemptRows).map(({ evidence, state }) => [state, evidence])).toEqual([
+            ['INDETERMINATE', expect.objectContaining({ kind: 'INDETERMINATE', reason: 'transport' })],
+          ]);
+          expect((yield* (yield* historyReads(world)).list()).items.map(({ headline }) => headline)).toEqual([
+            expect.objectContaining({ attention: 'UNKNOWN', deliveryProven: false, providerAccepted: false }),
+          ]);
+          expect(yield* owner.stillOpen).toBe(true);
+          return [secret, owner.email];
+        }),
+      ).pipe(Effect.scoped, Effect.provide(worldServices)),
+    300_000,
+  );
+
+  it.live.each(FLOWS)(
+    '%s: after a provider refusal nothing is resent; only the account owner asking Auth again brings a new message',
+    (flow) =>
+      sayingNothingProtected(
+        Effect.gen(function* refused() {
+          const { intentId, owner, secret, world } = yield* issued(flow);
+          const refusing = resendAdapter(providerAnswering(403, { name: 'invalid_api_key' }));
+          const variables = variablesOf(senderOf(world.tenantId));
+          expect((yield* world.step({ layer: refusing.deployed(variables) }, intentId)).kind).toBe('HANDED_OFF');
+          yield* world.step({ layer: refusing.deployed(variables) }, intentId);
+
+          // the same enrollment again issues nothing and says that no message will leave
+          const replayed = yield* Effect.exit(owner.replayOwner);
+          expect(Exit.isFailure(replayed)).toBe(flow === 'verify-email');
+          expect(refusing.requests).toHaveLength(1);
+          expect(owner.issued()).toEqual([secret]);
+          expect(world.submissions).toHaveLength(1);
+
+          // Auth's own request again is a NEW issuance, request and intent; the refused one stays as it was
+          yield* owner.askAgain;
+          expect(owner.issued()).toHaveLength(2);
+          expect(new Set(world.submissions.map(({ request }) => request.occurrence.occurrenceId)).size).toBe(2);
+          const next = pendingIntentsOf(world).at(-1) ?? '';
+          expect(next).not.toBe(intentId);
+          const repaired = resendAdapter(accepting());
+          const handoff = { layer: repaired.deployed(variables) };
+          expect((yield* world.step(handoff, next)).kind).toBe('HANDED_OFF');
+          yield* world.step(handoff, intentId);
+          expect(repaired.requests).toHaveLength(1);
+          const body = sentOf(repaired);
+          expect(body.to).toEqual([owner.email]);
+          expect(body.text).toContain(owner.issued()[1] ?? 'no-second-secret');
+          expect(
+            (yield* world.attemptRows)
+              .map((attempt) => [attempt.intentId === intentId, attempt.state])
+              .toSorted((left, right) => String(left).localeCompare(String(right))),
+          ).toEqual([
+            [false, 'ACCEPTED'],
+            [true, 'REJECTED'],
+          ]);
+          return [...owner.issued(), owner.email];
+        }),
+      ).pipe(
+        // the refusal is the one line of this flow's own: the scan above read real log lines, not only the control
+        Effect.tap((sink) =>
+          Effect.sync(() => {
+            expect(sink.logs.filter((line) => line.includes('PROVIDER_SUBMISSION_REFUSED'))).toHaveLength(1);
+          }),
+        ),
+        Effect.scoped,
+        Effect.provide(worldServices),
+      ),
     300_000,
   );
 
   it.live.each(FLOWS)(
     '%s: an issuance Auth revokes after a positive assessment reaches no provider and is not replaced',
     (flow) =>
-      Effect.gen(function* revoked() {
-        const { intentId, owner, secret, world } = yield* issued(flow);
-        const adapter = resendAdapter(accepting());
-        const handoff = { layer: adapter.deployed(variablesOf(senderOf(world.tenantId))) };
-        const issuanceRef = PortalAuthIssuanceRefSchema.make(issuanceRefOf(world));
-        world.beforeRelease.current = world.handoff.settle({ issuanceRef, state: 'REVOKED' }).pipe(Effect.orDie);
+      sayingNothingProtected(
+        Effect.gen(function* revoked() {
+          const { intentId, owner, secret, world } = yield* issued(flow);
+          const adapter = resendAdapter(accepting());
+          const handoff = { layer: adapter.deployed(variablesOf(senderOf(world.tenantId))) };
+          const issuanceRef = PortalAuthIssuanceRefSchema.make(issuanceRefOf(world));
+          world.beforeRelease.current = world.handoff.settle({ issuanceRef, state: 'REVOKED' }).pipe(Effect.orDie);
 
-        expect((yield* world.step(handoff, intentId)).kind).toBe('STOPPED');
-        expect(world.releaseAsked).toHaveLength(1);
-        expect(adapter.requests).toHaveLength(0);
-        expect(yield* world.attemptRows).toHaveLength(0);
-        expect(owner.issued()).toEqual([secret]);
-        // Auth's own reason, not a provider refusal
-        expect((yield* (yield* historyReads(world)).list()).items[0]?.headline.reasonCodes).toEqual(['SOURCE_REVOKED']);
-      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+          expect((yield* world.step(handoff, intentId)).kind).toBe('STOPPED');
+          expect(world.releaseAsked).toHaveLength(1);
+          expect(adapter.requests).toHaveLength(0);
+          expect(yield* world.attemptRows).toHaveLength(0);
+          expect(owner.issued()).toEqual([secret]);
+          // Auth's own reason, not a provider refusal
+          expect((yield* (yield* historyReads(world)).list()).items[0]?.headline.reasonCodes).toEqual([
+            'SOURCE_REVOKED',
+          ]);
+          return [secret, owner.email];
+        }),
+      ).pipe(Effect.scoped, Effect.provide(worldServices)),
     300_000,
   );
 
   it.live.each(FLOWS)(
     '%s: a secret the account owner already used reaches no provider, as Auth itself reads it',
     (flow) =>
-      Effect.gen(function* spent() {
-        const { intentId, owner, secret, world } = yield* issued(flow);
-        const adapter = resendAdapter(accepting());
-        yield* owner.spend;
+      sayingNothingProtected(
+        Effect.gen(function* spent() {
+          const { intentId, owner, secret, world } = yield* issued(flow);
+          const adapter = resendAdapter(accepting());
+          yield* owner.spend;
 
-        expect(
-          (yield* world.step({ layer: adapter.deployed(variablesOf(senderOf(world.tenantId))) }, intentId)).kind,
-        ).toBe('STOPPED');
-        expect(adapter.requests).toHaveLength(0);
-        expect(yield* world.attemptRows).toHaveLength(0);
-        expect(owner.issued()).toEqual([secret]);
-        expect((yield* (yield* historyReads(world)).list()).items[0]?.headline.reasonCodes[0]).toBe('SOURCE_CONSUMED');
-      }).pipe(Effect.scoped, Effect.provide(worldServices)),
+          expect(
+            (yield* world.step({ layer: adapter.deployed(variablesOf(senderOf(world.tenantId))) }, intentId)).kind,
+          ).toBe('STOPPED');
+          expect(adapter.requests).toHaveLength(0);
+          expect(yield* world.attemptRows).toHaveLength(0);
+          expect(owner.issued()).toEqual([secret]);
+          expect((yield* (yield* historyReads(world)).list()).items[0]?.headline.reasonCodes[0]).toBe(
+            'SOURCE_CONSUMED',
+          );
+          return [secret, owner.email];
+        }),
+      ).pipe(Effect.scoped, Effect.provide(worldServices)),
+    300_000,
+  );
+
+  it.live.each(FLOWS)(
+    '%s: an issuance Auth can no longer resume reaches no provider and is not replaced',
+    (flow) =>
+      sayingNothingProtected(
+        Effect.gen(function* notResumable() {
+          const { intentId, owner, secret, world } = yield* issued(flow);
+          const adapter = resendAdapter(accepting());
+          // Auth cleared the protected value, and a restarted process finds nothing to resume either
+          yield* world.handoff.forget(PortalAuthIssuanceRefSchema.make(issuanceRefOf(world)));
+          yield* world.restartAuth;
+
+          expect(
+            (yield* world.step({ layer: adapter.deployed(variablesOf(senderOf(world.tenantId))) }, intentId)).kind,
+          ).toBe('STOPPED');
+          expect(adapter.requests).toHaveLength(0);
+          expect(yield* world.attemptRows).toHaveLength(0);
+          expect(owner.issued()).toEqual([secret]);
+          expect((yield* (yield* historyReads(world)).list()).items[0]?.headline.reasonCodes[0]).toBe(
+            'SOURCE_NOT_RESUMABLE',
+          );
+          return [secret, owner.email];
+        }),
+      ).pipe(Effect.scoped, Effect.provide(worldServices)),
     300_000,
   );
 });
