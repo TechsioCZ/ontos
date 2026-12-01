@@ -1859,7 +1859,7 @@ const makeNativeComposition = Effect.fn('PreproposalNative.composition')(functio
 });
 
 /** Stable placement before the creator clone exists; unchanged bytes reach the real owner. */
-const makeOwnerPlacement = Effect.fn('PreproposalNative.ownerPlacement')(function* makeOwnerPlacement(
+export const makeOwnerPlacement = Effect.fn('PreproposalNative.ownerPlacement')(function* makeOwnerPlacement(
   appId: string,
   hosted: boolean,
 ) {
@@ -1908,7 +1908,27 @@ const makeOwnerPlacement = Effect.fn('PreproposalNative.ownerPlacement')(functio
             ),
           ),
         );
-      return HttpServerResponse.fromClientResponse(response);
+      // The owner's connection lifetime does not describe this placement's socket. Let Node announce
+      // this hop's own keep-alive and framing, rather than inviting reuse after this listener closes.
+      const connectionHeaders = (response.headers.connection ?? '')
+        .split(',')
+        .map((name) => name.trim().toLowerCase())
+        .filter((name) => name.length > 0);
+      let forwardedResponse = HttpServerResponse.fromClientResponse(response);
+      for (const name of [
+        'connection',
+        'keep-alive',
+        'proxy-authenticate',
+        'proxy-authorization',
+        'te',
+        'trailer',
+        'transfer-encoding',
+        'upgrade',
+        ...connectionHeaders,
+      ]) {
+        forwardedResponse = HttpServerResponse.removeHeader(forwardedResponse, name);
+      }
+      return forwardedResponse;
     }).pipe(Effect.tapCause(() => Effect.sync(() => httpDiagnostic(appId, 'placement-failure')))),
   );
   yield* Effect.addFinalizer(() => Effect.sync(() => httpDiagnostic(appId, 'placement-scope-closing')));
