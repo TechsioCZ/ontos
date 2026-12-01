@@ -1,15 +1,19 @@
 # D24 downstream handoff
 
-Pinned as in the [acceptance evidence](acceptance.md), code commit `4597eebacb`. Development input
-only: no route is accepted, deployed or ready for production exposure.
+The route list is that of `79fbccddd9`; test revisions are those of the
+[acceptance evidence](acceptance.md). Development input only: no route is accepted, deployed or ready
+for production exposure.
 
 ## Published routes
 
 The record of method, path, actor, Channel, permission, owner operations, fields and public errors is
 the [route inventory](../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts).
 It holds `GET /storefront/v1/context`, the anonymous `GET /storefront/v1/products` and
-`/products/{productId}`, and for a signed-in Retail customer `GET /storefront/v1/me` and profile and
-saved address reads and changes. Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md);
+`/products/{productId}` and `GET /storefront/v1/me`; for a signed-in Retail customer profile and saved
+address reads and changes, payment term reads, a payment term preference change that no Tenant can
+complete yet, and own Consent list and withdrawal (not run in this evidence); and for a signed-in B2B
+representative Counterparty profile, shared address book, access list, grant and revocation, and
+payment term reads. Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md);
 decision: [ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md).
 [Route declarations](../../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts) that
 are absent from the inventory are not mounted.
@@ -40,6 +44,10 @@ are absent from the inventory are not mounted.
 - Send `Idempotency-Key` on every change and keep it for the same intent. The edge never retries a
   change. On `RESOLVE_COMMIT`, read Current state before doing anything else.
 - Localize by `messageKey`; follow `recovery`; never derive meaning from the status alone.
+- Send every change as well-formed JSON with a declared `Content-Length`. The served edge does not
+  read a body without one, and answers malformed JSON with a 400 that is not Problem Details.
+- An expired customer session answers `CUSTOMER_SESSION_INVALID`, not `CUSTOMER_SESSION_EXPIRED`.
+- Quote the correlation id when reporting a request. A `traceparent` is not carried to the owners.
 - **Guest Checkout without registration or Commerce Portal login stays a Launch invariant** for D29
   and D33–D34 (#341). A technical anonymous Guest session is allowed. The edge today creates, accepts
   and forwards no Guest session or evidence, and D24 proves no Cart, Checkout or Order.
@@ -48,20 +56,18 @@ are absent from the inventory are not mounted.
 
 ## Blocked scope
 
-| Scope                                  | Blocked on                                                                                                                                                                                              | Who decides or delivers             |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Staff policy beyond the whole shop     | Market, Storefront, `B2B` and subject or group audiences, `PURCHASE`, closed Boundaries, list reads, scheduling and a staff screen are not built; whole-shop `VISIBILITY` rules are published over HTTP | Assortment, referenced owners, PO   |
-| Signed-in customer browsing            | Customer-specific visibility is undecided; public routes refuse a session                                                                                                                               | PO, Assortment                      |
-| Price, Guest Quotation                 | Pricing adoption, Purchasing Context and Guest evidence authority                                                                                                                                       | #895                                |
-| Availability                           | Protected owner read                                                                                                                                                                                    | #874                                |
-| Content and media                      | Published owner contract is not consumed                                                                                                                                                                | #1460/#1462                         |
-| Consent                                | Cross-module customer grant; delegation cannot revalidate a customer session for a second owner hop                                                                                                     | PO, Privacy, Customer Context, Core |
-| Payment terms and preference           | Not mounted; the current-payment-terms read does not admit the edge; second-hop rule above where it applies                                                                                             | Payment Term Catalog, #332          |
-| B2B profile, access, addresses         | Not mounted; no owner work here                                                                                                                                                                         | #328                                |
-| Invitations                            | Lifecycle and real delivery                                                                                                                                                                             | #326, #1405                         |
-| Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                                                                                         | Their owners, #327                  |
-| Enrolling a real client outside stage  | No operator API to register or revoke the workload bindings                                                                                                                                             | Core, #1417                         |
-| Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                                                                                          | Owner issues, PO                    |
+| Scope                                  | Blocked on                                                                                                                                                                                              | Who decides or delivers           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| Staff policy beyond the whole shop     | Market, Storefront, `B2B` and subject or group audiences, `PURCHASE`, closed Boundaries, list reads, scheduling and a staff screen are not built; whole-shop `VISIBILITY` rules are published over HTTP | Assortment, referenced owners, PO |
+| Signed-in customer browsing            | Customer-specific visibility is undecided; public routes refuse a session                                                                                                                               | PO, Assortment                    |
+| Price, Guest Quotation                 | Pricing adoption, Purchasing Context and Guest evidence authority                                                                                                                                       | #895                              |
+| Availability                           | Protected owner read                                                                                                                                                                                    | #874                              |
+| Content and media                      | Published owner contract is not consumed                                                                                                                                                                | #1460/#1462                       |
+| Consent                                | Published in `79fbccddd9`; its composed proof is not part of this evidence                                                                                                                              | Privacy, Customer Context, #332   |
+| Payment term preference                | The Retail Permission is not enabled, no owner operation grants a Retail entitlement, no Counterparty preference route                                                                                  | Customer Context, #332            |
+| Invitations                            | Lifecycle and real delivery                                                                                                                                                                             | #326, #1405                       |
+| Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                                                                                         | Their owners, #327                |
+| Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                                                                                          | Owner issues, PO                  |
 
 ## Deployment prerequisites
 
@@ -71,8 +77,9 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
 
 1. Rebase, pass CI, and run the runbook's pre-deployment query: Principals with the storefront
    workload become token-only. Follow its rollback step before ever rolling Shell back.
-2. Apply the six new Customer Context migrations (Permission grants with backfill, reconciliation,
-   the customer's profile list and its index) and the eight new Assortment migrations (guest browse
+2. Apply every Customer Context migration this branch adds (among them Permission grants with
+   backfill, reconciliation, the customer's profile list and index, Counterparty subjects and the
+   Consent role backfill) and the eight new Assortment migrations (guest browse
    context, candidate read, decision evidence write, evidence identity and reuse, candidate read
    without lock, policy administration routines) before the new Assortment build starts; it needs them
    all. A not yet replaced
@@ -122,11 +129,18 @@ Stated without reproduction detail; the repository is public.
 - The anonymous Product list can still disclose a bound on how many candidates were not listed, and
   its response time varies with them
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)).
-- Token exchange does not yet recheck the write access class; the edge's own gate enforces it. A
-  suspended application still obtains tokens, which the edge refuses.
+- Shell requires only a readable edge module for a token and its exchanges; the edge's own gate and
+  the owner's Action enforce the write class
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#module-state-gate)). A suspended
+  application still obtains tokens, which the edge refuses.
 - Later owner-to-owner hops recheck the credential only.
-- Revocation of workload bindings has no operator path; revoke the key or disable the Principal.
-- Redaction is not proven across edge and owner logs.
+- Redaction was checked locally for the Retail address, profile and Product paths only; there are no
+  diagnostic access or retention rules.
+- An owner write failure can leave no log line at all, and a refused change leaves its invocation
+  without a recorded owner outcome, so diagnosis rests on the edge's record.
+- The platform handler reads a declared body up to its server bound before authentication; the route
+  limit applies after. Nothing bounds how slowly a client sends it except the server's own timeout.
+- The operator command for Storefront Client workload bindings was not run in this evidence.
 - No independent security review of the final revision is recorded here. Shell availability bounds
   all public traffic.
 
@@ -187,3 +201,12 @@ Staff visibility administration
     be cancelled. Is scheduling needed, together with a way to cancel it?
 21. Is "this shop" the seller's `B2C` channel across all storefronts, or one storefront application?
 22. Is operating without a staff screen and without a list of Rules and Bindings acceptable?
+
+Observed on 1 December 2026:
+
+23. A repeated change key still answers the original reply after the Retail manage Permission was
+    revoked, within Core's seven days; it adds nothing and a new key is refused. Accept?
+24. An expired session is reported as invalid. Is the separate `CUSTOMER_SESSION_EXPIRED` message
+    required, which needs the portal realm to tell expiry apart?
+25. Malformed JSON is refused by the platform handler outside the error contract. Fix in the platform
+    or accept for Launch?
