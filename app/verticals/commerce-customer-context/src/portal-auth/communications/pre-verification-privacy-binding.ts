@@ -1,6 +1,7 @@
 import { BindPreVerificationSubjectResultSchema } from '@app/privacy/actions/bind-pre-verification-subject';
 import type { BindPreVerificationSubjectPayloadSchema } from '@app/privacy/actions/bind-pre-verification-subject';
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
+import { COUNTERPARTY_INVITATION_COMMUNICATION } from '@app/counterparty-invitation-contracts/counterparty-invitation-communication';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 
 import {
@@ -49,9 +50,20 @@ export const preVerificationBindPayloadOf = (
 });
 
 /**
- * The same bind request, as the relayed Communication Request of the issuance states it (#1406): the occurrence is the
- * issuance with its expiry, the original recipient is Auth's own account reference and the purpose is the flow's Auth purpose.
- * A request that names no Portal Auth account recipient or no expiry has nothing to bind.
+ * The recipients Customer Context may ask Privacy to bind before their address is verified: a Portal Auth account
+ * (#1406), and the recipient of one Counterparty invitation, named by its invitation (#1405). Each binding belongs to
+ * that one reference: a Privacy withdrawal, objection or restriction applies to that invitation (a Resend keeps the
+ * invitation and so keeps it), and a NEW invitation of the same person does not inherit it.
+ */
+const BINDABLE_RECIPIENT_TYPES: ReadonlySet<string> = new Set([
+  PORTAL_AUTH_RESOURCE_TYPE.account,
+  COUNTERPARTY_INVITATION_COMMUNICATION.recipientResourceType,
+]);
+
+/**
+ * The same bind request, as a Communication Request states it: the occurrence is the source occurrence with its expiry
+ * (an issuance, or an invitation proof), the subject is the original recipient's own reference and the purpose is the
+ * request's purpose. A request that names no bindable recipient or no expiry has nothing to bind.
  */
 export const preVerificationBindPayloadOfRequest = (
   request: CommunicationRequestEncoded,
@@ -62,7 +74,7 @@ export const preVerificationBindPayloadOfRequest = (
     recipient === undefined ||
     validUntil === undefined ||
     recipient.recipientRef.moduleId !== PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE ||
-    recipient.recipientRef.resourceType !== PORTAL_AUTH_RESOURCE_TYPE.account
+    !BINDABLE_RECIPIENT_TYPES.has(recipient.recipientRef.resourceType)
   ) {
     return Option.none();
   }
@@ -71,17 +83,17 @@ export const preVerificationBindPayloadOfRequest = (
     source: {
       moduleId: PORTAL_AUTH_COMMUNICATION_SOURCE_MODULE,
       resourceId: recipient.recipientRef.resourceId,
-      resourceType: PORTAL_AUTH_RESOURCE_TYPE.account,
+      resourceType: recipient.recipientRef.resourceType,
     },
     sourcePurposeRef: request.purpose,
   });
 };
 
 /**
- * The request as it is submitted once Privacy bound its account (#1752): the recipient that account is carries Privacy's
+ * The request as it is submitted once Privacy bound its recipient (#1752): the recipient that was bound carries Privacy's
  * own two references, the versioned intended use (the policy Privacy resolved at the bind) and the subject binding. Nothing
- * of the resolved scope travels: Privacy resolves it again when it is asked. A request that names no account, or another
- * account than the bound one, is unchanged and Communications stops it for lack of references.
+ * of the resolved scope travels: Privacy resolves it again when it is asked. A request that names no bindable recipient, or
+ * another one than the bound one, is unchanged and Communications stops it for lack of references.
  */
 export const communicationRequestWithPreVerificationPrivacy = (
   request: CommunicationRequestEncoded,

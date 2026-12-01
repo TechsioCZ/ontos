@@ -18,8 +18,8 @@ const encodeRequest = Schema.encodeEffect(CommunicationRequestSchema);
  * `resendOf`, because Communications resends nothing of an invitation. Its expiry is the invitation's own. The idempotency
  * key derives from the proof reference, so every redelivery of the reference lands on the one stored decision.
  *
- * It states no Privacy reference: Privacy publishes no way to bind an invitee yet, so Communications stops the message as
- * an unresolved Privacy context instead of assuming one.
+ * It states no Privacy reference itself: the source worker adds Privacy's own references once Privacy bound the
+ * invitation's recipient. Without them Communications stops the message as an unresolved Privacy context.
  */
 export const counterpartyInvitationCommunicationRequest = (
   delivery: CommittedProofDelivery,

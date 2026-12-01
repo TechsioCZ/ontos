@@ -667,6 +667,7 @@ it('gives every workload key of the Communications owner chain to one job, so on
     ['privacy.core.communications-pre-verification-check', handoff],
     ['communications.core.request-source', source],
     ['privacy.core.pre-verification-subject-source', source],
+    ['party.registry.invitation-original-address-read', handoff],
   ] as const;
   expect(holders.map(([workloadKey]) => [workloadKey, jobsOf(workloadKey)])).toEqual(
     holders.map(([workloadKey, jobKey]) => [workloadKey, [jobKey]]),

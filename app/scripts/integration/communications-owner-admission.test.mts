@@ -43,7 +43,12 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
 import { AccessScopeIdSchema, PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
-import { preserveSystemPrincipalContextTrust } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  preserveSystemPrincipalContextTrust,
+  readVerifiedGatewayWorkload,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
@@ -55,9 +60,12 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { makePublishedApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { bindGatewayPrincipalVerifier } from '../../packages/gateway-principal-verifier/src/server.ts';
+import { CounterpartyInvitationAssessmentRequestSchema } from '../../packages/counterparty-invitation-contracts/src/apis/counterparty-invitation-assessment.ts';
+import { CounterpartyInvitationReleaseRequestSchema } from '../../packages/counterparty-invitation-contracts/src/apis/counterparty-invitation-release.ts';
+import { COUNTERPARTY_INVITATION_COMMUNICATION as INVITATION } from '../../packages/counterparty-invitation-contracts/src/counterparty-invitation-communication.ts';
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
 import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
-import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { sql as drizzleSql } from 'drizzle-orm';
 import {
@@ -69,13 +77,17 @@ import {
   Exit,
   FileSystem,
   Layer,
+  Logger,
+  Match,
   Option,
   Predicate,
   Redacted,
   Schema,
+  Tracer,
 } from 'effect';
-import { FetchHttpClient } from 'effect/http';
+import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
+import { NetAddress } from 'effect/net';
 import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair } from 'jose';
@@ -107,6 +119,10 @@ import {
   protectedHandoffLayer,
 } from '../../verticals/commerce-customer-context/src/portal-auth/communications/protected-handoff.ts';
 import {
+  INVITATION_BIND_REQUIREMENT,
+  INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS,
+  INVITATION_SOURCE_REQUIREMENT,
+  INVITATION_SOURCE_WORKER_KEY,
   PORTAL_AUTH_SOURCE_REQUIREMENTS,
   PORTAL_AUTH_SOURCE_WORKER_KEY,
 } from '../../verticals/commerce-customer-context/src/portal-auth/communications/requirement-keys.ts';
@@ -117,6 +133,33 @@ import {
   makeCommunicationStoreDouble,
 } from '../../verticals/commerce-customer-context/tests/support/portal-auth-communication-store.double.ts';
 import { commerceCustomerContextRegistration } from '../../verticals/commerce-customer-context/vertical.registration.ts';
+import { counterpartyInvitationAssessmentRead } from '../../verticals/commerce-customer-context/src/api/counterparty-invitation-assessment.read.ts';
+import { counterpartyInvitationReleaseRead } from '../../verticals/commerce-customer-context/src/api/counterparty-invitation-release.read.ts';
+import { invitationDeliveryRequestedPayload } from '../../verticals/commerce-customer-context/src/actions/invitation-action-support.ts';
+import { OutboxPayloadSchema as DeliveryReferenceSchema } from '../../verticals/commerce-customer-context/shared/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1.ts';
+import { counterpartyInvitationCommunicationRequest } from '../../verticals/commerce-customer-context/src/invitation-communications/communication-request.ts';
+import {
+  INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE,
+  INVITATION_COMPANY_NAMES_VARIABLE,
+  counterpartyInvitationMessageFactsLive,
+} from '../../verticals/commerce-customer-context/src/integrations/invitation-message-facts.ts';
+import { preVerificationBindPayloadOfRequest } from '../../verticals/commerce-customer-context/src/portal-auth/communications/pre-verification-privacy-binding.ts';
+import {
+  counterpartyAccessOwnerRun,
+  counterpartyInvitationOwnerRequest,
+  withCounterpartyAccessPort,
+} from '../../verticals/commerce-customer-context/tests/support/counterparty-invitation-acceptance.ts';
+import type { CounterpartyInvitationRealm } from '../../verticals/commerce-customer-context/tests/support/counterparty-invitation-acceptance.ts';
+import { makeCapturingCounterpartyInvitationProofSealer } from '../../verticals/commerce-customer-context/tests/support/counterparty-invitation-proof-capture.ts';
+import { AccessInstantSchema } from '../../verticals/commerce-customer-context/shared/domain/access-contract.ts';
+import { PartyRegistryAuthenticationNamespaceRegistryLive } from '../../verticals/party-registry/api/auth/action-principal.ts';
+import {
+  ContactPointOriginalEmailRequestSchema,
+  ContactPointOriginalEmailResponseSchema,
+} from '../../verticals/party-registry/shared/apis/contact-point-original-email.ts';
+import type { ContactPointOriginalEmailRequest } from '../../verticals/party-registry/shared/apis/contact-point-original-email.ts';
+import { contactPointOriginalEmailRead } from '../../verticals/party-registry/src/api/contact-point-original-email.read.ts';
+import { partyRegistryRegistration } from '../../verticals/party-registry/vertical.registration.ts';
 import { submitCommunicationRequestAction } from '../../verticals/communications/src/actions/submit-communication-request.action.ts';
 import {
   OWNER_ASK_CONSUMERS,
@@ -156,6 +199,7 @@ const REQUEST_SOURCE = 'communications.core.request-source';
 const BIND_SOURCE = 'privacy.core.pre-verification-subject-source';
 const PORTAL_RELAY_KEY = 'commerce.customer-context.portal-auth-communication-relay';
 const INVITATION_RELAY_KEY = 'commerce.customer-context.counterparty-invitation-communication-relay';
+const PARTY_ADDRESS_KEY = 'party.registry.invitation-original-address-read';
 const HANDOFF_JOB = 'communications.core.message-handoff';
 const PREPARE_WORKER = OWNER_ASK_CONSUMERS.PREPARE_HANDOFF;
 const RECONCILE_WORKER = OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE;
@@ -167,14 +211,19 @@ const ISSUANCE = Schema.decodeSync(PortalAuthIssuanceRefSchema)('pa-l2-1');
 const SUBJECT = 'fictional-provider-subject-l2';
 const PURPOSE = 'fictional.source.verify';
 const ACCOUNT_TYPE = 'fictional.portal-account';
+const FICTIONAL_REVISION = 'fictional-r1';
+const FAR_FUTURE = '2099-01-01T00:00:00.000Z';
+const INVITEE_POLICY = { ref: 'fictional-policy:invitee', version: FICTIONAL_REVISION };
 
 const CUSTOMER_CONTEXT_MODULE = 'commerce.customer-context';
 const COMMUNICATIONS_MODULE = 'communications.core';
 const PRIVACY_MODULE = 'privacy.core';
+const PARTY_MODULE = 'party.registry';
 const CUSTOMER_CONTEXT_APP = 'commerce-customer-context';
 const COMMUNICATIONS_APP = 'communications';
 const PRIVACY_APP = 'privacy';
-const APP_IDS = [CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, PRIVACY_APP] as const;
+const PARTY_APP = 'party-registry';
+const APP_IDS = [CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, PRIVACY_APP, PARTY_APP] as const;
 type AppId = (typeof APP_IDS)[number];
 const APPS = {
   [COMMUNICATIONS_APP]: { moduleId: COMMUNICATIONS_MODULE, providerKey: 'l2-communications-module-credential' },
@@ -182,6 +231,7 @@ const APPS = {
     moduleId: CUSTOMER_CONTEXT_MODULE,
     providerKey: 'l2-customer-context-module-credential',
   },
+  [PARTY_APP]: { moduleId: PARTY_MODULE, providerKey: 'l2-party-registry-module-credential' },
   [PRIVACY_APP]: { moduleId: PRIVACY_MODULE, providerKey: 'l2-privacy-module-credential' },
 } as const;
 
@@ -196,6 +246,16 @@ const OWNER_CALLS = {
     ask: 'PRIVACY_PRE_VERIFICATION',
     audience: PRIVACY_APP,
     declarationKey: 'privacy.core.pre-verification-eligibility.read',
+  },
+  invitationAssessment: {
+    ask: 'INVITATION_ASSESSMENT',
+    audience: CUSTOMER_CONTEXT_APP,
+    declarationKey: 'commerce.customer-context.counterparty-invitation-assessment.read',
+  },
+  invitationRelease: {
+    ask: 'INVITATION_RELEASE',
+    audience: CUSTOMER_CONTEXT_APP,
+    declarationKey: 'commerce.customer-context.counterparty-invitation-release.read',
   },
   release: {
     ask: 'AUTH_PROTECTED_RELEASE',
@@ -407,9 +467,23 @@ const world = Effect.gen(function* admissionWorld() {
   const createdAt = DateTime.toDateUtc(yield* DateTime.now);
   // LABELLED TEST SETUP: no supported production writer binds an integration principal (OD-6)
   const integrationBindings = [
-    [handoffRelay, [HANDOFF_RELAY_KEY, ASSESS_KEY, RELEASE_KEY, PRIVACY_ASK_KEY]],
+    [
+      handoffRelay,
+      [
+        HANDOFF_RELAY_KEY,
+        ASSESS_KEY,
+        RELEASE_KEY,
+        PRIVACY_ASK_KEY,
+        INVITATION_ASSESS_KEY,
+        INVITATION_RELEASE_KEY,
+        PARTY_ADDRESS_KEY,
+      ],
+    ],
     [sourceRelay, [PORTAL_RELAY_KEY, REQUEST_SOURCE, BIND_SOURCE, ASSESS_KEY, PRIVACY_ASK_KEY]],
-    [invitationRelay, [INVITATION_RELAY_KEY, REQUEST_SOURCE]],
+    [
+      invitationRelay,
+      [INVITATION_RELAY_KEY, REQUEST_SOURCE, BIND_SOURCE, INVITATION_ASSESS_KEY, PRIVACY_ASK_KEY, PARTY_ADDRESS_KEY],
+    ],
   ] as const;
   yield* writeWorkloadBindings({ executor }, adminScope, {
     bindings: integrationBindings.flatMap(([principalId, keys]) =>
@@ -425,7 +499,11 @@ const world = Effect.gen(function* admissionWorld() {
   });
 
   /** One succeeded Action invocation: the origin a delivery is traced to. */
-  const invocation = Effect.fn('L2.invocation')(function* invoked(principalId: string, actionKey: string) {
+  const invocation = Effect.fn('L2.invocation')(function* invoked(
+    principalId: string,
+    actionKey: string,
+    origin: { readonly authContextRef?: string; readonly company?: string } = {},
+  ) {
     const sql = yield* PgClient.PgClient;
     const actionInvocationId = randomUUID();
     const system = principalId === sourceSystem || principalId === handoffSystem;
@@ -435,9 +513,11 @@ const world = Effect.gen(function* admissionWorld() {
       [invitationRelay, invitationRelayKey, 'l2-invitation-relay-key'],
     ].find(([owner]) => owner === principalId);
     const authBindingId = apiKey?.[1] ?? null;
-    const authContextRef = apiKey === undefined ? `fixture:${actionInvocationId}` : `better-auth-api-key:${apiKey[2]}`;
-    yield* sql`insert into core.action_invocations (action_invocation_id, tenant_id, principal_id, auth_method, auth_binding_id, auth_context_ref, action_key, status, request_hash, started_at, completed_at)
-      values (${actionInvocationId}::uuid, ${tenantId}::uuid, ${principalId}::uuid, ${system ? 'system' : 'api_key'}, ${authBindingId}::uuid, ${authContextRef}, ${actionKey}, 'succeeded', ${'a'.repeat(64)}, now(), now())`;
+    const authContextRef =
+      origin.authContextRef ??
+      (apiKey === undefined ? `fixture:${actionInvocationId}` : `better-auth-api-key:${apiKey[2]}`);
+    yield* sql`insert into core.action_invocations (action_invocation_id, tenant_id, legal_entity_id, principal_id, auth_method, auth_binding_id, auth_context_ref, action_key, status, request_hash, started_at, completed_at)
+      values (${actionInvocationId}::uuid, ${tenantId}::uuid, ${origin.company ?? null}::uuid, ${principalId}::uuid, ${system ? 'system' : 'api_key'}, ${authBindingId}::uuid, ${authContextRef}, ${actionKey}, 'succeeded', ${'a'.repeat(64)}, now(), now())`;
     yield* sql`insert into core.source_execution_fences (tenant_id, admission_invocation_id, state)
       values (${tenantId}::uuid, ${actionInvocationId}::uuid, 'open')`;
     return actionInvocationId;
@@ -459,6 +539,34 @@ const world = Effect.gen(function* admissionWorld() {
       values (${messageId}::uuid, ${tenantId}::uuid, ${eventId}::uuid, ${moduleId}, ${topic})`;
     yield* sql`insert into core.outbox_deliveries (outbox_delivery_id, outbox_message_id, worker_key, consumer_module_key, status, claimed_by, claimed_at, claim_expires_at)
       values (${deliveryId}::uuid, ${messageId}::uuid, ${workerKey}, ${moduleId}, 'processing', ${claimId}, now(), now() + interval '20 minutes')`;
+    return { claimId, deliveryId, workerKey };
+  });
+
+  /** One committed Domain Event and Outbox Message of an invocation, as Core writes them. */
+  const record = Effect.fn('L2.record')(function* recorded(message: {
+    readonly origin: string;
+    readonly payload: Schema.Json;
+    readonly subject: { readonly moduleKey: string; readonly resourceId: string; readonly resourceType: string };
+    readonly topic: string;
+  }) {
+    const sql = yield* PgClient.PgClient;
+    const [eventId, messageId] = [randomUUID(), randomUUID()];
+    const { moduleKey, resourceId, resourceType } = message.subject;
+    yield* sql`insert into core.domain_events (domain_event_id, tenant_id, action_invocation_id, producer_module_key, event_type, subject_module_key, subject_resource_type, subject_resource_id)
+      values (${eventId}::uuid, ${tenantId}::uuid, ${message.origin}::uuid, ${moduleKey}, ${message.topic}, ${moduleKey}, ${resourceType}, ${resourceId})`;
+    const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))(message.payload);
+    yield* sql`insert into core.outbox_messages (outbox_message_id, tenant_id, domain_event_id, producer_module_key, topic, payload_json)
+      values (${messageId}::uuid, ${tenantId}::uuid, ${eventId}::uuid, ${moduleKey}, ${message.topic}, ${body}::jsonb)`;
+    return messageId;
+  });
+
+  /** One live claim of a recorded message by one worker. */
+  const deliver = Effect.fn('L2.deliver')(function* delivered(messageId: string, appId: AppId, workerKey: string) {
+    const sql = yield* PgClient.PgClient;
+    const deliveryId = randomUUID();
+    const claimId = `l2-claim-${deliveryId}`;
+    yield* sql`insert into core.outbox_deliveries (outbox_delivery_id, outbox_message_id, worker_key, consumer_module_key, status, claimed_by, claimed_at, claim_expires_at)
+      values (${deliveryId}::uuid, ${messageId}::uuid, ${workerKey}, ${APPS[appId].moduleId}, 'processing', ${claimId}, now(), now() + interval '20 minutes')`;
     return { claimId, deliveryId, workerKey };
   });
 
@@ -702,7 +810,7 @@ const world = Effect.gen(function* admissionWorld() {
         effectiveFrom: '2026-01-01T00:00:00.000Z',
         legalBasisRef: 'fictional-legal-basis:contract',
         policyRef: 'fictional-policy:l2',
-        revision: 'fictional-r1',
+        revision: FICTIONAL_REVISION,
         scope: {
           controllerRef: 'fictional-controller',
           dataCategoryRefs: ['fictional:contact'],
@@ -716,7 +824,28 @@ const world = Effect.gen(function* admissionWorld() {
         sourcePurposeRef: PURPOSE,
         sourceResourceType: ACCOUNT_TYPE,
         tenantId,
-        validUntil: '2099-01-01T00:00:00.000Z',
+        validUntil: FAR_FUTURE,
+      },
+      {
+        effectiveFrom: '2026-01-01T00:00:00.000Z',
+        legalBasisRef: 'fictional-legal-basis:contract',
+        legalEntityId,
+        policyRef: INVITEE_POLICY.ref,
+        revision: INVITEE_POLICY.version,
+        scope: {
+          controllerRef: 'fictional-controller',
+          dataCategoryRefs: ['fictional:contact'],
+          operation: 'FICTIONAL_SEND',
+          processingScopeRef: { scopeId: 'fictional-invitee-scope', scopeType: 'privacy.processing-scope' },
+          purposeRef: 'fictional-purpose',
+          purposeVersionId: 'fictional-purpose-v1',
+          recipientRefs: ['fictional.communications'],
+        },
+        sourceModuleId: CUSTOMER_CONTEXT_MODULE,
+        sourcePurposeRef: INVITATION.purpose,
+        sourceResourceType: INVITATION.recipientResourceType,
+        tenantId,
+        validUntil: FAR_FUTURE,
       },
     ]),
   );
@@ -786,7 +915,7 @@ const world = Effect.gen(function* admissionWorld() {
       const actions = yield* ActionRuntime;
       return yield* actions.runAction({
         payload: {
-          occurrence: { occurrenceId: ISSUANCE, validUntil: '2099-01-01T00:00:00.000Z' },
+          occurrence: { occurrenceId: ISSUANCE, validUntil: FAR_FUTURE },
           source: account,
           sourcePurposeRef: PURPOSE,
         },
@@ -803,7 +932,7 @@ const world = Effect.gen(function* admissionWorld() {
           bindingRef,
           channel: 'email',
           consumerModuleId: COMMUNICATIONS_MODULE,
-          intendedUse: { ref: 'fictional-policy:l2', version: 'fictional-r1' },
+          intendedUse: { ref: 'fictional-policy:l2', version: FICTIONAL_REVISION },
           recipientRef: account,
           sourcePurposeRef: PURPOSE,
         },
@@ -822,30 +951,88 @@ const world = Effect.gen(function* admissionWorld() {
         legalEntityScope: submitCommunicationRequestAction.descriptor.legalEntityScope,
         now: DateTime.toDateUtc(yield* DateTime.now),
         // the seal Core's verifier put on the principal (workload, actor) must survive, or the gate judges a bare one
-        scope: preserveSystemPrincipalContextTrust(principal, { ...principal, correlationId: 'l2-submit' }),
+        // a company's call runs in the company the Shell signed into the workload, as Core's operational scope does
+        scope: preserveSystemPrincipalContextTrust(
+          principal,
+          Option.match(Option.fromUndefinedOr(readVerifiedGatewayWorkload(principal)?.legalEntityId), {
+            onNone: () => ({ ...principal, correlationId: 'l2-submit' }),
+            onSome: (company) => ({ ...principal, correlationId: 'l2-submit', legalEntityId: company }),
+          }),
+        ),
       });
       return [decision.outcome, ...decision.reasons.map(({ code }) => code)];
     }).pipe(Effect.provide(gate));
+
+  /** Party Registry's own runtime, over its own database role. */
+  const partyExecutor = yield* testCoreDatabase.pipe(
+    Effect.provide(yield* connect(roleUrl(isolated.connections.runtime.connectionString, 'party_registry_runtime'))),
+  );
+  const partyPersistence = Layer.succeed(CoreDatabase, { executor: partyExecutor });
+  const partyAccess = AccessDecisionLive.pipe(Layer.provideMerge(accessPorts), Layer.provide(partyPersistence));
+  const party = yield* Layer.build(
+    Layer.mergeAll(
+      makeReadRuntimeLive({ appId: PARTY_APP, buildMarker: markerOf(PARTY_APP) }, partyRegistryRegistration).pipe(
+        Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer)))),
+        Layer.provide(
+          Layer.mergeAll(
+            partyPersistence,
+            composition,
+            ModuleEntrypointGatewayLive.pipe(
+              Layer.provide(
+                ModuleStateGateLive.pipe(
+                  Layer.provide(TenantModuleStateServiceLive.pipe(Layer.provide(partyPersistence))),
+                ),
+              ),
+            ),
+            OperationalScopeResolverLive.pipe(
+              Layer.provide(Layer.mergeAll(partyPersistence, ContextAccessLive, partyAccess)),
+            ),
+            ContextAccessLive,
+            partyAccess,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+      PartyRegistryAuthenticationNamespaceRegistryLive,
+      NodeCrypto.layer,
+    ),
+  );
 
   return {
     actingForInvitationRelay,
     actingForPortalRelay,
     actingForRelay,
+    admin,
+    adminPrincipal,
     assess,
     bind,
     claimed: relayed,
+    composition,
+    customerContext,
+    deliver,
     eligibility,
     handoffAsk,
     handoffIdentity,
+    handoffRelay,
+    handoffRelayKey,
     handoffSystem,
     intakeAsk,
+    invitationRelay,
+    invocation,
     issue,
     legalEntityId,
+    party,
+    privacy,
+    privacyConfiguration,
     received,
+    record,
     release,
+    runtimeConnectionString: isolated.connections.runtime.connectionString,
+    snapshotRevision: snapshot.composition.revision,
     sourceIdentity,
     sourceSystem,
     submitGate,
+    tenantId,
     workerSubject,
   };
 });
@@ -887,6 +1074,7 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
             RELEASE_KEY,
             INVITATION_ASSESS_KEY,
             INVITATION_RELEASE_KEY,
+            PARTY_ADDRESS_KEY,
             PRIVACY_ASK_KEY,
           ].toSorted(),
           pending: [],
@@ -1003,6 +1191,648 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
             ),
           ]).toEqual([name, 'no requirement', 'forbidden']);
         }
+      }).pipe(Effect.scoped, Effect.provide(platform)),
+    600_000,
+  );
+});
+
+/** Every value is FICTIONAL. */
+const INVITEE_ADDRESS = 'invitee.fictional@example.test';
+const CAPTURE_MARKER = 'l2-invitation-chain-log-capture';
+const COMPANY_DISPLAY_NAME = 'FICTIONAL Invitation Shop';
+const CLAIM_PAGE = 'https://shop.fictional.example/invitation';
+const SHELL_ISSUE_PATH = '/shell-super-app-api/auth/delegated/gateway-context';
+const PARTY_READ_PATH = '/party-registry-api/reads/contact-point-original-email';
+const SUBMIT_DECLARATION = 'communications.core.communication-request.submit';
+const BIND_DECLARATION = 'privacy.core.pre-verification-subject.bind';
+const PARTY_DECLARATION = 'party.registry.contact-point-original-email.read';
+const ASSESSMENT_READ_KEY = 'commerce.customer-context.api.counterparty-invitation-assessment';
+const INVITATION_RESOURCE_TYPE = 'commerce.customer-context.counterparty-access-invitation';
+const INTENT_PREPARED_TOPIC = 'communications.core.message-intent-prepared.v1';
+const HANDOFF_REQUESTED_TOPIC = 'communications.core.message-handoff-requested.v1';
+const DELIVERY_REQUESTED_TOPIC = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
+const COMMUNICATION_REQUESTED_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-requested.v1';
+const CREATE_INVITATION_ACTION = 'commerce.customer-context.create-counterparty-access-invitation';
+
+const recordingInto = (into: Tracer.NativeSpan[]) =>
+  Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      into.push(span);
+      return span;
+    },
+  });
+/** What a span carries beside how it ended: its name, attributes and events. */
+const exportedOf = (span: Tracer.NativeSpan) =>
+  Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))([
+    span.name,
+    [...span.attributes],
+    span.events.map(([name, , attributes]) => [name, attributes]),
+  ]);
+const endOf = (span: Tracer.NativeSpan) =>
+  Match.value(span.status).pipe(
+    Match.tag('Ended', ({ exit }) => String(exit)),
+    Match.orElse(() => ''),
+  );
+
+const companyOf = (principal: TrustedPrincipalContext) => readVerifiedGatewayWorkload(principal)?.legalEntityId;
+
+/** What the Shell said to one delegated request: `issued`, or its closed refusal. */
+const refusedByShell = <A, E, R>(why: string, effect: Effect.Effect<A, E, R>) =>
+  issuanceOf(effect).pipe(Effect.map((outcome) => expect([why, outcome]).toEqual([why, 'forbidden'])));
+
+/**
+ * One company's committed invitation and the Core evidence of its chain. REAL: the invitation owner's port over the same
+ * database seals the proof, and the delivery message is built by the Action's own builder. LABELLED: the invocation,
+ * event and message rows of the create and relay Actions are written here as Core writes them.
+ */
+const invitationChain = Effect.gen(function* chain() {
+  const w = yield* world;
+  const sql = yield* PgClient.PgClient.pipe(Effect.provide(w.admin));
+  const { legalEntityId, tenantId } = w;
+  const otherCompany = randomUUID();
+  yield* sql`insert into core.legal_entities (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
+    values (${otherCompany}::uuid, ${tenantId}::uuid, 'FICTIONAL other company', 'CZ', '2', 'active')`;
+
+  // the invitee's e-mail Contact Point in Party Registry, which only Party Registry may answer with
+  const partyId = randomUUID();
+  const contactPointId = randomUUID();
+  yield* sql`insert into party.parties (party_id, tenant_id, current_type) values (${partyId}::uuid, ${tenantId}::uuid, 'PERSON')`;
+  yield* sql`insert into party.party_contact_points (contact_point_id, tenant_id, party_id, contact_point_type, display_value, normalized_value, normalization_version, privacy_classification, provenance_method, provenance_source, policy_version, accepted_by_action_invocation_id, accepted_by_principal_id, valid_from)
+    values (${contactPointId}::uuid, ${tenantId}::uuid, ${partyId}::uuid, 'EMAIL', ${INVITEE_ADDRESS}, ${INVITEE_ADDRESS}, 'v1', 'PERSONAL', 'MANUAL_CONFIRMATION', 'USER_ASSERTION', 'party-contact-point.v1', ${randomUUID()}::uuid, ${w.adminPrincipal}::uuid, now() - interval '1 day')`;
+
+  const realm: CounterpartyInvitationRealm = {
+    counterpartyPurchasingProfileId: randomUUID(),
+    counterpartyResourceId: `counterparty-${randomUUID()}`,
+    inviterAuthBindingId: randomUUID(),
+    inviterPrincipalId: w.adminPrincipal,
+    legalEntityId,
+    recipientAuthBindingId: randomUUID(),
+    recipientPrincipalId: randomUUID(),
+    storefrontAuthBindingId: randomUUID(),
+    storefrontPrincipalId: randomUUID(),
+    tenantId,
+  };
+  yield* sql.withTransaction(
+    Effect.gen(function* counterpartyRows() {
+      yield* sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', ${legalEntityId}, true)`;
+      yield* sql`insert into commerce_customer_context.customer_profiles
+        (customer_profile_id, tenant_id, legal_entity_id, profile_kind, lifecycle, revision)
+        values (${realm.counterpartyPurchasingProfileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'COUNTERPARTY', 'ACTIVE', 1)`;
+      yield* sql`insert into commerce_customer_context.counterparty_purchasing_profiles
+        (counterparty_purchasing_profile_id, tenant_id, legal_entity_id, counterparty_resource_id)
+        values (${realm.counterpartyPurchasingProfileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${realm.counterpartyResourceId})`;
+      yield* sql`insert into commerce_customer_context.counterparty_commerce_access_grants
+        (tenant_id, legal_entity_id, counterparty_purchasing_profile_id, lifecycle, permission_code,
+         principal_id, revision, action_invocation_id, actor_principal_id)
+        values (${tenantId}::uuid, ${legalEntityId}::uuid, ${realm.counterpartyPurchasingProfileId}::uuid, 'ACTIVE',
+                'counterparty.access.manage', ${realm.inviterPrincipalId}::uuid, 1, ${randomUUID()}::uuid, ${realm.inviterPrincipalId}::uuid)`;
+    }),
+  );
+
+  const capture = makeCapturingCounterpartyInvitationProofSealer();
+  const issueInvocation = yield* w
+    .invocation(w.adminPrincipal, CREATE_INVITATION_ACTION, { company: legalEntityId })
+    .pipe(Effect.provide(w.admin));
+  const inviting = yield* counterpartyAccessOwnerRun(realm, w.runtimeConnectionString);
+  const expiresAt = Schema.decodeUnknownSync(AccessInstantSchema)(yield* inviting.expiryInOneDay);
+  const created = yield* inviting.run((transaction) =>
+    withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
+      port.createInvitation({
+        ...counterpartyInvitationOwnerRequest(realm),
+        actionInvocationId: issueInvocation,
+        deliveryMethod: 'VERIFIED_CONTACT_POINT',
+        deliveryReference: `${contactPointId}:1`,
+        expiresAt,
+        intendedPermissions: ['counterparty.purchase.submit'],
+        reason: 'FICTIONAL invitation chain',
+      }),
+    ).pipe(Effect.orDie),
+  );
+  const sealed = capture.staged.at(-1);
+  if (sealed === undefined || created.deliveryRequest === undefined) {
+    return yield* Effect.die('The owner sealed no proof');
+  }
+  const { invitation } = created;
+  const delivery = invitationDeliveryRequestedPayload({
+    deliveryRequest: created.deliveryRequest,
+    invitation,
+    issueActionInvocationId: issueInvocation,
+    legalEntityId,
+  });
+  const subject = {
+    moduleKey: CUSTOMER_CONTEXT_MODULE,
+    resourceId: invitation.invitationRef.resourceId,
+    resourceType: INVITATION_RESOURCE_TYPE,
+  };
+  const wire = Schema.decodeUnknownSync(Schema.Json)(delivery);
+  yield* w
+    .record({ origin: issueInvocation, payload: wire, subject, topic: DELIVERY_REQUESTED_TOPIC })
+    .pipe(Effect.provide(w.admin));
+
+  /** The relay Action's message of one reference, claimed by the source worker. */
+  const sourceDeliveryOf = (relayed: Schema.Json) =>
+    Effect.gen(function* relayedDelivery() {
+      const relay = yield* w.invocation(w.invitationRelay, INVITATION_RELAY_ACTION);
+      const message = yield* w.record({
+        origin: relay,
+        payload: { delivery: relayed },
+        subject,
+        topic: COMMUNICATION_REQUESTED_TOPIC,
+      });
+      return yield* w.deliver(message, CUSTOMER_CONTEXT_APP, INVITATION_SOURCE_WORKER_KEY);
+    }).pipe(Effect.provide(w.admin));
+
+  const assessmentInput = Schema.decodeUnknownSync(CounterpartyInvitationAssessmentRequestSchema)({
+    contactProofReference: sealed.binding.proofReference,
+    counterpartyId: sealed.binding.counterpartyResourceId,
+    invitationId: sealed.binding.invitationId,
+    issueActionInvocationId: sealed.binding.issueActionInvocationId,
+    proofReference: sealed.binding.proofReference,
+  });
+  return {
+    assessmentInput,
+    capture,
+    contactPointId,
+    delivery: wire,
+    otherCompany,
+    reference: Schema.decodeUnknownSync(DeliveryReferenceSchema)(wire),
+    releaseInput: Schema.decodeUnknownSync(CounterpartyInvitationReleaseRequestSchema)({
+      ...assessmentInput,
+      binding: { attemptId: 'attempt-1', intentId: 'intent-1', templateContentDigest: 'digest-1' },
+    }),
+    secret: sealed.secret,
+    source: yield* sourceDeliveryOf(wire),
+    sourceDeliveryOf,
+    subject,
+    w,
+  };
+});
+
+describe('The company invitation chain (#1405, owner decision OD-5 option B)', () => {
+  it.live(
+    'issues exactly the reviewed company calls for the company that issued the invitation, and the owners answer them',
+    () =>
+      Effect.gen(function* invitationCompanyChain() {
+        const c = yield* invitationChain;
+        const { w } = c;
+        const company = w.legalEntityId;
+        // everything logged or traced while the chain runs, scanned at the end
+        const logged: string[] = [];
+        const spans: Tracer.NativeSpan[] = [];
+        // Party Registry is the owner of the address: its own Read is traced apart
+        const ownerSpans: Tracer.NativeSpan[] = [];
+        const recording = recordingInto(spans);
+        // the marker proves the capture is attached around each step, whatever the chain itself chooses to log
+        const observed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          Effect.logInfo(CAPTURE_MARKER).pipe(
+            Effect.andThen(effect),
+            Effect.provide(
+              Logger.layer([
+                Logger.formatStructured.pipe(
+                  Logger.map((entry) => logged.push(Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(entry))),
+                ),
+              ]),
+            ),
+            Effect.provideService(Tracer.Tracer, recording),
+          );
+
+        const sourceAsk = (declarationKey: string, requirementKey: string, extra: Record<string, string> = {}) => ({
+          ...w.workerSubject(c.source, declarationKey, requirementKey),
+          legalEntityId: company,
+          ...extra,
+        });
+        const submitAsk = (extra: Record<string, string> = {}) =>
+          sourceAsk(SUBMIT_DECLARATION, INVITATION_SOURCE_REQUIREMENT.key, extra);
+        const bindAsk = (extra: Record<string, string> = {}) =>
+          sourceAsk(BIND_DECLARATION, INVITATION_BIND_REQUIREMENT.key, extra);
+
+        // the source worker: bind, then submit, in the company of the invitation
+        const request = yield* counterpartyInvitationCommunicationRequest(c.reference);
+        const bindPayload = Option.getOrThrow(preVerificationBindPayloadOfRequest(request));
+        const bindContext = yield* observed(w.issue(CUSTOMER_CONTEXT_APP, PRIVACY_APP, bindAsk()));
+        const binder = yield* w.received(PRIVACY_APP, bindContext.token);
+        // the system principal stays Tenant-local: the company is the Shell's signed workload scope
+        expect(companyOf(binder)).toBe(company);
+        const bind = (payload: typeof bindPayload) =>
+          Effect.gen(function* run() {
+            const actions = yield* ActionRuntime;
+            return yield* actions.runAction({
+              payload: Schema.decodeUnknownSync(bindPreVerificationSubjectAction.descriptor.payloadSchema)(payload),
+              principal: binder,
+              registration: bindPreVerificationSubjectAction,
+              transport: { ...transport(PRIVACY_MODULE), idempotencyKey: randomUUID() },
+            });
+          }).pipe(
+            Effect.provide(w.privacy),
+            Effect.provideService(ConfigProvider.ConfigProvider, w.privacyConfiguration),
+          );
+        const bound = yield* observed(bind(bindPayload));
+        const submitContext = yield* observed(w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitAsk()));
+        const submitter = yield* w.received(COMMUNICATIONS_APP, submitContext.token);
+        expect([companyOf(submitter), submitter.principalId]).toEqual([company, w.sourceSystem]);
+        expect(yield* w.submitGate(submitter)).toEqual(['ALLOWED', 'allow.workload']);
+
+        // no other company, Tenant, caller or route, from the very delivery that was just admitted
+        yield* refusedByShell(
+          'another company',
+          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitAsk({ legalEntityId: c.otherCompany })),
+        );
+        yield* refusedByShell(
+          'another company for the bind',
+          w.issue(CUSTOMER_CONTEXT_APP, PRIVACY_APP, bindAsk({ legalEntityId: c.otherCompany })),
+        );
+        yield* refusedByShell(
+          'another Tenant',
+          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitAsk({ tenantId: randomUUID() })),
+        );
+        yield* refusedByShell('another calling module', w.issue(COMMUNICATIONS_APP, PRIVACY_APP, bindAsk()));
+        yield* refusedByShell(
+          'a call outside the reviewed routes',
+          w.issue(
+            CUSTOMER_CONTEXT_APP,
+            CUSTOMER_CONTEXT_APP,
+            sourceAsk(OWNER_CALLS.invitationAssessment.declarationKey, INVITATION_SOURCE_REQUIREMENT.key),
+          ),
+        );
+        yield* refusedByShell(
+          'the Portal Auth source worker naming a company',
+          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
+            ...w.workerSubject(
+              w.claimed.source,
+              SUBMIT_DECLARATION,
+              PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST.key,
+            ),
+            legalEntityId: company,
+          }),
+        );
+        // a relayed reference is only a claim: the company Core recorded on the issuing Action decides
+        const forged = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(c.delivery);
+        for (const [why, relayed, named] of [
+          [
+            'a relayed reference claiming another company',
+            { ...forged, legalEntityId: c.otherCompany },
+            c.otherCompany,
+          ],
+          ['a relayed reference naming another proof', { ...forged, proofReference: randomUUID() }, company],
+          [
+            'a relayed reference naming an unknown issue',
+            { ...forged, issueActionInvocationId: randomUUID() },
+            company,
+          ],
+        ] as const) {
+          const claimed = yield* c.sourceDeliveryOf(relayed);
+          yield* refusedByShell(
+            why,
+            w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
+              ...w.workerSubject(claimed, SUBMIT_DECLARATION, INVITATION_SOURCE_REQUIREMENT.key),
+              legalEntityId: named,
+            }),
+          );
+        }
+
+        // the invitation owner's Read with the deployment's own suppliers; the Shell and Party Registry are one loopback
+        // HTTP peer (labelled) that runs the real issuance and the real Party Read
+        const readParty = (principal: TrustedPrincipalContext, input: ContactPointOriginalEmailRequest) =>
+          Effect.gen(function* run() {
+            const reads = yield* ReadRuntime;
+            return yield* reads.runRead({
+              input,
+              principal,
+              registration: contactPointOriginalEmailRead,
+              transport: transport(PARTY_MODULE),
+            });
+          }).pipe(Effect.provide(w.party), Effect.provideService(Tracer.Tracer, recordingInto(ownerSpans)));
+        const partyAsked: TrustedPrincipalContext[] = [];
+        const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
+        yield* server.serve(
+          HttpServerRequest.HttpServerRequest.use((incoming) =>
+            observed(
+              Effect.gen(function* respond() {
+                const { pathname } = new URL(incoming.url, 'http://l2.test');
+                const body = yield* incoming.json;
+                if (pathname === SHELL_ISSUE_PATH) {
+                  // the wire form the production transport sent, which the issuance decodes itself
+                  const payload = yield* Schema.decodeUnknownEffect(
+                    Schema.toEncoded(GatewayDelegatedContextRequestSchema),
+                  )(body);
+                  const issued = yield* w.issue(CUSTOMER_CONTEXT_APP, PARTY_APP, payload.subject);
+                  return yield* HttpServerResponse.json({
+                    // the Shell answers a path, resolved against its own origin by the caller
+                    apiBaseUrl: '/party-registry-api',
+                    compositionRevision: w.snapshotRevision,
+                    expiresAt: 4_070_908_800,
+                    token: issued.token,
+                  });
+                }
+                if (pathname === PARTY_READ_PATH) {
+                  const token = (incoming.headers['authorization'] ?? '').replace(/^Bearer /u, '');
+                  const principal = yield* w.received(PARTY_APP, token);
+                  partyAsked.push(principal);
+                  const input = yield* Schema.decodeUnknownEffect(ContactPointOriginalEmailRequestSchema)(body);
+                  const answer = yield* readParty(principal, input);
+                  return yield* HttpServerResponse.json(
+                    yield* Schema.encodeEffect(ContactPointOriginalEmailResponseSchema)(answer),
+                  );
+                }
+                return HttpServerResponse.empty({ status: 404 });
+              }),
+            ).pipe(Effect.orDie),
+          ),
+        );
+        if (!NetAddress.isInetAddress(server.address)) {
+          return yield* Effect.die('The loopback Shell and Party peer must bind one TCP server');
+        }
+        const environment = ConfigProvider.fromUnknown({
+          [INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE]: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))([
+            { legalEntityId: company, template: `${CLAIM_PAGE}#{proof}`, tenantId: w.tenantId },
+          ]),
+          [INVITATION_COMPANY_NAMES_VARIABLE]: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))([
+            { displayName: COMPANY_DISPLAY_NAME, legalEntityId: company, tenantId: w.tenantId },
+          ]),
+          ONTOS_GATEWAY_MODULE_API_KEY: 'l2-customer-context-module-api-key',
+          ONTOS_SHELL_GATEWAY_BASE_URL: `http://127.0.0.1:${server.address.port}/shell-super-app-api`,
+        });
+        const facts = yield* Layer.build(counterpartyInvitationMessageFactsLive.pipe(Layer.provide(NodeCrypto.layer)));
+        const invitationServices = w.customerContext.pipe(
+          Context.merge(yield* Layer.build(c.capture.live)),
+          Context.merge(facts),
+        );
+        const owned = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          observed(effect).pipe(
+            Effect.provide(invitationServices),
+            Effect.provideService(ConfigProvider.ConfigProvider, environment),
+          );
+        const assess = (principal: TrustedPrincipalContext) =>
+          owned(
+            Effect.gen(function* run() {
+              const reads = yield* ReadRuntime;
+              return yield* reads.runRead({
+                input: c.assessmentInput,
+                principal,
+                registration: counterpartyInvitationAssessmentRead,
+                transport: transport(CUSTOMER_CONTEXT_MODULE),
+              });
+            }),
+          );
+        const releaseInvitation = (principal: TrustedPrincipalContext) =>
+          owned(
+            Effect.gen(function* run() {
+              const reads = yield* ReadRuntime;
+              return yield* reads.runRead({
+                input: c.releaseInput,
+                principal,
+                registration: counterpartyInvitationReleaseRead,
+                transport: transport(CUSTOMER_CONTEXT_MODULE),
+              });
+            }),
+          );
+        const askEligibility = (
+          principal: TrustedPrincipalContext,
+          bindingRef: string,
+          recipient: typeof bindPayload,
+        ) =>
+          Effect.gen(function* run() {
+            const reads = yield* ReadRuntime;
+            return yield* reads.runRead({
+              input: Schema.decodeUnknownSync(preVerificationEligibilityRead.descriptor.inputSchema)({
+                bindingRef,
+                channel: 'email',
+                consumerModuleId: COMMUNICATIONS_MODULE,
+                intendedUse: INVITEE_POLICY,
+                recipientRef: recipient.source,
+                sourcePurposeRef: INVITATION.purpose,
+              }),
+              principal,
+              registration: preVerificationEligibilityRead,
+              transport: transport(PRIVACY_MODULE),
+            });
+          }).pipe(
+            Effect.provide(w.privacy),
+            Effect.provideService(ConfigProvider.ConfigProvider, w.privacyConfiguration),
+          );
+
+        // intake: the company travels with the assertion of the admitted submit
+        const intakeAssessment = yield* observed(w.intakeAsk('invitationAssessment', submitContext.token));
+        const intakeAssessor = yield* w.received(CUSTOMER_CONTEXT_APP, intakeAssessment.token);
+        expect(companyOf(intakeAssessor)).toBe(company);
+        const assessed = yield* assess(intakeAssessor);
+        expect(assessed).toMatchObject({
+          endpointMask: 'i***@example.test',
+          invitingCompanyName: { kind: 'APPROVED', name: COMPANY_DISPLAY_NAME },
+          kind: 'CURRENT',
+        });
+        expect(partyAsked.map((asked) => [companyOf(asked), asked.principalId])).toEqual([[company, w.handoffSystem]]);
+        const intakeEligibility = yield* w.intakeAsk('eligibility', submitContext.token);
+        expect(
+          yield* askEligibility(yield* w.received(PRIVACY_APP, intakeEligibility.token), bound.bindingRef, bindPayload),
+        ).toMatchObject({ outcome: 'ALLOWED' });
+
+        // Communications accepts the intent under the very run the Shell issued, then its relay queues the handoff.
+        // LABELLED: the two invocations and messages are written as Core writes them
+        const handoffOf = (acceptedRun: string, namedCompany: string) =>
+          Effect.gen(function* handoffDelivery() {
+            const intentId = randomUUID();
+            const intent = {
+              moduleKey: COMMUNICATIONS_MODULE,
+              resourceId: intentId,
+              resourceType: 'communications.core.message-intent',
+            };
+            const accepted = yield* w.invocation(w.sourceSystem, SUBMIT_ACTION, {
+              authContextRef: acceptedRun,
+              company,
+            });
+            const requestId = randomUUID();
+            yield* w.record({
+              origin: accepted,
+              payload: { intentId, requestId },
+              subject: intent,
+              topic: INTENT_PREPARED_TOPIC,
+            });
+            const relay = yield* w.invocation(w.handoffRelay, HANDOFF_RELAY_ACTION);
+            const message = yield* w.record({
+              origin: relay,
+              payload: { intentId, legalEntityId: namedCompany, requestId },
+              subject: intent,
+              topic: HANDOFF_REQUESTED_TOPIC,
+            });
+            return {
+              prepare: yield* w.deliver(message, COMMUNICATIONS_APP, PREPARE_WORKER),
+              reconcile: yield* w.deliver(message, COMMUNICATIONS_APP, RECONCILE_WORKER),
+            };
+          }).pipe(Effect.provide(w.admin));
+        if (submitter.authContextRef === undefined) {
+          return yield* Effect.die('The Shell issued no run reference');
+        }
+        const handoff = yield* handoffOf(submitter.authContextRef, company);
+        const inCompany = { legalEntityId: company };
+
+        const handoffAssessment = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
+        expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, handoffAssessment.token))).toMatchObject({
+          kind: 'CURRENT',
+        });
+        const releaseContext = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
+        const releaser = yield* w.received(CUSTOMER_CONTEXT_APP, releaseContext.token);
+        const released = yield* releaseInvitation(releaser);
+        if (released.kind !== 'RELEASED') {
+          return yield* Effect.die('The Current proof was not released');
+        }
+        expect(Redacted.value(released.endpoint)).toBe(INVITEE_ADDRESS);
+        expect(Redacted.value(released.claimLink)).toBe(`${CLAIM_PAGE}#${encodeURIComponent(c.secret)}`);
+        expect(released.invitingCompanyName).toBe(COMPANY_DISPLAY_NAME);
+        const handoffEligibility = yield* observed(w.handoffAsk('eligibility', handoff.prepare, inCompany));
+        const eligible = yield* w.received(PRIVACY_APP, handoffEligibility.token);
+        expect(yield* askEligibility(eligible, bound.bindingRef, bindPayload)).toMatchObject({ outcome: 'ALLOWED' });
+
+        // refusals of the handoff hop: another company, Tenant, worker, caller, route, and an intent of another source
+        const names = ['invitationAssessment', 'invitationRelease', 'eligibility'] as const;
+        const unrelatedSource = yield* handoffOf(
+          `job:${PORTAL_AUTH_SOURCE_WORKER_KEY}:run:${w.claimed.source.deliveryId}`,
+          company,
+        );
+        const unprovenRun = yield* handoffOf(`job:${PORTAL_AUTH_SOURCE_WORKER_KEY}:run:${randomUUID()}`, company);
+        const otherNamed = yield* handoffOf(submitter.authContextRef, c.otherCompany);
+        for (const name of names) {
+          yield* refusedByShell(
+            `${name}: another company`,
+            w.handoffAsk(name, handoff.prepare, { legalEntityId: c.otherCompany }),
+          );
+          yield* refusedByShell(
+            `${name}: a relayed message claiming another company`,
+            w.handoffAsk(name, otherNamed.prepare, { legalEntityId: c.otherCompany }),
+          );
+          yield* refusedByShell(
+            `${name}: another Tenant`,
+            w.handoffAsk(name, handoff.prepare, { ...inCompany, tenantId: randomUUID() }),
+          );
+          yield* refusedByShell(`${name}: the reconcile worker`, w.handoffAsk(name, handoff.reconcile, inCompany));
+          yield* refusedByShell(
+            `${name}: an intent another source submitted`,
+            w.handoffAsk(name, unrelatedSource.prepare, inCompany),
+          );
+          yield* refusedByShell(
+            `${name}: an intent no source delivery submitted`,
+            w.handoffAsk(name, unprovenRun.prepare, inCompany),
+          );
+        }
+        yield* refusedByShell(
+          'another calling module',
+          w.issue(CUSTOMER_CONTEXT_APP, CUSTOMER_CONTEXT_APP, {
+            ...w.workerSubject(handoff.prepare, OWNER_CALLS.invitationRelease.declarationKey),
+            legalEntityId: company,
+          }),
+        );
+        yield* refusedByShell(
+          'a Portal Auth release in a company',
+          w.handoffAsk('release', handoff.prepare, inCompany),
+        );
+        yield* refusedByShell(
+          'a Portal Auth assessment in a company',
+          w.handoffAsk('assessment', handoff.prepare, inCompany),
+        );
+
+        // Party Registry answers only the invitation owner's registered call
+        const partyInput = Schema.decodeUnknownSync(ContactPointOriginalEmailRequestSchema)({
+          contactPointRef: {
+            moduleId: PARTY_MODULE,
+            resourceId: c.contactPointId,
+            resourceType: 'party.registry.party-contact-point',
+            tenantId: w.tenantId,
+          },
+          revision: 1,
+        });
+        const relayItself = trustVerifiedGatewayPrincipalContext(
+          Schema.decodeSync(TrustedPrincipalContextSchema)({
+            authBindingId: w.handoffRelayKey,
+            authContextRef: 'better-auth-api-key:l2-handoff-relay-key',
+            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+            authMethod: 'api_key',
+            principalId: w.handoffRelay,
+            tenantId: w.tenantId,
+          }),
+          w.snapshotRevision,
+        );
+        expect(yield* refusalTagOf(readParty(relayItself, partyInput))).toMatch(OWNER_REFUSAL);
+        // another Customer Context Read's assertion, asked for a Portal Auth message, carries no original-address call
+        const otherIncoming = yield* w.handoffAsk('assessment', w.claimed.prepare);
+        yield* refusedByShell(
+          'a follow-up Customer Context does not declare for its incoming call',
+          w.issue(CUSTOMER_CONTEXT_APP, PARTY_APP, {
+            _tag: 'RegisteredAssertion',
+            declarationKey: PARTY_DECLARATION,
+            operationRequirementKey: INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS[ASSESSMENT_READ_KEY].key,
+            sourceAssertion: otherIncoming.token,
+          }),
+        );
+
+        // a replaced revision is no longer the original address: nothing is released and no other address stands in
+        yield* Effect.gen(function* replaced() {
+          const sql = yield* PgClient.PgClient;
+          yield* sql`update party.party_contact_points set revision = 2 where contact_point_id = ${c.contactPointId}::uuid`;
+        }).pipe(Effect.provide(w.admin));
+        const again = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
+        expect(yield* refusalTagOf(releaseInvitation(yield* w.received(CUSTOMER_CONTEXT_APP, again.token)))).toBe(
+          'ReadHandlerUnavailable',
+        );
+
+        // Privacy's withdrawal is per invitation: the withdrawn one stays refused, a new invitation starts without it
+        // (LABELLED: the withdrawal is written as Privacy's withdraw Action records it)
+        yield* Effect.gen(function* withdrawn() {
+          const sql = yield* PgClient.PgClient;
+          yield* sql`update privacy.pre_verification_bindings set status = 'WITHDRAWN', revision = revision + 1,
+            binding_record = binding_record || jsonb_build_object('status', 'WITHDRAWN', 'revision', (binding_record->>'revision')::int + 1,
+              'withdrawal', jsonb_build_object('evidenceRef', 'fictional-objection', 'withdrawnAt', binding_record->>'updatedAt', 'withdrawnBy', ${w.adminPrincipal}::text))
+            where binding_id = ${bound.bindingRef}::uuid`;
+        }).pipe(Effect.provide(w.admin));
+        const after = yield* w.handoffAsk('eligibility', handoff.prepare, inCompany);
+        expect(
+          yield* askEligibility(yield* w.received(PRIVACY_APP, after.token), bound.bindingRef, bindPayload),
+        ).toMatchObject({ eligibility: { outcome: 'NOT_ALLOWED' } });
+        const newInvitation = {
+          ...bindPayload,
+          source: { ...bindPayload.source, resourceId: randomUUID() },
+        };
+        const rebound = yield* bind(newInvitation);
+        expect([rebound.status, rebound.bindingRef === bound.bindingRef]).toEqual(['ACTIVE', false]);
+
+        // the claim secret, the link and the address: in no row of Core, the invitation owner or Privacy, in no log or span
+        const stored = yield* Effect.gen(function* rows() {
+          const sql = yield* PgClient.PgClient;
+          const tables = yield* sql<{ readonly name: string; readonly schema: string }>`
+            select table_schema as schema, table_name as name from information_schema.columns
+            where table_schema in ('core', 'commerce_customer_context', 'privacy') and column_name = 'tenant_id'
+            order by 1, 2`;
+          const found = yield* Effect.forEach(
+            tables,
+            ({ name, schema }) =>
+              sql.unsafe<{ readonly stored: string }>(
+                `select coalesce(json_agg(row_to_json(t))::text, '') as stored from "${schema}"."${name}" t where t.tenant_id = '${w.tenantId}'`,
+              ),
+            { concurrency: 1 },
+          );
+          return found
+            .flat()
+            .map((row) => row.stored)
+            .join('\n');
+        }).pipe(Effect.provide(w.admin));
+        const traced = spans.map((span) => `${exportedOf(span)}${endOf(span)}`).join('\n');
+        const ownerTraced = ownerSpans.map((span) => exportedOf(span)).join('\n');
+        // the scan reads what the chain really wrote, logged and traced
+        expect(stored).toContain(c.subject.resourceId);
+        expect(stored).toContain('counterparty-invitation-release');
+        expect(stored).toContain('contact-point-original-email');
+        expect(stored).toContain(c.contactPointId);
+        expect(traced).toContain('CounterpartyInvitationOwnerAnswers.release');
+        expect(traced).toContain('CounterpartyInvitationMessageFacts');
+        expect(logged.join('\n')).toContain(CAPTURE_MARKER);
+        expect(ownerTraced).toContain('PartyContactPointPersistenceService.findPartyContactPointRecord');
+        for (const secret of [c.secret, encodeURIComponent(c.secret), CLAIM_PAGE, INVITEE_ADDRESS]) {
+          expect(stored).not.toContain(secret);
+          expect(traced).not.toContain(secret);
+          expect(ownerTraced).not.toContain(secret);
+          expect(logged.join('\n')).not.toContain(secret);
+        }
+        return yield* Effect.void;
       }).pipe(Effect.scoped, Effect.provide(platform)),
     600_000,
   );

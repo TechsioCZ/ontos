@@ -814,28 +814,63 @@ it.live(
         const settled = yield* settleDelivery(world, world.startedAt);
         expect(settled.status).toBe('done');
         const received = yield* Ref.get(world.peers.received);
-        // an invitation has no pre-verification subject: Privacy is never asked to bind one
-        expect(received.filter(({ path }) => path.endsWith(BIND_PATH))).toHaveLength(0);
-        const expected = yield* counterpartyInvitationCommunicationRequest(world.invitation);
+        // before every submission Privacy binds the invitation's recipient, who has verified no address: the subject is the
+        // invitation, and each redelivery asks again under its own claim
+        const binds = received.filter(({ path }) => path.endsWith(BIND_PATH));
+        expect(binds).toHaveLength(7);
+        for (const bind of binds) {
+          expect(bind.body).toStrictEqual({
+            occurrence: { occurrenceId: world.invitation.proofReference, validUntil: world.invitation.expiresAt },
+            source: {
+              moduleId: MODULE,
+              resourceId: world.invitation.invitationRef.resourceId,
+              resourceType: 'commerce.customer-context.counterparty-invitation-recipient',
+            },
+            sourcePurposeRef: 'commerce.customer-context.counterparty-access-invitation',
+          });
+        }
+        expect(new Set(binds.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(7);
+        const unbound = yield* counterpartyInvitationCommunicationRequest(world.invitation);
+        const [recipient] = unbound.originalRecipients;
+        const expected = {
+          ...unbound,
+          originalRecipients: [
+            {
+              ...recipient,
+              privacy: {
+                intendedUse: { ref: 'fictional-policy', version: 'fictional-r1' },
+                subject: { bindingRef: '00000000-0000-4000-8000-00000000b1d0', kind: 'PRIVACY_BINDING' },
+              },
+            },
+          ],
+        };
         const submissions = received.filter(({ path }) => path.endsWith(SUBMIT_PATH));
         expect(submissions).toHaveLength(7);
         for (const submission of submissions) {
           expect(submission.body).toStrictEqual(expected);
-          expect(submission.idempotencyKey).toBe(expected.idempotency.key);
+          expect(submission.idempotencyKey).toBe(unbound.idempotency.key);
         }
         const delegations = received.filter(({ path }) => path === DELEGATION_PATH);
-        expect(delegations).toHaveLength(7);
-        for (const delegation of delegations) {
+        expect(delegations).toHaveLength(14);
+        for (const [index, delegation] of delegations.entries()) {
+          const [audience, declarationKey, requirement] =
+            index % 2 === 0
+              ? ['privacy', 'privacy.core.pre-verification-subject.bind', 'invitation-bind-pre-verification-subject']
+              : [
+                  'communications',
+                  'communications.core.communication-request.submit',
+                  'invitation-submit-communication-request',
+                ];
           expect(delegation.body).toMatchObject({
-            audience: 'communications',
+            audience,
             legalEntityScope: 'subject',
             subject: {
               _tag: 'RegisteredWorkload',
-              declarationKey: 'communications.core.communication-request.submit',
+              declarationKey,
               deliveryId: settled.deliveryId,
               // the company of the invitation, never dropped to get an answer
               legalEntityId: world.invitation.legalEntityId,
-              operationRequirementKey: 'commerce.customer-context.requirement.invitation-submit-communication-request',
+              operationRequirementKey: `commerce.customer-context.requirement.${requirement}`,
               workerKey: INVITATION_WORKER_KEY,
             },
           });

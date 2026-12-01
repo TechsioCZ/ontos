@@ -24,7 +24,7 @@ export const INVITATION_PROOF_SEAL_KEY = 'COMMERCE_INVITATION_PROOF_SEAL_KEY';
 /** The shortest secret accepted, the rule the Portal Auth realm secret already has. */
 const MINIMUM_SECRET_LENGTH = 32;
 /** A deployment reference nothing resolved, e.g. to a secret nobody created yet: its text is public, so it is no secret. */
-const UNRESOLVED_REFERENCE = /^\$\{[^}]*\}$/u;
+export const UNRESOLVED_REFERENCE = /^\$\{[^}]*\}$/u;
 const isUsableSecret = (value: Redacted.Redacted) => {
   const secret = Redacted.value(value).trim();
   return secret.length >= MINIMUM_SECRET_LENGTH && !UNRESOLVED_REFERENCE.test(secret);

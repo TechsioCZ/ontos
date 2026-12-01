@@ -305,18 +305,18 @@ Stage bootstrap does not issue these keys. `stage-accounts-file.ts` declares onl
 
 Local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]` (`pnpm env:local:ensure`), so local module-to-module calls stay unprovisioned and fail closed.
 
-| Module (deployment)         | Module credential (sensitive, `migrator` secret)         | Other values                                                                                                                                                                                  |
-| --------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   |                                                                                                                                                                                               |
-| `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                                                               |
-| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_INVITATION_PROOF_SEAL_KEY`, `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secrets, see below)                                                                                      |
-| `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                                                               |
-| `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                                                               |
-| `communications`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS`            | `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS`, `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`, `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`, `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` (secrets, see below) |
-| `party-registry`            | `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`            |                                                                                                                                                                                               |
-| `payment`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT`                   | `ONTOS_PAYMENT_PROVIDER_CREDENTIALS`, `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (secrets, see below); `ONTOS_PAYMENT_NOTIFICATION_BASE_URL`                                                  |
-| `pricing`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PRICING`                   | `ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET` (secret); `ONTOS_PRICING_CONFIRMATION_KEY_{REF,VERSION,LINEAGE_REF}`                                                                              |
-| `shell-super-app`           |                                                          | `ONTOS_GATEWAY_MODULE_BINDINGS` (JSON array, one binding per module credential above); `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (secret, see below)                                     |
+| Module (deployment)         | Module credential (sensitive, `migrator` secret)         | Other values                                                                                                                                                                                           |
+| --------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   |                                                                                                                                                                                                        |
+| `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                                                                        |
+| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_INVITATION_PROOF_SEAL_KEY`, `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secrets), `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES`, `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (see below) |
+| `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                                                                        |
+| `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                                                                        |
+| `communications`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS`            | `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS`, `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`, `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`, `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` (secrets, see below)          |
+| `party-registry`            | `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`            |                                                                                                                                                                                                        |
+| `payment`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PAYMENT`                   | `ONTOS_PAYMENT_PROVIDER_CREDENTIALS`, `ONTOS_PAYMENT_RECONCILIATION_CREDENTIALS` (secrets, see below); `ONTOS_PAYMENT_NOTIFICATION_BASE_URL`                                                           |
+| `pricing`                   | `ONTOS_GATEWAY_MODULE_API_KEY_PRICING`                   | `ONTOS_PRICING_CONFIRMATION_SIGNING_SECRET` (secret); `ONTOS_PRICING_CONFIRMATION_KEY_{REF,VERSION,LINEAGE_REF}`                                                                                       |
+| `shell-super-app`           |                                                          | `ONTOS_GATEWAY_MODULE_BINDINGS` (JSON array, one binding per module credential above); `ONTOS_PAYMENT_NOTIFICATION_RELAY_CREDENTIALS` (secret, see below)                                              |
 
 `party-registry` is the one worker-only unit: only its Outbox Worker makes delegated module calls, so its request service receives no module credential and none of the internal API bases its worker calls (`ONTOS_PARTY_REGISTRY_API_BASE_URL`, `ONTOS_PRIVACY_API_BASE_URL`, `ONTOS_SHELL_GATEWAY_BASE_URL`). `party-registry-worker` alone holds `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`.
 
@@ -348,19 +348,19 @@ Rotating a relay or driver key changes only that secret; notification URLs stay 
 - **Provider webhook.** Resend calls `POST <communications public origin>/communications-api/communications/provider-notifications/resend/<routeKey>` ([the route](./MESSAGING_ADAPTER.md#the-public-route)). Before registering it: put request size, header size, rate, concurrency and slow-body limits in front of the Communications service (none exists in this repository, and the framework buffers a JSON body before the route's 64 KiB cap applies), enrol the tenant (step 1 below), and add its route entry. No Resend endpoint has been registered or called.
 - `COMMERCE_PORTAL_AUTH_TRUSTED_TENANT_ID` on the `commerce-customer-context` request service: both Portal Auth Reads answer only for the realm's trusted tenant. Unset or wrong, they are unavailable and the message is redelivered, then `dead`.
 
-Before a tenant's messages can be prepared, a human operator, never an agent, binds the identities. Activate `communications.core`, `commerce.customer-context` and `privacy.core`, and set the module credentials and bindings above. Then:
+Before a tenant's messages can be prepared, a human operator, never an agent, binds the identities. Activate `communications.core`, `commerce.customer-context` and `privacy.core` (and `party.registry` for invitation messages), and set the module credentials and bindings above. Then:
 
 1. A tenant administrator runs `core.identity.change-system-workload-enrollment` with `ENROLL` for (`communications.core`, `communications.core.message-handoff`), for (`communications.core`, `communications.core.messaging-adapter`; the provider callback's evidence is ingested under this principal, which holds that key alone) and for (`commerce.customer-context`, `commerce.customer-context.submit-portal-auth-communication-request`). `pending` must be empty. Never give any of the keys they bind to a second system principal: two holders refuse every call.
 2. Create the integration principals and their managed API keys as above: the handoff relay (its key goes to `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS`), the Portal Auth relay, and the invitation communication relay (its key goes to `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS`).
 3. Bind each integration principal's workloads:
 
-| Integration principal           | Workloads                                                                                                                                                                                                                                                                                                                                              |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Communications handoff relay    | `communications.core.handoff-relay`, `commerce.customer-context.communications-source-assessment`, `commerce.customer-context.communications-protected-release`, `privacy.core.communications-pre-verification-check`, `commerce.customer-context.communications-invitation-assessment`, `commerce.customer-context.communications-invitation-release` |
-| Portal Auth communication relay | `commerce.customer-context.portal-auth-communication-relay`, `communications.core.request-source`, `privacy.core.pre-verification-subject-source`, `commerce.customer-context.communications-source-assessment`, `privacy.core.communications-pre-verification-check`                                                                                  |
-| Invitation communication relay  | `commerce.customer-context.counterparty-invitation-communication-relay`, `communications.core.request-source`, `commerce.customer-context.communications-invitation-assessment`                                                                                                                                                                        |
+| Integration principal           | Workloads                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Communications handoff relay    | `communications.core.handoff-relay`, `commerce.customer-context.communications-source-assessment`, `commerce.customer-context.communications-protected-release`, `privacy.core.communications-pre-verification-check`, `commerce.customer-context.communications-invitation-assessment`, `commerce.customer-context.communications-invitation-release`, `party.registry.invitation-original-address-read` |
+| Portal Auth communication relay | `commerce.customer-context.portal-auth-communication-relay`, `communications.core.request-source`, `privacy.core.pre-verification-subject-source`, `commerce.customer-context.communications-source-assessment`, `privacy.core.communications-pre-verification-check`                                                                                                                                     |
+| Invitation communication relay  | `commerce.customer-context.counterparty-invitation-communication-relay`, `communications.core.request-source`, `commerce.customer-context.communications-invitation-assessment`, `privacy.core.pre-verification-subject-source`, `privacy.core.communications-pre-verification-check`, `party.registry.invitation-original-address-read`                                                                  |
 
-**Step 3 is blocked in production.** Core has no supported writer of an integration principal's workload binding: its writers are stage bootstrap (whose accounts are people), local initialization and system workload enrollment. Until Core provides one, the relay Action refuses its key, every relay delivery ends `dead` and no message is prepared. The same holds for the Portal Auth relay. Ingest is not affected: it is a system enrolment. An integration API key also cannot select a Legal Entity, so a company-scoped intent has no originator the Shell accepts: its owner calls are refused and nothing is sent. Portal Auth messages are tenant-wide and unaffected.
+**Step 3 is blocked in production.** Core has no supported writer of an integration principal's workload binding: its writers are stage bootstrap (whose accounts are people), local initialization and system workload enrollment. Until Core provides one, the relay Action refuses its key, every relay delivery ends `dead` and no message is prepared. The same holds for the Portal Auth relay and for ingest. An integration API key also cannot select a Legal Entity, so a company-scoped intent has no originator the Shell accepts and its owner calls are refused, except on the reviewed Counterparty invitation chain ([Authorization](./AUTHORIZATION.md#registered-workload-gateway-authority)). Portal Auth messages are tenant-wide and unaffected.
 
 **Payment evidence workers.** Payment's notification and recovery Outbox Workers submit provider evidence through Payment's own public `accept-payment-observation` Action with a registered-workload assertion. Payment's manifest declares both calls (`verticals/payment/src/registered-workload-calls.ts`), one per worker; the Payment binding in `ONTOS_GATEWAY_MODULE_BINDINGS` carries only the usual four keys. The Shell admits a request only for a live claim of that worker's delivery whose original invocation came from an active integration principal through one of Payment's `originatorActions`, in that invocation's own company. Each tenant needs exactly one active system principal bound to `payment.source-ingress`; it is the A8 executor. The Payment Outbox Worker reads `ONTOS_GATEWAY_MODULE_API_KEY` and `ONTOS_SHELL_GATEWAY_BASE_URL` like the request service. The issuer admits the `payment` audience only while Payment is in the installed composition.
 
@@ -1087,7 +1087,7 @@ another seal's. On Zerops it is a sensitive `migrator` service secret that `comm
 it because the repository gives a module's credentials to all of them. A human operator, never an agent,
 creates it.
 
-**Leave it unset until the owner decisions OD-5 and OD-6 below are closed and the relay credential is
+**Leave it unset until the owner decision OD-6 below is closed and the relay credential is
 bound.** Until then no invitation message can be sent, and every Create or Resend would leave an Outbox delivery
 that ends `dead` and blocks release publication until an operator resolves it. Creating or resending an
 invitation publishes `commerce.customer-context.counterparty-invitation-delivery-requested.v1` in the same
@@ -1099,8 +1099,10 @@ The consumer needs `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secret):
 `[{ "tenantId": "<tenant uuid>", "apiKey": "<managed API key>" }]`, one entry per tenant, read at every
 delivery, with `ONTOS_SHELL_GATEWAY_BASE_URL` and `ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL`. The key
 belongs to an `integration` principal of the tenant bound to
-`commerce.customer-context.counterparty-invitation-communication-relay`, `communications.core.request-source`
-and `commerce.customer-context.communications-invitation-assessment`. The tenant's `ENROLL` of
+`commerce.customer-context.counterparty-invitation-communication-relay`, `communications.core.request-source`,
+`commerce.customer-context.communications-invitation-assessment`,
+`privacy.core.pre-verification-subject-source`, `privacy.core.communications-pre-verification-check` and
+`party.registry.invitation-original-address-read`. The tenant's `ENROLL` of
 (`commerce.customer-context`, `commerce.customer-context.submit-portal-auth-communication-request`) covers the
 invitation source worker too; it must not get a second system principal.
 
@@ -1110,10 +1112,36 @@ Repair the cause and redrive it, see [Dead Outbox deliveries](#dead-outbox-deliv
 While a publication has closed durable admission, the relay cannot record its message, so a redrive fails again:
 release that delivery and, if the invitation is still wanted, Resend it once the new release is active.
 
-**No production invitation message is possible yet.** An integration API key cannot select a Legal Entity, so
-the Shell refuses the source worker's company-scoped submission and the handoff's company-scoped owner calls
-(open owner decision OD-5), and no supported production writer binds the workloads above to an integration
-principal (OD-6). Both stop before any message; nothing is submitted without the company.
+**No production invitation message is possible yet.** No supported production writer binds the workloads
+above to an integration principal (OD-6), so both relay Actions refuse their keys. The company scope of the
+chain (OD-5, decided as a reviewed Shell route scope) is in place: for these deliveries alone the Shell issues
+company calls, and only for the company Core recorded on the Action that issued the invitation
+([Authorization](./AUTHORIZATION.md#registered-workload-gateway-authority)). Nothing is submitted without the
+company.
+
+A message also needs, per tenant, all of the following. Each missing one releases nothing; none has a default.
+
+- `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES` (not secret):
+  `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "displayName": "<approved name>" }]`. Exactly one entry
+  per company. The legal name and Party display names are never used instead.
+- `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES` (not secret):
+  `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "storefrontId": "<key>", "template": "https://…#{proof}" }]`,
+  one entry per company and Storefront; omit `storefrontId` for Counterparty-wide invitations. `{proof}` stands
+  exactly once, after the `#`; `{invitationId}` and `{proofReference}` are optional. **No claim page exists yet**
+  (D24/D25), so do not set a template before one does.
+- Both variables are read by the `commerce-customer-context` request service; a value that is unset, unreadable
+  or an unresolved `${...}` reference counts as not set.
+- The invitation's `deliveryMethod` is `VERIFIED_CONTACT_POINT` and its `deliveryReference` is
+  `<contact point id>:<revision>` of an e-mail Contact Point that is still Current at that revision. Any later
+  change of that Contact Point, a preference change included, ends it. `APPROVED_RECIPIENT_DISCOVERY` has no
+  supplier.
+- `party.registry` active, and the tenant's `ENROLL` of (`communications.core`,
+  `communications.core.message-handoff`) run after it, so its system principal also holds
+  `party.registry.invitation-original-address-read`.
+- A Current Privacy policy in `ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES` for the tenant, the company,
+  source purpose `commerce.customer-context.counterparty-access-invitation` and resource type
+  `commerce.customer-context.counterparty-invitation-recipient`. Its values are the Privacy owner's.
+- Approved CS/EN wording: it is still `PENDING-APPROVER` and never activates itself.
 
 Until the secret is set, both Actions answer unavailable and create nothing, as production did before:
 it composed no proof delivery. A value shorter than 32 characters, and a reference that nothing resolved

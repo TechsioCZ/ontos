@@ -489,9 +489,10 @@ HTTP call is involved. The Action's public HTTP contract is unchanged and still 
 whose principal holds the key.
 
 **Not available in production.** Core has no supported writer of an integration principal's workload
-binding, and an integration key cannot select a Legal Entity, so the relay and the Portal Auth relay
-cannot be enrolled and company-scoped intents have no originator. Ingest needs neither: system
-enrolment is Core's supported writer. [Operator steps](./DEPLOYMENT.md#module-credentials-and-bindings).
+binding, so the relay and the Portal Auth relay cannot be enrolled. An integration key cannot
+select a Legal Entity, so a company-scoped intent has no originator either, except on the reviewed
+Counterparty invitation chain. Ingest needs neither: system enrolment is Core's supported writer.
+[Operator steps](./DEPLOYMENT.md#module-credentials-and-bindings).
 
 Proof, none of it provider or Shell-HTTP evidence:
 
@@ -1007,7 +1008,7 @@ provider evidence.
 | Gap                                                                                                                                                                                                                                                          | Issue                      |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
 | Core has no supported writer of an integration principal's workload binding: the relay and the Portal Auth relay cannot be enrolled in production                                                                                                            | Core owner                 |
-| An integration key cannot select a Legal Entity, so a company-scoped intent has no originator for its owner calls                                                                                                                                            | Product owner              |
+| An integration key cannot select a Legal Entity, so a company-scoped intent has no originator for its owner calls, except on the reviewed invitation chain                                                                                                   | Product owner              |
 | Privacy has no confirmed controller, purpose, activity or legal basis value for any message type                                                                                                                                                             | Privacy owner              |
 | No owner supplies a Processing Relationship, role holder or subprocessor of a provider account, so every external copy has an unresolved holder                                                                                                              | Privacy owner, #1670       |
 | A hashed provider reference cannot be used to look a message up, and Resend offers no lookup by key or tag                                                                                                                                                   | #1657                      |

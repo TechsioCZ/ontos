@@ -2,6 +2,7 @@ import { PrincipalEligibilityLive } from '@app/core-runtime';
 import type { SecureRandom } from 'effect/crypto';
 import { Layer } from 'effect';
 
+import { counterpartyInvitationMessageFactsLive } from '../src/integrations/invitation-message-facts.ts';
 import { counterpartyInvitationProofSealerLive } from '../src/integrations/invitation-proof-sealer.ts';
 import {
   PurchaseCurrencyPurchasingContextPort,
@@ -60,6 +61,8 @@ const unavailableRepeatCartOwnerLive = Layer.succeed(RepeatCartOwner, unavailabl
 export const commerceCustomerContextProductionExternalPortsLive = Layer.mergeAll(
   // The owner's own invitation proof seal; without its deployment secret no invitation is issued.
   counterpartyInvitationProofSealerLive,
+  // The invitation message's original address, company display name and claim link (#1405); unsupplied releases nothing.
+  counterpartyInvitationMessageFactsLive,
   unavailablePurchaseCurrencyPurchasingContextPortLive,
   unavailableRepeatCartOwnerLive,
   applicationCompositionMarketReferenceOwnerDeploymentStateAuthorityLive,

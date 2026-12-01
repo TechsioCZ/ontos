@@ -22,17 +22,21 @@ import { isPrivacyInstantAfter, isPrivacyInstantAtOrBefore, PrivacyIsoTimestampS
 
 /**
  * PRE-VERIFICATION SUBJECT BINDING (#1406 D.8, #1396): the Privacy-owned subject of a person whose address a source
- * owner has NOT verified yet (a Portal Auth account before its e-mail is confirmed).
+ * owner has NOT verified yet (a Portal Auth account before its e-mail is confirmed, or the recipient of one
+ * Counterparty invitation, `counterparty-invitation-recipient` / invitation id).
  *
- * - Only the source owner itself binds, and only by its OWN reference to the account. The reference locates the
- *   account; it is no proof of identity, no Party and no permission, and it is never an address, token or code.
+ * - Only the source owner itself binds, and only by its OWN reference to that subject. The reference locates the
+ *   account or invitation; it is no proof of identity, no Party and no permission, and it is never an address, token or code.
  * - Privacy, not the source, decides what the bound subject may be processed for: a deployment-governed Privacy policy
  *   per source purpose names the controller, purpose version, operation, processing scope, data and recipient
  *   dimensions and the legal basis. No policy means nothing is bound and nothing is evaluated.
  * - The binding is Tenant-scoped; its Legal Entity is optional and exact. A Tenant-wide realm binds without one and is
  *   never given an invented Legal Entity; a binding of one Legal Entity is invisible in any other scope.
  * - Privacy may withdraw a binding at any time (objection, restriction, erasure request or a binding found invalid);
- *   every later eligibility for it is a proven NOT_ALLOWED, and a new bind of the same account stays withdrawn.
+ *   every later eligibility for it is a proven NOT_ALLOWED, and a new bind of the same reference stays withdrawn.
+ * - A withdrawal, objection or restriction applies to the bound reference alone. For an invitee that is ONE
+ *   invitation: its Resends keep it, and a NEW invitation of the same person is another subject that does not
+ *   inherit an earlier objection. Nothing here links the two.
  */
 
 const Ref = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));

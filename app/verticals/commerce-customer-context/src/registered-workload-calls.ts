@@ -6,6 +6,7 @@ const commerceCustomerContextSourceWrite = 'commerce.customer-context.source-wri
 const integrationSymmyExecuteSymmyJob = 'integration.symmy.execute-symmy-job';
 const portalAuthSourceWorker = 'commerce.customer-context.submit-portal-auth-communication-request';
 const invitationSourceWorker = 'commerce.customer-context.submit-counterparty-invitation-communication-request';
+const invitationReleaseWorkload = 'commerce.customer-context.communications-invitation-release';
 const partyRegistry = 'party-registry';
 const partyRegistryApiCounterpartyOrganizationIcoFacts = 'party.registry.api.counterparty-organization-ico-facts';
 const partyRegistryApiSourceCounterpartyAdmission = 'party.registry.api.source-counterparty-admission';
@@ -67,6 +68,33 @@ export const commerceCustomerContextRegisteredWorkloadCalls = [
     workerKey: portalAuthSourceWorker,
     workloadKey: 'privacy.core.pre-verification-subject-source',
   },
+  // #1405: before it submits, the invitation source worker binds the pre-verification Privacy subject of the invitation's
+  // recipient through the same public Privacy Action, under the same job, so the receiver key keeps one holder
+  {
+    audience: 'privacy',
+    declarationKey: 'privacy.core.pre-verification-subject.bind',
+    entrypointKey: 'privacy.core.bind-pre-verification-subject',
+    jobKey: portalAuthSourceWorker,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: invitationSourceWorker,
+    workloadKey: 'privacy.core.pre-verification-subject-source',
+  },
+  // #1405: while it answers Communications about an invitation, the owner asks Party Registry for the e-mail of the one
+  // Contact Point revision the invitation was bound to. Follow-ups of the Communications handoff job, so the system
+  // Principal that already holds the incoming Read's key holds this one too.
+  ...['commerce.customer-context.communications-invitation-assessment', invitationReleaseWorkload].map(
+    (sourceWorkloadKey) => ({
+      audience: 'party-registry',
+      declarationKey: 'party.registry.contact-point-original-email.read',
+      entrypointKey: 'party.registry.api.contact-point-original-email',
+      jobKey: 'communications.core.message-handoff',
+      legalEntityScope: 'optional' as const,
+      schemaVersion: '1',
+      sourceWorkloadKey,
+      workloadKey: 'party.registry.invitation-original-address-read',
+    }),
+  ),
   // origin/main 5608aae1d: symmy-c14-customer-rules.mts — INTERNAL_C14 actual customer revisions and GET round-trip retain native targets under current Privacy
   {
     audience: 'privacy',

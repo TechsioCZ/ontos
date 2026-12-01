@@ -4,7 +4,7 @@
 // @ontos-outbox-worker-producer commerce.customer-context
 // @ontos-outbox-worker-topic commerce.customer-context.counterparty-invitation-communication-requested.v1
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import {
   OutboxPayloadSchema,
@@ -17,7 +17,9 @@ import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
 import { counterpartyInvitationCommunicationRequest } from '../invitation-communications/communication-request.ts';
 import type { PortalAuthSubmission } from '../portal-auth/communications/communication-request-submitter.ts';
 import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../portal-auth/communications/outbox-worker-defaults.ts';
+import { communicationRequestWithPreVerificationPrivacy } from '../portal-auth/communications/pre-verification-privacy-binding.ts';
 import { PortalAuthCommunicationSourceGateway } from './portal-auth-communication-source-gateway.ts';
+import { PortalAuthPreVerificationPrivacyGateway } from './portal-auth-pre-verification-privacy-gateway.ts';
 import { SubmitPortalAuthCommunicationRequestRejected } from './submit-portal-auth-communication-request-rejected.ts';
 
 const OWNER = 'commerce.customer-context';
@@ -65,8 +67,10 @@ const decided = (payload: OutboxPayload, submission: PortalAuthSubmission) => {
 
 /**
  * Submits the Communication Request of one committed invitation proof to the public Communications Action, at least once
- * (#1405). The request is built from the reference alone, so every redelivery sends the same request under the same key. It
- * is submitted for the invitation's own company and never without it. The worker defers nothing: an intake that stays
+ * (#1405). The request is built from the reference alone, so every redelivery sends the same request under the same key.
+ * First Privacy binds the invitation's recipient, who has verified no address, and the request carries Privacy's own two
+ * references; where Privacy refuses to bind (no current policy, a final refusal) the request goes without them and
+ * Communications stops it. Both calls are made for the invitation's own company and never without it. The worker defers nothing: an intake that stays
  * unanswered, and a call the Shell or Communications keeps refusing, end the delivery `dead` after Core's retry budget,
  * for an operator to redrive or release. A pending delivery would block every release publication.
  */
@@ -81,6 +85,7 @@ export const handleSubmitCounterpartyInvitationCommunicationRequest = Effect.fn(
     });
   }
   const gateway = yield* PortalAuthCommunicationSourceGateway;
+  const privacy = yield* PortalAuthPreVerificationPrivacyGateway;
   // a reference the published contract cannot express never becomes expressible by a redelivery
   const request = yield* counterpartyInvitationCommunicationRequest(payload.delivery).pipe(
     Effect.mapError((cause) =>
@@ -94,7 +99,15 @@ export const handleSubmitCounterpartyInvitationCommunicationRequest = Effect.fn(
       ),
     ),
   );
-  return yield* gateway.submit(request, context).pipe(
+  // the pre-verification Privacy subject is bound first, on the same delivery, so it exists when Communications decides
+  return yield* privacy.bind(request, context).pipe(
+    Effect.map(
+      Option.match({
+        onNone: () => request,
+        onSome: (bound) => communicationRequestWithPreVerificationPrivacy(request, bound),
+      }),
+    ),
+    Effect.flatMap((referenced) => gateway.submit(referenced, context)),
     Effect.flatMap((submission) => decided(payload, submission)),
     Effect.catchTags({
       PortalAuthCommunicationRequestAlreadySubmitted: () => alreadyHeld(payload),

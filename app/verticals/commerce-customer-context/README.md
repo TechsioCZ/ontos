@@ -186,6 +186,15 @@ like an outage to the caller (Communications answers the same unavailable when i
 Each delivery therefore has Core's ordinary retry budget and no more: five attempts, 1, 2, 4 and 8 seconds apart, then
 `dead` and redrivable. The price is that a longer outage needs an operator's redrive.
 
+**The recipient is bound in Privacy before the submit.** An invitee has verified no address, so the source worker
+first binds `counterparty-invitation-recipient` / invitation id as a pre-verification subject, for the invitation's
+company, and the request carries Privacy's references. Without a current Privacy policy for the Tenant, company, source
+purpose and that resource type nothing is bound and Communications stops the message; no policy value is defaulted.
+Privacy's withdrawal, objection and restriction apply **per invitation**: a Resend keeps the invitation and so keeps
+them, and **a new invitation of the same person does not inherit an earlier objection**. The invitation relay's
+integration principal must therefore also hold `privacy.core.pre-verification-subject-source` and
+`privacy.core.communications-pre-verification-check`.
+
 No proof, delivery address, delivery reference or Permission is in the message. A staged proof authorizes
 no submission. The proof is opened only by the owner's release judgement
 (`src/services/counterparty-invitation-release.service.ts`), asked anew each time: the issuing operation is
@@ -195,7 +204,7 @@ unconfirmed, which releases nothing and proves nothing invalid.
 
 No job clears stored sealed values: their retention is an owner and Privacy decision. A value sealed under a
 replaced secret can no longer be opened, so it is never released. **Leave the secret unset** in a deployment
-until the owner decisions OD-5 and OD-6 are closed and the relay credential is bound: until then no invitation message can
+until the owner decision OD-6 is closed and the relay credential is bound: until then no invitation message can
 be sent, and every Create or Resend would leave a delivery that blocks release publication until an operator resolves it.
 
 Communications asks through two Reads published in `@app/counterparty-invitation-contracts`, both
@@ -208,11 +217,20 @@ invitation and its Permissions), and no other module calls the staging or releas
 - `counterparty-invitation-release` (`…communications-invitation-release`, handoff delivery only): for one
   attempt, the original address, the claim link, the company name and an echo of the binding.
 
-The original address, the approved company name and the claim link have no supplier yet
-(`CounterpartyInvitationMessageFacts`), so a production deployment answers both Reads unavailable for every
-releasable proof. An original-address supplier MUST fail for a revoked or replaced contact point: the release judges the
-invitation, not whether the original address is still the recipient's. Communications asks both Reads for the invitation
-message (#1405), but the Shell issues no company-scoped call for this chain yet, so no such call succeeds in production.
+The three facts the module does not hold come from `src/integrations/invitation-message-facts.ts`:
+
+- the original address from Party Registry's protected `contact-point-original-email` Read of the exact revision
+  `deliveryReference` names (`<contact point id>:<revision>`), for `VERIFIED_CONTACT_POINT` only. A revoked,
+  corrected or otherwise changed Contact Point answers nothing, and no other address stands in. The owner reaches
+  that Read as a declared follow-up of the Read Communications asked, under the same system Principal;
+- the company display name from `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES`, with no default and no legal name;
+- the claim link from the https template in `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES`, per company and
+  Storefront. **The claim page it points to does not exist yet.**
+
+A fact that is not supplied releases nothing (a missing name reads `MISSING` in the assessment). A replaced
+Contact Point currently answers unavailable, not a final refusal, so the handoff delivery ends `dead`. For this
+chain alone the Shell issues company calls; production stays blocked on OD-6. See
+[the deployment playbook](../../docs/architecture/DEPLOYMENT.md#counterparty-invitation-proof-seal-key).
 
 ## Commerce source routes
 

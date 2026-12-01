@@ -91,6 +91,7 @@ export const counterpartyInvitationReadServicesForTransaction = (
       decide: (subject: CounterpartyInvitationReleaseSubject) =>
         decideCounterpartyInvitationRelease(transaction, owner, subject),
       facts,
+      operation: scope,
       owner,
       release: (subject: CounterpartyInvitationReleaseSubject) =>
         releaseCounterpartyInvitationProof(transaction, owner, subject, sealer),
@@ -131,8 +132,15 @@ const originalAddress = Effect.fn('CounterpartyInvitationOwnerAnswers.originalAd
   },
 ) {
   const facts = yield* messageFacts(services);
+  // exactly the two delivery fields: a sealed binding carries more than the supplier may be told
+  const { deliveryMethod, deliveryReference } = binding;
   const resolved = yield* contained(() =>
-    facts.originalAddress({ ...ownerScopeOf(input, services.owner), ...binding }),
+    facts.originalAddress({
+      ...ownerScopeOf(input, services.owner),
+      deliveryMethod,
+      deliveryReference,
+      operation: services.operation,
+    }),
   );
   yield* releasedText(Redacted.value(resolved));
   return resolved;

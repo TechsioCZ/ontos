@@ -191,13 +191,18 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // COMMERCE_PORTAL_AUTH_EMAIL_ROUTE is not a secret: the operator declares DIRECT or COMMUNICATIONS for the API and the
     // worker alike (#1681). A deployment that names the relay key must declare it, or its Portal Auth e-mail is blocked.
     // COMMERCE_INVITATION_PROOF_SEAL_KEY is the seal key of invitation proofs (#1661). Only the API uses it. Leave it unset
-    // until OD-5 and OD-6 are closed and the relay credential is bound; see docs/architecture/DEPLOYMENT.md.
+    // until OD-6 is closed and the relay credential is bound; see docs/architecture/DEPLOYMENT.md.
     // ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS is that credential, the `[{ tenantId, apiKey }]` JSON array of the
     // delivery message's consumer (#1405). Without it each invitation reference ends dead after Core's retry budget.
+    // ONTOS_COMMERCE_INVITATION_COMPANY_NAMES and ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES are the per-company
+    // display name and claim-link template of the invitation message; they are not secrets, there is no default, and
+    // while one is unset (or a `${...}` nothing resolved) no invitation message is released. Only the API reads them.
     credentialVariables: [
       'COMMERCE_INVITATION_PROOF_SEAL_KEY',
       'COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY',
       'COMMERCE_PORTAL_AUTH_EMAIL_ROUTE',
+      'ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES',
+      'ONTOS_COMMERCE_INVITATION_COMPANY_NAMES',
       'ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS',
     ],
     moduleCredentialHolders: SERVICE_AND_WORKER,

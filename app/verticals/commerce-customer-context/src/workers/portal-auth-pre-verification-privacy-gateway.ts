@@ -1,5 +1,6 @@
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
+import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
 import type { BindPreVerificationSubjectResultSchema } from '@app/privacy/actions/bind-pre-verification-subject';
 import { BindPreVerificationSubjectPayloadSchema } from '@app/privacy/api/bind-pre-verification-subject-action';
 import { executeBindPreVerificationSubjectWithAuthorization } from '@app/privacy/api/bind-pre-verification-subject-action/client';
@@ -18,7 +19,11 @@ import {
   GatewayHttpUrlSchema,
   PORTAL_AUTH_COMMUNICATION_RELAY_VARIABLES,
 } from '../portal-auth/communications/relay-configuration.ts';
-import { PORTAL_AUTH_SOURCE_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
+import {
+  INVITATION_BIND_REQUIREMENT,
+  INVITATION_SOURCE_WORKER_KEY,
+  PORTAL_AUTH_SOURCE_REQUIREMENTS,
+} from '../portal-auth/communications/requirement-keys.ts';
 import { SubmitPortalAuthCommunicationRequestRejected } from './submit-portal-auth-communication-request-rejected.ts';
 
 const PRIVACY_AUDIENCE = 'privacy';
@@ -76,26 +81,46 @@ const bindFailure = (reason: PreVerificationPrivacyBindingUnavailable['reason'])
 
 const decodePayload = Schema.decodeUnknownEffect(BindPreVerificationSubjectPayloadSchema);
 
-/** The registered-workload transport of ONE delivery. */
+/**
+ * The requirement and replay key of one delivery's bind. A Portal Auth bind is keyed by its issuance. An invitation bind
+ * is keyed by its delivery claim: its worker waits nothing out, so a committed bind whose reply was lost must be asked
+ * again by the redelivery, and Privacy answers that with the binding it already holds.
+ */
+const bindCallOf = (context: OutboxWorkerHandlerContext, occurrenceId: string) =>
+  context.workerKey === INVITATION_SOURCE_WORKER_KEY
+    ? {
+        idempotencyKey: `invitation.pre-verification-bind.${occurrenceId}.${computeCanonicalValueHash(context.claimId)}`,
+        requirement: INVITATION_BIND_REQUIREMENT,
+      }
+    : {
+        idempotencyKey: `portal-auth.pre-verification-bind.${occurrenceId}`,
+        requirement: PORTAL_AUTH_SOURCE_REQUIREMENTS.BIND_SUBJECT,
+      };
+
+/** The registered-workload transport of ONE delivery, for the company of its request when it has one. */
 const registeredWorkloadTransport = (
   baseUrl: URL,
   crypto: SecureRandom.SecureRandom['Service'],
   context: OutboxWorkerHandlerContext,
+  legalEntityId: CommunicationRequestEncoded['scope']['legalEntityId'],
 ): PreVerificationPrivacyTransportService => ({
   bind: Effect.fn('PortalAuthPreVerificationPrivacyGateway.transport')(function* bind(encoded) {
     const requestCorrelation = context.correlationId ?? context.messageId;
     const payload = yield* decodePayload(encoded).pipe(Effect.mapError(bindFailure('PRIVACY_REFUSED')));
+    const call = bindCallOf(context, encoded.occurrence.occurrenceId);
+    const subject = {
+      _tag: 'RegisteredWorkload' as const,
+      context,
+      declarationKey: BIND_DECLARATION_KEY,
+      operationRequirementKey: call.requirement.key,
+    };
     const issued = yield* acquireDelegatedGatewayContext(
       {
         audience: PRIVACY_AUDIENCE,
         legalEntityScope: 'subject',
         requestCorrelation,
-        subject: {
-          _tag: 'RegisteredWorkload',
-          context,
-          declarationKey: BIND_DECLARATION_KEY,
-          operationRequirementKey: PORTAL_AUTH_SOURCE_REQUIREMENTS.BIND_SUBJECT.key,
-        },
+        // a company's subject is bound for that company or not at all
+        subject: legalEntityId === undefined ? subject : { ...subject, legalEntityId },
       },
       crypto,
     ).pipe(Effect.mapError(bindFailure('PRIVACY_UNAVAILABLE')));
@@ -106,7 +131,7 @@ const registeredWorkloadTransport = (
       {
         baseUrl,
         compositionRevision: context.compositionRevision,
-        idempotencyKey: `portal-auth.pre-verification-bind.${encoded.occurrence.occurrenceId}`,
+        idempotencyKey: call.idempotencyKey,
       },
     ).pipe(
       Effect.mapError((cause) =>
@@ -132,10 +157,12 @@ const makeGateway = (
 ): PortalAuthPreVerificationPrivacyGatewayService => ({
   bind: (request, context) =>
     Option.match(preVerificationBindPayloadOfRequest(request), {
-      // a request that names no Portal Auth account has no subject to bind
+      // a request that names no bindable recipient has no subject to bind
       onNone: () => Effect.succeedNone,
       onSome: (payload) =>
-        bindPreVerificationSubjectBy(registeredWorkloadTransport(baseUrl, crypto, context).bind)(payload).pipe(
+        bindPreVerificationSubjectBy(
+          registeredWorkloadTransport(baseUrl, crypto, context, request.scope.legalEntityId).bind,
+        )(payload).pipe(
           Effect.asSome,
           // a final Privacy answer binds nothing: the request still goes on and Communications stops it unbound
           Effect.catchIf(

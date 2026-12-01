@@ -233,6 +233,8 @@ import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verif
 import { VerifyRetailPurchasingSubjectCurrentV1Api } from './shared/apis/verify-retail-purchasing-subject-current-v1.ts';
 // </generated-module-manifest-imports>
 import {
+  INVITATION_BIND_REQUIREMENT,
+  INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS,
   INVITATION_SOURCE_REQUIREMENT,
   INVITATION_SOURCE_WORKER_KEY,
   PORTAL_AUTH_SOURCE_REQUIREMENTS,
@@ -803,6 +805,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         entrypointKey: PORTAL_AUTH_SOURCE_WORKER_KEY,
       })),
       { ...INVITATION_SOURCE_REQUIREMENT, entrypointKey: INVITATION_SOURCE_WORKER_KEY },
+      { ...INVITATION_BIND_REQUIREMENT, entrypointKey: INVITATION_SOURCE_WORKER_KEY },
+      ...Object.entries(INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS).map(([entrypointKey, requirement]) => ({
+        ...requirement,
+        entrypointKey,
+      })),
       {
         condition: currentSourceProcessingCondition,
         entrypointKey: createCounterpartyProfileEntrypoint,

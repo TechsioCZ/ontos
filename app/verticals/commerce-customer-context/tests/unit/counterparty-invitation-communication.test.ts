@@ -1,9 +1,10 @@
 import { CommunicationRequestSchema } from '@app/communications-contracts/communication-request';
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
+import { BindPreVerificationSubjectResultSchema } from '@app/privacy/actions/bind-pre-verification-subject';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
-import { Effect, Layer, Logger, Result, Schema } from 'effect';
+import { Effect, Layer, Logger, Option, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -16,9 +17,11 @@ import { counterpartyInvitationCommunicationRequest } from '../../src/invitation
 import { InvitationCommunicationRelay } from '../../src/invitation-communications/relay-transport.ts';
 import { InvitationCommunicationRelayUnavailable } from '../../src/invitation-communications/relay-unavailable.ts';
 import type { PortalAuthSubmission } from '../../src/portal-auth/communications/communication-request-submitter.ts';
+import { preVerificationBindPayloadOfRequest } from '../../src/portal-auth/communications/pre-verification-privacy-binding.ts';
 import { PortalAuthCommunicationRequestAlreadySubmitted } from '../../src/workers/portal-auth-communication-request-already-submitted.ts';
 import { PortalAuthCommunicationRequestRefused } from '../../src/workers/portal-auth-communication-request-refused.ts';
 import { PortalAuthCommunicationSourceGateway } from '../../src/workers/portal-auth-communication-source-gateway.ts';
+import { PortalAuthPreVerificationPrivacyGateway } from '../../src/workers/portal-auth-pre-verification-privacy-gateway.ts';
 import {
   handleRequestCounterpartyInvitationCommunication,
   requestCounterpartyInvitationCommunicationWorker,
@@ -159,15 +162,30 @@ type GatewayAnswer = Effect.Effect<
   | PortalAuthCommunicationRequestRefused
   | SubmitPortalAuthCommunicationRequestRejected
 >;
-const gatewayDouble = (answer: () => GatewayAnswer = () => Effect.succeed(decided)) => {
+type PrivacyAnswer = ReturnType<(typeof PortalAuthPreVerificationPrivacyGateway.Service)['bind']>;
+/** Privacy binds nothing unless a test says otherwise: no policy is the default of a deployment. */
+const privacyDouble = (answer: () => PrivacyAnswer = () => Effect.succeedNone) => {
+  const asked: CommunicationRequestEncoded[] = [];
+  const layer = Layer.succeed(PortalAuthPreVerificationPrivacyGateway, {
+    bind: (request) => {
+      asked.push(request);
+      return answer();
+    },
+  });
+  return { asked, layer };
+};
+const gatewayDouble = (
+  answer: () => GatewayAnswer = () => Effect.succeed(decided),
+  privacy: ReturnType<typeof privacyDouble> = privacyDouble(),
+) => {
   const submitted: CommunicationRequestEncoded[] = [];
-  const layer = Layer.succeed(PortalAuthCommunicationSourceGateway, {
+  const gateway = Layer.succeed(PortalAuthCommunicationSourceGateway, {
     submit: (request) => {
       submitted.push(request);
       return answer();
     },
   });
-  return { layer, submitted };
+  return { layer: Layer.merge(gateway, privacy.layer), submitted };
 };
 const outage = () =>
   Effect.fail(
@@ -393,6 +411,77 @@ describe('The invitation source worker (#1405, #1664)', () => {
         expect(Result.isSuccess(result)).toBe(true);
         expect(gateway.submitted).toHaveLength(1);
       }
+    }),
+  );
+
+  it.effect('binds the invitation’s recipient first and submits Privacy’s own references with the request', () =>
+    Effect.gen(function* binds() {
+      const request = yield* counterpartyInvitationCommunicationRequest(reference);
+      // the subject is the invitation, so a Resend keeps it and a new invitation is another subject
+      expect(preVerificationBindPayloadOfRequest(request)).toStrictEqual(
+        Option.some({
+          occurrence: { occurrenceId: PROOF, validUntil: EXPIRES_AT },
+          source: {
+            moduleId: 'commerce.customer-context',
+            resourceId: INVITATION,
+            resourceType: 'commerce.customer-context.counterparty-invitation-recipient',
+          },
+          sourcePurposeRef: 'commerce.customer-context.counterparty-access-invitation',
+        }),
+      );
+      const bound = {
+        bindingRef: '7e000000-0000-4000-8000-0000000000f6',
+        policy: { policyRef: 'fictional-policy:invitation', revision: 'fictional-r1' },
+        scope: {
+          controllerRef: 'fictional-controller',
+          dataCategoryRefs: ['fictional:contact'],
+          operation: 'FICTIONAL_SEND',
+          processingScopeRef: { scopeId: 'fictional-scope', scopeType: 'privacy.processing-scope' },
+          purposeRef: 'fictional-purpose',
+          purposeVersionId: 'fictional-purpose-v1',
+          recipientRefs: ['fictional.communications'],
+          subjectRef: {
+            moduleId: 'privacy.core',
+            resourceId: '7e000000-0000-4000-8000-0000000000f6',
+            resourceType: 'privacy.core.privacy-subject',
+            tenantId: TENANT,
+          },
+        },
+        status: 'ACTIVE',
+        validUntil: EXPIRES_AT,
+      } as const;
+      const privacy = privacyDouble(() =>
+        Schema.decodeUnknownEffect(BindPreVerificationSubjectResultSchema)(bound).pipe(Effect.orDie, Effect.asSome),
+      );
+      const gateway = gatewayDouble(undefined, privacy);
+      yield* handleSubmitCounterpartyInvitationCommunicationRequest({ delivery: reference }, submitDelivery()).pipe(
+        Effect.provide(gateway.layer),
+      );
+      expect(privacy.asked).toStrictEqual([request]);
+      expect(gateway.submitted[0]?.originalRecipients[0]?.privacy).toStrictEqual({
+        intendedUse: { ref: 'fictional-policy:invitation', version: 'fictional-r1' },
+        subject: { bindingRef: bound.bindingRef, kind: 'PRIVACY_BINDING' },
+      });
+      expect(gateway.submitted[0]?.idempotency).toStrictEqual(request.idempotency);
+    }),
+  );
+
+  it.effect('submits nothing while Privacy cannot answer, and an unbound request where Privacy binds nothing', () =>
+    Effect.gen(function* unavailable() {
+      const down = privacyDouble(outage);
+      const gateway = gatewayDouble(undefined, down);
+      const failure = yield* handleSubmitCounterpartyInvitationCommunicationRequest(
+        { delivery: reference },
+        submitDelivery(),
+      ).pipe(Effect.provide(gateway.layer), Effect.flip);
+      expect(failure).toMatchObject({ retryable: true });
+      expect(gateway.submitted).toHaveLength(0);
+
+      const unbound = gatewayDouble();
+      yield* handleSubmitCounterpartyInvitationCommunicationRequest({ delivery: reference }, submitDelivery()).pipe(
+        Effect.provide(unbound.layer),
+      );
+      expect(unbound.submitted[0]?.originalRecipients[0]?.privacy).toBeUndefined();
     }),
   );
 

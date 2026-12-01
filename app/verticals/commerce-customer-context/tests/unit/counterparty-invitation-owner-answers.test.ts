@@ -4,6 +4,7 @@ import {
   CounterpartyInvitationReleaseResponseSchema,
 } from '@app/counterparty-invitation-contracts/counterparty-invitation-release';
 import { ReadHandlerUnavailable } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
 import { Effect, Match, Option, Redacted, Result, Schema, Tracer } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -28,6 +29,14 @@ const request = Schema.decodeUnknownSync(CounterpartyInvitationReleaseRequestSch
   issueActionInvocationId: '70000000-0000-4000-8000-000000000001',
   proofReference: 'proof-one',
 });
+/** The asking Read; the doubles above never use its authority. */
+const operation: OperationalScope = {
+  authMethod: 'system',
+  correlationId: 'FICTIONAL-invitation-read',
+  legalEntityId: owner.legalEntityId,
+  principalId: '40000000-0000-4000-8000-000000000001',
+  tenantId: owner.tenantId,
+};
 const ADDRESS = 'invitee@example.test';
 const PROOF = 'FICTIONAL-proof-value';
 const LINK = `https://portal.example.test/claim#${PROOF}`;
@@ -84,6 +93,7 @@ const services = (calls: Calls, overrides: Overrides = {}): CounterpartyInvitati
       return releasable;
     }),
   facts: facts(calls),
+  operation,
   owner,
   release: () =>
     Effect.sync(() => {
