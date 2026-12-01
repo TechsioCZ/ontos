@@ -41,10 +41,8 @@ const proofVersion = 'commerce-invitation-proof.v1' as const;
 const invitationExpiredReason = 'The invitation has expired';
 const invitationClaimProofInvalidReason = 'The invitation claim proof is invalid';
 const accessManagementPermission = 'counterparty.access.manage' as const;
-// Core checks a routine row against its decoded type, so no codec can turn SQL NULL into anything else here.
-// oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL routine result codecs intentionally preserve SQL NULL at the owner boundary.
-const sqlNullable = <Column extends Schema.Top>(column: Column) => Schema.NullOr(column);
-const nullableText = sqlNullable(Schema.String);
+// Core checks a routine row against its decoded type, so no codec can turn SQL NULL into anything else here: every
+// nullable column below states its own suppression.
 const timestamp = Schema.Union([Schema.Date, Schema.String]);
 type ClaimVerificationInput = Parameters<CounterpartyInvitationClaimAuthorityService['verifyAndConsume']>[0];
 type ClaimRedemptionInput = Parameters<CounterpartyInvitationClaimRedemptionService['redeem']>[0];
@@ -77,7 +75,8 @@ export type CurrentOwnerAccessDecisionReader = (
 
 const RegistrationRowSchema = Schema.Struct({
   operation_outcome: Schema.Literals(['INVALID', 'EXPIRED', 'REGISTERED', 'REPLAYED']),
-  proof_reference: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when no proof was registered or replayed; tracked in: #1663; expires: 2027-03-31.
+  proof_reference: Schema.NullOr(Schema.String),
 });
 type RegistrationRow = typeof RegistrationRowSchema.Type;
 
@@ -106,10 +105,11 @@ const registerProofRoutine = defineScopedRoutine({
 });
 
 const DeliveryStageRowSchema = Schema.Struct({
-  /** SQL NULL when nothing was staged. */
-  issued_at: sqlNullable(timestamp),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when nothing was staged; tracked in: #1663; expires: 2027-03-31.
+  issued_at: Schema.NullOr(timestamp),
   operation_outcome: Schema.Literals(['INVALID', 'STAGED', 'REPLAYED']),
-  proof_reference: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when nothing was staged; tracked in: #1663; expires: 2027-03-31.
+  proof_reference: Schema.NullOr(Schema.String),
 });
 type DeliveryStageRow = typeof DeliveryStageRowSchema.Type;
 
@@ -132,11 +132,16 @@ const stageDeliveryRoutine = defineScopedRoutine({
 
 /** Every fact is SQL NULL for a proof the routine does not find releasable: none of them may be presented then. */
 const ReleaseRowSchema = Schema.Struct({
-  delivery_method: sqlNullable(CounterpartyAccessInvitationDeliveryMethodSchema),
-  delivery_reference: nullableText,
-  expires_at: sqlNullable(timestamp),
-  inviter_principal_id: nullableText,
-  sealed_delivery_material: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  delivery_method: Schema.NullOr(CounterpartyAccessInvitationDeliveryMethodSchema),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  delivery_reference: Schema.NullOr(Schema.String),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  expires_at: Schema.NullOr(timestamp),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  inviter_principal_id: Schema.NullOr(Schema.String),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for a proof it does not find releasable; tracked in: #1663; expires: 2027-03-31.
+  sealed_delivery_material: Schema.NullOr(Schema.String),
   verdict: Schema.Literals([
     'BINDING_MISMATCH',
     'CLAIMED',
@@ -180,8 +185,10 @@ const RedemptionRowSchema = Schema.Struct({
   expires_at: timestamp,
   intended_permission_codes: Schema.Array(CounterpartyPermissionCodeSchema),
   operation_outcome: Schema.Literals(['EXPIRED', 'INVALID', 'RATE_LIMITED', 'REDEEMED', 'REPLAYED']),
-  proof_reference: nullableText,
-  storefront_resource_id: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL unless the proof was redeemed or replayed; tracked in: #1663; expires: 2027-03-31.
+  proof_reference: Schema.NullOr(Schema.String),
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL for an invitation that names no Storefront; tracked in: #1663; expires: 2027-03-31.
+  storefront_resource_id: Schema.NullOr(Schema.String),
 });
 
 const redeemProofRoutine = defineScopedRoutine({
@@ -201,7 +208,8 @@ const redeemProofRoutine = defineScopedRoutine({
 });
 
 const ConsumptionRowSchema = Schema.Struct({
-  attestation_reference: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL unless the proof was consumed or replayed; tracked in: #1663; expires: 2027-03-31.
+  attestation_reference: Schema.NullOr(Schema.String),
   operation_outcome: Schema.Literals([
     'CONSUMED',
     'EXPIRED',
@@ -237,12 +245,15 @@ const consumeProofRoutine = defineScopedRoutine({
 });
 
 const InvitationClaimPreflightRowSchema = Schema.Struct({
-  counterparty_resource_id: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when the routine finds no invitation proof to verify; tracked in: #1663; expires: 2027-03-31.
+  counterparty_resource_id: Schema.NullOr(Schema.String),
   // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when no intended permission projection exists; verification fails closed without changing the external codec; expires: 2027-03-31.
   intended_permission_codes: Schema.NullOr(Schema.Array(CounterpartyPermissionCodeSchema)),
-  inviter_principal_id: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when the routine finds no invitation proof to verify; tracked in: #1663; expires: 2027-03-31.
+  inviter_principal_id: Schema.NullOr(Schema.String),
   operation_outcome: Schema.Literals(['CONSUMED', 'EXPIRED', 'INVALID', 'REVOKED', 'VERIFIED']),
-  storefront_resource_id: nullableText,
+  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when there is no proof to verify or the invitation names no Storefront; tracked in: #1663; expires: 2027-03-31.
+  storefront_resource_id: Schema.NullOr(Schema.String),
 });
 type InvitationClaimPreflightRow = typeof InvitationClaimPreflightRowSchema.Type;
 
