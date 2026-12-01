@@ -191,6 +191,8 @@ it('admits the actual native error and closed DTO types only as erased exports',
 });
 
 const appRoot = path.resolve(import.meta.dirname, '../..');
+const commerceOwner = 'verticals/commerce-customer-context';
+const compactSource = (source: string) => source.replaceAll(/\s+/gu, '').replaceAll(/,(?=[})])/gu, '');
 const sources = new Map<string, string>();
 const collectSources = (directory: string): void => {
   for (const entry of readdirSync(path.join(appRoot, directory), { withFileTypes: true })) {
@@ -679,7 +681,7 @@ it('keeps literal capture arguments inert when unrelated native initialization f
       provesPublicDataCodecExport(sources.get(commerceIdentityFile) ?? '', name, {
         filename: commerceIdentityFile,
         isImmutableContractSource: (_file, exported) => !rejectedFacts.has(exported ?? ''),
-        ownerPath: 'verticals/commerce-customer-context',
+        ownerPath: commerceOwner,
         sources,
       }),
     ).toBe(true);
@@ -915,15 +917,15 @@ const strictFixtureSchemaProof = (source: string): boolean =>
 const problemSchemaFile = 'packages/shared-contracts/src/problem-details.ts';
 const taggedSchemas = [
   [
-    'verticals/commerce-customer-context/shared/portal-auth/session-api.ts',
+    'verticals/commerce-customer-context/shared/portal-auth/session-problems.ts',
     'CommercePortalAuthSessionInvalidProblemSchema',
   ],
   [
-    'verticals/commerce-customer-context/shared/portal-auth/recovery-api.ts',
+    'verticals/commerce-customer-context/shared/portal-auth/recovery-problems.ts',
     'CommercePortalAuthRecoveryInvalidProblemSchema',
   ],
   [
-    'verticals/commerce-customer-context/shared/apis/add-saved-address-action.ts',
+    'verticals/commerce-customer-context/shared/domain/add-saved-address-problems.ts',
     'AddSavedAddressActionInvalidProblemSchema',
   ],
   ['verticals/commerce-customer-context/shared/portal-auth/mfa-api.ts', 'CommercePortalAuthMfaInvalidProblemSchema'],
@@ -936,6 +938,105 @@ it('proves actual native schema descriptor producers for tagged middleware witho
   expect(strictSchemaProof(problemSchemaFile, 'RequestSchemaProblemSchema')).toBe(true);
   for (const [filename, name] of taggedSchemas) {
     expect(strictSchemaProof(filename, name), name).toBe(true);
+  }
+});
+
+it('keeps extracted problem producers identical at mounted middleware and handler make sites', () => {
+  const owner = commerceOwner;
+  const compact = compactSource;
+  const readOwnerSource = (filename: string) => readFileSync(path.join(appRoot, owner, filename), 'utf-8');
+  const expectImport = (filename: string, name: string, producer: string) => {
+    const parsed = parseSync(filename, readOwnerSource(filename), { sourceType: 'module' });
+    expect(parsed.errors).toEqual([]);
+    const imports = parsed.program.body.filter((node) => node.type === 'ImportDeclaration');
+    const binding = imports.find(
+      (node) =>
+        node.importKind !== 'type' &&
+        node.specifiers.some(
+          (specifier) =>
+            specifier.type === 'ImportSpecifier' &&
+            specifier.importKind !== 'type' &&
+            specifier.imported.type === 'Identifier' &&
+            specifier.imported.name === name &&
+            specifier.local.name === name,
+        ),
+    );
+    expect(binding, `${filename}: ${name}`).toBeDefined();
+    if (binding === undefined) {
+      throw new Error(`${filename} is missing the actual ${name} import`);
+    }
+    expect(path.posix.normalize(path.posix.join(path.posix.dirname(filename), binding.source.value))).toBe(producer);
+  };
+  for (const [producer, api, handler, server, prefix, live, failure, makeSite, wire] of [
+    [
+      'shared/portal-auth/session-problems.ts',
+      'shared/portal-auth/session-api.ts',
+      'api/portal-auth/session/http.ts',
+      'api/portal-auth/session/http.ts',
+      'CommercePortalAuthSession',
+      'portalAuthSessionSchemaErrorLive',
+      'invalidProblem()',
+      'const invalidProblem = () =>',
+      `code: 'invalid_request', detail: 'The Commerce portal session request is invalid.',
+       status: problemStatus.invalid, title: 'Invalid session request', type: \`\${PROBLEM_TYPE_PREFIX}invalid\`,`,
+    ],
+    [
+      'shared/portal-auth/recovery-problems.ts',
+      'shared/portal-auth/recovery-api.ts',
+      'api/portal-auth/provider/recovery/problems.ts',
+      'api/portal-auth/provider/recovery/http.ts',
+      'CommercePortalAuthRecovery',
+      'commercePortalAuthRecoverySchemaErrorLive',
+      'commercePortalAuthRecoveryInvalidProblem',
+      'export const commercePortalAuthRecoveryInvalidProblem =',
+      `code: 'invalid_request', detail: 'The authentication request is invalid.',
+       status: problemStatus.invalid, title: 'Invalid recovery request',
+       type: 'https://ontos.dev/problems/commerce-portal-auth-recovery-invalid',`,
+    ],
+    [
+      'shared/domain/add-saved-address-problems.ts',
+      'shared/apis/add-saved-address-action.ts',
+      'api/add-saved-address-action-problems.ts',
+      'api/add-saved-address-action-server.ts',
+      'AddSavedAddressAction',
+      'addSavedAddressActionSchemaErrorLive',
+      'addSavedAddressActionProblem.invalid()',
+      "invalid: (): ProblemOf<'AddSavedAddressActionInvalidProblem'> =>",
+      `detail: 'The add-saved-address Action request is invalid.', status: problemStatus.invalid,
+       title: 'Invalid Action request', type: 'https://ontos.dev/problems/action-invalid',`,
+    ],
+  ] as const) {
+    const schema = `${prefix}InvalidProblemSchema`;
+    const middleware = `${prefix}SchemaErrorMiddleware`;
+    expectImport(api, schema, producer);
+    expectImport(handler, schema, producer);
+    expectImport(handler, middleware, api);
+    if (server !== handler) {
+      expectImport(server, live, handler);
+    }
+    const apiSource = compact(readOwnerSource(api));
+    expect(apiSource).toContain(
+      compact(`export class ${middleware} extends HttpApiMiddleware.Service<${middleware}>()(
+        'commerce-customer-context/${middleware}', { error: ${schema} },) {}`),
+    );
+    expect(apiSource).toContain(`.middleware(${middleware})`);
+    const fields = prefix === 'AddSavedAddressAction' ? '' : "{ code: Schema.Literal('invalid_request') },";
+    expect(compact(readOwnerSource(producer))).toContain(
+      compact(`export const ${schema} = makeProblemDetailsSchema('${prefix}InvalidProblem', 400, ${fields});`),
+    );
+    const handlerSource = compact(readOwnerSource(handler));
+    expect(handlerSource).toContain(compact(`${makeSite} ${schema}.make({ ${wire} })`));
+    expect(handlerSource).toContain('invalid:400,');
+    if (prefix === 'CommercePortalAuthSession') {
+      expect(handlerSource).toContain(
+        "constPROBLEM_TYPE_PREFIX='https://ontos.dev/problems/commerce-portal-auth-session-';",
+      );
+    }
+    expect(handlerSource).toContain(
+      compact(`const ${live} = HttpApiMiddleware.layerSchemaErrorTransform(
+        ${middleware}, () => Effect.fail(${failure}),)`),
+    );
+    expect(compact(readOwnerSource(server))).toContain(`Layer.provide(${live})`);
   }
 });
 
@@ -1770,7 +1871,7 @@ it('keeps actual String callback transport separate from global constructor rebi
 });
 
 const authenticationContractFile = 'verticals/commerce-customer-context/shared/portal-auth-contracts.ts';
-const authenticationOwnerPath = 'verticals/commerce-customer-context';
+const authenticationOwnerPath = commerceOwner;
 const authenticationRequestSchema = 'VerifyExternalAuthenticationRequestSchema';
 /**
  * Narrow comparator-derivation exemptions. An entry matches only its exact schema export name in its
