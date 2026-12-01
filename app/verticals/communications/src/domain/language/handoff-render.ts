@@ -1,4 +1,4 @@
-import type { Result } from 'effect';
+import { Result } from 'effect';
 import type { TemplateContract } from '../catalog/template-contract.ts';
 import { renderMessage } from './interpolation.ts';
 import type { PlaceholderContract, RenderedMessage, RenderRefusal } from './interpolation.ts';
@@ -47,6 +47,7 @@ export const ownerSuppliedNames = (
  * AC-05/06/08): required values are validated, every value is formatted and escaped, a link is approved against the owner's
  * link policy of the type, a secret slot is left for its owner, and a message that cannot be rendered safely stops here with
  * a distinct closed reason. Communications is the only renderer: the Messaging Adapter gets the finished content (#1631).
+ * The secret slots the approved TYPE requires must be left in the message, whatever the revision itself declares (#1633).
  */
 export const renderPinnedRevision = (input: HandoffRenderInput): Result.Result<RenderedMessage, RenderRefusal> => {
   const declared = new Set([...input.revision.requiredPlaceholders, ...input.revision.optionalPlaceholders]);
@@ -56,11 +57,21 @@ export const renderPinnedRevision = (input: HandoffRenderInput): Result.Result<R
     }
     return [omission === undefined ? { kind, name } : { kind, name, omission }];
   });
-  return renderMessage({
+  const rendered = renderMessage({
     contract,
     language: input.language,
     linkPolicy: input.contract.linkPolicy ?? NO_LINKS,
     template: input.revision,
     values: input.values ?? {},
   });
+  if (Result.isFailure(rendered)) {
+    return rendered;
+  }
+  const left = new Set(rendered.success.ownerSlots);
+  const absent = input.contract.placeholders.flatMap(({ kind, name, required }) =>
+    kind === 'owner-rendered' && required && !left.has(name) ? [name] : [],
+  );
+  return absent.length === 0
+    ? rendered
+    : Result.fail({ code: 'required_owner_slot_missing', placeholders: absent.toSorted() });
 };
