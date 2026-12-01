@@ -7,6 +7,8 @@ export const AccessCatalogReleaseErrorCodeSchema = Schema.Literals([
   'access_catalog_release_snapshot_refused',
   /** The release store could not publish or read back the release. */
   'access_catalog_release_store_refused',
+  /** The declarations equal a superseded release, and publishing them again was not asked for. */
+  'access_catalog_release_superseded',
 ]);
 
 export type AccessCatalogReleaseErrorCode = typeof AccessCatalogReleaseErrorCodeSchema.Type;

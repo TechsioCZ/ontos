@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 
-import type { AccessCellSchema } from '../../../../shared/access-admin-api.ts';
+import type { AccessCellSchema, AccessDeclarationFactsSchema } from '../../../../shared/access-admin-api.ts';
 
 const ChangeDecisionSchema = Schema.Literals(['adopt', 'decline', 'undo']);
 const ChangeStatusSchema = Schema.Literals(['pending', 'adopted', 'declined', 'undone']);
@@ -24,6 +24,9 @@ export interface RoleChangeView {
   readonly roleName: string;
 }
 
+/** One released declaration, as the server published it. */
+export type DeclarationView = typeof AccessDeclarationFactsSchema.Type;
+
 /** Presentation data only. Missing safety metadata never enables a bulk decision. */
 export interface ChangeItemView {
   readonly addedCells: readonly { readonly cell: ChangeCellView; readonly roleId: string }[];
@@ -31,8 +34,10 @@ export interface ChangeItemView {
   readonly batchEligible: boolean;
   readonly capabilityKey: string;
   readonly catalogSnapshotId: string;
+  /** What the item's release changed; `before` is absent when new, `after` when removed. */
+  readonly declaration: { readonly after?: DeclarationView; readonly before?: DeclarationView };
   readonly id: string;
-  readonly kind: 'new' | 'renamed' | 'split' | 'removed' | 'risk_changed';
+  readonly kind: 'new' | 'renamed' | 'split' | 'removed' | 'risk_changed' | 'declaration_changed';
   readonly lineage: readonly string[];
   readonly provenance: string | null;
   readonly removedCells: readonly { readonly cell: ChangeCellView; readonly roleId: string }[];
@@ -65,6 +70,7 @@ export interface ChangeReceiptView {
       | 'already_removed'
       | 'capability_not_published'
       | 'cell_revoked_later'
+      | 'declaration_unsupported'
       | 'role_missing';
     readonly roleId: string;
     readonly slot: string;

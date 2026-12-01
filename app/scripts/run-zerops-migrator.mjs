@@ -309,6 +309,10 @@ const main = (requirementsPath, verifyOnly) =>
           requirementsPath === undefined ? [] : ['--requirements', requirementsPath],
         );
       }
+      // The promoted build's access catalog is published only once every selected schema is committed and
+      // verified (#1553). It grants nothing, a rerun changes nothing, and a rollback to an older build
+      // keeps the current release.
+      yield* runAppScript('scripts/authorization-catalog-publish.mts', ['--keep-superseded']);
       yield* Effect.logInfo('Application migration verification complete', {
         nativeTargets: after.nativeTargets,
         owners: after.plan.owners.map((owner) => ({

@@ -171,7 +171,7 @@ import { AccessAdminClock } from './access-admin/clock.ts';
 import {
   AccessChangesBff,
   AccessChangesBffLive,
-  AccessChangesWritesClosedLive,
+  AccessChangesWritesProvenLive,
   accessChangesDeclarations,
 } from './access-admin/changes.ts';
 import {
@@ -180,6 +180,7 @@ import {
   accessExplainDeclarations,
 } from './access-admin/explain.ts';
 import { AccessPeopleBffLive, accessAdminPeopleGroupLive, accessPeopleDeclarations } from './access-admin/people.ts';
+import { AccessPeopleWritesClosedLive } from './access-admin/people-write-gate.ts';
 import { AccessAdminRolesBffLive, accessAdminRolesGroupLive, accessRolesDeclarations } from './access-admin/roles.ts';
 import {
   AccessAdminSession,
@@ -3640,7 +3641,8 @@ export const makeShellAuthenticationApiRuntime = (
         accessAdminCommandsLive,
         accessAdminPeopleCommandsLive,
         accessAdminApprovalsLive,
-        AccessChangesWritesClosedLive,
+        AccessChangesWritesProvenLive,
+        AccessPeopleWritesClosedLive,
         accessAdminRequestSessionLive,
         accessAdminClockLive,
         accessEnforcementLive,

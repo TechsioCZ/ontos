@@ -36,12 +36,14 @@ import {
 } from './preview.ts';
 import type { RoleCellEditDraft, RoleWithRevision } from './role-edits.ts';
 import { cellContentKey, findRole, planRoleCellEdit, RoleCellEditSchema } from './role-edits.ts';
+import { undeclaredCellIssue } from './targets.ts';
 
 export const UndoSkipReasonSchema = Schema.Literals([
   'already_present',
   'already_removed',
   'capability_not_published',
   'cell_revoked_later',
+  'declaration_unsupported',
   'role_missing',
 ]);
 export type UndoSkipReason = typeof UndoSkipReasonSchema.Type;
@@ -278,7 +280,7 @@ const roleOperation = (
   request: UndoRequest,
   selection: UndoSelection,
   delta: RoleDelta,
-  publishedKeys: ReadonlySet<string>,
+  published: ReadonlyMap<string, CatalogSnapshotEntry>,
 ): UndoOperation => {
   const role = findRole(request.roles, delta.roleId);
   if (role === undefined) {
@@ -302,12 +304,18 @@ const roleOperation = (
     // A slot still held by content this undo does not take back already holds a newer grant.
     if (occupied.has(slotOf(cell)) && !vacated.has(slotOf(cell))) {
       skips.push(skipped(cell, delta.roleId, 'already_present'));
-    } else if (!publishedKeys.has(cell.capabilityKey)) {
+      continue;
+    }
+    const entry = published.get(cell.capabilityKey);
+    if (entry === undefined) {
       skips.push(skipped(cell, delta.roleId, 'capability_not_published'));
     } else if (revokedLater(request.revocations, selection.adoption, delta.roleId, cell)) {
       skips.push(skipped(cell, delta.roleId, 'cell_revoked_later'));
-    } else {
+    } else if (undeclaredCellIssue(entry, cell) === null) {
       restore.push(cell);
+    } else {
+      // A later release narrowed the capability's modes or record scopes; the old cell would exceed it.
+      skips.push(skipped(cell, delta.roleId, 'declaration_unsupported'));
     }
   }
   return { itemId: selection.item.id, remove, restore, roleId: delta.roleId, skips };
@@ -455,7 +463,7 @@ export const planUndo = (request: UndoRequest): Result.Result<UndoPlan, AccessCh
   if (request.selections.length === 0) {
     return Result.fail(itemUnavailable('no item was selected'));
   }
-  const publishedKeys = new Set<string>(request.entries.map(({ key }) => key));
+  const published = new Map<string, CatalogSnapshotEntry>(request.entries.map((entry) => [entry.key, entry]));
   const operations: UndoOperation[] = [];
   for (const selection of request.selections) {
     const selectionProblem = undoableSelectionIssue(request, selection);
@@ -467,7 +475,7 @@ export const planUndo = (request: UndoRequest): Result.Result<UndoPlan, AccessCh
       return Result.fail(deltas.failure);
     }
     for (const delta of deltas.success) {
-      operations.push(roleOperation(request, selection, delta, publishedKeys));
+      operations.push(roleOperation(request, selection, delta, published));
     }
   }
   const ordered = operations.toSorted(compareOperations);

@@ -23,6 +23,8 @@
     "./access/intent/projection-compiler": "./src/access/intent/projection-compiler.ts",
     "./access/intent/projection-writer": "./src/access/intent/projection-writer.ts",
     "./access/changes/commands": "./src/access/changes/commands.ts",
+    "./access/changes/persistence/publication-store": "./src/access/changes/persistence/publication-store.ts",
+    "./access/changes/release-publication": "./src/access/changes/release-publication.ts",
     "./access/changes/role-revision": "./src/access/changes/role-revision.ts",
     "./access/changes/persistence/drizzle-store": "./src/access/changes/persistence/drizzle-store.ts",
     "./access/compiler/spice-db-compiler": "./src/access/compiler/spice-db-compiler.ts",

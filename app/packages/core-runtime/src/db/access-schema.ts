@@ -392,7 +392,10 @@ export const defineAccessTables = ({ legalEntities, principals, requestRoles, te
     (t) => [
       uniqueIndex('access_change_items_tenant_id_uk').on(t.tenantId, t.itemId),
       uniqueIndex('access_change_items_catalog_key_uk').on(t.tenantId, t.catalogSnapshotId, t.capabilityKey, t.kind),
-      check('access_change_items_kind_ck', sql`${t.kind} in ('new', 'renamed', 'split', 'removed', 'risk_changed')`),
+      check(
+        'access_change_items_kind_ck',
+        sql`${t.kind} in ('new', 'renamed', 'split', 'removed', 'risk_changed', 'declaration_changed')`,
+      ),
       check('access_change_items_status_ck', sql`${t.status} in ('pending', 'adopted', 'declined', 'undone')`),
       check('access_change_items_risk_ck', sql`${t.risk} in ('routine', 'sensitive', 'critical')`),
       check(

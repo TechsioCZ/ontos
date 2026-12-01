@@ -713,6 +713,52 @@ const readRelease = Effect.fn('AccessPeopleStore.readRelease')(function* readRel
   return Option.some({ entries, snapshot: header });
 });
 
+/**
+ * The entries of keys a role's pinned release no longer names, from the earlier releases its revisions
+ * were saved against: a cell the role carried over after a release retired the capability stays one the
+ * catalog declares, so the role stays assignable until someone takes the cell out.
+ */
+const readRetiredEntries = Effect.fn('AccessPeopleStore.readRetiredEntries')(function* readRetiredEntriesEffect(
+  transaction: CoreTransaction,
+  tenantId: string,
+  roleId: string,
+  pinned: ReadonlySet<string>,
+) {
+  const rows = yield* transaction
+    .select({ capabilityKey: accessCatalogEntries.capabilityKey, entryJson: accessCatalogEntries.entryJson })
+    .from(accessRoleRevisions)
+    .innerJoin(accessCatalogEntries, eq(accessCatalogEntries.catalogSnapshotId, accessRoleRevisions.catalogSnapshotId))
+    .innerJoin(
+      accessCatalogSnapshots,
+      eq(accessCatalogSnapshots.catalogSnapshotId, accessRoleRevisions.catalogSnapshotId),
+    )
+    .where(and(eq(accessRoleRevisions.tenantId, tenantId), eq(accessRoleRevisions.roleId, roleId)))
+    .orderBy(desc(accessCatalogSnapshots.publishedAt));
+  const retired = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    if (!pinned.has(row.capabilityKey) && !retired.has(row.capabilityKey)) {
+      retired.set(row.capabilityKey, row);
+    }
+  }
+  return [...retired.values()];
+});
+
+/** The release a command reads, with a named role's carried entries added to it. */
+const readRoleRelease = Effect.fn('AccessPeopleStore.readRoleRelease')(function* readRoleReleaseEffect(
+  transaction: CoreTransaction,
+  tenantId: string,
+  catalogSnapshotId: CatalogSnapshotId | undefined,
+  carriedByRoleId: string | undefined,
+) {
+  const release = yield* readRelease(transaction, catalogSnapshotId);
+  if (Option.isNone(release) || carriedByRoleId === undefined) {
+    return release;
+  }
+  const pinned = new Set(release.value.entries.map((row) => row.entryJson.key));
+  const retired = yield* readRetiredEntries(transaction, tenantId, carriedByRoleId, pinned);
+  return Option.some({ ...release.value, entries: [...release.value.entries, ...retired] });
+});
+
 /** The roles a change adds holders to: each is locked before its head is read (`lockRoles`). */
 const assignedRoleIds = (writes: readonly PeopleIntentWrite[]): readonly string[] =>
   writes.flatMap((write) =>
@@ -739,10 +785,12 @@ export interface AccessPeopleStoreService {
   /**
    * The release a role revision pinned: the entries a cell must still exist in. A release is global
    * data, but it is read through the caller's scope so no command can consult one it was not given.
+   * With a role, the entries of capabilities that role carried over from its earlier releases are added.
    */
   readonly loadCatalogSnapshot: (
     scope: OperationalScope,
     catalogSnapshotId?: CatalogSnapshotId,
+    carriedByRoleId?: string,
   ) => Effect.Effect<Option.Option<CatalogSnapshot>, AccessIntentError>;
   /** The tenant's assignments, delegations and roles with the revision each role carries now. */
   readonly loadTenantPeople: (scope: OperationalScope) => Effect.Effect<AccessPeopleIntent, AccessIntentError>;
@@ -844,9 +892,13 @@ const makeAccessPeopleDrizzleStore = (database: AccessIntentDatabase): AccessPeo
 
   const loadCatalogSnapshot: AccessPeopleStoreService['loadCatalogSnapshot'] = Effect.fn(
     'AccessPeopleStore.loadCatalogSnapshot',
-  )(function* loadCatalogSnapshotEffect(scope: OperationalScope, catalogSnapshotId?: CatalogSnapshotId) {
+  )(function* loadCatalogSnapshotEffect(
+    scope: OperationalScope,
+    catalogSnapshotId?: CatalogSnapshotId,
+    carriedByRoleId?: string,
+  ) {
     const read = yield* runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
-      readRelease(transaction, catalogSnapshotId),
+      readRoleRelease(transaction, scope.tenantId, catalogSnapshotId, carriedByRoleId),
     );
     if (Option.isNone(read)) {
       return Option.none<CatalogSnapshot>();

@@ -675,7 +675,7 @@ export const makeAccessPeopleCommands = (dependencies: {
       );
     }
     const catalog = yield* peopleStore
-      .loadCatalogSnapshot(scope, chosen.revision.catalogSnapshotId)
+      .loadCatalogSnapshot(scope, chosen.revision.catalogSnapshotId, chosen.role.id)
       .pipe(Effect.mapError(storeFailureOf));
     if (Option.isNone(catalog)) {
       return yield* refuse(

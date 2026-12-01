@@ -287,7 +287,8 @@
           "renamed": "Přejmenování",
           "split": "Rozdělení",
           "removed": "Odebrání",
-          "risk_changed": "Změna rizika"
+          "risk_changed": "Změna rizika",
+          "declaration_changed": "Změna deklarace"
         },
         "provenance": "Původ",
         "sourceCatalog": "Snímek katalogu",
@@ -316,7 +317,8 @@
           "already_removed": "Oprávnění už bylo odebrané.",
           "capability_not_published": "Oprávnění už není v publikovaném katalogu.",
           "cell_revoked_later": "Buňka byla později odvolána.",
-          "role_missing": "Role už neexistuje."
+          "role_missing": "Role už neexistuje.",
+          "declaration_unsupported": "Aktuální vydání už tuto buňku nepodporuje."
         },
         "undoneTerminal": "Vrácenou položku už nelze znovu přijmout ani odmítnout. Nová změna vznikne jako nová položka.",
         "noRevocationRestore": "Vrácení nikdy neobnoví odebrané oprávnění.",
@@ -334,7 +336,23 @@
         "affectedPeopleCount_other": "{{count}} dotčených lidí",
         "adopted": "Položka byla přijata.",
         "declined": "Položka byla odmítnuta.",
-        "undone": "Položka byla vrácena."
+        "undone": "Položka byla vrácena.",
+        "declaration": {
+          "title": "Co vydání změnilo v deklaraci",
+          "property": "Vlastnost",
+          "permission": "Oprávnění",
+          "kind": "Druh",
+          "risk": "Riziko",
+          "modes": "Režimy",
+          "selectors": "Rozsah záznamů",
+          "fieldClass": "Třída polí",
+          "amountInput": "Vstup částky",
+          "parentKey": "Nadřazené oprávnění",
+          "ephemeral": "Krátkodobé potvrzení",
+          "yes": "Ano"
+        },
+        "acknowledgeOnly": "Přijetí jen zaznamená, že jste změnu zkontrolovali. Žádnou roli nezmění; oprávnění rolí upravíte v obrazovce Role.",
+        "noSuggestedRole": "Žádná role se nenabízí, proto položku nelze přijmout. Po kontrole ji odmítněte; oprávnění případně přidělíte v obrazovce Role."
       },
       "approvals": {
         "title": "Ke schválení",

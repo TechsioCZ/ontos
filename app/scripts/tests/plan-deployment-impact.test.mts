@@ -776,6 +776,7 @@ it.live('does not repeat already journaled SQL because an owner artifact changed
 
 for (const changedPath of [
   'scripts/run-zerops-migrator.mjs',
+  'scripts/authorization-catalog-publish.mts',
   'scripts/verify-application-db-schema.mts',
   'scripts/postgres/bootstrap-runtime-role.mts',
   'scripts/postgres/runtime-role-bootstrap.mts',

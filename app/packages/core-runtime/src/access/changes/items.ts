@@ -2,6 +2,7 @@ import { Result, Schema } from 'effect';
 
 import { CapabilityKeySchema, RoleIdSchema } from '../ids.ts';
 import type { CapabilityKey, RoleId } from '../ids.ts';
+import { FULL_ACCESS_ROLE_TEMPLATE_KEY } from '../bootstrap/full-access-role.ts';
 import type { AccessChangeItem, Assignment, CatalogSnapshotEntry, Cell, PlacementLevel } from '../model.ts';
 import {
   ACCESS_MODEL_PARSE_OPTIONS,
@@ -61,7 +62,7 @@ const decodeItem = Schema.decodeUnknownResult(AccessChangeItemSchema, ACCESS_MOD
 export const changeItemIdentityKey = (kind: string, capabilityKey: string): string => `${kind}:${capabilityKey}`;
 
 /**
- * A role follows a suggested row: it already holds a capability of the same editor group at an
+ * A role follows a suggested row: it already holds a capability of the same module's editor group at an
  * equally broad or broader level. The suggestion is the module's own placement, generalized over
  * the tenant's roles; it still grants nothing until a person adopts the item.
  */
@@ -74,6 +75,7 @@ const reachesPlacement = (
     const held = entries.get(capabilityKey);
     return (
       held !== undefined &&
+      held.moduleKey === entry.moduleKey &&
       held.placement.group === entry.placement.group &&
       placementRank(held.placement.level) >= placementRank(entry.placement.level)
     );
@@ -84,7 +86,8 @@ const holdsAny = (cells: readonly Cell[], keys: ReadonlySet<CapabilityKey>): boo
 
 /**
  * Suggested roles are derived, never granted: a continuity change suggests every holder of its
- * predecessor, and a new capability suggests the roles that already follow its editor row. A
+ * predecessor, and a new capability suggests the roles that already follow its editor row and the
+ * "Full access" roles, which take each later permission with one decision (ADR-0030). A
  * `risk_changed` successor of a rename names no lineage of its own, so its predecessor keys are
  * read from the entry: the roles that hold the old key are exactly the ones the change reaches.
  */
@@ -98,7 +101,7 @@ export const suggestRoleIds = (
   );
   const suggested = roles.filter(({ revision }) =>
     draft.kind === 'new'
-      ? reachesPlacement(revision.cells, draft.entry, entries)
+      ? revision.templateKey === FULL_ACCESS_ROLE_TEMPLATE_KEY || reachesPlacement(revision.cells, draft.entry, entries)
       : holdsAny(revision.cells, lineageKeys),
   );
   return suggested.map(({ role }) => role.id).toSorted(compareText);

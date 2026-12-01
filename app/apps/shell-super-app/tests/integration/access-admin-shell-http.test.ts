@@ -1,5 +1,10 @@
+import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
+import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
+import { publishAccessCatalogRelease } from '@app/core-runtime/access/changes/release-publication';
+import { DatabaseConfig, parseDatabaseConfig } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
+import { CoreDatabaseLive } from '@app/core-runtime/db/client';
 import { createEffectBffTestHandler } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -8,9 +13,12 @@ import { AuthenticationService } from '../../api/auth/service.ts';
 import type { AuthenticationServiceContract } from '../../api/auth/service.ts';
 import { makeShellAuthenticationApiRuntime, shellProductionRuntimeArguments } from '../../api/index.ts';
 import {
+  DecideAccessChangesResponseSchema,
   ListAccessApprovalsResponseSchema,
+  ListAccessChangesResponseSchema,
   ListAccessPeopleOptionsResponseSchema,
   ListAccessPeopleResponseSchema,
+  PreviewAccessChangesResponseSchema,
 } from '../../shared/access-admin-api.ts';
 import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
 import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
@@ -27,6 +35,10 @@ import type { AccessAdminCase, Persona } from '../support/access-admin-real-gate
  * It proves that the groups the browser calls are mounted and answer: People and its options read
  * 200 for the tenant owner, a company administrator reads only their company, a plain member is
  * refused, and the approval inbox reads 200.
+ *
+ * It is also the proof the Novinky write gate is open on (#1553, #1777): tenants bootstrapped from an
+ * older build are offered what a promotion publication added and changed, and adopt, decline and undo
+ * run over HTTP with every access answer read from the real gate. "Lidé" writes stay closed.
  */
 
 class ShellHttpFixtureFailure extends Schema.TaggedError<ShellHttpFixtureFailure>()('ShellHttpFixtureFailure', {
@@ -71,7 +83,7 @@ const personaAuthentication = (principals: ReadonlyMap<string, TrustedPrincipalC
   return Layer.succeed(AuthenticationService, service);
 };
 
-const PERSONAS_ASKED: readonly Persona[] = ['owner', 'companyAdmin', 'member'];
+const PERSONAS_ASKED: readonly Persona[] = ['owner', 'companyAdmin', 'member', 'foreignOwner'];
 
 /** The production Shell API runtime over this case's database, mounted as the browser reaches it. */
 const shellHandlerFor = Effect.fn('AccessAdminShellHttp.handler')(function* shellHandler(accessCase: AccessAdminCase) {
@@ -106,19 +118,28 @@ const shellHandlerFor = Effect.fn('AccessAdminShellHttp.handler')(function* shel
 
 type ShellHandler = Effect.Success<ReturnType<typeof shellHandlerFor>>;
 
-/** One JSON POST of the browser's own shape: the persona header, an idempotency-free read. */
+/** One JSON POST of the browser's own shape: the persona header and, for a write, its idempotency key. */
 const post = Effect.fn('AccessAdminShellHttp.post')(function* postJson(
   handler: ShellHandler,
-  input: { readonly path: string; readonly payload: object; readonly persona: Persona },
+  input: {
+    readonly idempotencyKey?: string;
+    readonly path: string;
+    readonly payload: object;
+    readonly persona: Persona;
+  },
 ) {
   const body = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(input.payload).pipe(Effect.orDie);
+  const headers = new Headers({ 'content-type': 'application/json', [PERSONA_HEADER]: input.persona });
+  if (input.idempotencyKey !== undefined) {
+    headers.set('idempotency-key', input.idempotencyKey);
+  }
   const response = yield* Effect.tryPromise({
     catch: () => new ShellHttpFixtureFailure({ reason: `POST ${input.path} did not answer` }),
     try: async () =>
       await handler.handler(
         new Request(`http://shell.test${apiPrefix}${input.path}`, {
           body,
-          headers: { 'content-type': 'application/json', [PERSONA_HEADER]: input.persona },
+          headers,
           method: 'POST',
         }),
       ),
@@ -209,6 +230,299 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 secon
           }),
         ),
       ),
+    );
+  },
+);
+
+// ---------------------------------------------------------------------------------------------
+// Novinky writes
+// ---------------------------------------------------------------------------------------------
+
+type AccessCatalog = AccessAdminCase['catalog'];
+
+const RESERVATION_READ = 'commerce.inventory.inventory-reservation.read';
+const STOCK_LIST = 'commerce.inventory.stock-position.list-relevant';
+const RESERVATION_CREATE = 'commerce.inventory.inventory-reservation.create';
+const ADDED_LATER: ReadonlySet<string> = new Set([RESERVATION_READ, STOCK_LIST]);
+
+/** The older build: two capabilities did not exist yet, and creating a reservation only ran. */
+const olderBuild = (catalog: AccessCatalog): AccessCatalog =>
+  catalog.map((module) => ({
+    ...module,
+    descriptors: module.descriptors.flatMap((descriptor) => {
+      const declaration = descriptor.accessDeclaration;
+      if (declaration === undefined || ADDED_LATER.has(declaration.key)) {
+        return declaration === undefined ? [descriptor] : [];
+      }
+      return declaration.key === RESERVATION_CREATE
+        ? [{ ...descriptor, accessDeclaration: { ...declaration, modes: ['run' as const] } }]
+        : [descriptor];
+    }),
+  }));
+
+/** The promotion step, with the administrative identity and the current build's declarations. */
+const publishCurrentBuild = Effect.fn('NovinkyProof.publish')(function* publishEffect(accessCase: AccessAdminCase) {
+  const configuration = yield* parseDatabaseConfig({
+    DATABASE_URL: accessCase.databases.admin.connectionString,
+  }).pipe(Effect.orDie);
+  const database = CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, configuration)));
+  return yield* publishAccessCatalogRelease({ modules: accessCase.catalog }).pipe(
+    Effect.provide(
+      Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive).pipe(Layer.provide(database)),
+    ),
+    Effect.orDie,
+  );
+});
+
+const mayRead = (accessCase: AccessAdminCase, declarationKey: string, persona: Persona = 'owner') =>
+  accessCase.decide({ declarationKey, persona, scope: 'legal-entity' }).pipe(Effect.map((answer) => answer.outcome));
+
+const listChanges = (handler: ShellHandler, persona: Persona) =>
+  Effect.gen(function* listChangesEffect() {
+    const response = yield* post(handler, { path: '/shell/access/changes/list', payload: { limit: 100 }, persona });
+    expect({ status: response.status, text: response.status === 200 ? '' : response.text }).toEqual({
+      status: 200,
+      text: '',
+    });
+    return yield* decodeBody(ListAccessChangesResponseSchema, response.text);
+  });
+
+type Listed = typeof ListAccessChangesResponseSchema.Type;
+
+const itemOf = (listed: Listed, capabilityKey: string) => {
+  const item = listed.items.find((one) => one.capabilityKey === capabilityKey);
+  if (item === undefined) {
+    throw new Error(`No item for ${capabilityKey}`);
+  }
+  return item;
+};
+
+const previewOf = (
+  handler: ShellHandler,
+  listed: Listed,
+  capabilityKey: string,
+  decision: 'adopt' | 'undo' = 'adopt',
+) =>
+  Effect.gen(function* previewEffect() {
+    const response = yield* post(handler, {
+      path: '/shell/access/changes/preview',
+      payload: {
+        catalogSnapshotId: listed.catalogSnapshotId,
+        decision,
+        itemIds: [itemOf(listed, capabilityKey).id],
+        legalEntityId: null,
+      },
+      persona: 'owner',
+    });
+    expect({ status: response.status, text: response.status === 200 ? '' : response.text }).toEqual({
+      status: 200,
+      text: '',
+    });
+    return yield* decodeBody(PreviewAccessChangesResponseSchema, response.text);
+  });
+
+/** The capability of every cell the previewed decision would add. */
+const addedKeysOf = (preview: typeof PreviewAccessChangesResponseSchema.Type) =>
+  preview.items.flatMap(({ addedCells }) => addedCells.map(({ cell }) => cell.capabilityKey));
+
+interface Decision {
+  readonly capabilityKey: string;
+  readonly decision: 'adopt' | 'decline' | 'undo';
+  readonly idempotencyKey: string;
+  readonly persona?: Persona;
+  readonly previewToken?: string;
+}
+
+const decide = (handler: ShellHandler, listed: Listed, input: Decision) => {
+  const item = itemOf(listed, input.capabilityKey);
+  const base = {
+    catalogSnapshotId: listed.catalogSnapshotId,
+    decision: input.decision,
+    itemIds: [item.id],
+    legalEntityId: null,
+  };
+  const confirmed = input.previewToken === undefined ? base : { ...base, previewToken: input.previewToken };
+  return post(handler, {
+    idempotencyKey: input.idempotencyKey,
+    path: '/shell/access/changes/decide',
+    payload:
+      input.decision === 'adopt' && item.namedEffect !== undefined
+        ? { ...confirmed, namedEffect: item.namedEffect }
+        : confirmed,
+    persona: input.persona ?? 'owner',
+  });
+};
+
+/** Every revision of the tenant's roles, which is what a decision either appends to or leaves alone. */
+const revisionsOf = (accessCase: AccessAdminCase) =>
+  accessCase.admin
+    .unsafe<{ readonly cells: number; readonly revisions: number }>(
+      `select count(*)::int as revisions,
+              count(*) filter (where cells_json @> '[{"capabilityKey":"${RESERVATION_CREATE}","mode":"propose"}]')::int as cells
+         from core.access_role_revisions where tenant_id = '${accessCase.tenantId}'`,
+    )
+    .pipe(
+      Effect.map((rows) => rows[0] ?? { cells: -1, revisions: -1 }),
+      Effect.orDie,
+    );
+
+it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '180 seconds' })(
+  'the Shell serves Novinky writes against the real gate',
+  (suite) => {
+    suite.effect(
+      'adopts, declines and undoes a later release, and refuses stale, foreign and company writes',
+      () =>
+        withAccessAdminCase(
+          (accessCase) =>
+            Effect.scoped(
+              Effect.gen(function* novinkyWrites() {
+                const published = yield* publishCurrentBuild(accessCase);
+                expect(published.outcome).toBe('published');
+                const handler = yield* shellHandlerFor(accessCase);
+
+                const listed = yield* listChanges(handler, 'owner');
+                expect(listed.writeAvailability.available).toBe(true);
+                expect(listed.items.map(({ capabilityKey, kind }) => `${capabilityKey} ${kind}`).toSorted()).toEqual([
+                  `${RESERVATION_CREATE} declaration_changed`,
+                  `${RESERVATION_READ} new`,
+                  `${STOCK_LIST} new`,
+                ]);
+                expect(itemOf(listed, RESERVATION_CREATE).declaration.before?.modes).toEqual(['run']);
+                // Published and listed, granted to nobody.
+                expect(yield* mayRead(accessCase, RESERVATION_READ)).toBe('DENIED');
+
+                const member = yield* post(handler, {
+                  path: '/shell/access/changes/list',
+                  payload: { limit: 100 },
+                  persona: 'member',
+                });
+                expect(member.status).toBe(403);
+
+                // A preview taken before another decision touched the same role is stale.
+                const stalePreview = yield* previewOf(handler, listed, STOCK_LIST);
+                const preview = yield* previewOf(handler, listed, RESERVATION_READ);
+                expect(addedKeysOf(preview)).toContain(RESERVATION_READ);
+
+                const memberDecision = yield* decide(handler, listed, {
+                  capabilityKey: RESERVATION_READ,
+                  decision: 'adopt',
+                  idempotencyKey: 'member-adopt',
+                  persona: 'member',
+                  previewToken: preview.previewToken,
+                });
+                expect(memberDecision.status).toBe(403);
+
+                const foreignList = yield* listChanges(handler, 'foreignOwner');
+                expect(foreignList.items.map(({ id }) => id)).not.toContain(itemOf(listed, RESERVATION_READ).id);
+                const foreign = yield* decide(handler, listed, {
+                  capabilityKey: RESERVATION_READ,
+                  decision: 'adopt',
+                  idempotencyKey: 'foreign-adopt',
+                  persona: 'foreignOwner',
+                  previewToken: preview.previewToken,
+                });
+                expect(foreign.status).toBe(409);
+
+                const company = yield* post(handler, {
+                  idempotencyKey: 'company-adopt',
+                  path: '/shell/access/changes/decide',
+                  payload: {
+                    catalogSnapshotId: listed.catalogSnapshotId,
+                    decision: 'decline',
+                    itemIds: [itemOf(listed, RESERVATION_READ).id],
+                    legalEntityId: accessCase.companies[0],
+                  },
+                  persona: 'owner',
+                });
+                expect(company.status).toBe(503);
+                expect(yield* mayRead(accessCase, RESERVATION_READ)).toBe('DENIED');
+
+                const adoption = {
+                  capabilityKey: RESERVATION_READ,
+                  decision: 'adopt' as const,
+                  idempotencyKey: 'owner-adopt',
+                  previewToken: preview.previewToken,
+                };
+                const adopted = yield* decide(handler, listed, adoption);
+                expect({ status: adopted.status, text: adopted.status === 200 ? '' : adopted.text }).toEqual({
+                  status: 200,
+                  text: '',
+                });
+                expect(yield* mayRead(accessCase, RESERVATION_READ)).toBe('ALLOWED');
+                expect(yield* mayRead(accessCase, RESERVATION_READ, 'member')).toBe('DENIED');
+                expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('DENIED');
+                const afterAdoption = yield* revisionsOf(accessCase);
+
+                // A lost response: the same request again answers the recorded decision and writes nothing.
+                const retried = yield* decide(handler, listed, adoption);
+                expect(retried.status).toBe(200);
+                expect((yield* decodeBody(DecideAccessChangesResponseSchema, retried.text)).decisionIds).toEqual(
+                  (yield* decodeBody(DecideAccessChangesResponseSchema, adopted.text)).decisionIds,
+                );
+                expect(yield* revisionsOf(accessCase)).toEqual(afterAdoption);
+
+                const stale = yield* decide(handler, listed, {
+                  capabilityKey: STOCK_LIST,
+                  decision: 'adopt',
+                  idempotencyKey: 'stale-adopt',
+                  previewToken: stalePreview.previewToken,
+                });
+                expect(stale.status).toBe(409);
+                expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('DENIED');
+
+                const declined = yield* decide(handler, listed, {
+                  capabilityKey: STOCK_LIST,
+                  decision: 'decline',
+                  idempotencyKey: 'owner-decline',
+                });
+                expect(declined.status).toBe(200);
+                expect(yield* mayRead(accessCase, STOCK_LIST)).toBe('DENIED');
+
+                // Acknowledging the changed declaration adds none of its new modes to any role.
+                const acknowledged = yield* previewOf(handler, listed, RESERVATION_CREATE);
+                expect(addedKeysOf(acknowledged)).toEqual([]);
+                const acknowledge = yield* decide(handler, listed, {
+                  capabilityKey: RESERVATION_CREATE,
+                  decision: 'adopt',
+                  idempotencyKey: 'owner-acknowledge',
+                  previewToken: acknowledged.previewToken,
+                });
+                expect({
+                  status: acknowledge.status,
+                  text: acknowledge.status === 200 ? '' : acknowledge.text,
+                }).toEqual({
+                  status: 200,
+                  text: '',
+                });
+                expect(yield* revisionsOf(accessCase)).toEqual({ ...afterAdoption, cells: 0 });
+
+                const undoPreview = yield* previewOf(
+                  handler,
+                  yield* listChanges(handler, 'owner'),
+                  RESERVATION_READ,
+                  'undo',
+                );
+                const undone = yield* decide(handler, listed, {
+                  capabilityKey: RESERVATION_READ,
+                  decision: 'undo',
+                  idempotencyKey: 'owner-undo',
+                  previewToken: undoPreview.previewToken,
+                });
+                expect({ status: undone.status, text: undone.status === 200 ? '' : undone.text }).toEqual({
+                  status: 200,
+                  text: '',
+                });
+                expect(yield* mayRead(accessCase, RESERVATION_READ)).toBe('DENIED');
+                expect((yield* listChanges(handler, 'owner')).items.map(({ status }) => status).toSorted()).toEqual([
+                  'adopted',
+                  'declined',
+                  'undone',
+                ]);
+              }),
+            ),
+          { bootstrapCatalog: olderBuild },
+        ),
+      { timeout: 150_000 },
     );
   },
 );

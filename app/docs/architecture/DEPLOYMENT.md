@@ -373,6 +373,14 @@ Authorization intent is data, not a provisioning command. The stage operator boo
 
 Rollback restores the previous application artifact. A rollback must not resurrect authority that was revoked in the meantime: the v2 projection follows Core intent, and only a reviewed intent change restores a grant.
 
+### Access catalog release
+
+A later build's declarations reach existing Tenants only through a published release ([Granular Authorization](./AUTHORIZATION.md)). The native migrator publishes it after the selected schemas are committed and verified; `scripts/authorization-catalog-publish.mts` reads the committed `topology/authorization-catalog.json` with `DATABASE_ADMIN_URL`. It grants nothing: each Tenant receives pending Novinky items that a person adopts or declines.
+
+- A release that needs no migration and no verification does not deploy the migrator. Run `mise exec -- pnpm authorization:catalog:publish` against that environment as a release step.
+- The command is idempotent. An interrupted run is repaired by running it again, which also records items for a module a Tenant installed since.
+- There is no release rollback. The migrator passes `--keep-superseded`, so promoting an older build keeps the current release. To roll forward to content that equals an earlier release, run the command with `--republish-superseded`. Without either flag it refuses.
+
 ### Stage accounts bootstrap
 
 Stage bootstrap is an operator action, not a migration, startup hook, or automatic deploy step. It must remain:
@@ -467,7 +475,7 @@ Use this sequence for a new or changed MicroVertical:
 1. **Plan:** generate the impacted delivery-unit graph from topology and capture compatibility, migration, flag, smoke, and rollback declarations.
 2. **Preflight:** validate configuration and record last-known-good artifacts.
 3. **Build:** produce and verify immutable target-shaped artifacts.
-4. **Migrate:** expand PostgreSQL, verify schemas, publish the SpiceDB schema, and reconcile the v2 projection before deploying a consumer.
+4. **Migrate:** expand PostgreSQL, verify schemas, publish the SpiceDB schema, publish the [access catalog release](#access-catalog-release), and reconcile the v2 projection before deploying a consumer.
 5. **Deploy providers:** deploy affected MicroVerticals in dependency order, initially dark.
 6. **Expose providers:** verify readiness, module manifest, BFF, remote assets, and public endpoint. Stage public subdomains are declared at service creation in `zerops-import.yaml`, never re-enabled per deploy.
 7. **Promote composition:** validate and explicitly promote one immutable candidate revision. A compatible MicroVertical update or installation does not redeploy Shell.

@@ -180,6 +180,18 @@ export const AccessCatalogEntrySchema = Schema.Struct({
   risk: accessRisk,
   selectors: Schema.Array(Schema.Literals(['all', 'assigned', 'entrusted', 'team'])),
 });
+/** One declaration as a release published it: what an administrator compares before deciding. */
+export const AccessDeclarationFactsSchema = Schema.Struct({
+  amountInput: Schema.optionalKey(text),
+  capabilityKey: AccessCapabilityKeySchema,
+  ephemeral: Schema.optionalKey(Schema.Literal(true)),
+  fieldClass: Schema.optionalKey(text),
+  kind: AccessCatalogEntrySchema.fields.kind,
+  modes: Schema.NonEmptyArray(accessMode),
+  parentKey: Schema.optionalKey(AccessCapabilityKeySchema),
+  risk: accessRisk,
+  selectors: AccessCatalogEntrySchema.fields.selectors,
+});
 export const AccessRoleTemplateSchema = Schema.Struct({
   catalogSnapshotId: AccessCatalogSnapshotIdSchema,
   cells: Schema.Array(AccessCellSchema),
@@ -569,10 +581,15 @@ export const AccessChangeSchema = Schema.Struct({
   batchEligible: Schema.Boolean,
   capabilityKey: AccessCapabilityKeySchema,
   catalogSnapshotId: AccessCatalogSnapshotIdSchema,
+  /** The item's release against its predecessor; `before` is absent when new, `after` when removed. */
+  declaration: Schema.Struct({
+    after: Schema.optionalKey(AccessDeclarationFactsSchema),
+    before: Schema.optionalKey(AccessDeclarationFactsSchema),
+  }),
   entry: Schema.optionalKey(AccessCatalogEntrySchema),
   holders: Schema.Array(AccessChangeHolderSchema),
   id: AccessChangeItemIdSchema,
-  kind: Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed']),
+  kind: Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed', 'declaration_changed']),
   lineageFrom: Schema.Array(AccessCapabilityKeySchema),
   namedEffect: Schema.optionalKey(namedEffect),
   removedCells: Schema.Array(AccessCellChangeSchema),
@@ -601,6 +618,7 @@ export const AccessChangeSkipSchema = Schema.Struct({
     'already_removed',
     'capability_not_published',
     'cell_revoked_later',
+    'declaration_unsupported',
     'role_missing',
   ]),
   roleId: AccessRoleIdSchema,

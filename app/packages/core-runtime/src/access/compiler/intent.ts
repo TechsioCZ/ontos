@@ -92,6 +92,12 @@ export interface TenantProjectionIntent {
   readonly members: readonly ProjectionMemberIntent[];
   readonly owners: readonly PrincipalId[];
   readonly principals: readonly ProjectionPrincipalIntent[];
+  /**
+   * Earlier declarations of the capabilities above, from releases the tenant's role revisions were
+   * saved against. A later release that narrows or retires a capability changes no grant by itself, so
+   * a carried-over cell stays valid under the declaration it was written against.
+   */
+  readonly retainedCatalogEntries?: readonly CatalogEntryProjectionIntent[];
   readonly scopes: readonly ScopeProjectionIntent[];
   readonly suspended: readonly Holder[];
   readonly tenantId: TenantId;

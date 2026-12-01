@@ -285,7 +285,8 @@
           "renamed": "Rename",
           "split": "Split",
           "removed": "Removal",
-          "risk_changed": "Risk change"
+          "risk_changed": "Risk change",
+          "declaration_changed": "Declaration change"
         },
         "provenance": "Provenance",
         "sourceCatalog": "Catalog snapshot",
@@ -314,7 +315,8 @@
           "already_removed": "The permission was already removed.",
           "capability_not_published": "The permission is no longer in the published catalog.",
           "cell_revoked_later": "The cell was revoked later.",
-          "role_missing": "The role no longer exists."
+          "role_missing": "The role no longer exists.",
+          "declaration_unsupported": "The current release no longer supports this cell."
         },
         "undoneTerminal": "An undone item can no longer be adopted or declined. A new change becomes a new item.",
         "noRevocationRestore": "Undo never restores a removed permission.",
@@ -330,7 +332,23 @@
         "affectedPeopleCount_other": "{{count}} affected people",
         "adopted": "The item was adopted.",
         "declined": "The item was declined.",
-        "undone": "The item was undone."
+        "undone": "The item was undone.",
+        "declaration": {
+          "title": "What the release changed in the declaration",
+          "property": "Property",
+          "permission": "Permission",
+          "kind": "Kind",
+          "risk": "Risk",
+          "modes": "Modes",
+          "selectors": "Record scopes",
+          "fieldClass": "Field class",
+          "amountInput": "Amount input",
+          "parentKey": "Parent permission",
+          "ephemeral": "Short-lived proof",
+          "yes": "Yes"
+        },
+        "acknowledgeOnly": "Adopting only records that you reviewed this change. It changes no role; edit what a role permits on the Roles screen.",
+        "noSuggestedRole": "No role is suggested, so this item cannot be adopted. Decline it after review; grant the permission on the Roles screen if you need it."
       },
       "approvals": {
         "title": "Approvals",

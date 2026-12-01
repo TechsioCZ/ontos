@@ -48,7 +48,7 @@ import { accessExplainDeclarations } from '../../api/access-admin/explain.ts';
 import type { AccessPeopleBffService } from '../../api/access-admin/people.ts';
 import { AccessPeopleBff, AccessPeopleBffLive, accessPeopleDeclarations } from '../../api/access-admin/people.ts';
 import { AccessAdminSession } from '../../api/access-admin/session.ts';
-import { AccessChangesWriteAvailability } from '../../api/access-admin/write-gate.ts';
+import { AccessPeopleWriteAvailability } from '../../api/access-admin/people-write-gate.ts';
 
 /*
  * "Lidé", unit level: the BFF's own rules. Which capability each operation asks, what one person may
@@ -359,7 +359,7 @@ const harness = (input: {
       Layer.mergeAll(
         Layer.succeed(AccessAdminSession, { requireTenantContext: () => Effect.succeed(scopeFor(actor)) }),
         Layer.succeed(AccessAdminClock, { now: Effect.succeed(NOW) }),
-        Layer.succeed(AccessChangesWriteAvailability, {
+        Layer.succeed(AccessPeopleWriteAvailability, {
           available: input.writes ?? true,
           reason: 'pending real-gate verification',
         }),

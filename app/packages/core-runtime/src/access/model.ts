@@ -328,7 +328,19 @@ export const DelegationSchema = Schema.Struct({
 );
 export type Delegation = typeof DelegationSchema.Type;
 
-export const AccessChangeKindSchema = Schema.Literals(['new', 'renamed', 'split', 'removed', 'risk_changed']);
+/**
+ * What one release did to a capability. `declaration_changed` is a same-key change of what the
+ * capability means (modes, record scopes, kind, field class, amount input, parent or proof lifetime):
+ * it informs and never adds a cell.
+ */
+export const AccessChangeKindSchema = Schema.Literals([
+  'new',
+  'renamed',
+  'split',
+  'removed',
+  'risk_changed',
+  'declaration_changed',
+]);
 export type AccessChangeKind = typeof AccessChangeKindSchema.Type;
 export const AccessChangeItemStatusSchema = Schema.Literals(['pending', 'adopted', 'declined', 'undone']);
 export type AccessChangeItemStatus = typeof AccessChangeItemStatusSchema.Type;

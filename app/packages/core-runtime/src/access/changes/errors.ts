@@ -20,6 +20,7 @@ export const ACCESS_CHANGES_ERROR_CODES = [
   'access_changes_lineage_conflict',
   'access_changes_named_effect_mismatch',
   'access_changes_preview_stale',
+  'access_changes_projection_refused',
   'access_changes_sensitive_requires_individual_decision',
   'access_changes_target_invalid',
   'access_changes_undo_conflict',

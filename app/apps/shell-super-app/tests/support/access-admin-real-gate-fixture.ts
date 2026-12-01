@@ -857,12 +857,17 @@ const seedsOf = Effect.gen(function* makePersonaSeeds() {
  */
 export const withAccessAdminCase = <Value, Failure>(
   run: (accessCase: AccessAdminCase) => Effect.Effect<Value, Failure>,
+  options: {
+    /** The older build the tenants are bootstrapped from; the case's catalog stays the current one. */
+    readonly bootstrapCatalog?: (catalog: readonly AccessCatalogModule[]) => readonly AccessCatalogModule[];
+  } = {},
 ) =>
   Effect.scoped(
     Effect.gen(function* accessAdminCase() {
       const crypto = yield* SecureRandom.SecureRandom;
       const catalog = yield* loadCatalog;
       const declarations = yield* declarationsOf(catalog);
+      const bootstrapCatalog = options.bootstrapCatalog?.(catalog) ?? catalog;
       const seedSuffix = (yield* crypto.uuidV4()).replaceAll('-', '');
       const tenantId = yield* crypto.uuidV4();
       const foreignTenantId = yield* crypto.uuidV4();
@@ -920,7 +925,7 @@ export const withAccessAdminCase = <Value, Failure>(
         'bootstrap-owner',
         graph.bootstrap.bootstrapTenantAccess({
           legalEntityIds: companies.map((company) => LegalEntityIdSchema.make(company)),
-          modules: catalog,
+          modules: bootstrapCatalog,
           scope: yield* scopeFor('owner'),
         }),
       );
@@ -928,7 +933,7 @@ export const withAccessAdminCase = <Value, Failure>(
         'bootstrap-foreign-owner',
         graph.bootstrap.bootstrapTenantAccess({
           legalEntityIds: foreignCompanies.map((company) => LegalEntityIdSchema.make(company)),
-          modules: catalog,
+          modules: bootstrapCatalog,
           scope: yield* scopeFor('foreignOwner'),
         }),
       );

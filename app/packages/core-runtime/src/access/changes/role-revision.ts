@@ -26,16 +26,7 @@ import type {
   RoleRevisionId,
   RoleTemplateKey,
 } from '../ids.ts';
-import type {
-  Assignment,
-  CatalogSnapshot,
-  CatalogSnapshotEntry,
-  Cell,
-  CellSelector,
-  RecordSelector,
-  Role,
-  RoleRevision,
-} from '../model.ts';
+import type { Assignment, CatalogSnapshot, CatalogSnapshotEntry, Cell, Role, RoleRevision } from '../model.ts';
 import {
   ACCESS_MODEL_PARSE_OPTIONS,
   AccessModeSchema,
@@ -55,6 +46,7 @@ import type { AffectedHolder } from './preview.ts';
 import { AffectedHolderSchema, isActiveAssignment, isAgentHolder } from './preview.ts';
 import type { RoleCellEdit, RoleWithRevision } from './role-edits.ts';
 import { findRole } from './role-edits.ts';
+import { undeclaredCellIssue, recordSelectorOf } from './targets.ts';
 
 /*
  * The role editor's one write path (P2). A Role is exact cells pinned to one catalog release, and an
@@ -225,42 +217,16 @@ export const isDangerousCell = (entry: CatalogSnapshotEntry, cell: Cell): boolea
 const entryOf = (catalog: CatalogSnapshot, capabilityKey: CapabilityKey): Option.Option<CatalogSnapshotEntry> =>
   Option.fromUndefinedOr(catalog.entries.find(({ key }) => key === capabilityKey));
 
-/**
- * The record selector a cell names, in the release's own vocabulary; `None` means explicit record
- * targets, which a release declares as scope-wide (`all`) and a role narrows to exact records (O9).
- */
-const recordSelectorOf = (selector: CellSelector): Option.Option<RecordSelector> =>
-  Match.value(selector).pipe(
-    Match.tag('all', () => Option.some<RecordSelector>('all')),
-    Match.tag('assigned', () => Option.some<RecordSelector>('assigned')),
-    Match.tag('entrusted', () => Option.some<RecordSelector>('entrusted')),
-    Match.tag('team', () => Option.some<RecordSelector>('team')),
-    Match.tag('targets', () => Option.none<RecordSelector>()),
-    Match.exhaustive,
-  );
-
 /** Why one requested cell does not fit the pinned release, if it does not. */
 const cellDeclarationIssue = (role: Role, entry: CatalogSnapshotEntry, cell: Cell): string | null => {
-  if (!entry.modes.includes(cell.mode)) {
-    return `capability ${entry.key} declares no ${cell.mode} mode`;
+  const undeclared = undeclaredCellIssue(entry, cell);
+  if (undeclared !== null) {
+    return undeclared;
   }
-  const selector = recordSelectorOf(cell.selector);
-  if (Option.isNone(selector)) {
-    if (!entry.selectors.includes('all')) {
-      return `capability ${entry.key} is not scope-wide, so it takes no explicit record targets`;
-    }
-    // A record key only means something inside one scope, and a tenant-context role is not one (O7).
-    return role.legalEntityId === undefined
-      ? `a tenant-context role holds no explicit record targets for ${entry.key}`
-      : null;
-  }
-  // A declaration with no selectors is scope-wide: the compiler and full-access roles hold it as `all`.
-  if (selector.value === 'all' && entry.selectors.length === 0) {
-    return null;
-  }
-  return entry.selectors.includes(selector.value)
-    ? null
-    : `capability ${entry.key} declares no ${selector.value} record selector`;
+  // A record key only means something inside one scope, and a tenant-context role is not one (O7).
+  return Predicate.isTagged(cell.selector, 'targets') && role.legalEntityId === undefined
+    ? `a tenant-context role holds no explicit record targets for ${entry.key}`
+    : null;
 };
 
 /**

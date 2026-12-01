@@ -11,6 +11,7 @@ import {
   recordObjectId,
   roleBindingObjectId,
 } from '../../src/access/compiler/object-id.ts';
+import type { TenantProjectionIntent } from '../../src/access/compiler/intent.ts';
 import { planAccessProjection } from '../../src/access/compiler/plan.ts';
 import { relationshipKey } from '../../src/access/compiler/relationship.ts';
 import type { DelegatedLimits } from '../../src/access/model.ts';
@@ -593,4 +594,17 @@ it('checks the object ID ceiling of a legal entity unit, not only of a scope (L5
   expect(codes).toContain('access_projection_identifier_too_long');
   // A capability key the declaration grammar allows still derives a projectable object ID.
   expect(isProjectableObjectId(capabilityObjectId(TENANT, SCOPE, 'a'.repeat(200)))).toBe(true);
+});
+
+it('keeps a cell a role carried over from an earlier release, and nothing no release declared', () => {
+  // The release moved: the newest entry of `pay` dropped `approve`, and `note` left the catalog.
+  const moved = {
+    catalogEntries: [{ ...partyEntry(CAP_PAY), modes: ['run'] }, partyEntry(CAP_NOTE)],
+    retainedCatalogEntries: [partyEntry(CAP_PAY)],
+  } satisfies Partial<TenantProjectionIntent>;
+  const carried = revision({ cells: [cell({ capabilityKey: CAP_PAY, mode: 'approve' })] });
+  expect(failureCodes({ roleRevisions: [carried] }, moved)).toEqual([]);
+  expect(failureCodes({ roleRevisions: [carried] }, { catalogEntries: moved.catalogEntries })).toContain(
+    'access_projection_cell_outside_declaration',
+  );
 });

@@ -114,6 +114,7 @@
     "authorization:catalog:artifact": "node ./scripts/authorization-catalog-artifact.mts",
     "authorization:catalog:artifact:check": "node ./scripts/authorization-catalog-artifact.mts --check",
     "authorization:catalog:diff": "node ./scripts/authorization-catalog-diff.mts",
+    "authorization:catalog:publish": "node ./scripts/authorization-catalog-publish.mts",
     "authorization:catalog:report": "node ./scripts/authorization-catalog-report.mts",
     "authorization:inventory:check": "node ./scripts/check-module-entrypoint-boundaries.mts && node ./scripts/authorization-catalog-report.mts --quiet && node ./scripts/authorization-catalog-artifact.mts --check",
     "quality:audit": "node ./scripts/quality-audit.mts",

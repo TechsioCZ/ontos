@@ -1,0 +1,1 @@
+ALTER TABLE "core"."access_change_items" DROP CONSTRAINT "access_change_items_kind_ck", ADD CONSTRAINT "access_change_items_kind_ck" CHECK ("kind" in ('new', 'renamed', 'split', 'removed', 'risk_changed', 'declaration_changed'));
