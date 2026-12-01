@@ -18,7 +18,7 @@ export const makeProjectOwnerEligibilityService = ({
 }: {
   readonly principals: ReturnType<typeof humanPrincipalCandidatesForTransaction>;
 }) => ({
-  candidates: (query: string) => principals.search(query),
+  candidates: (query: string, options: { readonly matchDisplayName: boolean }) => principals.search(query, options),
   check: (principalId: string) =>
     pipe(
       principals.find(principalId),

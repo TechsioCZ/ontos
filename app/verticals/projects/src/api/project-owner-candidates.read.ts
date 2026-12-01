@@ -56,14 +56,19 @@ export const projectOwnerCandidatesRead = defineRead(
     resultSchema: ProjectOwnerCandidatesResponseSchema,
     schemaVersion: '1',
   },
-  (input, context: ReadHandlerContext<Effect.Success<ReturnType<typeof projectOwnerEligibilityService>>>) =>
-    context.services.candidates(input.query).pipe(
+  (input, context: ReadHandlerContext<Effect.Success<ReturnType<typeof projectOwnerEligibilityService>>>) => {
+    // The gate's own field answer; an absent answer is never a grant.
+    const matchDisplayName =
+      context.deniedFieldPaths !== undefined &&
+      !context.deniedFieldPaths.some((path) => path.join('.') === 'candidates.displayName');
+    return context.services.candidates(input.query, { matchDisplayName }).pipe(
       Effect.catchTag('PrincipalCandidatesUnavailable', () =>
         Effect.fail(
           new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'Owner candidates are unavailable' }),
         ),
       ),
       Effect.map((candidates) => ({ evidence: { resultCount: candidates.length }, result: { candidates } })),
-    ),
+    );
+  },
   (transaction, scope) => projectOwnerEligibilityService(transaction, scope),
 );

@@ -86,10 +86,12 @@ const loadOwnerCandidates = Effect.fn('ProjectsPage.loadOwnerCandidates')(functi
         }),
     ),
   );
-  // Field-projected results may omit personal names. Never render an unnamed candidate.
-  const candidates = response.candidates.flatMap((candidate) =>
-    candidate.displayName === undefined ? [] : [{ label: candidate.displayName, value: candidate.principalId }],
-  );
+  // A name the caller may not read is omitted. The person stays choosable by the opaque id: dropping
+  // the row would read as if nobody existed.
+  const candidates = response.candidates.map(({ displayName, principalId }) => ({
+    label: displayName ?? principalId,
+    value: principalId,
+  }));
   return { candidates, input };
 });
 

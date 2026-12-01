@@ -111,6 +111,8 @@ const workflows = () =>
     }).pipe(Effect.ensuring(cleanup.pipe(Effect.orDie)));
   });
 
+const ids = (rows: readonly { readonly principalId: string }[]) => rows.map((row) => row.principalId);
+
 const checkHumanCandidates = (
   transaction: ProjectsTransaction & { execute: Effect.Success<ReturnType<typeof makeWithDefaults>>['execute'] },
   {
@@ -127,7 +129,18 @@ const checkHumanCandidates = (
       scope: { tenantId },
       select: transaction.select.bind(transaction),
     });
-    expect(yield* candidates.search('Projects')).toEqual([{ displayName: 'Projects Human', principalId: humanId }]);
+    const named = { matchDisplayName: true };
+    expect(yield* candidates.search('Projects Human', named)).toEqual([
+      { displayName: 'Projects Human', principalId: humanId },
+    ]);
+    // A caller without the name grant gets the same page whatever it asks for, past the 50 row limit,
+    // in opaque id order; the seeded names run in the opposite order.
+    const hidden = { matchDisplayName: false };
+    const matching = ids(yield* candidates.search('Projects Human', hidden));
+    expect(ids(yield* candidates.search('no such person', hidden))).toEqual(matching);
+    expect(matching).toHaveLength(50);
+    expect(matching).toEqual(matching.toSorted());
+    expect(ids(yield* candidates.search('', named))).not.toEqual(matching);
     expect(yield* candidates.find(serviceId)).toBeUndefined();
     expect(yield* candidates.find(inactiveId)).toBeUndefined();
     expect(yield* candidates.find(foreignId)).toBeUndefined();
@@ -151,6 +164,7 @@ const humanCandidates = () =>
     });
     yield* Effect.gen(function* assertHumanCandidates() {
       yield* admin`insert into core.principals (principal_id,tenant_id,kind,display_name,status) values (${humanId},${tenantId},'human','Projects Human','active'),(${serviceId},${tenantId},'service','Projects Service','active'),(${inactiveId},${tenantId},'human','Projects Inactive','disabled'),(${foreignId},${otherTenant},'human','Projects Foreign','active')`;
+      yield* admin`insert into core.principals (principal_id,tenant_id,kind,display_name,status) select ('20000000-0000-4000-8000-0000031700' || lpad(n::text, 2, '0'))::uuid, ${tenantId}, 'human', 'Candidate ' || lpad((99 - n)::text, 2, '0'), 'active' from generate_series(1, 60) as n`;
       yield* database.transaction((transaction) =>
         checkHumanCandidates(transaction, { foreignId, humanId, inactiveId, serviceId, tenantId }),
       );
