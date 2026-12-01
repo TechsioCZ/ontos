@@ -1,20 +1,25 @@
 # D24 downstream handoff
 
-The route list is that of `79fbccddd9`; test revisions are those of the
+The route list is that of `e720fbbfc2`; test revisions are those of the
 [acceptance evidence](acceptance.md). Development input only: no route is accepted, deployed or ready
 for production exposure.
 
 ## Published routes
 
-The record of method, path, actor, Channel, permission, owner operations, fields and public errors is
-the [route inventory](../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts).
-It holds `GET /storefront/v1/context`, the anonymous `GET /storefront/v1/products` and
-`/products/{productId}` and `GET /storefront/v1/me`; for a signed-in Retail customer profile and saved
-address reads and changes, payment term reads, a payment term preference change that no Tenant can
-complete yet, and own Consent list and withdrawal (not run in this evidence); and for a signed-in B2B
-representative Counterparty profile, shared address book, access list, grant and revocation, and
-payment term reads. Mechanics: [Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md);
-decision: [ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md).
+The record of method, path, actor, Channel, permission, owner operations, request and response fields
+and public errors is the
+[route inventory](../../../packages/commerce-storefront-api-contracts/src/route-inventory.ts), with
+contract-checked
+[request, answer and error examples](../../../packages/commerce-storefront-api-contracts/examples/storefront-v1.json)
+for each route. It holds `GET /storefront/v1/context`, the anonymous `GET /storefront/v1/products` and
+`/products/{productId}` (availability on request) and `GET /storefront/v1/me`; for a signed-in Retail
+customer profile and saved address reads and changes, the payment term read and own Consent list and
+withdrawal; and for a signed-in B2B representative Counterparty profile, shared address book, access
+list, grant and revocation, and the payment term read. No payment term preference change is published.
+The [consumer reference](../../architecture/COMMERCE_STOREFRONT_API_CONSUMER.md) states the context
+and owners of each route, caching, diagnostic records, access, retention and limits. Mechanics:
+[Commerce Storefront API](../../architecture/COMMERCE_STOREFRONT_API.md); decision:
+[ADR-0033](../../../../docs/adr/0033-commerce-storefront-api-edge.md).
 [Route declarations](../../../verticals/commerce-storefront-api/api/ingress/channel-routes.ts) that
 are absent from the inventory are not mounted.
 
@@ -29,7 +34,9 @@ are absent from the inventory are not mounted.
   a presented session. Sign-in and sign-out go to the Commerce Portal Auth realm, not the edge.
 - Browse Products without any customer session
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)): `B2C`
-  only, `locale` required, no price, availability or content. The list states no total. `limit` is
+  only, `locale` required, no price or content; a detail answers availability when asked
+  ([design](../../architecture/COMMERCE_STOREFRONT_API.md#availability-on-product-detail)), in
+  production as `INDETERMINATE`. The list states no total. `limit` is
   the most Products a page lists. A page may be short or empty and still carry `nextCursor` when the
   request's scan budget ended first, and a followed cursor may end with an empty page, so follow the
   cursor rather than counting items. A
@@ -63,10 +70,8 @@ are absent from the inventory are not mounted.
 | Staff policy beyond the whole shop     | Market, Storefront, `B2B` and subject or group audiences, `PURCHASE`, closed Boundaries, list reads, scheduling and a staff screen are not built; whole-shop `VISIBILITY` rules are published over HTTP | Assortment, referenced owners, PO |
 | Signed-in customer browsing            | Customer-specific visibility is undecided; public routes refuse a session                                                                                                                               | PO, Assortment                    |
 | Price, Guest Quotation                 | Pricing adoption, Purchasing Context and Guest evidence authority                                                                                                                                       | #895                              |
-| Availability                           | Protected owner read                                                                                                                                                                                    | #874                              |
+| Availability                           | Production Catalog selection meaning and Assortment `PURCHASE` eligibility, so the answer is `INDETERMINATE`                                                                                            | #874 and its owners               |
 | Content and media                      | Published owner contract is not consumed                                                                                                                                                                | #1460/#1462                       |
-| Consent                                | Published in `79fbccddd9`; its composed proof is not part of this evidence                                                                                                                              | Privacy, Customer Context, #332   |
-| Payment term preference                | The Retail Permission is not enabled, no owner operation grants a Retail entitlement, no Counterparty preference route                                                                                  | Customer Context, #332            |
 | Invitations                            | Lifecycle and real delivery                                                                                                                                                                             | #326, #1405                       |
 | Reconciliation completion              | `APPROVAL` and `CONNECTOR_CORRELATION` evidence                                                                                                                                                         | Their owners, #327                |
 | Production exposure of customer routes | #325, #327, #328, #332 (and #326 for invitations) accepted and closed per #253                                                                                                                          | Owner issues, PO                  |
@@ -107,9 +112,9 @@ and [Deployment](../../architecture/DEPLOYMENT.md). An operator must, before fir
    `commerce.assortment` active, and visibility rules with at least one `ALLOW`. Staff publish them
    ([runbook](../../../../docs/runbooks/commerce-storefront-client-credentials.md#staff-publish-and-revoke-visibility-rules));
    an existing Tenant must first adopt the new Catalog permissions into a Role.
-7. Provide request-rate limiting in front of the edge, verify the trusted proxy hop count, size
-   `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` for the number of edge instances, and replace
-   placeholder limits with measured values.
+7. Limit requests without a valid token at the ingress, verify the trusted proxy hop count, size
+   `ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT` and `ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT` for the
+   number of edge instances, and replace placeholder limits with measured values.
 
 Behaviour change to announce: every Commerce-namespace gateway context now requires the session
 credential. No production caller was found in this repository.
@@ -124,10 +129,11 @@ Stated without reproduction detail; the repository is public.
   change visibility policy of any Tenant outside the policy Actions' controls
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#residual-database-risk-of-the-policy-routines)).
   The repository is public.
-- The edge enforces no request rate, only a limit of requests one client has in flight on one
-  instance (default 32, not measured); token endpoint counters are per instance. One anonymous Product
-  list request may cost up to 44 Catalog reads and 4 Assortment listings, each listing with
-  Assortment's own owner reads. Size any front limiter from these figures.
+- The request rate and in-flight limits count per client and per edge instance, are not measured and
+  do not count requests without a valid token; token endpoint counters are per instance. All visitors
+  of a storefront share its allowance. One anonymous Product list request may cost up to 44 Catalog
+  reads and 4 Assortment listings, each listing with Assortment's own owner reads. Size any front
+  limiter from these figures.
 - The anonymous Product list can still disclose a bound on how many candidates were not listed, and
   its response time varies with them
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)).
@@ -136,14 +142,14 @@ Stated without reproduction detail; the repository is public.
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#module-state-gate)). A suspended
   application still obtains tokens, which the edge refuses.
 - Later owner-to-owner hops recheck the credential only.
-- Redaction was checked locally on the published routes only; there are no diagnostic access or
-  retention rules, and no metrics export or rate view.
+- Redaction was checked locally on the published routes only. No retention rule or diagnostic access
+  Permission exists, and there is no metrics export or rate view. The platform request log writes URL
+  paths with profile and Counterparty identifiers.
 - A refused or failed change is found in the owner's log; Core's invocation stays open without an
   outcome. An owner Read is found by the owner's log record; Core's read evidence carries no
   correlation id.
-- Owners, Core and Shell log the cause of an unexpected failure
-  ([errors](../../architecture/ERRORS.md)). Values bound to a failed database query are kept out of it;
-  any other message it carries is printed as written.
+- On storefront paths an unexpected failure is logged without what it states
+  ([errors](../../architecture/ERRORS.md)); the process-wide redaction is the product owner's choice.
 - A JSON body is read only after authentication, up to the route limit. Nothing bounds how slowly a
   client sends it except the server's own timeout.
 - The operator command for Storefront Client workload bindings was not run in this evidence.
@@ -215,5 +221,3 @@ Observed on 1 December 2026:
 24. An idle-expired session is reported as invalid, not expired. Is `CUSTOMER_SESSION_EXPIRED`
     required for it? The portal realm would have to keep evidence of removed sessions, with retention
     under #509.
-25. #1426 forbids sensitive data in exception capture, while unexpected defects are logged with their
-    full cause. Which sanitizing rule should apply?
