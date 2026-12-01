@@ -8,7 +8,8 @@
     "./configuration": "./src/configuration.ts",
     "./provider-reference": "./src/provider-reference.ts",
     "./resend-callback": "./src/resend-callback.ts",
-    "./transport": "./src/transport.ts"
+    "./transport": "./src/transport.ts",
+    "./webhook-routes": "./src/webhook-routes.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

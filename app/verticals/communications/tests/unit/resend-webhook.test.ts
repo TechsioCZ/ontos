@@ -220,6 +220,20 @@ describe('one handover identity per content, and a truthful answer (#1655)', () 
     }),
   );
 
+  it.effect('a refusal Core keeps for the principal is not acknowledged and is said apart from a retryable one', () =>
+    Effect.gen(function* refusedForPrincipal() {
+      const ingest = ingestDouble(() =>
+        Effect.fail(new ProviderEvidenceNotTakenOver({ refusedForPrincipal: true, step: 'INGEST' })),
+      );
+      const request = yield* deliveryTo(route, delivered);
+      const sink = diagnostics();
+      expect(yield* sink.capture(answerOf([route], request, ingest))).toBe('ProviderEvidenceNotTakenOver');
+      const logged = sink.logs.join('\n');
+      expect(logged).toContain('PROVIDER_EVIDENCE_REFUSED_FOR_PRINCIPAL');
+      expect(logged).toContain(ingest.handovers[0]?.observation.observationKey);
+    }),
+  );
+
   it.effect('no log, span or failure shows a secret, a key, a signature, an address or the body', () =>
     Effect.gen(function* redacted() {
       const ingest = ingestDouble(() => Effect.die(new Error(`boom ${route.ingestApiKey} delivered@resend.dev`)));

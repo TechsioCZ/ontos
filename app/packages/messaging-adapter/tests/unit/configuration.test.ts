@@ -27,16 +27,22 @@ const usable = (configuration: ProviderConfiguration) =>
 
 const { apiKey: _apiKey, ...withoutCredential } = senderA;
 
+const signingSecretOf = (accountRef: string) => {
+  const key = Buffer.from(`fictional-${accountRef}`).toString('base64');
+  return `whsec_${key}`;
+};
+
 const webhookOf = ({ accountRef, environment, tenantId }: typeof senderA | typeof senderB) => ({
   accountRef,
   environment,
   ingestApiKey: 'whsec_fictional_ingest',
   routeKey: `route-${accountRef}`,
-  signingSecrets: ['whsec_fictional_signing'],
+  // a signing secret of two accounts gives neither a route, so each account has its own
+  signingSecrets: [signingSecretOf(accountRef)],
   tenantId,
 });
 
-const SECRETS = [senderA.apiKey, senderB.apiKey, DIGEST_KEY, 'no-reply@', 'whsec_fictional'];
+const SECRETS = [senderA.apiKey, senderB.apiKey, DIGEST_KEY, 'no-reply@', 'whsec_'];
 const secretsIn = (text: string) => SECRETS.filter((secret) => text.includes(secret));
 
 describe('one approved sender of each Tenant (#1638)', () => {
@@ -289,9 +295,33 @@ describe('where webhook entries are configured too, every sender is one of them 
     }),
   );
 
+  it.effect('an entry the callback route would refuse is no entry for the sender either', () =>
+    Effect.gen(function* unusableRoute() {
+      const { ingestApiKey: _ingestApiKey, ...withoutIngestKey } = webhookOf(senderA);
+      const cases = [
+        [withoutIngestKey, webhookOf(senderB)],
+        [{ ...webhookOf(senderA), signingSecrets: ['whsec_not base64'] }, webhookOf(senderB)],
+        [{ ...webhookOf(senderA), unknown: true }, webhookOf(senderB)],
+      ];
+      for (const webhooks of cases) {
+        const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
+        expect(usable(configuration)).toStrictEqual([TENANT_B]);
+        expect(logged).toContain('PROVIDER_WEBHOOK_UNUSABLE');
+        expect(logged).toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
+        expect(secretsIn(logged)).toStrictEqual([]);
+      }
+    }),
+  );
+
   it.effect('further entries, of an account used before, are allowed', () =>
     Effect.gen(function* historical() {
-      const webhooks = [webhookOf(senderA), webhookOf(senderB), { ...webhookOf(senderA), accountRef: 'account-old' }];
+      const former = {
+        ...webhookOf(senderA),
+        accountRef: 'account-old',
+        routeKey: 'route-account-old',
+        signingSecrets: [signingSecretOf('account-old')],
+      };
+      const webhooks = [webhookOf(senderA), webhookOf(senderB), former];
       const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: json(webhooks) }));
       expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
       expect(logged).toBe('');

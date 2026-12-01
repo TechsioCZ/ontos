@@ -1,8 +1,5 @@
-import {
-  CONTENT_DIGEST_KEY_VARIABLE,
-  PROVIDER_SENDERS_VARIABLE,
-  PROVIDER_WEBHOOKS_VARIABLE,
-} from '@app/messaging-adapter/configuration';
+import { CONTENT_DIGEST_KEY_VARIABLE, PROVIDER_SENDERS_VARIABLE } from '@app/messaging-adapter/configuration';
+import { PROVIDER_WEBHOOKS_VARIABLE } from '@app/messaging-adapter/webhook-routes';
 import { Effect, Layer, Logger, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientResponse } from 'effect/http';
@@ -78,7 +75,14 @@ describe('the handoff port composed from the deployment variables (#1638)', () =
       {
         ...CONFIGURED,
         [PROVIDER_WEBHOOKS_VARIABLE]: encodeJson([
-          { accountRef: SENDER.accountRef, environment: SENDER.environment, tenantId: SENDER.tenantId },
+          {
+            accountRef: SENDER.accountRef,
+            environment: SENDER.environment,
+            ingestApiKey: 'fictional-ingest-key',
+            routeKey: 'route-a',
+            signingSecrets: [`whsec_${Buffer.from('fictional-signing-key').toString('base64')}`],
+            tenantId: SENDER.tenantId,
+          },
         ]),
       },
       'resend:account-a:production',

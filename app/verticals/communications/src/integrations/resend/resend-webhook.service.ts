@@ -2,12 +2,12 @@ import { ProviderObservationInputSchema } from '@app/communications-contracts/me
 import type { ProviderObservationInput } from '@app/communications-contracts/message-handoff';
 import { readResendCallback, verifyResendCallback } from '@app/messaging-adapter/resend-callback';
 import type { ResendCallbackHeaders } from '@app/messaging-adapter/resend-callback';
+import type { ResendWebhookRoute } from '@app/messaging-adapter/webhook-routes';
 import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
 
 import { deterministicUuid } from '../../domain/intake/identity.ts';
 import { ProviderEvidenceIngest, ProviderEvidenceNotTakenOver } from './resend-evidence-ingest.ts';
 import { resendWebhookRouteOf } from './resend-webhook-routes.ts';
-import type { ResendWebhookRoute } from './resend-webhook-routes.ts';
 
 /**
  * What Communications does with one Resend callback (#1651, #1652, #1653, #1655): route, verify, read, hand over,
@@ -54,15 +54,21 @@ const handOver = Effect.fnUntraced(function* handOver(
 ) {
   const ingest = yield* ProviderEvidenceIngest;
   const idempotencyKey = yield* invocationKeyOf(observation);
-  const receipt = yield* ingest
-    .ingest(observation, { apiKey: ingestApiKey, idempotencyKey })
-    .pipe(
-      Effect.tapError(({ failure, step }) =>
-        Effect.logError('PROVIDER_EVIDENCE_NOT_TAKEN_OVER').pipe(
-          Effect.annotateLogs({ attemptId: observation.attemptId, failure: failure ?? step, routeKey, step }),
-        ),
+  const receipt = yield* ingest.ingest(observation, { apiKey: ingestApiKey, idempotencyKey }).pipe(
+    Effect.tapError(({ failure, refusedForPrincipal, step }) =>
+      Effect.logError(
+        refusedForPrincipal === true ? 'PROVIDER_EVIDENCE_REFUSED_FOR_PRINCIPAL' : 'PROVIDER_EVIDENCE_NOT_TAKEN_OVER',
+      ).pipe(
+        Effect.annotateLogs({
+          attemptId: observation.attemptId,
+          failure: failure ?? step,
+          observationKey: observation.observationKey,
+          routeKey,
+          step,
+        }),
       ),
-    );
+    ),
+  );
   // a committed refusal is acknowledged, so it is said here: nothing else would show that the evidence was not applied
   if (receipt.kind === 'INGESTED' && receipt.outcome !== 'RECORDED' && receipt.outcome !== 'DUPLICATE') {
     yield* Effect.logWarning('PROVIDER_EVIDENCE_NOT_RECORDED').pipe(

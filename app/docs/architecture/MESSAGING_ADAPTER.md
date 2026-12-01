@@ -340,7 +340,8 @@ are not read.
 - `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY`: `{ref, key}`, the key at least 32 characters
   ([RFC 2104](https://www.rfc-editor.org/rfc/rfc2104#section-3): not shorter than the hash output).
 - `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS`: where set, even to nothing, every sender's `(tenantId,
-  accountRef, environment)` must be one of its entries; further entries are allowed.
+  accountRef, environment)` must be one of its usable entries, read exactly as the callback side reads
+  routes ([below](#provider-callbacks-1651-1652-1653-1655)); further entries are allowed.
 
 Two Tenants may use one `accountRef` only when both entries say `sharedAccount: true` and name the same
 environment. One API key under two account references is refused.
@@ -504,9 +505,15 @@ Resend's own [retry and replay](https://resend.com/docs/webhooks/retries-and-rep
 store, and evidence is lost if Resend gives up before the owner takes it.
 
 Core keeps a refused invocation. When the owner refuses the Action for permission (an unbound
-integration principal), that content stays refused for that principal even after it is bound; bind the
-workload before the endpoint is registered. Evidence refused that way is taken over only under another
-integration principal.
+integration principal), that content stays refused for that principal even after it is bound. This
+applies to every callback that arrives while the binding is missing.
+
+- Before the endpoint is registered at Resend, prove that the route's `ingestApiKey` belongs to a
+  principal with the workload binding of that Tenant.
+- `PROVIDER_EVIDENCE_REFUSED_FOR_PRINCIPAL` names the attempt, route and observation key of evidence
+  refused that way. To recover it, create another integration principal, bind it, put its API key in
+  the route, and replay the events at Resend while Resend still offers the replay. Otherwise the
+  evidence is lost, including a permanent bounce that would block the address.
 
 ### Provider block of an endpoint (#1655)
 

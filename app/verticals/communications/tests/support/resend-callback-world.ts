@@ -1,6 +1,6 @@
+import { PROVIDER_WEBHOOKS_VARIABLE } from '@app/messaging-adapter/webhook-routes';
 import { randomBytes, randomUUID, webcrypto } from 'node:crypto';
 
-import { PROVIDER_WEBHOOKS_VARIABLE } from '@app/messaging-adapter/configuration';
 import { ConfigProvider, DateTime, Effect, Schema } from 'effect';
 
 /**

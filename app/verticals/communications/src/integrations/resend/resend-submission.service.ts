@@ -2,11 +2,11 @@
 import {
   CONTENT_DIGEST_KEY_VARIABLE,
   PROVIDER_SENDERS_VARIABLE,
-  PROVIDER_WEBHOOKS_VARIABLE,
   resolveProviderConfiguration,
 } from '@app/messaging-adapter/configuration';
 import type { ProviderVariables } from '@app/messaging-adapter/configuration';
 import { makeMessagingTransport } from '@app/messaging-adapter/transport';
+import { PROVIDER_WEBHOOKS_VARIABLE } from '@app/messaging-adapter/webhook-routes';
 import { Config, ConfigProvider, Effect, Layer, Option } from 'effect';
 import type { Redacted } from 'effect';
 

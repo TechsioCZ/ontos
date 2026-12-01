@@ -472,9 +472,11 @@ describe('a callback of a real submission reaches the history through the protec
         const route = { ...context.route, ingestApiKey: apiKey };
         const delivered = sent.event({ type: 'email.delivered' });
 
-        expect(yield* context.deliver([route], yield* sent.request(delivered))).toBe(
+        const sink = diagnostics();
+        expect(yield* sink.capture(context.deliver([route], yield* sent.request(delivered)))).toBe(
           'ProviderEvidenceNotTakenOver:INGEST',
         );
+        expect(sink.logs.join('\n')).toContain('PROVIDER_EVIDENCE_REFUSED_FOR_PRINCIPAL');
         expect(
           yield* context.deliver([{ ...route, ingestApiKey: 'unknown-key' }], yield* sent.request(delivered)),
         ).toBe('ProviderEvidenceNotTakenOver:ASSERTION');

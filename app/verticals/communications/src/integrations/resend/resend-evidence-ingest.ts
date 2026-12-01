@@ -36,6 +36,11 @@ const notTakenOverFields = {
   step: Schema.Literals(['CONFIGURATION', 'COMPOSITION', 'ASSERTION', 'INGEST', 'DEFECT']),
   /** The failure's own tag, never its message or values. */
   failure: Schema.optionalKey(Schema.String),
+  /**
+   * Core refused the integration principal permission and keeps that refusal for this content: the provider's retry
+   * under the same principal can never succeed, so a person has to act (see the adapter runbook).
+   */
+  refusedForPrincipal: Schema.optionalKey(Schema.Literal(true)),
 };
 const notTakenOverContract = Schema.TaggedStruct('ProviderEvidenceNotTakenOver', notTakenOverFields);
 
@@ -108,6 +113,17 @@ export const ProviderEvidenceIngestLive = Layer.effect(
             Match.value(error).pipe(
               Match.tag('IngestProviderObservationActionAlreadyCommittedProblem', () =>
                 Effect.succeed<ProviderEvidenceReceipt>({ kind: 'ALREADY_COMMITTED' }),
+              ),
+              Match.tag('IngestProviderObservationActionForbiddenProblem', (problem) =>
+                Effect.fail(
+                  problem.code === 'action_permission_denied'
+                    ? new ProviderEvidenceNotTakenOver({
+                        failure: problem._tag,
+                        refusedForPrincipal: true,
+                        step: 'INGEST',
+                      })
+                    : notTakenOver('INGEST')(problem),
+                ),
               ),
               Match.orElse((other) => Effect.fail(notTakenOver('INGEST')(other))),
             ),

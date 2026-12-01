@@ -4,6 +4,9 @@ import { parseResendEmailDeliveryConfig } from '@app/email-delivery/resend';
 import type { ResendEmailDeliveryConfigValue } from '@app/email-delivery/resend';
 import { Effect, Option, Redacted, Schema } from 'effect';
 
+import { PROVIDER_WEBHOOKS_VARIABLE, resendWebhookRoutesIn } from './webhook-routes.ts';
+import type { ResendWebhookRoute } from './webhook-routes.ts';
+
 /**
  * The deployment's provider configuration (#1638): which provider account, environment, endpoint, credential and sender a
  * Tenant's messages are submitted with. It comes from the deployment's own variables alone; nothing of a request, a
@@ -15,8 +18,6 @@ import { Effect, Option, Redacted, Schema } from 'effect';
 
 export const PROVIDER_SENDERS_VARIABLE = 'ONTOS_COMMUNICATIONS_PROVIDER_SENDERS';
 export const CONTENT_DIGEST_KEY_VARIABLE = 'ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY';
-/** The inbound side's variable; only its account entries are read here, for the cross-check. */
-export const PROVIDER_WEBHOOKS_VARIABLE = 'ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS';
 
 /** The three variables as their protected text; only an unset one is absent, an empty one is present. */
 export interface ProviderVariables {
@@ -54,13 +55,6 @@ const DigestKeyEntrySchema = Schema.Struct({
   ref: DigestKeyRefSchema,
 });
 
-const WebhookAccountSchema = Schema.Struct({
-  accountRef: AccountRefSchema,
-  environment: EnvironmentSchema,
-  tenantId: ObservationTenantIdSchema,
-});
-type WebhookAccount = typeof WebhookAccountSchema.Type;
-
 /** The key under which the content digest of a binding is made, and its name. */
 export interface ContentDigestKey {
   readonly key: Redacted.Redacted;
@@ -86,14 +80,10 @@ export type ProviderConfiguration =
 const report = (code: string, variable: string) => Effect.logError(code).pipe(Effect.annotateLogs({ variable }));
 
 /** The variable's JSON as the schema reads it, or none: the parse failure names values, so it goes nowhere. */
-const read = <S extends Schema.Top & { readonly DecodingServices: never }>(
-  schema: S,
-  variable: Redacted.Redacted,
-  onExcessProperty: 'error' | 'ignore',
-) =>
-  Schema.decodeUnknownEffect(Schema.fromJsonString(schema), { onExcessProperty })(Redacted.value(variable)).pipe(
-    Effect.option,
-  );
+const read = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S, variable: Redacted.Redacted) =>
+  Schema.decodeUnknownEffect(Schema.fromJsonString(schema), { onExcessProperty: 'error' })(
+    Redacted.value(variable),
+  ).pipe(Effect.option);
 
 /** The one name of a provider account in an environment, used for a submission and for what a later callback proves. */
 export const providerKeyOf = (accountRef: string, environment: string) =>
@@ -149,7 +139,7 @@ const deliveryOf = ({ apiKey, endpoint, from }: SenderEntry) => {
   ).pipe(Effect.option);
 };
 
-const accountOf = ({ accountRef, environment, ...entry }: SenderEntry | WebhookAccount) =>
+const accountOf = ({ accountRef, environment, ...entry }: SenderEntry | ResendWebhookRoute) =>
   [tenantOf(entry), accountRef, environment].join('\n');
 
 const senderOf = Effect.fnUntraced(function* sender(
@@ -181,32 +171,27 @@ const senderOf = Effect.fnUntraced(function* sender(
 const digestKeyOf = Effect.fnUntraced(function* digestKey(
   variable: Redacted.Redacted | undefined,
 ): Effect.fn.Return<Option.Option<ContentDigestKey>> {
-  const entry = variable === undefined ? Option.none() : yield* read(DigestKeyEntrySchema, variable, 'error');
+  const entry = variable === undefined ? Option.none() : yield* read(DigestKeyEntrySchema, variable);
   if (Option.isNone(entry)) {
     yield* report('CONTENT_DIGEST_KEY_UNUSABLE', CONTENT_DIGEST_KEY_VARIABLE);
   }
   return entry;
 });
 
-/** The configured webhook accounts; none when the variable is unset, and an empty set when it cannot be read. */
+/** The accounts a usable callback route names; none when the variable is unset, an empty set when it gives no route. */
 const webhookAccountsOf = Effect.fnUntraced(function* webhookAccounts(variable: Redacted.Redacted | undefined) {
   if (variable === undefined) {
     return Option.none<ReadonlySet<string>>();
   }
-  const entries = yield* read(Schema.Array(WebhookAccountSchema), variable, 'ignore');
-  if (Option.isNone(entries)) {
-    yield* report('PROVIDER_WEBHOOKS_UNREADABLE', PROVIDER_WEBHOOKS_VARIABLE);
-  }
-  return Option.some<ReadonlySet<string>>(
-    new Set(Option.getOrElse(entries, (): readonly WebhookAccount[] => []).map(accountOf)),
-  );
+  const routes = yield* resendWebhookRoutesIn(variable);
+  return Option.some<ReadonlySet<string>>(new Set(routes.map(accountOf)));
 });
 
 const sendersOf = Effect.fnUntraced(function* senders(
   senderVariable: Redacted.Redacted,
   { digestKey: digestVariable, webhooks }: ProviderVariables,
 ) {
-  const entries = yield* read(Schema.Array(SenderEntrySchema), senderVariable, 'error');
+  const entries = yield* read(Schema.Array(SenderEntrySchema), senderVariable);
   if (Option.isNone(entries)) {
     yield* report('PROVIDER_SENDERS_UNREADABLE', PROVIDER_SENDERS_VARIABLE);
   }

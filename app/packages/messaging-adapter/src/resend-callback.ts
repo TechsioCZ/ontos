@@ -8,11 +8,13 @@ import type { ProviderObservationInput } from '@app/communications-contracts/mes
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
-import { DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
+import { DateTime, Duration, Effect, Match, Option, Result, Schema } from 'effect';
+import type { Redacted } from 'effect';
 import { Base64 } from 'effect/encoding';
 
 import { providerKeyOf } from './configuration.ts';
 import { providerReferenceOf } from './provider-reference.ts';
+import { signingKeyOf } from './signing-secret.ts';
 
 /**
  * The inbound half of the Messaging Adapter (#1598): it proves that a Resend webhook request is the one Resend signed
@@ -33,7 +35,6 @@ export const RESEND_CALLBACK_MAXIMUM_BYTES = 65_536;
  */
 const TIMESTAMP_TOLERANCE = Duration.minutes(5);
 
-const SECRET_PREFIX = 'whsec_';
 const SIGNATURE_VERSION = 'v1';
 const TIMESTAMP_PATTERN = /^\d{1,15}$/u;
 
@@ -88,18 +89,6 @@ export interface VerifiedResendCallback {
   readonly eventId: string;
   readonly rawBody: Uint8Array;
 }
-
-/** The HMAC key of a signing secret (`whsec_<base64>`), or none for a value that is no such secret. */
-const signingKeyOf = (secret: Redacted.Redacted): readonly Uint8Array[] => {
-  const value = Redacted.value(secret);
-  if (!value.startsWith(SECRET_PREFIX)) {
-    return [];
-  }
-  const decoded = Base64.decode(value.slice(SECRET_PREFIX.length));
-  return Result.isSuccess(decoded) && decoded.success.length > 0 ? [decoded.success] : [];
-};
-
-export const isResendSigningSecret = (secret: Redacted.Redacted): boolean => signingKeyOf(secret).length > 0;
 
 /** Compares every byte and never stops at the first difference, so the time taken says nothing about it. */
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean => {
