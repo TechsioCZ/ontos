@@ -342,7 +342,8 @@ const post = Effect.fnUntraced(function* post(
   token: string,
   path: string,
   body: RequestBody,
-  idempotent: boolean,
+  /** `true` sends a fresh Idempotency-Key, a string sends exactly that one, `false` sends none. */
+  idempotent: boolean | string,
 ) {
   const correlationId = `communications-production-http-${randomUUID()}`;
   const headers = new Headers({
@@ -351,8 +352,8 @@ const post = Effect.fnUntraced(function* post(
     origin: ORIGIN,
     'x-correlation-id': correlationId,
   });
-  if (idempotent) {
-    headers.set('idempotency-key', randomUUID());
+  if (idempotent !== false) {
+    headers.set('idempotency-key', idempotent === true ? randomUUID() : idempotent);
   }
   const response = yield* Effect.promise(() =>
     runtime.handler(new Request(`${ORIGIN}${path}`, { body: JSON.stringify(body), headers, method: 'POST' })),
@@ -1957,6 +1958,7 @@ const submitHarness = Effect.fnUntraced(function* submitHarness() {
   return {
     authBehavior,
     authPeer,
+    core,
     foreign,
     foreignWorker,
     gateway,
@@ -2086,6 +2088,76 @@ describe('submit-communication-request over real HTTP, the registered workload g
           );
           expect(asks).toHaveLength(2);
           expect(asks.every(({ authorization }) => authorization === 'Bearer fictional-auth-owner-token')).toBe(true);
+        }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
+      ),
+  );
+
+  /**
+   * [#1679] "Same identity, other purpose". The purpose is part of the REQUEST identity (D21 I-02), so what refuses it is
+   * Core's invocation ledger: the source worker sends the request's own idempotency key as the Idempotency-Key, and Core keys
+   * an invocation by (Tenant, Action, principal, that key) and refuses another body under it. That is the whole of the
+   * protection, and the two controls show its limit: under another header key, or from another principal, the same
+   * occurrence with another purpose IS a new request and may become another message.
+   */
+  it.live(
+    '[#1679] the same Idempotency-Key with another purpose is refused by Core and stores nothing; another key or principal is a new request',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* otherPurpose() {
+          const harness = yield* submitHarness();
+          const { gateway, requestOf, revision, runtime, sourceBuildMarker, stored, tenant, worker } = harness;
+          const request = yield* requestOf(tenant.tenantId);
+          const otherUse = { ...request, purpose: `${SOURCE_MODULE}.portal-auth.reset-password` };
+          const sendAs = Effect.fnUntraced(function* sendAs(seed: typeof worker, body: typeof request, key: string) {
+            const token = yield* workloadAssertionFor({
+              compositionRevision: revision,
+              gateway,
+              seed,
+              sourceBuildMarker,
+              sourceModule: SOURCE_MODULE,
+              tenantId: tenant.tenantId,
+              workloadKey: REQUEST_SOURCE,
+            });
+            return yield* post(runtime, token, SUBMIT_PATH, body, key);
+          });
+          const database = yield* makeRuntimeDatabase().pipe(Effect.provide(nativeServices));
+          /** Everything of the Tenant a second request would leave behind, in Communications' rows and Core's outbox. */
+          const written = database
+            .everyRowOf(tenant.tenantId, { schemas: ['communications'], tables: ['core.outbox_messages'] })
+            .pipe(
+              // every HTTP call redeems its own assertion, whatever it is answered
+              Effect.map((tables) =>
+                tables.filter(({ table }) => table !== 'communications.gateway_assertion_redemptions'),
+              ),
+              Effect.provide(nativeServices),
+            );
+
+          const first = yield* sendAs(worker, request, request.idempotency.key);
+          expect(first.status, JSON.stringify(first.body)).toBe(200);
+          const afterFirst = yield* written;
+          const afterFirstOwner = (yield* stored).tenant;
+          expect([afterFirstOwner.requests.length, afterFirstOwner.intents.length]).toEqual([1, 1]);
+
+          const refused = yield* sendAs(worker, otherUse, request.idempotency.key);
+          expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+          expect(refused.body).toMatchObject({ code: 'action_request_hash_conflict' });
+          expect(yield* written).toEqual(afterFirst);
+
+          // the limit, first control: the same worker under another header key
+          const otherKey = yield* sendAs(worker, otherUse, `${request.idempotency.key}.again`);
+          expect(otherKey.status, JSON.stringify(otherKey.body)).toBe(200);
+          expect(otherKey.body).toMatchObject({ outcome: 'DECIDED', replayed: false });
+          expect((yield* stored).tenant.requests).toHaveLength(2);
+
+          // second control: another registered principal under the very same header key, with a third purpose
+          const another = yield* seedSourceWorkerDelivery(harness.core, tenant.tenantId, { bound: true });
+          const otherPrincipal = yield* sendAs(
+            another,
+            { ...request, purpose: `${SOURCE_MODULE}.portal-auth.otp` },
+            request.idempotency.key,
+          );
+          expect(otherPrincipal.status, JSON.stringify(otherPrincipal.body)).toBe(200);
+          expect((yield* stored).tenant.requests).toHaveLength(3);
         }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
       ),
   );
