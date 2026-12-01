@@ -368,6 +368,20 @@ it.effect(
       }
     }),
 );
+it('the native discriminator cannot bypass the evidence union tenant and exclusive-time validation', () => {
+  const decision = Schema.decodeUnknownSync(SourceProcessingEligibilityResponseSchema.members[1])(
+    nativeOrganizationDecision(),
+  );
+  for (const evidence of [
+    { ...decision.evidence, validUntil: decision.evaluatedAt },
+    {
+      ...decision.evidence,
+      partyRef: { ...partyRef, tenantId: '10000000-0000-4000-8000-000000000099' },
+    },
+  ]) {
+    expect(Schema.is(SourceProcessingEligibilityResponseSchema)({ ...decision, evidence })).toBe(false);
+  }
+});
 it('native organization authority cannot be widened to contact or personal-name fields', () => {
   const decision = nativeOrganizationDecision();
   for (const field of ['EMAIL', 'PHONE', 'PERSON_NAME']) {

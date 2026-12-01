@@ -9,6 +9,7 @@ import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing
 import { TestClock } from 'effect/testing';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
+import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -108,7 +109,7 @@ it.effect(
           expect('consent' in result.evidence).toBe(false);
         }
       }
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
 it.effect('fails closed on expired, paused or protected source-wide source sync authority', () =>
@@ -132,7 +133,7 @@ it.effect('fails closed on expired, paused or protected source-wide source sync 
       outcome: 'DENIED',
       reason: 'PROTECTED_MATERIAL',
     });
-  }),
+  }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
 it('cannot enroll another tenant, company, issuer or data-use declaration', () => {
@@ -175,6 +176,7 @@ it.effect('leaves ordinary exact-context authorization closed when no sourceSync
   const { sourceSync: _demo, ...ordinary } = services();
   return evaluateSourceProcessingEligibility(request, scope, ordinary, at).pipe(
     Effect.map((result) => expect(result.outcome).toBe('DENIED')),
+    Effect.provide(NodeCrypto.layer),
   );
 });
 
@@ -200,7 +202,7 @@ it.effect('authorizes only the enrolled Party business-name export as distinct s
     expect(
       sourceSyncProcessingPolicyMatches(policy, { ...exportRequest, operation: 'ORGANIZATION_BUSINESS_UPDATE' }, scope),
     ).toBe(false);
-  }),
+  }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
 const matches = (

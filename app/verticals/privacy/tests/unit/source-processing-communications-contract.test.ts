@@ -1,5 +1,6 @@
 import { trustVerifiedGatewayPrincipalContext, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
+import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -227,7 +228,7 @@ describe('#1396 the caller is bound to the consumer it claims, in both direction
             reason: 'AUTHORITY_NOT_CURRENT',
           });
         }
-      }),
+      }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('refuses the Communications module for a context that belongs to another consumer', () =>
@@ -238,6 +239,6 @@ describe('#1396 the caller is bound to the consumer it claims, in both direction
         outcome: 'DENIED',
         reason: 'AUTHORITY_NOT_CURRENT',
       });
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 });

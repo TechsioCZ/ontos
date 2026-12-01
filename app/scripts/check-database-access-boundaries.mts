@@ -1901,11 +1901,33 @@ const scopedExecutorContexts = (program: Program, executorNames: ReadonlySet<str
   return contexts;
 };
 
+const privateExecutorInput = (
+  annotation: TSTypeAnnotation | null | undefined,
+  executorNames: ReadonlySet<string>,
+): boolean => {
+  const type = annotation?.typeAnnotation;
+  if (type?.type !== 'TSTypeReference' || type.typeName.type !== 'Identifier') {
+    return false;
+  }
+  if (executorNames.has(type.typeName.name)) {
+    return true;
+  }
+  const typeArguments = type.typeArguments?.params;
+  const executor = typeArguments?.[0];
+  // A narrowed executor still carries database capability. Track it through the same
+  // escape proof as the full executor; Pick is not an exemption for exposed services.
+  return (
+    type.typeName.name === 'Pick' &&
+    typeArguments?.length === 2 &&
+    executor?.type === 'TSTypeReference' &&
+    executor.typeName.type === 'Identifier' &&
+    executorNames.has(executor.typeName.name)
+  );
+};
+
 const implementationExecutorParameters = (implementation: ImplementationFunction, executorNames: ReadonlySet<string>) =>
   implementation.params.filter(
-    (parameter) =>
-      parameter.type === 'Identifier' &&
-      [...executorNames].some((name) => typeReferenceNamed(parameter.typeAnnotation, name)),
+    (parameter) => parameter.type === 'Identifier' && privateExecutorInput(parameter.typeAnnotation, executorNames),
   );
 
 const implementationContextParameters = (

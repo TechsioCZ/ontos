@@ -21,6 +21,7 @@ interface VerificationRow {
   readonly group_description_constraint_count: number;
   readonly journal_count: number;
   readonly policy_count: number;
+  readonly profile_export_routine_count: number;
   readonly raw_runtime_privilege_count: number;
   readonly replay_infrastructure_safe: boolean;
   readonly routine_count: number;
@@ -118,9 +119,12 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'read_customer_payment_terms',
   'read_customer_price_group_assignment_receipt',
   'read_customer_profile',
+  'read_customer_profile_export_candidates',
+  'read_customer_profile_export_eligibility',
   'read_customer_profile_organization_business_facts',
   'read_customer_profile_organization_ico_facts',
   'read_customer_profile_source',
+  'read_customer_profile_source_associations',
   'read_customer_profile_source_page',
   'read_customer_profile_source_parties',
   'read_customer_source_route',
@@ -191,6 +195,13 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'write_demo_newsletter_choice',
   'write_portal_enrollment_storefront_origin',
   'write_retail_enrollment_registration',
+] as const;
+
+// Exact runtime contracts introduced by 20261130150000_customer-profile-export-page.
+const EXPECTED_PROFILE_EXPORT_ROUTINES = [
+  'read_customer_profile_export_candidates(uuid, uuid, jsonb)',
+  'read_customer_profile_export_eligibility(uuid, uuid, uuid, text)',
+  'read_customer_profile_source_associations(uuid, uuid, uuid, jsonb)',
 ] as const;
 
 const SECURITY_DEFINER_SEARCH_PATH = 'search_path=pg_catalog, commerce_customer_context, pg_temp';
@@ -453,12 +464,26 @@ const verify = Effect.gen(function* verifyCommerceCustomerContextSchema() {
                      and has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE')
                      and (not routine.prosecdef
                        or not ($2::text = any(coalesce(routine.proconfig, array[]::text[]))))) as unsafe_routines,
+                 (select count(*)::integer
+                    from pg_catalog.pg_proc as routine
+                    join pg_catalog.pg_namespace as namespace on namespace.oid = routine.pronamespace
+                   where namespace.nspname = $1
+                     and format('%s(%s)', routine.proname, pg_catalog.oidvectortypes(routine.proargtypes)) = any($3::text[])
+                     and has_function_privilege('ontos_runtime', routine.oid, 'EXECUTE')
+                     and routine.prosecdef
+                     and $2::text = any(coalesce(routine.proconfig, array[]::text[]))
+                     and 'row_security=on' = any(coalesce(routine.proconfig, array[]::text[]))
+                     and not exists (
+                       select 1
+                         from pg_catalog.aclexplode(coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner))) as privilege
+                        where privilege.grantee = 0 and privilege.privilege_type = 'EXECUTE'
+                     )) as profile_export_routine_count,
                  has_schema_privilege('ontos_runtime', $1, 'USAGE') as runtime_usage,
                  has_schema_privilege('ontos_runtime', $1, 'CREATE') as runtime_create,
                  runtime.rolsuper as runtime_super,
                  runtime.rolbypassrls as runtime_bypass_rls
                from pg_catalog.pg_roles as runtime where runtime.rolname = 'ontos_runtime'`,
-        [COMMERCE_CUSTOMER_CONTEXT_SCHEMA_NAME, SECURITY_DEFINER_SEARCH_PATH],
+        [COMMERCE_CUSTOMER_CONTEXT_SCHEMA_NAME, SECURITY_DEFINER_SEARCH_PATH, EXPECTED_PROFILE_EXPORT_ROUTINES],
       )
       .pipe(Effect.mapError((cause) => failure('Unable to verify owner database infrastructure', cause)));
     const [row] = result;
@@ -482,6 +507,7 @@ const verify = Effect.gen(function* verifyCommerceCustomerContextSchema() {
       row.routine_count !== EXPECTED_RUNTIME_ROUTINES.length,
       !sameStrings(row.runtime_routines, EXPECTED_RUNTIME_ROUTINES),
       row.unsafe_routine_count !== 0,
+      row.profile_export_routine_count !== EXPECTED_PROFILE_EXPORT_ROUTINES.length,
       !row.runtime_usage,
       row.runtime_create,
       row.runtime_super,
@@ -509,6 +535,7 @@ const verify = Effect.gen(function* verifyCommerceCustomerContextSchema() {
           `journal=${row.journal_count}/1, ` +
           `runtimeRoutines=${row.routine_count}/${EXPECTED_RUNTIME_ROUTINES.length}, ` +
           `missingRoutines=[${missingRoutines.join(',')}], unexpectedRoutines=[${unexpectedRoutines.join(',')}], ` +
+          `profileExportRoutines=${row.profile_export_routine_count}/${EXPECTED_PROFILE_EXPORT_ROUTINES.length}, ` +
           `unsafeRoutines=${row.unsafe_routine_count}[${row.unsafe_routines.join(',')}], runtimeUsage=${row.runtime_usage}, ` +
           `runtimeCreate=${row.runtime_create}, runtimeSuper=${row.runtime_super}, ` +
           `runtimeBypassRls=${row.runtime_bypass_rls}`,
