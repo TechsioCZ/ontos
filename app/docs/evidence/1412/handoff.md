@@ -136,14 +136,14 @@ Stated without reproduction detail; the repository is public.
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#module-state-gate)). A suspended
   application still obtains tokens, which the edge refuses.
 - Later owner-to-owner hops recheck the credential only.
-- Redaction was checked locally for the Retail address, profile and Product paths only; there are no
-  diagnostic access or retention rules.
+- Redaction was checked locally on the published routes only; there are no diagnostic access or
+  retention rules, and no metrics export or rate view.
 - A refused or failed change is found in the owner's log; Core's invocation stays open without an
-  outcome. Owner read evidence carries no correlation id, and a successful owner read leaves no owner
-  log line under it.
-- Unexpected defects are logged with their full cause
-  ([errors](../../architecture/ERRORS.md)). No composed test drives such a defect, so what that log
-  may hold is unproven.
+  outcome. An owner Read is found by the owner's log record; Core's read evidence carries no
+  correlation id.
+- Owners, Core and Shell log the cause of an unexpected failure
+  ([errors](../../architecture/ERRORS.md)). Values bound to a failed database query are kept out of it;
+  any other message it carries is printed as written.
 - A JSON body is read only after authentication, up to the route limit. Nothing bounds how slowly a
   client sends it except the server's own timeout.
 - The operator command for Storefront Client workload bindings was not run in this evidence.
