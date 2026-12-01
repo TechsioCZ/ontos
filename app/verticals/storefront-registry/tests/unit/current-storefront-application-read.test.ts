@@ -4,6 +4,10 @@ import {
   CurrentStorefrontApplicationRequestSchema,
   CurrentStorefrontApplicationResponseSchema,
 } from '@app/storefront-registry-contracts';
+import {
+  CurrentStorefrontApplicationApi,
+  currentStorefrontApplicationOperation,
+} from '@app/storefront-registry-contracts/current-storefront-application';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Option, Schema } from 'effect';
 import {
@@ -161,5 +165,17 @@ describe('Current Storefront Application governed owner read', () => {
       subject: 'identity',
       workloads: ['commerce.assortment.symmy-fixture-currentness'],
     });
+  });
+
+  it('publishes the operation reference of exactly this read for another module to call', () => {
+    const { entrypoint, schemaVersion } = currentStorefrontApplicationRead.descriptor;
+    const { path } = CurrentStorefrontApplicationApi.groups.currentStorefrontApplication.endpoints.execute;
+    expect(currentStorefrontApplicationOperation).toMatchObject({
+      kind: 'read',
+      provider: { entrypointKey: entrypoint.entrypointKey, moduleId: entrypoint.moduleKey, schemaVersion },
+      route: { path },
+    });
+    expect(currentStorefrontApplicationOperation.request).toBe(CurrentStorefrontApplicationRequestSchema);
+    expect(currentStorefrontApplicationOperation.response).toBe(CurrentStorefrontApplicationResponseSchema);
   });
 });
