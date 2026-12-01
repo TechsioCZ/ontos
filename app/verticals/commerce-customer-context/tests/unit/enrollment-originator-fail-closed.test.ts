@@ -117,6 +117,7 @@ const registryLive = CommerceEnrollmentOwnerEffectRegistryLive.pipe(
         baseUrl: 'https://core-identity.invalid',
       }),
       Layer.succeed(CommercePortalAuthAccountLookupService, {
+        emailRouteOfSubject: unreachable('emailRouteOfSubject'),
         existsByEmail: unreachable('existsByEmail'),
         existsByProviderSubject: unreachable('existsByProviderSubject'),
         subjectForOwnerInvocation: unreachable('subjectForOwnerInvocation'),
