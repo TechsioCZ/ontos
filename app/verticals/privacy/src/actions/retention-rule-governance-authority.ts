@@ -5,7 +5,8 @@ import type {
   RetentionRuleAuthorityResolution,
   AuthoritativePrivacyRetentionRuleVersion,
 } from '../../shared/domain/privacy-retention-rule.ts';
-import { PrivacyActionRejected } from './privacy-action-rejected.ts';
+import { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-repository.ts';
+import type { PrivacyActionRejected } from './privacy-action-rejected.ts';
 
 interface RetentionRuleGovernanceContext {
   readonly actionInvocationId: string;
@@ -42,11 +43,11 @@ export interface RetroactiveRetentionGovernanceApproval {
 export interface RetentionRuleGovernanceAuthorityService {
   readonly resolveRetroactiveApproval: (
     context: RetroactiveRetentionGovernanceContext,
-  ) => Effect.Effect<RetroactiveRetentionGovernanceApproval, PrivacyActionRejected>;
+  ) => Effect.Effect<RetroactiveRetentionGovernanceApproval, PrivacyActionRejected | PrivacyOperationPersistenceError>;
   /** Resolves the complete current rule; the public Action carries intent only. */
   readonly resolveRule: (
     context: RetentionRuleGovernanceContext,
-  ) => Effect.Effect<RetentionRuleAuthorityResolution, PrivacyActionRejected>;
+  ) => Effect.Effect<RetentionRuleAuthorityResolution, PrivacyActionRejected | PrivacyOperationPersistenceError>;
 }
 
 export class RetentionRuleGovernanceAuthority extends Context.Service<
@@ -57,15 +58,15 @@ export class RetentionRuleGovernanceAuthority extends Context.Service<
 export const retentionRuleGovernanceAuthorityUnavailable = Object.freeze({
   resolveRetroactiveApproval: () =>
     Effect.fail(
-      new PrivacyActionRejected({
-        code: 'privacy_action_rejected',
+      new PrivacyOperationPersistenceError({
+        code: 'privacy_operation_persistence_unavailable',
         reason: 'Authoritative retroactive Retention Rule governance is unavailable',
       }),
     ),
   resolveRule: () =>
     Effect.fail(
-      new PrivacyActionRejected({
-        code: 'privacy_action_rejected',
+      new PrivacyOperationPersistenceError({
+        code: 'privacy_operation_persistence_unavailable',
         reason: 'Authoritative Retention Rule governance is unavailable',
       }),
     ),

@@ -189,6 +189,8 @@ it.live(
         }
         const read = yield* post('/reads/processing-eligibility', yield* encode({ intendedScope }));
         expect(read.status).toBe(503);
+        // The Read's own problem, so an unrelated infrastructure 503 cannot pass.
+        expect(read.body).toContain('ProcessingEligibilityUnavailableProblem');
 
         const rows = yield* fixture
           .prepareOwner((transaction) => transaction.select().from(eligibilityEvidence), 'required')
@@ -204,7 +206,8 @@ it.live(
         expect(evidence.invocations.map(({ actionKey }) => actionKey)).toEqual([
           evaluateProcessingEligibilityAction.descriptor.actionKey,
         ]);
-        expect(evidence.invocations[0]?.status).not.toBe('succeeded');
+        // `received` stays executable under the same key; `rejected` would burn it.
+        expect(evidence.invocations[0]?.status).toBe('received');
         expect(evidence.events).toEqual([]);
         expect(evidence.outbox).toEqual([]);
       }),

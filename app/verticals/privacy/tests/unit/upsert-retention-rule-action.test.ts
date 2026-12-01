@@ -14,6 +14,7 @@ import {
 } from '../../src/actions/upsert-retention-rule.action.ts';
 import type { UpsertRetentionRuleServices } from '../../src/actions/upsert-retention-rule.action.ts';
 import { retentionRuleGovernanceAuthorityUnavailable } from '../../src/actions/retention-rule-governance-authority.ts';
+import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-repository.ts';
 import type { RetentionRuleGovernanceAuthorityService } from '../../src/actions/retention-rule-governance-authority.ts';
 import { PrivacyActionRejected } from '../../src/actions/privacy-operation-action-support.ts';
 
@@ -154,8 +155,9 @@ describe('upsert retention rule authority boundary', () => {
       const { context } = contextFor(retentionRuleGovernanceAuthorityUnavailable);
       const error = yield* Effect.flip(handleUpsertRetentionRule(request, context));
 
-      expect(Schema.is(PrivacyActionRejected)(error)).toBe(true);
-      expect(error.reason).toContain('unavailable');
+      // Nothing was evaluated, so this is unavailability (503), not a refusal of the rule.
+      expect(Schema.is(PrivacyOperationPersistenceError)(error)).toBe(true);
+      expect(error).toMatchObject({ code: 'privacy_operation_persistence_unavailable' });
     }),
   );
 
