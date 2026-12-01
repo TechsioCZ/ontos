@@ -23,6 +23,12 @@ import type {
 export const INVITATION_PROOF_SEAL_KEY = 'COMMERCE_INVITATION_PROOF_SEAL_KEY';
 /** The shortest secret accepted, the rule the Portal Auth realm secret already has. */
 const MINIMUM_SECRET_LENGTH = 32;
+/** A deployment reference nothing resolved, e.g. to a secret nobody created yet: its text is public, so it is no secret. */
+const UNRESOLVED_REFERENCE = /^\$\{[^}]*\}$/u;
+const isUsableSecret = (value: Redacted.Redacted) => {
+  const secret = Redacted.value(value).trim();
+  return secret.length >= MINIMUM_SECRET_LENGTH && !UNRESOLVED_REFERENCE.test(secret);
+};
 const FORMAT = 'v1';
 const IV_BYTES = 12;
 const KEY_SALT = 'commerce.customer-context.counterparty-invitation';
@@ -156,15 +162,15 @@ const makeCounterpartyInvitationProofSealer = Effect.fn('CounterpartyInvitationP
 const configuredSecret = Config.option(Config.Redacted(INVITATION_PROOF_SEAL_KEY));
 
 /**
- * The sealer of this deployment. An absent, unreadable or short secret composes the unavailable sealer: the host still
- * serves, and nothing that needs the seal succeeds.
+ * The sealer of this deployment. An absent, unreadable, short or unresolved secret composes the unavailable sealer: the
+ * host still serves, and nothing that needs the seal succeeds.
  */
 export const counterpartyInvitationProofSealerLive = Layer.effect(
   CounterpartyInvitationProofSealer,
   Effect.gen(function* makeConfiguredSealer() {
     const secret = yield* configuredSecret.pipe(
       Effect.orElseSucceed(() => Option.none<Redacted.Redacted>()),
-      Effect.map(Option.filter((value) => Redacted.value(value).trim().length >= MINIMUM_SECRET_LENGTH)),
+      Effect.map(Option.filter(isUsableSecret)),
     );
     return Option.isNone(secret)
       ? unavailableCounterpartyInvitationProofSealer()

@@ -93,6 +93,8 @@ it.effect('seals and opens nothing without a usable deployment secret', () =>
       {},
       { [INVITATION_PROOF_SEAL_KEY]: '' },
       { [INVITATION_PROOF_SEAL_KEY]: 'too-short' },
+      // a deployment reference to a variable nobody created yet, were it passed on as it is written
+      { [INVITATION_PROOF_SEAL_KEY]: `\${migrator_${INVITATION_PROOF_SEAL_KEY}}` },
       // the Portal Auth realm secret is never borrowed
       { COMMERCE_PORTAL_AUTH_SECRET: testInvitationSealSecret() },
     ];
