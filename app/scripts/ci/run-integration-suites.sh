@@ -201,8 +201,10 @@ status=0
 # need most of it even beside a light lane: whole Current Pricing 14-22 s, the eight Market Actions 15-25 s,
 # and the governed Party source lifecycle of reviewed-match-reuse 12-23 s, which took 27.6 s and then timed
 # out at 30.1 s beside the Privacy whole proof. Give them the runner before admitting independent lanes, so
-# no packing can pair them with a heavy proof. Proofs with minutes-long budgets share it with one lane.
-exclusive_tasks=(whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4)
+# no packing can pair them with a heavy proof. The reviewed people save in Shell 16/24 completed all 12 assertions,
+# but cleanup crossed its unchanged 30 s bound beside root:10/38 at 98% CPU busy; reserve the runner for that shard too.
+# Proofs with minutes-long budgets share it with one lane.
+exclusive_tasks=(whole:pricing ./verticals/commerce-market-catalog#1/4 ./verticals/party-registry#4/4 ./apps/shell-super-app#16/24)
 parallel_tasks=()
 for task in "${tasks[@]}"; do
   if [[ " ${exclusive_tasks[*]} " == *" $task "* ]]; then
