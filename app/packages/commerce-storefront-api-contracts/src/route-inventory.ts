@@ -86,6 +86,7 @@ const customerReadRoute = <
 const PRODUCT_LISTING = 'commerce.assortment.api.storefront-product-listing';
 const PRODUCT_VISIBILITY = 'commerce.assortment.api.storefront-product-visibility';
 const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page';
+const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availability';
 const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-detail';
 
 /** The refusals of both anonymous Product routes. */
@@ -361,9 +362,10 @@ export const storefrontRouteInventory = {
       path: '/storefront/v1/products/:productId',
       purpose:
         'One Product an anonymous visitor of the storefront may see. A hidden and an absent Product answer the same refusal.',
-      reads: [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL],
-      requestFields: ['locale', 'marketId', 'productId'],
+      reads: [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL, CURRENT_AVAILABILITY],
+      requestFields: ['locale', 'marketId', 'productId', 'quantity', 'unitId', 'variantId'],
       responseFields: [
+        'availability',
         'channel',
         'description',
         'locale',

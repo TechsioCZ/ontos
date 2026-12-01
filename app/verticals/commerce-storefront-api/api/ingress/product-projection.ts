@@ -4,9 +4,12 @@
  */
 import type { CustomerProductDetailResponse } from '@app/catalog-customer-product-contracts/customer-product-detail';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
+import type { AvailabilityConsumerResponse } from '@app/availability-contracts/current-availability-values';
+import { Option } from 'effect';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts';
 import type {
   StorefrontProduct,
+  StorefrontProductAvailability,
   StorefrontProductsDetailResponse,
   StorefrontProductsListResponse,
 } from '@app/commerce-storefront-api-contracts/products';
@@ -35,6 +38,61 @@ export const projectProductList = (
   };
   return nextCursor === undefined ? answer : { ...answer, nextCursor };
 };
+
+/** The exact purchase one availability question is about. */
+export type ProductAvailabilityQuestion = Pick<StorefrontProductAvailability, 'quantity' | 'unitId' | 'variantId'> & {
+  readonly productId: string;
+};
+
+/**
+ * A conclusion is only Availability's own Current decision about exactly what was asked. No answer, another
+ * question's answer or an unverified one is `INDETERMINATE`, never a negative.
+ */
+export const projectProductAvailability = (
+  question: ProductAvailabilityQuestion,
+  answer: Option.Option<AvailabilityConsumerResponse>,
+): StorefrontProductAvailability => {
+  const { productId, quantity, unitId, variantId } = question;
+  const asked = {
+    authority: 'INFORMATIONAL_ONLY' as const,
+    quantity,
+    reservationProof: 'NOT_PROVIDED' as const,
+    unitId,
+    variantId,
+  };
+  const decision = answer.pipe(
+    Option.map(({ currentDecision }) => currentDecision),
+    Option.filter(
+      (current) =>
+        current.selection.productRef.resourceId === productId &&
+        current.selection.variantRef.resourceId === variantId &&
+        current.quantity.amount === quantity &&
+        current.quantity.unitRef.resourceId === unitId &&
+        current.useBoundary.kind === 'INFORMATIONAL',
+    ),
+    Option.getOrUndefined,
+  );
+  if (decision === undefined) {
+    return { ...asked, outcome: 'INDETERMINATE' };
+  }
+  const outcome = decision.currentness === 'OWNER_VERIFIED_CURRENT' ? decision.outcome : 'INDETERMINATE';
+  return { ...asked, evaluatedAt: decision.evaluatedAt, outcome };
+};
+
+const availabilityNotices = {
+  AVAILABLE: [],
+  INDETERMINATE: [storefrontNotice('AVAILABILITY_INDETERMINATE')],
+  UNAVAILABLE: [storefrontNotice('PRODUCT_NOT_AVAILABLE')],
+} as const;
+
+export const withProductAvailability = (
+  product: StorefrontProductsDetailResponse,
+  availability: StorefrontProductAvailability,
+): StorefrontProductsDetailResponse => ({
+  ...product,
+  availability,
+  notices: [...product.notices, ...availabilityNotices[availability.outcome]],
+});
 
 export const projectProductDetail = (view: CustomerProductDetailResponse): StorefrontProductsDetailResponse => ({
   ...projectProduct(view),

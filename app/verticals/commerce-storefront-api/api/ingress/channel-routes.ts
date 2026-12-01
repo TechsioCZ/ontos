@@ -64,6 +64,7 @@ const catalogProductPage = 'commerce.catalog.api.customer-product-page';
 const catalogProductDetail = 'commerce.catalog.api.customer-product-detail';
 const productListing = 'commerce.assortment.api.storefront-product-listing';
 const productVisibility = 'commerce.assortment.api.storefront-product-visibility';
+const currentAvailability = 'commerce.availability.api.current-availability';
 
 /*
  * The Product list scan. These are constants, not deployment configuration, because they decide what a page may reveal.
@@ -108,11 +109,14 @@ export const channelRoutes = {
     ownerAttempts: 2,
     ownerCalls: [currentApplication, portalSubjects, portalCounterpartySubjects],
   },
-  /** Retail only: anonymous Assortment visibility is decided for B2C (#701). Assortment answers before Catalog. */
+  /**
+   * Retail only: anonymous Assortment visibility is decided for B2C (#701). Assortment answers before Catalog.
+   * Availability is asked last, only when the storefront asks for it, and its failure never fails the Product.
+   */
   'products.detail': {
     channels: retailOnly,
     form: 'publicRead',
-    ownerCalls: [currentApplication, productVisibility, catalogProductDetail],
+    ownerCalls: [currentApplication, productVisibility, catalogProductDetail, currentAvailability],
   },
   /**
    * Catalog pages of candidates, of which Assortment names the disclosable ones and Catalog then summarizes those it

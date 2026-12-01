@@ -35,9 +35,15 @@ import {
   mapCatalogProductPageFailure,
   productVisibilityRefusals,
 } from './owner-outcome-mapping.ts';
+import { readProductAvailability } from './product-availability.ts';
 import { openProductCursor, productCursorKey, sealProductCursor } from './product-cursor.ts';
 import type { ProductCursorBinding } from './product-cursor.ts';
-import { projectProductDetail, projectProductList } from './product-projection.ts';
+import {
+  projectProductAvailability,
+  projectProductDetail,
+  projectProductList,
+  withProductAvailability,
+} from './product-projection.ts';
 import { scanProducts } from './product-scan.ts';
 
 export const productsChannelEntrypoint = defineTenantModuleEntrypoint({
@@ -70,9 +76,9 @@ const ownerRequest = <A, I>(channel: StorefrontChannelRequestContext, schema: Sc
 
 const routeLimits = Config.schema(Schema.fromJsonString(ChannelRouteLimitsSchema), 'ONTOS_STOREFRONT_ROUTE_LIMITS');
 
-/** The scan ends with a quarter of the route's deadline to spare, counted from the start of the request. */
-const scanFinishBy = (startedAtMillis: number) =>
-  routeLimits.pipe(Effect.map((limits) => startedAtMillis + (limits['products.list'].deadlineMillis * 3) / 4));
+/** Optional work ends with a quarter of the route's deadline to spare, counted from the start of the request. */
+const finishByOf = (routeKey: 'products.detail' | 'products.list', startedAtMillis: number) =>
+  routeLimits.pipe(Effect.map((limits) => startedAtMillis + (limits[routeKey].deadlineMillis * 3) / 4));
 
 /** One question to Catalog's customer Product list read, under its own single-use credential. */
 const askCatalogList = Effect.fnUntraced(function* askCatalogList(
@@ -161,7 +167,7 @@ const answerList = Effect.fn('ProductsIngress.list')(function* listProducts(
       : yield* openProductCursor(key, binding, query.cursor).pipe(
           Effect.catchTag('ProductCursorRefused', () => channel.refuse({ code: 'REQUEST_INVALID' })),
         );
-  const finishBy = yield* scanFinishBy(channel.startedAtMillis).pipe(
+  const finishBy = yield* finishByOf('products.list', channel.startedAtMillis).pipe(
     Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
   );
   const limit = query.limit ?? STOREFRONT_PRODUCT_PAGE_DEFAULT;
@@ -214,7 +220,21 @@ const answerDetail = Effect.fn('ProductsIngress.detail')(function* readProduct(
     executeCustomerProductDetailWithAuthorization(payload, catalog, channel.correlationId, catalogOptions),
     mapCatalogProductDetailFailure,
   );
-  return projectProductDetail(product);
+  const detail = projectProductDetail(product);
+  const { quantity, unitId, variantId } = query;
+  if (quantity === undefined || unitId === undefined || variantId === undefined) {
+    return detail;
+  }
+  // Only a Variant this answer names may be asked about: an unrecorded one is not confirmed or denied.
+  if (!detail.variants.some((variant) => variant.variantId === variantId)) {
+    return yield* channel.refuse({ code: 'REQUEST_INVALID' });
+  }
+  const question = { productId, quantity, unitId, variantId };
+  const finishBy = yield* finishByOf('products.detail', channel.startedAtMillis).pipe(
+    Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
+  );
+  const answer = yield* readProductAvailability(channel, visibility.marketId, question, finishBy);
+  return withProductAvailability(detail, projectProductAvailability(question, answer));
 });
 
 export const productsChannelIngressLive = HttpApiBuilder.group(commerceStorefrontApiApi, 'products', (handlers) =>

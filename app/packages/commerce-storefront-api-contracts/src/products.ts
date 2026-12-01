@@ -25,6 +25,13 @@ const locale = Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(64)
 /** Opaque: sealed by this edge for the exact storefront, company, Channel, locale and Market selector it answered. */
 const pageCursor = Schema.String.check(Schema.isMaxLength(512), Schema.isPattern(/^[\w-]+$/u));
 const text = (maximum: number) => Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maximum));
+const unitSelector = Schema.toEncoded(selector.pipe(Schema.brand('ProductUnitId')));
+/** A positive exact decimal in the stated Unit; it is never rounded or converted. */
+const quantity = Schema.String.check(
+  Schema.isMaxLength(40),
+  Schema.isPattern(/^(?=.*[1-9])(?:0|[1-9]\d{0,17})(?:\.\d{1,9})?$/u),
+);
+const instant = Schema.toEncoded(Schema.DateTimeUtcFromString);
 
 /** The accepted query selectors; an undeclared one is refused. */
 export const StorefrontProductsListQuerySchema = Schema.Struct({
@@ -52,7 +59,7 @@ const product = Schema.Struct(productFields);
 export type StorefrontProduct = typeof product.Type;
 
 /**
- * The public answer: allowlisted fields only, no price and no availability. The list is never a complete or counted
+ * The public list answer: allowlisted fields only, no price and no availability. The list is never a complete or counted
  * set of the visible Products. A page lists up to `limit` of them and carries `nextCursor` when the edge found a
  * further one. One request examines a bounded number of candidates: when that budget ends first, a page may be short
  * or empty and still carry `nextCursor`.
@@ -69,14 +76,41 @@ export type StorefrontProductsListResponse = typeof StorefrontProductsListRespon
 const StorefrontProductsDetailParamsSchema = Schema.Struct({
   productId: productSelector,
 });
-/** The accepted query selectors; an undeclared one is refused. */
+/**
+ * The accepted query selectors; an undeclared one is refused. `variantId`, `quantity` and `unitId` are stated together
+ * or not at all: together they ask for the availability of that exact purchase.
+ */
 export const StorefrontProductsDetailQuerySchema = Schema.Struct({
   locale,
   marketId: Schema.optionalKey(marketSelector),
-});
+  quantity: Schema.optionalKey(quantity),
+  unitId: Schema.optionalKey(unitSelector),
+  variantId: Schema.optionalKey(variantSelector),
+}).check(
+  Schema.makeFilter((query) => {
+    const stated = [query.quantity, query.unitId, query.variantId].filter((value) => value !== undefined).length;
+    return stated === 0 || stated === 3 ? undefined : 'variantId, quantity and unitId are stated together';
+  }),
+);
 export type StorefrontProductsDetailQuery = typeof StorefrontProductsDetailQuerySchema.Type;
+/**
+ * The availability asked for one exact Variant, quantity and Unit, informational only: it reserves nothing and promises
+ * no delivery. `INDETERMINATE` means it cannot be verified now, never that the Product is out of stock.
+ */
+const availability = Schema.Struct({
+  authority: Schema.Literal('INFORMATIONAL_ONLY'),
+  evaluatedAt: Schema.optionalKey(instant),
+  outcome: Schema.Literals(['AVAILABLE', 'UNAVAILABLE', 'INDETERMINATE']),
+  quantity,
+  reservationProof: Schema.Literal('NOT_PROVIDED'),
+  unitId: unitSelector,
+  variantId: variantSelector,
+});
+export type StorefrontProductAvailability = typeof availability.Type;
+
 /** The public answer: allowlisted fields only. A listed Variant is not thereby purchasable or available. */
 export const StorefrontProductsDetailResponseSchema = Schema.Struct({
+  availability: Schema.optionalKey(availability),
   channel: Schema.Literal('B2C'),
   ...productFields,
   variants: Schema.Array(Schema.Struct({ variantId: variantSelector })).check(

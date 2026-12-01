@@ -36,7 +36,7 @@ module-state gate and the published routes. The rest of this section is target d
 | Own data       | none: no schema, table, journal, outbox, worker, Action or Read         |
 | Database       | Core connection, used only by the module-state gate                     |
 
-The unit is headless and table-less like `availability` (`topology/reference-topology.json:4003`).
+The unit is headless and table-less.
 The module is tenant-activated like any other, and its manifest declares only `api` entries, each
 with its real access class (`read` or `write`).
 
@@ -644,16 +644,17 @@ published in v1.
 _Implemented_ (`api/ingress/products-ingress.ts`, `B2C` only, route keys `products.list` and
 `products.detail`). Both answer with the storefront token alone: no Account, login, Guest session or
 cookie, and none is created. Responses carry allowlisted identity, `name`, `description`, locale,
-notices and, on detail, the identifiers of the recorded active Variants. They carry no price,
-availability or content. A missing translation is the `PRODUCT_TRANSLATION_MISSING` notice; no other
-language is substituted.
+notices and, on detail, the identifiers of the recorded active Variants. They carry no price or
+content, and only a detail that asks for it carries [availability](#availability-on-product-detail). A
+missing translation is the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
 
-| Query      | Route | Meaning                                                           |
-| ---------- | ----- | ----------------------------------------------------------------- |
-| `locale`   | both  | required, matched exactly against stored Product texts            |
-| `marketId` | both  | optional Market selector; Assortment and Market Catalog decide it |
-| `limit`    | list  | the most Products a page lists, 1 to 50, default 24               |
-| `cursor`   | list  | `nextCursor` of the previous page of the same request context     |
+| Query                             | Route  | Meaning                                                             |
+| --------------------------------- | ------ | ------------------------------------------------------------------- |
+| `locale`                          | both   | required, matched exactly against stored Product texts              |
+| `marketId`                        | both   | optional Market selector; Assortment and Market Catalog decide it   |
+| `limit`                           | list   | the most Products a page lists, 1 to 50, default 24                 |
+| `cursor`                          | list   | `nextCursor` of the previous page of the same request context       |
+| `variantId`, `quantity`, `unitId` | detail | optional, all or none: asks the availability of that exact purchase |
 
 - **Identifiers.** `productId` and `marketId` are lower-case UUIDs with a UUID version and variant, as
   Catalog and Assortment define them. Anything else is 400 `REQUEST_INVALID` before any owner is
@@ -890,6 +891,61 @@ policies for the owner's routines are the fixture-only `INSERT` policies of the 
 Rules, Revisions and Bindings. The migration identity that owns the policy routines must therefore be
 able to bypass row-level security (superuser or `BYPASSRLS`).
 
+### Availability on Product detail
+
+_Implemented_ (`api/ingress/product-availability.ts`). Production answers `INDETERMINATE` or the
+notice only, because three owner facts it needs have no operation yet (below).
+
+A detail with `variantId`, `quantity` and `unitId` (the canonical Catalog Unit) asks Availability's
+protected `current-availability` Read once, as the same storefront workload, about that exact Variant,
+quantity and Unit for informational use. Assortment and Catalog have answered first: a hidden or
+absent Product asks Availability nothing. A `variantId` that is not a recorded Variant of the Product
+is 400 `REQUEST_INVALID`. The edge sends the Market Assortment decided for as
+`contextResolutionRef`. That convention is the edge's own and needs the Commerce owner's acceptance.
+
+```json
+"availability": {
+  "authority": "INFORMATIONAL_ONLY",
+  "evaluatedAt": "2026-12-01T12:00:00.000Z",
+  "outcome": "AVAILABLE",
+  "quantity": "2",
+  "reservationProof": "NOT_PROVIDED",
+  "unitId": "<unit>",
+  "variantId": "<variant>"
+}
+```
+
+| Situation                                                                                                     | Answer                                                   |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Availability's owner-verified Current decision about exactly the asked subject: supported                     | 200 `AVAILABLE`                                          |
+| The same, with a proven shortage                                                                              | 200 `UNAVAILABLE`, notice `PRODUCT_NOT_AVAILABLE`        |
+| Availability answered `INDETERMINATE`, did not answer in time, refused or failed, or answered another subject | 200 `INDETERMINATE`, notice `AVAILABILITY_INDETERMINATE` |
+
+Availability gets three quarters of the route deadline and its failure never fails the Product.
+`evaluatedAt` is present only for an Availability decision. The value reserves nothing, promises no
+date and is not a purchase permission; a later step has to ask again. The edge reads no Inventory,
+Symmy or provider data and has no fallback. The client must already know `unitId`: Catalog's
+customer-safe detail publishes no Unit identifiers.
+
+Availability decides from Inventory's published reads: backend configuration, Catalog→Stock binding,
+the potentially relevant Position set, sharing per Position and stock evidence per Position. It reuses
+no earlier decision, so a stated `previousResultRef` is refused. It examines at most 12 candidate
+Positions per decision; more is `INDETERMINATE`. Inventory states physical `ON_HAND`, `RESERVED`,
+committed obligations and unresolved effects separately, and no accepted rule says how the claims
+reduce `ON_HAND`. Until one does, `AVAILABLE` needs enough stock free even if every claim holds,
+`UNAVAILABLE` needs a request above the physical stock (or a proven empty set), and a request in
+between is `INDETERMINATE` (product-owner decision open).
+
+**Not available in production.** Availability binds these three to an unavailable implementation
+(`verticals/availability/shared/domain/availability-evidence-owners.ts`), so its Read is 503 and the
+edge answers the notice:
+
+| Missing operation                                                                                      | Owner                     |
+| ------------------------------------------------------------------------------------------------------ | ------------------------- |
+| Resolve and re-attest a storefront or buyer context reference for Availability                         | Commerce Customer Context |
+| Publish the exact selection meaning of a Catalog Selection, which Inventory's binding Read is keyed by | Catalog                   |
+| Admit Availability's call of the `PURCHASE` eligibility evaluation                                     | Assortment                |
+
 ## Price
 
 _Not published_ ([#895](https://github.com/TechsioCZ/ontos/issues/895)). No route, field or notice
@@ -922,6 +978,7 @@ Until these exist, a missing price is never zero, an estimate or a value from an
 | Commerce Customer Context      | _Implemented_ registration (`api/portal-auth/authentication-namespace-registry.ts:22`)                                 |
 | Shell external-identity config | namespace deployment; per Tenant a `gateway-context` grant for the storefront Principal and each owner audience        |
 | Storefront Principal workloads | `commerce.storefront-client`, and `core.identity-provider` so Shell can read the customer's Principal Auth Binding     |
+| Availability and Inventory     | Availability's module credential and binding; both modules active in the Tenant; its Customer Configuration setting    |
 | Commerce verification grants   | the storefront Principal per Tenant                                                                                    |
 | Shell module bindings          | the edge's module credential, updated with every release                                                               |
 

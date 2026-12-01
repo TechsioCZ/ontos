@@ -133,6 +133,31 @@ references; `pnpm env:local:ensure` writes local defaults.
    Without an applicable rule both routes answer 503. Staff publish them as
    [below](#staff-publish-and-revoke-visibility-rules).
 
+## Availability on Product detail
+
+`GET /storefront/v1/products/{productId}` asks Availability when the request names `variantId`,
+`quantity` and `unitId`
+([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#availability-on-product-detail)).
+Set these **before or with** the release:
+
+1. **Route limit.** `products.detail` in `ONTOS_STOREFRONT_ROUTE_LIMITS` needs `maxOwnerAttempts` of
+   at least 4. A smaller value answers every route 503.
+2. **Availability database.** Run the `availability` migration stream (gateway assertion redemptions).
+3. **Availability's module binding.** Its module credential (`ONTOS_GATEWAY_MODULE_API_KEY`, in Zerops
+   `ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY`) and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`,
+   updated with every release.
+4. **Customer Configuration.** `ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS` on the Availability
+   service (Zerops: a `migrator` variable):
+   `[{ "tenantId": "<tenant uuid>", "customerConfigurationId": "<Inventory customer configuration>" }]`,
+   exactly one entry per Tenant. A Tenant without one gets no stock conclusion.
+5. **Module activation** for the Tenant: `commerce.availability` and `commerce.inventory`.
+6. **Storefront workload.** The same `commerce.storefront-client` binding; Availability and Inventory
+   admit no other subject.
+
+Until the missing Commerce, Catalog and Assortment operations exist, every requested availability is
+answered `INDETERMINATE` with `AVAILABILITY_INDETERMINATE`, and the edge log has
+`The optional availability was not answered`.
+
 ## Staff: publish and revoke visibility rules
 
 A staff person does these steps over HTTP; there is no screen for them. "Shop" below means the

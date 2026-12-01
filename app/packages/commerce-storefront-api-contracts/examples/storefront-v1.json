@@ -189,6 +189,54 @@
               "x-correlation-id": "example-correlation-1"
             },
             "query": {
+              "locale": "sk-SK",
+              "variantId": "22222222-2222-4222-8222-222222222222",
+              "quantity": "2",
+              "unitId": "33333333-3333-4333-8333-333333333333"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "availability": {
+                "authority": "INFORMATIONAL_ONLY",
+                "outcome": "INDETERMINATE",
+                "quantity": "2",
+                "reservationProof": "NOT_PROVIDED",
+                "unitId": "33333333-3333-4333-8333-333333333333",
+                "variantId": "22222222-2222-4222-8222-222222222222"
+              },
+              "channel": "B2C",
+              "locale": "sk-SK",
+              "name": "Stolička",
+              "notices": [
+                {
+                  "code": "AVAILABILITY_INDETERMINATE",
+                  "component": "availability",
+                  "messageKey": "storefront.availability.indeterminate",
+                  "retryable": true,
+                  "severity": "warning"
+                }
+              ],
+              "productId": "11111111-1111-4111-8111-111111111111",
+              "variants": [
+                {
+                  "variantId": "22222222-2222-4222-8222-222222222222"
+                }
+              ],
+              "visibilityContext": "PUBLIC"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
               "locale": "cs-CZ"
             }
           },
