@@ -37,6 +37,7 @@ import {
 import { getVerticalRuntimeOutboxWorkers } from '../../../../packages/core-runtime/src/modules/runtime-registration.ts';
 import { bindAccessGate } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
 import type { AccessEnforcementPorts } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
+import { resolveDeadOutboxDelivery } from '../../../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
 import { makeOutboxRepository } from '../../../../packages/core-runtime/src/outbox/repository.ts';
 import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/runtime.ts';
 import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
@@ -538,6 +539,25 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
     .select({ payloadJson: outboxMessages.payloadJson, topic: outboxMessages.topic })
     .from(outboxMessages)
     .where(eq(outboxMessages.tenantId, tenantId));
+  /** The operator's redrive of this worker's dead delivery, through Core's own resolution ledger. */
+  const redrive = Effect.gen(function* redriveDead() {
+    const [dead] = yield* coreAdmin
+      .select({ outboxMessageId: outboxDeliveries.outboxMessageId })
+      .from(outboxDeliveries)
+      .innerJoin(outboxMessages, eq(outboxMessages.outboxMessageId, outboxDeliveries.outboxMessageId))
+      .where(and(eq(outboxMessages.tenantId, tenantId), eq(outboxDeliveries.workerKey, workerKey)));
+    const { outboxMessageId } = yield* Effect.fromOption(Option.fromUndefinedOr(dead));
+    return yield* coreAdmin.transaction((transaction) =>
+      resolveDeadOutboxDelivery(transaction, {
+        action: 'redrive',
+        operatorName: 'FICTIONAL operator',
+        outboxMessageId,
+        reason: 'FICTIONAL the intake answers again',
+        tenantId,
+        workerKey,
+      }),
+    );
+  });
   return {
     deliverAt,
     delivery,
@@ -546,6 +566,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
     messages,
     outbox,
     peers,
+    redrive,
     relayAs,
     relayInvitationAs,
     relayPrincipalId,
@@ -770,7 +791,7 @@ it.live(
 );
 
 it.live(
-  '#1405/#1664: a committed invitation reference is submitted for its own company, the same request until it is answered',
+  '#1405/#1664: an invitation reference nobody answers ends dead, and its redrive submits the same request for its own company',
   () =>
     native(
       Effect.gen(function* invitation() {
@@ -786,9 +807,12 @@ it.live(
           { payloadJson: { delivery: world.invitation }, topic: INVITATION_TOPIC },
         ]);
 
+        // long before the expiry: five unanswered attempts end it, so no pending delivery can hold a release publication
+        const unanswered = yield* settleDelivery(world, world.startedAt);
+        expect(unanswered).toMatchObject({ attempts: 5, status: 'dead' });
+        expect(yield* world.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
         const settled = yield* settleDelivery(world, world.startedAt);
         expect(settled.status).toBe('done');
-        expect(settled.seen).not.toContain('dead');
         const received = yield* Ref.get(world.peers.received);
         // an invitation has no pre-verification subject: Privacy is never asked to bind one
         expect(received.filter(({ path }) => path.endsWith(BIND_PATH))).toHaveLength(0);

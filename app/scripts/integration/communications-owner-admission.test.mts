@@ -155,11 +155,13 @@ const HANDOFF_RELAY_KEY = 'communications.core.handoff-relay';
 const REQUEST_SOURCE = 'communications.core.request-source';
 const BIND_SOURCE = 'privacy.core.pre-verification-subject-source';
 const PORTAL_RELAY_KEY = 'commerce.customer-context.portal-auth-communication-relay';
+const INVITATION_RELAY_KEY = 'commerce.customer-context.counterparty-invitation-communication-relay';
 const HANDOFF_JOB = 'communications.core.message-handoff';
 const PREPARE_WORKER = OWNER_ASK_CONSUMERS.PREPARE_HANDOFF;
 const RECONCILE_WORKER = OWNER_ASK_CONSUMERS.RECONCILE_EVIDENCE;
 const HANDOFF_RELAY_ACTION = 'communications.core.relay-message-handoff';
 const PORTAL_RELAY_ACTION = 'commerce.customer-context.relay-portal-auth-communication-request';
+const INVITATION_RELAY_ACTION = 'commerce.customer-context.relay-counterparty-invitation-communication';
 const SUBMIT_ACTION = 'communications.core.submit-communication-request';
 const ISSUANCE = Schema.decodeSync(PortalAuthIssuanceRefSchema)('pa-l2-1');
 const SUBJECT = 'fictional-provider-subject-l2';
@@ -328,6 +330,9 @@ const world = Effect.gen(function* admissionWorld() {
   const handoffRelay = randomUUID();
   /** I_P: the integration principal of the Portal Auth relay. */
   const sourceRelay = randomUUID();
+  /** I_V: the integration principal of the invitation communication relay (#1405). */
+  const invitationRelay = randomUUID();
+  const invitationRelayKey = randomUUID();
   const handoffRelayKey = randomUUID();
   const sourceRelayKey = randomUUID();
 
@@ -358,6 +363,7 @@ const world = Effect.gen(function* admissionWorld() {
       [sourceSystem, 'system'],
       [handoffRelay, 'integration'],
       [sourceRelay, 'integration'],
+      [invitationRelay, 'integration'],
     ] as const;
     for (const [principalId, kind] of principals) {
       yield* sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
@@ -368,6 +374,8 @@ const world = Effect.gen(function* admissionWorld() {
       values (${handoffRelayKey}::uuid, ${tenantId}::uuid, ${handoffRelay}::uuid, ${STAFF_AUTHENTICATION_NAMESPACE_ID}, 'better_auth', 'api_key', 'l2-handoff-relay-key', 'active')`;
     yield* sql`insert into core.principal_auth_bindings (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status)
       values (${sourceRelayKey}::uuid, ${tenantId}::uuid, ${sourceRelay}::uuid, ${STAFF_AUTHENTICATION_NAMESPACE_ID}, 'better_auth', 'api_key', 'l2-portal-relay-key', 'active')`;
+    yield* sql`insert into core.principal_auth_bindings (principal_auth_binding_id, tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status)
+      values (${invitationRelayKey}::uuid, ${tenantId}::uuid, ${invitationRelay}::uuid, ${STAFF_AUTHENTICATION_NAMESPACE_ID}, 'better_auth', 'api_key', 'l2-invitation-relay-key', 'active')`;
     for (const { providerKey } of Object.values(APPS)) {
       const modulePrincipal = randomUUID();
       yield* sql`insert into core.principals (principal_id, tenant_id, kind, display_name, status)
@@ -401,6 +409,7 @@ const world = Effect.gen(function* admissionWorld() {
   const integrationBindings = [
     [handoffRelay, [HANDOFF_RELAY_KEY, ASSESS_KEY, RELEASE_KEY, PRIVACY_ASK_KEY]],
     [sourceRelay, [PORTAL_RELAY_KEY, REQUEST_SOURCE, BIND_SOURCE, ASSESS_KEY, PRIVACY_ASK_KEY]],
+    [invitationRelay, [INVITATION_RELAY_KEY, REQUEST_SOURCE]],
   ] as const;
   yield* writeWorkloadBindings({ executor }, adminScope, {
     bindings: integrationBindings.flatMap(([principalId, keys]) =>
@@ -423,6 +432,7 @@ const world = Effect.gen(function* admissionWorld() {
     const apiKey = [
       [handoffRelay, handoffRelayKey, 'l2-handoff-relay-key'],
       [sourceRelay, sourceRelayKey, 'l2-portal-relay-key'],
+      [invitationRelay, invitationRelayKey, 'l2-invitation-relay-key'],
     ].find(([owner]) => owner === principalId);
     const authBindingId = apiKey?.[1] ?? null;
     const authContextRef = apiKey === undefined ? `fixture:${actionInvocationId}` : `better-auth-api-key:${apiKey[2]}`;
@@ -456,8 +466,10 @@ const world = Effect.gen(function* admissionWorld() {
     const handoffOrigin = yield* invocation(handoffRelay, HANDOFF_RELAY_ACTION);
     const portalOrigin = yield* invocation(sourceRelay, PORTAL_RELAY_ACTION);
     const submitBySystem = yield* invocation(sourceSystem, SUBMIT_ACTION);
+    const invitationOrigin = yield* invocation(invitationRelay, INVITATION_RELAY_ACTION);
     return {
       handoffOrigin,
+      invitationOrigin,
       portalOrigin,
       prepare: yield* claim(COMMUNICATIONS_APP, PREPARE_WORKER, handoffOrigin),
       reconcile: yield* claim(COMMUNICATIONS_APP, RECONCILE_WORKER, handoffOrigin),
@@ -610,6 +622,14 @@ const world = Effect.gen(function* admissionWorld() {
     issue(CUSTOMER_CONTEXT_APP, audience, {
       _tag: 'Originator',
       actionInvocationId: relayed.portalOrigin,
+      tenantId,
+    });
+
+  /** And for the invitation communication relay principal. */
+  const actingForInvitationRelay = (audience: AppId) =>
+    issue(CUSTOMER_CONTEXT_APP, audience, {
+      _tag: 'Originator',
+      actionInvocationId: relayed.invitationOrigin,
       tenantId,
     });
 
@@ -808,6 +828,7 @@ const world = Effect.gen(function* admissionWorld() {
     }).pipe(Effect.provide(gate));
 
   return {
+    actingForInvitationRelay,
     actingForPortalRelay,
     actingForRelay,
     assess,
@@ -944,6 +965,13 @@ describe('Who the Shell issues an owner call to, and whether the owner receives 
         // the Portal Auth relay principal is an originator of Customer Context: acting for it submits no request
         const actingSubmit = yield* w.actingForPortalRelay(COMMUNICATIONS_APP);
         expect(yield* w.submitGate(yield* w.received(COMMUNICATIONS_APP, actingSubmit.token))).toEqual([
+          'DENIED',
+          'deny.actor_forbidden',
+        ]);
+
+        // the invitation relay principal is an originator too (design 4.4 c): the Shell issues, the receiver refuses
+        const actingInvitation = yield* w.actingForInvitationRelay(COMMUNICATIONS_APP);
+        expect(yield* w.submitGate(yield* w.received(COMMUNICATIONS_APP, actingInvitation.token))).toEqual([
           'DENIED',
           'deny.actor_forbidden',
         ]);

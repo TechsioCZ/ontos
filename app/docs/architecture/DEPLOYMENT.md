@@ -1075,21 +1075,28 @@ another seal's. On Zerops it is a sensitive `migrator` service secret that `comm
 it because the repository gives a module's credentials to all of them. A human operator, never an agent,
 creates it.
 
-**Set it only after the consumer of the invitation delivery message (#1405) is deployed.** Creating or
-resending an invitation publishes `commerce.customer-context.counterparty-invitation-delivery-requested.v1`
-in the same transaction, and Core does not backfill a message published before a consumer subscribed, so
-such an invitation would never be delivered. The consumer is the Customer Context Outbox Worker
-`commerce.customer-context.request-counterparty-invitation-communication` (#1405): deploy it first.
+**Leave it unset until the owner decisions OD-5 and OD-6 below are closed and the relay credential is
+bound.** Until then no invitation message can be sent, and every Create or Resend would leave an Outbox delivery
+that ends `dead` and blocks release publication until an operator resolves it. Creating or resending an
+invitation publishes `commerce.customer-context.counterparty-invitation-delivery-requested.v1` in the same
+transaction, and Core does not backfill a message published before a consumer subscribed, so the consumer, the
+Customer Context Outbox Worker `commerce.customer-context.request-counterparty-invitation-communication`
+(#1405), must also be deployed first.
 
 The consumer needs `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secret):
 `[{ "tenantId": "<tenant uuid>", "apiKey": "<managed API key>" }]`, one entry per tenant, read at every
 delivery, with `ONTOS_SHELL_GATEWAY_BASE_URL` and `ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL`. The key
 belongs to an `integration` principal of the tenant bound to
 `commerce.customer-context.counterparty-invitation-communication-relay`, `communications.core.request-source`
-and `commerce.customer-context.communications-invitation-assessment`. Without it the reference waits with
-Core while the invitation can still be used, then ends `dead`. The tenant's `ENROLL` of
+and `commerce.customer-context.communications-invitation-assessment`. The tenant's `ENROLL` of
 (`commerce.customer-context`, `commerce.customer-context.submit-portal-auth-communication-request`) covers the
 invitation source worker too; it must not get a second system principal.
+
+Neither invitation worker defers. A missing credential, binding or authorization, a wrong configuration or an
+outage longer than Core's retry budget (five attempts, 1, 2, 4 and 8 seconds apart) ends the delivery `dead`.
+Repair the cause and redrive it, see [Dead Outbox deliveries](#dead-outbox-deliveries-during-a-composition-drain).
+While a publication has closed durable admission, the relay cannot record its message, so a redrive fails again:
+release that delivery and, if the invitation is still wanted, Resend it once the new release is active.
 
 **No production invitation message is possible yet.** An integration API key cannot select a Legal Entity, so
 the Shell refuses the source worker's company-scoped submission and the handoff's company-scoped owner calls

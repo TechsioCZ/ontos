@@ -173,9 +173,18 @@ The module's own consumer of that message takes it to Communications (#1405):
 `request-counterparty-invitation-communication` hands the reference to the `relay-counterparty-invitation-communication`
 Action under the `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` key of the Tenant, and
 `submit-counterparty-invitation-communication-request` builds one Communication Request per proof from it
-(`src/invitation-communications/`) and submits it for the invitation's company. Both keep unfinished work with Core while
-the invitation can still be used. The owner keeps no record of message outcomes: the closed intake decision is logged, and
-later stops and delivery results are read from Communications' outcome feed.
+(`src/invitation-communications/`) and submits it for the invitation's company. The owner keeps no record of message
+outcomes: the closed intake decision is logged, as a warning when nothing will be sent. Later stops and delivery results
+are readable in Communications' outcome feed, but this module has no reader of it for invitations yet.
+
+**Neither worker defers a delivery.** This departs from frozen design 3.8 of #1598, which reused the Portal Auth
+deferral. Create and Resend publish their message with a completion consumer, a `pending` delivery blocks every release
+publication, and an operator can redrive or release only a `dead` one, so deferring until the invitation expired would
+have blocked publications for days. Neither worker has a state that surely resolves by itself: the reference exists only
+once its proof is committed, and a refused or missing authorization, workload binding, credential or configuration looks
+like an outage to the caller (Communications answers the same unavailable when its own call to this module is refused).
+Each delivery therefore has Core's ordinary retry budget and no more: five attempts, 1, 2, 4 and 8 seconds apart, then
+`dead` and redrivable. The price is that a longer outage needs an operator's redrive.
 
 No proof, delivery address, delivery reference or Permission is in the message. A staged proof authorizes
 no submission. The proof is opened only by the owner's release judgement
@@ -185,8 +194,9 @@ administrator still manages the Counterparty's access. Work that is not visible 
 unconfirmed, which releases nothing and proves nothing invalid.
 
 No job clears stored sealed values: their retention is an owner and Privacy decision. A value sealed under a
-replaced secret can no longer be opened, so it is never released. Set the secret only after the consumer of
-the message is deployed: Core does not backfill a message published before a consumer subscribed.
+replaced secret can no longer be opened, so it is never released. **Leave the secret unset** in a deployment
+until the owner decisions OD-5 and OD-6 are closed and the relay credential is bound: until then no invitation message can
+be sent, and every Create or Resend would leave a delivery that blocks release publication until an operator resolves it.
 
 Communications asks through two Reads published in `@app/counterparty-invitation-contracts`, both
 Legal-Entity-scoped and answered only to the Communications module calling as the exact registered workload.

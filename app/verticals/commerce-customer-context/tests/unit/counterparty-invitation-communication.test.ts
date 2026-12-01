@@ -2,9 +2,8 @@ import { CommunicationRequestSchema } from '@app/communications-contracts/commun
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
-import { Effect, Layer, Result, Schema } from 'effect';
+import { Effect, Layer, Logger, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -20,9 +19,15 @@ import type { PortalAuthSubmission } from '../../src/portal-auth/communications/
 import { PortalAuthCommunicationRequestAlreadySubmitted } from '../../src/workers/portal-auth-communication-request-already-submitted.ts';
 import { PortalAuthCommunicationRequestRefused } from '../../src/workers/portal-auth-communication-request-refused.ts';
 import { PortalAuthCommunicationSourceGateway } from '../../src/workers/portal-auth-communication-source-gateway.ts';
-import { handleRequestCounterpartyInvitationCommunication } from '../../src/workers/request-counterparty-invitation-communication.worker.ts';
+import {
+  handleRequestCounterpartyInvitationCommunication,
+  requestCounterpartyInvitationCommunicationWorker,
+} from '../../src/workers/request-counterparty-invitation-communication.worker.ts';
 import { SubmitPortalAuthCommunicationRequestRejected } from '../../src/workers/submit-portal-auth-communication-request-rejected.ts';
-import { handleSubmitCounterpartyInvitationCommunicationRequest } from '../../src/workers/submit-counterparty-invitation-communication-request.worker.ts';
+import {
+  handleSubmitCounterpartyInvitationCommunicationRequest,
+  submitCounterpartyInvitationCommunicationRequestWorker,
+} from '../../src/workers/submit-counterparty-invitation-communication-request.worker.ts';
 
 /**
  * #1405, the producer of the invitation's Communication Request: the committed reference-only proof delivery message, the
@@ -40,7 +45,6 @@ const COMPOSITION = 'a'.repeat(64);
 const ISSUED_AT = '2026-11-22T10:00:00.000Z';
 const EXPIRES_AT = '2026-11-29T10:00:00.000Z';
 const ISSUED_MS = Date.parse(ISSUED_AT);
-const EXPIRES_MS = Date.parse(EXPIRES_AT);
 const DELIVERY_TOPIC = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
 const REQUESTED_TOPIC = 'commerce.customer-context.counterparty-invitation-communication-requested.v1';
 const RELAY_WORKER = 'commerce.customer-context.request-counterparty-invitation-communication';
@@ -285,27 +289,24 @@ describe('The invitation relay worker (#1405)', () => {
     }),
   );
 
-  it.effect('keeps an unrelayed reference while the invitation can still be used, and not past its expiry', () =>
-    Effect.gen(function* waits() {
-      const relay = relayDouble(() =>
-        Effect.fail(
-          new InvitationCommunicationRelayUnavailable({ code: 'INVITATION_RELAY_NOT_CONFIGURED', reason: 'FICTIONAL' }),
-        ),
-      );
-      const attempt = (attemptNumber: number) =>
-        handleRequestCounterpartyInvitationCommunication(reference, relayDelivery({ attemptNumber })).pipe(
-          Effect.provide(relay.layer),
-          Effect.flip,
-        );
+  it.effect('defers no failure, so an unrelayed reference ends dead after Core’s retry budget', () =>
+    Effect.gen(function* fails() {
+      // long before the expiry: nothing but the retry budget decides how long the delivery stays open
       yield* TestClock.setTime(ISSUED_MS);
-      expect(yield* attempt(4)).toMatchObject({ code: 'INVITATION_RELAY_NOT_CONFIGURED' });
-      const deferred = yield* attempt(5);
-      expect(Schema.is(OutboxWorkerDeferred)(deferred)).toBe(true);
-      expect(deferred).toMatchObject({ wakeAtMs: ISSUED_MS + 60_000 });
-      yield* TestClock.setTime(EXPIRES_MS - 10_000);
-      expect(yield* attempt(5)).toMatchObject({ wakeAtMs: EXPIRES_MS });
-      yield* TestClock.setTime(EXPIRES_MS);
-      expect(yield* attempt(5)).toMatchObject({ code: 'INVITATION_RELAY_NOT_CONFIGURED' });
+      for (const code of ['INVITATION_RELAY_NOT_CONFIGURED', 'INVITATION_RELAY_UNAVAILABLE'] as const) {
+        const relay = relayDouble(() =>
+          Effect.fail(new InvitationCommunicationRelayUnavailable({ code, reason: 'FICTIONAL' })),
+        );
+        for (const attemptNumber of [4, 5]) {
+          const failure = yield* handleRequestCounterpartyInvitationCommunication(
+            reference,
+            relayDelivery({ attemptNumber }),
+          ).pipe(Effect.provide(relay.layer), Effect.flip);
+          expect(Schema.is(InvitationCommunicationRelayUnavailable)(failure)).toBe(true);
+          expect(failure).toMatchObject({ code });
+        }
+      }
+      expect(requestCounterpartyInvitationCommunicationWorker.descriptor.maxDeferralMs).toBeUndefined();
     }).pipe(Effect.provide(TestClock.layer())),
   );
 });
@@ -325,21 +326,55 @@ describe('The invitation source worker (#1405, #1664)', () => {
     }),
   );
 
-  it.effect('waits out an unavailable intake under the same request while the invitation can be used', () =>
-    Effect.gen(function* waits() {
+  it.effect('defers no unanswered intake: every attempt sends the same request and fails', () =>
+    Effect.gen(function* fails() {
       yield* TestClock.setTime(ISSUED_MS);
       const gateway = gatewayDouble(outage);
-      const attempt = (attemptNumber: number) =>
-        handleSubmitCounterpartyInvitationCommunicationRequest(
+      for (const attemptNumber of [1, 5]) {
+        const failure = yield* handleSubmitCounterpartyInvitationCommunicationRequest(
           { delivery: reference },
           submitDelivery({ attemptNumber }),
         ).pipe(Effect.provide(gateway.layer), Effect.flip);
-      expect(yield* attempt(1)).toMatchObject({ code: 'COMMUNICATIONS_UNAVAILABLE', retryable: true });
-      expect(Schema.is(OutboxWorkerDeferred)(yield* attempt(5))).toBe(true);
+        expect(Schema.is(SubmitPortalAuthCommunicationRequestRejected)(failure)).toBe(true);
+        expect(failure).toMatchObject({ code: 'COMMUNICATIONS_UNAVAILABLE' });
+      }
       expect(new Set(gateway.submitted.map(({ idempotency }) => idempotency.key)).size).toBe(1);
-      yield* TestClock.setTime(EXPIRES_MS);
-      expect(yield* attempt(5)).toMatchObject({ code: 'COMMUNICATIONS_UNAVAILABLE' });
+      expect(submitCounterpartyInvitationCommunicationRequestWorker.descriptor.maxDeferralMs).toBeUndefined();
     }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect('warns about every final answer under which nothing is sent, and only about those', () =>
+    Effect.gen(function* warns() {
+      const stopped = {
+        ...decided,
+        decision: {
+          intents: [{ intentId: 'intent-1', reason: 'FICTIONAL_STOP', status: 'NOT_SENT' }],
+          kind: 'MESSAGE_INTENTS',
+        },
+      } as const satisfies PortalAuthSubmission;
+      const noMessage = {
+        ...decided,
+        decision: { kind: 'NO_MESSAGE', reason: 'FICTIONAL_NO_MESSAGE' },
+      } as const satisfies PortalAuthSubmission;
+      const answers: (readonly [string, () => GatewayAnswer])[] = [
+        ['Info', () => Effect.succeed(decided)],
+        ['Info', () => Effect.fail(new PortalAuthCommunicationRequestAlreadySubmitted())],
+        ['Warn', () => Effect.succeed(noMessage)],
+        ['Warn', () => Effect.succeed(stopped)],
+        [
+          'Warn',
+          () => Effect.fail(new PortalAuthCommunicationRequestRefused({ code: 'communication_request_invalid' })),
+        ],
+      ];
+      for (const [level, answer] of answers) {
+        const levels: string[] = [];
+        yield* handleSubmitCounterpartyInvitationCommunicationRequest({ delivery: reference }, submitDelivery()).pipe(
+          Effect.provide(gatewayDouble(answer).layer),
+          Effect.provide(Logger.layer([Logger.make(({ logLevel }) => levels.push(logLevel))])),
+        );
+        expect(levels).toStrictEqual([level]);
+      }
+    }),
   );
 
   it.effect('acknowledges a final refusal, a held request and a conflict without another attempt', () =>

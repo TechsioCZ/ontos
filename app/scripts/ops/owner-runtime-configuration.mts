@@ -187,10 +187,10 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // changes; once it is set, the relay requires the Shell, own-API, Communications and Privacy bases too.
     // COMMERCE_PORTAL_AUTH_EMAIL_ROUTE is not a secret: the operator declares DIRECT or COMMUNICATIONS for the API and the
     // worker alike (#1681). A deployment that names the relay key must declare it, or its Portal Auth e-mail is blocked.
-    // COMMERCE_INVITATION_PROOF_SEAL_KEY is the seal key of invitation proofs (#1661). Only the API uses it. Set it only
-    // after the consumer of the invitation delivery message (#1405) is deployed; see docs/architecture/DEPLOYMENT.md.
-    // ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS is that consumer's `[{ tenantId, apiKey }]` JSON array (#1405). Without
-    // it no invitation reference is relayed and each one waits while its invitation can still be used.
+    // COMMERCE_INVITATION_PROOF_SEAL_KEY is the seal key of invitation proofs (#1661). Only the API uses it. Leave it unset
+    // until OD-5 and OD-6 are closed and the relay credential is bound; see docs/architecture/DEPLOYMENT.md.
+    // ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS is that credential, the `[{ tenantId, apiKey }]` JSON array of the
+    // delivery message's consumer (#1405). Without it each invitation reference ends dead after Core's retry budget.
     credentialVariables: [
       'COMMERCE_INVITATION_PROOF_SEAL_KEY',
       'COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY',

@@ -15,7 +15,6 @@ import type { OutboxPayload } from '@app/commerce-customer-context/outbox/commer
 
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
 import { counterpartyInvitationCommunicationRequest } from '../invitation-communications/communication-request.ts';
-import { deferWhileUsable } from './defer-while-usable.ts';
 import type { PortalAuthSubmission } from '../portal-auth/communications/communication-request-submitter.ts';
 import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../portal-auth/communications/outbox-worker-defaults.ts';
 import { PortalAuthCommunicationSourceGateway } from './portal-auth-communication-source-gateway.ts';
@@ -23,7 +22,6 @@ import { SubmitPortalAuthCommunicationRequestRejected } from './submit-portal-au
 
 const OWNER = 'commerce.customer-context';
 const WORKER_KEY = 'commerce.customer-context.submit-counterparty-invitation-communication-request';
-const RETRY_POLICY = OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy;
 
 const deliveryMatches = ({ delivery }: OutboxPayload, context: OutboxWorkerHandlerContext): boolean =>
   context.workerKey === WORKER_KEY &&
@@ -33,24 +31,23 @@ const deliveryMatches = ({ delivery }: OutboxPayload, context: OutboxWorkerHandl
   context.tenantId === delivery.invitationRef.tenantId;
 
 /** Safe identities only: never an address, a proof or a Permission. */
-const said = (message: string, payload: OutboxPayload, annotations: Readonly<Record<string, string>>) =>
-  Effect.logInfo(message).pipe(
-    Effect.annotateLogs({
-      invitationId: payload.delivery.invitationRef.resourceId,
-      proofReference: payload.delivery.proofReference,
-      ...annotations,
-    }),
-  );
+const about = (payload: OutboxPayload, annotations: Readonly<Record<string, string>>) =>
+  Effect.annotateLogs({
+    invitationId: payload.delivery.invitationRef.resourceId,
+    proofReference: payload.delivery.proofReference,
+    ...annotations,
+  });
 
 const alreadyHeld = (payload: OutboxPayload) =>
-  said('Communications already holds this invitation request; its first decision stands', payload, {
-    code: 'REQUEST_ALREADY_SUBMITTED',
-  });
+  Effect.logInfo('Communications already holds this invitation request; its first decision stands').pipe(
+    about(payload, { code: 'REQUEST_ALREADY_SUBMITTED' }),
+  );
 
 /**
  * What Communications decided about this proof's request, as the invitation owner learns it (#1405, INV-COM-12). The owner
  * keeps no record of message outcomes, so the closed decision is logged and nothing of the invitation changes: no
- * rollback, no new proof, no resend. Later stops and delivery results are read from Communications' published outcome feed.
+ * rollback, no new proof, no resend. An answer under which nothing will be sent is a warning. Later stops and delivery
+ * results are readable in Communications' published outcome feed; this module has no reader of it yet.
  */
 const decided = (payload: OutboxPayload, submission: PortalAuthSubmission) => {
   if (submission.outcome === 'CONFLICT') {
@@ -59,18 +56,19 @@ const decided = (payload: OutboxPayload, submission: PortalAuthSubmission) => {
   const { decision, decisionId } = submission;
   const codes =
     decision.kind === 'NO_MESSAGE' ? [decision.reason] : decision.intents.map(({ reason, status }) => reason ?? status);
-  return said('Communications decided an invitation request', payload, {
-    code: codes.join(','),
-    decisionId,
-    kind: decision.kind,
-  });
+  const log =
+    decision.kind === 'MESSAGE_INTENTS' && decision.intents.some(({ status }) => status === 'PENDING_HANDOFF')
+      ? Effect.logInfo('Communications accepted an invitation request for handoff')
+      : Effect.logWarning('Communications decided that an invitation message is not sent');
+  return log.pipe(about(payload, { code: codes.join(','), decisionId, kind: decision.kind }));
 };
 
 /**
  * Submits the Communication Request of one committed invitation proof to the public Communications Action, at least once
  * (#1405). The request is built from the reference alone, so every redelivery sends the same request under the same key. It
- * is submitted for the invitation's own company: without a call the Shell can issue for that company it waits, and is never
- * submitted without it.
+ * is submitted for the invitation's own company and never without it. The worker defers nothing: an intake that stays
+ * unanswered, and a call the Shell or Communications keeps refusing, end the delivery `dead` after Core's retry budget,
+ * for an operator to redrive or release. A pending delivery would block every release publication.
  */
 export const handleSubmitCounterpartyInvitationCommunicationRequest = Effect.fn(
   'SubmitCounterpartyInvitationCommunicationRequestWorker.handle',
@@ -101,17 +99,10 @@ export const handleSubmitCounterpartyInvitationCommunicationRequest = Effect.fn(
     Effect.catchTags({
       PortalAuthCommunicationRequestAlreadySubmitted: () => alreadyHeld(payload),
       PortalAuthCommunicationRequestRefused: ({ code }) =>
-        said('Communications refused an invitation request for good; it is ended', payload, { code }),
+        Effect.logWarning('Communications refused an invitation request for good; it is not sent').pipe(
+          about(payload, { code }),
+        ),
     }),
-    Effect.catchIf(
-      (rejected) => rejected.retryable && context.attemptNumber >= RETRY_POLICY.maxAttempts,
-      (rejected) =>
-        deferWhileUsable({
-          maxBackoffMs: RETRY_POLICY.maxBackoffMs,
-          rejected,
-          validUntil: payload.delivery.expiresAt,
-        }),
-    ),
   );
 });
 
@@ -127,10 +118,9 @@ export const submitCounterpartyInvitationCommunicationRequestWorker = defineOutb
     }),
     leaseDurationMs: OUTBOX_WORKER_GENERATED_DEFAULTS.leaseDurationMs,
     legalEntityScope: 'forbidden',
-    maxDeferralMs: RETRY_POLICY.maxBackoffMs,
     payloadSchema: OutboxPayloadSchema,
     producerModuleKey: outboxProducerModuleKey,
-    retryPolicy: RETRY_POLICY,
+    retryPolicy: OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy,
     topic: outboxTopic,
     workerKey: WORKER_KEY,
   },

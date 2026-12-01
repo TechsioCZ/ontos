@@ -13,14 +13,12 @@ import {
 } from '@app/commerce-customer-context/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1';
 import type { OutboxPayload } from '@app/commerce-customer-context/outbox/commerce-customer-context-counterparty-invitation-delivery-requested-v1';
 
-import { deferWhileUsable } from './defer-while-usable.ts';
 import { InvitationCommunicationRelay } from '../invitation-communications/relay-transport.ts';
 import { InvitationCommunicationRelayUnavailable } from '../invitation-communications/relay-unavailable.ts';
 import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../portal-auth/communications/outbox-worker-defaults.ts';
 
 const OWNER = 'commerce.customer-context';
 const WORKER_KEY = 'commerce.customer-context.request-counterparty-invitation-communication';
-const RETRY_POLICY = OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy;
 
 const deliveryMatches = (payload: OutboxPayload, context: OutboxWorkerHandlerContext): boolean =>
   context.workerKey === WORKER_KEY &&
@@ -31,8 +29,9 @@ const deliveryMatches = (payload: OutboxPayload, context: OutboxWorkerHandlerCon
 
 /**
  * The first hop of the invitation communication (#1405): the committed, secret-free reference to a newly sealed proof is
- * handed to this module's relay Action. It reads no invitation data, asks no other owner and sends nothing. A reference
- * that cannot be relayed stays with Core while the invitation could still be used.
+ * handed to this module's relay Action. It reads no invitation data, asks no other owner and sends nothing. The reference
+ * exists only once its proof is committed, so no failure here is waited out: one that outlasts Core's retry budget ends the
+ * delivery `dead`, for an operator to redrive or release.
  */
 export const handleRequestCounterpartyInvitationCommunication = Effect.fn(
   'RequestCounterpartyInvitationCommunicationWorker.handle',
@@ -44,13 +43,7 @@ export const handleRequestCounterpartyInvitationCommunication = Effect.fn(
     });
   }
   const relay = yield* InvitationCommunicationRelay;
-  return yield* relay.relay(payload, context).pipe(
-    Effect.catchIf(
-      () => context.attemptNumber >= RETRY_POLICY.maxAttempts,
-      (rejected) =>
-        deferWhileUsable({ maxBackoffMs: RETRY_POLICY.maxBackoffMs, rejected, validUntil: payload.expiresAt }),
-    ),
-  );
+  return yield* relay.relay(payload, context);
 });
 
 export const requestCounterpartyInvitationCommunicationWorker = defineOutboxWorker(
@@ -66,10 +59,9 @@ export const requestCounterpartyInvitationCommunicationWorker = defineOutboxWork
     leaseDurationMs: OUTBOX_WORKER_GENERATED_DEFAULTS.leaseDurationMs,
     // Tenant-wide: the relay Action it calls cannot be company-scoped, and the reference carries its company.
     legalEntityScope: 'forbidden',
-    maxDeferralMs: RETRY_POLICY.maxBackoffMs,
     payloadSchema: OutboxPayloadSchema,
     producerModuleKey: outboxProducerModuleKey,
-    retryPolicy: RETRY_POLICY,
+    retryPolicy: OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy,
     topic: outboxTopic,
     workerKey: WORKER_KEY,
   },

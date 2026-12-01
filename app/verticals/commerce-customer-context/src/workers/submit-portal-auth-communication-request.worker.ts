@@ -6,6 +6,7 @@
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { DateTime, Effect, Option } from 'effect';
 import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
 import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
@@ -14,7 +15,6 @@ import {
 import type { OutboxPayload } from '@app/commerce-customer-context/outbox/commerce-customer-context-portal-auth-communication-requested-v1';
 
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
-import { deferWhileUsable, usableUntilOf } from './defer-while-usable.ts';
 import { OUTBOX_WORKER_GENERATED_DEFAULTS } from '../portal-auth/communications/outbox-worker-defaults.ts';
 import type { PortalAuthSubmission } from '../portal-auth/communications/communication-request-submitter.ts';
 import { CommercePortalAuthCommunicationDecisionReporter } from '../portal-auth/communications/decision-report.ts';
@@ -46,9 +46,31 @@ const deliveryMatches = (payload: OutboxPayload, context: OutboxWorkerHandlerCon
  * A request is owed for as long as its issuance is usable (`occurrence.validUntil`, Auth's own expiry), and Auth's relay has
  * already handed it to Core for good, so the ordinary retry budget must not end it: a Communications outage or a Tenant whose
  * `communications.core.request-source` registration is still missing would otherwise dead-letter the only delivery of a link
- * the user is still waiting for (`deferWhileUsable`). Past the expiry nothing can be sent any more (Communications stops a
- * handoff past `validUntil`). A request Communications already admitted lands on its stored decision, never on a second link.
+ * the user is still waiting for. Once the budget is spent, the delivery is deferred (Core does not charge a deferral to the
+ * budget) at the ordinary backoff ceiling, never past the expiry. Past it nothing can be sent any more (Communications stops a
+ * handoff past `validUntil`), so the failure ends the delivery as Core decides. Every wake submits the SAME request under the
+ * SAME idempotency key, so a request Communications already admitted lands on its stored decision, never on a second link.
  */
+/** The instant the request's issuance stops being usable, while it still is. */
+const usableUntilOf = (payload: OutboxPayload, now: DateTime.Utc) =>
+  Option.fromUndefinedOr(payload.request.occurrence.validUntil).pipe(
+    Option.flatMap((validUntil) => DateTime.make(validUntil)),
+    Option.filter((validUntil) => DateTime.isGreaterThan(validUntil, now)),
+  );
+
+const deferWhileUsable = Effect.fn('SubmitPortalAuthCommunicationRequestWorker.deferWhileUsable')(function* defer(
+  payload: OutboxPayload,
+  rejected: SubmitPortalAuthCommunicationRequestRejected,
+) {
+  const now = yield* DateTime.now;
+  const usableUntil = usableUntilOf(payload, now);
+  if (Option.isNone(usableUntil)) {
+    return yield* rejected;
+  }
+  const wakeAtMs = Math.min(now.epochMilliseconds + RETRY_POLICY.maxBackoffMs, usableUntil.value.epochMilliseconds);
+  return yield* new OutboxWorkerDeferred({ wakeAtMs });
+});
+
 /**
  * Reports what Communications answered back to Auth (#1406 D4, D5), so a decision that leaves no message, or a final refusal,
  * erases the issuance's protected value now. While the issuance is usable an unreachable Auth store keeps the delivery
@@ -60,7 +82,7 @@ const reported = (payload: OutboxPayload, report: Effect.Effect<void, PortalAuth
     Effect.catchTag('PortalAuthCommunicationUnavailable', (cause) =>
       DateTime.now.pipe(
         Effect.flatMap((now) =>
-          Option.isSome(usableUntilOf(payload.request.occurrence.validUntil, now))
+          Option.isSome(usableUntilOf(payload, now))
             ? Effect.fail(
                 withSafeCause(
                   new SubmitPortalAuthCommunicationRequestRejected({
@@ -147,12 +169,7 @@ export const handleSubmitPortalAuthCommunicationRequest = Effect.fn(
     }),
     Effect.catchIf(
       (rejected) => rejected.retryable && context.attemptNumber >= RETRY_POLICY.maxAttempts,
-      (rejected) =>
-        deferWhileUsable({
-          maxBackoffMs: RETRY_POLICY.maxBackoffMs,
-          rejected,
-          validUntil: payload.request.occurrence.validUntil,
-        }),
+      (rejected) => deferWhileUsable(payload, rejected),
     ),
   );
 });
