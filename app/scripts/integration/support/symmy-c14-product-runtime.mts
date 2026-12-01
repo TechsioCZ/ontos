@@ -370,7 +370,8 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     | '/tax-api'
     | '/commerce-market-catalog-api'
     | '/storefront-registry-api'
-    | '/commerce-storefront-api-api';
+    | '/commerce-storefront-api-api'
+    | '/payment-term-catalog-api';
 }) {
   const started = yield* Clock.monotonicTimeNanos;
   // Unless a fixture brings its own realm, owners run native business routes against a clone without Portal Auth.
@@ -402,6 +403,8 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   });
   const output = yield* Queue.unbounded<string>();
   const diagnostic = yield* Ref.make('');
+  // Everything the process wrote, unredacted and unabridged, for a proof about what it logs. Never print it.
+  const transcript = yield* Ref.make('');
   yield* Effect.forkScoped(
     child.stdout.pipe(
       Stream.decodeText(),
@@ -410,6 +413,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
         Effect.all([
           Queue.offer(output, line),
           Ref.update(diagnostic, (previous) => redactedDiagnostic(`${previous + line}\n`)),
+          Ref.update(transcript, (previous) => `${previous}${line}\n`),
         ]),
       ),
     ),
@@ -417,7 +421,12 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
   yield* Effect.forkScoped(
     child.stderr.pipe(
       Stream.decodeText(),
-      Stream.runForEach((chunk) => Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk))),
+      Stream.runForEach((chunk) =>
+        Effect.all([
+          Ref.update(diagnostic, (previous) => redactedDiagnostic(previous + chunk)),
+          Ref.update(transcript, (previous) => previous + chunk),
+        ]),
+      ),
     ),
   );
   const nextReady = Effect.gen(function* nextReady() {
@@ -447,7 +456,8 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     event: 'native-product-owner-ready',
     startupSeconds: Number((yield* Clock.monotonicTimeNanos) - started) / 1e9,
   });
-  return { child, diagnostic: Ref.get(diagnostic), origin: `http://127.0.0.1:${ready.port}`, output };
+  const origin = `http://127.0.0.1:${ready.port}`;
+  return { child, diagnostic: Ref.get(diagnostic), origin, output, transcript: Ref.get(transcript) };
 });
 
 /**

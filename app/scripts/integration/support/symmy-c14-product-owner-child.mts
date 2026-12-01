@@ -108,6 +108,7 @@ const serve = Effect.scoped(
         '/commerce-market-catalog-api',
         '/storefront-registry-api',
         '/commerce-storefront-api-api',
+        '/payment-term-catalog-api',
       ]),
       'ONTOS_C14_OWNER_PREFIX',
     );

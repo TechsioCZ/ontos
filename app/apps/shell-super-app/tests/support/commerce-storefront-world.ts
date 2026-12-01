@@ -18,7 +18,7 @@ import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effe
 import { betterAuth } from 'better-auth';
 import { Clock, ConfigProvider, Context, Duration, Effect, Exit, FileSystem, Layer, Schema, Scope } from 'effect';
 import { expect } from 'effect-rstest';
-import { HttpRouter, HttpServer } from 'effect/http';
+import { HttpEffect, HttpRouter, HttpServer, HttpServerResponse } from 'effect/http';
 import { ChildProcess } from 'effect/process';
 import { SignJWT, exportJWK, generateKeyPair, importJWK } from 'jose';
 import type { JWTPayload } from 'jose';
@@ -90,14 +90,16 @@ export const customerContext = 'commerce-customer-context';
 export const marketCatalog = 'commerce-market-catalog';
 export const catalog = 'catalog';
 export const assortment = 'assortment';
+export const paymentTermCatalog = 'payment-term-catalog';
 export const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
-type Unit = (typeof owners)[number];
+export type Unit = (typeof owners)[number] | typeof paymentTermCatalog;
 const prefixes = {
   [assortment]: '/assortment-api',
   [catalog]: '/catalog-api',
   [customerContext]: '/commerce-customer-context-api',
   [edge]: '/commerce-storefront-api-api',
   [marketCatalog]: '/commerce-market-catalog-api',
+  [paymentTermCatalog]: '/payment-term-catalog-api',
   [registry]: '/storefront-registry-api',
 } as const;
 const moduleKeys = [
@@ -176,6 +178,7 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
     [customerContext, 'commerce_customer_context'],
     [catalog, 'catalog'],
     [assortment, 'assortment'],
+    [paymentTermCatalog, 'payment_term_catalog'],
   ] as const) {
     const directory = `${c14AppRoot}/verticals/${vertical}/drizzle`;
     for (const name of (yield* fileSystem.readDirectory(directory)).toSorted()) {
@@ -211,14 +214,43 @@ export interface WorldOptions {
   readonly additionalStorefronts?: readonly ConfiguredStorefront[];
   /** The operator's setup for relaying a signed-in customer from Privacy: its release, enrolment and grants. */
   readonly customerDelegation?: boolean;
+  /**
+   * Payment Term Catalog as a real process, and the operator's grant that lets the Shell relay a signed-in customer
+   * from Customer Context to it.
+   */
+  readonly paymentTerms?: boolean;
   /** The deadline of every route, for a suite whose proof is not about time and must hold on a loaded machine. */
   readonly routeDeadlineMillis?: number;
+  /** A suite's own fault or limit setting of one process, applied over the environment the world gives it. */
+  readonly unitEnvironment?: (
+    unit: Unit,
+    environment: Readonly<Record<string, string>>,
+  ) => Readonly<Record<string, string>>;
 }
+
+/**
+ * A fault a suite places on the Shell as the edge and the owners reach it: every delegation, assertion and relayed owner
+ * call passes through. `forward` serves the request as the Shell would; it may be called at most once.
+ */
+export type ShellInterceptor = (
+  request: { readonly headers: Headers; readonly method: string; readonly pathname: string },
+  forward: Effect.Effect<Response>,
+) => Effect.Effect<Response>;
+
+interface ShellTraffic {
+  interceptor: ShellInterceptor | null;
+}
+
+/** What one process is given: the world's environment, with the suite's own settings applied over it. */
+const processEnvironment = (options: WorldOptions, unit: Unit, environment: Readonly<Record<string, string>>) =>
+  options.unitEnvironment?.(unit, environment) ?? environment;
 
 interface ConfiguredStorefront {
   readonly sellingLegalEntityIds: readonly string[];
   readonly storefrontAppId: string;
 }
+
+const revalidation = 'delegation-revalidate';
 
 /** What differs with that setup: the releases the Shell relays between, which need no process, and their grants. */
 const delegationSetupOf = (input: {
@@ -235,12 +267,34 @@ const delegationSetupOf = (input: {
   return {
     grants: [
       externalIdentityGrant('gateway-context', storefrontPrincipalId, tenantId, 'privacy'),
-      externalIdentityGrant('delegation-revalidate', principalId, tenantId, customerContext),
-      externalIdentityGrant('delegation-revalidate', principalId, tenantId, 'party-registry'),
+      externalIdentityGrant(revalidation, principalId, tenantId, customerContext),
+      externalIdentityGrant(revalidation, principalId, tenantId, 'party-registry'),
     ],
     installedApps: [...owners, 'privacy', 'party-registry'],
     moduleKeys: [...moduleKeys, 'privacy.core', 'party.registry'],
     relayingModules: [{ appId: 'privacy' as const, key: privacyModule }],
+    verifiers: [revalidator],
+  };
+};
+
+/** The same setup with Payment Term Catalog installed and the customer's relay to it granted. */
+const withPaymentTerms = (
+  setup: ReturnType<typeof delegationSetupOf>,
+  options: WorldOptions,
+  revalidator: { readonly principalId: string; readonly tenantId: string },
+) => {
+  const units: readonly Unit[] = owners;
+  if (options.paymentTerms !== true) {
+    return { ...setup, units };
+  }
+  const { principalId, tenantId } = revalidator;
+  const withCatalog: readonly Unit[] = [...units, paymentTermCatalog];
+  return {
+    ...setup,
+    grants: [...setup.grants, externalIdentityGrant(revalidation, principalId, tenantId, paymentTermCatalog)],
+    installedApps: [...setup.installedApps, paymentTermCatalog],
+    moduleKeys: [...setup.moduleKeys, 'payment.term-catalog'],
+    units: withCatalog,
     verifiers: [revalidator],
   };
 };
@@ -469,6 +523,21 @@ const withDeadlines = (limits: string, { routeDeadlineMillis }: WorldOptions) =>
     ? limits.replace(/(?<listDeadline>"products\.list":\{"deadlineMillis":)\d+/u, '$<listDeadline>60000')
     : limits.replaceAll(/(?<deadline>"deadlineMillis":)\d+/gu, `$<deadline>${routeDeadlineMillis}`);
 
+const RouteLimitsSchema = Schema.fromJsonString(
+  Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Number)),
+);
+
+/** The stated route limits with the deadline of the named routes replaced, for a suite that provokes it. */
+export const withRouteDeadline = (limits: string, routeKeys: readonly string[], deadlineMillis: number) => {
+  const stated = Schema.decodeUnknownSync(RouteLimitsSchema)(limits);
+  const replaced = { ...stated };
+  for (const routeKey of routeKeys) {
+    expect(Object.keys(stated)).toContain(routeKey);
+    replaced[routeKey] = { ...stated[routeKey], deadlineMillis };
+  }
+  return Schema.encodeSync(RouteLimitsSchema)(replaced);
+};
+
 export const makeWorld = Effect.fn(function* makeWorld(
   accessCase: AccessAdminCase,
   composed: WorldComposition,
@@ -496,12 +565,16 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const privacyModule = yield* principal(tenantA, 'module');
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
-  const delegation = delegationSetupOf({
-    privacyModule,
-    relays: worldOptions.customerDelegation === true,
+  const delegation = withPaymentTerms(
+    delegationSetupOf({
+      privacyModule,
+      relays: worldOptions.customerDelegation === true,
+      revalidator,
+      storefrontPrincipalId: storefront.principalId,
+    }),
+    worldOptions,
     revalidator,
-    storefrontPrincipalId: storefront.principalId,
-  });
+  );
   for (const tenant of [tenantA, tenantB]) {
     for (const moduleKey of delegation.moduleKeys) {
       yield* sql(
@@ -684,11 +757,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
   // The Shell has a scope of its own, so that a suite can take it down while the owners and the edge stay up.
   const shellScope = yield* Scope.fork(yield* Effect.scope);
   const shellFault = { matches: (_pathname: string) => false };
-  const shell = yield* startNativeHttpServer(async (request) => {
+  const shellTraffic: ShellTraffic = { interceptor: null };
+  const serveShell = async (request: Request) => {
     const url = new URL(request.url);
-    if (shellFault.matches(url.pathname)) {
-      return new Response(null, { status: 503 });
-    }
     if (url.pathname === '/composition') {
       return new Response(encodedSnapshot, { headers: { 'content-type': 'application/json' } });
     }
@@ -697,7 +768,33 @@ export const makeWorld = Effect.fn(function* makeWorld(
       return await moduleTransport.handler(new Request(url, request), Context.empty());
     }
     return await handler.handler(request);
+  };
+  const shell = yield* startNativeHttpServer(async (request) => {
+    const { pathname } = new URL(request.url);
+    if (shellFault.matches(pathname)) {
+      return new Response(null, { status: 503 });
+    }
+    const { interceptor } = shellTraffic;
+    if (interceptor === null) {
+      return await serveShell(request);
+    }
+    const answer = interceptor(
+      { headers: request.headers, method: request.method, pathname },
+      Effect.promise(async () => await serveShell(request)),
+    ).pipe(Effect.map(HttpServerResponse.fromWeb));
+    // Effect's own web adapter runs the fault, and interrupts it when the caller gives up on the request.
+    return await HttpEffect.toWebHandler(answer)(new Request(request.url));
   }).pipe(Effect.provideService(Scope.Scope, shellScope));
+  const intercept = (interceptor: ShellInterceptor) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        shellTraffic.interceptor = interceptor;
+      }),
+      () =>
+        Effect.sync(() => {
+          shellTraffic.interceptor = null;
+        }),
+    );
   /** Outages of the Shell as the edge and the owners see them. */
   const shellOutage = {
     /** Answers 503 to every request whose path matches, until restored. */
@@ -757,7 +854,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       : ownerEnvironment;
   };
   const processes = new Map<Unit, Effect.Success<ReturnType<typeof startProductOwner>>>();
-  for (const unit of owners) {
+  for (const unit of delegation.units) {
     const contract = contracts.find(({ deployment }) => deployment.appId === unit);
     const port = ports.get(unit);
     if (contract === undefined || port === undefined) {
@@ -768,7 +865,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       yield* startProductOwner({
         artifacts: yield* buildProductOwner(contract),
         contract,
-        environment: environmentOf(unit),
+        environment: processEnvironment(worldOptions, unit, environmentOf(unit)),
         port,
         portalAuthRealm: unit === customerContext,
         prefix: prefixes[unit],
@@ -834,17 +931,23 @@ export const makeWorld = Effect.fn(function* makeWorld(
     readonly body?: Schema.JsonObject;
     readonly channel?: 'B2B';
     readonly cookie?: string;
+    /** The storefront's own correlation id and trace context, for a proof that follows one request. */
+    readonly correlationId?: string;
     /** A cookie of the visitor's own technical session at the storefront; the edge knows no such session. */
     readonly guestCookie?: string;
     readonly idempotencyKey?: string;
     readonly method?: string;
     readonly path: string;
+    readonly traceparent?: string;
   }) => {
     const headers = new Headers({
       authorization: `Bearer ${call.bearer}`,
       'ontos-channel': call.channel ?? 'B2C',
-      'x-correlation-id': storefrontCorrelationId,
+      'x-correlation-id': call.correlationId ?? storefrontCorrelationId,
     });
+    if (call.traceparent !== undefined) {
+      headers.set('traceparent', call.traceparent);
+    }
     if (call.cookie !== undefined) {
       headers.set('ontos-customer-session', call.cookie);
     }
@@ -884,8 +987,10 @@ export const makeWorld = Effect.fn(function* makeWorld(
     customerInvocations,
     customerModule,
     edgeModule,
+    edgeOrigin,
     foreignShop,
     foreignStorefront,
+    intercept,
     markerOf,
     marketId,
     otherCompanyProfile,
