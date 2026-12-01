@@ -469,6 +469,8 @@ export type {
 } from './actions/policy.ts';
 export { recoverSqlTransactionError } from './actions/repository.ts';
 export { ActionRuntime, makeActionRuntimeLive, resolveActionCommit, runAction } from './actions/runtime.ts';
+export { ActionCommitLookup, ActionCommitLookupLive, resolveActionCommitByKey } from './actions/commit-lookup.ts';
+export type { ActionCommitLookupService, ResolveActionCommitByKeyInput } from './actions/commit-lookup.ts';
 export type {
   ActionCommitOpen,
   ActionRuntimeService,

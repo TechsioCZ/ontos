@@ -25,10 +25,14 @@ import type {
   PrepareActionInvocationInput,
   RejectPermissionDeniedInput,
 } from '../actions/repository.ts';
+import { ActionRepository } from '../actions/repository.ts';
 import type { ActionRuntimeOptions, ActionRuntimeStage } from '../actions/runtime.ts';
 import type { ActionMandateDispatch } from '../access/approvals/action-mandate-dispatch.ts';
 import { ActionRuntime, makeActionRuntime } from '../actions/runtime.ts';
+import { actionCommitLookup } from '../actions/commit-lookup.ts';
+import type { ActionCommitLookupService } from '../actions/commit-lookup.ts';
 import { DatabaseCommitAcknowledgementAmbiguous } from '../database/driver-failure.ts';
+import { CoreDatabase } from '../db/client.ts';
 import { PARTY_REGISTRY_REQUEST_IDENTITY, SHARED_RUNTIME_IDENTITY } from '../db/database-identity-manifest.ts';
 import { coreRelations } from '../db/schema.ts';
 import { makeModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
@@ -310,7 +314,15 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       rejectPermissionDenied: (_executor, input) => recordRejection(input, permissionDenials),
       resolveInvocation: (_executor, input) =>
         Effect.suspend(() => {
-          const invocation = invocations.get(input.invocationId);
+          const invocation = Predicate.hasProperty(input, 'invocationId')
+            ? invocations.get(input.invocationId)
+            : [...invocations.values()].find(
+                (candidate) =>
+                  candidate.actionKey === input.expectedActionKey &&
+                  candidate.idempotencyKey === input.idempotencyKey &&
+                  candidate.principalId === input.principal.principalId &&
+                  candidate.tenantId === input.principal.tenantId,
+              );
           return invocation?.tenantId === input.principal.tenantId &&
             invocation.principalId === input.principal.principalId
             ? Effect.succeed(invocation)
@@ -607,7 +619,12 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       scopeResolver,
       runtimeOptions,
     );
+    const commitLookup: ActionCommitLookupService = yield* actionCommitLookup.pipe(
+      Effect.provideService(CoreDatabase, database),
+      Effect.provideService(ActionRepository, repository),
+    );
     return Object.freeze({
+      commitLookup,
       layer: Layer.succeed(ActionRuntime, runtime),
       runtime,
       snapshot: (): ActionTestSnapshot =>

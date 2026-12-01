@@ -408,7 +408,7 @@ export interface ActionRuntimeOptions {
   readonly resolveServiceFactory?: typeof getActionServiceFactory;
 }
 
-const logInvocationPersistenceFailure = (
+export const logInvocationPersistenceFailure = (
   failure: ActionInvocationPersistenceError,
   annotations: Readonly<Record<string, string>>,
 ): Effect.Effect<void> => logActionInvocationPersistenceFailureCause(failure, annotations);
@@ -843,7 +843,7 @@ const StoppedCheckpointPayloadSchema = Schema.Struct({
   checkpoint: Schema.Literal('stopped'),
 });
 
-const validatePrincipal = <Input, Registration extends object = object, Payload = undefined>(
+export const validatePrincipal = <Input, Registration extends object = object, Payload = undefined>(
   input: Input,
   actionRegistration?: Registration,
   payload?: Payload,
@@ -918,7 +918,9 @@ const validatePrincipal = <Input, Registration extends object = object, Payload 
     ),
   );
 
-const validateTransport = <Input>(input: Input): Effect.Effect<ActionTransportMetadata, ActionPayloadValidationError> =>
+export const validateTransport = <Input>(
+  input: Input,
+): Effect.Effect<ActionTransportMetadata, ActionPayloadValidationError> =>
   Schema.decodeUnknownEffect(ActionTransportMetadataSchema, { onExcessProperty: 'error' })(input).pipe(
     Effect.mapError((cause) =>
       attachFailureCause(
@@ -946,7 +948,65 @@ const policyEvidence = <Payload, Owner extends string>(policy: ActionPolicy<Payl
         scope: policy.scope,
       };
 
-const validateInvocationId = <Input>(
+/** The canonical encoded form of a decoded payload: the one its request hash is built from. */
+export const normalizeActionPayload = <PayloadSchema extends Schema.ConstraintDecoder<unknown>>(
+  schema: PayloadSchema,
+  payload: PayloadSchema['Type'],
+) =>
+  Effect.try({
+    catch: (cause) =>
+      attachFailureCause(
+        new ActionPayloadValidationError({
+          code: 'action_payload_invalid',
+          reason: 'The decoded Action payload cannot be encoded safely',
+        }),
+        cause,
+      ),
+    try: () =>
+      Result.getOrThrow(
+        Schema.encodeUnknownResult(Schema.make<Schema.ConstraintEncoder<unknown>>(schema.ast))(payload),
+      ),
+  });
+
+export const unnormalizablePayload = <FailureCause>(cause: FailureCause) =>
+  attachFailureCause(
+    new ActionPayloadValidationError({
+      code: 'action_payload_invalid',
+      reason: 'The decoded Action payload cannot be normalized safely',
+    }),
+    cause,
+  );
+
+export const invocationNotFound = () =>
+  new ActionInvocationNotFound({
+    code: 'action_invocation_not_found',
+    reason: 'The Action invocation does not exist in this principal scope',
+  });
+
+/** What one recorded invocation proves: committed, open and therefore repeatable, or terminally not committed. */
+export const commitStateOf = Effect.fnUntraced(function* commitStateOfInvocation(
+  invocation: ActionInvocationRecord,
+  invocationId: ActionCommitOpen['invocationId'],
+) {
+  if (invocation.status === 'succeeded') {
+    return yield* alreadyCommitted(invocation.actionInvocationId);
+  }
+  if (
+    (invocation.status === 'received' || invocation.status === 'running' || invocation.status === 'indeterminate') &&
+    invocation.completedAt === null
+  ) {
+    return Object.freeze({
+      _tag: 'ActionCommitOpen',
+      invocationId,
+    }) satisfies ActionCommitOpen;
+  }
+  return yield* new ActionInvocationStateError({
+    code: 'action_invocation_state_invalid',
+    reason: 'This Action invocation has a terminal non-committed state',
+  });
+});
+
+export const validateInvocationId = <Input>(
   input: Input,
 ): Effect.Effect<typeof ActionInvocationIdSchema.Type, ActionPayloadValidationError> =>
   Schema.decodeUnknownEffect(ActionInvocationIdSchema)(input).pipe(
@@ -1822,22 +1882,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         governedTransport: ActionTransportMetadata,
         scope: OperationalScope,
       ) {
-        const normalizedPayload = yield* Effect.try({
-          catch: (cause) =>
-            attachFailureCause(
-              new ActionPayloadValidationError({
-                code: 'action_payload_invalid',
-                reason: 'The decoded Action payload cannot be encoded safely',
-              }),
-              cause,
-            ),
-          try: () =>
-            Result.getOrThrow(
-              Schema.encodeUnknownResult(
-                Schema.make<Schema.ConstraintEncoder<unknown>>(input.registration.descriptor.payloadSchema.ast),
-              )(payload),
-            ),
-        });
+        const normalizedPayload = yield* normalizeActionPayload(input.registration.descriptor.payloadSchema, payload);
         const privacyDispatch = readVerifiedGatewayPrivacyDispatch(scope);
         if (
           privacyDispatch !== undefined &&
@@ -1851,14 +1896,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         // Even a cached ordinary Action response requires this finite source's current authority.
         yield* requireCurrentPrivacyDispatch(scope);
         const requestHash = yield* Effect.try({
-          catch: (cause) =>
-            attachFailureCause(
-              new ActionPayloadValidationError({
-                code: 'action_payload_invalid',
-                reason: 'The decoded Action payload cannot be normalized safely',
-              }),
-              cause,
-            ),
+          catch: (cause) => unnormalizablePayload(cause),
           try: () =>
             computeActionRequestHash({
               actionKey: input.registration.descriptor.actionKey,
@@ -3480,22 +3518,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         ),
       );
 
-    if (invocation.status === 'succeeded') {
-      return yield* alreadyCommitted(invocation.actionInvocationId);
-    }
-    if (
-      (invocation.status === 'received' || invocation.status === 'running' || invocation.status === 'indeterminate') &&
-      invocation.completedAt === null
-    ) {
-      return Object.freeze({
-        _tag: 'ActionCommitOpen',
-        invocationId,
-      }) satisfies ActionCommitOpen;
-    }
-    return yield* new ActionInvocationStateError({
-      code: 'action_invocation_state_invalid',
-      reason: 'This Action invocation has a terminal non-committed state',
-    });
+    return yield* commitStateOf(invocation, invocationId);
   });
 
   return Object.freeze({ resolveActionCommit, runAction });

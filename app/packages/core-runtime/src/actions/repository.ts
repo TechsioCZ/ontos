@@ -219,17 +219,21 @@ export interface PrepareActionInvocationInput {
   readonly transport: ActionTransportMetadata;
 }
 
-interface ResolveActionInvocationInput {
-  readonly expectedActionKey?: string | undefined;
-  readonly invocationId: string;
-  readonly principal: TrustedPrincipalContext;
-}
+/** One invocation of the principal: by its identifier, or by the idempotency identity its Action recorded it under. */
+type ResolveActionInvocationInput = { readonly principal: TrustedPrincipalContext } & (
+  | { readonly expectedActionKey?: string | undefined; readonly invocationId: string }
+  | { readonly expectedActionKey: string; readonly idempotencyKey: string }
+);
 
 export interface ActionInvocationRecord {
   readonly actionInvocationId: string;
   readonly completedAt: Date | null;
   readonly requestHash: string;
   readonly status: ActionInvocationStatus;
+  /** The target recorded with the invocation; its request hash covers it. */
+  readonly targetModuleKey?: string | null;
+  readonly targetResourceId?: string | null;
+  readonly targetResourceType?: string | null;
 }
 
 /** The recorded reason a terminal `rejected` invocation was refused. */
@@ -363,6 +367,9 @@ const invocationSelection = {
   completedAt: actionInvocations.completedAt,
   requestHash: actionInvocations.requestHash,
   status: actionInvocations.status,
+  targetModuleKey: actionInvocations.targetModuleKey,
+  targetResourceId: actionInvocations.targetResourceId,
+  targetResourceType: actionInvocations.targetResourceType,
 } as const;
 
 const persistenceFailure = <FailureCause>(reason: string, cause?: FailureCause) =>
@@ -491,7 +498,11 @@ export const recoverSqlTransactionError = <A, E, R>(
 const resolveInvocation: ActionRepositoryService['resolveInvocation'] = (executor, input) => {
   const failureReason = 'Unable to resolve the Action invocation commit state';
   const recovery = readVerifiedGatewayRecovery(input.principal);
-  if (recovery !== undefined && input.invocationId !== recovery.originalActionInvocationId) {
+  // A recovery authority names one exact invocation, so it never looks one up by key.
+  if (
+    recovery !== undefined &&
+    (!('invocationId' in input) || input.invocationId !== recovery.originalActionInvocationId)
+  ) {
     return Effect.fail(
       new ActionInvocationNotFound({
         code: 'action_invocation_not_found',
@@ -506,7 +517,9 @@ const resolveInvocation: ActionRepositoryService['resolveInvocation'] = (executo
         .from(actionInvocations)
         .where(
           and(
-            eq(actionInvocations.actionInvocationId, input.invocationId),
+            'invocationId' in input
+              ? eq(actionInvocations.actionInvocationId, input.invocationId)
+              : eq(actionInvocations.idempotencyKey, input.idempotencyKey),
             input.expectedActionKey === undefined
               ? undefined
               : eq(actionInvocations.actionKey, input.expectedActionKey),
