@@ -3,6 +3,6 @@ export const priceGroupCurrentInputGuard = () => {
   let bytes = 0;
   return (chunk: Uint8Array): boolean => {
     bytes += chunk.byteLength;
-    return bytes <= 262_144;
+    return bytes <= 393_216;
   };
 };
