@@ -131,7 +131,8 @@
     "dev:commerce-order": "pnpm --filter @app/commerce-order dev",
     "prepare": "ultramodern-create ultramodern compiler-prepare",
     "dev:promotion": "pnpm --filter @app/promotion dev",
-    "dev:communications": "pnpm --filter @app/communications dev"
+    "dev:communications": "pnpm --filter @app/communications dev",
+    "search:acceptance": "node ./scripts/search-acceptance.mts"
   },
   "dependencies": {
     "@app/commerce-customer-context": "workspace:*",
