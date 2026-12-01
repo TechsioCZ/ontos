@@ -806,18 +806,6 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
   );
 
   suite.effect(
-    'C4-03s determines per Storefront only what its owner confirms now, and reads exactly that back',
-    () =>
-      Effect.gen(function* perStorefront() {
-        yield* openCase('C4-03s');
-        const shop = yield* storefrontSelectionSetAndReadBack;
-        yield* storefrontRefusals(shop);
-        yield* storefrontBoundaryOutageAndEnd(shop);
-      }).pipe(Effect.scoped),
-    CASE_TIMEOUT,
-  );
-
-  suite.effect(
     'C4-04 keeps one effect after a lost answer and lets a consumer recover from lost, late and repeated deliveries',
     () =>
       Effect.gen(function* retryDeliveryRecovery() {
@@ -1368,6 +1356,20 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
           // Revoked: the reference the page still holds opens nothing.
           expect((yield* download).status).toBe(403);
         }).pipe(Effect.ensuring(current.revoke()));
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  // After C4-08b, which counts the delegations of one call in the window the Shell fixture keeps to the last 32: this
+  // case makes many.
+  suite.effect(
+    'C4-03s determines per Storefront only what its owner confirms now, and reads exactly that back',
+    () =>
+      Effect.gen(function* perStorefront() {
+        yield* openCase('C4-03s');
+        const shop = yield* storefrontSelectionSetAndReadBack;
+        yield* storefrontRefusals(shop);
+        yield* storefrontBoundaryOutageAndEnd(shop);
       }).pipe(Effect.scoped),
     CASE_TIMEOUT,
   );
