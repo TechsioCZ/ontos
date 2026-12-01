@@ -1,0 +1,41 @@
+import { Option, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import {
+  getVerticalRuntimeActions,
+  getVerticalRuntimeReads,
+} from '../../../../packages/core-runtime/src/modules/runtime-registration.ts';
+
+import { commerceMarketCatalogRegistration } from '../../vertical.registration.ts';
+
+/*
+ * The Shell can delegate a signed-in shop customer from Pricing to this module (ADR-0034, ADR-0035). A delegated
+ * context is addressed to the module, not to one operation, so every operation admitting `pricing` can be asked with
+ * it. A change to this list changes what a customer can reach, and needs the security review of that delegation.
+ *
+ * Both answer Tenant Market facts only, never a customer fact. A price decision asks the Pricing evidence read; the
+ * current catalog read is reachable because the rule is per module.
+ */
+const decodeActorOperation = Schema.decodeUnknownOption(
+  Schema.Struct({
+    accessActor: Schema.Struct({ callers: Schema.Array(Schema.String), subject: Schema.String }),
+    entrypoint: Schema.Struct({ entrypointKey: Schema.String.pipe(Schema.brand('EntrypointKey')) }),
+  }),
+);
+
+it('admits delegated Pricing calls to exactly the reviewed operations', () => {
+  const admitted = [
+    ...getVerticalRuntimeActions(commerceMarketCatalogRegistration),
+    ...getVerticalRuntimeReads(commerceMarketCatalogRegistration),
+  ].flatMap(({ descriptor }) =>
+    Option.match(decodeActorOperation(descriptor), {
+      onNone: () => [],
+      onSome: ({ accessActor, entrypoint }) =>
+        accessActor.callers.includes('pricing') ? [`${accessActor.subject} ${entrypoint.entrypointKey}`] : [],
+    }),
+  );
+  expect(admitted.toSorted((left, right) => left.localeCompare(right))).toStrictEqual([
+    'identity commerce.market-catalog.api.current-market-catalog',
+    'identity commerce.market-catalog.api.pricing-current-market-evidence',
+  ]);
+});

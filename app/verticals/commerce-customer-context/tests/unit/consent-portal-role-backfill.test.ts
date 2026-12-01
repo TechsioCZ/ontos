@@ -63,11 +63,13 @@ describe('Consent Subject role backfill', () => {
 
       expect(yield* page(100, portal)).toEqual({ assigned: 2, examined: 2 });
       expect(inputs.map(({ principalId, role, source }) => [role.key, principalId, source])).toEqual(
-        bindings.map(({ bindingId, principalId, revision }) => [
-          'privacy.core.consent-subject',
-          principalId,
-          `commerce.customer-context.retail-portal-binding:${bindingId}:${String(revision)}`,
-        ]),
+        bindings.flatMap(({ bindingId, principalId, revision }) =>
+          ['privacy.core.consent-subject', 'commerce.pricing.customer'].map((role) => [
+            role,
+            principalId,
+            `commerce.customer-context.retail-portal-binding:${bindingId}:${String(revision)}`,
+          ]),
+        ),
       );
       // A repeated page writes nothing again.
       expect(yield* page(100, portal)).toEqual({ assigned: 0, examined: 2 });

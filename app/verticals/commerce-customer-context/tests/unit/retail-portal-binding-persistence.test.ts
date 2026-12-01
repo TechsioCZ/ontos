@@ -249,12 +249,15 @@ const accessCall = (roleKey: string, revision: number) =>
   `${roleKey}:${customer}:${legalEntityId}:commerce.customer-context.retail-portal-binding:${bindingId}:${String(revision)}`;
 const retailRole = 'commerce.customer-context.retail-customer';
 const consentRole = 'privacy.core.consent-subject';
-/** One activation stands for both roles; a grant writes the Retail role first, a revocation ends it last. */
+const pricingRole = 'commerce.pricing.customer';
+/** One activation stands for all three roles; a grant writes the Retail role first, a revocation ends it last. */
 const granted = (revision: number) => [
   `grant:${accessCall(retailRole, revision)}`,
   `grant:${accessCall(consentRole, revision)}`,
+  `grant:${accessCall(pricingRole, revision)}`,
 ];
 const ended = (revision: number) => [
+  `revoke:${accessCall(pricingRole, revision)}`,
   `revoke:${accessCall(consentRole, revision)}`,
   `revoke:${accessCall(retailRole, revision)}`,
 ];

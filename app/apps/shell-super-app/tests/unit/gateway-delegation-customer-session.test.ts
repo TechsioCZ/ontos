@@ -137,6 +137,13 @@ const customerContextGrants: readonly Grant[] = [
   ...revalidationGrants,
 ];
 const operatorGrants: readonly Grant[] = [storefrontGrant, ...revalidationGrants];
+/** What a customer who first reached Pricing needs: the storefront's grant there and the three destinations. */
+const pricingGrants: readonly Grant[] = [
+  workloadGrant('gateway-context', storefrontPrincipalId, 'pricing'),
+  workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext),
+  workloadGrant('delegation-revalidate', verifierPrincipalId, 'catalog'),
+  workloadGrant('delegation-revalidate', verifierPrincipalId, 'commerce-market-catalog'),
+];
 
 const alsoGranting = (destination: string) => [
   ...operatorGrants,
@@ -147,7 +154,7 @@ interface CustomerCase {
   readonly audience?: string;
   readonly authorityAbsent?: boolean;
   /** The calling module: the one whose module key presents the request and whose audience the assertion carries. */
-  readonly caller?: 'catalog' | 'commerce-customer-context' | 'privacy';
+  readonly caller?: 'catalog' | 'commerce-customer-context' | 'pricing' | 'privacy';
   /** What the Commerce owner answers about the session. */
   readonly commerce?: 'mismatch' | 'rejected' | 'transport' | 'unavailable';
   readonly customerBinding?: 'revoked' | 'unavailable';
@@ -200,7 +207,13 @@ const principalResolver = (input: CustomerCase, subjectReads: string[]): Princip
   makePrincipalResolverDouble({
     authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
     resolveBetterAuthApiKey: (keyId) => {
-      if (['privacy-module-key', 'commerce-customer-context-module-key', 'catalog-module-key'].includes(keyId)) {
+      const moduleKeys = [
+        'privacy-module-key',
+        'commerce-customer-context-module-key',
+        'catalog-module-key',
+        'pricing-module-key',
+      ];
+      if (moduleKeys.includes(keyId)) {
         return Effect.succeed(identity(modulePrincipalId, '10000000-0000-4000-8000-000000000009'));
       }
       if (input.verifier?.keyUnreadable === true) {
@@ -327,6 +340,8 @@ const modules = [
   ['party-registry', 'party.registry'],
   ['payment-term-catalog', 'payment.term-catalog'],
   ['catalog', 'commerce.catalog'],
+  ['commerce-market-catalog', 'commerce.market-catalog'],
+  ['pricing', 'commerce.pricing'],
 ] as const;
 
 const presentClaims = (claims: Readonly<Record<string, string | null>>) =>
@@ -440,6 +455,7 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
         ['privacy-module-key', 'privacy'],
         ['commerce-customer-context-module-key', customerContext],
         ['catalog-module-key', 'catalog'],
+        ['pricing-module-key', 'pricing'],
         ...(input.verifier?.moduleCredential === true ? [['revalidation-key', 'catalog']] : []),
       ].map(([providerKeyId, appId]) => ({
         compositionRevision: revision,
@@ -477,7 +493,7 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
     }),
   );
   const staffRegistry = makeAuthenticationNamespaceRegistry([
-    yield* staffAuthenticationNamespaceRegistration(['privacy', 'catalog', customerContext]),
+    yield* staffAuthenticationNamespaceRegistration(['privacy', 'catalog', 'pricing', customerContext]),
   ]);
   const moduleStates = modules.map(([, moduleId]) =>
     Schema.decodeUnknownSync(TenantModuleStateRecordSchema)({
@@ -583,10 +599,13 @@ it.effect('relays a signed-in shop customer once, over each allowlisted owner pa
       { audience: customerContext, caller: 'privacy', grants: operatorGrants },
       { audience: 'party-registry', caller: 'privacy', grants: operatorGrants },
       { audience: 'payment-term-catalog', caller: customerContext, grants: customerContextGrants },
+      { audience: customerContext, caller: 'pricing', grants: pricingGrants },
+      { audience: 'catalog', caller: 'pricing', grants: pricingGrants },
+      { audience: 'commerce-market-catalog', caller: 'pricing', grants: pricingGrants },
     ] as const;
     for (const { audience, caller, grants } of pairs) {
       const outcome = yield* customerCase({ audience, caller, grants });
-      expect(failureCode(outcome)).toBe('issued');
+      expect({ audience, caller, code: failureCode(outcome) }).toStrictEqual({ audience, caller, code: 'issued' });
       if (!Exit.isSuccess(outcome.result)) {
         return;
       }
@@ -730,6 +749,11 @@ it.effect('relays nothing but a single-hop customer session over an allowlisted 
         },
         'no company': { principal: { legalEntityId: null, trustedStorefrontId: null } },
         'no trusted storefront': { principal: { trustedStorefrontId: null } },
+        'Pricing to a destination of another pair': {
+          audience: 'party-registry',
+          caller: 'pricing',
+          grants: [...pricingGrants, workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry')],
+        },
         'the calling module itself': { audience: 'privacy', grants: alsoGranting('privacy') },
         'the Commerce namespace with a staff session reference': { principal: { authContextRef: staffRef } },
         'the Payment Term Catalog from another module than Customer Context': { audience: 'payment-term-catalog' },

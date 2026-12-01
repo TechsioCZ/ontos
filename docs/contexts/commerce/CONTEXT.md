@@ -350,6 +350,11 @@ purchase operation. The owner determines which facts it must verify, including G
 evidence where applicable. It is distinct from the acting Guest and the Commerce Portal Session and
 confers no profile binding, Counterparty access or history entitlement.
 
+**Display Purchasing Context** — Short-lived Commerce Purchasing Context issued to show a price
+before a Cart exists, for a Guest or a signed-in customer's profile. Its Purchase Currency is
+resolved without a Cart. It is no Quotation and commits nothing, and an anonymous one needs no Guest
+session ([ADR-0035](../../adr/0035-display-price-before-a-cart.md)).
+
 **Guest Checkout** — B2C purchase through to an Accepted Order without requiring registration or
 sign-in to a Commerce Portal Account. At acceptance the purchase is attributable to a Party, which
 may still be sparse or Unresolved under Party Registry rules, and to the applicable Commerce Retail

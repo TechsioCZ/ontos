@@ -11,7 +11,7 @@ import type {
   AssignConsentPortalRolesPayload,
   AssignConsentPortalRolesResult,
 } from '../../shared/domain/consent-portal-role-backfill.ts';
-import { grantConsentSubjectRole } from '../portal-access/retail-binding-portal-access.ts';
+import { grantConsentSubjectRole, grantPricingCustomerRole } from '../portal-access/retail-binding-portal-access.ts';
 import type { ProfileScopedRoutineInvoker } from './profile-persistence.ts';
 
 const listActiveBindingsRoutine = defineScopedRoutine({
@@ -57,7 +57,11 @@ export interface ActiveRetailBinding {
   readonly revision: number;
 }
 
-/** Assigns the role for one listed page, one write at a time: every portal write takes the person's row lock. */
+/**
+ * Assigns the role for one listed page, one write at a time: every portal write takes the person's row lock. A binding
+ * of the same page also gets Pricing's customer role where a release carries it (ADR-0035); the answer counts the
+ * Consent Subject role alone.
+ */
 export const assignConsentSubjectRolePage = Effect.fn('ConsentPortalRoleBackfill.assignPage')(function* assignPage(
   portal: AccessPortalWrites,
   scope: { readonly legalEntityId: string },
@@ -73,6 +77,14 @@ export const assignConsentSubjectRolePage = Effect.fn('ConsentPortalRoleBackfill
         legalEntityId: scope.legalEntityId,
         principalId,
       }).pipe(
+        Effect.tap(() =>
+          grantPricingCustomerRole(portal, {
+            activationRevision: revision,
+            bindingId,
+            legalEntityId: scope.legalEntityId,
+            principalId,
+          }),
+        ),
         Effect.mapError((failure) =>
           failure.code === 'access_portal_unavailable'
             ? rejected('PERSISTENCE_UNAVAILABLE', 'Core could not write the portal access', failure)

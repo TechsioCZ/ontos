@@ -45,6 +45,7 @@
     "./domain/rounding-boundary": "./src/domain/rounding-boundary.ts",
     "./domain/source-revision-evidence": "./src/domain/source-revision-evidence.ts",
     "./domain/unit-price-calculation": "./src/domain/unit-price-calculation.ts",
+    "./portal-roles": "./src/portal-roles.ts",
     "./price-definition": "./src/apis/price-definition.ts",
     "./price-definition/client": "./src/api/price-definition-client.ts",
     "./resources/price": "./src/resources/price.ts",

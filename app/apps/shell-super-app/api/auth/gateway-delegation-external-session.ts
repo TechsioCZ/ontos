@@ -31,19 +31,35 @@ import { loadStorefrontClientBindings } from './storefront-client/bindings.ts';
  * Nothing here is reached by any other subject, and by `Assertion` delegation only.
  */
 
+const CUSTOMER_CONTEXT = { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' } as const;
+const PRICING = { appId: 'pricing', moduleId: 'commerce.pricing' } as const;
+
 /** The only owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
 const CUSTOMER_DELEGATION_PAIRS = [
   {
     destination: { appId: 'payment-term-catalog', moduleId: 'payment.term-catalog' },
-    source: { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' },
+    source: CUSTOMER_CONTEXT,
   },
   {
-    destination: { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' },
+    destination: CUSTOMER_CONTEXT,
     source: { appId: 'privacy', moduleId: 'privacy.core' },
   },
   {
     destination: { appId: 'party-registry', moduleId: 'party.registry' },
     source: { appId: 'privacy', moduleId: 'privacy.core' },
+  },
+  // A signed-in customer's own display price (ADR-0035): the owners one Pricing decision asks, and no other.
+  {
+    destination: CUSTOMER_CONTEXT,
+    source: PRICING,
+  },
+  {
+    destination: { appId: 'catalog', moduleId: 'commerce.catalog' },
+    source: PRICING,
+  },
+  {
+    destination: { appId: 'commerce-market-catalog', moduleId: 'commerce.market-catalog' },
+    source: PRICING,
   },
 ] as const;
 

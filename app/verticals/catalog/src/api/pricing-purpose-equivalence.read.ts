@@ -440,6 +440,7 @@ export const pricingPurposeEquivalenceRead = defineRead(
       callers: ['pricing'],
       reason: 'The Pricing service checks pricing-purpose equivalence for the buyer whose price decision it evaluates',
       subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     },
     accessDeclaration: {
       key: 'commerce.catalog.pricing-purpose-equivalence.read',

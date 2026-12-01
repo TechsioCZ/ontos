@@ -27,8 +27,9 @@ storefront's client with Core and Shell's own configuration.**
 - **Dormant.** Nothing is relayed until the operator adds a `delegation-revalidate` grant for one
   Tenant and one destination.
 - **Reviewed pairs in code:** `privacy` to `commerce-customer-context`, `privacy` to
-  `party-registry`, and `commerce-customer-context` to `payment-term-catalog`. Configuration cannot
-  add a pair.
+  `party-registry`, `commerce-customer-context` to `payment-term-catalog`, and, for a display price
+  ([ADR-0035](0035-display-price-before-a-cart.md)), `pricing` to `commerce-customer-context`, `catalog`
+  and `commerce-market-catalog`. Configuration cannot add a pair.
 - **Single hop.** Only the customer's own `Assertion` is relayed, with its company and trusted
   Storefront. A delegated assertion, a tenant-only scope, asynchronous work (`Originator`) and
   registered workload evidence are refused.
@@ -92,6 +93,9 @@ storefront's client with Core and Shell's own configuration.**
 - Storefront Registry is not asked on this hop. Suspending an application or withdrawing a Channel stops the
   edge, but does not by itself stop a relay within an already issued assertion's window.
 - Each relay costs one authentication owner call.
+
+- **Pricing's three pairs** add what a relayed customer can reach in Customer Context, Catalog and
+  Market Catalog; [ADR-0035](0035-display-price-before-a-cart.md#consequences-and-residual-risk) states it.
 
 ## Considered options
 
