@@ -15,6 +15,7 @@ import {
 import type { GatewayModuleBinding, GatewayRegisteredWorkloadRule } from './gateway-delegation-policy.ts';
 import type { GatewayDelegationRequestPayload } from './gateway-delegation-issuer.ts';
 import { GatewayDelegationError, delegationForbidden, delegationUnavailable } from './gateway-delegation-errors.ts';
+import { INVITATION_EVIDENCE, invitationRouteOf } from './gateway-invitation-route-scope.ts';
 
 type WorkloadSubject = Extract<
   GatewayDelegationRequestPayload['subject'],
@@ -102,6 +103,96 @@ const admissionAuthContextMatches = (subject: WorkloadSubject, authContextRef: s
       (admission) =>
         admission.expectedAuthContextRef === undefined || admission.expectedAuthContextRef === authContextRef,
     ),
+    Match.exhaustive,
+  );
+
+const referenceRowsSchema = Schema.Array(Schema.Struct({ reference: Schema.NonEmptyString })).check(
+  Schema.isMaxLength(1),
+);
+const isDeliveryId = Schema.is(Schema.String.check(Schema.isUUID()));
+
+/**
+ * A source worker's delivery of one relayed proof reference, traced to the company-scoped Action that issued exactly
+ * that proof: its own record names the company, and its own committed delivery message names the same invitation,
+ * proof, Counterparty and Storefront as the relayed reference.
+ */
+const invitationIssuedForCompany = (tenantId: string, legalEntityId: string, deliveryId: string) => sql`
+  select issued.action_invocation_id::text as "reference"
+  from core.outbox_deliveries d
+  join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid
+  join core.domain_events e on e.domain_event_id = m.domain_event_id and e.tenant_id = m.tenant_id
+  join core.action_invocations relay on relay.tenant_id = e.tenant_id
+    and relay.action_invocation_id = e.action_invocation_id and relay.status = 'succeeded'
+    and relay.action_key = ${INVITATION_EVIDENCE.relayAction}
+  join core.domain_events ie on ie.tenant_id = m.tenant_id and ie.subject_module_key = ${INVITATION_EVIDENCE.customerContext}
+    and ie.subject_resource_type = m.payload_json #>> '{delivery,invitationRef,resourceType}'
+    and ie.subject_resource_id = m.payload_json #>> '{delivery,invitationRef,resourceId}'
+  join core.action_invocations issued on issued.tenant_id = ie.tenant_id
+    and issued.action_invocation_id = ie.action_invocation_id
+    and issued.action_invocation_id::text = m.payload_json #>> '{delivery,issueActionInvocationId}'
+    and issued.status = 'succeeded' and issued.legal_entity_id = ${legalEntityId}::uuid
+    and issued.action_key in (${INVITATION_EVIDENCE.issueActions[0]}, ${INVITATION_EVIDENCE.issueActions[1]})
+  join core.outbox_messages im on im.tenant_id = ie.tenant_id and im.domain_event_id = ie.domain_event_id
+    and im.producer_module_key = ${INVITATION_EVIDENCE.customerContext}
+    and im.topic = ${INVITATION_EVIDENCE.deliveryRequestedTopic}
+  where d.outbox_delivery_id = ${deliveryId}::uuid and d.worker_key = ${INVITATION_EVIDENCE.sourceWorker}
+    and d.consumer_module_key = ${INVITATION_EVIDENCE.customerContext}
+    and m.producer_module_key = ${INVITATION_EVIDENCE.customerContext}
+    and m.topic = ${INVITATION_EVIDENCE.relayedReferenceTopic}
+    and m.payload_json #>> '{delivery,legalEntityId}' = ${legalEntityId}
+    and im.payload_json ->> 'legalEntityId' = ${legalEntityId}
+    and im.payload_json ->> 'proofReference' = m.payload_json #>> '{delivery,proofReference}'
+    and im.payload_json -> 'invitationRef' = m.payload_json #> '{delivery,invitationRef}'
+    and im.payload_json -> 'counterpartyRef' = m.payload_json #> '{delivery,counterpartyRef}'
+    and im.payload_json ->> 'storefrontId' is not distinct from m.payload_json #>> '{delivery,storefrontId}'
+  limit 1
+`;
+
+/**
+ * A handoff delivery the relay queued for one intent, traced to the submit that accepted that intent in the same
+ * company: the answer is the source worker's delivery which submitted it, which must itself prove the company.
+ */
+const invitationIntentAcceptedForCompany = (tenantId: string, legalEntityId: string, deliveryId: string) => sql`
+  select substr(accepted.auth_context_ref, ${INVITATION_EVIDENCE.sourceRunPrefix.length + 1}) as "reference"
+  from core.outbox_deliveries d
+  join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid
+  join core.domain_events e on e.domain_event_id = m.domain_event_id and e.tenant_id = m.tenant_id
+  join core.action_invocations relay on relay.tenant_id = e.tenant_id
+    and relay.action_invocation_id = e.action_invocation_id and relay.status = 'succeeded'
+    and relay.action_key = ${INVITATION_EVIDENCE.handoffRelayAction}
+  join core.domain_events pe on pe.tenant_id = m.tenant_id
+    and pe.subject_module_key = ${INVITATION_EVIDENCE.intentModule}
+    and pe.subject_resource_type = ${INVITATION_EVIDENCE.intentResourceType}
+    and pe.subject_resource_id = m.payload_json ->> 'intentId'
+    and pe.producer_module_key = ${INVITATION_EVIDENCE.intentModule}
+    and pe.event_type = ${INVITATION_EVIDENCE.intentPreparedEvent}
+  join core.action_invocations accepted on accepted.tenant_id = pe.tenant_id
+    and accepted.action_invocation_id = pe.action_invocation_id and accepted.status = 'succeeded'
+    and accepted.action_key = ${INVITATION_EVIDENCE.submitAction} and accepted.auth_method = 'system'
+    and accepted.legal_entity_id = ${legalEntityId}::uuid
+    and starts_with(accepted.auth_context_ref, ${INVITATION_EVIDENCE.sourceRunPrefix})
+  where d.outbox_delivery_id = ${deliveryId}::uuid and d.worker_key = ${INVITATION_EVIDENCE.handoffWorker}
+    and d.consumer_module_key = ${INVITATION_EVIDENCE.intentModule}
+    and m.producer_module_key = ${INVITATION_EVIDENCE.intentModule}
+    and m.topic = ${INVITATION_EVIDENCE.handoffRequestedTopic}
+    and m.payload_json ->> 'legalEntityId' = ${legalEntityId}
+  limit 1
+`;
+
+/** The one reference a proof query answered, or none; an unreadable answer is unavailable, never a proof. */
+const referenceOf = <Failure>(rows: Effect.Effect<unknown, Failure>) =>
+  rows.pipe(
+    Effect.mapError(delegationUnavailable),
+    Effect.flatMap((answered) =>
+      Schema.decodeUnknownEffect(referenceRowsSchema)(answered).pipe(Effect.mapError(delegationUnavailable)),
+    ),
+    Effect.map(([row]) => row?.reference),
+  );
+
+const workerSubjectOf = (subject: WorkloadSubject): Option.Option<WorkerSubject> =>
+  Match.value(subject).pipe(
+    Match.tag('RegisteredWorkload', (worker) => Option.some(worker)),
+    Match.tag('RegisteredAdmission', () => Option.none()),
     Match.exhaustive,
   );
 
@@ -270,13 +361,55 @@ export const admitRegisteredGatewayWorkload = Effect.fn('GatewayDelegation.admit
           const actionKey = sourceActionKeyOf(subject);
           const eligible = originals.filter((original) => originalIsAllowed(original, source, actionKey));
           const [original] = eligible;
-          if (
-            eligible.length !== 1 ||
-            original === undefined ||
-            (subject.legalEntityId !== undefined &&
-              Option.getOrUndefined(original.legalEntityId) !== subject.legalEntityId)
-          ) {
+          if (eligible.length !== 1 || original === undefined) {
             return yield* delegationForbidden();
+          }
+          if (
+            subject.legalEntityId !== undefined &&
+            Option.getOrUndefined(original.legalEntityId) !== subject.legalEntityId
+          ) {
+            // A company the originating Action never had is admitted only for a tenant-wide original on the reviewed
+            // invitation chain, and only for the company Core recorded on the Action that issued the invitation.
+            const { legalEntityId } = subject;
+            const worker = Option.getOrUndefined(workerSubjectOf(subject));
+            const route =
+              worker === undefined || Option.isSome(original.legalEntityId)
+                ? undefined
+                : invitationRouteOf({
+                    audience: input.audience,
+                    declarationKey: rule.declarationKey,
+                    entrypointKey: rule.entrypointKey,
+                    originalActionKey: original.actionKey,
+                    schemaVersion: rule.schemaVersion,
+                    sourceAppId: binding.sourceAppId,
+                    workerKey: worker.workerKey,
+                    workloadKey: rule.workloadKey,
+                  });
+            if (route === undefined || worker === undefined) {
+              return yield* delegationForbidden();
+            }
+            const sourceDeliveryId =
+              route.hop === 'SOURCE'
+                ? worker.deliveryId
+                : yield* referenceOf(
+                    transaction
+                      .execute(
+                        invitationIntentAcceptedForCompany(worker.tenantId, legalEntityId, worker.deliveryId),
+                        'objects',
+                      )
+                      .pipe(recoverSqlTransactionError),
+                  );
+            if (!isDeliveryId(sourceDeliveryId)) {
+              return yield* delegationForbidden();
+            }
+            const issued = yield* referenceOf(
+              transaction
+                .execute(invitationIssuedForCompany(worker.tenantId, legalEntityId, sourceDeliveryId), 'objects')
+                .pipe(recoverSqlTransactionError),
+            );
+            if (issued === undefined) {
+              return yield* delegationForbidden();
+            }
           }
           const admissionContractAllows = Match.value(subject).pipe(
             Match.tag('RegisteredWorkload', () => true),

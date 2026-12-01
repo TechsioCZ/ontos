@@ -545,20 +545,45 @@ const LEAN_CORE_SOURCE_DIRECTORIES = [
 ] as const;
 const RECEIPT_TAG = 'CommunicationsReceipt';
 const COMMUNICATIONS_MODULE = 'communications.core';
+const INVITATION_ASSESSMENT_WORKLOAD = 'commerce.customer-context.communications-invitation-assessment';
+const INVITATION_RELEASE_WORKLOAD = 'commerce.customer-context.communications-invitation-release';
+const PRE_VERIFICATION_CHECK_WORKLOAD = 'privacy.core.communications-pre-verification-check';
+const REQUEST_SOURCE_WORKLOAD = 'communications.core.request-source';
+const INVITATION_ROUTE_IDENTIFIERS = [
+  INVITATION_ASSESSMENT_WORKLOAD,
+  INVITATION_RELEASE_WORKLOAD,
+  'commerce.customer-context.counterparty-invitation-communication-requested.v1',
+  'commerce.customer-context.relay-counterparty-invitation-communication',
+  'commerce.customer-context.submit-counterparty-invitation-communication-request',
+  'commerce.customer-context.submit-portal-auth-communication-request',
+  COMMUNICATIONS_APP_ID,
+  COMMUNICATIONS_MODULE,
+  'communications.core.communication-request.submit',
+  'communications.core.message-handoff-requested.v1',
+  'communications.core.message-intent',
+  'communications.core.message-intent-prepared.v1',
+  'communications.core.prepare-message-handoff',
+  'communications.core.relay-message-handoff',
+  REQUEST_SOURCE_WORKLOAD,
+  'communications.core.submit-communication-request',
+  PRE_VERIFICATION_CHECK_WORKLOAD,
+];
 const REVIEWED_COMMUNICATIONS_CONSTANTS = {
+  // the invitation route scope (#1405): the finite, reviewed calls for which a worker may name the invitation's company
+  'apps/shell-super-app/api/auth/gateway-invitation-route-scope.ts': INVITATION_ROUTE_IDENTIFIERS,
   'apps/shell-super-app/api/auth/gateway-privacy-dispatch-evidence.ts': [RECEIPT_TAG],
   'packages/core-runtime/src/auth/system-principal-context-provenance.ts': [RECEIPT_TAG],
   'packages/core-runtime/src/install/stage-accounts-file.ts': [
-    'commerce.customer-context.communications-invitation-assessment',
-    'commerce.customer-context.communications-invitation-release',
+    INVITATION_ASSESSMENT_WORKLOAD,
+    INVITATION_RELEASE_WORKLOAD,
     'commerce.customer-context.communications-protected-release',
     'commerce.customer-context.communications-source-assessment',
     'commerce.customer-context.counterparty-invitation-communication-relay',
     'commerce.customer-context.portal-auth-communication-relay',
     'communications.core.handoff-relay',
     'communications.core.messaging-adapter',
-    'communications.core.request-source',
-    'privacy.core.communications-pre-verification-check',
+    REQUEST_SOURCE_WORKLOAD,
+    PRE_VERIFICATION_CHECK_WORKLOAD,
   ],
   'packages/shared-contracts/src/gateway-context.ts': [
     RECEIPT_TAG,
