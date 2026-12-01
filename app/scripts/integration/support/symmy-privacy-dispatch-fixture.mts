@@ -306,9 +306,10 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
       headers: { 'idempotency-key': key, 'x-api-key': Redacted.value(sourceKey.secret) },
     });
     if (response.status !== 202) {
-      return yield* new PrivacyDispatchNativeFailure({
-        reason: `Actual source admission refused with ${response.status}: ${yield* response.text}`,
-      });
+      const reason = `Actual source admission refused with ${response.status}: ${yield* response.text}`;
+      // The test report prints no tagged-error fields, so a one-off refusal would otherwise lose them.
+      yield* Effect.logError(reason);
+      return yield* new PrivacyDispatchNativeFailure({ reason });
     }
     return { payload, receipt: yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(receiptSchema))) };
   });
