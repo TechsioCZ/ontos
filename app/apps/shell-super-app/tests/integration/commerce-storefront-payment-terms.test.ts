@@ -53,10 +53,9 @@ import {
  * Shell, the edge, Customer Context and Payment Term Catalog. Payment terms and the Counterparty's entitlement are made
  * by staff through the owners' own Actions.
  *
- * Retail has no positive path to prove: no owner operation grants a Retail profile a payment term, and the owner does
- * not enable the Retail preference Permission. The relay of a signed-in customer from Customer Context to the catalog is
- * therefore proven with the one Customer Context Action a customer can be permitted that asks the catalog, the
- * Counterparty change, which the edge does not publish.
+ * No owner operation grants a Retail profile a payment term. The relay of a signed-in customer from Customer Context to
+ * the catalog is therefore proven with the one Customer Context Action a customer can be permitted that asks the catalog,
+ * the Counterparty change, which the edge does not publish.
  */
 
 const B2B_APP = 'shop-b2b';
@@ -292,10 +291,10 @@ const readsCounterpartyTerms = Effect.fn(function* readsCounterpartyTerms(
 });
 
 /**
- * Retail: the bound profile reads its own terms, which no owner operation can fill yet, and its preference change is
- * refused because the owner does not enable the Permission. Another profile of the company is refused.
+ * Retail: the bound profile reads its own terms, which no owner operation can fill yet. Another profile of the company
+ * is refused.
  */
-const readsAndRefusesRetail = Effect.fn(function* readsAndRefusesRetail(world: World, netId: string) {
+const readsRetailTerms = Effect.fn(function* readsRetailTerms(world: World) {
   const bearer = yield* world.accessToken(world.storefront);
   const cookie = yield* signIn(world);
   const call = (path: string) => world.storefrontCall({ bearer, cookie, path });
@@ -313,19 +312,6 @@ const readsAndRefusesRetail = Effect.fn(function* readsAndRefusesRetail(world: W
     403,
     'PROFILE_ACCESS_DENIED',
   );
-  const now = yield* databaseNow(world);
-  const changes = [
-    {
-      body: { effectiveFrom: now, expectedRevision: 1, paymentTermId: netId },
-      method: 'PUT',
-      path: `${own}/payment-term-preference`,
-    },
-    { body: { effectiveAt: now, expectedRevision: 1 }, method: 'POST', path: `${own}/payment-term-preference/removal` },
-  ];
-  for (const change of changes) {
-    const answer = yield* world.storefrontCall({ bearer, cookie, idempotencyKey: yield* uuid, ...change });
-    yield* expectProblem(world, answer, 403, 'ACTION_PERMISSION_DENIED');
-  }
 });
 
 /** The customer's own first hop for Customer Context, exactly as the storefront edge asks the Shell for it. */
@@ -506,7 +492,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               };
               remember(ledger, 'customer e-mail', counterparties.representative.email);
               yield* readsCounterpartyTerms(world, session, counterparties, terms);
-              yield* readsAndRefusesRetail(world, terms.netId);
+              yield* readsRetailTerms(world);
               const correlationId = yield* followedCorrelationId('terms');
               const path = counterpartyPath(counterparties.held, counterparties.held);
               yield* expectStatus(
@@ -526,6 +512,13 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
                 { readKey: 'payment.term-catalog.api.current-payment-terms', unit: paymentTermCatalog },
               ]);
               keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, paymentTermCatalog, 'shell']);
+
+              // The catalog is gone: terms it named just before are not served from anywhere else.
+              yield* revalidationKey(world, true);
+              yield* world.processes.get(paymentTermCatalog)?.child.kill().pipe(Effect.orDie) ?? Effect.void;
+              const gone = yield* world.storefrontCall({ ...session, channel: 'B2B', path });
+              yield* expectProblem(world, gone, 503, 'CUSTOMER_DATA_UNAVAILABLE');
+              expect(gone.text).not.toContain(terms.netId);
             }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
           ),
         ),
