@@ -16,9 +16,11 @@ import {
   PromotionTenantBasisRuleSchema,
 } from '../../shared/resources/promotion.ts';
 import type { PromotionMonetaryEffect } from '../../shared/resources/promotion.ts';
+import { PromotionMonetaryBasisModeSchema } from '@app/pricing-contracts/domain/promotion-application-set';
+import type { PromotionMonetaryBasisMode } from '@app/pricing-contracts/domain/promotion-application-set';
 
-export const PromotionMonetaryBasisModeSchema = Schema.Literals(['GROSS_TAX_INCLUSIVE', 'NET_TAX_EXCLUSIVE']);
-export type PromotionMonetaryBasisMode = typeof PromotionMonetaryBasisModeSchema.Type;
+export type { PromotionMonetaryBasisMode } from '@app/pricing-contracts/domain/promotion-application-set';
+
 const reference = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed());
 const agreementIdentity = reference.pipe(Schema.brand('PromotionBasisAgreementId'), Schema.decodeTo(Schema.String));
 const vatStatus = Schema.Literals(['REGISTERED', 'NOT_REGISTERED', 'UNKNOWN']);

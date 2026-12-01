@@ -26,6 +26,8 @@ import { retirePromotionAction } from './src/actions/retire-promotion.action.ts'
 import { setBasisPolicyAction } from './src/actions/set-basis-policy.action.ts';
 import { setCartRankingAction } from './src/actions/set-cart-ranking.action.ts';
 import { setShippingRankingAction } from './src/actions/set-shipping-ranking.action.ts';
+import { VerifyPromotionProofApi } from './shared/apis/verify-promotion-proof.ts';
+import { verifyPromotionProofRead } from './src/api/verify-promotion-proof.read.ts';
 import { voucherResourceDescriptor } from './shared/resources/voucher.ts';
 // </generated-module-manifest-imports>
 
@@ -67,6 +69,7 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
       'read-promotion-policies': ReadPromotionPoliciesApi,
       'read-promotions': ReadPromotionsApi,
       'read-vouchers': ReadVouchersApi,
+      'verify-promotion-proof': VerifyPromotionProofApi,
       // </generated-module-manifest-apis>
     },
     components: {
@@ -84,6 +87,11 @@ export const promotionManifest: OntosModuleManifestInput = defineOntosModuleMani
       },
       { apiKey: 'read-promotions', operationKey: 'readPromotions.execute', registration: readPromotionsRead },
       { apiKey: 'read-vouchers', operationKey: 'readVouchers.execute', registration: readVouchersRead },
+      {
+        apiKey: 'verify-promotion-proof',
+        operationKey: 'verifyPromotionProof.execute',
+        registration: verifyPromotionProofRead,
+      },
       // </generated-module-manifest-operation-contracts>
     ],
     reports: [

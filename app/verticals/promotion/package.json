@@ -5,6 +5,10 @@
   "exports": {
     "./api": "./shared/api.ts",
     "./api/client": "./src/api/promotion-client.ts",
+    "./api/issue-promotion-proof-action": "./shared/apis/issue-promotion-proof-action.ts",
+    "./api/issue-promotion-proof-action/client": "./src/api/issue-promotion-proof-action-client.ts",
+    "./api/verify-promotion-proof": "./shared/apis/verify-promotion-proof.ts",
+    "./api/verify-promotion-proof/client": "./src/api/verify-promotion-proof-client.ts",
     "./resources/promotion": "./shared/resources/promotion.ts",
     "./resources/voucher": "./shared/resources/voucher.ts"
   },
@@ -18,7 +22,7 @@
     "serve": "ultramodern serve",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
     "test:unit": "rstest --project unit",
-    "test:integration": "node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && rstest --project integration",
+    "test:integration": "node ../../scripts/generate-ontos-module-contract.mts --vertical promotion --target dist && node ../../scripts/generate-ontos-module-contract.mts --vertical pricing --target dist && rstest --project integration",
     "db:generate": "drizzle-kit generate --config drizzle.config.ts",
     "db:migrate": "drizzle-kit migrate --config drizzle.config.ts",
     "db:check": "drizzle-kit check --dialect postgresql --out ./drizzle --output text",

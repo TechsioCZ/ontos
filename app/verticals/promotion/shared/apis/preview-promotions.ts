@@ -9,7 +9,11 @@ import {
   PricingPurchaseDemandOccurrenceIdSchema,
 } from '@app/pricing-contracts/pricing-decision';
 import { PricingCommercialScopeSchema } from '@app/pricing-contracts/domain/pricing-commercial-scope';
-import { PricingExactNonNegativeDecimalSchema } from '@app/pricing-contracts/domain/exact-decimal';
+import {
+  PricingExactDecimalSchema,
+  PricingExactNonNegativeDecimalSchema,
+} from '@app/pricing-contracts/domain/exact-decimal';
+import { PromotionMonetaryBasisModeSchema } from '@app/pricing-contracts/domain/promotion-application-set';
 import {
   PromotionRecordSchema,
   PromotionInstantSchema,
@@ -73,7 +77,7 @@ export type PromotionEvaluationRequest = typeof PromotionEvaluationRequestSchema
 export const PromotionResolvedBasisSchema = Schema.Struct({
   currencyCode: Schema.Literal('CZK'),
   evidenceRef: nonEmptyText,
-  mode: Schema.Literals(['GROSS_TAX_INCLUSIVE', 'NET_TAX_EXCLUSIVE']),
+  mode: PromotionMonetaryBasisModeSchema,
   purchaseRef,
   source: Schema.Struct({
     kind: Schema.Literals(['B2C_LAUNCH', 'SPECIFIC_AGREEMENT', 'TENANT_RULE']),
@@ -120,10 +124,11 @@ export const PromotionMerchandiseResultSchema = Schema.Struct({
   applications: Schema.Array(PromotionApplicationSchema),
   basis: PromotionResolvedBasisSchema,
   completeness: Schema.Literal('COMPLETE_MERCHANDISE_MONETARY'),
+  // Signed: a non-positive line stays part of the complete purchase and simply has no eligible capacity.
   lines: Schema.Array(
     Schema.Struct({
-      exactRemainingAmount: PricingExactNonNegativeDecimalSchema,
-      inputAmount: PricingExactNonNegativeDecimalSchema,
+      exactRemainingAmount: PricingExactDecimalSchema,
+      inputAmount: PricingExactDecimalSchema,
       occurrence: PromotionOccurrenceSchema,
     }),
   ),
@@ -203,9 +208,7 @@ export const PromotionBasisSourceFactsSchema = Schema.Struct({
 );
 export const PromotionMerchandiseSourceFactsSchema = Schema.Struct({
   ...factBinding,
-  lines: Schema.Array(
-    Schema.Struct({ inputAmount: PricingExactNonNegativeDecimalSchema, occurrence: PromotionOccurrenceSchema }),
-  ),
+  lines: Schema.Array(Schema.Struct({ inputAmount: PricingExactDecimalSchema, occurrence: PromotionOccurrenceSchema })),
   mode: PromotionResolvedBasisSchema.fields.mode,
 }).check(Schema.makeFilter(validFactPeriod));
 export type PromotionMerchandiseSourceFacts = typeof PromotionMerchandiseSourceFactsSchema.Type;

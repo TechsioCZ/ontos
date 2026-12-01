@@ -590,8 +590,8 @@ describe('Real Promotion evaluator composition', () => {
         ...f.context,
         external: {
           ...f.context.external,
-          loadMerchandise: (purchase, operationAt, rules) =>
-            f.context.external.loadMerchandise(purchase, operationAt, rules).pipe(
+          loadMerchandise: (purchase, operationAt, rules, basis) =>
+            f.context.external.loadMerchandise(purchase, operationAt, rules, basis).pipe(
               Effect.tap(() =>
                 Effect.sync(() => {
                   f.state.generation += 1;

@@ -25,10 +25,15 @@ import {
 import { ActiveApplicationCompositionConfigLive as GovernedApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive as GovernedApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { PromotionDatabaseLive, PromotionPgClientLive } from '../src/database/client.ts';
-import { PromotionExternalFactSourceLive } from '../src/services/evaluation.service.ts';
+import {
+  PromotionBasisPartyFactSource,
+  PromotionExternalFactSourceLive,
+  unownedBasisPartyFacts,
+} from '../src/services/external-facts.service.ts';
+import type { PromotionBasisPartyFactPort } from '../src/services/external-facts.service.ts';
 import { Reactivity } from 'effect/reactivity';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
+import { ConfigProvider, Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
 import { FetchHttpClient as GovernedFetchHttpClient } from 'effect/http';
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
@@ -42,6 +47,7 @@ import { disablePromotionActionApiLive } from './disable-promotion-action-server
 import { disableVoucherActionApiLive } from './disable-voucher-action-server.ts';
 import { editPromotionDraftActionApiLive } from './edit-promotion-draft-action-server.ts';
 import { endPromotionActionApiLive } from './end-promotion-action-server.ts';
+import { issuePromotionProofActionApiLive } from './issue-promotion-proof-action-server.ts';
 import { previewPromotionsReadApiLive } from './preview-promotions-read-server.ts';
 import { provisionVoucherActionApiLive } from './provision-voucher-action-server.ts';
 import { publishPromotionActionApiLive } from './publish-promotion-action-server.ts';
@@ -52,6 +58,7 @@ import { retirePromotionActionApiLive } from './retire-promotion-action-server.t
 import { setBasisPolicyActionApiLive } from './set-basis-policy-action-server.ts';
 import { setCartRankingActionApiLive } from './set-cart-ranking-action-server.ts';
 import { setShippingRankingActionApiLive } from './set-shipping-ranking-action-server.ts';
+import { verifyPromotionProofReadApiLive } from './verify-promotion-proof-read-server.ts';
 // </generated-governed-http-handler-imports>
 
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
@@ -132,6 +139,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   disableVoucherActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   editPromotionDraftActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   endPromotionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  issuePromotionProofActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   previewPromotionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   provisionVoucherActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   publishPromotionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -142,6 +150,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   setBasisPolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   setCartRankingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   setShippingRankingActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  verifyPromotionProofReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>
@@ -192,19 +201,36 @@ const promotionReadinessLayer = HttpApiBuilder.group(promotionApi, 'foundation',
 );
 
 const apiHandlersLive = Layer.mergeAll(promotionReadinessLayer);
-export default assembleEffectBffRuntime({
-  api: promotionApi,
-  handlers: GovernedReadLayer.mergeAll(apiHandlersLive, governedReadApiHandlersLive).pipe(
-    GovernedReadLayer.provide(
-      PromotionDatabaseLive.pipe(
-        GovernedReadLayer.provide(PromotionPgClientLive),
-        GovernedReadLayer.provide(Reactivity.layer),
+/**
+ * The production assembly. Native acceptance passes its own environment `configuration`, and, only for the
+ * B2B facts that no owner publishes yet, its own source; the default export keeps that source unavailable.
+ */
+export const makePromotionApiRuntime = (
+  configuration?: ConfigProvider.ConfigProvider,
+  basisPartyFacts: PromotionBasisPartyFactPort = unownedBasisPartyFacts,
+) =>
+  assembleEffectBffRuntime({
+    api: promotionApi,
+    handlers: GovernedReadLayer.mergeAll(apiHandlersLive, governedReadApiHandlersLive).pipe(
+      GovernedReadLayer.provide(
+        PromotionDatabaseLive.pipe(
+          GovernedReadLayer.provide(PromotionPgClientLive),
+          GovernedReadLayer.provide(Reactivity.layer),
+        ),
       ),
+      GovernedReadLayer.provide(runtimeObservabilityLive),
+      GovernedReadLayer.provide(
+        PromotionExternalFactSourceLive.pipe(
+          Layer.provide(Layer.succeed(PromotionBasisPartyFactSource, basisPartyFacts)),
+        ),
+      ),
+      GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
+      GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer)),
+      GovernedReadLayer.provide(configuration === undefined ? Layer.empty : ConfigProvider.layer(configuration)),
+      GovernedReadLayer.orDie,
     ),
-    GovernedReadLayer.provide(runtimeObservabilityLive),
-    GovernedReadLayer.provide(PromotionExternalFactSourceLive),
-    GovernedReadLayer.provide(governedApplicationCompositionSourceLive),
-    GovernedReadLayer.provide(GovernedReadLayer.mergeAll(GovernedDatabaseConfigLive, nodeCryptoLayer)),
-    GovernedReadLayer.orDie,
-  ),
-});
+  });
+
+const apiRuntime = makePromotionApiRuntime();
+
+export default apiRuntime;

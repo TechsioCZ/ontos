@@ -21,6 +21,7 @@ import { retirePromotionAction } from './src/actions/retire-promotion.action.ts'
 import { setBasisPolicyAction } from './src/actions/set-basis-policy.action.ts';
 import { setCartRankingAction } from './src/actions/set-cart-ranking.action.ts';
 import { setShippingRankingAction } from './src/actions/set-shipping-ranking.action.ts';
+import { verifyPromotionProofRead } from './src/api/verify-promotion-proof.read.ts';
 // </generated-module-registration-imports>
 
 export const promotionRegistration = defineVerticalRuntimeRegistration({
@@ -48,6 +49,7 @@ export const promotionRegistration = defineVerticalRuntimeRegistration({
       'read-promotion-policies': () => import('./src/api/read-promotion-policies-client.ts'),
       'read-promotions': () => import('./src/api/read-promotions-client.ts'),
       'read-vouchers': () => import('./src/api/read-vouchers-client.ts'),
+      'verify-promotion-proof': () => import('./src/api/verify-promotion-proof-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -78,6 +80,7 @@ export const promotionRegistration = defineVerticalRuntimeRegistration({
     readPromotionPoliciesRead,
     readPromotionsRead,
     readVouchersRead,
+    verifyPromotionProofRead,
     // </generated-module-registration-reads>
   ],
 });

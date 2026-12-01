@@ -13524,6 +13524,12 @@
             "moduleKey": "commerce.promotion",
             "role": "action",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "pricing"
+            ],
+            "subject": "identity"
           }
         },
         {
@@ -13770,6 +13776,38 @@
             "moduleKey": "commerce.promotion",
             "role": "action",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.promotion.verify-promotion-proof.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "verify-promotion-proof",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.promotion.api.verify-promotion-proof",
+            "moduleKey": "commerce.promotion",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "pricing"
+            ],
+            "subject": "identity"
           }
         },
         {
