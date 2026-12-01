@@ -47,7 +47,7 @@ or format (#1415).
 | Business context (Seller, Channel, Market)              | Published                                                       |
 | Product list and detail                                 | Published for anonymous `B2C` visitors only                     |
 | Product browsing of a signed-in customer                | Not published; visibility for it is undecided                   |
-| Current price, Guest Quotation                          | Not published; blocked on Pricing adoption (#895)               |
+| Current price, Guest Quotation                          | Not published; owner proofs are missing (#895)                  |
 | Availability                                            | Not published; blocked on the owner Read (#874)                 |
 | Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)     |
 | The signed-in customer's subjects (`/me`)               | Published                                                       |

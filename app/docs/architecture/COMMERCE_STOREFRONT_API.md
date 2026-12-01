@@ -890,6 +890,29 @@ policies for the owner's routines are the fixture-only `INSERT` policies of the 
 Rules, Revisions and Bindings. The migration identity that owns the policy routines must therefore be
 able to bypass row-level security (superuser or `BYPASSRLS`).
 
+## Price
+
+_Not published_ ([#895](https://github.com/TechsioCZ/ontos/issues/895)). No route, field or notice
+states a price, and the edge calls no price operation. Pricing's `current-pricing-decision` Read and
+its customer-safe `PRE_TAX` projection exist, but no storefront request can obtain the owner proofs it
+needs. What is missing:
+
+| Missing                                                                                                                                                                                                                                         | Owner or decision                                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| A Commerce Purchasing Context for a read before any Cart: issuing it and verifying it back. Only preproposal and Order finalization contexts are verified; any other is `PURCHASE_CONTEXT_UNAVAILABLE` in production.                           | Customer Context                                             |
+| Purchase Currency resolution without a Cart. Its request requires `cartId`, and its purchasing context provider is unavailable in production.                                                                                                   | Customer Context; product decision                           |
+| Guest session evidence: no module issues or verifies the Guest session and evidence references Pricing requires, and their lifetime, revocation and presentation are undecided.                                                                 | Owner to be named; product decision                          |
+| Anonymous admission: the reads Pricing calls for a decision, the context verification included, name no `commerce.storefront-client` subject workload.                                                                                          | Each owner, once Guest evidence exists                       |
+| Signed-in relay: Pricing calls Customer Context, Catalog, Market Catalog and Price Group Catalog as the same Principal, and [ADR-0034](../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md) lists no pair with Pricing as source. | Security decision                                            |
+| Signed-in admission: a customer role holds no Pricing capability and the decision Read admits no calling module.                                                                                                                                | Pricing; follows the relay decision                          |
+| A caller for Catalog's quantity preparation, which makes the priced line. It admits Cart and Customer Context only.                                                                                                                             | Catalog, once the composer of the Pricing request is decided |
+
+A relay is a single hop, so Customer Context cannot call further owners while it verifies a context
+Pricing presents for a signed-in customer. It has to answer from its own current facts or a record it
+kept when it issued the context.
+
+Until these exist, a missing price is never zero, an estimate or a value from another subject.
+
 ## Required owner registrations
 
 | Receiver                       | Needed                                                                                                                 |
