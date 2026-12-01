@@ -938,9 +938,19 @@ without them gets `INDETERMINATE`.
 
 ## Price
 
-_Implemented_ for display on `B2C` only ([ADR-0035](../../../docs/adr/0035-display-price-before-a-cart.md),
-[#895](https://github.com/TechsioCZ/ontos/issues/895)). A price is no Quotation, reserves and commits
-nothing and is never an input to an Order. It needs no Cart, login or Guest session.
+_The routes are implemented; no amount can be resolved yet_
+([ADR-0035](../../../docs/adr/0035-display-price-before-a-cart.md),
+[#895](https://github.com/TechsioCZ/ontos/issues/895)). Display on `B2C` only. A price is no Quotation,
+reserves and commits nothing and is never an input to an Order. It needs no Cart, login or Guest
+session.
+
+**What is missing for an amount.** A Variant that has a Current price is answered `INDETERMINATE`
+(`PRICE_TEMPORARILY_UNAVAILABLE`). A Variant without one is Pricing's own `NO_PRICE`.
+
+| Missing                                                                                                                                                                                                                                                                        | Owner            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- |
+| Catalog's pricing-purpose equivalence needs a finite validity window (`verticals/catalog/src/api/pricing-purpose-equivalence.read.ts`, `finiteCurrentInterval`), and Pricing asks it for every priced line.                                                                    | Catalog, Pricing |
+| Catalog states a window only for a configured selection with a scheduled Configuration successor (`verticals/catalog/src/persistence/catalog-selection-current-basis.ts`, `withScheduledConfigurationBoundary`). A plain Variant, which is what the storefront asks, has none. | Catalog          |
 
 | Route                                                                                                    | Route key                   | Who                       |
 | -------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------- |

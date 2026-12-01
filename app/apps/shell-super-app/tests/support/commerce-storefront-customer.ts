@@ -313,7 +313,7 @@ export const seedPortalIdentity = Effect.fn(function* seedPortalIdentity(
   return { authBindingId, email, principalId };
 });
 
-const grantPortalCapabilities = Effect.fn(function* grantPortalCapabilities(
+export const grantPortalCapabilities = Effect.fn(function* grantPortalCapabilities(
   accessCase: AccessAdminCase,
   input: {
     readonly capabilityKeys: readonly string[];

@@ -164,7 +164,8 @@ answered `INDETERMINATE` with `AVAILABILITY_INDETERMINATE`, and the edge log has
 
 ## Display price
 
-The Product detail asks Pricing when the request names `variantId`, `quantity` and `unitId`, and
+No amount is resolvable yet, see
+[what is missing](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price). The Product detail asks Pricing when the request names `variantId`, `quantity` and `unitId`, and
 `GET /storefront/v1/retail-profiles/{profileId}/products/{productId}/price` prices a signed-in Retail
 customer ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price)). Set these
 **before or with** the release:
@@ -173,17 +174,20 @@ customer ([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price)
    `retail-product-price.read` at least 7 with a deadline for several relays (locally 30000). A
    missing key or a smaller number answers every route 503.
 2. **Modules active** for the Tenant: `commerce.pricing`, `commerce.customer-context`,
-   `commerce.market-catalog` and `commerce.catalog`.
+   `commerce.market-catalog` and `commerce.catalog`. Pricing's database migrations are applied.
 3. **Pricing's module binding.** Pricing calls Customer Context, Catalog and Market Catalog while it
    answers: its module credential, Shell gateway URL and entry in `ONTOS_GATEWAY_MODULE_BINDINGS`,
    updated with every release.
 4. **Customer Context** purchasing context key (`ONTOS_PURCHASING_CONTEXT_KEY`), a Current Purchase
-   Currency policy and Pricing's supported currencies.
+   Currency policy with both an allowed-currency constraint and a default for the company, and
+   Pricing's supported currencies.
 5. **Pricing data:** a Current price of the Variant for the Market, Channel and currency.
-6. **Anonymous price:** the storefront Principal holds the Reads the owners ask as a Permission,
-   `commerce.pricing.decision.read` among them.
-7. **Signed-in price:** the [Pricing relay](#display-price-pricing-to-customer-context-catalog-and-market-catalog),
-   after its security review. Without it the signed-in route answers without an amount.
+6. **Anonymous price:** the storefront Principal's `commerce.storefront-client` binding is what the
+   owners admit; no grant is needed.
+7. **Signed-in price:** the customer holds `commerce.customer-context.customer-purchasing-context.read`
+   and `commerce.pricing.decision.read` (their portal roles), and the operator switched on the
+   [Pricing relay](#display-price-pricing-to-customer-context-catalog-and-market-catalog), after its
+   security review. Without it the signed-in route answers without a Pricing decision.
 
 ## Staff: publish and revoke visibility rules
 

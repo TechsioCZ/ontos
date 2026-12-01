@@ -106,6 +106,7 @@ export const privacy = 'privacy';
 export const partyRegistry = 'party-registry';
 export const inventory = 'inventory';
 export const availability = 'availability';
+export const pricing = 'pricing';
 export const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
 export type Unit =
   | (typeof owners)[number]
@@ -113,6 +114,7 @@ export type Unit =
   | typeof inventory
   | typeof partyRegistry
   | typeof paymentTermCatalog
+  | typeof pricing
   | typeof privacy;
 const prefixes = {
   [assortment]: '/assortment-api',
@@ -124,6 +126,7 @@ const prefixes = {
   [marketCatalog]: '/commerce-market-catalog-api',
   [partyRegistry]: '/party-registry-api',
   [paymentTermCatalog]: '/payment-term-catalog-api',
+  [pricing]: '/pricing-api',
   [privacy]: '/privacy-api',
   [registry]: '/storefront-registry-api',
 } as const;
@@ -260,6 +263,17 @@ export interface AvailabilityOption {
   readonly purchasingContextKey: string;
 }
 
+/** Pricing as a real process, with the operator's setup for the display price (ADR-0035). */
+export interface PricingOption {
+  /** Customer Context's purchasing context key: 32 bytes in base64. */
+  readonly purchasingContextKey: string;
+  /**
+   * Whether the operator switched Pricing's relay of a signed-in customer on by name. Without it the same destinations
+   * hold only the opt-ins made for other sources.
+   */
+  readonly relay: boolean;
+}
+
 export interface WorldOptions {
   /**
    * Further storefront Principals of Tenant A the Shell is configured for, with the application each is bound to and
@@ -279,6 +293,7 @@ export interface WorldOptions {
    * from Customer Context to it.
    */
   readonly paymentTerms?: boolean;
+  readonly pricing?: PricingOption;
   /** The deadline of every route, for a suite whose proof is not about time and must hold on a loaded machine. */
   readonly routeDeadlineMillis?: number;
   /** A suite's own fault or limit setting of one process, applied over the environment the world gives it. */
@@ -301,6 +316,8 @@ interface ShellTraffic {
   interceptor: ShellInterceptor | null;
 }
 
+const storefrontContext = 'gateway-context';
+
 /**
  * The setup with Privacy and Party Registry running, and a workload the operator lets obtain a customer context for
  * Privacy as itself, without a storefront. It is not the revalidation Principal, which holds no other grant.
@@ -317,7 +334,7 @@ const withConsentOwners = (
   const { principalId, tenantId } = direct;
   return {
     ...setup,
-    grants: [...setup.grants, externalIdentityGrant('gateway-context', principalId, tenantId, privacy)],
+    grants: [...setup.grants, externalIdentityGrant(storefrontContext, principalId, tenantId, privacy)],
     units,
     verifiers: [...setup.verifiers, direct],
   };
@@ -405,7 +422,7 @@ const delegationSetupOf = (input: {
   const { principalId, tenantId } = revalidator;
   return {
     grants: [
-      externalIdentityGrant('gateway-context', storefrontPrincipalId, tenantId, 'privacy'),
+      externalIdentityGrant(storefrontContext, storefrontPrincipalId, tenantId, 'privacy'),
       externalIdentityGrant(revalidation, principalId, tenantId, customerContext),
       externalIdentityGrant(revalidation, principalId, tenantId, partyRegistry),
     ],
@@ -437,6 +454,58 @@ const withPaymentTerms = (
     verifiers: [revalidator],
   };
 };
+
+/** Pricing calls other owners, so a world that runs it binds its module credential. */
+const pricingCallers = <Key>(options: WorldOptions, key: Key): readonly Key[] =>
+  options.pricing === undefined ? [] : [key];
+
+const purchasingContextKeyOf = ({ availability: stock, pricing: prices }: WorldOptions) =>
+  prices?.purchasingContextKey ?? stock?.purchasingContextKey ?? '';
+
+/** Pricing installed, the storefront's customer context for it, and the destinations its relay would reach. */
+const withPricing = (
+  setup: ReturnType<typeof withConsentOwners>,
+  options: WorldOptions,
+  input: {
+    readonly revalidator: { readonly principalId: string; readonly tenantId: string };
+    readonly storefrontPrincipalId: string;
+  },
+) => {
+  if (options.pricing === undefined) {
+    return setup;
+  }
+  const { principalId, tenantId } = input.revalidator;
+  const named = options.pricing.relay ? { sourceAudience: pricing } : {};
+  const units: readonly Unit[] = [...setup.units, pricing];
+  return {
+    ...setup,
+    grants: [
+      ...setup.grants,
+      externalIdentityGrant(storefrontContext, input.storefrontPrincipalId, tenantId, pricing),
+      ...[customerContext, catalog, marketCatalog].map((destination) => ({
+        ...externalIdentityGrant(revalidation, principalId, tenantId, destination),
+        ...named,
+      })),
+    ],
+    installedApps: [...setup.installedApps, pricing],
+    moduleKeys: [...setup.moduleKeys, 'commerce.pricing'],
+    units,
+    verifiers: [input.revalidator],
+  };
+};
+
+const preparePricing = Effect.fn(function* preparePricing(accessCase: AccessAdminCase, options: WorldOptions) {
+  if (options.pricing === undefined) {
+    return yield* Effect.void;
+  }
+  const sql = sqlOf(accessCase);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${pricing}/drizzle`);
+  yield* sql('grant usage on schema pricing to ontos_runtime');
+  yield* sql('grant select, insert, update, delete on all tables in schema pricing to ontos_runtime');
+  yield* sql('grant usage, select on all sequences in schema pricing to ontos_runtime');
+  yield* sql('grant execute on all functions in schema pricing to ontos_runtime');
+  return yield* Effect.void;
+});
 
 /** Inventory's and Availability's own migrations and what the release adds when a suite serves Availability. */
 const prepareStockOwners = Effect.fn(function* prepareStockOwners<Key extends { readonly providerKeyId: string }>(
@@ -737,20 +806,26 @@ export const makeWorld = Effect.fn(function* makeWorld(
   // A service Principal that exists only so the Shell can ask Commerce about a customer session.
   const revalidator = yield* principal(tenantA, 'module');
   const directWorkload = yield* principal(tenantA, 'module');
-  const delegation = withConsentOwners(
-    withPaymentTerms(
-      delegationSetupOf({
-        privacyModule,
-        relays: worldOptions.customerDelegation === true,
+  const pricingModule = yield* principal(tenantA, 'module');
+  const delegation = withPricing(
+    withConsentOwners(
+      withPaymentTerms(
+        delegationSetupOf({
+          privacyModule,
+          relays: worldOptions.customerDelegation === true,
+          revalidator,
+          storefrontPrincipalId: storefront.principalId,
+        }),
+        worldOptions,
         revalidator,
-        storefrontPrincipalId: storefront.principalId,
-      }),
+      ),
       worldOptions,
-      revalidator,
+      directWorkload,
     ),
     worldOptions,
-    directWorkload,
+    { revalidator, storefrontPrincipalId: storefront.principalId },
   );
+  yield* preparePricing(accessCase, worldOptions);
   const consent = yield* prepareConsentOwners(accessCase, worldOptions, directWorkload);
   const stock = yield* prepareStockOwners(accessCase, worldOptions, yield* principal(tenantA, 'module'));
   for (const tenant of [tenantA, tenantB]) {
@@ -824,6 +899,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       moduleBinding(customerModule, customerContext),
       moduleBinding(assortmentModule, assortment),
       ...stock.relayingModules.map((key) => moduleBinding(key, availability)),
+      ...pricingCallers(worldOptions, pricingModule).map((key) => moduleBinding(key, pricing)),
       ...delegation.relayingModules.map(({ appId, key }) => moduleBinding(key, appId)),
     ]),
     ONTOS_GATEWAY_PUBLIC_JWKS: publicJwks,
@@ -1025,6 +1101,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     if (unit === assortment) {
       return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: assortmentModule.secret };
     }
+    if (unit === pricing) {
+      return { ...ownerEnvironment, ONTOS_GATEWAY_MODULE_API_KEY: pricingModule.secret };
+    }
     return unit === customerContext
       ? {
           ...ownerEnvironment,
@@ -1034,7 +1113,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
             workloads: verificationWorkloads,
           }),
           ONTOS_GATEWAY_MODULE_API_KEY: customerModule.secret,
-          ONTOS_PURCHASING_CONTEXT_KEY: worldOptions.availability?.purchasingContextKey ?? '',
+          ONTOS_PURCHASING_CONTEXT_KEY: purchasingContextKeyOf(worldOptions),
         }
       : ownerEnvironment;
   };
