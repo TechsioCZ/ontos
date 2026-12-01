@@ -23,10 +23,7 @@ import {
   SymmySourceOrganizationFactsProcessingSelectorSchema,
 } from '@app/symmy-integration/api/symmy-source-organization-facts';
 import { SymmySourceOrganizationMaterializationWitnessSchema } from '@app/shared-contracts/symmy/organization-source-witness';
-import {
-  NativeOrganizationProfileExportMarkerSchema,
-  OrganizationBusinessNonPersonalApplicabilitySchema,
-} from '../domain/privacy-applicability.ts';
+import { OrganizationBusinessNonPersonalApplicabilitySchema } from '../domain/privacy-applicability.ts';
 import { PrivacyIsoTimestampSchema } from '../domain/privacy-subject.ts';
 import { PrivacySubjectRefSchema } from '../resources/privacy-subject.ts';
 import { PrivacyResponsibilityAssignmentRefSchema } from '../resources/privacy-responsibility-assignment.ts';
@@ -51,6 +48,7 @@ const [
   sourceOnboardMarker,
   sourceProfileCreateMarker,
   nameExportMarker,
+  nativeProfileExportMarker,
 ] = OrganizationBusinessNonPersonalApplicabilitySchema.members;
 
 interface ProjectionFields {
@@ -131,7 +129,7 @@ const nameExportIntent = Schema.Struct({
   sourceReference: OrganizationBusinessSourceReferenceSchema,
 });
 export const NativeOrganizationProfileExportIntentSchema = Schema.Struct({
-  ...intentFields(NativeOrganizationProfileExportMarkerSchema),
+  ...intentFields(nativeProfileExportMarker),
   counterpartyRef: CounterpartyRefSchema,
   kind: Schema.Literal('COUNTERPARTY_CUSTOMER'),
   partyRef: PartyRefSchema,
@@ -338,7 +336,7 @@ export const OrganizationBusinessApplicabilityCurrentSchema = Schema.Union([
   }),
   Schema.Struct({ ...nameExportMarker.fields, ...positive, liveProof: partyProof }),
   Schema.Struct({
-    ...NativeOrganizationProfileExportMarkerSchema.fields,
+    ...nativeProfileExportMarker.fields,
     ...positive,
     currentControllerAssignmentRef: PrivacyResponsibilityAssignmentRefSchema,
     currentRecipientAssignmentRef: PrivacyResponsibilityAssignmentRefSchema,
