@@ -1,7 +1,7 @@
 import type { AccessDeclaration, OperationalScope } from '@app/core-runtime';
 import { decideModuleStateAccess } from '@app/core-runtime';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
-import { Context, DateTime, Effect, Exit, Layer, Redacted } from 'effect';
+import { Context, DateTime, Effect, Layer, Result } from 'effect';
 
 import type { ResourceRef, ShellSearchResponse } from '../../shared/browser-api.ts';
 import type { ShellAccessDecision } from '../modules/shell-access-decisions.ts';
@@ -144,7 +144,7 @@ export const makeOntosSearch = (...[dependencies, gateway]: OntosSearchArguments
               const requestFilters = new Set(provider.descriptor.requestFilters);
               const providerRequest: ShellSearchProviderRequest = {
                 appId: provider.appId,
-                authorization: Redacted.make(authorization),
+                authorization,
                 catalog,
                 compositionRevision: catalog.composition.revision,
                 contributionKey: provider.contribution.contributionKey,
@@ -169,18 +169,18 @@ export const makeOntosSearch = (...[dependencies, gateway]: OntosSearchArguments
               return gateway.search(roleFiltered);
             }),
             Effect.flatMap(decodeProviderResults),
-            Effect.exit,
+            Effect.result,
             Effect.map((result) => ({ provider, result })),
           ),
       { concurrency: 1 },
     );
-    const succeeded = attempts.filter(({ result }) => Exit.isSuccess(result));
+    const succeeded = attempts.filter(({ result }) => Result.isSuccess(result));
     if (succeeded.length === 0) {
       return yield* unavailable();
     }
     const candidates = succeeded.flatMap(({ provider, result }) =>
-      Exit.isSuccess(result)
-        ? result.value.flatMap((value) =>
+      Result.isSuccess(result)
+        ? result.success.flatMap((value) =>
             resultBelongsToProvider(context, provider, value) ? [{ provider, value }] : [],
           )
         : [],
@@ -208,6 +208,4 @@ export class OntosSearchFactory extends Context.Service<
   { readonly create: typeof makeOntosSearch }
 >()('@app/shell-super-app/api/ontos-search/service/OntosSearchFactory') {}
 
-export const OntosSearchFactoryLive = Layer.succeed(OntosSearchFactory, {
-  create: makeOntosSearch,
-});
+export const OntosSearchFactoryLive = Layer.succeed(OntosSearchFactory, { create: makeOntosSearch });

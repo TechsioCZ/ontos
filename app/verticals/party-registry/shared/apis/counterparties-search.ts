@@ -10,6 +10,8 @@ import {
   PartySearchQuerySchema,
 } from '../domain/search-result.ts';
 
+import { SearchTransportHeadersSchema } from './search-headers.ts';
+
 export const CounterpartiesProviderRequestSchema = Schema.Struct({
   includeArchived: Schema.optionalKey(Schema.Boolean),
   query: PartySearchQuerySchema,
@@ -67,8 +69,9 @@ export const CounterpartiesSearchApi = HttpApi.make('CounterpartiesSearchApi').a
         CounterpartiesProviderUnavailableProblemSchema,
         CounterpartiesProviderInternalProblemSchema,
       ],
+      headers: SearchTransportHeadersSchema,
       payload: CounterpartiesProviderRequestSchema,
       success: CounterpartiesProviderResponseSchema,
-    }),
+    }).annotate(HttpApi.SuccessParseOptions, { onExcessProperty: 'error' }),
   ),
 );

@@ -1123,7 +1123,7 @@ it.live(
             readonly compositionRevision: string;
             readonly context: TrustedPrincipalContext;
           }) {
-            return yield* issueProviderAuthorization(context, compositionRevision);
+            return Redacted.make(yield* issueProviderAuthorization(context, compositionRevision));
           },
           Effect.catchCause(() => Effect.fail(new ShellProviderUnavailableError())),
         ),
@@ -1161,6 +1161,13 @@ it.live(
         ),
       },
       (transaction) => makeTenantModuleStateService({ executor: transaction }),
+      {
+        issueAssertion: ({ compositionRevision, context }) =>
+          issueProviderAuthorization(context, compositionRevision).pipe(
+            Effect.map(Redacted.make),
+            Effect.mapError(() => new ShellProviderUnavailableError()),
+          ),
+      },
     );
     const shellLayer = Layer.unwrap(
       Effect.gen(function* makeFixtureShellReads() {

@@ -43,6 +43,7 @@ import {
 import { ShellResourceServicesFactory } from './shell-resources.ts';
 import type { ShellProviderAssertionIssuer, ShellResourceGateways } from './shell-resources.ts';
 import { OntosSearchFactory } from '../ontos-search/service.ts';
+import type { ShellProviderAssertionIssuer as SearchProviderAssertionIssuer } from '../ontos-search/provider-contracts.ts';
 
 const withOptionalProperty = <Base extends object, Key extends PropertyKey, Value, Trailing extends object>(
   base: Base,
@@ -123,10 +124,11 @@ const resourceDetailEntrypoint = defineSystemModuleEntrypoint({
 });
 
 const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(function* makeShellRegistrations(
-  ...[gateways, assertionIssuer, scopedModuleStateFactory]: readonly [
+  ...[gateways, assertionIssuer, scopedModuleStateFactory, searchAssertionIssuer]: readonly [
     ShellResourceGateways,
     ShellProviderAssertionIssuer,
     ShellScopedModuleStateFactory,
+    SearchProviderAssertionIssuer,
   ]
 ) {
   const moduleStates = yield* TenantModuleStateService;
@@ -158,7 +160,7 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
       Object.freeze({
         composition: compositionFactory.create(scopedDependencies),
         resourceDetail: resourceServicesFactory.createResourceDetail(scopedDependencies, gateways.resource),
-        search: searchFactory.create(scopedDependencies, gateways.search),
+        search: searchFactory.create({ ...scopedDependencies, ...searchAssertionIssuer }, gateways.search),
       }),
     );
   };
@@ -428,12 +430,17 @@ const makeRegistrations = Effect.fn('ShellGovernedReads.makeRegistrations')(func
 export type ShellGovernedReadRegistrationSet = Effect.Success<ReturnType<typeof makeRegistrations>>;
 
 export const createShellGovernedReadDefinitionsLayer = (
-  ...[gateways, assertionIssuer, scopedModuleStateFactory]: readonly [
+  ...[gateways, assertionIssuer, scopedModuleStateFactory, searchAssertionIssuer]: readonly [
     ShellResourceGateways,
     ShellProviderAssertionIssuer,
     ShellScopedModuleStateFactory,
+    SearchProviderAssertionIssuer,
   ]
-) => Layer.effect(ShellGovernedReadDefinitions, makeRegistrations(gateways, assertionIssuer, scopedModuleStateFactory));
+) =>
+  Layer.effect(
+    ShellGovernedReadDefinitions,
+    makeRegistrations(gateways, assertionIssuer, scopedModuleStateFactory, searchAssertionIssuer),
+  );
 
 export const createShellGovernedReadsLayer = (registrations: ShellGovernedReadRegistrationSet) =>
   Layer.effect(

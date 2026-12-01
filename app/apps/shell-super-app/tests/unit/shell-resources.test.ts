@@ -1,10 +1,11 @@
 import type { TenantModuleState } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
-import { DateTime, Duration, Effect, Option, Schema } from 'effect';
+import { Cause, DateTime, Duration, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
 import { makeOntosSearch } from '../../api/ontos-search/service.ts';
+import type { ShellProviderDependencies } from '../../api/ontos-search/provider-contracts.ts';
 import { ShellSearchPayloadSchema } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
@@ -215,6 +216,13 @@ const dependencies = (input: {
   };
 };
 
+const redactedSearchDependencies = (
+  resourceDependencies: Parameters<typeof makeShellResourceDetail>[0],
+): ShellProviderDependencies => ({
+  ...resourceDependencies,
+  issueAssertion: (input) => resourceDependencies.issueAssertion(input).pipe(Effect.map(Redacted.make)),
+});
+
 /** One resource reference as a provider returns it on the wire: plain ids the Shell decodes itself. */
 interface ProviderResourceRef {
   readonly moduleId: string;
@@ -242,7 +250,9 @@ interface CounterpartyProviderResult {
 
 /** Runs one search whose provider returns exactly the value handed in (E-BATCH needs no batching here). */
 const counterpartyProviderSearch = (value: CounterpartyProviderResult) =>
-  makeOntosSearch(dependencies({ access: 'allowed' }), { search: () => Effect.succeed([value]) }).search(context, {
+  makeOntosSearch(redactedSearchDependencies(dependencies({ access: 'allowed' })), {
+    search: () => Effect.succeed([value]),
+  }).search(context, {
     query: 'canonical',
   });
 
@@ -253,7 +263,7 @@ it.effect('OntOS Search rejects malformed provider rows instead of exposing unde
       { ref, searchableText: ['Private search evidence'], title: 'Unit 1' },
       { archived: false, matchedViaAlias: false, ref, title: 'Party without tenant' },
     ]) {
-      const error = yield* makeOntosSearch(dependencies({ access: 'allowed' }), {
+      const error = yield* makeOntosSearch(redactedSearchDependencies(dependencies({ access: 'allowed' })), {
         search: () => Effect.succeed([value]),
       })
         .search(context, { query: 'unit' })
@@ -267,7 +277,7 @@ it.effect('search treats empty input as empty without touching providers or the 
   Effect.gen(function* searchTreatsEmptyInputAsEmpty() {
     let calls = 0;
     const baseline = dependencies({ access: 'allowed' });
-    const search = makeOntosSearch(baseline, {
+    const search = makeOntosSearch(redactedSearchDependencies(baseline), {
       search: () => {
         calls += 1;
         return Effect.succeed([]);
@@ -285,7 +295,9 @@ it.effect('search treats empty input as empty without touching providers or the 
 it.effect('search asks every eligible provider in one batched decision', () =>
   Effect.gen(function* searchAsksEveryProviderInOneBatch() {
     const baseline = dependencies({ access: 'allowed' });
-    const result = yield* makeOntosSearch(baseline, { search: () => Effect.succeed([]) }).search(context, {
+    const result = yield* makeOntosSearch(redactedSearchDependencies(baseline), {
+      search: () => Effect.succeed([]),
+    }).search(context, {
       query: 'unit',
     });
     expect(result).toEqual({ partial: false, results: [] });
@@ -302,7 +314,7 @@ it.effect('omits a provider its declaration denies and reports partial provider 
   Effect.gen(function* omitsDeniedProviderAndReportsPartialFailure() {
     let calls = 0;
     expect(
-      yield* makeOntosSearch(dependencies({ access: 'denied' }), {
+      yield* makeOntosSearch(redactedSearchDependencies(dependencies({ access: 'denied' })), {
         search: () => {
           calls += 1;
           return Effect.succeed([{ ref, title: 'Unit 1' }]);
@@ -358,7 +370,7 @@ it.effect('omits a provider its declaration denies and reports partial provider 
     );
     const baseline = dependencies({ access: 'allowed', extraAnswers: { [backupDeclarationKey]: 'allowed' } });
     const partial = makeOntosSearch(
-      { ...baseline, catalog: Effect.succeed(catalogWithBackupSearch) },
+      redactedSearchDependencies({ ...baseline, catalog: Effect.succeed(catalogWithBackupSearch) }),
       {
         search: ({ searchKey }) =>
           searchKey === backupSearchKey
@@ -467,7 +479,7 @@ it.effect(
       const baseline = dependencies({ access: 'allowed' });
       const access = makeShellTestAccessGate({ answers: { [PARTY_SEARCH_KEY]: 'allowed' } });
       const result = yield* makeOntosSearch(
-        { ...baseline, access, catalog: Effect.succeed(partyCatalog) },
+        redactedSearchDependencies({ ...baseline, access, catalog: Effect.succeed(partyCatalog) }),
         {
           search: (input) => {
             calls.push(input);
@@ -526,7 +538,7 @@ it.effect(
       const calls: string[] = [];
       const access = makeShellTestAccessGate({ answers: { [PARTY_SEARCH_KEY]: 'allowed', [SEARCH_KEY]: 'allowed' } });
       const result = yield* makeOntosSearch(
-        { ...dependencies({ access: 'allowed' }), access, catalog: Effect.succeed(both) },
+        redactedSearchDependencies({ ...dependencies({ access: 'allowed' }), access, catalog: Effect.succeed(both) }),
         {
           search: ({ searchKey }) => {
             calls.push(searchKey);
@@ -594,11 +606,11 @@ it.effect('admits a record-scoped search provider through the list gate, not a t
     };
     const search = (withGrant: boolean) =>
       makeOntosSearch(
-        {
+        redactedSearchDependencies({
           ...dependencies({ access: 'allowed' }),
           access: realAccess(withGrant),
           catalog: Effect.succeed(scopedCatalog),
-        },
+        }),
         { search: () => Effect.succeed([held]) },
       ).search(scopedContext, { query: 'party' });
 
@@ -614,7 +626,7 @@ it.effect('admits a record-scoped search provider through the list gate, not a t
 
 it.effect('search fails only when every eligible provider fails', () =>
   Effect.gen(function* searchFailsOnlyWhenEveryEligible() {
-    const effect = makeOntosSearch(dependencies({ access: 'allowed' }), {
+    const effect = makeOntosSearch(redactedSearchDependencies(dependencies({ access: 'allowed' })), {
       search: () => Effect.fail(new ShellProviderUnavailableError()),
     }).search(context, { query: 'unit' });
     expect(Schema.is(ShellProviderUnavailableError)(yield* Effect.flip(effect))).toBe(true);
@@ -670,7 +682,7 @@ it.effect('Counterparty search preserves both identities, selected scope, roles 
     const calls: unknown[] = [];
     const baseline = dependencies({ access: 'allowed' });
     const search = makeOntosSearch(
-      { ...baseline, catalog: Effect.succeed(filteredCatalog) },
+      redactedSearchDependencies({ ...baseline, catalog: Effect.succeed(filteredCatalog) }),
       {
         search: (input) => {
           calls.push(input);
@@ -767,7 +779,7 @@ it.effect('keeps a search row whose governed Party name the caller may not read,
       party: unnamedParty,
       ref: { ...ref, resourceId: 'unit-0', tenantId },
     };
-    const result = yield* makeOntosSearch(dependencies({ access: 'allowed' }), {
+    const result = yield* makeOntosSearch(redactedSearchDependencies(dependencies({ access: 'allowed' })), {
       search: () => Effect.succeed([unnamed, named]),
     }).search(context, { query: 'canonical' });
     // The provider redacted the name, so the row carries no title instead of failing the whole provider.
@@ -790,7 +802,7 @@ it.effect('treats a missing tenant module-state record as hidden rather than aut
       moduleStates: { getTenantModuleStates: () => Effect.succeed([]) },
     };
     expect(
-      yield* makeOntosSearch(hiddenDependencies, {
+      yield* makeOntosSearch(redactedSearchDependencies(hiddenDependencies), {
         search: () => {
           calls += 1;
           return Effect.succeed([{ ref, title: 'Unit 1' }]);
@@ -820,7 +832,7 @@ it.effect('search fails closed when a provider decision is unavailable', () =>
     expect(
       Schema.is(ShellProviderUnavailableError)(
         yield* Effect.flip(
-          makeOntosSearch(dependencies({ access: 'unavailable' }), {
+          makeOntosSearch(redactedSearchDependencies(dependencies({ access: 'unavailable' })), {
             search: () => Effect.succeed([{ ref, title: 'Unit 1' }]),
           }).search(context, { query: 'unit' }),
         ),
@@ -839,7 +851,7 @@ it.effect('expired composition authority blocks search and resource providers de
     };
     let providerCalls = 0;
     yield* TestClock.adjust(Duration.millis(2));
-    const search = makeOntosSearch(expiredDependencies, {
+    const search = makeOntosSearch(redactedSearchDependencies(expiredDependencies), {
       search: () => {
         providerCalls += 1;
         return Effect.succeed([{ ref, title: 'Unit 1' }]);
@@ -1155,7 +1167,7 @@ it.effect('search issues assertions for the release captured by its single catal
     const baseline = dependencies({ access: 'allowed' });
     let catalogLoads = 0;
     const result = yield* makeOntosSearch(
-      {
+      redactedSearchDependencies({
         ...baseline,
         catalog: Effect.sync(() => {
           catalogLoads += 1;
@@ -1165,7 +1177,7 @@ it.effect('search issues assertions for the release captured by its single catal
           assertions.push(input);
           return baseline.issueAssertion();
         },
-      },
+      }),
       { search: () => Effect.succeed([{ ref, title: 'Unit 1' }]) },
     ).search(context, { query: 'unit' });
     expect(result).toEqual({ partial: false, results: [{ kind: 'resource', ref, title: 'Unit 1' }] });
@@ -1175,3 +1187,20 @@ it.effect('search issues assertions for the release captured by its single catal
     ]);
   }),
 );
+
+for (const failure of ['defect', 'interruption'] as const) {
+  it.effect(`does not convert a provider ${failure} into an ordinary partial result`, () =>
+    Effect.gen(function* propagatesProviderCause() {
+      const marker = new Error('Search provider invariant failed');
+      const search = makeOntosSearch(redactedSearchDependencies(dependencies({ access: 'allowed' })), {
+        search: () => (failure === 'defect' ? Effect.die(marker) : Effect.interrupt),
+      });
+      const exit = yield* search.search(context, { query: 'unit' }).pipe(Effect.exit);
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (Exit.isFailure(exit)) {
+        expect(Cause.hasDies(exit.cause)).toBe(failure === 'defect');
+        expect(Cause.hasInterrupts(exit.cause)).toBe(failure === 'interruption');
+      }
+    }),
+  );
+}

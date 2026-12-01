@@ -1,4 +1,9 @@
-import type { AccessDeclaration, OperationalScope, TenantModuleState } from '@app/core-runtime';
+import type {
+  AccessDeclaration,
+  OperationalScope,
+  TenantModuleState,
+  TenantModuleStateServiceContract,
+} from '@app/core-runtime';
 import { decideModuleStateAccess } from '@app/core-runtime';
 import type { GateInput } from '@app/core-runtime/access/enforcement';
 import { Context, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
@@ -8,11 +13,26 @@ import {
   ShellTimelineEntrySchema as SharedShellTimelineEntrySchema,
 } from '../../shared/browser-api.ts';
 import { shellAccessOutcome } from './shell-access-decisions.ts';
+import type { ShellAccessGate } from './shell-access-decisions.ts';
+import type { InstalledModuleCatalogUnavailableError, ShellInstalledCatalog } from './installed-module-catalog.ts';
 import { ShellProviderUnavailableError } from '../ontos-search/provider-contracts.ts';
-import type { ShellProviderDependencies, ShellSearchProviderHandler } from '../ontos-search/provider-contracts.ts';
+import type { ShellSearchProviderHandler } from '../ontos-search/provider-contracts.ts';
 
 export { ShellProviderUnavailableError } from '../ontos-search/provider-contracts.ts';
-export type { ShellProviderAssertionIssuer } from '../ontos-search/provider-contracts.ts';
+
+export interface ShellProviderAssertionIssuer {
+  readonly issueAssertion: (input: {
+    readonly appId: string;
+    readonly compositionRevision: string;
+    readonly context: OperationalScope;
+  }) => Effect.Effect<string, ShellProviderUnavailableError>;
+}
+
+interface ShellResourceDependencies extends ShellProviderAssertionIssuer {
+  readonly access: ShellAccessGate;
+  readonly catalog: Effect.Effect<ShellInstalledCatalog, InstalledModuleCatalogUnavailableError>;
+  readonly moduleStates: Pick<TenantModuleStateServiceContract, 'getTenantModuleStates'>;
+}
 
 const stableKey = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 
@@ -59,7 +79,7 @@ export interface ShellResourceGateways {
 }
 
 type LoadStateArguments = readonly [
-  dependencies: ShellProviderDependencies,
+  dependencies: ShellResourceDependencies,
   context: ShellResourceContext,
   moduleId: string,
 ];
@@ -128,7 +148,7 @@ const hasMediaBinding = <Binding>(attachable: boolean, binding: Binding | undefi
   attachable && binding !== undefined;
 
 type ShellResourceDetailArguments = readonly [
-  dependencies: ShellProviderDependencies,
+  dependencies: ShellResourceDependencies,
   gateway: ShellResourceProviderHandler,
 ];
 

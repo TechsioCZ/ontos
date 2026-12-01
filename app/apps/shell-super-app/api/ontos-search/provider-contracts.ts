@@ -25,7 +25,7 @@ export interface ShellProviderAssertionIssuer {
     readonly appId: string;
     readonly compositionRevision: string;
     readonly context: OperationalScope;
-  }) => Effect.Effect<string, ShellProviderUnavailableError>;
+  }) => Effect.Effect<Redacted.Redacted, ShellProviderUnavailableError>;
 }
 
 export interface ShellProviderDependencies extends ShellProviderAssertionIssuer {

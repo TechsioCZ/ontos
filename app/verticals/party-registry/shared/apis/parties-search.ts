@@ -6,6 +6,8 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { PartySearchQuerySchema, PartySearchResultViewSchema } from '../domain/search-result.ts';
 
+import { SearchTransportHeadersSchema } from './search-headers.ts';
+
 export const PartiesProviderRequestSchema = Schema.Struct({
   includeArchived: Schema.optionalKey(Schema.Boolean),
   query: PartySearchQuerySchema,
@@ -47,8 +49,9 @@ export const PartiesSearchApi = HttpApi.make('PartiesSearchApi').add(
         PartiesProviderUnavailableProblemSchema,
         PartiesProviderInternalProblemSchema,
       ],
+      headers: SearchTransportHeadersSchema,
       payload: PartiesProviderRequestSchema,
       success: PartiesProviderResponseSchema,
-    }),
+    }).annotate(HttpApi.SuccessParseOptions, { onExcessProperty: 'error' }),
   ),
 );
