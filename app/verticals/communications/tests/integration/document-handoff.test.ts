@@ -1,18 +1,19 @@
+import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Redacted } from 'effect';
+import { Effect, Layer, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
 import { intentDocumentPins } from '../../src/database/schema.ts';
 import { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
-import { requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
+import { processIntentHandoff, requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
 import { fixtureRecovery } from '../unit/support/catalog-fixtures.ts';
 import { privacyIndeterminate, privacyNotAllowed, privacyUnavailable } from '../unit/support/privacy-fixtures.ts';
 import { unusable } from '../unit/support/recipient-fixtures.ts';
 import { diagnostics, rendered } from '../support/diagnostics.ts';
 import { assetRef, LINK_CANARY, openLinkOf } from '../support/document-owner-double.ts';
 import { activateDocumentText, documentType, documentWorld, LINK_SLOT } from '../support/document-world.spec.ts';
-import { historyOf, intentIdAt } from '../support/history-world.ts';
+import { historyOf, intentIdAt, scopedIn } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import {
   communicationRequest,
@@ -22,6 +23,7 @@ import {
 } from '../support/intake-fixtures.ts';
 import { decided, ownerAnswers, privacyAnswers } from '../support/intake-world.ts';
 import { nativeServices } from '../support/persistence.fixture.ts';
+import { providerAnswering, resendAdapter, senderOf, sentText, variablesOf } from '../support/resend-adapter-world.ts';
 import { answers, attemptsOf, kindOf, recoveriesOf, stepWith, stopsOf } from '../support/recovery-world.ts';
 
 /**
@@ -265,7 +267,13 @@ describe('a disclosure needs every owner now, and each refusal keeps its own rea
       expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('HANDED_OFF');
       expect(world.privacy.queries.length - privacyBefore).toBe(2);
       expect(world.recipientAuthority.queries.length - recipientBefore).toBe(2);
-      expect(world.documents.asked.map(({ subject }) => subject)).toEqual(['LINK:doc-1', 'LINK:doc-2']);
+      // each document: once before preparation, once more after the final reading
+      expect(world.documents.asked.map(({ subject }) => subject)).toEqual([
+        'LINK:doc-1',
+        'LINK:doc-2',
+        'LINK:doc-1',
+        'LINK:doc-2',
+      ]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
@@ -289,13 +297,130 @@ describe('a disclosure needs every owner now, and each refusal keeps its own rea
           ),
         { concurrency: 1 },
       );
+      // the allowed recipient is asked about twice, the refused one once
       expect(world.documents.queries.map(({ recipient }) => recipient.recipientRef.resourceId).toSorted()).toEqual([
+        'customer-1',
         'customer-1',
         'customer-2',
       ]);
       expect(processed.map(kindOf).toSorted()).toEqual(['HANDED_OFF', 'STOPPED']);
       expect(processed.flatMap(reasonsOf)).toEqual(['DOCUMENT_OWNER_FORBIDDEN:true']);
       expect(handoff.calls.map(({ recipientRef }) => recipientRef.resourceId)).toEqual(['customer-1']);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+type Change = (world: World) => Effect.Effect<void>;
+
+/** The source release waits, and `change` happens meanwhile: after the document owner answered, before anything is bound. */
+const whilePreparationWaits =
+  (change: Change): Change =>
+  (world) =>
+    Effect.sync(() => {
+      world.release.state.answer = (request) =>
+        change(world).pipe(Effect.as(ProtectedReleaseAnswer.Released(faithfulReleaseOf(request))));
+    });
+
+const assigning =
+  (
+    ...[asset, overrides]: [Parameters<World['documents']['assign']>[1], Parameters<World['documents']['assign']>[2]?]
+  ): Change =>
+  (world) =>
+    Effect.sync(() => {
+      world.documents.assign('doc-1', asset, overrides);
+    });
+
+/** What the owner of document 1 changes after its first answer, and the stop the final question must give. */
+const WITHDRAWN: readonly (readonly [string, Change, string])[] = [
+  [
+    'the right is withdrawn while the second document is resolved',
+    (world) =>
+      Effect.sync(() => {
+        world.documents.afterNextResolve(assigning(assetRef('asset-1'), { disclosure: 'FORBIDDEN' })(world));
+      }),
+    'DOCUMENT_OWNER_FORBIDDEN:true',
+  ],
+  [
+    'the right is withdrawn while preparation waits',
+    whilePreparationWaits(assigning(assetRef('asset-1'), { disclosure: 'FORBIDDEN' })),
+    'DOCUMENT_OWNER_FORBIDDEN:true',
+  ],
+  [
+    'the owner can no longer be asked',
+    whilePreparationWaits((world) =>
+      Effect.sync(() => {
+        world.documents.setOutage(true);
+      }),
+    ),
+    'DOCUMENT_OWNER_UNAVAILABLE:false',
+  ],
+  [
+    'the owner now names another Asset',
+    whilePreparationWaits(assigning(assetRef('asset-9'))),
+    'DOCUMENT_PIN_NOT_CURRENT:true',
+  ],
+  [
+    'the owner now answers for another recipient',
+    whilePreparationWaits(assigning(assetRef('asset-1'), { preparedFor: { recipientRef: assetRef('someone-else') } })),
+    'DOCUMENT_RECIPIENT_MISMATCH:true',
+  ],
+  [
+    'the owner now answers for another attempt',
+    whilePreparationWaits(assigning(assetRef('asset-1'), { preparedFor: { attemptId: 'another-attempt' } })),
+    'DOCUMENT_OWNER_UNAVAILABLE:false',
+  ],
+];
+
+/** One message of two documents carried through the REAL Messaging Adapter, so a provider request is a counted fact. */
+const twoDocumentsOverProvider = Effect.fnUntraced(function* run(change: Change) {
+  const world = yield* worldWith([documentType()]);
+  world.documents.assign('doc-2', assetRef('asset-2'));
+  const adapter = resendAdapter(providerAnswering(200, { id: 'provider-message-documents' }));
+  const { intentId } = yield* decideWith(world, [{ documentId: 'doc-1' }, { documentId: 'doc-2' }]);
+  yield* change(world);
+  const processing = yield* processIntentHandoff({ intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        world.portsFor(world.types),
+        adapter.deployed(variablesOf(senderOf(world.tenantId))),
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+  return { adapter, intentId, processing, world };
+});
+
+describe('the document owner is asked again at the final boundary (#1667, #1680 AC-D2)', () => {
+  it.live.each(WITHDRAWN)('%s: no provider request, no attempt, no pin', ([, change, stop]) =>
+    Effect.gen(function* withdrawn() {
+      const { adapter, intentId, processing, world } = yield* twoDocumentsOverProvider(change);
+      // an outage stops each document of the two, with the same reason
+      expect([...new Set(reasonsOf(processing))]).toEqual([stop]);
+      expect(adapter.requests).toHaveLength(0);
+      expect(yield* attemptsOf(world, intentId)).toEqual([]);
+      expect(yield* pinsOf(world, intentId)).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('rights that still hold send one request, with the link of the final answer only', () =>
+    Effect.gen(function* held() {
+      const { adapter, processing, world } = yield* twoDocumentsOverProvider(
+        whilePreparationWaits(
+          assigning(assetRef('asset-1'), { link: { raw: `https://documents.invalid/${LINK_CANARY}/final` } }),
+        ),
+      );
+      expect(kindOf(processing)).toBe('HANDED_OFF');
+      expect(world.documents.asked.map(({ subject }) => subject)).toEqual([
+        'LINK:doc-1',
+        'LINK:doc-2',
+        'LINK:doc-1',
+        'LINK:doc-2',
+      ]);
+      const [first] = world.documents.queries;
+      expect(adapter.requests).toHaveLength(1);
+      const sent = adapter.requests.map(sentText).join('');
+      expect(sent).toContain(`${LINK_CANARY}/final`);
+      expect(sent).not.toContain(openLinkOf('asset-1', first?.attemptId ?? 'none'));
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
@@ -363,6 +488,8 @@ describe('a Technical Retry keeps the original document and asks everything agai
         const [first, second] = yield* attemptsOf(world, intentId);
         expect(world.documents.queries.map(({ attemptId }) => attemptId)).toEqual([
           first?.attemptId,
+          first?.attemptId,
+          second?.attemptId,
           second?.attemptId,
         ]);
         expect(bodyOf(handoff, 1)).toBe(
@@ -400,7 +527,7 @@ describe('a Technical Retry keeps the original document and asks everything agai
       world.documents.assign('doc-1', assetRef('asset-2'));
       expect(kindOf(yield* stepWith(world, handoff, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
       expect(handoff.calls).toHaveLength(1);
-      expect(world.documents.asked).toHaveLength(1);
+      expect(world.documents.asked).toHaveLength(2);
       expect(yield* pinsOf(world, intentId)).toMatchObject([{ assetId: 'asset-1' }]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

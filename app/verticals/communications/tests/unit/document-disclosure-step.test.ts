@@ -110,6 +110,29 @@ describe('the document step asks the owner only for named documents and never re
       }),
   );
 
+  it.effect('[#1667 AC-D2] a link prepared for another recipient or attempt is refused and never filled in', () =>
+    Effect.gen(function* swapped() {
+      const owner = documentOwnerDouble();
+      const verdictFor = (preparedFor: NonNullable<Parameters<typeof owner.assign>[2]>['preparedFor']) => {
+        owner.assign('doc-1', assetRef('asset-1'), { preparedFor });
+        return discloseDocuments(stepInput()).pipe(Effect.provide(owner.layer));
+      };
+      const otherRecipient = yield* verdictFor({ recipientRef: documentRef('another-recipient') });
+      const otherAttempt = yield* verdictFor({ attemptId: 'fixture-attempt-2' });
+      expect([otherRecipient, otherAttempt]).toEqual([
+        {
+          kind: 'STOPPED',
+          reasons: [{ category: 'DOCUMENT_RECIPIENT_MISMATCH', cause: 'DOCUMENT_RECIPIENT_MISMATCH', proven: true }],
+        },
+        {
+          kind: 'STOPPED',
+          reasons: [{ category: 'DOCUMENT_OWNER_UNAVAILABLE', cause: 'DOCUMENT_OWNER_UNAVAILABLE', proven: false }],
+        },
+      ]);
+      expect(rendered([otherRecipient, otherAttempt])).not.toContain(LINK_CANARY);
+    }),
+  );
+
   it.effect('a defect of the document owner holds the document and keeps its text out of logs and spans (#1636)', () =>
     Effect.gen(function* ownerDefect() {
       const seen = diagnostics();

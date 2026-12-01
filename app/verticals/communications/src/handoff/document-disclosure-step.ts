@@ -14,11 +14,11 @@ import type { RecoveryStopReason } from '../domain/recovery/vocabulary.ts';
  * The document disclosure of the pre-handoff step (#1409). It runs AFTER the recipient and Privacy gates cleared and BEFORE the
  * handoff is submitted, and only for a message whose request names documents; a request that names none never reaches it, so a
  * message type without documents behaves exactly as it always did. The step reads the Current gates again after it, once for
- * the whole message, before anything is prepared (#1667).
+ * the whole message, and then asks it once more as the last question before anything is prepared (#1667).
  *
  * The owner is asked about every document at every evaluation (a retry is the same decision, so it can never bypass one), but a
- * document that was already PINNED keeps its Asset: the owner's answer of today may confirm the pinned Asset or stop the
- * message, never repoint it. An answer that names another Asset or form is a proven stop (`DOCUMENT_PIN_NOT_CURRENT`): new bytes
+ * document that was already PINNED, or answered earlier in this evaluation, keeps its Asset: a later answer may confirm
+ * that Asset or stop the message, never repoint it. An answer that names another Asset or form is a proven stop (`DOCUMENT_PIN_NOT_CURRENT`): new bytes
  * are a new Asset and a new source request, and an already sent link is never recalled by anything here. One stopped document
  * stops them all.
  */

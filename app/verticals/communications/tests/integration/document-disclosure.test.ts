@@ -146,7 +146,10 @@ describe('a document-bearing type end to end through the worker (#1409)', () => 
         ]);
         // the recipient and Privacy gates were asked in the SAME evaluation, before the owner and before the handoff
         expect(world.privacy.queries.length).toBeGreaterThan(0);
-        expect(world.documents.asked).toEqual([{ kind: 'resolve', subject: 'LINK:doc-1' }]);
+        expect(world.documents.asked).toEqual([
+          { kind: 'resolve', subject: 'LINK:doc-1' },
+          { kind: 'resolve', subject: 'LINK:doc-1' },
+        ]);
         expect(yield* pinsOf(world, intentId)).toMatchObject([
           {
             assetId: 'asset-1',
@@ -274,6 +277,9 @@ const STOP_CASES: readonly StopCase[] = [
   { assign: { media: 'UNAVAILABLE' }, reason: 'DOCUMENT_MEDIA_UNAVAILABLE' },
   { outage: true, reason: 'DOCUMENT_OWNER_UNAVAILABLE' },
   { assign: { link: 'NONE' }, reason: 'DOCUMENT_OWNER_UNAVAILABLE' },
+  // the owner echoes what it prepared for: another recipient or attempt is detected and never reaches the transport
+  { assign: { preparedFor: { recipientRef: assetRef('another-recipient') } }, reason: 'DOCUMENT_RECIPIENT_MISMATCH' },
+  { assign: { preparedFor: { attemptId: 'another-attempt' } }, reason: 'DOCUMENT_OWNER_UNAVAILABLE' },
   {
     reason: 'DOCUMENT_FORM_UNSUPPORTED',
     // a link policy that names no body slot
@@ -436,8 +442,8 @@ describe('a Technical Retry hands off the SAME pinned Asset (#1409)', () => {
       yield* stepWith(world, handoff, intentId);
       expect(handoff.calls).toHaveLength(2);
       expect(handoff.calls[1]?.documents).toEqual(handoff.calls[0]?.documents);
-      // every Current question was asked again, and still exactly one pin exists
-      expect(world.documents.asked).toHaveLength(2);
+      // every Current question was asked again, twice per attempt, and still exactly one pin exists
+      expect(world.documents.asked).toHaveLength(4);
       expect(yield* pinsOf(world, intentId)).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );

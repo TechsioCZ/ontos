@@ -1,5 +1,6 @@
 import { Data, Effect, Match, Option, Redacted, Schema } from 'effect';
 
+import { resourceRefKey } from '../catalog/vocabulary.ts';
 import type { CommunicationResourceRef, MessageTypeId, RecipientRole } from '../catalog/vocabulary.ts';
 import { containDefect } from '../handoff/defect-containment.ts';
 import { DocumentOwnerUnavailable } from './document-owner-errors.ts';
@@ -45,6 +46,8 @@ export const DocumentStopReasonSchema = Schema.Literals([
   'DOCUMENT_OWNER_MISMATCH',
   'DOCUMENT_OWNER_UNAVAILABLE',
   'DOCUMENT_PIN_NOT_CURRENT',
+  // the owner approved the document for another recipient than the one asked about
+  'DOCUMENT_RECIPIENT_MISMATCH',
   'DOCUMENT_RECIPIENT_SCOPE_MISMATCH',
   'DOCUMENT_REVISION_NOT_CURRENT',
 ]);
@@ -166,7 +169,15 @@ const disclosureOfApproval = (
 /** The disclosure an owner's answer allows, or the truthful stop it forces. */
 const disclosureOfResolution = (query: DocumentDisclosureQuery, resolution: DocumentResolutionCase) =>
   DocumentResolution.$match(resolution, {
-    Approved: ({ asset, link: openLink }) => {
+    Approved: ({ asset, attemptId, link: openLink, recipientRef }) => {
+      // the echo, as the protected release has it: an answer for another attempt is no answer to this question, and one
+      // for another recipient is a proven fact against using it
+      if (attemptId !== query.attemptId) {
+        return stopped('DOCUMENT_OWNER_UNAVAILABLE');
+      }
+      if (resourceRefKey(recipientRef) !== resourceRefKey(query.recipient.recipientRef)) {
+        return stopped('DOCUMENT_RECIPIENT_MISMATCH');
+      }
       // a pinned link names a Core Media Asset and nothing else: no business document, Order or foreign resource
       if (!isCoreMediaAssetRef(asset.ref)) {
         return stopped('DOCUMENT_ASSET_NOT_CORE_MEDIA');

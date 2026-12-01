@@ -1284,15 +1284,19 @@ const documentLinkSlotOf = ({ language, revision, type }: OpenPins) => {
 
 /**
  * The document disclosure of the step (#1409): asked only when the request names documents, after the Current gates the step
- * has just cleared. The type's own `documents` policy decides; a type that has none stops a document the source named instead
- * of dropping it silently. The document owner is never asked for a message that names none. It reads no gate itself: the one
- * final reading of the evaluation follows it and its stop keeps the reason of whoever refused (#1667).
+ * has just cleared, and once more as the last question of the preparation, against what the first answers would pin
+ * (`pinned`). The type's own `documents` policy decides; a type that has none stops a document the source named instead of
+ * dropping it silently. The document owner is never asked for a message that names none. It reads no gate itself: the one
+ * final reading of the evaluation follows the first question and its stop keeps the reason of whoever refused (#1667).
  */
 const documentGate = Effect.fn('Communications.documentGate')(function* gate(
-  document: IntentDocument,
   pins: OpenPins,
   cleared: Cleared,
-  { attemptId, intentId }: Pick<AttemptContent, 'attemptId' | 'intentId'>,
+  {
+    attemptId,
+    intentId,
+    pinned,
+  }: Pick<AttemptContent, 'attemptId' | 'intentId'> & { readonly pinned: readonly DocumentPin[] },
 ) {
   if (cleared.documentRefs.length === 0) {
     return { existing: [], kind: 'CLEARED', toPin: [] } satisfies DocumentVerdict;
@@ -1303,7 +1307,7 @@ const documentGate = Effect.fn('Communications.documentGate')(function* gate(
     intentId,
     legalEntityId: pins.request.scope.legalEntityId,
     linkSlot: documentLinkSlotOf(pins),
-    pinned: document.documents,
+    pinned,
     policy: pins.type.documents,
     recipient: { recipientRef: pins.binding.recipientRef, role: pins.binding.role },
     tenantId: pins.request.scope.tenantId,
@@ -1340,9 +1344,10 @@ const planAttempt = Effect.fnUntraced(function* decideAttempt(
   }
   const stop = (reasons: readonly StopReason[]) => scoped((invoker) => stopIntent(invoker, document, reasons));
   // AFTER the recipient and Privacy gates cleared and BEFORE the handoff: a message that names no document never gets here
-  const documents: DocumentVerdict = yield* documentGate(document, loaded.pins, verdict.cleared, {
-    attemptId,
-    intentId: input.intentId,
+  const asked = { attemptId, intentId: input.intentId };
+  const documents: DocumentVerdict = yield* documentGate(loaded.pins, verdict.cleared, {
+    ...asked,
+    pinned: document.documents,
   });
   if (documents.kind === 'STOPPED') {
     return (yield* stop(documents.reasons)) satisfies Prepared;
@@ -1371,12 +1376,21 @@ const planAttempt = Effect.fnUntraced(function* decideAttempt(
   if ('reasons' in reading) {
     return (yield* stop(reading.reasons)) satisfies Prepared;
   }
+  // The owner of every linked document is asked LAST: a right withdrawn, or an answer that moved, after its first one stops
+  // the message here, before anything is bound or begun, and only the link of this answer travels (#1667).
+  const confirmed: DocumentVerdict = yield* documentGate(loaded.pins, verdict.cleared, {
+    ...asked,
+    pinned: [...documents.existing, ...documents.toPin],
+  });
+  if (confirmed.kind === 'STOPPED') {
+    return (yield* stop(confirmed.reasons)) satisfies Prepared;
+  }
   const preparation = {
     boundEndpoint: reading.cleared.endpoint,
     content,
     documents: links.value,
     release,
-    slotValues: documents.slotValues,
+    slotValues: confirmed.slotValues,
   } satisfies SubmissionPreparation;
   const plan = { attemptNumber, continuation, preparation, toPin: documents.toPin } satisfies AttemptPlan;
   return { document, kind: 'PLANNED', plan } satisfies PlannedAttempt;
@@ -1384,9 +1398,9 @@ const planAttempt = Effect.fnUntraced(function* decideAttempt(
 
 /**
  * Phase 1b: ask the other owners with no connection held (the gates, the documents when named, the protected release of the
- * next attempt, and one final reading when documents were named), then record the stop or the halt, or plan the next attempt. The
- * continuation is evaluated AFTER the gates answered, but over the history the step read in phase 1a (BEFORE the gates), so it
- * is a read-side pre-check only. The authority over a reconciliation that lands in between is the `worker_begin_attempt` /
+ * next attempt, and one final reading and document question when documents were named), then record the stop or the halt, or
+ * plan the next attempt. The continuation is evaluated AFTER the gates answered, but over the history the step read in phase
+ * 1a (BEFORE the gates), so it is a read-side pre-check only. The authority over a reconciliation that lands in between is the `worker_begin_attempt` /
  * `worker_begin_retry_attempt` routines of the next scoped transaction, which re-check the history under the intent's lock.
  */
 const planHandoff = Effect.fnUntraced(function* decide(input: StepInput, scoped: ScopedRunner, loaded: Loaded) {

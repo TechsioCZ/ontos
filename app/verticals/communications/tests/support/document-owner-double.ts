@@ -45,6 +45,8 @@ export interface Assignment {
   media: 'AVAILABLE' | 'UNAVAILABLE';
   /** The only recipient the owner disclosed the document to; every recipient when absent. */
   onlyRecipient?: string | undefined;
+  /** A faulty owner: it answers for another attempt or recipient than the one it was asked about. */
+  preparedFor?: { readonly attemptId?: string; readonly recipientRef?: CommunicationResourceRef } | undefined;
 }
 
 const resolutionOf = (assignment: Assignment | undefined, query: DocumentResolveQuery): DocumentResolutionCase => {
@@ -56,12 +58,13 @@ const resolutionOf = (assignment: Assignment | undefined, query: DocumentResolve
   if (assignment.media === 'UNAVAILABLE') {
     return DocumentResolution.MediaUnavailable();
   }
-  const approved = { asset: { ref: assignment.asset, revision: assignment.claimedRevision } };
+  const { attemptId = query.attemptId, recipientRef = query.recipient.recipientRef } = assignment.preparedFor ?? {};
+  const approved = { asset: { ref: assignment.asset, revision: assignment.claimedRevision }, attemptId, recipientRef };
   if (assignment.link === 'NONE' || query.form !== 'LINK') {
     return DocumentResolution.Approved(approved);
   }
   const link =
-    assignment.link === 'PREPARED' ? openLinkOf(assignment.asset.resourceId, query.attemptId) : assignment.link.raw;
+    assignment.link === 'PREPARED' ? openLinkOf(assignment.asset.resourceId, attemptId) : assignment.link.raw;
   return DocumentResolution.Approved({ ...approved, link: Redacted.make(link) });
 };
 

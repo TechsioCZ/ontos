@@ -129,8 +129,14 @@ body slot the policy names (`linkSlot`, an owner-rendered placeholder). The sour
 asked for that slot and may not fill it.
 
 - The document owner is asked for every named document of every evaluation, with the intent, the
-  attempt and the original recipient. It answers with the exact Core Media Asset (revision 1) and,
-  for a link, one https link prepared for that attempt. The link is put into the body (several
+  attempt and the original recipient, and asked again for each as the last question before anything
+  is bound. A right withdrawn, an owner unreachable or an answer that names another Asset,
+  recipient or attempt by then stops the whole message; only the link of that last answer is sent.
+  What changes after it is caught only when the recipient opens the link. It answers with the exact Core Media Asset (revision 1) and,
+  for a link, one https link prepared for that attempt, and echoes the attempt and recipient it
+  approved. An answer for another attempt is `DOCUMENT_OWNER_UNAVAILABLE` (unproven), for another
+  recipient `DOCUMENT_RECIPIENT_MISMATCH` (proven); neither link is used. The echo is the owner's
+  claim: whether a link really opens only for that recipient stays the owner's check. The link is put into the body (several
   documents: one link per line) and is stored, logged and traced nowhere. The history keeps the pin:
   reference, Asset, revision and form.
 - The first answer pins the Asset and form with the attempt. A later answer that names another stops
@@ -144,7 +150,8 @@ asked for that slot and may not fill it.
   without a usable link is `DOCUMENT_OWNER_UNAVAILABLE` (unproven). One stopped document stops the
   whole message.
 - The Current source, recipient and Privacy gates are read once before the documents and once after
-  them and the release, for all documents together. A refusal there keeps its own reason; there is no
+  them and the release, for all documents together; the last document question follows that
+  reading. A refusal there keeps its own reason; there is no
   document-specific Privacy or recipient verdict.
 - An approved attachment stops with `DOCUMENT_ATTACHMENT_UNSUPPORTED`. Attachment transport (#1668)
   is not built.

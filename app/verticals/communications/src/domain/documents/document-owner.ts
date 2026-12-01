@@ -65,10 +65,14 @@ export type DocumentResolutionCase = Data.TaggedEnum<{
   /**
    * The owner approved this disclosure of this document to this recipient and names the exact Asset. `link` is the protected
    * https link the recipient opens, prepared for the asked attempt; an approval of a LINK without one discloses nothing.
+   * The answer echoes the attempt and the recipient it approved and prepared for: Communications refuses any other, so a
+   * link prepared for another attempt or recipient is never put into this message.
    */
   Approved: {
     readonly asset: { readonly ref: CommunicationResourceRef; readonly revision: number };
+    readonly attemptId: string;
     readonly link?: Redacted.Redacted;
+    readonly recipientRef: CommunicationResourceRef;
   };
   /** The owner forbids the disclosure now. */
   DisclosureForbidden: object;
@@ -78,7 +82,10 @@ export type DocumentResolutionCase = Data.TaggedEnum<{
 export const DocumentResolution = Data.taggedEnum<DocumentResolutionCase>();
 
 export interface DocumentLinkOwnerService {
-  /** The owner's Current resolution of a named document and approval of its disclosure, asked before the handoff. */
+  /**
+   * The owner's Current resolution of a named document and approval of its disclosure, asked before the handoff and once
+   * more for the same attempt as the last question of the preparation. Only the link of that last answer is sent.
+   */
   readonly resolve: (query: DocumentResolveQuery) => Effect.Effect<DocumentResolutionCase, DocumentOwnerUnavailable>;
 }
 
