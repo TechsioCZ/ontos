@@ -127,6 +127,8 @@ describe('The invitation message from the committed request to one provider call
     ['14', 'SUPERSEDED', 'SOURCE_SUPERSEDED'],
     ['15', 'AUTHORITY_LOST', 'SOURCE_NO_LONGER_VALID'],
     ['16', 'COMPANY_NAME_MISSING', 'SOURCE_CONTENT_NOT_APPROVED'],
+    ['17', 'CLAIM_LINK_MISSING', 'SOURCE_CONTENT_NOT_APPROVED'],
+    ['18', 'CONTACT_NOT_CURRENT', 'SOURCE_NO_LONGER_VALID'],
   ] as const satisfies readonly (readonly [string, InvitationOwnerState, string])[];
 
   it.live('#1665: a proof invalidated while its message waits is never released or submitted, and stays stopped', () =>

@@ -77,9 +77,10 @@ const portalAuthType = (flow: string, ownerRenderedSlot: string, meaning: string
 
 /**
  * What the invitation owner's assessment answers about one proof, read as the source states of its type (#1405): whether
- * it would be released, why not, or that it would be but no name of the inviting company is approved.
+ * it would be released, why not, or that it would be but no name of the inviting company is approved or no claim link
+ * is configured.
  */
-type InvitationVerdict = 'COMPANY_NAME_MISSING' | 'CURRENT' | CounterpartyInvitationRefusal;
+type InvitationVerdict = 'CLAIM_LINK_MISSING' | 'COMPANY_NAME_MISSING' | 'CURRENT' | CounterpartyInvitationRefusal;
 export const invitationVerdictStateKey = (verdict: InvitationVerdict) =>
   `communications.core.invitation-verdict.${verdict.toLowerCase().replaceAll('_', '-')}`;
 
@@ -89,8 +90,10 @@ export const invitationVerdictStateKey = (verdict: InvitationVerdict) =>
  */
 const INVITATION_STOPS = [
   ['AUTHORITY_LOST', 'SOURCE_NO_LONGER_VALID'],
+  ['CLAIM_LINK_MISSING', 'SOURCE_CONTENT_NOT_APPROVED'],
   ['CLAIMED', 'SOURCE_CONSUMED'],
   ['COMPANY_NAME_MISSING', 'SOURCE_CONTENT_NOT_APPROVED'],
+  ['CONTACT_NOT_CURRENT', 'SOURCE_NO_LONGER_VALID'],
   ['EXPIRED', 'SOURCE_EXPIRED'],
   ['REVOKED', 'SOURCE_REVOKED'],
   ['SUPERSEDED', 'SOURCE_SUPERSEDED'],

@@ -207,12 +207,27 @@ const partyDouble = (current: boolean) => {
 };
 const bound = { deliveryMethod: 'VERIFIED_CONTACT_POINT' as const, deliveryReference: `${CONTACT}:3` };
 
+describe('Whether a claim link can be composed', () => {
+  it.effect('is answered from the exact company and Storefront template alone, without any proof', () =>
+    Effect.gen(function* configured() {
+      const environment = { [INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE]: templates(template(TEMPLATE)) };
+      const askedFor = (storefrontResourceId: string | null) =>
+        factsUnder(environment).pipe(
+          Effect.flatMap((facts) => facts.claimLinkConfigured({ ...scope, storefrontResourceId })),
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
+        );
+      expect(yield* askedFor(null)).toBe(true);
+      expect(yield* askedFor('shop-one')).toBe(false);
+    }),
+  );
+});
+
 describe('The original address of the invitation’s delivery binding', () => {
   it.effect('asks Party Registry for exactly the bound Contact Point revision', () =>
     Effect.gen(function* original() {
       const party = partyDouble(true);
       const exit = yield* addressOf(bound, party.answer);
-      expect(Exit.isSuccess(exit) && Redacted.value(exit.value)).toBe(ADDRESS);
+      expect(Exit.isSuccess(exit) && exit.value.pipe(Option.map(Redacted.value))).toStrictEqual(Option.some(ADDRESS));
       expect(party.asked).toStrictEqual([
         {
           contactPointRef: {
@@ -227,9 +242,9 @@ describe('The original address of the invitation’s delivery binding', () => {
     }),
   );
 
-  it.effect('fails for a revoked or replaced revision and never asks about anything else', () =>
+  it.effect('has no address for a revoked or replaced revision, or for a binding that names none', () =>
     Effect.gen(function* stopped() {
-      refused(yield* addressOf(bound, partyDouble(false).answer));
+      expect(yield* addressOf(bound, partyDouble(false).answer)).toStrictEqual(Exit.succeed(Option.none()));
       const party = partyDouble(true);
       for (const binding of [
         { ...bound, deliveryMethod: 'APPROVED_RECIPIENT_DISCOVERY' as const },
@@ -239,9 +254,20 @@ describe('The original address of the invitation’s delivery binding', () => {
         { ...bound, deliveryReference: 'not-a-contact-point:1' },
         { ...bound, deliveryReference: ADDRESS },
       ]) {
-        refused(yield* addressOf(binding, party.answer));
+        expect(yield* addressOf(binding, party.answer)).toStrictEqual(Exit.succeed(Option.none()));
       }
       expect(party.asked).toStrictEqual([]);
+    }),
+  );
+
+  it.effect('fails, proving nothing, when Party cannot answer or answers about another revision', () =>
+    Effect.gen(function* unproven() {
+      const party = partyDouble(true);
+      refused(
+        yield* addressOf(bound, (request, asking) =>
+          party.answer({ ...request, revision: request.revision + 1 }, asking),
+        ),
+      );
     }),
   );
 

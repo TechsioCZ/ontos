@@ -213,7 +213,8 @@ No other public operation confirms a release (`counterparty-access-invitation-re
 invitation and its Permissions), and no other module calls the staging or release routines:
 
 - `counterparty-invitation-assessment` (`…communications-invitation-assessment`): the judgement, a mask of the
-  original address and the approved inviting-company name or its absence. It opens nothing.
+  original address, the approved inviting-company name or its absence, and whether a claim link can be composed.
+  It opens nothing.
 - `counterparty-invitation-release` (`…communications-invitation-release`, handoff delivery only): for one
   attempt, the original address, the claim link, the company name and an echo of the binding.
 
@@ -221,16 +222,28 @@ The three facts the module does not hold come from `src/integrations/invitation-
 
 - the original address from Party Registry's protected `contact-point-original-email` Read of the exact revision
   `deliveryReference` names (`<contact point id>:<revision>`), for `VERIFIED_CONTACT_POINT` only. A revoked,
-  corrected or otherwise changed Contact Point answers nothing, and no other address stands in. The owner reaches
+  corrected or otherwise changed Contact Point has no address, and no other one stands in. The owner reaches
   that Read as a declared follow-up of the Read Communications asked, under the same system Principal;
 - the company display name from `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES`, with no default and no legal name;
 - the claim link from the https template in `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES`, per company and
   Storefront. **The claim page it points to does not exist yet.**
 
-A fact that is not supplied releases nothing (a missing name reads `MISSING` in the assessment). A replaced
-Contact Point currently answers unavailable, not a final refusal, so the handoff delivery ends `dead`. For this
-chain alone the Shell issues company calls; production stays blocked on OD-6. See
-[the deployment playbook](../../docs/architecture/DEPLOYMENT.md#counterparty-invitation-proof-seal-key).
+Create and Resend accept only `VERIFIED_CONTACT_POINT` with that shape, and only a contact the person running
+them may already read: `src/integrations/invitation-contact-access.ts` relays that person's own identity to Party
+Registry's Contact Point Read and requires a Current e-mail revision with its value. Every refusal is the same
+`invitation_invalid`, so it does not say whether a contact exists. The rule needs Party Registry's own
+`contact-point.read` and `contact-point-value.read`, which no portal role of this module can name, so a portal
+Counterparty administrator's Create and Resend are refused. The revision is asked again when the message is
+prepared.
+
+A revision that is not Current is refused for good (`CONTACT_NOT_CURRENT`), and the assessment states a missing
+company name or claim-link template, so Communications records the message as not sent and its delivery completes.
+Only an owner that cannot answer leaves a delivery to end `dead`. **Resend keeps the stored reference**, so after
+any change of the Contact Point only Revoke and a new invitation recovers, and **the new invitation does not
+inherit an earlier objection**. A missing name or template is recovered by configuring it and a Resend.
+
+For this chain alone the Shell issues company calls; production stays blocked on OD-6. See
+[the deployment playbook](../../docs/architecture/DEPLOYMENT.md#what-stops-an-invitation-message-and-what-recovers-it).
 
 ## Commerce source routes
 

@@ -81,7 +81,8 @@ const facts = (calls: Calls, overrides: Partial<CounterpartyInvitationMessageFac
         calls.links += 1;
         return Redacted.make(LINK);
       }),
-    originalAddress: () => Effect.succeed(Redacted.make(ADDRESS)),
+    claimLinkConfigured: () => Effect.succeed(true),
+    originalAddress: () => Effect.succeedSome(Redacted.make(ADDRESS)),
     ...overrides,
   });
 
@@ -175,6 +176,26 @@ it.effect('releases the echoed binding, the original address and the link for a 
   }),
 );
 
+it.effect('refuses for good an address that is proven not Current, and states a missing claim link or name', () =>
+  Effect.gen(function* proven() {
+    const gone = services(noCalls(), { facts: facts(noCalls(), { originalAddress: () => Effect.succeedNone }) });
+    const refusal = { kind: 'REFUSED', reason: 'CONTACT_NOT_CURRENT' };
+    expect(yield* counterpartyInvitationAssessmentAnswer(request, gone)).toEqual(refusal);
+    expect(yield* counterpartyInvitationReleaseAnswer(request, gone)).toEqual(refusal);
+
+    const unconfigured = services(noCalls(), {
+      facts: facts(noCalls(), { claimLinkConfigured: () => Effect.succeed(false) }),
+    });
+    expect(yield* counterpartyInvitationAssessmentAnswer(request, unconfigured)).toMatchObject({
+      claimLinkTemplate: 'MISSING',
+      kind: 'CURRENT',
+    });
+    expect(yield* counterpartyInvitationAssessmentAnswer(request, services(noCalls()))).toMatchObject({
+      claimLinkTemplate: 'CONFIGURED',
+    });
+  }),
+);
+
 const ownerDown = () =>
   Effect.fail(new CounterpartyAccessUnavailable({ code: 'counterparty_access_unavailable', reason: 'FICTIONAL' }));
 
@@ -188,7 +209,7 @@ it.effect('is unavailable, releasing nothing, when any owner part is missing, do
       { facts: facts(noCalls(), { approvedCompanyName: ownerDown }) },
       { facts: facts(noCalls(), { claimLink: ownerDown }) },
       // an address is never sent padded or with a control character
-      { facts: facts(noCalls(), { originalAddress: () => Effect.succeed(Redacted.make(`${ADDRESS}\n`)) }) },
+      { facts: facts(noCalls(), { originalAddress: () => Effect.succeedSome(Redacted.make(`${ADDRESS}\n`)) }) },
       { facts: facts(noCalls(), { claimLink: () => Effect.succeed(Redacted.make('')) }) },
     ];
     for (const overrides of broken) {

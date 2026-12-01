@@ -27,6 +27,8 @@ const InvitingCompanyNameSchema = Schema.Union([
 
 export const CounterpartyInvitationAssessmentResponseSchema = Schema.Union([
   Schema.Struct({
+    /** Whether a claim link can be composed for this scope; `MISSING` means the message cannot be completed. */
+    claimLinkTemplate: Schema.Literals(['CONFIGURED', 'MISSING']),
     /** The one visible form of the original address; never the whole of it. */
     endpointMask: CounterpartyInvitationReleasedTextSchema,
     expiresAt: Schema.DateTimeUtcFromString,

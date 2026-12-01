@@ -154,6 +154,7 @@ interface ReleaseEchoOverrides {
 /** How the owner currently judges the proof; `OUTAGE` is an owner that does not answer. */
 export type InvitationOwnerState =
   | CounterpartyInvitationRefusal
+  | 'CLAIM_LINK_MISSING'
   | 'COMPANY_NAME_MISSING'
   | 'CURRENT'
   | 'OUTAGE'
@@ -174,15 +175,18 @@ const assessmentWireOf = (
   if (state === 'UNCONFIRMED') {
     return { kind: 'UNCONFIRMED' };
   }
-  if (state !== 'CURRENT' && state !== 'COMPANY_NAME_MISSING') {
+  if (state !== 'CURRENT' && state !== 'CLAIM_LINK_MISSING' && state !== 'COMPANY_NAME_MISSING') {
     return { kind: 'REFUSED', reason: state };
   }
   return {
+    claimLinkTemplate: state === 'CLAIM_LINK_MISSING' ? 'MISSING' : 'CONFIGURED',
     endpointMask: INVITATION_FIXTURE.mask,
     expiresAt: '2026-12-31T00:00:00.000Z',
     invitationId: question.invitationId,
     invitingCompanyName:
-      state === 'CURRENT' ? { kind: 'APPROVED', name: INVITATION_FIXTURE.companyName } : { kind: 'MISSING' },
+      state === 'COMPANY_NAME_MISSING'
+        ? { kind: 'MISSING' }
+        : { kind: 'APPROVED', name: INVITATION_FIXTURE.companyName },
     kind: 'CURRENT',
     proofReference: question.proofReference,
   };
@@ -233,7 +237,7 @@ export const invitationOwnerDouble = (initial: InvitationOwnerState = 'CURRENT')
       if (state === 'CURRENT') {
         return Effect.succeed(releaseAnswerOf(question));
       }
-      if (state === 'OUTAGE' || state === 'COMPANY_NAME_MISSING') {
+      if (state === 'OUTAGE' || state === 'CLAIM_LINK_MISSING' || state === 'COMPANY_NAME_MISSING') {
         // the owner answers unavailable for a release it cannot complete
         return Effect.fail({ status: 503 });
       }

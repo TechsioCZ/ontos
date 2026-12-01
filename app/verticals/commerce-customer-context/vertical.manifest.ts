@@ -234,6 +234,7 @@ import { VerifyRetailPurchasingSubjectCurrentV1Api } from './shared/apis/verify-
 // </generated-module-manifest-imports>
 import {
   INVITATION_BIND_REQUIREMENT,
+  INVITATION_CONTACT_READ_REQUIREMENTS,
   INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS,
   INVITATION_SOURCE_REQUIREMENT,
   INVITATION_SOURCE_WORKER_KEY,
@@ -808,6 +809,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       { ...INVITATION_BIND_REQUIREMENT, entrypointKey: INVITATION_SOURCE_WORKER_KEY },
       ...Object.entries(INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS).map(([entrypointKey, requirement]) => ({
         ...requirement,
+        entrypointKey,
+      })),
+      ...Object.entries(INVITATION_CONTACT_READ_REQUIREMENTS).map(([entrypointKey, requirement]) => ({
+        ...requirement,
+        callers: relayedBuyerCallers,
         entrypointKey,
       })),
       {

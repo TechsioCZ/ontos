@@ -100,8 +100,10 @@ export const contactPointOriginalEmailRead = defineRead(
       modes: ['run'],
       placement: { group: 'contact-data', level: 'manage' },
       risk: 'critical',
-      selectors: [],
+      selectors: ['all'],
     },
+    // as the Contact Point detail Read does: the evidence names whose address was disclosed
+    accessTarget: (input) => ({ moduleKey: 'party.registry', recordKey: input.contactPointRef.resourceId }),
     accessKind: 'detail',
     accessWorkload: {
       reason: 'The invitation owner reads the original e-mail address of the Contact Point revision it bound',

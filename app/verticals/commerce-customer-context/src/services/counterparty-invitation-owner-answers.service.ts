@@ -142,7 +142,9 @@ const originalAddress = Effect.fn('CounterpartyInvitationOwnerAnswers.originalAd
       operation: services.operation,
     }),
   );
-  yield* releasedText(Redacted.value(resolved));
+  if (Option.isSome(resolved)) {
+    yield* releasedText(Redacted.value(resolved.value));
+  }
   return resolved;
 });
 
@@ -153,6 +155,14 @@ const approvedCompanyName = Effect.fn('CounterpartyInvitationOwnerAnswers.approv
   const facts = yield* messageFacts(services);
   const approved = yield* contained(() => facts.approvedCompanyName(ownerScopeOf(input, services.owner)));
   return Option.isNone(approved) ? approved : Option.some(yield* releasedText(approved.value));
+});
+
+const claimLinkConfigured = Effect.fn('CounterpartyInvitationOwnerAnswers.claimLinkConfigured')(function* configured(
+  services: CounterpartyInvitationReadServices,
+  input: CounterpartyInvitationAssessmentRequest,
+) {
+  const facts = yield* messageFacts(services);
+  return yield* contained(() => facts.claimLinkConfigured(ownerScopeOf(input, services.owner)));
 });
 
 /** The safe assessment: the same judgement as the release, which opens nothing. */
@@ -171,8 +181,12 @@ export const counterpartyInvitationAssessmentAnswer = Effect.fn('CounterpartyInv
     if (decision.kind === 'REFUSED') {
       return refused(decision.reason);
     }
-    const [address, company] = yield* Effect.all(
-      [originalAddress(services, input, decision.sealBinding), approvedCompanyName(services, input)],
+    const address = yield* originalAddress(services, input, decision.sealBinding);
+    if (Option.isNone(address)) {
+      return refused('CONTACT_NOT_CURRENT');
+    }
+    const [company, linkConfigured] = yield* Effect.all(
+      [approvedCompanyName(services, input), claimLinkConfigured(services, input)],
       { concurrency: 1 },
     );
     const expiresAt = yield* Option.match(DateTime.make(decision.sealBinding.expiresAt), {
@@ -180,7 +194,8 @@ export const counterpartyInvitationAssessmentAnswer = Effect.fn('CounterpartyInv
       onSome: (instant) => Effect.succeed(DateTime.toUtc(instant)),
     });
     return {
-      endpointMask: maskedAddressOf(address),
+      claimLinkTemplate: linkConfigured ? ('CONFIGURED' as const) : ('MISSING' as const),
+      endpointMask: maskedAddressOf(address.value),
       expiresAt,
       invitationId: input.invitationId,
       invitingCompanyName: Option.match(company, {
@@ -209,10 +224,11 @@ export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvita
     if (released.kind === 'REFUSED') {
       return refused(released.reason);
     }
-    const [endpoint, company] = yield* Effect.all(
-      [originalAddress(services, input, released), approvedCompanyName(services, input)],
-      { concurrency: 1 },
-    );
+    const endpoint = yield* originalAddress(services, input, released);
+    if (Option.isNone(endpoint)) {
+      return refused('CONTACT_NOT_CURRENT');
+    }
+    const company = yield* approvedCompanyName(services, input);
     if (Option.isNone(company)) {
       return yield* unavailable();
     }
@@ -229,7 +245,7 @@ export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvita
     return {
       binding: input.binding,
       claimLink,
-      endpoint,
+      endpoint: endpoint.value,
       invitationId: input.invitationId,
       invitingCompanyName: company.value,
       kind: 'RELEASED',

@@ -86,3 +86,27 @@ export const INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS = {
     provider: INVITATION_ORIGINAL_ADDRESS_PROVIDER,
   },
 } as const;
+
+/**
+ * What Create and Resend ask Party Registry before they accept a delivery contact (#1405): whether the inviter may read
+ * it, with the inviter's own relayed identity.
+ */
+const INVITATION_CONTACT_READ_PROVIDER = {
+  entrypointKey: 'party.registry.api.party-contact-point-detail',
+  moduleId: 'party.registry',
+  schemaVersion: '1',
+} as const;
+export const INVITATION_CONTACT_READ_REQUIREMENTS = {
+  'commerce.customer-context.create-counterparty-access-invitation': {
+    condition: 'commerce.customer-context.condition.inviter-named-delivery-contact',
+    evidence: ['commerce.customer-context.evidence.counterparty-invitation.inviter-readable-contact'],
+    key: 'commerce.customer-context.requirement.create-invitation-contact-read',
+    provider: INVITATION_CONTACT_READ_PROVIDER,
+  },
+  'commerce.customer-context.resend-counterparty-access-invitation': {
+    condition: 'commerce.customer-context.condition.inviter-named-delivery-contact',
+    evidence: ['commerce.customer-context.evidence.counterparty-invitation.inviter-readable-contact'],
+    key: 'commerce.customer-context.requirement.resend-invitation-contact-read',
+    provider: INVITATION_CONTACT_READ_PROVIDER,
+  },
+} as const;

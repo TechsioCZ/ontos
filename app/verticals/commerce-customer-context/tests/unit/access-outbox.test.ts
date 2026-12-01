@@ -140,7 +140,7 @@ const invitation = {
   claimProofVersion: 'commerce-invitation-proof.v1',
   createdAt: grantedAt,
   deliveryMethod: 'VERIFIED_CONTACT_POINT',
-  deliveryReference: 'contact-point-ref-1',
+  deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1',
   expiresAt,
   grantProgress: [
     {
@@ -209,7 +209,7 @@ it('publishes exact, secret-safe access event contracts', () => {
         ...commonInvitationPayload,
         createdAt: grantedAt,
         deliveryMethod: 'VERIFIED_CONTACT_POINT',
-        deliveryReference: 'contact-point-ref-1',
+        deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1',
         expiresAt,
         intendedPermissions: ['counterparty.purchase.prepare'],
         invitedBy: actor,
@@ -220,7 +220,7 @@ it('publishes exact, secret-safe access event contracts', () => {
       {
         ...commonInvitationPayload,
         deliveryMethod: 'VERIFIED_CONTACT_POINT',
-        deliveryReference: 'contact-point-ref-1',
+        deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1',
         expiresAt: '2026-09-10T10:00:00.000Z',
         resentBy: actor,
       },
@@ -445,6 +445,7 @@ it.effect('attaches invitation-created outbox only for a new invitation', () =>
         payload,
         actionContext(collector, {
           create: () => Effect.succeed({ invitation, outcome }),
+          requireReadableContact: () => Effect.void,
         }),
       ).pipe(Effect.map(() => collector.snapshot()));
     };
@@ -476,6 +477,7 @@ it.effect('attaches invitation-resent outbox only for an actual resend', () =>
       return getActionHandler(resendCounterpartyAccessInvitationAction)(
         payload,
         actionContext(collector, {
+          requireReadableContact: () => Effect.void,
           resend: () => Effect.succeed({ invitation, outcome }),
         }),
       ).pipe(Effect.map(() => collector.snapshot()));
@@ -495,7 +497,133 @@ it.effect('attaches invitation-resent outbox only for an actual resend', () =>
   }).pipe(provideUnusedAccessPort),
 );
 
+it.effect('refuses at Create and at Resend a delivery binding no message could be sent to', () =>
+  Effect.gen(function* unusableDelivery() {
+    const asked: string[] = [];
+    const collectorOf = (action: typeof createCounterpartyAccessInvitationAction) =>
+      createActionCollector(
+        action.descriptor.domainEvents,
+        'commerce.customer-context',
+        action.descriptor.accessEvidencePolicy,
+        action.descriptor.auditEvidenceSchema,
+        compositionRevision,
+      );
+    const unusable = [
+      { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: 'contact-point-ref-1' },
+      { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: '7c000000-0000-4000-8000-0000000000c1' },
+      { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: '7c000000-0000-4000-8000-0000000000c1:0' },
+      { deliveryMethod: 'APPROVED_RECIPIENT_DISCOVERY', deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1' },
+    ] as const;
+    for (const delivery of unusable) {
+      const failure = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
+        {
+          counterpartyRef,
+          ...delivery,
+          expiresAt,
+          intendedPermissions: ['counterparty.purchase.prepare'],
+          reason: 'Onboard buyer',
+          scope,
+        },
+        actionContext(collectorOf(createCounterpartyAccessInvitationAction), {
+          create: () => {
+            asked.push('create');
+            return Effect.succeed({ invitation, outcome: 'CREATED' as const });
+          },
+          requireReadableContact: () => {
+            asked.push('contact');
+            return Effect.void;
+          },
+        }),
+      ).pipe(Effect.flip);
+      expect(failure).toMatchObject({ code: 'invitation_invalid' });
+    }
+    // refused before the owner is asked: no invitation, proof or message
+    expect(asked).toStrictEqual([]);
+
+    const collector = createActionCollector(
+      resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
+      'commerce.customer-context',
+      resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+      resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      compositionRevision,
+    );
+    // the stored binding is Resend's: it is refused with the rotation still uncommitted, so Core rolls it back
+    const refused = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
+      { counterpartyRef, expectedRevision: 1, invitationRef, scope },
+      actionContext(collector, {
+        requireReadableContact: () => Effect.void,
+        resend: () =>
+          Effect.succeed({
+            deliveryRequest: { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' },
+            invitation: { ...invitation, deliveryReference: 'contact-point-ref-1' },
+            outcome: 'RESENT' as const,
+          }),
+      }),
+    ).pipe(Effect.flip);
+    expect(refused).toMatchObject({ code: 'invitation_invalid' });
+    expect(collector.snapshot().outboxMessages).toHaveLength(0);
+  }).pipe(provideUnusedAccessPort),
+);
+
 const deliveryRequest = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' } as const;
+
+it.effect('writes nothing when the inviter may not read the delivery contact', () =>
+  Effect.gen(function* unreadableContact() {
+    const refusal = new CounterpartyAccessContractViolation({
+      code: 'invitation_invalid',
+      reason: 'FICTIONAL contact refusal',
+    });
+    const created: string[] = [];
+    const createCollector = createActionCollector(
+      createCounterpartyAccessInvitationAction.descriptor.domainEvents,
+      'commerce.customer-context',
+      createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+      createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      compositionRevision,
+    );
+    const createFailure = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
+      {
+        counterpartyRef,
+        deliveryMethod: invitation.deliveryMethod,
+        deliveryReference: invitation.deliveryReference,
+        expiresAt,
+        intendedPermissions: invitation.intendedPermissions,
+        reason: invitation.reason,
+        scope,
+      },
+      actionContext(createCollector, {
+        create: () => {
+          created.push('create');
+          return Effect.succeed({ deliveryRequest, invitation, outcome: 'CREATED' as const });
+        },
+        requireReadableContact: () => Effect.fail(refusal),
+      }),
+    ).pipe(Effect.flip);
+    const resendCollector = createActionCollector(
+      resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
+      'commerce.customer-context',
+      resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+      resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      compositionRevision,
+    );
+    const resendFailure = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
+      { counterpartyRef, expectedRevision: 1, invitationRef, scope },
+      actionContext(resendCollector, {
+        requireReadableContact: () => Effect.fail(refusal),
+        resend: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'RESENT' as const }),
+      }),
+    ).pipe(Effect.flip);
+
+    expect([createFailure, resendFailure]).toStrictEqual([refusal, refusal]);
+    // Create never reaches the owner; Resend fails with its rotation uncommitted, so Core rolls it back
+    expect(created).toStrictEqual([]);
+    for (const material of [createCollector.snapshot(), resendCollector.snapshot()]) {
+      expect(material.outboxMessages).toHaveLength(0);
+      expect(material.domainEvents).toHaveLength(0);
+    }
+  }).pipe(provideUnusedAccessPort),
+);
+
 const deliveryTopic = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
 /** The whole of what the delivery message says: references and times, no proof, address or Permission. */
 const deliveryReferences = {
@@ -529,6 +657,7 @@ it.effect('publishes a reference-only delivery request with each newly sealed in
       },
       actionContext(createCollector, {
         create: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'CREATED' as const }),
+        requireReadableContact: () => Effect.void,
       }),
     );
     const resendCollector = createActionCollector(
@@ -541,6 +670,7 @@ it.effect('publishes a reference-only delivery request with each newly sealed in
     const resent = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
       { counterpartyRef, expectedRevision: 1, invitationRef, scope },
       actionContext(resendCollector, {
+        requireReadableContact: () => Effect.void,
         resend: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'RESENT' as const }),
       }),
     );

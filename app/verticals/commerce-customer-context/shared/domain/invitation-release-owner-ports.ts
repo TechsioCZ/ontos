@@ -13,8 +13,9 @@ export interface InvitationOwnerScope {
 /**
  * The three owner facts a released invitation message needs that this module does not hold itself (#1663): the Party
  * Registry's original address, and the deployment's company display name and claim-link template
- * (`src/integrations/invitation-message-facts.ts`). A fact that is not supplied leaves the invitation Reads unavailable
- * (or the name `MISSING`) and releases nothing. None is ever guessed from another value.
+ * (`src/integrations/invitation-message-facts.ts`). None is ever guessed from another value, and a message without all
+ * three releases nothing: a name or template that is not configured, and an address that is proven not to be had, are
+ * answers; an owner that cannot answer is unavailable.
  */
 export interface CounterpartyInvitationMessageFactsService {
   /** The name approved for the inviting company in this scope; none when no name is approved. */
@@ -29,10 +30,13 @@ export interface CounterpartyInvitationMessageFactsService {
       readonly proofReference: string;
     },
   ) => Effect.Effect<Redacted.Redacted, CounterpartyAccessUnavailable>;
+  /** Whether a usable link can be composed for this company and Storefront, asked without any proof. */
+  readonly claimLinkConfigured: (scope: InvitationOwnerScope) => Effect.Effect<boolean, CounterpartyAccessUnavailable>;
   /**
    * The address the ORIGINAL delivery binding of the invitation stands for. Never a later contact of the invitee. It MUST
-   * fail for a contact point that was revoked or replaced: the release judges the invitation, not whether the original
-   * address still is the recipient's. `operation` is the Read that asks, under whose authority another owner is asked.
+   * answer none for a contact point that was revoked or replaced, and for a binding that names no address: the release
+   * judges the invitation, not whether the original address still is the recipient's. It fails only where nothing is
+   * proven. `operation` is the Read that asks, under whose authority another owner is asked.
    */
   readonly originalAddress: (
     binding: InvitationOwnerScope & {
@@ -40,7 +44,7 @@ export interface CounterpartyInvitationMessageFactsService {
       readonly deliveryReference: string;
       readonly operation: OperationalScope;
     },
-  ) => Effect.Effect<Redacted.Redacted, CounterpartyAccessUnavailable>;
+  ) => Effect.Effect<Option.Option<Redacted.Redacted>, CounterpartyAccessUnavailable>;
 }
 
 export class CounterpartyInvitationMessageFacts extends Context.Service<

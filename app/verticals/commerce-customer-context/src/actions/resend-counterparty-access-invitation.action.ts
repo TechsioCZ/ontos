@@ -5,6 +5,7 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { reconcileAccessPortalAfterAttempt } from '@app/core-runtime/access/portal';
 import { Effect } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import {
   ResendCounterpartyAccessInvitationPayloadSchema,
   ResendCounterpartyAccessInvitationResultSchema,
@@ -17,6 +18,9 @@ import {
 } from '../../shared/domain/access-port.ts';
 import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
 import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
+import { invitationContactAccessForScope } from '../integrations/invitation-contact-access.ts';
+import type { RequireReadableInvitationContact } from '../integrations/invitation-contact-access.ts';
+import { INVITATION_CONTACT_READ_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
 import {
   accessManagementOwnerFacts,
   auditEvidence,
@@ -25,7 +29,11 @@ import {
   recordAccessRead,
   requireAccessLegalEntity,
 } from './access-action-support.ts';
-import { INVITATION_DELIVERY_COMPLETION, invitationDeliveryRequestedPayload } from './invitation-action-support.ts';
+import {
+  INVITATION_DELIVERY_COMPLETION,
+  invitationDeliveryRequestedPayload,
+  validateInvitationDelivery,
+} from './invitation-action-support.ts';
 import {
   ResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationResentV1OutboxPayloadSchema as AccessInvitationResentEventSchema,
   createResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationResentV1OutboxMessage as createInvitationResentOutboxMessage,
@@ -38,6 +46,7 @@ const domainEvents = {
 } as const;
 
 interface Services {
+  readonly requireReadableContact: RequireReadableInvitationContact;
   readonly resend: CounterpartyAccessPortService['resendInvitation'];
 }
 
@@ -67,6 +76,10 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
     scope: payload.scope,
   });
   const { invitation } = result;
+  // the binding is the stored one, known only now; refusing it here rolls the new proof back with everything else
+  if (result.outcome === 'RESENT') {
+    yield* context.services.requireReadableContact(yield* validateInvitationDelivery(invitation));
+  }
   yield* recordAccessRead(context, invitation.counterpartyRef, 'counterparty-access-invitation-resend');
   yield* context.recordAuditEvidence(
     auditEvidence({
@@ -166,10 +179,20 @@ export const resendCounterpartyAccessInvitationAction = defineAction(
     schemaVersion: '1',
   },
   handle,
-  (transaction, scope) =>
-    counterpartyAccessServicesForTransaction(transaction, scope).pipe(
-      Effect.map((port) => ({ resend: port.resendInvitation })),
-    ),
+  Effect.fn('ResendCounterpartyAccessInvitationAction.resendCounterpartyAccessInvitationAction')(
+    function* resendInvitationServices(transaction, scope) {
+      const crypto = yield* SecureRandom.SecureRandom;
+      const port = yield* counterpartyAccessServicesForTransaction(transaction, scope);
+      return {
+        requireReadableContact: invitationContactAccessForScope(
+          scope,
+          crypto,
+          INVITATION_CONTACT_READ_REQUIREMENTS['commerce.customer-context.resend-counterparty-access-invitation'].key,
+        ),
+        resend: port.resendInvitation,
+      };
+    },
+  ),
   undefined,
   // The resend ended the invitee access its earlier proof admitted; the engine follows once it committed.
   reconcileAccessPortalAfterAttempt(),

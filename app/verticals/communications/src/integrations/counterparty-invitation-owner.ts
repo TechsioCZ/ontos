@@ -189,8 +189,9 @@ const stateOf = (state: ReturnType<typeof invitationVerdictStateKey>) => SourceS
 
 /**
  * The source occurrence the invitation owner states: the occurrence is the proof, which is never revised, and its state is
- * the owner's assessment. A Current proof whose company has no approved name is its own state, so it stops with that
- * reason BEFORE any release is asked for, instead of being asked again like an outage.
+ * the owner's assessment. A Current proof whose company has no approved name, or for which no claim link is configured,
+ * is its own state, so it stops with that reason BEFORE any release is asked for, instead of being asked again like an
+ * outage.
  */
 export const invitationSourceOccurrenceAuthorityOver = (
   settings: CounterpartyInvitationOwnerSettings,
@@ -223,9 +224,12 @@ export const invitationSourceOccurrenceAuthorityOver = (
     }
     const verdict = Match.value(response).pipe(
       Match.when({ kind: 'REFUSED' }, ({ reason }) => reason),
-      Match.when({ kind: 'CURRENT' }, ({ invitingCompanyName }) =>
-        invitingCompanyName.kind === 'APPROVED' ? ('CURRENT' as const) : ('COMPANY_NAME_MISSING' as const),
-      ),
+      Match.when({ kind: 'CURRENT' }, ({ claimLinkTemplate, invitingCompanyName }) => {
+        if (invitingCompanyName.kind !== 'APPROVED') {
+          return 'COMPANY_NAME_MISSING' as const;
+        }
+        return claimLinkTemplate === 'CONFIGURED' ? ('CURRENT' as const) : ('CLAIM_LINK_MISSING' as const);
+      }),
       Match.exhaustive,
     );
     return {

@@ -40,14 +40,16 @@ export const counterpartyInvitationSubjectFields = {
 } as const;
 
 /**
- * Why the owner will not release a proof: proven facts about the committed invitation, never an outage. An invitation
- * the owner cannot (yet) see as committed is `UNCONFIRMED`, a separate answer, and an owner that cannot answer is the
- * unavailable problem.
+ * Why the owner will not release a proof: proven facts about the committed invitation and its original contact, never an
+ * outage. An invitation the owner cannot (yet) see as committed is `UNCONFIRMED`, a separate answer, and an owner that
+ * cannot answer is the unavailable problem.
  */
 export const CounterpartyInvitationRefusalSchema = Schema.Literals([
   'AUTHORITY_LOST',
   'BINDING_MISMATCH',
   'CLAIMED',
+  /** The original delivery binding names no address that is still Current. */
+  'CONTACT_NOT_CURRENT',
   'EXPIRED',
   'REVOKED',
   'SUPERSEDED',

@@ -4,6 +4,7 @@
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import {
   CreateCounterpartyAccessInvitationPayloadSchema,
   CreateCounterpartyAccessInvitationResultSchema,
@@ -13,6 +14,9 @@ import { AccessAuditEvidenceSchema, AccessDeniedAuditEvidenceSchema } from '../.
 import { CounterpartyAccessDomainErrorSchema } from '../../shared/domain/access-port.ts';
 import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
 import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
+import { invitationContactAccessForScope } from '../integrations/invitation-contact-access.ts';
+import type { RequireReadableInvitationContact } from '../integrations/invitation-contact-access.ts';
+import { INVITATION_CONTACT_READ_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
 import {
   accessManagementOwnerFacts,
   auditEvidence,
@@ -25,6 +29,7 @@ import {
 import {
   INVITATION_DELIVERY_COMPLETION,
   invitationDeliveryRequestedPayload,
+  validateInvitationDelivery,
   validateInvitationIntent,
 } from './invitation-action-support.ts';
 import {
@@ -40,6 +45,7 @@ const domainEvents = {
 
 interface Services {
   readonly create: CounterpartyAccessPortService['createInvitation'];
+  readonly requireReadableContact: RequireReadableInvitationContact;
 }
 
 const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* handleCreate(
@@ -49,6 +55,7 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
   const actor = principalRefFromContext(context.scope);
   const legalEntityId = yield* requireAccessLegalEntity(context.scope);
   yield* validateInvitationIntent(payload);
+  const contactPoint = yield* validateInvitationDelivery(payload);
   yield* Effect.forEach(
     payload.intendedPermissions,
     (permission) =>
@@ -63,6 +70,8 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
       }),
     { concurrency: 15, discard: true },
   );
+  // asked only once the inviter may invite here at all, and before anything is written
+  yield* context.services.requireReadableContact(contactPoint);
   const result = yield* context.services.create({
     actionInvocationId: context.actionInvocationId,
     actor,
@@ -177,10 +186,20 @@ export const createCounterpartyAccessInvitationAction = defineAction(
     schemaVersion: '1',
   },
   handle,
-  (transaction, scope) =>
-    counterpartyAccessServicesForTransaction(transaction, scope).pipe(
-      Effect.map((port) => ({ create: port.createInvitation })),
-    ),
+  Effect.fn('CreateCounterpartyAccessInvitationAction.createCounterpartyAccessInvitationAction')(
+    function* createInvitationServices(transaction, scope) {
+      const crypto = yield* SecureRandom.SecureRandom;
+      const port = yield* counterpartyAccessServicesForTransaction(transaction, scope);
+      return {
+        create: port.createInvitation,
+        requireReadableContact: invitationContactAccessForScope(
+          scope,
+          crypto,
+          INVITATION_CONTACT_READ_REQUIREMENTS['commerce.customer-context.create-counterparty-access-invitation'].key,
+        ),
+      };
+    },
+  ),
 );
 
 export { CreateCounterpartyAccessInvitationPayloadSchema } from '../../shared/actions/create-counterparty-access-invitation.ts';

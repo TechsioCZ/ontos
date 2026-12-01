@@ -1,27 +1,19 @@
 import { randomUUID } from 'node:crypto';
 
-import { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
-import { environmentTestAccessTarget, grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
-import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Context, Effect, Layer, Redacted, Schema } from 'effect';
-import { HttpServer, HttpServerResponse } from 'effect/http';
-import { expect, rs } from 'effect-rstest';
+import { Effect, Redacted, Schema } from 'effect';
+import { expect } from 'effect-rstest';
 
 import { InvitationClaimProofReferenceSchema } from '../../shared/domain/invitation-contract.ts';
-import defaultApi from '../../api/index.ts';
-import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
+import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { CounterpartyInvitationProofSealer } from '../../shared/domain/invitation-proof-sealer.ts';
 import { CounterpartyAccessInvitationRefSchema } from '../../shared/resources/counterparty-access-invitation.ts';
-import { INVITATION_PROOF_SEAL_KEY } from '../../src/integrations/invitation-proof-sealer.ts';
 import { makeCounterpartyInvitationRealm } from './counterparty-invitation-acceptance.ts';
 import { makeEnrollmentAcceptanceFixture } from './enrollment-acceptance-fixture.ts';
-import {
-  issueAcceptanceGatewayAssertion,
-  makeAcceptanceGatewayIssuer,
-} from './enrollment-acceptance-identity-gateway-assertion.ts';
-import { enrollmentApplicationCompositionSnapshot } from './enrollment-application-composition.ts';
-import { invitationProofSealerLayer, testInvitationSealSecret } from './invitation-proof-sealer.fixture.ts';
+import { makeAcceptanceGatewayIssuer } from './enrollment-acceptance-identity-gateway-assertion.ts';
+import { makeEnrollmentApplicationCompositionSnapshot } from './enrollment-application-composition.ts';
+import { deployedInvitationOwner, readableContactPartyDouble } from './invitation-owner-deployment.ts';
+import { invitationProofSealerLayer } from './invitation-proof-sealer.fixture.ts';
 
 export const DELIVERY_TOPIC = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
 
@@ -33,109 +25,22 @@ export const DELIVERY_TOPIC = 'commerce.customer-context.counterparty-invitation
  */
 export const deployedCounterpartyInvitationOwner = Effect.fnUntraced(function* deployedOwner() {
   const label = 'ccc-invitation-staging';
-  const snapshot = yield* enrollmentApplicationCompositionSnapshot;
+  // the deployment also needs Party Registry: Create and Resend ask it whether the inviter may use the contact
+  const snapshot = yield* makeEnrollmentApplicationCompositionSnapshot(ultramodernApiMarker.buildMarker, [
+    'party-registry',
+  ]);
   const fixture = yield* makeEnrollmentAcceptanceFixture({ tenantId: randomUUID() }, snapshot.composition.revision);
-  const realm = yield* makeCounterpartyInvitationRealm(fixture);
-  const gateway = yield* makeAcceptanceGatewayIssuer(`https://${label}.ontos.test`, label);
-  const snapshotDocument = yield* Schema.encodeEffect(
-    Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
-  )(snapshot);
-  const sourceContext = yield* Layer.build(NodeHttpServer.layerTest);
-  const source = Context.get(sourceContext, HttpServer.HttpServer);
-  yield* source.serve(Effect.succeed(HttpServerResponse.text(snapshotDocument, { contentType: 'application/json' })));
-  const sourceAddress = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Number }))(source.address);
-  const sealSecret = testInvitationSealSecret();
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      rs.unstubAllEnvs();
-    }),
+  const owner = yield* deployedInvitationOwner(
+    {
+      fixture,
+      gateway: yield* makeAcceptanceGatewayIssuer(`https://${label}.ontos.test`, label),
+      label,
+      realm: yield* makeCounterpartyInvitationRealm(fixture),
+      snapshot,
+    },
+    readableContactPartyDouble,
   );
-  rs.stubEnv('ONTOS_GATEWAY_ISSUER', gateway.issuer);
-  rs.stubEnv('ONTOS_GATEWAY_PUBLIC_JWKS', JSON.stringify({ keys: [gateway.publicJwk] }));
-  rs.stubEnv('ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL', `http://127.0.0.1:${sourceAddress.port}/active-composition`);
-  yield* grantTestTenantRoleAccess({
-    ...(yield* environmentTestAccessTarget),
-    holders: [
-      {
-        capabilityKeys: [
-          'commerce.customer-context.counterparty-access-invitation.create',
-          'commerce.customer-context.counterparty-access-invitation.resend',
-          'commerce.customer-context.counterparty-access-invitation.revoke',
-        ],
-        principalId: realm.inviterPrincipalId,
-      },
-    ],
-    legalEntityIds: [realm.legalEntityId],
-    tenantId: realm.tenantId,
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
-
-  rs.stubEnv(INVITATION_PROOF_SEAL_KEY, sealSecret);
-  const runtime = defaultApi.createHandler();
-  yield* Effect.addFinalizer(() => Effect.promise(async () => await runtime.dispose()));
-  /** One governed invitation Action, asked by the inviting administrator's own portal session. */
-  const runAction = Effect.fnUntraced(function* runAction(
-    action:
-      | 'create-counterparty-access-invitation'
-      | 'resend-counterparty-access-invitation'
-      | 'revoke-counterparty-access-invitation',
-    payload: Schema.Json,
-    idempotencyKey: string,
-  ) {
-    const assertion = yield* issueAcceptanceGatewayAssertion(fixture.admin, gateway, 'commerce-customer-context', {
-      authBindingId: realm.inviterAuthBindingId,
-      authContextRef: `portal-session:${realm.inviterPrincipalId}`,
-      authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-      authMethod: 'session',
-      legalEntityId: realm.legalEntityId,
-      principalId: realm.inviterPrincipalId,
-      tenantId: realm.tenantId,
-    });
-    const response = yield* Effect.promise(
-      async () =>
-        await runtime.handler(
-          new Request(`http://localhost:3020/commerce-customer-context/actions/${action}`, {
-            body: JSON.stringify(payload),
-            headers: {
-              authorization: `Bearer ${assertion}`,
-              'content-type': 'application/json',
-              'idempotency-key': idempotencyKey,
-              'x-correlation-id': `${label}-${randomUUID()}`,
-            },
-            method: 'POST',
-          }),
-        ),
-    );
-    const body = yield* Schema.decodeUnknownEffect(Schema.Json)(
-      yield* Effect.promise(async () => await response.json()),
-    );
-    return { body, status: response.status };
-  });
-
-  const counterpartyRef = {
-    moduleId: 'party.registry',
-    resourceId: realm.counterpartyResourceId,
-    resourceType: 'party.registry.counterparty',
-    tenantId: realm.tenantId,
-  };
-
-  /** A create payload whose expiry is a day ahead on the deployment's own database clock. */
-  const createPayload = Effect.fnUntraced(function* createPayload(deliveryReference: string) {
-    const [clock] = yield* fixture.admin.execute<{ readonly expires_at: string }>(
-      sql`select to_char((statement_timestamp() + interval '1 day') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at`,
-      'objects',
-    );
-    return {
-      counterpartyRef,
-      deliveryMethod: 'VERIFIED_CONTACT_POINT' as const,
-      deliveryReference,
-      expiresAt: clock?.expires_at ?? '',
-      intendedPermissions: ['counterparty.purchase.submit'],
-      reason: 'FICTIONAL invitation acceptance',
-      scope: { kind: 'counterparty' as const },
-    };
-  });
-
-  return { counterpartyRef, createPayload, fixture, realm, runAction, sealSecret, snapshot };
+  return { ...owner, snapshot };
 });
 
 export type DeployedCounterpartyInvitationOwner = Effect.Success<

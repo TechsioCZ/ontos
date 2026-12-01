@@ -1475,6 +1475,8 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
             c.otherCompany,
           ],
           ['a relayed reference naming another proof', { ...forged, proofReference: randomUUID() }, company],
+          ['a relayed reference with a later expiry', { ...forged, expiresAt: FAR_FUTURE }, company],
+          ['a relayed reference with another issue instant', { ...forged, issuedAt: FAR_FUTURE }, company],
           [
             'a relayed reference naming an unknown issue',
             { ...forged, issueActionInvocationId: randomUUID() },
@@ -1618,10 +1620,19 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
         expect(companyOf(intakeAssessor)).toBe(company);
         const assessed = yield* assess(intakeAssessor);
         expect(assessed).toMatchObject({
+          claimLinkTemplate: 'CONFIGURED',
           endpointMask: 'i***@example.test',
           invitingCompanyName: { kind: 'APPROVED', name: COMPANY_DISPLAY_NAME },
           kind: 'CURRENT',
         });
+        // the disclosure's evidence names the Contact Point, and the workload is admitted all the same (it answered)
+        expect(
+          yield* Effect.gen(function* targets() {
+            const sql = yield* PgClient.PgClient;
+            return yield* sql`select distinct target_module_key, target_resource_id from core.data_access_events
+              where tenant_id = ${w.tenantId}::uuid and serving_module_key = ${PARTY_MODULE}`;
+          }).pipe(Effect.provide(w.admin)),
+        ).toEqual([{ target_module_key: PARTY_MODULE, target_resource_id: c.contactPointId }]);
         expect(partyAsked.map((asked) => [companyOf(asked), asked.principalId])).toEqual([[company, w.handoffSystem]]);
         const intakeEligibility = yield* w.intakeAsk('eligibility', submitContext.token);
         expect(
@@ -1765,15 +1776,16 @@ describe('The company invitation chain (#1405, owner decision OD-5 option B)', (
           }),
         );
 
-        // a replaced revision is no longer the original address: nothing is released and no other address stands in
+        // a replaced revision is no longer the original address: refused for good, and no other address stands in
         yield* Effect.gen(function* replaced() {
           const sql = yield* PgClient.PgClient;
           yield* sql`update party.party_contact_points set revision = 2 where contact_point_id = ${c.contactPointId}::uuid`;
         }).pipe(Effect.provide(w.admin));
         const again = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
-        expect(yield* refusalTagOf(releaseInvitation(yield* w.received(CUSTOMER_CONTEXT_APP, again.token)))).toBe(
-          'ReadHandlerUnavailable',
-        );
+        const gone = { kind: 'REFUSED', reason: 'CONTACT_NOT_CURRENT' };
+        expect(yield* releaseInvitation(yield* w.received(CUSTOMER_CONTEXT_APP, again.token))).toEqual(gone);
+        const judged = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
+        expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, judged.token))).toEqual(gone);
 
         // Privacy's withdrawal is per invitation: the withdrawn one stays refused, a new invitation starts without it
         // (LABELLED: the withdrawal is written as Privacy's withdraw Action records it)

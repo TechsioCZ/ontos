@@ -14,8 +14,12 @@ import { SecureRandom } from 'effect/crypto';
 
 import { withSafeCause } from '../../api/portal-auth/provider/safe-failure.ts';
 import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
+import { invitationContactPointOf } from '../../shared/domain/invitation-contact-reference.ts';
 import { CounterpartyInvitationMessageFacts } from '../../shared/domain/invitation-release-owner-ports.ts';
-import type { CounterpartyInvitationMessageFactsService } from '../../shared/domain/invitation-release-owner-ports.ts';
+import type {
+  CounterpartyInvitationMessageFactsService,
+  InvitationOwnerScope,
+} from '../../shared/domain/invitation-release-owner-ports.ts';
 import { INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
 import { UNRESOLVED_REFERENCE } from './invitation-proof-sealer.ts';
 
@@ -29,7 +33,8 @@ import { UNRESOLVED_REFERENCE } from './invitation-proof-sealer.ts';
  * - the claim link, from an https template configured per company and Storefront. The claim page it points to does not
  *   exist yet.
  *
- * Anything absent, unresolved, ambiguous or unusable is not supplied. No value is logged or kept in an error.
+ * Anything absent, unresolved, ambiguous or unusable is not supplied. A binding that names no Contact Point revision, and
+ * a revision Party Registry says is not Current, have no address for good. No value is logged or kept in an error.
  */
 
 /** `[{ tenantId, legalEntityId, displayName }]`, one entry per company. */
@@ -129,23 +134,30 @@ const approvedCompanyName: CounterpartyInvitationMessageFactsService['approvedCo
     ),
   );
 
-const claimLink: CounterpartyInvitationMessageFactsService['claimLink'] = (claim) =>
+/** The one usable template of exactly this company and Storefront, if there is one. */
+const templateFor = (scope: InvitationOwnerScope) =>
   entriesOf(INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE, decodeTemplate).pipe(
-    Effect.flatMap((entries) =>
-      Effect.fromOption(
-        only(
-          entries.filter(
-            (entry) =>
-              entry.tenantId === claim.tenantId &&
-              entry.legalEntityId === claim.legalEntityId &&
-              (entry.storefrontId ?? null) === claim.storefrontResourceId,
-          ),
-        ).pipe(
-          Option.map(({ template }) => template),
-          Option.filter(usableTemplate),
+    Effect.map((entries) =>
+      only(
+        entries.filter(
+          (entry) =>
+            entry.tenantId === scope.tenantId &&
+            entry.legalEntityId === scope.legalEntityId &&
+            (entry.storefrontId ?? null) === scope.storefrontResourceId,
         ),
-      ).pipe(Effect.mapError(unavailable)),
+      ).pipe(
+        Option.map(({ template }) => template),
+        Option.filter(usableTemplate),
+      ),
     ),
+  );
+
+const claimLinkConfigured: CounterpartyInvitationMessageFactsService['claimLinkConfigured'] = (scope) =>
+  templateFor(scope).pipe(Effect.map(Option.isSome));
+
+const claimLink: CounterpartyInvitationMessageFactsService['claimLink'] = (claim) =>
+  templateFor(claim).pipe(
+    Effect.flatMap((template) => Effect.fromOption(template).pipe(Effect.mapError(unavailable))),
     Effect.map((template) =>
       Redacted.make(
         template
@@ -204,44 +216,41 @@ const askPartyRegistry = (crypto: SecureRandom.SecureRandom['Service']): Invitat
     ).pipe(Effect.mapError(unavailable));
   });
 
-/** `<contact point uuid>:<revision>`; anything else names no revision. */
-const CONTACT_POINT_REVISION =
-  /^(?<contactPointId>[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}):(?<revision>[1-9]\d{0,8})$/iu;
 const decodeAddressRequest = Schema.decodeUnknownEffect(ContactPointOriginalEmailRequestSchema);
 
 const originalAddressOver = (
   production: InvitationOriginalAddressTransport,
 ): CounterpartyInvitationMessageFactsService['originalAddress'] =>
   Effect.fn('CounterpartyInvitationMessageFacts.originalAddress')(function* originalAddress(binding) {
-    // no owner answers for a discovered recipient, so none is ever asked
-    const named =
-      binding.deliveryMethod === 'VERIFIED_CONTACT_POINT'
-        ? CONTACT_POINT_REVISION.exec(binding.deliveryReference)?.groups
-        : undefined;
-    if (named === undefined) {
-      return yield* notSupplied();
+    // a binding that names no Contact Point revision names no address, now or later, and no owner is asked about it
+    const named = invitationContactPointOf(binding);
+    if (Option.isNone(named)) {
+      return Option.none();
     }
     const request = yield* decodeAddressRequest({
       contactPointRef: {
         moduleId: 'party.registry',
-        resourceId: named['contactPointId'],
+        resourceId: named.value.contactPointId,
         resourceType: 'party.registry.party-contact-point',
         tenantId: binding.tenantId,
       },
-      revision: Number(named['revision']),
+      revision: named.value.revision,
     }).pipe(Effect.mapError(unavailable));
     const transport = Option.getOrElse(yield* InvitationOriginalAddressTransportOverride, () => production);
     const answer = yield* transport(request, binding.operation);
-    // revoked, replaced, changed or unknown: the original address is not to be had, and no other one stands in
+    // Party's own answer that the revision is not Current: the original address is not to be had, and no other stands in
+    if (answer.kind !== 'CURRENT') {
+      return Option.none();
+    }
+    // an answer about another revision or Contact Point proves nothing
     if (
-      answer.kind !== 'CURRENT' ||
       answer.revision !== request.revision ||
       answer.contactPointRef.resourceId !== request.contactPointRef.resourceId ||
       answer.contactPointRef.tenantId !== binding.tenantId
     ) {
       return yield* notSupplied();
     }
-    return answer.email;
+    return Option.some(answer.email);
   });
 
 /** The deployment's suppliers; each fact is read when it is asked, and an unsupplied one releases nothing. */
@@ -252,6 +261,7 @@ export const counterpartyInvitationMessageFactsLive = Layer.effect(
     return {
       approvedCompanyName,
       claimLink,
+      claimLinkConfigured,
       originalAddress: originalAddressOver(askPartyRegistry(crypto)),
     };
   }),

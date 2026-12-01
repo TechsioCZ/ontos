@@ -300,7 +300,7 @@ const seedInvitation = Effect.fn('AdmissionTest.seedInvitation')(function* seed(
         ...counterpartyInvitationOwnerRequest(realm),
         actionInvocationId: randomUUID(),
         deliveryMethod: 'VERIFIED_CONTACT_POINT',
-        deliveryReference: 'FICTIONAL-contact-point',
+        deliveryReference: `${randomUUID()}:1`,
         expiresAt,
         intendedPermissions: ['counterparty.purchase.submit'],
         reason: 'FICTIONAL admission invitation',
@@ -330,7 +330,8 @@ const seedInvitation = Effect.fn('AdmissionTest.seedInvitation')(function* seed(
 const invitationMessageFactsDouble = Context.make(CounterpartyInvitationMessageFacts, {
   approvedCompanyName: () => Effect.succeed(Option.some(INVITING_COMPANY)),
   claimLink: ({ proof }) => Effect.succeed(Redacted.make(`${CLAIM_LINK}${Redacted.value(proof)}`)),
-  originalAddress: () => Effect.succeed(Redacted.make(INVITEE_ADDRESS)),
+  claimLinkConfigured: () => Effect.succeed(true),
+  originalAddress: () => Effect.succeedSome(Redacted.make(INVITEE_ADDRESS)),
 });
 
 const connect = (url: string) =>

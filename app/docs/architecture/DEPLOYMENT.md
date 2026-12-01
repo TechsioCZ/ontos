@@ -1120,6 +1120,7 @@ company calls, and only for the company Core recorded on the Action that issued 
 company.
 
 A message also needs, per tenant, all of the following. Each missing one releases nothing; none has a default.
+What a missing one does to the delivery is [below](#what-stops-an-invitation-message-and-what-recovers-it).
 
 - `ONTOS_COMMERCE_INVITATION_COMPANY_NAMES` (not secret):
   `[{ "tenantId": "<uuid>", "legalEntityId": "<uuid>", "displayName": "<approved name>" }]`. Exactly one entry
@@ -1132,9 +1133,16 @@ A message also needs, per tenant, all of the following. Each missing one release
 - Both variables are read by the `commerce-customer-context` request service; a value that is unset, unreadable
   or an unresolved `${...}` reference counts as not set.
 - The invitation's `deliveryMethod` is `VERIFIED_CONTACT_POINT` and its `deliveryReference` is
-  `<contact point id>:<revision>` of an e-mail Contact Point that is still Current at that revision. Any later
-  change of that Contact Point, a preference change included, ends it. `APPROVED_RECIPIENT_DISCOVERY` has no
-  supplier.
+  `<contact point id>:<revision>` of an e-mail Contact Point that is still Current at that revision.
+  `APPROVED_RECIPIENT_DISCOVERY` has no supplier.
+- Whoever runs Create or Resend must already be allowed to read that contact: Customer Context relays their own
+  identity to Party Registry's Contact Point Read, which needs `party.registry.contact-point.read` and, for the
+  address, `party.registry.contact-point-value.read`. No permission is added and the module never asks as
+  itself. Every other answer (not theirs to read, unknown, another Tenant's, not Current, not an e-mail) is the
+  same `invitation_invalid`, so a refusal does not say whether a contact exists. **A portal role names only its
+  own module's capabilities, so the Counterparty customer portal role cannot give a portal administrator these
+  two: such a person's Create and Resend are refused.** Party Registry that cannot answer makes the Action
+  unavailable and writes nothing.
 - `party.registry` active, and the tenant's `ENROLL` of (`communications.core`,
   `communications.core.message-handoff`) run after it, so its system principal also holds
   `party.registry.invitation-original-address-read`.
@@ -1148,6 +1156,26 @@ it composed no proof delivery. A value shorter than 32 characters, and a referen
 (`${...}`), count as not set. A value sealed under a replaced secret can no longer be opened, so it is
 never released. No deployment was changed. See the
 [Customer Context README](../../verticals/commerce-customer-context/README.md#counterparty-invitation-proof-delivery--commerce_invitation_proof_seal_key).
+
+### What stops an invitation message, and what recovers it
+
+Create and Resend already refuse an unusable delivery contact. These can still happen after one was accepted.
+They are final answers of the invitation owner: Communications records the message as not sent, the delivery
+completes, and nothing is left `dead` to block a publication.
+
+| Cause                                                        | Recorded reason               | Recovery                                                   |
+| ------------------------------------------------------------ | ----------------------------- | ---------------------------------------------------------- |
+| The Contact Point revision is no longer Current              | `SOURCE_NO_LONGER_VALID`      | Revoke, then create a new invitation with the new revision |
+| No company display name is configured                        | `SOURCE_CONTENT_NOT_APPROVED` | Configure it, then Resend                                  |
+| No usable claim-link template for the company and Storefront | `SOURCE_CONTENT_NOT_APPROVED` | Configure it, then Resend                                  |
+
+**Resend keeps the invitation's stored `deliveryReference`.** It cannot repair a changed Contact Point, a
+preference change included: only Revoke and a new invitation recovers. A new invitation is a new Privacy
+subject, so **it does not inherit an objection, restriction or withdrawal** recorded for the earlier one.
+
+An owner that cannot answer (an outage, Party Registry inactive or not yet enrolled, a missing binding) proves
+nothing: the delivery is retried and ends `dead`. Repair the cause and redrive it, or release it, see
+[Dead Outbox deliveries](#dead-outbox-deliveries-during-a-composition-drain).
 
 ## Dead Outbox deliveries during a composition drain
 

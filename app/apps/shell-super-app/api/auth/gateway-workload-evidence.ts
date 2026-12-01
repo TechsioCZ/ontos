@@ -114,7 +114,7 @@ const isDeliveryId = Schema.is(Schema.String.check(Schema.isUUID()));
 /**
  * A source worker's delivery of one relayed proof reference, traced to the company-scoped Action that issued exactly
  * that proof: its own record names the company, and its own committed delivery message names the same invitation,
- * proof, Counterparty and Storefront as the relayed reference.
+ * proof, Counterparty, Storefront and instants as the relayed reference.
  */
 const invitationIssuedForCompany = (tenantId: string, legalEntityId: string, deliveryId: string) => sql`
   select issued.action_invocation_id::text as "reference"
@@ -145,6 +145,8 @@ const invitationIssuedForCompany = (tenantId: string, legalEntityId: string, del
     and im.payload_json -> 'invitationRef' = m.payload_json #> '{delivery,invitationRef}'
     and im.payload_json -> 'counterpartyRef' = m.payload_json #> '{delivery,counterpartyRef}'
     and im.payload_json ->> 'storefrontId' is not distinct from m.payload_json #>> '{delivery,storefrontId}'
+    and im.payload_json ->> 'issuedAt' = m.payload_json #>> '{delivery,issuedAt}'
+    and im.payload_json ->> 'expiresAt' = m.payload_json #>> '{delivery,expiresAt}'
   limit 1
 `;
 
