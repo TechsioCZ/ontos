@@ -210,8 +210,6 @@ const uncommittedUnavailableCodes: ReadonlySet<string> = new Set([
   'operation_context_unavailable',
   /** The own Consent withdrawal fails this way only before its commit. */
   'privacy_own_consent_unavailable',
-  /** A domain rejection of the preference Action: the owner's transaction rolled back. */
-  'PERSISTENCE_UNAVAILABLE',
 ]);
 
 type OwnerActionProblem =

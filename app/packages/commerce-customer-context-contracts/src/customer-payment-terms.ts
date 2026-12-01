@@ -11,13 +11,12 @@ import { ownerReadProblems } from './owner-problems.ts';
 import { RetailCustomerProfileViewRefSchema } from './retail-address-book.ts';
 
 // Branded identifiers and instants, published as the plain strings the consumer view is read and written with.
-export const PaymentTermViewInstantSchema = Schema.String.pipe(
+const instant = Schema.String.pipe(
   Schema.decode({
     decode: SchemaGetter.dateTimeUtcFromInput<string>().pipe(SchemaGetter.map(DateTime.formatIso)),
     encode: SchemaGetter.dateTimeUtcFromInput<string>().pipe(SchemaGetter.map(DateTime.formatIso)),
   }),
 );
-const instant = PaymentTermViewInstantSchema;
 const resourceId = Schema.toEncoded(
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)).pipe(Schema.brand('ResourceId')),
 );

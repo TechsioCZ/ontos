@@ -33,7 +33,6 @@ const RETAIL_ROUTE_CAPABILITIES = [
   'delivery-destination.clear-default',
   'delivery-destination.set-default',
   'portal-access-subjects.read',
-  'retail-payment-term-preference.change',
   'saved-address-detail.personal.read',
   'saved-address-list.personal.read',
   'saved-address.add',

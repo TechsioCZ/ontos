@@ -344,14 +344,10 @@ with** the release.
 
 The payment term routes need `payment.term-catalog` in the release and active in the Tenant: the edge
 asks its Current catalog read as the storefront workload to name the held terms. Their route limit
-keys begin with `retail-payment-terms.`, `retail-payment-term-preference.` and
-`counterparty-payment-terms.`; they replace the earlier unmounted `retail-profile.payment-terms.read`,
-`retail-profile.payment-term-preference.change` and `counterparty.payment-terms.read` keys, so add them
-**before or with** the release. A terms read makes up to three owner calls. Choosing a preferred term
-also needs the
-[relay from Customer Context to Payment Term Catalog](#payment-term-preference-customer-context-to-payment-term-catalog);
-no customer can be permitted that change yet
-([design](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#payment-terms-and-preference)).
+keys begin with `retail-payment-terms.` and
+`counterparty-payment-terms.`; they replace the earlier unmounted `retail-profile.payment-terms.read`
+and `counterparty.payment-terms.read` keys, so add them **before or with** the release. A terms read
+makes up to three owner calls.
 
 ## Before the first deployment of this release
 
@@ -572,19 +568,3 @@ While the answer carries `nextAfterBindingId`, send it as `afterBindingId` of th
 `assigned` counts new assignments; running a page again assigns nothing. `CONSENT_ROLE_UNRELEASED`
 means no release carries Privacy's capabilities and nothing was written; `PERSISTENCE_UNAVAILABLE` is
 retryable.
-
-### Payment term preference: Customer Context to Payment Term Catalog
-
-Needed only once customers can be permitted the Retail preference change. The Tenant needs the
-revalidation Principal and its Customer Context verification grant (steps 1 and 3 above), and:
-
-- one `delegation-revalidate` entry as in step 2 with `"targetAudience": "payment-term-catalog"`;
-- Customer Context's own module credential (`ONTOS_GATEWAY_MODULE_API_KEY`) and its entry in
-  `ONTOS_GATEWAY_MODULE_BINDINGS`, updated every release;
-- the storefront's `gateway-context` grant with `targetAudience: "commerce-customer-context"`, which
-  customer routes already have.
-
-The grant is per module, not per operation: it lets any Customer Context operation a customer is
-already permitted to run ask the Current catalog read
-([ADR-0034](../adr/0034-delegation-for-signed-in-shop-customers.md)).
-

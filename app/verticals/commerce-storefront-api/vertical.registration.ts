@@ -25,7 +25,6 @@ export const commerceStorefrontApiRegistration = defineVerticalRuntimeRegistrati
       'retail-address-book': () => import('./api/ingress/retail-address-book-ingress.ts'),
       'retail-consent': () => import('./api/ingress/retail-consent-ingress.ts'),
       'retail-consents': () => import('./api/ingress/retail-consents-ingress.ts'),
-      'retail-payment-term-preference': () => import('./api/ingress/retail-payment-term-preference-ingress.ts'),
       'retail-payment-terms': () => import('./api/ingress/retail-payment-terms-ingress.ts'),
       'retail-profile': () => import('./api/ingress/retail-profile-ingress.ts'),
       // </generated-module-registration-apis>

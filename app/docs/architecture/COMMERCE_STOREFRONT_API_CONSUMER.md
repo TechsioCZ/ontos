@@ -42,22 +42,21 @@ or format (#1415).
 
 ## What is published
 
-| Customer function                                       | State                                                           |
-| ------------------------------------------------------- | --------------------------------------------------------------- |
-| Business context (Seller, Channel, Market)              | Published                                                       |
-| Product list and detail                                 | Published for anonymous `B2C` visitors only                     |
-| Product browsing of a signed-in customer                | Not published; visibility for it is undecided                   |
-| Current price, Guest Quotation                          | Not published; owner proofs are missing (#895)                  |
-| Availability                                            | On Product detail, on request; production is `INDETERMINATE`    |
-| Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)     |
-| The signed-in customer's subjects (`/me`)               | Published                                                       |
-| Retail profile and saved addresses                      | Published, including the seven address changes                  |
-| Retail Consent                                          | List and withdrawal published; no granting, no `B2B`            |
-| Payment terms                                           | Read published for `B2C` and `B2B`                              |
-| Retail payment term preference                          | Published but no Tenant can complete it (#332); no `B2B` change |
-| Counterparty profile, address book and access           | Published, including access grant and revocation                |
-| Counterparty invitations: create, resend, revoke, claim | Not published; blocked on delivery (#326, #1405)                |
-| Cart, Checkout, Order, Approval, history, Search        | Not part of this API version; later roadmap steps               |
+| Customer function                                       | State                                                        |
+| ------------------------------------------------------- | ------------------------------------------------------------ |
+| Business context (Seller, Channel, Market)              | Published                                                    |
+| Product list and detail                                 | Published for anonymous `B2C` visitors only                  |
+| Product browsing of a signed-in customer                | Not published; visibility for it is undecided                |
+| Current price, Guest Quotation                          | Not published; owner proofs are missing (#895)               |
+| Availability                                            | On Product detail, on request; production is `INDETERMINATE` |
+| Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)  |
+| The signed-in customer's subjects (`/me`)               | Published                                                    |
+| Retail profile and saved addresses                      | Published, including the seven address changes               |
+| Retail Consent                                          | List and withdrawal published; no granting, no `B2B`         |
+| Payment terms                                           | Read published for `B2C` and `B2B`                           |
+| Counterparty profile, address book and access           | Published, including access grant and revocation             |
+| Counterparty invitations: create, resend, revoke, claim | Not published; blocked on delivery (#326, #1405)             |
+| Cart, Checkout, Order, Approval, history, Search        | Not part of this API version; later roadmap steps            |
 
 Published does not mean released: production exposure of the customer routes waits for their owner
 acceptance (#325, #327, #328, #332).
@@ -78,7 +77,6 @@ is a selector the owner checks, never proof.
 | `retail-profile.*`, `retail-address-book.*`              | Customer Principal | `profileId`, `addressId`                    | Customer Context                                |
 | `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`  | Customer Context                                |
 | `retail-payment-terms.*`, `counterparty-payment-terms.*` | Customer Principal | `profileId`, `counterpartyId`               | Customer Context, then Payment Term Catalog     |
-| `retail-payment-term-preference.*`                       | Customer Principal | `profileId`, `paymentTermId`                | Customer Context (with Payment Term Catalog)    |
 | `retail-consents.*`, `retail-consent.*`                  | Customer Principal | `profileId`, `scopeRef`                     | Privacy (with Customer Context, Party Registry) |
 
 A Market is chosen only on the context and Product routes. No route takes a Cart, Order or Guest

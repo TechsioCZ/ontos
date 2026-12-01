@@ -9,14 +9,9 @@ import { FetchHttpClient } from 'effect/http';
 
 import { channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
 import { readPaymentTerms } from '../../api/ingress/payment-terms-read.ts';
-import {
-  clearRetailPaymentTermPreference,
-  setRetailPaymentTermPreference,
-} from '../../api/ingress/retail-payment-term-preference-changes.ts';
-
 /*
- * The signed-in customer's current payment terms and preference (#1422, #1423, #332): Customer Context decides as the
- * customer, Payment Term Catalog only names what that answer holds, and one preference change is forwarded once.
+ * The signed-in customer's current payment terms and preference (#1422, #332): Customer Context decides as the
+ * customer, and Payment Term Catalog only names what that answer holds.
  */
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -28,7 +23,7 @@ const revisionId = '66666666-6666-4666-8666-666666666666';
 const ownerBase = 'https://owner.example.test/commerce-customer-context-api';
 const catalogBase = 'https://catalog.example.test/payment-term-catalog-api';
 const effectiveFrom = '2026-01-01T00:00:00.000Z';
-const idempotencyKey = 'storefront preference intent #1';
+const idempotencyKey = 'storefront intent #1';
 
 const termRef = (resourceId: string) => ({
   moduleId: 'payment.term-catalog',
@@ -280,71 +275,6 @@ describe('current payment terms', () => {
         owners(ownerTerms([heldTerm]), () => problem('CurrentPaymentTermsForbiddenProblem', 403)),
       );
       expect(refused.result).toMatchObject({ problem: { code: 'CUSTOMER_DATA_UNAVAILABLE' } });
-    }),
-  );
-});
-
-const ownerChange = () =>
-  Response.json({ changed: true, state: { entitlements: [], preferences: [preference], profileRef, revision: 5 } });
-
-const setPreference = (channel: StorefrontChangeChannelContext) =>
-  setRetailPaymentTermPreference(
-    { params: { profileId }, payload: { effectiveFrom, expectedRevision: 4, paymentTermId: heldTerm } },
-    channel,
-  );
-
-describe('payment term preference', () => {
-  it.effect('forwards each change once as the customer with the storefront key', () =>
-    Effect.gen(function* forwards() {
-      const set = yield* run(setPreference, ownerChange);
-      expect(set.marks).toStrictEqual(['customer:commerce-customer-context', 'forwarding']);
-      expect(set.calls).toStrictEqual([
-        {
-          authorization: 'Bearer customer-assertion',
-          body: {
-            change: { _tag: 'SET_PREFERENCE', effectiveFrom, paymentTermRef: termRef(heldTerm) },
-            expectedRevision: 4,
-            profileRef,
-          },
-          idempotencyKey,
-          url: `${ownerBase}/commerce-customer-context/actions/change-retail-payment-term-preference`,
-        },
-      ]);
-      expect(set.result).toStrictEqual({ answer: { changed: true, revision: 5 } });
-
-      const cleared = yield* run(
-        (channel) =>
-          clearRetailPaymentTermPreference(
-            { params: { profileId }, payload: { effectiveAt: effectiveFrom, expectedRevision: 5 } },
-            channel,
-          ),
-        ownerChange,
-      );
-      expect(cleared.calls[0]?.body).toStrictEqual({
-        change: { _tag: 'CLEAR_PREFERENCE', effectiveAt: effectiveFrom },
-        expectedRevision: 5,
-        profileRef,
-      });
-    }),
-  );
-
-  it.effect('keeps each owner refusal and never claims a rollback it cannot prove', () =>
-    Effect.gen(function* refusals() {
-      const cases = [
-        ['ForbiddenProblem', 403, 'action_permission_denied', 'ACTION_PERMISSION_DENIED'],
-        ['ConflictProblem', 409, 'PREFERENCE_CONFLICT', 'ACTION_REVISION_CONFLICT'],
-        ['IneligibleProblem', 422, 'PAYMENT_TERM_NOT_ENTITLED', 'ACTION_INVALID_INPUT'],
-        ['UnavailableProblem', 503, 'PERSISTENCE_UNAVAILABLE', 'ACTION_SERVICE_UNAVAILABLE'],
-        ['UnavailableProblem', 503, 'OUTCOME_INDETERMINATE', 'ACTION_COMMIT_UNCONFIRMED'],
-      ] as const;
-      for (const [suffix, status, code, expected] of cases) {
-        const facts = status === 503 ? { code, retryable: true } : { code };
-        const { calls, result } = yield* run(setPreference, () =>
-          problem(`ChangeRetailPaymentTermPreferenceAction${suffix}`, status, facts),
-        );
-        expect(result, code).toMatchObject({ problem: { code: expected } });
-        expect(calls, code).toHaveLength(1);
-      }
     }),
   );
 });
