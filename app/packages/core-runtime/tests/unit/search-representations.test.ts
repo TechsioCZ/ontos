@@ -1,5 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { Effect, Fiber, Schema, Stream } from 'effect';
+import { Deferred, Effect, Fiber, Schema, Stream } from 'effect';
 import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -173,6 +173,140 @@ it.effect('rejects a stalled EOF at the elapsed operation deadline instead of wa
     );
     yield* TestClock.adjust(limits.maxElapsedMs);
     expect(yield* Fiber.join(result)).toEqual({ kind: 'failed', reason: 'read_deadline' });
+  }),
+);
+
+it.effect('cancels a stalled native reader and releases its lock within the original operation deadline', () =>
+  Effect.gen(function* settleNativeReaderAtDeadline() {
+    const bytes = encode('abc');
+    const identity = identityFor(bytes);
+    const consumed = yield* Deferred.make<null>();
+    let cancellations = 0;
+    const readable = new ReadableStream<Uint8Array>({
+      cancel: () => {
+        cancellations += 1;
+      },
+      start: (controller) => {
+        controller.enqueue(bytes);
+      },
+    });
+    const body = Stream.fromReadableStream({
+      evaluate: () => readable,
+      onError: () => new RepresentationByteReadFailure({ reason: 'unavailable' }),
+    }).pipe(Stream.tap(() => Deferred.succeed(consumed, null)));
+    const offered = readerFor(identity, body);
+    const reader: GovernedRepresentationByteReader = {
+      read: (request) => Effect.sleep(750).pipe(Effect.andThen(offered.read(request))),
+    };
+    const result = yield* Effect.forkChild(
+      extractDeterministicText({
+        identity,
+        limits,
+        observation: eligible(identity),
+        reader,
+        source: currentSource(identity),
+      }),
+    );
+    yield* TestClock.adjust(750);
+    yield* Deferred.await(consumed);
+    expect(readable.locked).toBe(true);
+    yield* TestClock.adjust(249);
+    expect(result.pollUnsafe()).toBe(undefined);
+    expect(cancellations).toBe(0);
+    yield* TestClock.adjust(1);
+    expect(yield* Fiber.join(result)).toEqual({ kind: 'failed', reason: 'read_deadline' });
+    expect(cancellations).toBe(1);
+    expect(readable.locked).toBe(false);
+  }),
+);
+
+it.effect('keeps the authorized identity when caller provenance and Media change during byte acquisition', () =>
+  Effect.gen(function* isolateAuthorizedIdentity() {
+    const bytes = encode('authorized document');
+    const original = identityFor(bytes);
+    const replacement = identityFor(encode('different document'), 'txt', tenantId);
+    const dependency = { resourceRef: { ...original.source.resourceRef }, revision: 'metadata.1' };
+    const identity = {
+      ...original,
+      generation: { ...original.generation },
+      scope: { ...original.scope },
+      source: {
+        ...original.source,
+        media: { ...original.source.media, resourceRef: { ...original.source.media.resourceRef } },
+        ownerBasis: [dependency],
+        resourceRef: { ...original.source.resourceRef },
+      },
+    };
+    const identityKey = representationIdentityKey(identity);
+    const authorizedSource = structuredClone(identity.source);
+    const entered = yield* Deferred.make<null>();
+    const resume = yield* Deferred.make<null>();
+    const reader: GovernedRepresentationByteReader = {
+      read: (request) =>
+        Effect.gen(function* acquireAuthorizedBytes() {
+          yield* Deferred.succeed(entered, null);
+          yield* Deferred.await(resume);
+          expect(request.scope).toEqual(original.scope);
+          expect(request.source).toEqual(authorizedSource);
+          return yield* readerFor(original, Stream.make(bytes)).read(request);
+        }),
+    };
+    const result = yield* Effect.forkChild(
+      extractDeterministicText({
+        identity,
+        limits,
+        observation: eligible(identity),
+        reader,
+        source: currentSource(identity),
+      }),
+    );
+    yield* Deferred.await(entered);
+    identity.generation.extractorVersion = 'different-extractor';
+    identity.scope.purposeRef = 'different-purpose';
+    identity.source.media.byteSize = replacement.source.media.byteSize;
+    identity.source.media.contentSha256 = replacement.source.media.contentSha256;
+    identity.source.media.resourceRef.resourceId = replacement.source.media.resourceRef.resourceId;
+    identity.source.resourceRef.resourceId = replacement.source.resourceRef.resourceId;
+    dependency.revision = 'metadata.2';
+    yield* Deferred.succeed(resume, null);
+    const outcome = extracted(yield* Fiber.join(result));
+    expect(outcome.content.fragments.map(({ text }) => text)).toEqual(['authorized document']);
+    expect(outcome.identityKey).toBe(identityKey);
+  }),
+);
+
+it.effect('keeps the original extraction limits when the caller changes budgets during byte acquisition', () =>
+  Effect.gen(function* isolateExtractionBudgets() {
+    const bytes = encode('a\nb');
+    const identity = identityFor(bytes);
+    const mutableLimits = { ...limits };
+    const entered = yield* Deferred.make<null>();
+    const resume = yield* Deferred.make<null>();
+    const reader: GovernedRepresentationByteReader = {
+      read: (request) =>
+        Effect.gen(function* acquireWithinOriginalBudgets() {
+          yield* Deferred.succeed(entered, null);
+          yield* Deferred.await(resume);
+          expect(request.maxBytes).toBe(limits.maxBytes);
+          return yield* readerFor(identity, Stream.make(bytes)).read(request);
+        }),
+    };
+    const result = yield* Effect.forkChild(
+      extractDeterministicText({
+        identity,
+        limits: mutableLimits,
+        observation: eligible(identity),
+        reader,
+        source: currentSource(identity),
+      }),
+    );
+    yield* Deferred.await(entered);
+    mutableLimits.maxBytes = 1;
+    mutableLimits.maxCharacters = 1;
+    mutableLimits.maxFragments = 1;
+    mutableLimits.maxElapsedMs = 1;
+    yield* Deferred.succeed(resume, null);
+    expect(extracted(yield* Fiber.join(result)).content.fragments.map(({ text }) => text)).toEqual(['a', 'b']);
   }),
 );
 

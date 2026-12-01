@@ -15,7 +15,7 @@ import type {
   RepresentationScope,
   RepresentationSourceBasis,
 } from './contracts.ts';
-import { representationUseBarrier } from './source.ts';
+import { representationUseBarrier, snapshotRepresentationIdentity } from './source.ts';
 import type { RepresentationSourceState, RepresentationUseObservation } from './source.ts';
 
 const bound = Schema.Int.check(Schema.isBetween({ maximum: Number.MAX_SAFE_INTEGER, minimum: 1 }));
@@ -272,7 +272,9 @@ export const extractDeterministicText = Effect.fn('Representations.extractDeterm
   function* extractDeterministicText<Requirements = never>(
     input: ExtractDeterministicTextInput<Requirements>,
   ): Effect.fn.Return<DeterministicExtractionOutcome, never, Requirements> {
-    const { identity, limits, reader } = input;
+    const identity = snapshotRepresentationIdentity(input.identity);
+    const limits = Object.freeze({ ...input.limits });
+    const { reader } = input;
     if (representationUseBarrier(input.source, identity.scope, identity.source, input.observation) !== undefined) {
       return { kind: 'unready', reason: 'authority_unready' } as const;
     }
