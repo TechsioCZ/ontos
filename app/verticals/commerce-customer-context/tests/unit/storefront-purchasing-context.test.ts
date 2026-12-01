@@ -1,4 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import type { OperationalScope } from '@app/core-runtime';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
@@ -8,6 +9,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { CustomerPriceGroupResolutionRequestSchema } from '../../shared/apis/customer-price-group-resolution.ts';
 import { CommerceCustomerProfileTargetSchema } from '../../shared/domain/price-group-contracts.ts';
+import { restrictionsAdmitMarket } from '../../src/api/customer-purchasing-context.read.ts';
 import { resolveCustomerPriceGroup } from '../../src/api/customer-price-group-resolution.read.ts';
 import { PortalAccessSubjectsResponseSchema } from '../../shared/apis/portal-access-subjects.ts';
 import { PortalCounterpartySubjectsResponseSchema } from '../../shared/apis/portal-counterparty-subjects.ts';
@@ -297,4 +299,64 @@ describe('storefront purchasing context (ADR-0035)', () => {
       expect(resolved).toEqual(Option.none());
     }).pipe(Effect.provide(configured)),
   );
+});
+
+const retailRestrictions = (overrides: Readonly<Record<string, Schema.Json>> = {}) => {
+  const sellerRef = {
+    moduleId: 'core.identity',
+    resourceId: legalEntityId,
+    resourceType: 'core.identity.legal-entity',
+    tenantId,
+  };
+  return Schema.decodeUnknownSync(MarketSubjectRestrictionsCurrentResponseSchema)({
+    channelConstraint: { allowedChannels: ['B2C'], kind: 'ALLOWED_CHANNELS' },
+    completenessEvidence: {
+      observedAt: '2026-12-01T00:00:00.000Z',
+      ownerRevision: 'revision-1',
+      scope: { kind: 'EXACT_PREDICATE', predicateRef: 'retail-profile' },
+    },
+    decision: 'ALLOWED',
+    evidenceRefs: ['profile'],
+    marketConstraint: { kind: 'ANY_MARKET' },
+    observedAt: '2026-12-01T00:00:00.000Z',
+    outcome: 'SUBJECT_RESTRICTIONS_CURRENT',
+    ownerRevision: 'revision-1',
+    profileState: 'ACTIVE',
+    sellerConstraint: { kind: 'FIXED_SELLER', sellerRef },
+    subject: {
+      kind: 'RETAIL_PROFILE',
+      profileRef: {
+        moduleId: 'commerce.customer-context',
+        resourceId: profileId,
+        resourceType: 'commerce.customer-context.retail-customer-profile',
+        tenantId,
+      },
+    },
+    ...overrides,
+  });
+};
+
+const onlyMarket = (resourceId: string): Schema.Json => ({
+  kind: 'ALLOWED_MARKETS',
+  marketRefs: [
+    { moduleId: 'commerce.market-catalog', resourceId, resourceType: 'commerce.market-catalog.market', tenantId },
+  ],
+});
+
+describe('Market admission of a signed-in customer’s display context', () => {
+  const asked = { channel: 'B2C', legalEntityId, marketId } as const;
+  it('admits only what the profile’s Current restrictions positively allow', () => {
+    expect(restrictionsAdmitMarket(retailRestrictions(), asked)).toBe(true);
+    expect(restrictionsAdmitMarket(retailRestrictions({ marketConstraint: onlyMarket(marketId) }), asked)).toBe(true);
+    expect(restrictionsAdmitMarket(retailRestrictions({ marketConstraint: onlyMarket(profileId) }), asked)).toBe(false);
+    expect(restrictionsAdmitMarket(retailRestrictions({ decision: 'DENIED' }), asked)).toBe(false);
+    expect(restrictionsAdmitMarket(retailRestrictions(), { ...asked, channel: 'B2B' })).toBe(false);
+    expect(restrictionsAdmitMarket(retailRestrictions(), { ...asked, legalEntityId: profileId })).toBe(false);
+    expect(
+      restrictionsAdmitMarket(
+        { outcome: 'SUBJECT_RESTRICTIONS_UNAVAILABLE', reason: 'unreadable', retryable: true },
+        asked,
+      ),
+    ).toBe(false);
+  });
 });

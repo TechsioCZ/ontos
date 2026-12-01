@@ -6,7 +6,9 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import type { OwnerAccessFacts, ReadLoadContext } from '@app/core-runtime';
-import { DateTime, Duration, Effect, Option } from 'effect';
+import { MarketRestrictionSubjectSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
+import type { MarketSubjectRestrictionsCurrentResponse } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
+import { DateTime, Duration, Effect, Option, Schema } from 'effect';
 
 import {
   CustomerPurchasingContextRequestSchema,
@@ -17,6 +19,7 @@ import type {
   CustomerPurchasingContextResponse,
 } from '../../shared/apis/customer-purchasing-context.ts';
 import { counterpartyOwnerFacts, retailOwnerFacts } from '../actions/owner-access-facts.ts';
+import { profileServicesForVerifiedScope } from '../profile-service-factory.ts';
 import {
   openPurchasingContextReference,
   PURCHASING_CONTEXT_LIFETIME,
@@ -31,6 +34,8 @@ import {
   purchasingContextRightsForTransaction,
 } from '../services/storefront-purchasing-context.service.ts';
 import type { PurchasingContextRightsServices } from '../services/storefront-purchasing-context.service.ts';
+import { readCurrentMarketSubjectRestrictionsFromServices } from './market-subject-restrictions-current.read.ts';
+import type { MarketSubjectRestrictionsCurrentServices } from './market-subject-restrictions-current.read.ts';
 import type { TrustedStorefrontScope } from './read-owner-facts.ts';
 
 const moduleKey = 'commerce.customer-context';
@@ -43,17 +48,66 @@ const unavailable = (cause?: unknown) => {
   return cause === undefined ? failure : Object.defineProperty(failure, 'cause', { value: cause });
 };
 
+type CustomerPurchasingContextServices = PurchasingContextRightsServices & {
+  readonly restrictions: MarketSubjectRestrictionsCurrentServices;
+};
+
+/**
+ * Whether this owner's Current Purchasing Subject restrictions positively admit the Market, Channel and company. An
+ * answer that cannot be established admits nothing.
+ */
+export const restrictionsAdmitMarket = (
+  restrictions: MarketSubjectRestrictionsCurrentResponse,
+  asked: { readonly channel: 'B2B' | 'B2C'; readonly legalEntityId: string; readonly marketId: string },
+): boolean => {
+  if (restrictions.outcome !== 'SUBJECT_RESTRICTIONS_CURRENT' || restrictions.decision !== 'ALLOWED') {
+    return false;
+  }
+  const { channelConstraint, marketConstraint, sellerConstraint } = restrictions;
+  const sellers = sellerConstraint.kind === 'FIXED_SELLER' ? [sellerConstraint.sellerRef] : sellerConstraint.sellerRefs;
+  return (
+    channelConstraint.allowedChannels.includes(asked.channel) &&
+    sellers.some(({ resourceId }) => resourceId === asked.legalEntityId) &&
+    (marketConstraint.kind === 'ANY_MARKET' ||
+      marketConstraint.marketRefs.some(({ resourceId }) => resourceId === asked.marketId))
+  );
+};
+
+const restrictionSubjectOf = (input: CustomerPurchasingContextRequest, tenantId: string, profileId: string) => {
+  const profileRef = (resourceType: string) => ({
+    moduleId: moduleKey,
+    resourceId: profileId,
+    resourceType,
+    tenantId,
+  });
+  const subject =
+    input.subject.kind === 'COUNTERPARTY'
+      ? {
+          counterpartyRef: {
+            moduleId: 'party.registry',
+            resourceId: input.subject.counterpartyId,
+            resourceType: 'party.registry.counterparty',
+            tenantId,
+          },
+          kind: 'COUNTERPARTY',
+          profileRef: profileRef('commerce.customer-context.counterparty-purchasing-profile'),
+        }
+      : { kind: 'RETAIL_PROFILE', profileRef: profileRef('commerce.customer-context.retail-customer-profile') };
+  return Schema.decodeUnknownEffect(MarketRestrictionSubjectSchema)(subject);
+};
+
 type Refusal = Exclude<CustomerPurchasingContextResponse, { readonly outcome: 'ISSUED' }>['outcome'];
 const refused = (outcome: Refusal) => ({ evidence: { resultCount: 0 }, result: { outcome } });
 
 /**
  * Issues the signed-in customer's own display context from the storefront reference of the same request (ADR-0035).
  * The Market and currency were decided there; this Read decides only, from this owner's facts, whether the verified
- * Principal may be priced as the profile. It calls no other owner, so it needs no customer relay.
+ * Principal may be priced as the profile and whether the profile's restrictions admit that Market. It calls no other
+ * owner, so it needs no customer relay.
  */
 const loadCustomerPurchasingContext = Effect.fn('CustomerPurchasingContextRead.load')(function* issue(
   input: CustomerPurchasingContextRequest,
-  context: ReadLoadContext<PurchasingContextRightsServices>,
+  context: ReadLoadContext<CustomerPurchasingContextServices>,
 ) {
   const { legalEntityId, principalId, tenantId, trustedStorefrontId } = context.scope;
   if (legalEntityId === undefined || trustedStorefrontId === undefined) {
@@ -86,6 +140,17 @@ const loadCustomerPurchasingContext = Effect.fn('CustomerPurchasingContextRead.l
   }
   if (rights.status !== 'CURRENT') {
     return refused('PROFILE_NOT_AVAILABLE');
+  }
+  // The storefront's Market was decided for no customer: the profile's own restrictions have to admit it too.
+  const subject = yield* restrictionSubjectOf(input, tenantId, rights.profileId).pipe(Effect.mapError(unavailable));
+  const restrictions = yield* readCurrentMarketSubjectRestrictionsFromServices(
+    { subject },
+    context.scope,
+    context.services.restrictions,
+  );
+  const { channel, marketId } = source.value;
+  if (!restrictionsAdmitMarket(restrictions, { channel, legalEntityId, marketId })) {
+    return refused('MARKET_CONTEXT_NOT_CURRENT');
   }
   const facts: PurchasingContextFacts = {
     ...requested,
@@ -159,5 +224,11 @@ export const customerPurchasingContextRead = defineRead(
     schemaVersion: '1',
   },
   { load: loadCustomerPurchasingContext },
-  (transaction, scope) => Effect.succeed(purchasingContextRightsForTransaction(transaction, scope)),
+  (transaction, scope) =>
+    profileServicesForVerifiedScope(transaction, scope).pipe(
+      Effect.map(({ marketSubjectRestrictionsCurrent }): CustomerPurchasingContextServices => ({
+        ...purchasingContextRightsForTransaction(transaction, scope),
+        restrictions: marketSubjectRestrictionsCurrent,
+      })),
+    ),
 );

@@ -124,7 +124,7 @@ export const CustomerPurchasingContextViewSchema = Schema.Union([
   }),
   Schema.Struct({
     outcome: Schema.Literals([
-      /** The storefront reference is not one this storefront and company may still use. */
+      /** The storefront reference is not one this storefront and company may still use for this profile and Market. */
       'MARKET_CONTEXT_NOT_CURRENT',
       /** The Principal holds no Current right to the selected profile, or the profile does not trade. */
       'PROFILE_NOT_AVAILABLE',

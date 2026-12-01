@@ -961,7 +961,9 @@ customer is therefore never priced for a Product the storefront shows nobody
    Assortment decided. It decides the Purchase Currency and, on `B2C`, issues the one-request Guest
    context. Product detail asks once and shares it with availability.
 2. Signed-in only: Customer Context `customer-purchasing-context`, as the customer, from that
-   reference and the named Retail profile.
+   reference and the named Retail profile. It applies the profile's Current Market restrictions
+   (`market-subject-restrictions-current`, its own facts): a Market they do not positively admit has no
+   price. No restriction narrower than the profile's state, Channel and company is stored today.
 3. Catalog `quantity-preparation`, as the storefront workload.
 4. Pricing `current-pricing-decision`: as the storefront workload, or as the customer. Pricing then
    asks Customer Context, Catalog and Market Catalog as that same subject; for a customer that is
