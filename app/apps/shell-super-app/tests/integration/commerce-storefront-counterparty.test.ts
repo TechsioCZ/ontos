@@ -215,7 +215,31 @@ interface Change {
   readonly changed: Schema.JsonObject;
   readonly method?: string;
   readonly path: string;
+  /** The committed change as the storefront asks about it afterwards, and a person who must learn nothing. */
+  readonly resolution?: { readonly change: Schema.JsonObject; readonly other: Session; readonly path: string };
 }
+
+/** The owner confirms the representative's committed change, and tells another signed-in person nothing (#1423). */
+const resolvesOwnCommit = Effect.fn(function* resolvesOwnCommit(
+  world: World,
+  session: Session,
+  input: {
+    readonly change: Schema.JsonObject;
+    readonly idempotencyKey: string;
+    readonly other?: Session;
+    readonly path: string;
+  },
+) {
+  const { change, idempotencyKey, other, path } = input;
+  const ask = (asking: Session) => asking.call(path, { body: { change, idempotencyKey }, method: 'POST' });
+  const answer = yield* ask(session);
+  yield* expectStatus(world, answer, 200);
+  expect(answer.text).toContain('"retryCommand":false');
+  expect(answer.text).toContain('"state":"COMMITTED"');
+  if (other !== undefined) {
+    yield* expectProblem(world, yield* ask(other), 404, 'CUSTOMER_DATA_NOT_FOUND');
+  }
+});
 
 /**
  * ACT-04 for one Counterparty Action: the same key and content answer the committed reply again, other content under
@@ -237,6 +261,9 @@ const changesOnce = Effect.fn(function* changesOnce(world: World, session: Sessi
     )
     .pipe(Effect.orDie);
   expect(invocations).toStrictEqual([{ status: 'succeeded' }]);
+  if (step.resolution !== undefined) {
+    yield* resolvesOwnCommit(world, session, { ...step.resolution, idempotencyKey });
+  }
   return first;
 });
 
@@ -253,6 +280,11 @@ const maintainsTheSharedAddressBook = Effect.fn(function* maintainsAddressBook(
   expect(added).toMatchObject({ address: { label: newAddress.label, postalAddress }, outcome: 'ADDED' });
   const repeated = yield* decoded(world, yield* add(), StorefrontRetailAddressBookAddResponseSchema);
   expect(repeated).toStrictEqual(added);
+  yield* resolvesOwnCommit(world, session, {
+    change: { operation: 'add', request: newAddress },
+    idempotencyKey,
+    path: `${book}/change-resolutions`,
+  });
   yield* expectProblem(
     world,
     yield* session.call(`${book}/addresses`, {
@@ -347,7 +379,16 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
   const otherPermission = { ...statement, permission: 'counterparty.profile.read' };
   const granted = yield* decoded(
     world,
-    yield* changesOnce(world, representative, { body: statement, changed: otherPermission, path: access }),
+    yield* changesOnce(world, representative, {
+      body: statement,
+      changed: otherPermission,
+      path: access,
+      resolution: {
+        change: { operation: 'grant', request: statement },
+        other: colleagueSession,
+        path: `${access}/change-resolutions`,
+      },
+    }),
     StorefrontCounterpartyAccessChangeGrantResponseSchema,
   );
   expect(granted).toMatchObject({ grant: { ...statement, state: 'ACTIVE' }, outcome: 'APPLIED' });

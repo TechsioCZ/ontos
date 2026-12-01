@@ -30,7 +30,7 @@ import {
   storefrontCorrelationId,
   uuid,
 } from '../support/commerce-storefront-world.ts';
-import type { Answer, World } from '../support/commerce-storefront-world.ts';
+import type { Answer, ShellInterceptor, World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 import {
   captureShellLog,
@@ -694,6 +694,89 @@ const refusesASignOutBetweenHops = Effect.fn(function* refusesSignOutBetweenHops
   expect(yield* history(world, input.scopeRef)).toStrictEqual(before);
 });
 
+const PRIVACY_LOOKUP_EVIDENCE = 'privacy.core.api.own-change-commit.evidence.v1';
+
+/** Takes the first context the Shell issues to Privacy for a relay: Privacy never gets it, so it stays unspent. */
+const withholdsPrivacyContext =
+  (world: World, taken: { issued: string }): ShellInterceptor =>
+  (request, forward) => {
+    const privacyRelays =
+      request.pathname.endsWith('/auth/delegated/gateway-context') &&
+      request.headers.get('x-api-key') === world.privacyModule.secret;
+    if (!privacyRelays || taken.issued !== '') {
+      return forward;
+    }
+    return forward.pipe(
+      Effect.flatMap((response) => Effect.promise(async () => await response.text())),
+      Effect.map((text) => {
+        taken.issued = text;
+        return new Response(null, { status: 503 });
+      }),
+    );
+  };
+
+/**
+ * The change lookup is the customer's own (#1423): a module that was handed the customer for another owner call cannot
+ * ask it (ADR-0034), while the customer's own context reaches the served Read.
+ */
+const refusesADelegatedChangeLookup = Effect.fn(function* refusesDelegatedLookup(
+  world: World,
+  session: Session,
+  { first }: Proof,
+) {
+  const taken = { issued: '' };
+  yield* Effect.scoped(
+    world.intercept(withholdsPrivacyContext(world, taken)).pipe(Effect.andThen(list(world, session, first.profileId))),
+  );
+  const delegated = Schema.decodeUnknownSync(TokenSchema)(taken.issued);
+  const own = yield* customerContextOf(world, {
+    apiKey: world.edgeModule.secret,
+    audience: customerContext,
+    authBindingId: first.authBindingId,
+    channelClient: session.bearer,
+    cookie: session.cookie,
+  });
+  const ask = (context: typeof own) =>
+    post(
+      `${world.shellOrigin}${context.apiBaseUrl}/reads/customer-change-commit`,
+      { authorization: `Bearer ${context.token}`, 'x-ontos-composition-revision': world.compositionRevision },
+      {
+        change: {
+          action: 'clear-default-billing-address',
+          payload: {
+            expectedDefaultsRevision: 1,
+            profile: {
+              kind: 'RETAIL',
+              profileRef: ref(
+                world,
+                'commerce.customer-context',
+                'commerce.customer-context.retail-customer-profile',
+                first.profileId,
+              ),
+            },
+            reason: 'storefront-customer-request',
+          },
+        },
+        idempotencyKey: 'never-sent',
+      },
+    );
+  const served = yield* ask(own);
+  yield* expectStatus(world, served, 404);
+  expect(served.text).toContain('CustomerChangeCommitNotFoundProblem');
+  const refused = yield* ask(delegated);
+  yield* expectStatus(world, refused, 403);
+  expect(refused.text).toContain('CustomerChangeCommitForbiddenProblem');
+  const recorded = yield* world.accessCase.admin
+    .unsafe<{ readonly outcome: string }>(
+      `select distinct outcome from core.data_access_events
+       where tenant_id = '${world.tenantA}' and principal_id = '${first.principalId}'
+         and serving_module_key = 'commerce.customer-context'
+         and evidence_policy_key = 'commerce.customer-context.api.customer-change-commit.evidence.v1'`,
+    )
+    .pipe(Effect.orDie);
+  expect(recorded).toContainEqual({ outcome: 'denied' });
+});
+
 /** A consent the proof recorded, by its position. */
 const consentAt = ({ consents }: Proof['firstConsents'], index: number) =>
   Option.getOrThrow(Option.fromUndefinedOr(consents[index]));
@@ -784,6 +867,30 @@ const withdrawsExactlyOne = Effect.fn(function* withdrawsExactlyOne(
     'ACTION_IDEMPOTENCY_CONFLICT',
   );
   yield* expectProblem(world, yield* withdraw(world, session, target), 422, 'CONSENT_UPDATE_REJECTED');
+
+  // Privacy confirms the stored commit for exactly that withdrawal, and knows no other one under the key (#1423).
+  const asked = (expectedDecisionId: string) =>
+    world.storefrontCall({
+      ...session,
+      body: {
+        change: { operation: 'withdraw-consent', request: { expectedDecisionId, scopeRef: own.scopeRef } },
+        idempotencyKey,
+      },
+      path: `retail-profiles/${first.profileId}/change-resolutions`,
+    });
+  const resolution = yield* asked(own.decisionId);
+  yield* expectStatus(world, resolution, 200);
+  expect(resolution.text).toContain('"retryCommand":false');
+  expect(resolution.text).toContain('"state":"COMMITTED"');
+  yield* expectProblem(world, yield* asked(kept.decisionId), 404, 'CUSTOMER_DATA_NOT_FOUND');
+  const recorded = yield* world.accessCase.admin
+    .unsafe<{ readonly outcome: string }>(
+      `select distinct outcome from core.data_access_events
+       where tenant_id = '${world.tenantA}' and principal_id = '${first.principalId}'
+         and serving_module_key = 'privacy.core' and evidence_policy_key = '${PRIVACY_LOOKUP_EVIDENCE}'`,
+    )
+    .pipe(Effect.orDie);
+  expect(recorded).toContainEqual({ outcome: 'allowed' });
 
   const after = yield* history(world, own.scopeRef);
   expect(after.map(({ decision }) => decision)).toStrictEqual(['GRANTED', 'WITHDRAWN']);
@@ -941,6 +1048,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* refusesASignOutBetweenHops(world, proof);
               yield* rejectsEveryOtherChange(world, session, proof);
               yield* withdrawsExactlyOne(world, session, proof);
+              yield* refusesADelegatedChangeLookup(world, session, proof);
               // Last two: they change who may act at all.
               yield* refusesAfterRevocation(world, staff, proof);
               yield* backfillsEarlierBindings(world, staff, ledger);

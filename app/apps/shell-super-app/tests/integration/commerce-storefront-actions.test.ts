@@ -7,6 +7,7 @@ import {
   StorefrontRetailAddressBookAddResponseSchema,
   StorefrontRetailAddressBookUpdateResponseSchema,
 } from '../../../../packages/commerce-storefront-api-contracts/src/retail-address-book.ts';
+import { StorefrontChangeResolutionResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/change-resolution.ts';
 import { nativePortList } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
 import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
@@ -81,11 +82,35 @@ const seedShopper = Effect.fn(function* seedShopper(world: World, withoutRun: re
     principalId: account.principalId,
     profile,
     read: (path = '') => world.storefrontCall({ bearer, cookie, path: `${base}${path}` }),
+    /** Asks what happened to a change, stating it again with the key it was sent under (#1423). */
+    resolve: (change: Schema.JsonObject, idempotencyKey: string) =>
+      world.storefrontCall({ bearer, body: { change, idempotencyKey }, cookie, path: `${base}/change-resolutions` }),
+    /** The same question naming another profile than the person's own. */
+    resolveProfile: (profileId: string, change: Schema.JsonObject, idempotencyKey: string) =>
+      world.storefrontCall({
+        bearer,
+        body: { change, idempotencyKey },
+        cookie,
+        path: `retail-profiles/${profileId}/change-resolutions`,
+      }),
     scope,
   };
 });
 
 type Shopper = Effect.Success<ReturnType<typeof seedShopper>>;
+
+const ResolutionSchema = Schema.fromJsonString(StorefrontChangeResolutionResponseSchema);
+
+const expectResolution = Effect.fn(function* expectResolution(
+  world: World,
+  answer: Answer,
+  expected: typeof StorefrontChangeResolutionResponseSchema.Type,
+) {
+  yield* expectStatus(world, answer, 200);
+  expect(Schema.decodeUnknownSync(ResolutionSchema)(answer.text)).toStrictEqual(expected);
+});
+
+const sentAddition = (body: Schema.JsonObject) => ({ operation: 'add', request: body });
 
 /** Everything a change of this customer can leave behind: owner rows, Core events and the invocations themselves. */
 const effectsOf = (world: World, shopper: Shopper) =>
@@ -116,6 +141,25 @@ const effectsOf = (world: World, shopper: Shopper) =>
       Effect.map(([row]) => row),
       Effect.orDie,
     );
+
+/** Another content, another key and another customer all answer like a change that does not exist, and add nothing. */
+const hidesEveryOtherChange = Effect.fn(function* hidesEveryOtherChange(
+  world: World,
+  shopper: Shopper,
+  body: Schema.JsonObject,
+  key: string,
+) {
+  const notFound = { code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 } as const;
+  const before = yield* effectsOf(world, shopper);
+  yield* expectCatalogued(world, yield* shopper.resolve(sentAddition(addition('Jiná 5')), key), notFound);
+  yield* expectCatalogued(world, yield* shopper.resolve(sentAddition(body), 'act05-never-sent'), notFound);
+  const other = yield* seedShopper(world);
+  yield* expectCatalogued(world, yield* other.resolve(sentAddition(body), key), notFound);
+  // Naming this customer's own profile tells another customer no more.
+  const naming = yield* other.resolveProfile(shopper.profile.profileId, sentAddition(body), key);
+  yield* expectCatalogued(world, naming, notFound);
+  expect(yield* effectsOf(world, shopper)).toStrictEqual(before);
+});
 
 /** The Core records of one storefront idempotency key of this customer, with what its commit published. */
 const invocationsOf = (world: World, shopper: Shopper, idempotencyKey: string) =>
@@ -161,6 +205,83 @@ const addressCount = (world: World, shopper: Shopper) =>
       Effect.map(([row]) => row?.total ?? -1),
       Effect.orDie,
     );
+
+/** The governed Read evidence Customer Context recorded for this customer's own questions. */
+const lookupEvidenceOf = (world: World, shopper: Shopper) =>
+  world.accessCase.admin
+    .unsafe<{ readonly outcome: string; readonly serving_module_key: string }>(
+      `select distinct outcome, serving_module_key from core.data_access_events
+       where tenant_id = '${world.tenantA}' and principal_id = '${shopper.principalId}'
+         and evidence_policy_key = 'commerce.customer-context.api.customer-change-commit.evidence.v1'`,
+    )
+    .pipe(Effect.orDie);
+
+/** A failure inside the owner's business transaction: the address cannot be written while the effect runs. */
+const withUnwritableAddresses = <Value, Failure, Requirements>(
+  world: World,
+  effect: Effect.Effect<Value, Failure, Requirements>,
+) => {
+  const sql = (statement: string) => world.accessCase.admin.unsafe(statement).pipe(Effect.asVoid, Effect.orDie);
+  return sql(
+    `create function commerce_customer_context.act05_refuse_write() returns trigger language plpgsql
+     as $$ begin raise exception 'ACT-05 injected failure'; end $$`,
+  ).pipe(
+    Effect.andThen(
+      sql(
+        `create trigger act05_refuse_write before insert or update on commerce_customer_context.saved_addresses
+         for each row execute function commerce_customer_context.act05_refuse_write()`,
+      ),
+    ),
+    Effect.andThen(effect),
+    Effect.ensuring(sql('drop function commerce_customer_context.act05_refuse_write() cascade')),
+  );
+};
+
+/**
+ * ACT-05: a change whose business transaction failed is recorded and uncommitted, so it is OPEN. Only then is the same
+ * request sent again with the same key and content, and it commits once.
+ */
+const repeatsOnlyAnOpenChange = Effect.fn(function* repeatsOnlyAnOpenChange(world: World, shopper: Shopper) {
+  const key = 'act05-open';
+  const body = addition('Otevřená 9');
+  const asked = sentAddition(body);
+  const failed = yield* withUnwritableAddresses(world, shopper.change('addresses', body, key));
+  expect(failed.status, failed.text).toBeGreaterThanOrEqual(500);
+  expect(yield* addressCount(world, shopper)).toBe(0);
+  const rows = yield* invocationsOf(world, shopper, key);
+  expect(rows).toHaveLength(1);
+  const [recorded] = rows;
+  const invocationId = recorded?.action_invocation_id ?? '';
+  expect(recorded?.status).not.toBe('succeeded');
+  expect(recorded?.domain_events).toBe(0);
+
+  const open = yield* effectsOf(world, shopper);
+  yield* expectResolution(world, yield* shopper.resolve(asked, key), {
+    invocationId,
+    retryCommand: true,
+    state: 'OPEN',
+  });
+  yield* expectCatalogued(world, yield* shopper.resolve(sentAddition(addition('Jiná 9')), key), {
+    code: 'CUSTOMER_DATA_NOT_FOUND',
+    status: 404,
+  });
+  // Asking wrote and dispatched nothing.
+  expect(yield* effectsOf(world, shopper)).toStrictEqual(open);
+
+  const resent = yield* shopper.change('addresses', body, key);
+  yield* expectStatus(world, resent, 200);
+  expect(yield* expectOneCommit(world, shopper, key)).toBe(invocationId);
+  expect(yield* addressCount(world, shopper)).toBe(1);
+  yield* expectResolution(world, yield* shopper.resolve(asked, key), {
+    invocationId,
+    retryCommand: false,
+    state: 'COMMITTED',
+  });
+  expect(yield* lookupEvidenceOf(world, shopper)).toContainEqual({
+    outcome: 'allowed',
+    serving_module_key: 'commerce.customer-context',
+  });
+});
 
 interface Step {
   readonly body: Schema.JsonObject;
@@ -429,7 +550,17 @@ const survivesALostReply = Effect.fn(function* survivesALostReply(world: World, 
   expect(yield* addressCount(world, shopper)).toBe(before + 1);
   const invocationId = yield* expectOneCommit(world, shopper, key);
 
-  // RESOLVE_COMMIT: Current state is read, and the same intent answers its original reply.
+  // RESOLVE_COMMIT: the owner confirms the commit under the original invocation, with no new mutation.
+  const committed = yield* effectsOf(world, shopper);
+  yield* expectResolution(world, yield* shopper.resolve(sentAddition(body), key), {
+    invocationId,
+    retryCommand: false,
+    state: 'COMMITTED',
+  });
+  yield* hidesEveryOtherChange(world, shopper, body, key);
+  expect(yield* effectsOf(world, shopper)).toStrictEqual(committed);
+
+  // Current state is read, and the same intent answers its original reply.
   expect((yield* shopper.read('/addresses')).text).toContain('Ztracená 5');
   const replayed = yield* shopper.change('addresses', body, key);
   yield* expectStatus(world, replayed, 200);
@@ -749,6 +880,7 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* validatesAndAudits(world, yield* seedShopper(world));
               const uncertain = yield* seedShopper(world);
               yield* survivesALostReply(world, uncertain);
+              yield* repeatsOnlyAnOpenChange(world, yield* seedShopper(world));
               yield* survivesALostCommit(world, uncertain, relay);
               yield* survivesElapsedDeadlines(world, yield* seedShopper(world));
               yield* answersCommittedIntentsLater(world);

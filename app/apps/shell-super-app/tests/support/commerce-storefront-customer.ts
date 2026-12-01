@@ -28,6 +28,7 @@ const OWNER_AUDIENCE = 'commerce-customer-context';
 const RETAIL_ROUTE_CAPABILITIES = [
   'billing-address.clear-default',
   'billing-address.set-default',
+  'customer-change-commit.read',
   'customer-payment-term-entitlement.read',
   'customer-profile.read',
   'delivery-destination.clear-default',
@@ -47,6 +48,7 @@ const RETAIL_ROUTE_CAPABILITIES = [
 const COUNTERPARTY_ROUTE_CAPABILITIES = [
   'billing-address.clear-default',
   'billing-address.set-default',
+  'customer-change-commit.read',
   'counterparty-commerce-access.grant',
   'counterparty-commerce-access.list',
   'counterparty-commerce-access.revoke',
