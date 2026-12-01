@@ -13,6 +13,24 @@ export const channelBoundaryContractHeader = (appId: string): string =>
 export const channelIngressServerHeader = (appId: string): string =>
   `${CHANNEL_INGRESS_HEADER}\n// @ontos-channel-ingress-server ${appId}\n`;
 
+/**
+ * The one hook a channel runtime may run ahead of route admission, as `interceptRequest: leaveJsonBodyToHttpApi` in its
+ * `api/index.ts`; the boundary compares it verbatim, whitespace aside.
+ */
+export const CHANNEL_JSON_BODY_SEAM = `const leaveJsonBodyToHttpApi = <Answer>({
+  next,
+  request,
+}: {
+  readonly next: () => Answer;
+  readonly request: Request;
+}) => {
+  if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json') {
+    request.headers.delete('content-type');
+  }
+  return next();
+};
+`;
+
 /** The server guard of a channel edge, kept exactly as generated: the boundary compares the whole file. */
 export const renderChannelIngressServer = (appId: string, apiRoot: string): string => `${channelIngressServerHeader(
   appId,

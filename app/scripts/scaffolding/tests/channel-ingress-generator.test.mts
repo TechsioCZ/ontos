@@ -9,7 +9,11 @@ import type { Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { channelIngressViolations } from '../../channel-ingress-boundary.mts';
-import { channelGatewayHostComposition, channelGatewayHostImports } from '../channel-ingress/templates.mts';
+import {
+  CHANNEL_JSON_BODY_SEAM,
+  channelGatewayHostComposition,
+  channelGatewayHostImports,
+} from '../channel-ingress/templates.mts';
 import { runScaffoldEffect } from '../cli.mts';
 import { snapshotTree, write } from './fixture-files.mts';
 
@@ -54,6 +58,8 @@ const emptiedSlots = (source: string) =>
   );
 const pristineRuntime = (source: string) =>
   emptiedSlots(source)
+    // The unit's own request hook; the generator does not write it.
+    .replace(/^const leaveJsonBodyToHttpApi = [\s\S]*?^\};\n/mu, '')
     .replace(channelGatewayHostImports, '')
     .replace(channelGatewayHostComposition, '')
     .replace(
@@ -411,6 +417,35 @@ it.live('the channel boundary cannot be bypassed around the generated route, gat
           violations(extra, () => control),
           control,
         ).toBe('');
+      }
+    }),
+  ),
+);
+
+it.live('the channel runtime may intercept requests only with the JSON body seam', () =>
+  withFixture(
+    Effect.fn(function* jsonBodySeam(root) {
+      yield* scaffold(root, contextArguments);
+      const sources = new Map(Object.entries(yield* snapshotTree(root, ignored)));
+      const violations = violationsAfterChange(sources);
+      const runtime = `${verticalPath}/api/index.ts`;
+      const batching = 'dataPlatform: { batch: { enabled: false } },';
+      const intercepting = (hook: string, definition: string) => (source: string) => {
+        const property = `${batching}\n    interceptRequest: ${hook},`;
+        return `${definition}\n${swap(batching, property)(source)}`;
+      };
+      const seam = 'leaveJsonBodyToHttpApi';
+
+      expect(violations(runtime, intercepting(seam, CHANNEL_JSON_BODY_SEAM))).toBe('');
+      const answeringEarly = CHANNEL_JSON_BODY_SEAM.replace('return next();', 'return new Response();');
+      const controls = [
+        intercepting(seam, ''),
+        intercepting(seam, answeringEarly),
+        intercepting('answerEarly', CHANNEL_JSON_BODY_SEAM),
+        intercepting(seam, `${CHANNEL_JSON_BODY_SEAM}\nexport const other = { interceptRequest: undefined };`),
+      ];
+      for (const [index, control] of controls.entries()) {
+        expect(violations(runtime, control), `control ${index}`).toMatch(/JSON body seam|batch endpoint/u);
       }
     }),
   ),
