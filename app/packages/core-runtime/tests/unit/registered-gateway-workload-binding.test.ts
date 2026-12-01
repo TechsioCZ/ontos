@@ -49,7 +49,26 @@ const workload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
 const dialect = new PgDialect();
 
 it('keeps the original integration admission live without requiring an external receiver alias', () => {
-  const query = dialect.sqlToQuery(registeredGatewayOriginalAdmission({ principalId, tenantId }, workload));
+  const principal = trustVerifiedGatewayPrincipalContext(
+    Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      authContextRef: `job:${workload.jobKey}:run:${workload.runReference}`,
+      authMethod: 'system',
+      principalId,
+      tenantId,
+    }),
+    'a'.repeat(64),
+    undefined,
+    undefined,
+    workload,
+    undefined,
+    undefined,
+    undefined,
+    'registered_workload',
+  );
+  const scope = preserveSystemPrincipalContextTrust(principal, { ...principal, correlationId: 'original-admission' });
+  const query = dialect.sqlToQuery(registeredGatewayOriginalAdmission({ principalId, scope, tenantId }, workload));
+  expect(query.sql).not.toContain('and false');
+  expect(query.sql).not.toContain('original_company');
   expect(query.sql).toContain("p.status='active' and p.kind='integration'");
   expect(query.sql).toContain("b.status='active'");
   expect(query.sql).toContain('"core"."access_workload_bindings"."incarnation"=');
@@ -93,6 +112,9 @@ it('requires the dedicated customer export original company from the verified ex
     undefined,
     undefined,
     route,
+    undefined,
+    undefined,
+    'native_company',
   );
   const scope = preserveSystemPrincipalContextTrust(principal, {
     ...principal,
@@ -110,8 +132,22 @@ it('requires the dedicated customer export original company from the verified ex
   expect(
     dialect.sqlToQuery(registeredGatewayOriginalAdmission({ principalId, scope, tenantId }, workload)).sql,
   ).toContain('and false');
+  const withoutCompany = preserveSystemPrincipalContextTrust(principal, {
+    ...principal,
+    correlationId: 'no-export-company',
+  });
+  const unclassified = trustVerifiedGatewayPrincipalContext(
+    principal,
+    'a'.repeat(64),
+    undefined,
+    undefined,
+    undefined,
+    route,
+  );
   for (const invalid of [
     { principalId, tenantId },
+    { principalId, scope: withoutCompany, tenantId },
+    { principalId, scope: preserveSystemPrincipalContextTrust(unclassified, { ...scope }), tenantId },
     { principalId, scope: { ...scope }, tenantId },
   ]) {
     expect(dialect.sqlToQuery(registeredGatewayOriginalAdmission(invalid, original)).sql).toContain('and false');

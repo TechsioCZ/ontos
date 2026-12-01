@@ -1,17 +1,19 @@
+const priceGroupAssociationRead = {
+  access: 'read',
+  entrypointKey: 'pricing.price-group-catalog.api.price-group-source-associations',
+  moduleId: 'pricing.price-group-catalog',
+  requiresCompany: false,
+  schemaVersion: '1',
+} as const;
+
 /**
  * Finite owner calls admitted by a current Symmy admission route. This declaration is shared by gateway scope
  * projection and append-only feature validation: an audit record alone never authorizes a retained operation.
  * Exact enrollment, installed access/version and the owner's published workload carrier remain mandatory.
  */
 export const symmyAdmissionOwnerOperations = [
-  ...(['priceListPricesBatch', 'productsBatch'] as const).map((routeKey) => ({
-    access: 'read' as const,
-    entrypointKey: 'pricing.price-group-catalog.api.price-group-source-associations',
-    moduleId: 'pricing.price-group-catalog',
-    requiresCompany: false,
-    routeKey,
-    schemaVersion: '1',
-  })),
+  { ...priceGroupAssociationRead, routeKey: 'priceListPricesBatch' },
+  { ...priceGroupAssociationRead, routeKey: 'productsBatch' },
   {
     access: 'read',
     entrypointKey: 'commerce.customer-context.api.customer-group-definition-source',

@@ -1,4 +1,4 @@
-import { symmyCustomerExportOriginalWorkload } from '@app/symmy-integration/api/symmy-route-context';
+import { symmyCustomerExportWorkload, symmySourceNameOwnershipCallAllows } from '../symmy/native-evidence-policy.ts';
 import { resolveReceiverExecutorEnrollment } from '@app/core-runtime/modules/manifest';
 import type {
   DispatchContract,
@@ -150,7 +150,7 @@ const makeSelectOnwardNativeReadReceiver = (database: CoreDatabase['Service']) =
         native === undefined ||
         company === undefined ||
         native.enrollmentLegalEntityId !== company ||
-        (native.originalWorkloadKey === symmyCustomerExportOriginalWorkload) !==
+        (native.originalWorkloadKey === symmyCustomerExportWorkload) !==
           (input.routeScope.routeKey === 'adminCustomerExport')
       ) {
         return yield* delegationForbidden('workload_binding_not_active')();
@@ -181,7 +181,7 @@ const makeSelectOnwardNativeReadReceiver = (database: CoreDatabase['Service']) =
           )
         )
       )`;
-        return native.originalWorkloadKey === symmyCustomerExportOriginalWorkload
+        return native.originalWorkloadKey === symmyCustomerExportWorkload
           ? sql`${nativeEligibility} and ${nativeExportCompanyRegistration(bindingAlias, company)}`
           : nativeEligibility;
       };
@@ -214,7 +214,7 @@ const makeSelectOnwardNativeReadReceiver = (database: CoreDatabase['Service']) =
             and original_binding.principal_id=original.principal_id and original_binding.status='active'
             and original_binding.workload_key=${native.originalWorkloadKey}
             and original_binding.incarnation=${native.originalWorkloadBindingIncarnation}::uuid
-            ${native.originalWorkloadKey === symmyCustomerExportOriginalWorkload ? sql`and ${originalCustomerExportCompany(company)}` : sql``}
+            ${native.originalWorkloadKey === symmyCustomerExportWorkload ? sql`and ${originalCustomerExportCompany(company)}` : sql``}
           where b.tenant_id=${tenant}::uuid and b.workload_key=${input.workloadKey} and b.status='active'
             and ${eligible('source_principal', 'current_source', native.workloadKey)}
             and ${eligible('receiver', 'b', input.workloadKey)}
@@ -415,9 +415,9 @@ const makeSelectNativeReadReceiver = (database: CoreDatabase['Service']) => {
     source: RouteSourceWorkloads,
   ) {
     if (
-      (source.preferred === symmyCustomerExportOriginalWorkload &&
+      (source.preferred === symmyCustomerExportWorkload &&
         (legalEntityId === undefined || source.secondary !== undefined)) ||
-      source.secondary === symmyCustomerExportOriginalWorkload
+      source.secondary === symmyCustomerExportWorkload
     ) {
       return yield* delegationForbidden('symmy_route_not_admitted')();
     }
@@ -475,7 +475,7 @@ const makeSelectNativeReadReceiver = (database: CoreDatabase['Service']) => {
               where preferred.tenant_id=original.tenant_id and preferred.principal_id=original.principal_id
                 and preferred.workload_key=${source.preferred} and preferred.status='active')
           ))
-          ${source.preferred === symmyCustomerExportOriginalWorkload && legalEntityId !== undefined ? sql`and ${originalCustomerExportCompany(legalEntityId)} and ${nativeExportCompanyRegistration('b', legalEntityId)}` : sql``}
+          ${source.preferred === symmyCustomerExportWorkload && legalEntityId !== undefined ? sql`and ${originalCustomerExportCompany(legalEntityId)} and ${nativeExportCompanyRegistration('b', legalEntityId)}` : sql``}
         where b.tenant_id=${principal.tenantId}::uuid and b.workload_key=${workloadKey} and b.status='active'
           and ((receiver.kind='system' and ${systemCount}=1) or (${systemCount}=0 and ${service}))
           and (${legalEntityId ?? null}::uuid is null or exists(
@@ -615,50 +615,6 @@ const completeWorkload = (
     })),
     Match.tag('RegisteredAdmission', () => scoped),
     Match.exhaustive,
-  );
-};
-
-const symmyJobWorkerKey: GatewayRegisteredWorkloadRule['workerKey'] = 'integration.symmy.execute-symmy-job';
-
-/** Symmy may request this owner-minimized proof only from its exact current worker operation. */
-const symmySourceNameOwnershipCallAllows = ({
-  binding,
-  destination,
-  rule,
-  source,
-  subject,
-}: NativeWorkloadInput): boolean => {
-  if (
-    source.manifest.module.id !== 'integration.symmy' ||
-    rule.entrypointKey !== 'party.registry.api.organization-record-facts'
-  ) {
-    return true;
-  }
-  // DTO shape and qualified source ownership are checked by Party against this verified caller.
-  // The issuer knows the bound request hash, not its body, and grants no generic Party facts read.
-  return (
-    binding.sourceAppId === 'symmy-integration' &&
-    destination.manifest.module.id === 'party.registry' &&
-    rule.audience === 'party-registry' &&
-    rule.declarationKey === 'party.registry.organization-record-facts.read' &&
-    rule.jobKey === symmyJobWorkerKey &&
-    rule.workerKey === symmyJobWorkerKey &&
-    rule.legalEntityScope === 'optional' &&
-    rule.schemaVersion === '1' &&
-    rule.workloadKey === 'party.registry.source-read' &&
-    Match.value(subject).pipe(
-      Match.tag(
-        'RegisteredWorkload',
-        (worker) =>
-          worker.declarationKey === 'party.registry.organization-record-facts.read' &&
-          worker.workerKey === symmyJobWorkerKey &&
-          worker.operationRequirementKey ===
-            'integration.symmy.requirement.worker.party.registry.api.organization-record-facts' &&
-          worker.legalEntityId !== undefined,
-      ),
-      Match.tag('RegisteredAdmission', () => false),
-      Match.exhaustive,
-    )
   );
 };
 

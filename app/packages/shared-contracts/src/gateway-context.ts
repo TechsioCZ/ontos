@@ -1,5 +1,6 @@
 import type {
   FiniteGatewayOperationTarget,
+  GatewayOriginalAdmissionCustody,
   PrivacyDispatchOperation,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
@@ -198,6 +199,8 @@ export const GatewayContextV3ClaimsSchema = Schema.Struct({
 );
 export type GatewayContextV3Claims = typeof GatewayContextV3ClaimsSchema.Type;
 
+const customerExportOriginalWorkload = 'integration.symmy-customer-export';
+
 /** A tenant-local registered system workload, restricted to one owner capability and binding incarnation. */
 export const GatewayContextV4ClaimsSchema = Schema.Struct({
   aud: GatewayAudienceSchema,
@@ -217,6 +220,9 @@ export const GatewayContextV4ClaimsSchema = Schema.Struct({
       ? []
       : [{ issue: EXACT_LIFETIME_ISSUE, path: ['exp'] }]),
     ...(claims.sub === claims.principal.principalId ? [] : [{ issue: SUBJECT_IS_PRINCIPAL_ISSUE, path: ['sub'] }]),
+    ...(claims.workload.originalWorkloadKey === customerExportOriginalWorkload
+      ? [{ issue: 'Customer export requires its signed native route', path: ['workload', 'originalWorkloadKey'] }]
+      : []),
     ...(claims.principal.authMethod === 'system' &&
     claims.principal.authContextRef === `job:${claims.workload.jobKey}:run:${claims.workload.runReference}`
       ? []
@@ -500,18 +506,14 @@ const GatewayContextV8ClaimsSchema = organizationGovernanceClaims(
 );
 export type GatewayContextV6Claims = typeof GatewayContextV6ClaimsSchema.Type;
 
-const customerExportOriginalWorkload = 'integration.symmy-customer-export';
+const tenantNativeOriginalWorkloads = Schema.Literals(['integration.symmy-admit', 'integration.symmy-poll']);
 /** Symmy signed route authority refines Core's structural receiver to its finite original workloads. */
 export const SymmyGatewayRouteScopeSchema = Schema.Struct({
   ...RegisteredGatewayRouteScopeSchema.fields,
   nativeReadReceiver: Schema.optionalKey(
     Schema.Struct({
       ...NativeRouteReadReceiverSchema.fields,
-      originalWorkloadKey: Schema.Literals([
-        'integration.symmy-admit',
-        'integration.symmy-poll',
-        customerExportOriginalWorkload,
-      ]),
+      originalWorkloadKey: Schema.Literals([...tenantNativeOriginalWorkloads.literals, customerExportOriginalWorkload]),
     }),
   ),
 }).check(
@@ -618,6 +620,26 @@ export const SupportedGatewayContextClaimsSchema = Schema.Union([
   GatewayContextV10ClaimsSchema,
 ]);
 export type SupportedGatewayContextClaims = typeof SupportedGatewayContextClaimsSchema.Type;
+/** Classify only decoded claims after verification. No token or request can supply the custody decision. */
+export const originalAdmissionCustodyFromClaims = (
+  claims: SupportedGatewayContextClaims,
+): GatewayOriginalAdmissionCustody | undefined => {
+  if (claims.ver === WORKLOAD_GATEWAY_ASSERTION_VERSION) {
+    return 'registered_workload';
+  }
+  if (
+    claims.ver !== NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION &&
+    claims.ver !== DELEGATED_NATIVE_ROUTE_READ_GATEWAY_ASSERTION_VERSION
+  ) {
+    return undefined;
+  }
+  const key = claims.routeScope.nativeReadReceiver?.originalWorkloadKey;
+  if (key === customerExportOriginalWorkload) {
+    return 'native_company';
+  }
+  return Schema.is(tenantNativeOriginalWorkloads)(key) ? 'native_tenant' : undefined;
+};
+
 export const decodeSupportedGatewayContextClaims = Schema.decodeUnknownEffect(SupportedGatewayContextClaimsSchema, {
   onExcessProperty: 'error',
 });

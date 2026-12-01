@@ -5,8 +5,11 @@ import {
   readVerifiedGatewayActor,
   readVerifiedGatewayRouteScope,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { CustomerProfileReadResponseSchema } from '@app/commerce-customer-context/api/customer-profile-read';
-import { executeCustomerProfileReadWithAuthorization } from '@app/commerce-customer-context/api/customer-profile-read/client';
+import {
+  CustomerProfileReadApi,
+  CustomerProfileReadResponseSchema,
+} from '@app/commerce-customer-context/api/customer-profile-read';
+import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import {
   NativeOrganizationBusinessExportEvidenceSchema,
   NativeOrganizationCustomerFactsSchema,
@@ -23,7 +26,7 @@ import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privac
 import { PrivacyEligibilityEvidenceSchema } from '@app/privacy-contracts/domain/privacy-eligibility-evidence';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { and, eq, gt, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Option, Schema } from 'effect';
+import { Crypto, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import type {
   CustomerProfileExportRequest,
   CustomerProfileExportResponse,
@@ -519,12 +522,16 @@ export const nativeCustomerExportPorts = Effect.fn('CustomerProfileExport.ports'
         'party.registry.requirement.customer-profile-export-profile',
         input,
       );
-      const result = yield* executeCustomerProfileReadWithAuthorization(
-        input,
-        issued.authorization,
-        scope.correlationId,
+      const result = yield* makeGovernedEffectBffClient(
+        {
+          api: CustomerProfileReadApi,
+          credential: Redacted.make(issued.authorization),
+          defaultApiPrefix: '/commerce-customer-context-api',
+          requestCorrelation: scope.correlationId,
+        },
         { baseUrl: issued.apiBaseUrl, compositionRevision: issued.compositionRevision },
       ).pipe(
+        Effect.flatMap((client) => client.customerProfileRead.execute({ payload: input })),
         Effect.map(Option.some),
         Effect.catchTag('CustomerProfileReadNotFoundProblem', () => Effect.succeed(Option.none())),
         Effect.mapError(customerExportUnavailable),

@@ -1,6 +1,7 @@
 import {
   readVerifiedGatewayRouteScope,
   readVerifiedGatewayWorkload,
+  readVerifiedOriginalAdmissionCustody,
 } from '../../auth/system-principal-context-provenance.ts';
 import type { RegisteredGatewayWorkload } from '../../auth/system-principal-context-provenance.ts';
 import { internalWorkloadPrincipalId } from '../../auth/module-credentials.ts';
@@ -88,50 +89,52 @@ type OriginalAdmissionWorkload = Pick<
   | 'originalWorkloadBindingIncarnation'
   | 'originalOwnerBindingIncarnation'
 >;
-/** Resolve a company only from the exact verified native scope and its original/receiving binding identities. */
-const verifiedCustomerExportCompany = (
-  query: OriginalAdmissionQuery,
+const registeredOriginalMatches = (
+  signed: RegisteredGatewayWorkload | undefined,
   workload: OriginalAdmissionWorkload,
-  route: ReturnType<typeof readVerifiedGatewayRouteScope>,
-): string | undefined => {
-  const { scope } = query;
-  const native = route?.nativeReadReceiver;
-  const company = route?.legalEntityId;
-  const exact =
-    workload.originalWorkloadKey === 'integration.symmy-customer-export' &&
-    scope !== undefined &&
-    route?.routeKey === 'adminCustomerExport' &&
-    company !== undefined &&
-    scope.legalEntityId === company &&
-    scope.tenantId === query.tenantId &&
-    route.tenantId === query.tenantId &&
-    route.principalId === query.principalId &&
-    native !== undefined &&
-    native.enrollmentLegalEntityId === company &&
-    native.originalPrincipalId === workload.originalPrincipalId &&
-    native.originalWorkloadKey === workload.originalWorkloadKey &&
-    native.originalWorkloadBindingIncarnation === workload.originalWorkloadBindingIncarnation &&
-    native.bindingIncarnation === workload.originalOwnerBindingIncarnation;
-  return exact ? company : undefined;
-};
+) =>
+  signed !== undefined &&
+  signed.originalPrincipalId === workload.originalPrincipalId &&
+  signed.originalWorkloadKey === workload.originalWorkloadKey &&
+  signed.originalWorkloadBindingIncarnation === workload.originalWorkloadBindingIncarnation &&
+  signed.originalOwnerBindingIncarnation === workload.originalOwnerBindingIncarnation;
 
-/** Original admission stays live; owner authority is the exact signed native receiver binding, not an alias. */
-export const registeredGatewayOriginalAdmission = (
-  query: OriginalAdmissionQuery,
-  workload: OriginalAdmissionWorkload,
-) => {
-  let originalCompany = sql``;
+/** Original-binding policy is sealed by the verifier, never chosen by the query or inferred from existing rows. */
+const verifiedOriginalBindingScope = (query: OriginalAdmissionQuery, workload: OriginalAdmissionWorkload) => {
   const { scope } = query;
-  const route = scope === undefined ? undefined : readVerifiedGatewayRouteScope(scope);
+  if (scope === undefined || scope.tenantId !== query.tenantId || scope.principalId !== query.principalId) {
+    return sql`and false`;
+  }
+  const custody = readVerifiedOriginalAdmissionCustody(scope);
+  if (custody === 'registered_workload') {
+    return registeredOriginalMatches(readVerifiedGatewayWorkload(scope), workload) ? sql`` : sql`and false`;
+  }
+  const route = readVerifiedGatewayRouteScope(scope);
+  const native = route?.nativeReadReceiver;
   if (
-    workload.originalWorkloadKey === 'integration.symmy-customer-export' ||
-    route?.routeKey === 'adminCustomerExport'
+    native === undefined ||
+    route?.tenantId !== query.tenantId ||
+    route.principalId !== query.principalId ||
+    native.originalPrincipalId !== workload.originalPrincipalId ||
+    native.originalWorkloadKey !== workload.originalWorkloadKey ||
+    native.originalWorkloadBindingIncarnation !== workload.originalWorkloadBindingIncarnation ||
+    native.bindingIncarnation !== workload.originalOwnerBindingIncarnation
   ) {
-    const company = verifiedCustomerExportCompany(query, workload, route);
-    originalCompany =
-      company === undefined
-        ? sql`and false`
-        : sql`and exists (
+    return sql`and false`;
+  }
+  if (custody === 'native_tenant') {
+    return sql``;
+  }
+  const company = route.legalEntityId;
+  if (
+    custody !== 'native_company' ||
+    company === undefined ||
+    scope.legalEntityId !== company ||
+    native.enrollmentLegalEntityId !== company
+  ) {
+    return sql`and false`;
+  }
+  return sql`and exists (
       select 1 from core.access_workload_company_bindings original_company
       join core.legal_entities original_legal_entity
         on original_legal_entity.tenant_id=original_company.tenant_id
@@ -141,17 +144,21 @@ export const registeredGatewayOriginalAdmission = (
         and original_company.workload_binding_id=b.binding_id
         and original_company.status='active' and original_company.legal_entity_id=${company}::uuid
     )`;
-  }
-  return sql`exists (
+};
+
+/** Original admission stays live; owner authority is the exact signed native receiver binding, not an alias. */
+export const registeredGatewayOriginalAdmission = (
+  query: OriginalAdmissionQuery,
+  workload: OriginalAdmissionWorkload,
+) => sql`exists (
     select 1 from core.principals p
     join core.access_workload_bindings b on b.tenant_id=p.tenant_id and b.principal_id=p.principal_id
     where p.tenant_id=${query.tenantId}::uuid and p.principal_id=${workload.originalPrincipalId}::uuid
       and p.status='active' and p.kind='integration'
       and b.workload_key=${workload.originalWorkloadKey}
       and b.incarnation=${workload.originalWorkloadBindingIncarnation}::uuid and b.status='active'
-      ${originalCompany}
+      ${verifiedOriginalBindingScope(query, workload)}
   ) and ${accessWorkloadBindings.incarnation}=${workload.originalOwnerBindingIncarnation}::uuid`;
-};
 
 export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindingDatabase): AccessWorkloadBindings => ({
   readWorkloadAuthority: Effect.fn('AccessWorkloadBindings.readWorkloadAuthority')(

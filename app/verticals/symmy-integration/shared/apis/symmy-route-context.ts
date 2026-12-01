@@ -11,7 +11,6 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { AdmitSymmyJobPayloadSchema } from '../domain/symmy-job-admission.ts';
 import { PriceSourceSystemSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 
-export { symmyAdmissionOwnerOperations } from '../domain/symmy-admission-owner-operations.ts';
 export {
   symmyCustomerExportHops,
   symmyCustomerExportOriginalWorkload,

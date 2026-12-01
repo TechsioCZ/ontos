@@ -5,6 +5,7 @@ import {
   symmyCustomerExportOriginalWorkload,
   symmyRouteOriginalWorkloads,
 } from '@app/symmy-integration/api/symmy-route-context';
+import { symmySourceNameOwnership } from '@app/symmy-integration/symmy-source-name-ownership';
 import { executeSymmyRouteContextWithAuthorization } from '@app/symmy-integration/api/symmy-route-context/client';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
 import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
@@ -27,7 +28,11 @@ import type {
   VerifiedNativeReadSource,
   NativeRoutePolicy,
 } from '../auth/gateway-native-route-policy.ts';
-import type { HistoricalAdmissionPolicy, RouteSourceWorkloads } from '../auth/gateway-native-evidence.ts';
+import type {
+  HistoricalAdmissionPolicy,
+  NativeWorkloadInput,
+  RouteSourceWorkloads,
+} from '../auth/gateway-native-evidence.ts';
 import type { GatewayRegisteredWorkloadRule } from '../auth/gateway-delegation-policy.ts';
 
 const intakeRequirement = 'integration.symmy.requirement.customer-intake-privacy';
@@ -39,6 +44,37 @@ const symmyAudience = 'symmy-integration';
 
 const symmyModule = outboxProducerModuleKey;
 const admissionWorkload = 'integration.symmy-admit';
+
+/** A name-ownership request must match the published worker call, never a generic Party facts Read. */
+export const symmySourceNameOwnershipCallAllows = ({
+  binding,
+  destination,
+  rule,
+  source,
+  subject,
+}: NativeWorkloadInput): boolean => {
+  const { call, destinationModuleId, requirementKey } = symmySourceNameOwnership;
+  if (source.manifest.module.id !== symmyModule || rule.entrypointKey !== call.entrypointKey) {
+    return true;
+  }
+  return (
+    binding.sourceAppId === symmyAudience &&
+    destination.manifest.module.id === destinationModuleId &&
+    rule.audience === call.audience &&
+    rule.declarationKey === call.declarationKey &&
+    rule.jobKey === call.jobKey &&
+    rule.workerKey === call.workerKey &&
+    rule.legalEntityScope === call.legalEntityScope &&
+    rule.schemaVersion === call.schemaVersion &&
+    rule.workloadKey === call.workloadKey &&
+    Predicate.isTagged(subject, 'RegisteredWorkload') &&
+    subject.declarationKey === call.declarationKey &&
+    subject.workerKey === call.workerKey &&
+    subject.operationRequirementKey === requirementKey &&
+    subject.legalEntityId !== undefined
+  );
+};
+
 export const symmyCustomerExportWorkload = symmyCustomerExportOriginalWorkload;
 type InstalledContract = ShellInstalledCatalog['contracts'][number];
 

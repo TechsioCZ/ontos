@@ -1,20 +1,22 @@
 import {
+  CustomerProfileExportPageApi,
   CustomerProfileExportPageRequestSchema,
   CustomerProfileExportPageResponseSchema,
 } from '@app/commerce-customer-context/api/customer-profile-export-page';
-import { executeCustomerProfileExportPageWithAuthorization } from '@app/commerce-customer-context/api/customer-profile-export-page/client';
+import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import {
+  CustomerProfileSourcePageApi,
   CustomerProfileSourcePageRequestSchema,
   CustomerProfileSourcePageResponseSchema,
 } from '@app/commerce-customer-context/api/customer-profile-source-page';
-import { executeCustomerProfileSourcePageWithAuthorization } from '@app/commerce-customer-context/api/customer-profile-source-page/client';
 import { symmyInvalidProblem, symmyUnavailableProblem } from './contract.ts';
 import type { SymmyIngressProblem } from './contract.ts';
 import { acquireSymmyReadAssertion, mapSymmyOwnerReadProblem, requireRouteRead } from './source-read-projections.ts';
 import type { SymmySourceReadScope } from './source-read-projections.ts';
 import type { SymmyIngressAdmission } from './transport.ts';
 
+const customerContextApiPrefix = '/commerce-customer-context-api';
 type ExportPage = typeof CustomerProfileExportPageResponseSchema.Type;
 
 /** Independent OLD source admission, not the export route's source identity or receiver. Scoped mutation never escapes. */
@@ -57,12 +59,16 @@ export const enrichCustomerExportAssociations = Effect.fn('SymmyCustomerExport.a
       targets: page.customers.map(({ exportRef, profileRef }) => ({ partyRef: exportRef.partyRef, profileRef })),
     }).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)));
     const issued = yield* acquireSymmyReadAssertion(admission, 'commerce-customer-context', source.legalEntityId);
-    const raw = yield* executeCustomerProfileSourcePageWithAuthorization(
-      input,
-      `Bearer ${Redacted.value(issued.assertion)}`,
-      yield* requestIdentifier,
+    const raw = yield* makeGovernedEffectBffClient(
+      {
+        api: CustomerProfileSourcePageApi,
+        credential: Redacted.make(`Bearer ${Redacted.value(issued.assertion)}`),
+        defaultApiPrefix: customerContextApiPrefix,
+        requestCorrelation: yield* requestIdentifier,
+      },
       { baseUrl: issued.apiBaseUrl, compositionRevision: issued.compositionRevision },
     ).pipe(
+      Effect.flatMap((client) => client.customerProfileSourcePage.execute({ payload: input })),
       Effect.map(Option.some),
       Effect.catchTag('CustomerProfileSourcePageForbiddenProblem', () => Effect.succeed(Option.none())),
       Effect.mapError(mapSymmyOwnerReadProblem),
@@ -159,12 +165,18 @@ export const projectSymmyCustomerExport = Effect.fn('SymmyCustomerExport.project
     query.q === undefined ? pageInput : { ...pageInput, q: query.q },
   ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
   const assertion = yield* acquireSymmyReadAssertion(admission, 'commerce-customer-context', scope.legalEntityId);
-  const raw = yield* executeCustomerProfileExportPageWithAuthorization(
-    input,
-    `Bearer ${Redacted.value(assertion.assertion)}`,
-    yield* requestIdentifier,
+  const raw = yield* makeGovernedEffectBffClient(
+    {
+      api: CustomerProfileExportPageApi,
+      credential: Redacted.make(`Bearer ${Redacted.value(assertion.assertion)}`),
+      defaultApiPrefix: customerContextApiPrefix,
+      requestCorrelation: yield* requestIdentifier,
+    },
     { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
-  ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
+  ).pipe(
+    Effect.flatMap((client) => client.customerProfileExportPage.execute({ payload: input })),
+    Effect.mapError(mapSymmyOwnerReadProblem),
+  );
   const result = yield* Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema)(raw).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)),
   );

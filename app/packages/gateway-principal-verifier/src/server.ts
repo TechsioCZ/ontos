@@ -2,6 +2,7 @@ import type { ApplicationComposition } from '@app/core-runtime';
 import { OntosModuleDeploymentContractSchema } from '@app/core-runtime/modules/manifest';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type {
+  GatewayOriginalAdmissionCustody,
   RegisteredGatewayRouteScope,
   RegisteredGatewayPrivacyDispatch,
   RegisteredGatewayOrganizationGovernanceRead,
@@ -32,6 +33,7 @@ import {
   decodeSupportedGatewayContextClaims,
   decodeGatewayContextProtectedHeader,
   organizationGovernanceReadOperationContract,
+  originalAdmissionCustodyFromClaims,
   privacyDispatchAuthorityPolicy,
   privacyDispatchOperationContract,
 } from '@app/shared-contracts';
@@ -327,6 +329,7 @@ interface VerifiedGatewayPrincipal {
   readonly issuer: string;
   readonly jti: string;
   readonly organizationGovernanceRead?: RegisteredGatewayOrganizationGovernanceRead | undefined;
+  readonly originalAdmissionCustody: GatewayOriginalAdmissionCustody | undefined;
   readonly principal: TrustedPrincipalContext;
   readonly privacyDispatch?: RegisteredGatewayPrivacyDispatch | undefined;
   readonly routeScope?: RegisteredGatewayRouteScope | undefined;
@@ -682,6 +685,7 @@ const makeAuthenticatedTokenVerifier = Effect.fn('GatewayPrincipalVerifier.makeA
         issuer: claims.iss,
         jti: claims.jti,
         organizationGovernanceRead,
+        originalAdmissionCustody: originalAdmissionCustodyFromClaims(claims),
         principal: principalFromClaims,
         privacyDispatch,
         routeScope,
@@ -807,6 +811,7 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
           assertion,
           compositionRevision,
           organizationGovernanceRead,
+          originalAdmissionCustody,
           principal,
           privacyDispatch,
           routeScope,
@@ -821,6 +826,7 @@ export const bindGatewayPrincipalVerifier = <const Audience extends string>(
             routeScope,
             privacyDispatch,
             organizationGovernanceRead,
+            originalAdmissionCustody,
           ),
       ),
     );

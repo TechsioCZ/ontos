@@ -1,11 +1,13 @@
 import { makeActiveApplicationCompositionLayer, makeDatabaseIdentityEnrollmentLive } from '@app/core-runtime';
 import { makeDrizzleAccessWorkloadBindings } from '@app/core-runtime/access/enforcement';
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/access/ids';
+import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import {
   RegisteredGatewayRouteScopeSchema,
   preserveSystemPrincipalContextTrust,
   readVerifiedGatewayRouteScope,
+  readVerifiedOriginalAdmissionCustody,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -13,7 +15,7 @@ import { makeModuleContractFixture } from '@app/core-runtime/testing/module-cont
 import { bindGatewayPrincipalVerifier } from '@app/gateway-principal-verifier/server';
 import { NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Context, Crypto, Effect, Layer, Redacted, Schema } from 'effect';
+import { Context, Crypto, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
@@ -132,40 +134,83 @@ it.effect('revoking the original customer-export company fences mint, onward sel
       const { privateKey, publicKey } = yield* Effect.promise(() => generateKeyPair('EdDSA', { extractable: true }));
       const publicJwk = yield* Effect.promise(() => exportJWK(publicKey));
       const now = 1_700_000_000;
-      const token = yield* Effect.promise(() =>
-        new SignJWT({
-          compositionRevision: snapshot.composition.revision,
-          principal: {
-            authContextRef: `job:integration.symmy.route-read:run:${route.routeId}`,
-            authMethod: 'system',
-            principalId: commerceId,
-            tenantId,
+      const sign = (claims: ConstructorParameters<typeof SignJWT>[0]) =>
+        Effect.promise(() =>
+          new SignJWT(claims)
+            .setProtectedHeader({ alg: 'EdDSA', kid: 'export-company' })
+            .setAudience(deployment.appId)
+            .setSubject(commerceId)
+            .setIssuer('https://export-company.test')
+            .setJti(route.routeId)
+            .setIssuedAt(now)
+            .setExpirationTime(now + 300)
+            .sign(privateKey),
+        );
+      const verify = (token: string) =>
+        bindGatewayPrincipalVerifier(deployment.appId, deployment)
+          .verifyAndRedeem(Redacted.make(`Bearer ${token}`), {
+            currentTimeSeconds: Effect.succeed(now),
+            environment: {
+              ONTOS_GATEWAY_ISSUER: 'https://export-company.test',
+              ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
+                keys: [{ ...publicJwk, alg: 'EdDSA', kid: 'export-company', use: 'sig' }],
+              }),
+            },
+            redemption: { consume: () => Effect.void },
+          })
+          .pipe(Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))));
+      const envelope = {
+        compositionRevision: snapshot.composition.revision,
+        principal: {
+          authContextRef: `job:integration.symmy.route-read:run:${route.routeId}`,
+          authMethod: 'system',
+          principalId: commerceId,
+          tenantId,
+        },
+        targetBuildMarker: deployment.buildMarker,
+      };
+      // All three bindings are live. Even a signed V4 with the exact IDs cannot stand in for the native route.
+      const bare = yield* sign({
+        ...envelope,
+        ver: 4,
+        workload: {
+          admissionInvocationId: route.routeId,
+          bindingIncarnation: first.bindingIncarnation,
+          declarationKey: 'commerce.customer-context.customer-profile-export.read',
+          entrypointKey: 'commerce.customer-context.api.customer-profile-export-page',
+          jobKey: 'integration.symmy.route-read',
+          legalEntityId: companyId,
+          legalEntityScope: 'required',
+          originalOwnerBindingIncarnation: first.bindingIncarnation,
+          originalPrincipalId: originalId,
+          originalWorkloadBindingIncarnation: first.originalWorkloadBindingIncarnation,
+          originalWorkloadKey: first.originalWorkloadKey,
+          runReference: route.routeId,
+          schemaVersion: '1',
+          sourceAppId: deployment.appId,
+          sourceBuildMarker: deployment.buildMarker,
+          sourceMode: 'admission',
+          workloadKey: 'commerce.customer-context.customer-export',
+        },
+      });
+      expect(Predicate.isTagged(yield* verify(bare).pipe(Effect.flip), 'ActionPrincipalInvalidError')).toBe(true);
+      const principal = yield* verify(yield* sign({ ...envelope, routeScope: route, ver: 9 }));
+      expect(readVerifiedOriginalAdmissionCustody(principal)).toBe('native_company');
+      const requestHash = computeCanonicalValueHash({ profileRef: { kind: 'RETAIL', resourceId: partyId, tenantId } });
+      const delegated = yield* verify(
+        yield* sign({
+          ...envelope,
+          act: { appId: 'party-registry', buildMarker: 'export-company-proof', principalId: partyId },
+          routeScope: {
+            ...route,
+            nativeReadReceiver: { ...route.nativeReadReceiver, requestHash },
+            operations: [{ entrypointKey: 'commerce.customer-context.api.customer-profile-read', schemaVersion: '1' }],
           },
-          routeScope: route,
-          targetBuildMarker: deployment.buildMarker,
-          ver: 9,
-        })
-          .setProtectedHeader({ alg: 'EdDSA', kid: 'export-company' })
-          .setAudience(deployment.appId)
-          .setSubject(commerceId)
-          .setIssuer('https://export-company.test')
-          .setJti(route.routeId)
-          .setIssuedAt(now)
-          .setExpirationTime(now + 300)
-          .sign(privateKey),
+          ver: 10,
+        }),
       );
-      const principal = yield* bindGatewayPrincipalVerifier(deployment.appId, deployment)
-        .verifyAndRedeem(Redacted.make(`Bearer ${token}`), {
-          currentTimeSeconds: Effect.succeed(now),
-          environment: {
-            ONTOS_GATEWAY_ISSUER: 'https://export-company.test',
-            ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
-              keys: [{ ...publicJwk, alg: 'EdDSA', kid: 'export-company', use: 'sig' }],
-            }),
-          },
-          redemption: { consume: () => Effect.void },
-        })
-        .pipe(Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))));
+      expect(readVerifiedOriginalAdmissionCustody(delegated)).toBe('native_company');
+      expect(readVerifiedGatewayRouteScope(delegated)?.nativeReadReceiver?.requestHash).toBe(requestHash);
       const signedRoute = readVerifiedGatewayRouteScope(principal);
       if (signedRoute === undefined) {
         return yield* Effect.die('Native route verification did not preserve its proof');

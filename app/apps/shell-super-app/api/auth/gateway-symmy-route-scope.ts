@@ -10,7 +10,7 @@ import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principa
 
 import { RegisteredGatewayRouteScopeSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { symmyAdmissionOwnerOperations } from '@app/symmy-integration/api/symmy-route-context';
+import { symmyAdmissionOwnerOperations } from '@app/symmy-integration/symmy-admission-owner-operations';
 import type {
   SymmyRouteContextRequestSchema,
   SymmyRouteContextResponseSchema,

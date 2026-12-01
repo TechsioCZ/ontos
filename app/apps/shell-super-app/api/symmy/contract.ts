@@ -1,4 +1,7 @@
-import { CustomerProfileExportPageRequestSchema } from '@app/commerce-customer-context/api/customer-profile-export-page';
+import {
+  CustomerProfileExportPageRequestSchema,
+  CustomerProfileExportPageResponseSchema,
+} from '@app/commerce-customer-context/api/customer-profile-export-page';
 import {
   GatewayAuthenticationRequiredProblemSchema,
   GatewayForbiddenProblemSchema,
@@ -293,6 +296,11 @@ export const SymmyFixtureJobStatusSchema = Schema.Union([
 
 const base = { error: ingressProblems, query };
 export const symmyReadOptions = { ...base, query: SymmyInternalReadQuerySchema, success: SymmyFixtureReadSchema };
+export const symmyCustomerExportReadOptions = {
+  ...symmyReadOptions,
+  query: SymmyCustomerExportReadQuerySchema,
+  success: CustomerProfileExportPageResponseSchema,
+};
 export const symmyWriteOptions = {
   ...base,
   error: [...ingressProblems, SymmyIdempotencyRequiredProblemSchema, SymmyFixtureIntentConflictProblemSchema],
