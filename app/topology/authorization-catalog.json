@@ -15856,7 +15856,8 @@
           },
           "actor": {
             "callers": [
-              "catalog"
+              "catalog",
+              "content"
             ],
             "subject": "rights"
           }
