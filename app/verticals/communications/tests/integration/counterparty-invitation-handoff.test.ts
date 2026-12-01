@@ -3,6 +3,7 @@ import { inspect } from 'node:util';
 import { Effect, Option, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { OwnerUnavailableRetryDue, requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
 import {
   privacyOwnerDouble,
@@ -18,7 +19,7 @@ import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixt
 import { makeSourceOwnerWorld } from '../support/source-owner-world.ts';
 
 /**
- * [#1405] The invitation message through the REAL intake and pre-handoff step on native PostgreSQL as the
+ * [#1405, #1664] The invitation message through the REAL intake and pre-handoff step on native PostgreSQL as the
  * runtime role, over the PRODUCTION owner ports. LABELLED DOUBLES: the invitation owner's two published Reads, Privacy and
  * its references (production publishes none for an invitee) and the Messaging Adapter, which records every call, so "no
  * provider submission" is a measured fact. Every value is FICTIONAL.
@@ -115,6 +116,37 @@ describe('The invitation message from the committed request to one provider call
           leaksIn([INVITATION_FIXTURE.link, INVITATION_FIXTURE.address, INVITATION_FIXTURE.companyName], everything),
         ).toEqual([]);
         expect(everything.join('')).toContain(proof('01'));
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '#1664: an operation the owner cannot yet confirm, or an owner that is down, submits nothing and is evaluated again',
+    () =>
+      Effect.gen(function* unconfirmed() {
+        const { intake, owner, queued } = yield* invitationWorld();
+        const adapter = handoffDouble();
+        const { intentId } = yield* queued(proof('31'));
+        for (const [assessed, released] of [
+          ['UNCONFIRMED', null],
+          ['OUTAGE', null],
+          // the gates saw it committed and the release does not
+          ['CURRENT', 'UNCONFIRMED'],
+          ['CURRENT', 'OUTAGE'],
+        ] as const) {
+          owner.state = assessed;
+          owner.releaseState = released;
+          // every delivery is a new evaluation from the stored intent, so a restart is the same as a redelivery
+          const result = yield* intake.step(adapter, intentId);
+          expect(result.kind === 'STOPPED' ? result.reasons.map(({ proven }) => proven) : result).toEqual([false]);
+          expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(result))).toBeInstanceOf(OwnerUnavailableRetryDue);
+          expect(adapter.calls).toEqual([]);
+        }
+        // the commit becomes visible later: the same intent and proof are released once, with one call
+        owner.state = 'CURRENT';
+        owner.releaseState = null;
+        expect(yield* intake.step(adapter, intentId)).toMatchObject({ kind: 'HANDED_OFF' });
+        expect(adapter.calls).toHaveLength(1);
+        expect(new Set(owner.released.map(({ proofReference }) => proofReference))).toEqual(new Set([proof('31')]));
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

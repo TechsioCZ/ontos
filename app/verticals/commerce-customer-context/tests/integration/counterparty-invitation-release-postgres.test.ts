@@ -221,6 +221,50 @@ describe('the invitation owner release', () => {
   );
 
   it.live(
+    '#1664: the same operation retried after a rollback seals another proof, and the earlier one is never released by it',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* retriedWithAnotherProof() {
+          const { capture, latest, owner, realm, release } = yield* world();
+          const expiresAt = Schema.decodeUnknownSync(AccessInstantSchema)(yield* owner.expiryInOneDay);
+          const operation = {
+            ...counterpartyInvitationOwnerRequest(realm),
+            actionInvocationId: randomUUID(),
+            deliveryMethod: 'VERIFIED_CONTACT_POINT' as const,
+            deliveryReference: `contact-point-${randomUUID()}`,
+            expiresAt,
+            intendedPermissions: ['counterparty.purchase.submit'] as const,
+            reason: 'FICTIONAL release acceptance',
+          };
+          const create = (after: Effect.Effect<void>) =>
+            owner.run((transaction) =>
+              withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
+                port.createInvitation(operation),
+              ).pipe(
+                Effect.orDie,
+                Effect.andThen(() => after),
+              ),
+            );
+          yield* create(Effect.die('FICTIONAL failure before commit')).pipe(Effect.exit);
+          const rolledBack = yield* latest();
+          yield* create(Effect.void);
+          const retried = yield* latest();
+
+          expect(retried.subject.proofReference).not.toBe(rolledBack.subject.proofReference);
+          expect(retried.subject.issueActionInvocationId).toBe(rolledBack.subject.issueActionInvocationId);
+          const released = yield* release(retried.subject);
+          expect(Result.isSuccess(released) && released.success.kind).toBe('RELEASED');
+          // the new confirmation says nothing about the proof of the transaction that never committed
+          expect(yield* release(rolledBack.subject)).toEqual(UNCONFIRMED);
+          expect(yield* release({ ...retried.subject, proofReference: rolledBack.subject.proofReference })).toEqual(
+            UNCONFIRMED,
+          );
+        }),
+      ),
+    120_000,
+  );
+
+  it.live(
     'refuses a revoked, rotated, expired or redeemed proof and a proof whose inviter lost the authority',
     () =>
       Effect.scoped(
