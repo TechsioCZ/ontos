@@ -19,11 +19,13 @@ const withContacts = (contacts: Body) => withCustomer({ ...person, contacts });
 const withAddresses = (addresses: Body) => withCustomer({ ...organization, addresses });
 
 describe('Symmy customers batch request: customers', () => {
-  it('accepts a person and an organization, one to sixteen customers', () => {
+  it('accepts people and organizations within the sixteen-item plan budget', () => {
     expect(accepts(withCustomer(person))).toBe(true);
     expect(accepts(withCustomer(organization))).toBe(true);
     expect(accepts({ customers: [person, organization] })).toBe(true);
     expect(accepts({ customers: Array.from({ length: 16 }, () => person) })).toBe(true);
+    expect(accepts({ customers: Array.from({ length: 8 }, () => organization) })).toBe(true);
+    expect(accepts({ customers: Array.from({ length: 9 }, () => organization) })).toBe(false);
   });
 
   it('rejects a missing, empty, oversized or wrongly typed list', () => {
@@ -92,12 +94,12 @@ describe('Symmy customers batch request: what one plan holds', () => {
     expect(accepts({ customers: [withAddressCount(10), withAddressCount(5)] })).toBe(false);
   });
 
-  it('counts each contact as a plan item of its own as well', () => {
+  it('counts contacts beside the organization and its separate governed name-update item', () => {
     expect(
-      accepts(withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(5) })),
+      accepts(withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(4) })),
     ).toBe(true);
     expect(
-      accepts(withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(6) })),
+      accepts(withCustomer({ ...organization, addresses: withAddressCount(10).addresses, contacts: emailContacts(5) })),
     ).toBe(false);
     expect(accepts(withCustomer({ ...organization, contacts: emailContacts(10) }))).toBe(true);
     expect(accepts({ customers: [withCustomerContacts(10), withCustomerContacts(6)] })).toBe(false);
