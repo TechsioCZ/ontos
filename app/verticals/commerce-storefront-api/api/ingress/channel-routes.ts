@@ -65,6 +65,7 @@ const catalogProductDetail = 'commerce.catalog.api.customer-product-detail';
 const productListing = 'commerce.assortment.api.storefront-product-listing';
 const productVisibility = 'commerce.assortment.api.storefront-product-visibility';
 const currentAvailability = 'commerce.availability.api.current-availability';
+const storefrontPurchasingContext = 'commerce.customer-context.api.storefront-purchasing-context';
 
 /*
  * The Product list scan. These are constants, not deployment configuration, because they decide what a page may reveal.
@@ -111,12 +112,19 @@ export const channelRoutes = {
   },
   /**
    * Retail only: anonymous Assortment visibility is decided for B2C (#701). Assortment answers before Catalog.
-   * Availability is asked last, only when the storefront asks for it, and its failure never fails the Product.
+   * Availability is asked last, only when the storefront asks for it, for the purchasing context Customer Context
+   * issues then; a failure of either never fails the Product.
    */
   'products.detail': {
     channels: retailOnly,
     form: 'publicRead',
-    ownerCalls: [currentApplication, productVisibility, catalogProductDetail, currentAvailability],
+    ownerCalls: [
+      currentApplication,
+      productVisibility,
+      catalogProductDetail,
+      storefrontPurchasingContext,
+      currentAvailability,
+    ],
   },
   /**
    * Catalog pages of candidates, of which Assortment names the disclosable ones and Catalog then summarizes those it
@@ -138,8 +146,6 @@ export const channelRoutes = {
   /** Privacy itself asks the profile and Party owners for the customer; the edge calls Privacy once. */
   'retail-consent.withdraw': ownerCheckedRoute(retailOnly, 'customerAction', ownConsentWithdrawal),
   'retail-consents.list': retailProfileRead(ownConsents),
-  'retail-payment-term-preference.clear': retailChange('change-retail-payment-term-preference'),
-  'retail-payment-term-preference.set': retailChange('change-retail-payment-term-preference'),
   'retail-payment-terms.read': paymentTermsRead(retailOnly),
   'retail-profile.address-defaults.read': retailProfileRead(addressDefaults),
   'retail-profile.address.list': retailProfileRead(addressList),

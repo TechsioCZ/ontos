@@ -4,7 +4,8 @@ import { availabilityManifest } from '../../vertical.manifest.ts';
 import { availabilityRegistration } from '../../vertical.registration.ts';
 import { currentAvailabilityRead } from '../../src/api/current-availability.read.ts';
 
-const inventoryProviders = [
+const readProviders = [
+  'commerce.customer-context.api.purchasing-context-resolution',
   'commerce.inventory.api.inventory-backend-configuration-current',
   'commerce.inventory.api.catalog-to-stock-binding-resolution',
   'commerce.inventory.api.current-relevant-stock-position-set',
@@ -23,8 +24,8 @@ it('publishes the protected current availability read for the storefront edge', 
   });
 });
 
-it('declares every Inventory read it calls, and no other provider', () => {
+it('declares every owner read it calls, and no other provider', () => {
   expect(availabilityManifest.requirements?.operations.map(({ provider }) => provider.entrypointKey)).toEqual(
-    inventoryProviders,
+    readProviders,
   );
 });

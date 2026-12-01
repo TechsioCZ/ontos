@@ -9,9 +9,27 @@ import { currentAvailabilityRead } from './src/api/current-availability.read.ts'
 import { availabilityMcpContribution } from './shared/mcp/contribution.ts';
 
 /**
- * One decision relays the caller's own assertion to each published Inventory read: under its Selling Legal Entity
+ * One decision relays the caller's own assertion to each published read it rests on: under its Selling Legal Entity
  * where Inventory takes one, and at Tenant scope for the two reads that forbid it.
  */
+const requirement = (
+  name: string,
+  provider: { readonly api: string; readonly moduleId: string },
+  legalEntityScope: 'subject' | 'tenant',
+  evidence: string,
+) => ({
+  callers: [{ kind: 'person' as const, legalEntityScope }],
+  condition: 'commerce.availability.condition.current-availability-decision',
+  entrypointKey: currentAvailabilityRead.descriptor.entrypoint.entrypointKey,
+  evidence: [evidence],
+  key: `commerce.availability.requirement.current-availability-${name}`,
+  provider: {
+    entrypointKey: `${provider.moduleId}.api.${provider.api}`,
+    moduleId: provider.moduleId,
+    schemaVersion: '1',
+  },
+});
+
 const inventoryRequirements = (
   [
     ['backend-configuration', 'inventory-backend-configuration-current', 'tenant', 'backend-configuration.read'],
@@ -25,18 +43,17 @@ const inventoryRequirements = (
       'stock-position.read-availability-evidence',
     ],
   ] as const
-).map(([name, api, legalEntityScope, access]) => ({
-  callers: [{ kind: 'person' as const, legalEntityScope }],
-  condition: 'commerce.availability.condition.current-availability-decision',
-  entrypointKey: currentAvailabilityRead.descriptor.entrypoint.entrypointKey,
-  evidence: [`commerce.inventory.${access}`],
-  key: `commerce.availability.requirement.current-availability-${name}`,
-  provider: {
-    entrypointKey: `commerce.inventory.api.${api}`,
-    moduleId: 'commerce.inventory',
-    schemaVersion: '1',
-  },
-}));
+).map(([name, api, legalEntityScope, access]) =>
+  requirement(name, { api, moduleId: 'commerce.inventory' }, legalEntityScope, `commerce.inventory.${access}`),
+);
+
+/** The reference a storefront or buyer was issued is resolved by Customer Context, under the same company. */
+const purchasingContextRequirement = requirement(
+  'purchasing-context',
+  { api: 'purchasing-context-resolution', moduleId: 'commerce.customer-context' },
+  'subject',
+  'commerce.customer-context.purchasing-context-resolution.read',
+);
 
 export const availabilityManifest = defineOntosModuleManifest({
   activation: {
@@ -122,7 +139,7 @@ export const availabilityManifest = defineOntosModuleManifest({
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
-    operations: inventoryRequirements,
+    operations: [purchasingContextRequirement, ...inventoryRequirements],
     schemaVersion: '1',
   },
 });

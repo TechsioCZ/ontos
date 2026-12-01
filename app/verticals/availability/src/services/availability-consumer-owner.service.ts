@@ -14,7 +14,7 @@ import type { AvailabilityEvaluationInput } from '../../shared/domain/availabili
 import { AvailabilityAssortmentOwner } from '../../shared/domain/availability-assortment-owner.ts';
 import { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
 import type { AvailabilityAttestationRequest } from '../../shared/domain/availability-owner-attestation.ts';
-import { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
+import type { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
 import { AvailabilityOwnerEvidenceUnavailable } from '../../shared/domain/availability-owner-ports.ts';
 import { AvailabilityStockInputSchema } from '../../shared/domain/availability-source-authority.ts';
 import { AvailabilitySubjectSchema } from '../../shared/domain/availability-subject.ts';
@@ -34,6 +34,7 @@ export interface AvailabilityOwnerExecution {
   /** The Inventory Customer Configuration of the trusted Tenant, from deployment settings. */
   readonly customerConfigurationId: Option.Option<string>;
   readonly inventory: AvailabilityInventoryReads;
+  readonly purchasingContext: AvailabilityPurchasingContextOwner;
   readonly scope: OperationalScope;
 }
 
@@ -145,11 +146,11 @@ const policyEvidence = (
 export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerOwnerService')(function* build({
   customerConfigurationId,
   inventory,
+  purchasingContext: context,
   scope,
 }: AvailabilityOwnerExecution) {
   const assortment = yield* AvailabilityAssortmentOwner;
   const catalog = yield* AvailabilityCatalogOwner;
-  const context = yield* AvailabilityPurchasingContextOwner;
 
   const collect = Effect.fn('AvailabilityConsumerOwner.collect')(function* collect(
     subject: AvailabilitySubject,

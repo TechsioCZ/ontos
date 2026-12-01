@@ -45,6 +45,7 @@ import {
   withProductAvailability,
 } from './product-projection.ts';
 import { scanProducts } from './product-scan.ts';
+import { askStorefrontPurchasingContext } from './purchasing-context.ts';
 
 export const productsChannelEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -233,7 +234,8 @@ const answerDetail = Effect.fn('ProductsIngress.detail')(function* readProduct(
   const finishBy = yield* finishByOf('products.detail', channel.startedAtMillis).pipe(
     Effect.catchTag('ConfigError', () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' })),
   );
-  const answer = yield* readProductAvailability(channel, visibility.marketId, question, finishBy);
+  const purchasingContext = askStorefrontPurchasingContext(channel, visibility.marketId);
+  const answer = yield* readProductAvailability(channel, purchasingContext, question, finishBy);
   return withProductAvailability(detail, projectProductAvailability(question, answer));
 });
 

@@ -87,6 +87,7 @@ const PRODUCT_LISTING = 'commerce.assortment.api.storefront-product-listing';
 const PRODUCT_VISIBILITY = 'commerce.assortment.api.storefront-product-visibility';
 const CATALOG_PRODUCT_PAGE = 'commerce.catalog.api.customer-product-page';
 const CURRENT_AVAILABILITY = 'commerce.availability.api.current-availability';
+const STOREFRONT_PURCHASING_CONTEXT = 'commerce.customer-context.api.storefront-purchasing-context';
 const CATALOG_PRODUCT_DETAIL = 'commerce.catalog.api.customer-product-detail';
 
 /** The refusals of both anonymous Product routes. */
@@ -248,22 +249,6 @@ const accessChangeCodes = [
 ] as const satisfies readonly StorefrontProblemCode[];
 
 /** The preference change names no saved record beyond the profile; its owner may answer a conflict or a refusal. */
-const preferenceChangeCodes = [
-  ...customerBoundaryCodes,
-  'ACTION_ALREADY_COMMITTED',
-  'ACTION_APPROVAL_REQUIRED',
-  'ACTION_AUTHENTICATION_REQUIRED',
-  'ACTION_COMMIT_UNCONFIRMED',
-  'ACTION_IDEMPOTENCY_CONFLICT',
-  'ACTION_IDEMPOTENCY_KEY_REQUIRED',
-  'ACTION_INVALID_INPUT',
-  'ACTION_PERMISSION_DENIED',
-  'ACTION_REVISION_CONFLICT',
-  'ACTION_SERVICE_UNAVAILABLE',
-  'CUSTOMER_DATA_NOT_FOUND',
-] as const satisfies readonly StorefrontProblemCode[];
-
-const preferencePermission = `${CUSTOMER_CONTEXT}.retail-payment-term-preference.change; Retail grant retail.settings.payment_term_preference.manage on the bound profile, which is not part of the launch grants`;
 /** The revision, the held terms and the preferred one of one profile. */
 const paymentTermsFields = ['preference', 'profileId', 'revision', 'terms'] as const;
 
@@ -362,7 +347,7 @@ export const storefrontRouteInventory = {
       path: '/storefront/v1/products/:productId',
       purpose:
         'One Product an anonymous visitor of the storefront may see. A hidden and an absent Product answer the same refusal.',
-      reads: [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL, CURRENT_AVAILABILITY],
+      reads: [PRODUCT_VISIBILITY, CATALOG_PRODUCT_DETAIL, STOREFRONT_PURCHASING_CONTEXT, CURRENT_AVAILABILITY],
       requestFields: ['locale', 'marketId', 'productId', 'quantity', 'unitId', 'variantId'],
       responseFields: [
         'availability',
@@ -680,31 +665,6 @@ export const storefrontRouteInventory = {
       requestFields: [...counterpartyAddressFields],
       responseFields: ['counterpartyId', ...paymentTermsFields],
       routeKey: 'counterparty-payment-terms.read',
-    }),
-    customerChange({
-      action: 'change-retail-payment-term-preference',
-      audience: retail,
-      errorCodes: preferenceChangeCodes,
-      method: 'PUT',
-      path: '/storefront/v1/retail-profiles/:profileId/payment-term-preference',
-      permission: preferencePermission,
-      purpose:
-        'Prefers one payment term the profile already holds, from the stated instant. It grants no term and changes no definition.',
-      requestFields: ['effectiveFrom', 'expectedRevision', 'paymentTermId', 'profileId'],
-      responseFields: ['changed', 'revision'],
-      routeKey: 'retail-payment-term-preference.set',
-    }),
-    customerChange({
-      action: 'change-retail-payment-term-preference',
-      audience: retail,
-      errorCodes: preferenceChangeCodes,
-      method: 'POST',
-      path: '/storefront/v1/retail-profiles/:profileId/payment-term-preference/removal',
-      permission: preferencePermission,
-      purpose: 'Clears the preference from the stated instant. No held term is ended.',
-      requestFields: ['effectiveAt', 'expectedRevision', 'profileId'],
-      responseFields: ['changed', 'revision'],
-      routeKey: 'retail-payment-term-preference.clear',
     }),
     {
       ...retail,

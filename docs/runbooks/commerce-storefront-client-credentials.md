@@ -143,7 +143,7 @@ references; `pnpm env:local:ensure` writes local defaults.
 Set these **before or with** the release:
 
 1. **Route limit.** `products.detail` in `ONTOS_STOREFRONT_ROUTE_LIMITS` needs `maxOwnerAttempts` of
-   at least 4. A smaller value answers every route 503.
+   at least 5. A smaller value answers every route 503.
 2. **Availability database.** Run the `availability` migration stream (gateway assertion redemptions).
 3. **Availability's module binding.** Its module credential (`ONTOS_GATEWAY_MODULE_API_KEY`, in Zerops
    `ONTOS_GATEWAY_MODULE_API_KEY_AVAILABILITY`) and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`,
@@ -156,7 +156,8 @@ Set these **before or with** the release:
 6. **Storefront workload.** The same `commerce.storefront-client` binding; Availability and Inventory
    admit no other subject.
 
-Until the missing Commerce, Catalog and Assortment operations exist, every requested availability is
+Customer Context also needs its purchasing context key, Pricing's currency support and a Purchase
+Currency policy to issue the context. Until the missing Catalog and Assortment operations exist, every requested availability is
 answered `INDETERMINATE` with `AVAILABILITY_INDETERMINATE`, and the edge log has
 `The optional availability was not answered`.
 

@@ -42,7 +42,7 @@ import {
 } from '../../src/services/availability-consumer-contract.service.ts';
 import { executeCurrentAvailabilityWithAuthorization } from '@app/availability-contracts/current-availability/client';
 import { availabilityEvidenceOwnersUnavailableLive } from '../../shared/domain/availability-evidence-owners.ts';
-import { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
+import { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
 import { makeCurrentnessInput } from '../support/availability-currentness.ts';
 
 const currentAvailabilityProblems = makeGovernedReadProblems({
@@ -552,11 +552,11 @@ describe('Availability governed server seam', () => {
             HttpServerRequest.HttpServerRequest,
             HttpServerRequest.fromWeb(new Request('https://availability.example/reads/current-availability')),
           ),
-          Effect.provideService(AvailabilityPurchasingContextOwner, {
+          Effect.provideService(AvailabilityCatalogOwner, {
             attest: () => Effect.die('No attestation is reached'),
-            resolve: () => {
+            resolveStockMeaning: () => {
               ownerResolutionCalls += 1;
-              return Effect.die('No context is resolved');
+              return Effect.die('No meaning is resolved');
             },
           }),
           Effect.provide(availabilityEvidenceOwnersUnavailableLive, { local: true }),

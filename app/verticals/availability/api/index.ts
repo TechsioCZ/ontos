@@ -33,7 +33,6 @@ import type { OperationContext } from '../shared/api.ts';
 import { availabilityEvidenceOwnersUnavailableLive } from '../shared/domain/availability-evidence-owners.ts';
 import type { AvailabilityAssortmentOwner } from '../shared/domain/availability-assortment-owner.ts';
 import type { AvailabilityCatalogOwner } from '../shared/domain/availability-catalog-owner.ts';
-import type { AvailabilityPurchasingContextOwner } from '../shared/domain/availability-purchasing-context-owner.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
 import { availabilityRegistration } from '../vertical.registration.ts';
 
@@ -142,10 +141,7 @@ const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedempt
   Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
 );
 
-type AvailabilityEvidenceOwners =
-  | AvailabilityAssortmentOwner
-  | AvailabilityCatalogOwner
-  | AvailabilityPurchasingContextOwner;
+type AvailabilityEvidenceOwners = AvailabilityAssortmentOwner | AvailabilityCatalogOwner;
 
 type AvailabilityApiRuntimeArguments = readonly [
   readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,

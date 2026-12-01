@@ -894,14 +894,16 @@ able to bypass row-level security (superuser or `BYPASSRLS`).
 ### Availability on Product detail
 
 _Implemented_ (`api/ingress/product-availability.ts`). Production answers `INDETERMINATE` or the
-notice only, because three owner facts it needs have no operation yet (below).
+notice only, because two owner facts it needs have no operation yet (below).
 
 A detail with `variantId`, `quantity` and `unitId` (the canonical Catalog Unit) asks Availability's
 protected `current-availability` Read once, as the same storefront workload, about that exact Variant,
 quantity and Unit for informational use. Assortment and Catalog have answered first: a hidden or
 absent Product asks Availability nothing. A `variantId` that is not a recorded Variant of the Product
-is 400 `REQUEST_INVALID`. The edge sends the Market Assortment decided for as
-`contextResolutionRef`. That convention is the edge's own and needs the Commerce owner's acceptance.
+is 400 `REQUEST_INVALID`. For the Market Assortment decided for, the edge first asks Customer Context's
+`storefront-purchasing-context` and passes its short-lived reference as `contextResolutionRef`;
+Availability resolves it, and asks again before use, through `purchasing-context-resolution`. No issued
+context is the `AVAILABILITY_INDETERMINATE` notice.
 
 ```json
 "availability": {
@@ -936,15 +938,14 @@ reduce `ON_HAND`. Until one does, `AVAILABLE` needs enough stock free even if ev
 `UNAVAILABLE` needs a request above the physical stock (or a proven empty set), and a request in
 between is `INDETERMINATE` (product-owner decision open).
 
-**Not available in production.** Availability binds these three to an unavailable implementation
+**Not available in production.** Availability binds these two to an unavailable implementation
 (`verticals/availability/shared/domain/availability-evidence-owners.ts`), so its Read is 503 and the
 edge answers the notice:
 
-| Missing operation                                                                                      | Owner                     |
-| ------------------------------------------------------------------------------------------------------ | ------------------------- |
-| Resolve and re-attest a storefront or buyer context reference for Availability                         | Commerce Customer Context |
-| Publish the exact selection meaning of a Catalog Selection, which Inventory's binding Read is keyed by | Catalog                   |
-| Admit Availability's call of the `PURCHASE` eligibility evaluation                                     | Assortment                |
+| Missing operation                                                                                      | Owner      |
+| ------------------------------------------------------------------------------------------------------ | ---------- |
+| Publish the exact selection meaning of a Catalog Selection, which Inventory's binding Read is keyed by | Catalog    |
+| A production decision source for the `PURCHASE` eligibility evaluation, admitting Availability         | Assortment |
 
 ## Price
 
