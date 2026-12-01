@@ -1,32 +1,35 @@
 import { ApplicationCompositionModuleSchema } from '@app/core-runtime';
+import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import {
-  CounterpartiesProviderRequestSchema,
   CounterpartiesProviderResponseSchema,
-  CounterpartiesSearchApi,
-  PartiesProviderRequestSchema,
   PartiesProviderResponseSchema,
-  PartiesSearchApi,
-} from '@app/party-registry/api';
+  loadCounterpartiesClientWithAuthorization,
+  loadPartiesClientWithAuthorization,
+} from '@app/party-registry/api/client';
 import { Context, Duration, Effect, Layer, Redacted, Schema, Stream } from 'effect';
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
 import { ShellProviderUnavailableError } from './provider-contracts.ts';
 import type { ShellSearchProviderHandler, ShellSearchProviderRequest } from './provider-contracts.ts';
 import { searchProviders } from './providers.ts';
 import { OntosSearchReleaseFetch } from './release-fetch.ts';
+import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.ts';
+import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
+import { admitModuleApiRequest } from '../../src/module-api/admission.ts';
 
-export class OntosSearchGateway extends Context.Service<OntosSearchGateway, ShellSearchProviderHandler>()(
-  '@app/shell-super-app/api/ontos-search/transport/OntosSearchGateway',
-) {}
+export class OntosSearchGateway extends Context.Service<
+  OntosSearchGateway,
+  ShellSearchProviderHandler & {
+    readonly nativeClientForCatalog: (catalog: ShellInstalledCatalog) => HttpClient.HttpClient;
+  }
+>()('@app/shell-super-app/api/ontos-search/transport/OntosSearchGateway') {}
 
 const sameRelease = Schema.toEquivalence(ApplicationCompositionModuleSchema);
 const unavailable = (cause?: unknown) =>
   new ShellProviderUnavailableError(cause === undefined ? {} : { cause: Redacted.make(cause) });
-const partiesEndpoint = PartiesSearchApi.groups.partiesSearch.endpoints.execute;
-const counterpartiesEndpoint = CounterpartiesSearchApi.groups.counterpartiesSearch.endpoints.execute;
-const partiesRequestJson = Schema.fromJsonString(PartiesProviderRequestSchema);
-const counterpartiesRequestJson = Schema.fromJsonString(CounterpartiesProviderRequestSchema);
-const partiesResponseJson = Schema.fromJsonString(PartiesProviderResponseSchema);
-const counterpartiesResponseJson = Schema.fromJsonString(CounterpartiesProviderResponseSchema);
+const responseJson = Schema.fromJsonString(
+  Schema.Union([PartiesProviderResponseSchema, CounterpartiesProviderResponseSchema]),
+);
 
 /** The captured catalog is already admitted by the outer governed Read, never refreshed here. */
 const validateReleaseBinding = Effect.fn('OntosSearchTransport.validateReleaseBinding')(
@@ -65,61 +68,86 @@ const validateReleaseBinding = Effect.fn('OntosSearchTransport.validateReleaseBi
   },
 );
 
+/** Buffer and validate the real external body before the generated client decodes it again. */
+const bufferOwnerResponse = Effect.fn('OntosSearchTransport.bufferOwnerResponse')(function* bufferOwnerResponse(
+  response: Response,
+) {
+  const responseBody = response.body;
+  if (
+    !response.ok ||
+    response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json'
+  ) {
+    if (responseBody !== null) {
+      yield* Effect.tryPromise({
+        catch: unavailable,
+        try: responseBody.cancel.bind(responseBody),
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.seconds(1),
+          orElse: () => Effect.fail(unavailable()),
+        }),
+      );
+    }
+    return yield* unavailable();
+  }
+  if (responseBody === null) {
+    return yield* unavailable();
+  }
+  const text = yield* Stream.fromReadableStream({
+    evaluate: () => responseBody,
+    onError: unavailable,
+  }).pipe(
+    Stream.decodeText(),
+    Stream.mkString,
+    Effect.timeoutOrElse({
+      duration: Duration.seconds(30),
+      orElse: () => Effect.fail(unavailable()),
+    }),
+  );
+  // Generated clients own decoding; this strict boundary also rejects fields their default parser may strip.
+  yield* Schema.decodeUnknownEffect(responseJson, { onExcessProperty: 'error' })(text).pipe(
+    Effect.mapError(unavailable),
+  );
+  return new Response(text, { headers: response.headers, status: response.status, statusText: response.statusText });
+});
+
 export const OntosSearchGatewayLive = Layer.effect(
   OntosSearchGateway,
   Effect.gen(function* makeOntosSearchGateway() {
     const transport = yield* OntosSearchReleaseFetch;
-    const send = Effect.fn('OntosSearchTransport.send')(function* send(
-      input: ShellSearchProviderRequest,
-      endpoint: typeof partiesEndpoint | typeof counterpartiesEndpoint,
-      body: string,
+    const dispatch = Effect.fn('OntosSearchTransport.dispatch')(function* dispatch(
+      catalog: ShellInstalledCatalog,
+      request: HttpClientRequest.HttpClientRequest,
+      signal: AbortSignal,
     ) {
-      const request = new Request(`https://module.invalid/party-registry-api${endpoint.path}`, {
-        body,
-        headers: {
-          authorization: Redacted.value(input.authorization),
-          'content-type': 'application/json',
-          'x-correlation-id': input.correlationId,
-          'x-ontos-composition-revision': input.compositionRevision,
-        },
-        method: endpoint.method,
-        redirect: 'manual',
-      });
-      const response = yield* transport.fetch(request, input.release).pipe(Effect.mapError(unavailable));
-      const responseBody = response.body;
-      if (
-        !response.ok ||
-        response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json'
-      ) {
-        if (responseBody !== null) {
-          yield* Effect.tryPromise({
-            catch: unavailable,
-            try: responseBody.cancel.bind(responseBody),
-          }).pipe(
-            Effect.timeoutOrElse({
-              duration: Duration.seconds(1),
-              orElse: () => Effect.fail(unavailable()),
-            }),
-          );
-        }
+      const webRequest = yield* HttpClientRequest.toWeb(request, { signal });
+      const url = new URL(webRequest.url);
+      const prefix = shellAuthenticationApiContract.apiPrefix;
+      if (!url.pathname.startsWith(`${prefix}/module-api/`)) {
         return yield* unavailable();
       }
-      if (responseBody === null) {
+      url.pathname = url.pathname.slice(prefix.length);
+      const target = yield* admitModuleApiRequest(new Request(url, webRequest), catalog.composition);
+      if (target.module.moduleId !== 'party.registry' || target.module.deployment.appId !== 'party-registry') {
         return yield* unavailable();
       }
-      return yield* Stream.fromReadableStream({
-        evaluate: () => responseBody,
-        onError: unavailable,
-      }).pipe(
-        Stream.decodeText(),
-        Stream.mkString,
-        Effect.timeoutOrElse({
-          duration: Duration.seconds(30),
-          orElse: () => Effect.fail(unavailable()),
-        }),
-      );
+      const response = yield* transport.fetch(target.forwardedRequest, target.module);
+      const buffered = yield* bufferOwnerResponse(response);
+      return HttpClientResponse.fromWeb(request, buffered);
     });
+    const nativeClientForCatalog = (catalog: ShellInstalledCatalog) =>
+      HttpClient.make((request, _url, signal) =>
+        dispatch(catalog, request, signal).pipe(
+          Effect.mapError(
+            (cause) =>
+              new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({ cause: Redacted.make(cause), request }),
+              }),
+          ),
+        ),
+      ).pipe(HttpClient.mapRequest(HttpClientRequest.prependUrl('https://module.invalid')));
     return {
+      nativeClientForCatalog,
       search: Effect.fn('OntosSearchTransport.search')(function* search(input: ShellSearchProviderRequest) {
         yield* validateReleaseBinding(input);
         if (input.appId !== 'party-registry' || input.moduleId !== 'party.registry') {
@@ -137,11 +165,15 @@ export const OntosSearchGatewayLive = Layer.effect(
           if (input.role !== undefined) {
             return yield* unavailable();
           }
-          const body = yield* Schema.encodeEffect(partiesRequestJson)(payload).pipe(Effect.mapError(unavailable));
-          const response = yield* send(input, partiesEndpoint, body);
-          return yield* Schema.decodeUnknownEffect(partiesResponseJson, { onExcessProperty: 'error' })(response).pipe(
-            Effect.mapError(unavailable),
-          );
+          return yield* loadPartiesClientWithAuthorization(
+            payload,
+            Redacted.value(input.authorization),
+            input.correlationId,
+            {
+              baseUrl: moduleReleaseApiBaseUrl(input.appId, input.release.deployment.buildMarker),
+              compositionRevision: input.compositionRevision,
+            },
+          ).pipe(Effect.mapError(unavailable));
         }
         if (
           input.searchKey === 'party.registry.counterparties' &&
@@ -149,12 +181,14 @@ export const OntosSearchGatewayLive = Layer.effect(
           input.resourceType === 'party.registry.counterparty'
         ) {
           const filtered = input.role === undefined ? payload : { ...payload, role: input.role };
-          const body = yield* Schema.encodeEffect(counterpartiesRequestJson)(filtered).pipe(
-            Effect.mapError(unavailable),
-          );
-          const response = yield* send(input, counterpartiesEndpoint, body);
-          return yield* Schema.decodeUnknownEffect(counterpartiesResponseJson, { onExcessProperty: 'error' })(
-            response,
+          return yield* loadCounterpartiesClientWithAuthorization(
+            filtered,
+            Redacted.value(input.authorization),
+            input.correlationId,
+            {
+              baseUrl: moduleReleaseApiBaseUrl(input.appId, input.release.deployment.buildMarker),
+              compositionRevision: input.compositionRevision,
+            },
           ).pipe(Effect.mapError(unavailable));
         }
         return yield* unavailable();

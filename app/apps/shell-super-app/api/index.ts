@@ -352,6 +352,7 @@ import { ShellCompositionFactoryLive } from './modules/shell-composition.ts';
 import { OntosSearchFactoryLive } from './ontos-search/service.ts';
 import { OntosSearchGateway, OntosSearchGatewayLive } from './ontos-search/transport.ts';
 import { OntosSearchReleaseFetchLive } from './ontos-search/release-fetch.ts';
+import { GovernedClientTransport } from '@app/shared-contracts/client-transport';
 import { CapturedShellCompositionCatalog, narrowToCapturedRelease } from './modules/captured-shell-catalog.ts';
 import { ShellGovernedReadDefinitions } from './modules/shell-governed-read-definitions.ts';
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
@@ -1477,6 +1478,7 @@ const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resourc
         const session = yield* requireShellSession(request.headers);
         const catalog = yield* captureShellRelease(payload.compositionRevision);
         const governedReads = yield* ShellGovernedReads;
+        const searchGateway = yield* OntosSearchGateway;
         const response = yield* governedReads
           .search({
             correlationId: correlationFromRequest(request),
@@ -1485,6 +1487,7 @@ const resourcesGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 'resourc
           })
           .pipe(
             Effect.provideService(CapturedShellCompositionCatalog, catalog),
+            Effect.provideService(GovernedClientTransport, searchGateway.nativeClientForCatalog(catalog)),
             Effect.catch((error) => pipe(error, shellListReadProblem, failShellProblem)),
           );
         return yield* decodeResponse(ShellSearchResponseSchema, response, shellInternalProblem);
@@ -3450,6 +3453,7 @@ export const makeShellAuthenticationApiRuntime = (
   const identityLifecycleLayer = IdentityLifecycleLive.pipe(
     Layer.provide(Layer.mergeAll(actionRuntimeLayer, runtimeApiKeyServiceLive, runtimePrincipalResolverLive)),
   );
+  const ontosSearchGatewayLayer = OntosSearchGatewayLive.pipe(Layer.provide(OntosSearchReleaseFetchLive));
   const shellGovernedReadsLayer = Layer.unwrap(
     Effect.gen(function* composeShellGovernedReads() {
       const gatewayIssuer = yield* GatewayIssuer;
@@ -3510,7 +3514,7 @@ export const makeShellAuthenticationApiRuntime = (
         accessEnforcementLive,
         ShellCompositionFactoryLive,
         OntosSearchFactoryLive,
-        OntosSearchGatewayLive.pipe(Layer.provide(OntosSearchReleaseFetchLive)),
+        ontosSearchGatewayLayer,
         ShellResourceServicesFactoryLive,
       ),
     ),
@@ -3660,6 +3664,7 @@ export const makeShellAuthenticationApiRuntime = (
     moduleCatalogLayer,
     contextAccessLayer,
     accessEnforcementLive,
+    ontosSearchGatewayLayer,
     shellGovernedReadsLayer,
     readRuntimeLayer,
     runtimeObservabilityLive,

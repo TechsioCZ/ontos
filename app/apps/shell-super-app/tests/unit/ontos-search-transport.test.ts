@@ -1,19 +1,19 @@
 import type { ApplicationCompositionModule } from '@app/core-runtime';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
-import { ModuleReleaseTransportError } from '@app/core-runtime/unit-service-fetch';
+import { ModuleReleaseTransportError, moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import {
   CounterpartiesProviderRequestSchema,
   CounterpartiesProviderResponseSchema,
-  CounterpartiesSearchApi,
   PartiesProviderRequestSchema,
   PartiesProviderResponseSchema,
-  PartiesSearchApi,
-} from '@app/party-registry/api';
+} from '@app/party-registry/api/client';
+import { GovernedClientTransport } from '@app/shared-contracts/client-transport';
 import { counterpartyResourceDescriptor } from '@app/party-registry/resources/counterparty';
 import { partyResourceDescriptor } from '@app/party-registry/resources/party';
 import { Deferred, Effect, Fiber, Inspectable, Layer, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
+import { HttpClientError } from 'effect/http';
 
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import { ShellProviderUnavailableError } from '../../api/ontos-search/provider-contracts.ts';
@@ -142,14 +142,16 @@ it.effect('dispatches the published Parties endpoint to the exact captured relea
       ),
     );
     const gateway = yield* OntosSearchGateway.pipe(Effect.provide(layer));
-    expect(yield* gateway.search(input)).toEqual([row]);
+    expect(
+      yield* gateway
+        .search(input)
+        .pipe(Effect.provideService(GovernedClientTransport, gateway.nativeClientForCatalog(input.catalog))),
+    ).toEqual([row]);
     expect(sent).toHaveLength(1);
     const outbound = yield* Effect.fromNullishOr(sent[0]);
     expect(outbound.release).toBe(input.release);
-    expect(new URL(outbound.request.url).pathname).toBe(
-      `/party-registry-api${PartiesSearchApi.groups.partiesSearch.endpoints.execute.path}`,
-    );
-    expect(outbound.request.method).toBe(PartiesSearchApi.groups.partiesSearch.endpoints.execute.method);
+    expect(new URL(outbound.request.url).pathname).toBe('/party-registry-api/party.registry/search/parties');
+    expect(outbound.request.method).toBe('POST');
     expect(outbound.request.headers.get('authorization')).toBe('Bearer issued-for-captured-release');
     expect(outbound.request.headers.get('x-correlation-id')).toBe(input.correlationId);
     expect(outbound.request.headers.get('x-ontos-composition-revision')).toBe(input.compositionRevision);
@@ -196,11 +198,13 @@ it.effect('uses the Counterparties contract and preserves company, roles, alias,
       Layer.provide(recordingNetwork(new Response(body, { headers: { 'content-type': 'application/json' } }), sent)),
     );
     const gateway = yield* OntosSearchGateway.pipe(Effect.provide(layer));
-    expect(yield* gateway.search(input)).toEqual([row]);
+    expect(
+      yield* gateway
+        .search(input)
+        .pipe(Effect.provideService(GovernedClientTransport, gateway.nativeClientForCatalog(input.catalog))),
+    ).toEqual([row]);
     const outbound = yield* Effect.fromNullishOr(sent[0]);
-    expect(new URL(outbound.request.url).pathname).toBe(
-      `/party-registry-api${CounterpartiesSearchApi.groups.counterpartiesSearch.endpoints.execute.path}`,
-    );
+    expect(new URL(outbound.request.url).pathname).toBe('/party-registry-api/party.registry/search/counterparties');
     expect(
       yield* Schema.decodeUnknownEffect(Schema.fromJsonString(CounterpartiesProviderRequestSchema))(
         yield* Effect.tryPromise(() => outbound.request.text()),
@@ -237,11 +241,50 @@ it.effect(
         { ...input, role: 'CUSTOMER' },
       ];
       for (const invalid of invalidInputs) {
-        const error = yield* gateway.search(invalid).pipe(Effect.flip);
+        const error = yield* gateway
+          .search(invalid)
+          .pipe(
+            Effect.provideService(GovernedClientTransport, gateway.nativeClientForCatalog(input.catalog)),
+            Effect.flip,
+          );
         expect(Schema.is(ShellProviderUnavailableError)(error)).toBe(true);
       }
       expect(sent).toEqual([]);
     }),
+);
+
+it.effect('native captured-catalog admission rejects stale revision and build paths before any outbound request', () =>
+  Effect.gen(function* rejectsUnboundNativeRequests() {
+    const input = yield* fixture();
+    const sent: SentRequest[] = [];
+    const gateway = yield* OntosSearchGateway.pipe(
+      Effect.provide(
+        OntosSearchGatewayLive.pipe(
+          Layer.provide(
+            recordingNetwork(new Response('[]', { headers: { 'content-type': 'application/json' } }), sent),
+          ),
+        ),
+      ),
+    );
+    const client = gateway.nativeClientForCatalog(input.catalog);
+    const capturedBaseUrl = moduleReleaseApiBaseUrl(input.appId, input.release.deployment.buildMarker);
+    const staleBaseUrl = moduleReleaseApiBaseUrl(input.appId, `${input.release.deployment.buildMarker}-stale`);
+    for (const { baseUrl, revision } of [
+      { baseUrl: capturedBaseUrl, revision: '0'.repeat(64) },
+      { baseUrl: staleBaseUrl, revision: input.compositionRevision },
+    ]) {
+      const error = yield* client
+        .post(`${baseUrl}/party.registry/search/parties`, {
+          headers: {
+            authorization: Redacted.value(input.authorization),
+            'x-ontos-composition-revision': revision,
+          },
+        })
+        .pipe(Effect.flip);
+      expect(HttpClientError.isHttpClientError(error)).toBe(true);
+      expect(sent).toHaveLength(0);
+    }
+  }),
 );
 
 it.effect('maps owner failures, redirects, malformed bodies and undeclared response fields to typed unavailable', () =>
@@ -281,7 +324,12 @@ it.effect('maps owner failures, redirects, malformed bodies and undeclared respo
       const gateway = yield* OntosSearchGateway.pipe(
         Effect.provide(OntosSearchGatewayLive.pipe(Layer.provide(recordingNetwork(response, sent)))),
       );
-      const error = yield* gateway.search(input).pipe(Effect.flip);
+      const error = yield* gateway
+        .search(input)
+        .pipe(
+          Effect.provideService(GovernedClientTransport, gateway.nativeClientForCatalog(input.catalog)),
+          Effect.flip,
+        );
       expect(Schema.is(ShellProviderUnavailableError)(error)).toBe(true);
       expect(sent).toHaveLength(1);
     }
@@ -296,7 +344,9 @@ it.effect('maps owner failures, redirects, malformed bodies and undeclared respo
         ),
       ),
     );
-    const error = yield* gateway.search(input).pipe(Effect.flip);
+    const error = yield* gateway
+      .search(input)
+      .pipe(Effect.provideService(GovernedClientTransport, gateway.nativeClientForCatalog(input.catalog)), Effect.flip);
     expect(Schema.is(ShellProviderUnavailableError)(error)).toBe(true);
   }),
 );
@@ -328,7 +378,11 @@ it.effect('bounds the whole owner response body and cancels it even when a late 
         ),
       ),
     );
-    const fiber = yield* Effect.forkChild(gateway.search(input));
+    const fiber = yield* Effect.forkChild(
+      gateway
+        .search(input)
+        .pipe(Effect.provideService(GovernedClientTransport, gateway.nativeClientForCatalog(input.catalog))),
+    );
     yield* Deferred.await(entered);
     yield* TestClock.adjust('29 seconds');
     expect(cancelled).toBe(false);

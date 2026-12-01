@@ -25,9 +25,11 @@ import { createPartyRegistryHttpClient } from './party-registry-http-client.ts';
 import type { PartyRegistryHttpClientOptions } from './party-registry-http-client.ts';
 import { executePartyRelationshipDetail } from './party-relationship-detail-client.ts';
 
-// Public response and problem schemas travel with the generated client aggregate. Consumers must
+// Public request, response and problem schemas travel with the generated client aggregate. Consumers must
 // use this published client subpath; the owner API barrel remains private to the deployment.
 export {
+  CounterpartiesProviderRequestSchema,
+  CounterpartiesProviderResponseSchema,
   CounterpartyReadResponseSchema,
   CounterpartyReadUnavailableProblemSchema,
   GuestPartyResolutionAuthenticationProblemSchema,
@@ -49,6 +51,8 @@ export {
   PartyContactPointDetailResponseSchema,
   PartyContactPointDetailUnavailableProblemSchema,
   PartyDetailResponseSchema,
+  PartiesProviderRequestSchema,
+  PartiesProviderResponseSchema,
 } from '../../shared/api.ts';
 export type { PartyDetailResponse } from '../../shared/api.ts';
 

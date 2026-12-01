@@ -1,5 +1,6 @@
 import { makeEffectBffClientOptions, makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import type { EffectBffClientOptionsConfig } from '@app/shared-contracts/client-runtime';
+import { GovernedClientTransport } from '@app/shared-contracts/client-transport';
 import {
   Effect,
   HttpApi,
@@ -11,7 +12,8 @@ import {
 } from '@modern-js/bff-effect/effect-client';
 import { Predicate, Redacted, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { FetchHttpClient } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
+import type { HttpClientRequest } from 'effect/http';
 
 const RepresentativeConflictSchema = Schema.TaggedStruct('RepresentativeConflict', {
   detail: Schema.String,
@@ -45,6 +47,16 @@ const representativeClientEffect = representativeClient({
 type RepresentativeClient = Effect.Success<typeof representativeClientEffect>;
 // `read` is generic over its response mode, so derive the default decoded-only call rather than its widest instantiation.
 const readRepresentative = (client: RepresentativeClient) => client.representative.read({});
+const readGovernedRepresentative = (credential: Redacted.Redacted, correlation: string, revision: string) =>
+  makeGovernedEffectBffClient(
+    {
+      api: RepresentativeApi,
+      credential,
+      defaultApiPrefix: 'https://owner.example/representative-api',
+      requestCorrelation: correlation,
+    },
+    { compositionRevision: revision },
+  ).pipe(Effect.flatMap((client) => client.representative.read({})));
 type RepresentativeReadEffect = ReturnType<typeof readRepresentative>;
 type RepresentativeReadSuccess = Effect.Success<RepresentativeReadEffect>;
 type RepresentativeReadError = Effect.Error<RepresentativeReadEffect>;
@@ -300,4 +312,77 @@ it.effect('governed clients send the Idempotency-Key as a transport header only 
       ).toEqual([false, false]);
     }
   }),
+);
+
+it.effect(
+  'uses only explicitly scoped native transports while preserving generated headers and the default Fetch path',
+  () =>
+    Effect.gen(function* governedNativeTransportScopes() {
+      const firstRequests: HttpClientRequest.HttpClientRequest[] = [];
+      const secondRequests: HttpClientRequest.HttpClientRequest[] = [];
+      const firstTransport = HttpClient.make((request) => {
+        firstRequests.push(request);
+        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ value: 'first-native' })));
+      });
+      const secondTransport = HttpClient.make((request) => {
+        secondRequests.push(request);
+        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ value: 'second-native' })));
+      });
+      let accidentalFetchCalls = 0;
+      const forbiddenFetch: typeof fetch = () => {
+        accidentalFetchCalls += 1;
+        return Promise.reject(new Error('Generated invocation escaped its explicit native transport'));
+      };
+      const results = yield* Effect.all(
+        [
+          readGovernedRepresentative(Redacted.make('Bearer first'), 'first-correlation', 'a'.repeat(64)).pipe(
+            Effect.provideService(GovernedClientTransport, firstTransport),
+          ),
+          readGovernedRepresentative(Redacted.make('Bearer second'), 'second-correlation', 'b'.repeat(64)).pipe(
+            Effect.provideService(GovernedClientTransport, secondTransport),
+          ),
+        ],
+        { concurrency: 'unbounded' },
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, forbiddenFetch));
+
+      expect(results).toEqual([{ value: 'first-native' }, { value: 'second-native' }]);
+      expect(accidentalFetchCalls).toBe(0);
+      expect(firstRequests).toHaveLength(1);
+      expect(secondRequests).toHaveLength(1);
+      const first = yield* Effect.fromNullishOr(firstRequests[0]);
+      const second = yield* Effect.fromNullishOr(secondRequests[0]);
+      for (const request of [first, second]) {
+        expect(request.url).toBe('https://owner.example/representative-api/read');
+        expect(request.headers['traceparent']).toBeUndefined();
+      }
+      expect(first.headers['authorization']).toBe('Bearer first');
+      expect(first.headers['x-correlation-id']).toBe('first-correlation');
+      expect(first.headers['x-ontos-composition-revision']).toBe('a'.repeat(64));
+      expect(second.headers['authorization']).toBe('Bearer second');
+      expect(second.headers['x-correlation-id']).toBe('second-correlation');
+      expect(second.headers['x-ontos-composition-revision']).toBe('b'.repeat(64));
+
+      const defaultRequests: Request[] = [];
+      const defaultFetch: typeof fetch = (input, init) => {
+        defaultRequests.push(new Request(input, init));
+        return Promise.resolve(Response.json({ value: 'ordinary-fetch' }));
+      };
+      const ordinary = yield* readGovernedRepresentative(
+        Redacted.make('Bearer ordinary'),
+        'ordinary-correlation',
+        'c'.repeat(64),
+      ).pipe(
+        // An ambient HttpClient is not permission to override a generated transport.
+        Effect.provideService(HttpClient.HttpClient, firstTransport),
+        Effect.provideService(FetchHttpClient.Fetch, defaultFetch),
+      );
+      expect(ordinary).toEqual({ value: 'ordinary-fetch' });
+      expect(defaultRequests).toHaveLength(1);
+      expect(firstRequests).toHaveLength(1);
+      expect(secondRequests).toHaveLength(1);
+      const ordinaryRequest = yield* Effect.fromNullishOr(defaultRequests[0]);
+      expect(ordinaryRequest.headers.get('authorization')).toBe('Bearer ordinary');
+      expect(ordinaryRequest.headers.get('x-correlation-id')).toBe('ordinary-correlation');
+      expect(ordinaryRequest.headers.get('x-ontos-composition-revision')).toBe('c'.repeat(64));
+    }),
 );

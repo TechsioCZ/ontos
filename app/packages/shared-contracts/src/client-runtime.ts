@@ -2,6 +2,7 @@ import { Effect, Schema, makeEffectHttpApiClient } from '@modern-js/bff-effect/e
 import type { EffectHttpApiClientOptions, HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { Redacted, Option } from 'effect';
 import { Headers as HttpHeaders, HttpClient } from 'effect/http';
+import { GovernedClientTransport } from './client-transport.ts';
 
 const EffectBffOperationContextSchema = Schema.Struct({
   method: Schema.String,
@@ -39,6 +40,21 @@ const encodeOperationContext = Schema.encodeResult(Schema.fromJsonString(EffectB
 const withCallerTraceContext = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
   client.pipe(
     HttpClient.transform((effect) => Effect.provideService(effect, HttpClient.TracerPropagationEnabled, false)),
+  );
+
+// The framework installs Fetch internally. Replace only dispatch, retaining its owner headers and
+// policy preprocessing rather than substituting an unrelated client for the fully prepared one.
+const withGovernedTransport = (
+  policyClient: HttpClient.HttpClient,
+  transport: Option.Option<HttpClient.HttpClient>,
+): HttpClient.HttpClient =>
+  withCallerTraceContext(
+    Option.isNone(transport)
+      ? policyClient
+      : HttpClient.makeWith(
+          (request) => request.pipe(Effect.flatMap((preparedRequest) => transport.value.execute(preparedRequest))),
+          policyClient.preprocess,
+        ),
   );
 
 /**
@@ -153,7 +169,16 @@ export const makeGovernedEffectBffClient = <ApiId extends string, Groups extends
         },
       }),
     ),
-    // eslint-disable-next-line effect-native/no-per-operation-http-api-client -- #358 explicitly requires lazy uncached client construction so request metadata and credentials cannot survive across operations. expires: 2026-12-31.
-    Effect.flatMap((clientOptions) => makeEffectHttpApiClient(api, clientOptions)),
+    Effect.flatMap((clientOptions) =>
+      Effect.serviceOption(GovernedClientTransport).pipe(
+        Effect.flatMap((transport) =>
+          // eslint-disable-next-line effect-native/no-per-operation-http-api-client -- #358 explicitly requires lazy uncached client construction so request metadata and credentials cannot survive across operations. expires: 2026-12-31.
+          makeEffectHttpApiClient(api, {
+            ...clientOptions,
+            transformClient: (policyClient) => withGovernedTransport(policyClient, transport),
+          }),
+        ),
+      ),
+    ),
   );
 };
