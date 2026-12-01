@@ -7742,6 +7742,12 @@
       "description": "Party Registry-owned schema-only Counterparty ResourceRef value kernel."
     },
     {
+      "id": "availability-contracts",
+      "package": "@app/availability-contracts",
+      "path": "packages/availability-contracts",
+      "description": "Availability-owned current availability read contract and generated client."
+    },
+    {
       "id": "assortment-storefront-contracts",
       "package": "@app/assortment-storefront-contracts",
       "path": "packages/assortment-storefront-contracts",

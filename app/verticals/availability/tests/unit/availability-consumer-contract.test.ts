@@ -15,7 +15,7 @@ import {
   CurrentAvailabilityPolicyConflictProblemSchema,
   CurrentAvailabilityPolicyProblemSchema,
   CurrentAvailabilityUnavailableProblemSchema,
-} from '../../shared/apis/current-availability.ts';
+} from '@app/availability-contracts/current-availability';
 import { availabilityCurrentnessService } from '../../src/services/availability-currentness.service.ts';
 import {
   ModuleStateDeniedError,
@@ -40,7 +40,9 @@ import {
   AvailabilityConsumerOwnerUnavailableLive,
   availabilityConsumerCurrentnessLive,
 } from '../../src/services/availability-consumer-contract.service.ts';
-import { executeCurrentAvailabilityWithAuthorization } from '../../src/api/current-availability-client.ts';
+import { executeCurrentAvailabilityWithAuthorization } from '@app/availability-contracts/current-availability/client';
+import { availabilityEvidenceOwnersUnavailableLive } from '../../shared/domain/availability-evidence-owners.ts';
+import { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
 import { makeCurrentnessInput } from '../support/availability-currentness.ts';
 
 const currentAvailabilityProblems = makeGovernedReadProblems({
@@ -550,13 +552,14 @@ describe('Availability governed server seam', () => {
             HttpServerRequest.HttpServerRequest,
             HttpServerRequest.fromWeb(new Request('https://availability.example/reads/current-availability')),
           ),
-          Effect.provideService(AvailabilityConsumerOwner, {
-            ...owner,
+          Effect.provideService(AvailabilityPurchasingContextOwner, {
+            attest: () => Effect.die('No attestation is reached'),
             resolve: () => {
               ownerResolutionCalls += 1;
-              return owner.resolve(request, scope);
+              return Effect.die('No context is resolved');
             },
           }),
+          Effect.provide(availabilityEvidenceOwnersUnavailableLive, { local: true }),
           Effect.result,
         );
         expect(Result.isFailure(result)).toBe(true);
@@ -590,6 +593,7 @@ describe('Availability governed server seam', () => {
           HttpServerRequest.HttpServerRequest,
           HttpServerRequest.fromWeb(new Request('https://availability.example/reads/current-availability')),
         ),
+        Effect.provide(availabilityEvidenceOwnersUnavailableLive),
         Effect.result,
       );
       expect(Result.isFailure(result)).toBe(true);
@@ -623,7 +627,9 @@ it.effect('real HTTP codec failures produce declared sanitized Problem Details d
       },
     };
     const unusedRuntime = Layer.succeed(ReadRuntime, unusedRuntimeService);
-    const requestContext = Context.make(ReadRuntime, unusedRuntimeService);
+    const requestContext = Context.make(ReadRuntime, unusedRuntimeService).pipe(
+      Context.merge(yield* Layer.build(availabilityEvidenceOwnersUnavailableLive)),
+    );
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
         HttpRouter.toWebHandler(
@@ -631,6 +637,7 @@ it.effect('real HTTP codec failures produce declared sanitized Problem Details d
             Layer.provide(handlers),
             Layer.provideMerge(RequestSchemaProblemLive),
             Layer.provide(unusedRuntime),
+            Layer.provide(availabilityEvidenceOwnersUnavailableLive),
             Layer.provide(HttpServer.layerServices),
           ),
           { disableLogger: true },

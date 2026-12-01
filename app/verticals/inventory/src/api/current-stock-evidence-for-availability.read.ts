@@ -47,6 +47,12 @@ const currentStockEvidenceForAvailabilityEntrypoint = defineTenantModuleEntrypoi
 
 export const currentStockEvidenceForAvailabilityRead = defineRead(
   {
+    accessActor: {
+      callers: ['availability'],
+      reason: 'Availability reads stock evidence of each candidate Stock Position and discloses only its own decision',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.inventory.stock-position.read-availability-evidence',
       kind: 'read',

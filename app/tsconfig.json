@@ -77,6 +77,9 @@
       "path": "./verticals/projects"
     },
     {
+      "path": "packages/availability-contracts"
+    },
+    {
       "path": "packages/assortment-storefront-contracts"
     },
     {

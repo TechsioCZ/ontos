@@ -1,3 +1,4 @@
+import type { AvailabilityUseBoundarySchema } from '@app/availability-contracts/current-availability-values';
 import { CatalogSelectionWithQuantitySchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import {
@@ -71,11 +72,7 @@ export const AvailabilitySubjectSchema = Schema.Struct({
 );
 export type AvailabilitySubject = typeof AvailabilitySubjectSchema.Type;
 
-/** Requested use remains explicit; no recent evaluation is implicitly authority for a later use. */
-export const AvailabilityUseBoundarySchema = Schema.Struct({
-  kind: Schema.Literals(['INFORMATIONAL', 'CHECKOUT_SUBMISSION', 'ORDER_COMMITMENT']),
-  requiredAt: PricingPurchaseContextVerificationRequestSchema.fields.operationTime,
-});
+export { AvailabilityUseBoundarySchema } from '@app/availability-contracts/current-availability-values';
 export type AvailabilityUseBoundary = typeof AvailabilityUseBoundarySchema.Type;
 
 /** Exact equality binds a verifier proof to its complete retained evidence snapshot. */

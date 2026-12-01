@@ -4,10 +4,7 @@
   "private": true,
   "exports": {
     "./api": "./shared/api.ts",
-    "./api/client": "./src/api/availability-client.ts",
-    "./domain/availability-consumer-contract": "./shared/domain/availability-consumer-contract.ts",
-    "./api/current-availability-client": "./src/api/current-availability-client.ts",
-    "./api/current-availability": "./shared/apis/current-availability.ts"
+    "./api/client": "./src/api/availability-client.ts"
   },
   "scripts": {
     "dev": "node ../../scripts/prepare-dev-module-contract.mts availability && modern dev",
@@ -18,9 +15,14 @@
     "cloudflare:proof": "ultramodern-create ultramodern cloudflare-proof --app availability",
     "serve": "modern serve",
     "typecheck": "ultramodern-create ultramodern typecheck --project tsconfig.json",
-    "test:unit": "rstest --project unit"
+    "test:unit": "rstest --project unit",
+    "db:check": "drizzle-kit check --config drizzle.config.ts",
+    "db:generate": "drizzle-kit generate --config drizzle.config.ts",
+    "db:migrate": "drizzle-kit migrate --config drizzle.config.ts",
+    "db:verify": "node scripts/verify-db-schema.mts"
   },
   "dependencies": {
+    "@app/availability-contracts": "workspace:*",
     "@app/catalog-selection-contracts": "workspace:*",
     "@app/commerce-customer-context": "workspace:*",
     "@app/core-runtime": "workspace:*",
@@ -28,6 +30,7 @@
     "@app/inventory": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
+    "@effect/sql-pg": "4.1.4",
     "@modern-js/backend-federation-contracts": "catalog:ultramodern",
     "@modern-js/bff-effect": "catalog:ultramodern",
     "@modern-js/federation-runtime": "catalog:ultramodern",
@@ -35,7 +38,9 @@
     "@modern-js/plugin-bff-extensions": "catalog:ultramodern",
     "@module-federation/modern-js-v3": "npm:@bleedingdev/mf-modern-js-v3@2.9.6",
     "@module-federation/runtime": "npm:@bleedingdev/mf-runtime@2.9.5",
-    "effect": "4.1.4"
+    "drizzle-orm": "1.0.0-rc.5-ab785fc",
+    "effect": "4.1.4",
+    "pg": "8.22.0"
   },
   "devDependencies": {
     "@modern-js/app-tools": "catalog:ultramodern",
@@ -47,7 +52,9 @@
     "wrangler": "4.137.0",
     "effect-rstest": "1.0.0",
     "@rstest/core": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz",
-    "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz"
+    "rsbuild-plugin-dts": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rsbuild-plugin-dts-1.0.7.tgz",
+    "@types/pg": "8.20.0",
+    "drizzle-kit": "1.0.0-rc.5-ab785fc"
   },
   "modernjs": {
     "preset": "presetUltramodern",

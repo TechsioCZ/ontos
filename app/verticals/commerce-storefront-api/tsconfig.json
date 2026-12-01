@@ -23,6 +23,7 @@
     "*.config.ts"
   ],
   "references": [
+    { "path": "../../packages/availability-contracts" },
     {
       "path": "../../packages/assortment-storefront-contracts"
     },

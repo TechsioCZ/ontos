@@ -1,0 +1,274 @@
+import { ReadHandlerUnavailable } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
+import { DateTime, Effect, Match, Option, Schema } from 'effect';
+
+import type { AvailabilityConsumerRequest } from '../../shared/domain/availability-consumer-contract.ts';
+import type {
+  AvailabilityConsumerOwner,
+  AvailabilityConsumerResolvedRequest,
+} from '../../shared/domain/availability-consumer-owner-port.ts';
+import type { AvailabilityMaterialEvidence } from '../../shared/domain/availability-currentness.ts';
+import type { AvailabilityOwnerVerificationRequest } from '../../shared/domain/availability-currentness-owner-port.ts';
+import { AvailabilityOwnerQualificationSchema } from '../../shared/domain/availability-decision.ts';
+import type { AvailabilityEvaluationInput } from '../../shared/domain/availability-decision.ts';
+import { AvailabilityAssortmentOwner } from '../../shared/domain/availability-assortment-owner.ts';
+import { AvailabilityCatalogOwner } from '../../shared/domain/availability-catalog-owner.ts';
+import type { AvailabilityAttestationRequest } from '../../shared/domain/availability-owner-attestation.ts';
+import { AvailabilityPurchasingContextOwner } from '../../shared/domain/availability-purchasing-context-owner.ts';
+import { AvailabilityOwnerEvidenceUnavailable } from '../../shared/domain/availability-owner-ports.ts';
+import { AvailabilityStockInputSchema } from '../../shared/domain/availability-source-authority.ts';
+import { AvailabilitySubjectSchema } from '../../shared/domain/availability-subject.ts';
+import type { AvailabilitySubject, AvailabilityUseBoundary } from '../../shared/domain/availability-subject.ts';
+import { qualifyAvailabilityPositions } from '../domain/availability-reusable-quantity.ts';
+import { availabilityInventoryEvidenceService } from './availability-inventory-evidence.service.ts';
+import type {
+  AvailabilityInventoryReads,
+  AvailabilityInventorySnapshot,
+  AvailabilityPreviousCompleteness,
+} from './availability-inventory-evidence.service.ts';
+
+type ConsumerOwner = typeof AvailabilityConsumerOwner.Service;
+
+/** What is specific to one governed execution. */
+export interface AvailabilityOwnerExecution {
+  /** The Inventory Customer Configuration of the trusted Tenant, from deployment settings. */
+  readonly customerConfigurationId: Option.Option<string>;
+  readonly inventory: AvailabilityInventoryReads;
+  readonly scope: OperationalScope;
+}
+
+const unresolved = (reason: string, cause?: unknown) => {
+  const failure = new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason });
+  if (cause !== undefined) {
+    Object.defineProperty(failure, 'cause', { configurable: true, value: cause });
+  }
+  return failure;
+};
+
+const sameStockInput = Schema.toEquivalence(AvailabilityStockInputSchema);
+const sameAuthority = Schema.toEquivalence(AvailabilityOwnerQualificationSchema.fields.selectedBackendAuthority);
+const invalid = (reason: string) => ({ _tag: 'INVALID' as const, reason });
+const samePositions = Schema.toEquivalence(AvailabilityOwnerQualificationSchema.fields.positions);
+
+const stockInputOf = (snapshot: AvailabilityInventorySnapshot): AvailabilityEvaluationInput['stockInput'] => ({
+  authorityPath: 'INVENTORY_PUBLIC_BOUNDARY',
+  fallbackApplied: false,
+  positions: snapshot.positions.map(({ evidence }) => evidence),
+  selectedBackendConfiguration: snapshot.configuration,
+});
+
+const setProofOf = ({ set }: AvailabilityInventorySnapshot): AvailabilityEvaluationInput['ownerQualification']['set'] =>
+  set === undefined
+    ? { _tag: 'UNPROVEN' }
+    : { _tag: 'COMPLETE', evidence: set.completeness, predicateRef: set.completeness.scope.predicateRef };
+
+const evaluationInput = (
+  snapshot: AvailabilityInventorySnapshot,
+  subject: AvailabilitySubject,
+  useBoundary: AvailabilityUseBoundary,
+): AvailabilityEvaluationInput => {
+  const stockInput = stockInputOf(snapshot);
+  return {
+    ownerQualification: {
+      currentness: 'CURRENT',
+      positions: qualifyAvailabilityPositions(snapshot.positions, subject.quantity.amount),
+      selectedBackendAuthority: { _tag: 'PROVEN', configuration: snapshot.configuration },
+      set: setProofOf(snapshot),
+      stockInput,
+      subject,
+      useBoundary,
+    },
+    // The currentness service resolves the Launch policy again before it asks for verification.
+    policy: {
+      kind: 'LAUNCH_EXACT_QUANTITY',
+      owner: 'AVAILABILITY',
+      revisionRef: 'LAUNCH_EXACT_QUANTITY_V1',
+      subject,
+      useBoundary,
+    },
+    stockInput,
+    subject,
+    useBoundary,
+  };
+};
+
+const inventoryEvidence = (
+  snapshot: AvailabilityInventorySnapshot,
+  completeness: AvailabilityPreviousCompleteness,
+  useBoundary: AvailabilityUseBoundary,
+): AvailabilityMaterialEvidence => {
+  const { configuration, positions } = snapshot;
+  const observedAt = DateTime.formatIso(completeness.observedAt);
+  const evidence = {
+    businessAt: observedAt,
+    contractRef: 'commerce.inventory.api.current-relevant-stock-position-set@1',
+    evidenceRef: completeness.ownerRevision,
+    invalidationConditions: [
+      'SELECTED_INVENTORY_BACKEND_CHANGED',
+      'STOCK_POSITION_SET_CHANGED',
+      'STOCK_EVIDENCE_CHANGED',
+      'STOCK_SHARING_ELIGIBILITY_CHANGED',
+    ],
+    observedAt,
+    owner: 'INVENTORY' as const,
+    sourceRevisionRefs: [
+      completeness.ownerRevision,
+      `inventory-backend-configuration:${configuration.configurationId}:${configuration.revision}`,
+      ...positions.map(
+        ({ evidence: { position } }) => `stock-position:${position.ref.resourceId}:${position.revision}`,
+      ),
+    ],
+    validFrom: useBoundary.requiredAt,
+  };
+  const boundary = completeness.nextApplicabilityBoundary;
+  return boundary === undefined ? evidence : { ...evidence, validUntil: DateTime.formatIso(boundary) };
+};
+
+const policyEvidence = (
+  { policy }: AvailabilityEvaluationInput,
+  { requiredAt }: AvailabilityUseBoundary,
+): AvailabilityMaterialEvidence => ({
+  businessAt: requiredAt,
+  contractRef: 'commerce.availability.launch-promise-policy@1',
+  evidenceRef: policy.revisionRef,
+  invalidationConditions: ['LAUNCH_PROMISE_POLICY_CHANGED'],
+  observedAt: requiredAt,
+  owner: 'AVAILABILITY_POLICY',
+  sourceRevisionRefs: [policy.revisionRef],
+  validFrom: requiredAt,
+});
+
+/**
+ * The consumer owner of one governed execution: the trusted scope, the published owner reads and nothing retained.
+ * Every use reads Current facts again, so an earlier result never authorizes a later one.
+ */
+export const availabilityConsumerOwnerService = Effect.fn('availabilityConsumerOwnerService')(function* build({
+  customerConfigurationId,
+  inventory,
+  scope,
+}: AvailabilityOwnerExecution) {
+  const assortment = yield* AvailabilityAssortmentOwner;
+  const catalog = yield* AvailabilityCatalogOwner;
+  const context = yield* AvailabilityPurchasingContextOwner;
+
+  const collect = Effect.fn('AvailabilityConsumerOwner.collect')(function* collect(
+    subject: AvailabilitySubject,
+    previousCompleteness?: AvailabilityPreviousCompleteness,
+  ) {
+    if (Option.isNone(customerConfigurationId)) {
+      return yield* new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' });
+    }
+    const exactSelectionMeaning = yield* catalog.resolveStockMeaning({ scope, subject });
+    const question = {
+      customerConfigurationId: customerConfigurationId.value,
+      demandOccurrenceId: `availability:${scope.correlationId}`.slice(0, 300),
+      exactSelectionMeaning,
+      subject,
+    };
+    return yield* availabilityInventoryEvidenceService(
+      inventory,
+      previousCompleteness === undefined ? question : { ...question, previousCompleteness },
+    );
+  });
+
+  const resolve = Effect.fn('AvailabilityConsumerOwner.resolve')(function* resolve(
+    input: AvailabilityConsumerRequest,
+  ): Effect.fn.Return<AvailabilityConsumerResolvedRequest, ReadHandlerUnavailable> {
+    if (input.previousResultRef !== undefined) {
+      return yield* unresolved('Availability retains no earlier result; ask for a new decision');
+    }
+    if (input.selection.productRef.tenantId !== scope.tenantId || input.quantity.unitRef.tenantId !== scope.tenantId) {
+      return yield* unresolved('The requested Selection is outside the trusted Tenant');
+    }
+    const purchasingContext = yield* context
+      .resolve({ contextResolutionRef: input.contextResolutionRef, scope })
+      .pipe(Effect.mapError((cause) => unresolved('The Commerce Purchasing Context cannot be verified', cause)));
+    const storefront = purchasingContext.dimensions?.storefrontRef;
+    if (scope.trustedStorefrontId !== undefined && storefront !== scope.trustedStorefrontId) {
+      return yield* unresolved('The Commerce Purchasing Context belongs to another storefront');
+    }
+    const subject = yield* Schema.decodeUnknownEffect(Schema.toType(AvailabilitySubjectSchema))({
+      purchasingContext,
+      quantity: input.quantity,
+      selection: input.selection,
+    }).pipe(Effect.mapError((cause) => unresolved('The exact purchase subject cannot be established', cause)));
+    const requiredAt = purchasingContext.contextVerification.request.operationTime;
+    return {
+      evaluatedAt: requiredAt,
+      representedInBundle: input.representedInBundle,
+      subject,
+      useBoundary: { kind: input.requestedUse, requiredAt },
+    };
+  });
+
+  /** Inventory revalidates the retained completeness proof, and every fact it covered is read again. */
+  const verifyInventory = Effect.fn('AvailabilityConsumerOwner.verifyInventory')(function* verifyInventory(
+    { evidence, subject, useBoundary }: AvailabilityOwnerVerificationRequest,
+    completeness: AvailabilityPreviousCompleteness,
+    attested: readonly AvailabilityMaterialEvidence[],
+  ) {
+    const snapshot = yield* collect(subject, completeness);
+    if (snapshot.set?.previousProof !== 'CURRENT') {
+      return invalid('STOCK_POSITION_SET_CHANGED');
+    }
+    const current = evaluationInput(snapshot, subject, useBoundary);
+    if (
+      !sameStockInput(current.stockInput, evidence.stockInput) ||
+      !samePositions(current.ownerQualification.positions, evidence.ownerQualification.positions) ||
+      !sameAuthority(
+        current.ownerQualification.selectedBackendAuthority,
+        evidence.ownerQualification.selectedBackendAuthority,
+      )
+    ) {
+      return invalid('STOCK_EVIDENCE_CHANGED');
+    }
+    return {
+      _tag: 'VALID' as const,
+      coherence: 'OWNER_VERIFIED_COHERENT' as const,
+      evidence,
+      materialEvidence: [
+        ...attested,
+        inventoryEvidence(snapshot, snapshot.set.completeness, useBoundary),
+        policyEvidence(evidence, useBoundary),
+      ],
+      subject,
+      useBoundary,
+    };
+  });
+
+  const verifyComplete = Effect.fn('AvailabilityConsumerOwner.verifyComplete')(function* verifyComplete(
+    input: AvailabilityOwnerVerificationRequest,
+    completeness: AvailabilityPreviousCompleteness,
+  ) {
+    const question: AvailabilityAttestationRequest = { scope, subject: input.subject, useBoundary: input.useBoundary };
+    const attestations = yield* Effect.all(
+      [context.attest(question), catalog.attest(question), assortment.attest(question)] as const,
+      { concurrency: 3 },
+    );
+    const attested: AvailabilityMaterialEvidence[] = [];
+    const refusals: string[] = [];
+    for (const attestation of attestations) {
+      Match.value(attestation).pipe(
+        Match.tag('CURRENT', ({ materialEvidence }) => attested.push(materialEvidence)),
+        Match.tag('NOT_CURRENT', ({ reason }) => refusals.push(reason)),
+        Match.exhaustive,
+      );
+    }
+    const [refusal] = refusals;
+    return refusal === undefined ? yield* verifyInventory(input, completeness, attested) : invalid(refusal);
+  });
+
+  const verify = (input: AvailabilityOwnerVerificationRequest) =>
+    Match.value(input.evidence.ownerQualification.set).pipe(
+      Match.tag('COMPLETE', ({ evidence }) => verifyComplete(input, evidence)),
+      Match.tag('UNPROVEN', () => Effect.succeed({ _tag: 'UNPROVEN' as const, reason: 'STOCK_POSITION_SET_UNPROVEN' })),
+      Match.exhaustive,
+    );
+
+  return {
+    readCurrent: ({ subject, useBoundary }) =>
+      collect(subject).pipe(Effect.map((snapshot) => evaluationInput(snapshot, subject, useBoundary))),
+    resolve,
+    verify,
+  } satisfies ConsumerOwner;
+});

@@ -714,6 +714,31 @@ importers:
         specifier: 1.0.0
         version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4))(effect@4.1.4)
 
+  packages/availability-contracts:
+    dependencies:
+      '@app/catalog-selection-contracts':
+        specifier: workspace:*
+        version: link:../catalog-selection-contracts
+      '@app/core-runtime':
+        specifier: workspace:*
+        version: link:../core-runtime
+      '@app/shared-contracts':
+        specifier: workspace:*
+        version: link:../shared-contracts
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@rstest/core':
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4)
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.6
+      effect-rstest:
+        specifier: 1.0.0
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4))(effect@4.1.4)
+
   packages/better-auth-effect-drizzle:
     dependencies:
       better-auth:
@@ -1381,6 +1406,9 @@ importers:
 
   verticals/availability:
     dependencies:
+      '@app/availability-contracts':
+        specifier: workspace:*
+        version: link:../../packages/availability-contracts
       '@app/catalog-selection-contracts':
         specifier: workspace:*
         version: link:../../packages/catalog-selection-contracts
@@ -1402,6 +1430,9 @@ importers:
       '@effect/opentelemetry':
         specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz(@opentelemetry/api-logs@0.223.0)(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.1(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.1.4)
+      '@effect/sql-pg':
+        specifier: 4.1.4
+        version: 4.1.4(effect@4.1.4)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.11.3-ultramodern.17'
@@ -1423,9 +1454,15 @@ importers:
       '@module-federation/runtime':
         specifier: npm:@bleedingdev/mf-runtime@2.9.5
         version: '@bleedingdev/mf-runtime@2.9.5'
+      drizzle-orm:
+        specifier: 1.0.0-rc.5-ab785fc
+        version: 1.0.0-rc.5-ab785fc(patch_hash=bbddba81996ca4b2cc7b90ce3f34474c3a59b03d0e8d340a0f593a38af34f54a)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.1.4(effect@4.1.4))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.4.0)(effect@4.1.4)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.1.4
         version: 4.1.4
+      pg:
+        specifier: 8.22.0
+        version: 8.22.0
     devDependencies:
       '@modern-js/app-tools':
         specifier: catalog:ultramodern
@@ -1445,6 +1482,12 @@ importers:
       '@types/node':
         specifier: ^26.4.1
         version: 26.6.4
+      '@types/pg':
+        specifier: 8.20.0
+        version: 8.20.0
+      drizzle-kit:
+        specifier: 1.0.0-rc.5-ab785fc
+        version: 1.0.0-rc.5-ab785fc
       effect-rstest:
         specifier: 1.0.0
         version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4))(effect@4.1.4)
@@ -2110,6 +2153,9 @@ importers:
       '@app/assortment-storefront-contracts':
         specifier: workspace:*
         version: link:../../packages/assortment-storefront-contracts
+      '@app/availability-contracts':
+        specifier: workspace:*
+        version: link:../../packages/availability-contracts
       '@app/catalog-customer-product-contracts':
         specifier: workspace:*
         version: link:../../packages/catalog-customer-product-contracts

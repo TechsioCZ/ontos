@@ -4,15 +4,30 @@ import {
   makeProblemDetailsSchema,
   makeRetryableProblemDetailsSchema,
 } from '@app/shared-contracts/problem-details';
+import { moduleOperation } from '@app/core-runtime/sdk';
 import {
   AvailabilityConsumerRequestSchema,
   AvailabilityConsumerResponseSchema,
-} from '../domain/availability-consumer-contract.ts';
+} from '../domain/current-availability.ts';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 export const CurrentAvailabilityRequestSchema = AvailabilityConsumerRequestSchema;
 export type CurrentAvailabilityRequest = typeof CurrentAvailabilityRequestSchema.Type;
 export const CurrentAvailabilityResponseSchema = AvailabilityConsumerResponseSchema;
+export type CurrentAvailabilityResponse = typeof CurrentAvailabilityResponseSchema.Type;
+
+/** The typed operation reference a consumer passes to the Core SDK's `call`. */
+export const currentAvailabilityOperation = moduleOperation({
+  kind: 'read',
+  path: '/reads/current-availability',
+  provider: {
+    entrypointKey: 'commerce.availability.api.current-availability',
+    moduleId: 'commerce.availability',
+    schemaVersion: '1',
+  },
+  request: CurrentAvailabilityRequestSchema,
+  response: CurrentAvailabilityResponseSchema,
+});
 
 export const CurrentAvailabilityAuthenticationProblemSchema = makeProblemDetailsSchema(
   'CurrentAvailabilityAuthenticationProblem',

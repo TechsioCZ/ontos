@@ -25,6 +25,12 @@ const inventoryBackendConfigurationCurrentEntrypoint = defineTenantModuleEntrypo
 
 export const inventoryBackendConfigurationCurrentRead = defineRead(
   {
+    accessActor: {
+      callers: ['availability'],
+      reason: 'Availability reads the selected Inventory Backend for the subject it decides availability for',
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
+    },
     accessDeclaration: {
       key: 'commerce.inventory.backend-configuration.read',
       kind: 'read',

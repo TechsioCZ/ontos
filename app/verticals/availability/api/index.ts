@@ -1,21 +1,50 @@
+import { ModuleCallRouteLive } from '@app/shared-contracts/server/sdk-module-call-route';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
+import {
+  ContextAccessLive,
+  CorePersistenceLive,
+  DatabaseConfigLive,
+  makeReadRuntimeLive,
+  TenantModuleStateServiceLive,
+} from '@app/core-runtime';
+import type { GatewayAssertionRedemptionService, ReadRuntime } from '@app/core-runtime';
+import {
+  AccessDecisionLive,
+  AccessEnforcementPortsLive,
+  ModuleEntrypointGatewayLive,
+  ModuleStateGateLive,
+  OperationalScopeResolverLive,
+  TenantIntentLoaderLive,
+} from '@app/core-runtime/actions/runtime-wiring';
+import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
+import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
-import { Effect, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
+import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
+import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
+import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
+import { FetchHttpClient } from 'effect/http';
+import { Reactivity } from 'effect/reactivity';
 
+import { AvailabilityDatabaseLive, AvailabilityPgClientLive } from '../src/database/client.ts';
 import { availabilityApi, availabilityOperationContexts } from '../shared/api.ts';
 import type { OperationContext } from '../shared/api.ts';
-import { ultramodernApiMarker } from '../shared/ultramodern-build.ts';
-
-import { Layer as GovernedReadLayer, Logger, References, Tracer } from 'effect';
+import { availabilityEvidenceOwnersUnavailableLive } from '../shared/domain/availability-evidence-owners.ts';
+import type { AvailabilityAssortmentOwner } from '../shared/domain/availability-assortment-owner.ts';
+import type { AvailabilityCatalogOwner } from '../shared/domain/availability-catalog-owner.ts';
+import type { AvailabilityPurchasingContextOwner } from '../shared/domain/availability-purchasing-context-owner.ts';
+import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../shared/ultramodern-build.ts';
+import { availabilityRegistration } from '../vertical.registration.ts';
 
 // <generated-governed-http-handler-support-imports>
+import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
+import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
+import { currentAvailabilityReadApiLive } from './current-availability-read-server.ts';
 // </generated-governed-http-handler-imports>
 
-// Business read publication awaits the owner integration in #874. Preserved
-// contracts and owner services do not participate in the deployed foundation.
 const operationAttributes = (operationContext: OperationContext) => {
   const attributes = {
     'modernjs.operation.id': operationContext.operationId,
@@ -66,19 +95,96 @@ const availabilityReadinessLayer = HttpApiBuilder.group(availabilityApi, 'founda
   ),
 );
 
-const apiHandlersLive = GovernedReadLayer.mergeAll(
-  availabilityReadinessLayer,
-  // <generated-governed-http-handler-layers>
-  // </generated-governed-http-handler-layers>
+const tenantModuleStateServiceLive = TenantModuleStateServiceLive.pipe(Layer.provide(CorePersistenceLive));
+const moduleStateGateLive = ModuleStateGateLive.pipe(Layer.provide(tenantModuleStateServiceLive));
+const accessEnforcementLive = AccessDecisionLive.pipe(
+  Layer.provideMerge(AccessEnforcementPortsLive),
+  Layer.provide(TenantIntentLoaderLive),
+  Layer.provide(CorePersistenceLive),
+  Layer.provide(DatabaseConfigLive),
+  Layer.provide(nodeCryptoLayer),
 );
-export const makeAvailabilityApiRuntime = () =>
-  assembleEffectBffRuntime({
+const operationalScopeResolverLive = OperationalScopeResolverLive.pipe(
+  Layer.provide(Layer.mergeAll(CorePersistenceLive, ContextAccessLive, accessEnforcementLive)),
+);
+const moduleEntrypointGatewayLive = ModuleEntrypointGatewayLive.pipe(Layer.provide(moduleStateGateLive));
+const nativeCompositionSourceLive = ActiveApplicationCompositionSourceLive.pipe(
+  Layer.provide(
+    FetchHttpClient.layer.pipe(
+      Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
+    ),
+  ),
+);
+const activeApplicationCompositionLive = ActiveApplicationCompositionConfigLive.pipe(
+  Layer.provide(nativeCompositionSourceLive),
+);
+/** The module route's fetch client: no cache, no redirect, so the delegated credential reaches only the named provider. */
+const moduleCallHttpClientLive = FetchHttpClient.layer.pipe(
+  Layer.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
+);
+const productionReadRuntimeLive = makeReadRuntimeLive(ultramodernDeliveryUnit, availabilityRegistration).pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      CorePersistenceLive,
+      ContextAccessLive,
+      moduleEntrypointGatewayLive,
+      operationalScopeResolverLive,
+      accessEnforcementLive,
+    ),
+  ),
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, nodeCryptoLayer)),
+  Layer.provide(activeApplicationCompositionLive),
+  Layer.provide(ModuleCallRouteLive.pipe(Layer.provide(Layer.mergeAll(nodeCryptoLayer, moduleCallHttpClientLive)))),
+);
+const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
+  Layer.provide(AvailabilityDatabaseLive),
+  Layer.provide(AvailabilityPgClientLive),
+  Layer.provide(Layer.mergeAll(DatabaseConfigLive, Reactivity.layer)),
+);
+
+type AvailabilityEvidenceOwners =
+  | AvailabilityAssortmentOwner
+  | AvailabilityCatalogOwner
+  | AvailabilityPurchasingContextOwner;
+
+type AvailabilityApiRuntimeArguments = readonly [
+  readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof productionReadRuntimeLive>>,
+  gatewayAssertionRedemption: Layer.Layer<
+    GatewayAssertionRedemptionService,
+    Layer.Error<typeof productionGatewayAssertionRedemptionLive>
+  >,
+  evidenceOwners: Layer.Layer<AvailabilityEvidenceOwners>,
+];
+
+export const makeAvailabilityApiRuntime = (
+  ...args: AvailabilityApiRuntimeArguments
+): EffectBffDefinition<typeof availabilityApi> & EffectBffRuntime<typeof availabilityApi> => {
+  const [governedReadRuntimeLive, gatewayAssertionRedemption, evidenceOwners] = args;
+  const apiHandlersLive = Layer.mergeAll(
+    availabilityReadinessLayer,
+    // <generated-governed-http-handler-layers>
+    currentAvailabilityReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    // </generated-governed-http-handler-layers>
+  ).pipe(
+    Layer.provide(Layer.mergeAll(GovernedActionPrincipalVerifierLive, gatewayAssertionRedemption, evidenceOwners)),
+  );
+
+  return assembleEffectBffRuntime({
     api: availabilityApi,
     handlers: apiHandlersLive.pipe(
-      GovernedReadLayer.provide(GovernedReadLayer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive)),
-      GovernedReadLayer.orDie,
+      Layer.provide(Layer.mergeAll(runtimeObservabilityLive, RequestSchemaProblemLive, nativeCompositionSourceLive)),
+      Layer.orDie,
     ),
   });
-const apiRuntime = makeAvailabilityApiRuntime();
+};
+
+const apiRuntime = makeAvailabilityApiRuntime(
+  productionReadRuntimeLive,
+  productionGatewayAssertionRedemptionLive,
+  availabilityEvidenceOwnersUnavailableLive,
+);
 
 export default apiRuntime;
+
+/** The deployed Read runtime and redemption, for a composed proof that substitutes only the evidence owners. */
+export { productionGatewayAssertionRedemptionLive, productionReadRuntimeLive };

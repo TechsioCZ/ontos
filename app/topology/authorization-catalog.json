@@ -701,6 +701,15 @@
             "moduleKey": "commerce.availability",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         }
       ],
@@ -3490,7 +3499,10 @@
             "callers": [
               "pricing"
             ],
-            "subject": "identity"
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -4764,7 +4776,10 @@
             "callers": [
               "pricing"
             ],
-            "subject": "identity"
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -4795,9 +4810,13 @@
           "actor": {
             "callers": [
               "commerce-cart",
-              "commerce-customer-context"
+              "commerce-customer-context",
+              "commerce-storefront-api"
             ],
-            "subject": "identity"
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -8516,6 +8535,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.customer-purchasing-context.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "customer-profiles",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.customer-purchasing-context",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.customer-record-visibility.read",
             "kind": "read",
             "modes": [
@@ -9946,7 +9991,10 @@
             "callers": [
               "pricing"
             ],
-            "subject": "identity"
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -10201,6 +10249,41 @@
             "moduleKey": "commerce.customer-context",
             "role": "action",
             "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.customer-context.purchasing-context-resolution.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "purchasing-approval",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.purchasing-context-resolution",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "availability"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -11044,6 +11127,41 @@
               "commerce.customer-context.source-profile-proof"
             ]
           }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.customer-context.storefront-purchasing-context.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "commerce-policy",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.storefront-purchasing-context",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
         }
       ],
       "moduleId": "commerce.customer-context"
@@ -11074,6 +11192,15 @@
             "moduleKey": "commerce.inventory",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "availability"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -11210,6 +11337,15 @@
             "moduleKey": "commerce.inventory",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "availability"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -11948,6 +12084,15 @@
             "moduleKey": "commerce.inventory",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "availability"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -11974,6 +12119,15 @@
             "moduleKey": "commerce.inventory",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "availability"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -12112,6 +12266,15 @@
             "moduleKey": "commerce.inventory",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "availability"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         }
       ],
@@ -12552,7 +12715,10 @@
             "callers": [
               "pricing"
             ],
-            "subject": "identity"
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -13407,7 +13573,10 @@
             "callers": [
               "commerce-customer-context"
             ],
-            "subject": "identity"
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {
@@ -13488,6 +13657,15 @@
             "moduleKey": "commerce.pricing",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {

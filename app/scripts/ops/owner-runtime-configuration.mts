@@ -64,6 +64,7 @@ export const moduleCredentialVariable = (unitId: string): string =>
   `${GATEWAY_MODULE_API_KEY_VARIABLE}_${unitId.replaceAll('-', '_').toUpperCase()}`;
 
 const ASSORTMENT_UNIT = 'assortment';
+const AVAILABILITY_UNIT = 'availability';
 const CART_UNIT = 'commerce-cart';
 const CUSTOMER_CONTEXT_UNIT = 'commerce-customer-context';
 const ORDER_UNIT = 'commerce-order';
@@ -108,6 +109,16 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     moduleCredentialVariable: moduleCredentialVariable(ASSORTMENT_UNIT),
     operatorValues: [],
     unitId: ASSORTMENT_UNIT,
+  },
+  {
+    // Availability relays the verified requester to Inventory's published reads. The setting names the one
+    // Inventory Customer Configuration of each Tenant; a Tenant without it gets no stock conclusion.
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(AVAILABILITY_UNIT),
+    operatorValues: [reference('ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS')],
+    unitId: AVAILABILITY_UNIT,
   },
   {
     apiDependencies: [byUrl(CATALOG_UNIT, 'ONTOS_CATALOG_API_BASE_URL'), customerContextApi, shellGateway],
