@@ -1,4 +1,5 @@
 import { apiKey } from '@better-auth/api-key';
+import { NodeCrypto } from '@effect/platform-node';
 import { ContextAccessLive, DatabaseConfig } from '@app/core-runtime';
 import { AuthenticationNamespaceRegistrationSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { CoreDatabase, CoreDatabaseLive } from '@app/core-runtime/db/client';
@@ -19,10 +20,12 @@ import { GatewayContextV2ClaimsSchema, GatewayContextV3ClaimsSchema } from '@app
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { betterAuth } from 'better-auth';
 import { Clock, ConfigProvider, Context, Effect, Layer, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import { inspect } from 'node:util';
 
+import { changeStorefrontClientEnrollment } from '../../../../packages/core-runtime/src/access/workloads/storefront-client-enrollment-store.ts';
 import {
   lockApplicationCompositionPublication,
   publishApplicationCompositionAuthority,
@@ -520,6 +523,7 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
 
   return {
     accessTokenOf,
+    admin: accessCase.databases.admin,
     apiKeyGateway,
     changed,
     companyA1,
@@ -791,6 +795,20 @@ const exchanges = Effect.fn('StorefrontClientToken.exchanges')(function* exchang
     const answer = yield* world.changed(change, restore, world.externalGateway(edgeSecret, channel));
     expect(answer.status, change).toBe(status);
   }
+
+  // The token and its exchanges name no operation, so they need only a readable edge module: it covers the public
+  // reads a read-only or deprecated module still serves. The edge's own gate refuses its write routes there.
+  for (const state of ['read_only', 'deprecated'] as const) {
+    yield* world.changed(
+      `update core.tenant_module_states set state = '${state}' ${moduleState}`,
+      `update core.tenant_module_states set state = 'active' ${moduleState}`,
+      Effect.gen(function* readableState() {
+        expect((yield* world.requestToken(clientOf(world.storefrontA1))).status, state).toBe(200);
+        expect((yield* world.exchange(token)).status, state).toBe(200);
+        expect((yield* world.externalGateway(edgeSecret, channel)).status, state).toBe(404);
+      }),
+    );
+  }
 });
 
 /** An outage is unavailable, never an invalid client, and no secret or token is logged. */
@@ -881,6 +899,42 @@ const rotation = Effect.fn('StorefrontClientToken.rotation')(function* rotationS
   expect((yield* world.exchange(oldToken)).status).toBe(401);
 });
 
+/** A new e-shop connected, and ended, by the operator command's own write gets and loses its tokens. */
+const operatorEnrollment = Effect.fn('StorefrontClientToken.operatorEnrollment')(function* operatorEnrollmentScenario(
+  world: World,
+) {
+  const shop = world.noWorkload;
+  const decision = { operator: 'ops@example.test', principalId: shop.principalId, tenantId: shop.tenantId };
+  const context = yield* Layer.build(
+    Layer.merge(NodeCrypto.layer, CoreDatabaseLive.pipe(Layer.provide(Layer.succeed(DatabaseConfig, world.admin)))),
+  );
+  const enroll = (command: Parameters<typeof changeStorefrontClientEnrollment>[1]) =>
+    changeStorefrontClientEnrollment(Context.get(context, CoreDatabase).executor, command).pipe(
+      Effect.provideService(SecureRandom.SecureRandom, Context.get(context, SecureRandom.SecureRandom)),
+    );
+  // The runbook registers a Principal before it has any key: end the fixture's key first, then issue the shop's own.
+  yield* world.sql(
+    `update core.principal_auth_bindings set status = 'revoked', revoked_at = now()
+             where principal_id = '${shop.principalId}'`,
+  );
+  yield* enroll({
+    ...decision,
+    action: 'register',
+    identityProvider: true,
+    reason: 'A new shop goes live',
+    rebindRevoked: false,
+  });
+  const key = yield* world.keys.issueKey(shop);
+  const client = { clientId: shop.principalId, secret: key.secret };
+  const issued = yield* world.requestToken(client);
+  expect(issued.status, issued.text).toBe(200);
+  expect((yield* world.apiKeyGateway(key.secret)).status).toBe(403);
+
+  yield* enroll({ ...decision, action: 'revoke', reason: 'The shop is closed' });
+  expectRefusal(yield* world.requestToken(client), 400, 'unauthorized_client');
+  expect((yield* world.apiKeyGateway(key.secret)).status).toBe(403);
+});
+
 it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(
   'the Storefront Client token endpoint',
   (suite) => {
@@ -896,9 +950,10 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 secon
               yield* refusals(world);
               yield* exchanges(world);
               yield* Effect.scoped(outageAndRedaction(world));
-              // The last two change facts for good.
+              // The last three change facts for good.
               yield* tokenOnly(world);
               yield* rotation(world);
+              yield* Effect.scoped(operatorEnrollment(world));
             }).pipe(Effect.orDie),
           ),
         ),

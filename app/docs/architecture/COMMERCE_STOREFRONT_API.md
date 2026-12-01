@@ -41,12 +41,22 @@ with its real access class (`read` or `write`).
 ### Module-state gate
 
 [Module Entrypoints](./MODULE_ENTRYPOINTS.md) requires the server gate, so the edge evaluates each
-admitted route against Current state of the token's Tenant. There is no rule exception. Shell checks
-edge module state. _Implemented_: it requires state allowing `read` at token issuance and on every
-exchange that presents the access token, delegated or external. Not implemented, although write
-routes are now published: checking a write entrypoint's own access class on exchange. An exchange
-names no entrypoint, so it needs a request field and a manifest lookup. Until then the edge's own
-server gate is what enforces the write class.
+admitted route against Current state of the token's Tenant. There is no rule exception.
+
+_Implemented_: Shell also checks edge module state, requiring a state that allows `read`, at token
+issuance and on every exchange that presents the access token, delegated or external. The token and
+these exchanges name no operation, and the token covers public reads as well as customer changes, so
+a `read_only` or `deprecated` edge still obtains tokens and serves reads. Shell applies an
+operation's own access class only where an exchange names a published operation, as registered
+workload delegation does.
+
+_Implemented_: the write class is enforced where the operation is known. The ingress boundary check
+(`scripts/channel-ingress-boundary.mts`) holds every change route to a `write` entrypoint, the edge's
+server gate refuses it before the application or the customer is asked about, and the receiving
+owner's Action checks and rechecks `write` of its own module. Shell does not repeat the edge's check:
+the exchange would take the class from the same edge that runs the gate, and the issued assertion
+would not be limited by it. Residual: edge state that changes after the gate passed does not stop
+that admitted change.
 
 ### Contract prerequisites
 
@@ -138,9 +148,14 @@ survive revocation, and Shell reads all of them for the Principal, as it already
 for registered-workload evidence; Core is unchanged. Such a Principal therefore also loses direct
 calls to enrollment Actions. A failed read is 503, never an allow.
 
-**Open gap.** Only stage bootstrap and the local seed can register this workload binding, and no
-operator API revokes one. Outside stage, enrolment needs an approved path first. Until then, key
-revocation and disabling the Principal are the operator's revocations.
+_Implemented_: outside the stage and local installers, an operator registers and revokes the
+client's bindings with `pnpm storefront:client`
+(`packages/core-runtime/src/access/workloads/storefront-client-enrollment.ts`,
+[runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#register-and-revoke-the-workload-bindings)).
+It needs the administrative database identity; no HTTP route offers it. One transaction decides from
+Current facts, writes the bindings and records an audit event. It makes a client only of an active
+`service` Principal that has no other workload and, the first time, no API key, because token-only
+status is permanent.
 
 Rotation can answer `cleanupPending: true`
 (`apps/shell-super-app/api/auth/identity-lifecycle.ts:366`). While the old Core auth binding is

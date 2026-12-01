@@ -279,8 +279,8 @@ Public routes need none of this. The customer routes need all of it; each missin
 
 4. **Workload binding `core.identity-provider`** for the storefront Principal in its Tenant, next to
    `commerce.storefront-client`. Shell reads the customer's Principal Auth Binding as that Principal;
-   without it every customer request answers `PROFILE_ACCESS_DENIED`. Registration has the same
-   operator gap as the storefront workload (below).
+   without it every customer request answers `PROFILE_ACCESS_DENIED`. Register both with
+   [`--identity-provider`](#register-and-revoke-the-workload-bindings).
 
 The customer's own data is not configuration: an Active Principal Auth Binding of its portal subject
 in the Tenant (`provider` `better-auth`) and a Retail Portal Profile Binding, which also gives it its
@@ -346,11 +346,9 @@ back past the release that added it: an older Shell does not know the operation 
 1. In the Tenant, run `core.identity.create-non-human-principal`
    (`POST /shell-super-app-api/auth/identity/principals`) with `kind: service`. Record the
    Principal ID: this is `client_id`.
-2. Register the Core workload binding `commerce.storefront-client` for that Principal **before**
-   issuing a key. From then on the Principal's keys are accepted only by the token endpoint, even
-   if the binding is later revoked. Stage registers it through the `workloads` entry of the stage
-   accounts file. There is no operator API for this binding elsewhere; a deployment without such a
-   path cannot enrol a client.
+2. [Register the workload bindings](#register-and-revoke-the-workload-bindings) for that Principal
+   **before** issuing a key. From then on the Principal's keys are accepted only by the token
+   endpoint, even if the binding is later revoked.
 3. Issue a managed API key (`POST /shell-super-app-api/auth/identity/api-keys/managed`). The
    response carries the secret once. Confirm `cleanupPending: false`.
 4. Add the entry to `ONTOS_STOREFRONT_CLIENT_BINDINGS` and deploy Shell.
@@ -359,6 +357,44 @@ back past the release that added it: an older Shell does not know the operation 
    [the anonymous Product routes](#anonymous-product-routes).
 6. For customer (protected) operations, also complete
    [the signed-in customer configuration](#deployment-configuration-signed-in-customer-routes).
+
+## Register and revoke the workload bindings
+
+An operator command, not an HTTP route: whoever holds the administrative database identity may run
+it. Run it from a checkout of the deployed release with `DATABASE_ADMIN_URL` and `DATABASE_URL` set,
+as the [dead-delivery commands](../../app/docs/architecture/DEPLOYMENT.md#dead-outbox-deliveries-during-a-composition-drain).
+The administrative role must bypass row security (the first query under
+[Before the first deployment](#before-the-first-deployment-of-this-release)); otherwise it sees no
+rows and answers that the Tenant and Principal do not exist.
+
+```sh
+mise exec -- pnpm storefront:client register --tenant-id <uuid> --principal-id <uuid> \
+  --operator <who> --reason <why> [--identity-provider] [--rebind-revoked]
+mise exec -- pnpm storefront:client revoke --tenant-id <uuid> --principal-id <uuid> \
+  --operator <who> --reason <why>
+```
+
+`register` binds `commerce.storefront-client`, and with `--identity-provider` also
+`core.identity-provider` for a storefront with signed-in customers. A later run may add the second
+one. It refuses, and writes nothing, when:
+
+- the Tenant is not active, or the Principal is not an active `service` Principal of that Tenant;
+- the Principal runs another workload;
+- the Principal never was a Storefront Client but has an API key that is not revoked. Being a client
+  is permanent and would cut off whatever uses that key, so create a new Principal;
+- a requested workload was revoked before and `--rebind-revoked` is absent. First revoke every
+  managed key issued before (steps under [Roll back](#roll-back)): after the rebinding, an old key
+  that was not revoked obtains tokens again.
+
+`revoke` ends both workloads, also for a disabled Principal or Tenant, and stops the next request,
+including one with an unexpired token. It does not revoke keys or remove the configuration entry.
+
+Repeating either command changes nothing. Each run that changes something adds one `core.audit_events`
+row (`core.identity.storefront-client-workloads.registered` or `.revoked`) with the operator, the
+reason, the database login and the binding IDs.
+
+Stage and local development also declare the bindings in their installers (the `workloads` entry of
+the stage accounts file).
 
 ## Verify
 
@@ -409,8 +445,11 @@ Each of these stops the next request, including requests with an unexpired token
   Shell does not ask the Registry, so the token endpoint still issues tokens, and a delegated second
   hop for a signed-in customer is not refused for this reason within the source assertion's window.
 
-Revoking the `commerce.storefront-client` workload binding would also stop the client, but there is
-**no operator path** to do it. Revoke the key or disable the Principal instead.
+Setting `commerce.storefront-api` to `read_only` or `deprecated` does not stop a client: tokens are
+still issued and reads served, while the edge refuses changes.
+
+[Revoking the workload bindings](#register-and-revoke-the-workload-bindings) ends the client for
+good, until an operator binds it again.
 
 Removing the binding entry also stops the client, but only after a deployment. It does not return
 the key to direct API use.

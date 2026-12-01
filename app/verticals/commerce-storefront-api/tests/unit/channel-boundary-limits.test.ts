@@ -52,9 +52,9 @@ type Handle = (
 
 const answer = (handle: Handle) => () => StorefrontChannelRequest.pipe(Effect.flatMap(handle));
 
-const entrypoint = (group: string) =>
+const entrypoint = (group: string, access: 'read' | 'write' = 'read') =>
   defineTenantModuleEntrypoint({
-    access: 'read',
+    access,
     authorization: { kind: 'authenticated_principal' },
     entrypointKey: `commerce.storefront-api.api.${group}`,
     moduleKey: 'commerce.storefront-api',
@@ -155,12 +155,15 @@ const makeOwners = Effect.fnUntraced(function* makeOwners(compositionRevision: s
 });
 
 interface EdgeOptions {
+  /** The access class both route groups are declared with. */
+  readonly access?: 'read' | 'write';
   readonly environment?: Readonly<Record<string, string>>;
   readonly handle?: Handle;
+  readonly moduleState?: 'active' | 'deprecated' | 'read_only';
 }
 
 /** What the edge's host composes and what it calls: a signing Shell, an active module and the owners above. */
-const makeWorld = Effect.fnUntraced(function* makeWorld() {
+const makeWorld = Effect.fnUntraced(function* makeWorld(moduleState: 'active' | 'deprecated' | 'read_only' = 'active') {
   const nowMillis = yield* Clock.currentTimeMillis;
   const issuedAt = Math.floor(nowMillis / 1000);
   const composition = yield* makeApplicationCompositionSnapshotFixture(
@@ -183,7 +186,7 @@ const makeWorld = Effect.fnUntraced(function* makeWorld() {
         getTenantModuleStates: (tenantId) =>
           Effect.sync(() => {
             stateReads.push(tenantId);
-            return [{ moduleKey: 'commerce.storefront-api', state: 'active' as const }];
+            return [{ moduleKey: 'commerce.storefront-api', state: moduleState }];
           }),
         listActiveTenantModules: () => Effect.die('not used'),
         listTenantModuleStates: () => Effect.die('not used'),
@@ -247,18 +250,20 @@ const environmentOf = (environment: Readonly<Record<string, string>>) =>
   });
 
 const makeEdge = Effect.fnUntraced(function* makeEdge({
+  access = 'read',
   environment = {},
   handle = () => Effect.succeed('served'),
+  moduleState = 'active',
 }: EdgeOptions = {}) {
   yield* TestClock.setTime(frozenMillis);
-  const { hostLive, owners, stateReads, token } = yield* makeWorld();
+  const { hostLive, owners, stateReads, token } = yield* makeWorld(moduleState);
   const clock = yield* Clock.Clock;
   const groupsLive = Layer.mergeAll(
     HttpApiBuilder.group(probeApi, 'context', (handlers) => handlers.handle('read', answer(handle))).pipe(
-      Layer.provide(storefrontChannelBoundaryLive(entrypoint('context'))),
+      Layer.provide(storefrontChannelBoundaryLive(entrypoint('context', access))),
     ),
     HttpApiBuilder.group(probeApi, 'me', (handlers) => handlers.handle('read', answer(handle))).pipe(
-      Layer.provide(storefrontChannelBoundaryLive(entrypoint('me'))),
+      Layer.provide(storefrontChannelBoundaryLive(entrypoint('me', access))),
     ),
   );
   const web = yield* Effect.acquireRelease(
@@ -617,6 +622,30 @@ describe('Commerce Storefront request budgets', () => {
       const answered = yield* Fiber.join(over);
       expect(answered.status).toBe(504);
       expect(answered.text).toContain('OWNER_SERVICE_TIMEOUT');
+    }),
+  );
+});
+
+describe('Commerce Storefront module access class', () => {
+  it.effect.each(['read_only', 'deprecated'] as const)(
+    'serves a read route and refuses a write route in module state %s, before any owner is asked',
+    (moduleState) =>
+      Effect.gen(function* accessClass() {
+        const reads = yield* makeEdge({ access: 'read', moduleState });
+        expect((yield* reads.get(shopA)).status).toBe(200);
+
+        const writes = yield* makeEdge({ access: 'write', moduleState });
+        const refused = yield* writes.get(shopA);
+        expect(refused.status).toBe(403);
+        expect(refused.text).toContain('STOREFRONT_NOT_PERMITTED');
+        expect(writes.owners.state.delegations).toBe(0);
+      }),
+  );
+
+  it.effect('serves a write route while the module is active', () =>
+    Effect.gen(function* activeWrite() {
+      const edge = yield* makeEdge({ access: 'write' });
+      expect((yield* edge.get(shopA)).status).toBe(200);
     }),
   );
 });
