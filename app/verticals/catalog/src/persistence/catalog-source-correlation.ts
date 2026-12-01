@@ -18,6 +18,7 @@ import {
   catalogResultSnapshots,
   catalogSourceCorrelations,
   commercialSkuReservations,
+  productLocalizedFacts,
   products,
   variantLocalizedFacts,
 } from '../database/schema.ts';
@@ -382,6 +383,26 @@ export const catalogSourceProductPageForScope = (
           .where(sourceProductsMatching(scope.tenantId, input))
           .pipe(Effect.mapError(unavailable), Effect.flatMap(onlyTotal)),
       getCurrent,
+      // Only current SET facts of the already-qualified page products; removed and description-only locales add no name.
+      productNames: (productIds: readonly string[]) =>
+        productIds.length === 0
+          ? Effect.succeed([])
+          : transaction
+              .select({
+                locale: productLocalizedFacts.locale,
+                name: productLocalizedFacts.name,
+                productId: productLocalizedFacts.productId,
+              })
+              .from(productLocalizedFacts)
+              .where(
+                and(
+                  eq(productLocalizedFacts.tenantId, scope.tenantId),
+                  inArray(productLocalizedFacts.productId, [...productIds]),
+                  eq(productLocalizedFacts.state, 'SET'),
+                ),
+              )
+              .orderBy(asc(productLocalizedFacts.locale))
+              .pipe(Effect.mapError(unavailable)),
       rows: (input: CatalogSourceProductPageRequest) =>
         transaction
           .select(getTableColumns(catalogSourceCorrelations))

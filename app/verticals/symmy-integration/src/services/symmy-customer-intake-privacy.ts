@@ -2,7 +2,10 @@ import { requireModuleOperation } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { OperationalScope } from '@app/core-runtime';
 import { OrganizationMembershipSourcePayloadSchema } from '@app/commerce-customer-context/domain/organization-membership-source';
-import { OrganizationBusinessUpdateInputSchema } from '@app/party-registry/apis/organization-record-facts';
+import {
+  OrganizationBusinessNameUpdateTemplateSchema,
+  OrganizationBusinessUpdateInputSchema,
+} from '@app/party-registry/apis/organization-record-facts';
 import {
   SourceProcessingEligibilityRequestSchema,
   SourceProcessingIdentitySchema,
@@ -72,6 +75,7 @@ const processingTarget = (intent: SymmyPartyCommerceIntent): Target | null =>
         payload.priorCaseRef === undefined ? null : target('DUPLICATE_CANDIDATE', payload.priorCaseRef.resourceId),
       PartyUpdate: ({ payload }) => partyTarget(payload.partyRef.resourceId),
       RemoveSavedAddress: ({ payload }) => profileTarget(payload.profile.profileRef),
+      UpdateOrganizationNameFromParty: () => null,
       UpdatePartyContactPoint: ({ payload }) => contactTarget(payload.contactPointRef.resourceId),
       UpdateSavedAddress: ({ payload }) => profileTarget(payload.profile.profileRef),
     }),
@@ -157,16 +161,26 @@ const organizationBusinessUse = (
   );
 };
 
+const isPendingName = Schema.is(Schema.Struct({ _tag: OrganizationBusinessNameUpdateTemplateSchema.fields._tag }));
+
 const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(function* projectRequest(
   plan: SymmyPinnedJobPlan,
   effect: SymmyPinnedEffect,
   scope: OperationalScope,
 ) {
   if (!Schema.is(SymmyPartyCommerceIntentSchema)(effect.intent)) {
+    if (isPendingName(effect.intent)) {
+      return yield* denied();
+    }
     return Option.none<SourceProcessingEligibilityRequest>();
   }
   if (Option.isSome(yield* projectSymmyOrganizationAcceptedEffect(plan, effect))) {
     return Option.none<SourceProcessingEligibilityRequest>();
+  }
+  // A pending company name has no native target yet. Only its exact accepted organization DAG classifies it;
+  // malformed or unbound templates cannot fall through to personal intake or a null-target COMPANY_NAME request.
+  if (isPendingName(effect.intent)) {
+    return yield* denied();
   }
   if (scope.legalEntityId === undefined) {
     return yield* unavailable();

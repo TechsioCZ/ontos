@@ -62,6 +62,7 @@ it.effect('admits only the finite Symmy original workloads at issuance and both 
     for (const originalWorkloadKey of [
       'integration.symmy-admit',
       'integration.symmy-poll',
+      'integration.symmy-customer-export',
       'integration.customer-import-admit',
       'symmy.source-read',
       'party.registry.source-write',
@@ -100,6 +101,53 @@ it.effect('admits only the finite Symmy original workloads at issuance and both 
     }
   }),
 );
+
+it('binds customer export to its dedicated original workload, company and one finite native Read', () => {
+  const scope = {
+    ...claims.routeScope,
+    nativeReadReceiver: {
+      ...claims.routeScope.nativeReadReceiver,
+      originalWorkloadKey: 'integration.symmy-customer-export',
+      workloadKey: 'commerce.customer-context.customer-export',
+    },
+    operations: [{ entrypointKey: 'commerce.customer-context.api.customer-profile-export-page', schemaVersion: '1' }],
+    routeKey: 'adminCustomerExport',
+  };
+  expect(Schema.is(SymmyGatewayRouteScopeSchema)(scope)).toBe(true);
+  const { legalEntityId: _company, ...companylessScope } = scope;
+  for (const invalid of [
+    { ...scope, routeKey: 'adminCustomers' },
+    companylessScope,
+    { ...scope, nativeReadReceiver: { ...scope.nativeReadReceiver, enrollmentLegalEntityId: originalPrincipalId } },
+    { ...scope, nativeReadReceiver: { ...scope.nativeReadReceiver, originalWorkloadKey: 'integration.symmy-admit' } },
+    { ...scope, nativeReadReceiver: { ...scope.nativeReadReceiver, originalWorkloadKey: 'integration.symmy-poll' } },
+    {
+      ...scope,
+      nativeReadReceiver: { ...scope.nativeReadReceiver, workloadKey: 'commerce.customer-context.source-read' },
+    },
+    { ...scope, operations: [...scope.operations, ...claims.routeScope.operations] },
+    {
+      ...scope,
+      operations: [{ entrypointKey: 'commerce.customer-context.api.customer-profile-source-page', schemaVersion: '1' }],
+    },
+    { ...scope, operations: [{ ...scope.operations[0], schemaVersion: '2' }] },
+  ]) {
+    expect(Schema.is(SymmyGatewayRouteScopeSchema)(invalid)).toBe(false);
+  }
+  for (const [workloadKey, entrypointKey] of [
+    ['party.registry.customer-export', 'party.registry.api.customer-profile-export'],
+    ['privacy.core.source-processing-check', 'privacy.core.api.source-processing-eligibility'],
+    ['commerce.customer-context.customer-export', 'commerce.customer-context.api.customer-profile-read'],
+  ]) {
+    expect(
+      Schema.is(SymmyGatewayRouteScopeSchema)({
+        ...scope,
+        nativeReadReceiver: { ...scope.nativeReadReceiver, workloadKey },
+        operations: [{ entrypointKey, schemaVersion: '1' }],
+      }),
+    ).toBe(true);
+  }
+});
 
 it('requires a distinct calling module on delegated native Reads without changing receiver or original identity rules', () => {
   const delegated = {

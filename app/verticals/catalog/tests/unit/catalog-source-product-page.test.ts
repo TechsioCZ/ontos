@@ -55,10 +55,14 @@ const row = {
   tenantId,
   variantId,
 };
-const readPage = (skus: readonly { readonly code: string; readonly productId: string; readonly variantId: string }[]) =>
+const readPage = (
+  skus: readonly { readonly code: string; readonly productId: string; readonly variantId: string }[],
+  names: readonly { readonly locale: string; readonly name: string | null; readonly productId: string }[] = [],
+) =>
   readCatalogSourceProductPage(request, {
     count: () => Effect.succeed(1),
     getCurrent: () => Effect.succeed(Option.some(product)),
+    productNames: () => Effect.succeed([...names]),
     rows: () => Effect.succeed([row]),
     variantNames: () => Effect.succeed([]),
     variants: () =>
@@ -115,6 +119,76 @@ it.effect('queries only Current loose-Variant assignments under the exact tenant
     );
     expect(result).toEqual([{ code: 'EXACT-SKU', productId, variantId }]);
     expect(queries).toBe(1);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('reads current Product names only for the tenant and qualified page, without relabeling stored locales', () =>
+  Effect.gen(function* scopedProductNames() {
+    const scope = {
+      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        authContextRef: 'job:fixture-source-product-names:run:1',
+        authMethod: 'system',
+        principalId: row.actingPrincipalId,
+        tenantId,
+      }),
+      correlationId: 'fixture-source-product-names',
+    };
+    let queries = 0;
+    const database = yield* makeTestDatabase((statement, params) => {
+      if (/^(?:BEGIN|COMMIT|ROLLBACK)$/u.test(statement)) {
+        return Effect.succeed([]);
+      }
+      if (statement.startsWith('select current_user')) {
+        return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }]);
+      }
+      expect(statement).toContain('from "catalog"."product_localized_facts"');
+      expect(statement).not.toContain('product_localized_fact_revisions');
+      expect(statement).toContain('"product_localized_facts"."state" =');
+      expect(statement).toContain('order by "catalog"."product_localized_facts"."locale" asc');
+      expect(params).toEqual([tenantId, productId, 'SET']);
+      queries += 1;
+      return Effect.succeed([
+        { locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
+        { locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
+      ]);
+    });
+    const result = yield* database.transaction((transaction) =>
+      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+        Effect.flatMap((scoped) => catalogSourceProductPageForScope(scoped, scope)),
+        Effect.flatMap((services) =>
+          Effect.gen(function* currentNames() {
+            expect(yield* services.productNames([])).toEqual([]);
+            return yield* services.productNames([productId]);
+          }),
+        ),
+      ),
+    );
+    expect(result).toEqual([
+      { locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
+      { locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
+    ]);
+    expect(queries).toBe(1);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect('projects Product localized names separately from immutable creation text and Variant names', () =>
+  Effect.gen(function* productLocalizedNames() {
+    const result = yield* readPage(
+      [],
+      [
+        { locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
+        { locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
+        { locale: 'en', name: null, productId },
+        { locale: 'de', name: 'Cizí produkt', productId: 'another-product' },
+      ],
+    );
+    expect(result.items[0]?.localizedNames).toEqual([
+      { locale: 'cs-CZ', name: 'Změněný název ABRA' },
+      { locale: 'cs-cz', name: 'Historický zápis jazyka' },
+    ]);
+    expect(result.items[0]?.product.name).toBe('Container');
+    expect(result.items[0]?.variantSources[0]?.localizedNames).toEqual([]);
+    expect((yield* readPage([])).items[0]?.localizedNames).toEqual([]);
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 

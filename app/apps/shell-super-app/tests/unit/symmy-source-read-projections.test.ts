@@ -531,6 +531,7 @@ const catalogPageReply = (mode: FixtureMode, selectedScope: SymmySourceReadScope
         : [
             {
               entityKind: 'PRODUCT',
+              localizedNames: [],
               originalActionInvocationId: invocationId,
               product: {
                 catalogReady: false,

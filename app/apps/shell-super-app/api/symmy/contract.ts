@@ -1,3 +1,4 @@
+import { CustomerProfileExportPageRequestSchema } from '@app/commerce-customer-context/api/customer-profile-export-page';
 import {
   GatewayAuthenticationRequiredProblemSchema,
   GatewayForbiddenProblemSchema,
@@ -219,6 +220,12 @@ export const SymmyProductsReadQuerySchema = Schema.Struct({
   limit: Schema.optionalKey(symmyReadLimitSchema),
   offset: Schema.optionalKey(symmyReadOffsetSchema),
   q: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+});
+/** Company-scoped profile export; the owner defines its paging and search bounds. */
+export const SymmyCustomerExportReadQuerySchema = Schema.Struct({
+  limit: Schema.optionalKey(symmyReadLimitSchema),
+  offset: Schema.optionalKey(symmyReadOffsetSchema),
+  q: CustomerProfileExportPageRequestSchema.fields.q,
 });
 /** The selectable item parts of `GET /admin/customers`. The first four are always returned. */
 const SymmyCustomerFieldNameSchema = Schema.Literals([

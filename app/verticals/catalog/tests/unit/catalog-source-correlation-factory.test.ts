@@ -3,13 +3,21 @@ import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
 import { getTableColumns } from 'drizzle-orm';
-import { Effect, Schema, Struct } from 'effect';
+import { Effect, Option, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { CreateProductPayloadSchema, CreateProductResultSchema } from '../../shared/actions/create-product.ts';
 import { readCatalogSourceProductPage } from '../../src/api/catalog-source-product-page.read.ts';
-import { catalogResultSnapshots, catalogSourceCorrelations } from '../../src/database/schema.ts';
+import { readCatalogSourceProducts } from '../../src/api/catalog-source-products.read.ts';
+import {
+  catalogResultSnapshots,
+  catalogSourceCorrelations,
+  productLocalizedFactRevisions,
+  productLocalizedFacts,
+} from '../../src/database/schema.ts';
+import { localizedFactsReadsForScope } from '../../src/persistence/localized-facts-reads.ts';
+import { localizedProductFactsPersistenceForScope } from '../../src/persistence/localized-product-facts-persistence.ts';
 import {
   catalogSourceCorrelationForScope,
   catalogSourceProductPageForScope,
@@ -89,7 +97,7 @@ it.effect('constructs the real source page services and returns an unseen search
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
-it.effect('recovers the original source create when a retry changes only its original text', () =>
+it.effect('keeps the source create immutable while Czech localized facts change and exact writes replay', () =>
   Effect.gen(function* test() {
     const productRef = {
       moduleId: 'commerce.catalog',
@@ -172,5 +180,181 @@ it.effect('recovers the original source create when a retry changes only its ori
         }),
     );
     expect(recovered).toEqual({ ...result, businessOriginalCreateInvocationId: invocationId });
+
+    const locale = 'cs-CZ';
+    const evidenceRefs = ['symmy-product:fixture-source-record'];
+    const reason = 'Symmy product import';
+    const initialInvocationId = '77777777-7777-4777-8777-777777777777';
+    const changedInvocationId = '88888888-8888-4888-8888-888888888888';
+    const commands = [
+      { actionInvocationId: initialInvocationId, name: 'Původní zobrazovaný název', revision: 1 },
+      { actionInvocationId: changedInvocationId, name: 'Změněný název ABRA', revision: 2 },
+    ];
+    let current: typeof productLocalizedFacts.$inferSelect | undefined;
+    const revisions: (typeof productLocalizedFactRevisions.$inferSelect)[] = [];
+    const writes: string[] = [];
+    yield* withSourceTransaction(
+      (statement, params) => {
+        if (statement.includes('from "catalog"."products"')) {
+          // The mutation locks the owner; the localized read only checks its existence.
+          return Effect.succeed(
+            statement.startsWith('select "lifecycle_state"')
+              ? [{ lifecycleState: 'DRAFT', productId }]
+              : [{ id: productId }],
+          );
+        }
+        if (statement.startsWith('select') && statement.includes('"product_localized_facts"')) {
+          if (statement.startsWith('select "locale", "name", "product_id"')) {
+            return Effect.succeed(
+              current === undefined
+                ? []
+                : [{ locale: current.locale, name: current.name, productId: current.productId }],
+            );
+          }
+          return Effect.succeed(
+            current === undefined ? [] : [tableRow(Struct.keys(getTableColumns(productLocalizedFacts)), current)],
+          );
+        }
+        if (statement.startsWith('select') && statement.includes('"product_localized_fact_revisions"')) {
+          const matching = revisions.filter((row) =>
+            statement.includes('"action_invocation_id" =')
+              ? params.includes(row.actionInvocationId)
+              : params.includes(row.revision),
+          );
+          return Effect.succeed(
+            matching.map((row) => tableRow(Struct.keys(getTableColumns(productLocalizedFactRevisions)), row)),
+          );
+        }
+        const command = commands[revisions.length];
+        if (command === undefined) {
+          return Effect.die(`Unexpected source text query: ${statement}`);
+        }
+        const fact = {
+          description: null,
+          locale,
+          name: command.name,
+          productId,
+          state: 'SET',
+          tenantId,
+        };
+        if (
+          statement.startsWith('insert into "catalog"."product_localized_facts"') ||
+          statement.startsWith('update "catalog"."product_localized_facts"')
+        ) {
+          expect(params).toEqual(expect.arrayContaining([tenantId, productId, locale, command.name, command.revision]));
+          current = { ...fact, currentRevision: command.revision, updatedAt: new Date(recordedAt) };
+          writes.push('current');
+          return Effect.succeed([]);
+        }
+        if (statement.startsWith('insert into "catalog"."product_localized_fact_revisions"')) {
+          expect(params).toEqual(
+            expect.arrayContaining([
+              tenantId,
+              productId,
+              locale,
+              command.name,
+              command.revision,
+              command.actionInvocationId,
+              principalId,
+              reason,
+            ]),
+          );
+          revisions.push({
+            ...fact,
+            actingPrincipalId: principalId,
+            actionInvocationId: command.actionInvocationId,
+            evidenceRefs,
+            reason,
+            recordedAt: new Date(recordedAt),
+            revision: command.revision,
+          });
+          writes.push('revision');
+          return Effect.succeed([]);
+        }
+        return Effect.die(`Unexpected source text query: ${statement}`);
+      },
+      (transaction) =>
+        Effect.gen(function* localizedUpdates() {
+          const persistence = localizedProductFactsPersistenceForScope(transaction, scope);
+          const reads = localizedFactsReadsForScope(transaction, scope);
+          const pageServices = yield* catalogSourceProductPageForScope(transaction, scope);
+          const row = {
+            ...source,
+            actingPrincipalId: principalId,
+            actionInvocationId: invocationId,
+            entityKind: 'PRODUCT',
+            intentFingerprint,
+            mappingRevision: 'v1',
+            productId,
+            recordedAt: new Date(recordedAt),
+            recordId: 'record-1',
+            tenantId,
+            variantId,
+          };
+          const lookup = readCatalogSourceProducts(
+            { ...source, entityKind: 'PRODUCT', locale, operation: 'LOOKUP', recordId: row.recordId },
+            {
+              currentProduct: reads.currentProduct,
+              currentVariant: reads.currentVariant,
+              getCurrent: () => Effect.succeed(Option.some(result.product)),
+              rows: () => Effect.succeed([row]),
+              variants: () => Effect.succeed([]),
+            },
+          );
+          const page = readCatalogSourceProductPage(
+            { ...source, limit: 1, offset: 0 },
+            {
+              ...pageServices,
+              count: () => Effect.succeed(1),
+              getCurrent: () => Effect.succeed(Option.some(result.product)),
+              rows: () => Effect.succeed([row]),
+              variantNames: () => Effect.succeed([]),
+              variants: () => Effect.succeed([]),
+              variantSkus: () => Effect.succeed([]),
+            },
+          );
+          expect((yield* lookup).items[0]?.localized).toEqual({ revision: 0 });
+          expect((yield* page).items[0]?.localizedNames).toEqual([]);
+          for (const command of commands) {
+            const input: Parameters<typeof persistence.changeProduct>[0] = {
+              actionInvocationId: command.actionInvocationId,
+              evidenceRefs,
+              expectedRevision: command.revision - 1,
+              locale,
+              principalId,
+              productRef: result.product.productRef,
+              reason,
+              value: { facts: { name: command.name }, kind: 'SET' },
+            };
+            expect(yield* persistence.changeProduct(input)).toEqual({ kind: 'CHANGED', revision: command.revision });
+            const readback = yield* lookup;
+            expect(readback.items[0]?.localized).toEqual({ name: command.name, revision: command.revision });
+            expect(readback.items[0]?.product.name).toBe('Original');
+            expect(readback.items[0]?.originalActionInvocationId).toBe(invocationId);
+            const sourcePage = yield* page;
+            expect(sourcePage.items[0]?.localizedNames).toEqual([{ locale, name: command.name }]);
+            expect(sourcePage.items[0]?.product.name).toBe('Original');
+            const writesBeforeReplay = writes.length;
+            expect(yield* persistence.changeProduct(input)).toEqual({ kind: 'REPLAYED', revision: command.revision });
+            expect(writes).toHaveLength(writesBeforeReplay);
+            expect((yield* page).items[0]?.localizedNames).toEqual([{ locale, name: command.name }]);
+          }
+          const stale = yield* persistence.changeProduct({
+            actionInvocationId: '99999999-9999-4999-8999-999999999999',
+            evidenceRefs,
+            expectedRevision: 1,
+            locale,
+            principalId,
+            productRef: result.product.productRef,
+            reason,
+            value: { facts: { name: 'Stará konkurenční změna' }, kind: 'SET' },
+          });
+          expect(stale).toEqual({ actualRevision: 2, kind: 'STALE' });
+          expect(revisions.map(({ name, revision }) => ({ name, revision }))).toEqual(
+            commands.map(({ name, revision }) => ({ name, revision })),
+          );
+          expect(writes).toEqual(['current', 'revision', 'current', 'revision']);
+        }),
+    );
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );

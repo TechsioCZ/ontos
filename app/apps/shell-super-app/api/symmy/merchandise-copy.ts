@@ -132,6 +132,9 @@ const sourceSkuRefusal = (item: SourceProduct): SourceSkuRefusal | undefined => 
   return undefined;
 };
 
+const czechName = (localizedNames: SourceProduct['localizedNames'] | undefined) =>
+  localizedNames?.find(({ locale }) => /^cs(?:-|$)/iu.test(locale))?.name;
+
 /**
  * The UpsertSourceProduct command of one Catalog product, or undefined when it has no source-correlated Variant
  * or a known Inventory balance cannot be represented by Merchandise.
@@ -142,7 +145,8 @@ export const symmyUpsertSourceProductCommand = (
   figures: ReadonlyMap<string, SymmyVariantFigures> = new Map(),
 ): UpsertCommand | undefined => {
   const erpCode = symmySourceCode(item.source_record_id).slice(0, 64);
-  const name = (item.product.name ?? '').trim().slice(0, 200);
+  // Catalog's creation name is immutable; the shop displays the Current Czech localized product name.
+  const name = (czechName(item.localizedNames) ?? item.product.name ?? '').trim().slice(0, 200);
   if (sourceSkuRefusal(item) !== undefined) {
     return undefined;
   }
@@ -155,9 +159,7 @@ export const symmyUpsertSourceProductCommand = (
     const catalogVariantId = variant.variantId;
     const { priceNetMinor, stockOnHand } = figures.get(catalogVariantId) ?? {};
     const variantName =
-      item.variantSources.length > 1
-        ? symmyVariantName(name, variant.localizedNames?.find(({ locale }) => /^cs(?:-|$)/iu.test(locale))?.name)
-        : undefined;
+      item.variantSources.length > 1 ? symmyVariantName(name, czechName(variant.localizedNames)) : undefined;
     const fields = variantName === undefined ? { catalogVariantId, sku } : { catalogVariantId, name: variantName, sku };
     const priced = priceNetMinor === undefined ? fields : { ...fields, priceNetMinor };
     if (stockOnHand === undefined) {

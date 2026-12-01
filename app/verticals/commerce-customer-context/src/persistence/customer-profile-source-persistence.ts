@@ -21,7 +21,7 @@ import {
   requireModuleOperation,
   OperationContextUnavailable,
 } from '@app/core-runtime';
-import type { ReadServiceFactory } from '@app/core-runtime';
+import type { OperationalScope, ReadServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { readVerifiedGatewayRecovery } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -123,7 +123,82 @@ const sourcePageRoutine = defineScopedRoutine({
   routineKey: 'customer-profile-source.page-read',
   schema: DATABASE_SCHEMA,
 });
+const associationsRoutine = defineScopedRoutine({
+  name: 'read_customer_profile_source_associations',
+  ownerModuleKey: OWNER_MODULE_KEY,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'jsonb' },
+  ],
+  resultSchema: Schema.Struct({ outcome: Schema.String, result: Schema.Unknown }),
+  routineKey: 'customer-profile-source.associations',
+  schema: DATABASE_SCHEMA,
+});
 const routeNotAuthorized = 'The current route does not authorize this source Profile read';
+
+const unavailable = (cause?: unknown) =>
+  Object.defineProperty(
+    new ReadHandlerUnavailable({
+      code: 'read_handler_unavailable',
+      reason: 'Current source Profile evidence is unavailable',
+    }),
+    'cause',
+    { configurable: true, value: cause },
+  );
+
+type ExactSourceTargets = Pick<
+  CustomerProfileSourcePageRequest,
+  'issuer' | 'namespace' | 'recordType' | 'mappingRevision' | 'route'
+> & { readonly targets: NonNullable<CustomerProfileSourcePageRequest['targets']> };
+/** Exact bounded metadata candidates under the independently verified EXISTING source-reader principal. */
+export const readCustomerSourceAssociationCandidates = Effect.fn('CustomerProfileSource.associationCandidates')(
+  function* associationCandidates(
+    transaction: ScopedTransactionExecutor,
+    scope: OperationalScope,
+    input: ExactSourceTargets,
+  ): Effect.fn.Return<readonly CustomerProfileSourceItem[], ReadHandlerUnavailable | ReadPermissionDenied> {
+    const [row] = yield* transaction
+      .invoke(associationsRoutine, [scope.principalId, input])
+      .pipe(Effect.mapError(unavailable));
+    if (row?.outcome === 'SOURCE_AUTHORITY_DENIED') {
+      return yield* new ReadPermissionDenied({ code: 'read_permission_denied', reason: routeNotAuthorized });
+    }
+    if (row?.outcome !== 'AVAILABLE') {
+      return yield* unavailable();
+    }
+    const items = yield* Schema.decodeUnknownEffect(Schema.Array(CustomerProfileSourceItemSchema), {
+      onExcessProperty: 'error',
+    })(row.result).pipe(Effect.mapError(unavailable));
+    if (
+      items.length > input.targets.length ||
+      items.some(
+        (item) =>
+          item.source.issuer !== input.issuer ||
+          item.source.namespace !== input.namespace ||
+          item.source.recordType !== input.recordType ||
+          item.source.mappingRevision !== input.mappingRevision ||
+          item.source.route.id !== input.route.id ||
+          item.source.route.revision !== input.route.revision ||
+          item.profile.state !== 'ACTIVE' ||
+          !input.targets.some(
+            ({ partyRef, profileRef }) =>
+              profileRef.tenantId === scope.tenantId &&
+              partyRef.tenantId === scope.tenantId &&
+              item.profile.profileRef.tenantId === scope.tenantId &&
+              item.partyRef.tenantId === scope.tenantId &&
+              profileRef.kind === item.profile.profileRef.kind &&
+              profileRef.resourceId === item.profile.profileRef.resourceId &&
+              partyRef.resourceId === item.partyRef.resourceId,
+          ),
+      )
+    ) {
+      return yield* unavailable();
+    }
+    return items;
+  },
+);
 /** Items of one source Profile page proved at once: bounded below the per-role pool cap their owner reads draw on. */
 const SOURCE_PAGE_ITEM_CONCURRENCY = 8;
 const sourcePartiesRoutine = defineScopedRoutine({
@@ -161,15 +236,6 @@ const organizationReceiptRoutine = defineScopedRoutine({
   routineKey: 'customer-profile-source.organization-receipt',
   schema: DATABASE_SCHEMA,
 });
-const unavailable = (cause?: unknown) =>
-  Object.defineProperty(
-    new ReadHandlerUnavailable({
-      code: 'read_handler_unavailable',
-      reason: 'Current source Profile evidence is unavailable',
-    }),
-    'cause',
-    { configurable: true, value: cause },
-  );
 export const customerProfileSourcePrivacyFailure = (cause: unknown) =>
   Schema.is(CommerceSourceProcessingRejected)(cause) && cause.code === 'DENIED'
     ? new ReadPermissionDenied({
@@ -799,6 +865,21 @@ const makeSourceReadServices = Effect.fn('CustomerProfileSourceRead.services')(f
     readPage: Effect.fn('CustomerProfileSourceRead.readPage')(function* readPage(
       input: CustomerProfileSourcePageRequest,
     ) {
+      if (input.targets !== undefined) {
+        const candidates = yield* readCustomerSourceAssociationCandidates(transaction, scope, {
+          issuer: input.issuer,
+          mappingRevision: input.mappingRevision,
+          namespace: input.namespace,
+          recordType: input.recordType,
+          route: input.route,
+          targets: input.targets,
+        });
+        const items = yield* Effect.forEach(candidates, (item) => projectCurrentItem(item, false), { concurrency: 1 });
+        if (items.length === 0) {
+          yield* requireModuleOperation(requirements.privacy).pipe(Effect.mapError(unavailable));
+        }
+        return { count: items.length, items };
+      }
       const { includeSourceAddresses, ...sourceInput } = input;
       const [row] = yield* transaction
         .invoke(sourcePageRoutine, [scope.principalId, sourceInput])

@@ -99,7 +99,7 @@ import { executePriceDefinitionWithAuthorization } from '@app/pricing-contracts/
 import { executeRevisePriceWithAuthorization } from '@app/pricing-contracts/revise-price/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
-import { Context, Crypto, Effect, Exit, Layer, Match, Option, Predicate, Schema, Stream } from 'effect';
+import { Context, Crypto, Effect, Exit, Layer, Match, Option, Predicate, Schema, Stream, Struct } from 'effect';
 
 import {
   SymmyCatalogPricingInventoryReceiptSchema,
@@ -717,6 +717,120 @@ const freshGateway = Effect.fn('SymmyOwnerAdapters.freshGateway')(function* fres
 });
 type GatewayAttempt = Effect.Success<ReturnType<typeof freshGateway>>;
 
+const recoveryReadRequestHash = Effect.fn('SymmyOwnerAdapters.recoveryReadRequestHash')(function* readHash(
+  requestIntent: SymmyCatalogPricingInventoryIntent,
+  invocationId: string,
+) {
+  const catalog = Schema.decodeUnknownEffect(CreateProductRecoveryRequestSchema)({ invocationId });
+  const price = Schema.decodeUnknownEffect(PriceSourceResultLookupRequestSchema)({ actionInvocationId: invocationId });
+  const group = Schema.decodeUnknownEffect(PriceGroupResultLookupRequestSchema)({ actionInvocationId: invocationId });
+  const result = yield* Match.value(requestIntent).pipe(
+    Match.tags({
+      CatalogAddProductCategoryAssignment: () => catalog,
+      CatalogAssignVariantSku: () => catalog,
+      CatalogBindInitialVariantSource: () => catalog,
+      CatalogConfirmGtin: () => catalog,
+      CatalogCorrectProduct: () => catalog,
+      CatalogCreateProduct: () => catalog,
+      CatalogCreateVariant: () => catalog,
+      CatalogCreateVariantFromProductEffect: () => Effect.fail(symmyJobWorkerInvalid()),
+      CatalogProductDependentEffect: () => Effect.fail(symmyJobWorkerInvalid()),
+      CatalogReadinessAxes: () => catalog,
+      CatalogReadinessConfirm: () => catalog,
+      CatalogReadinessName: () => catalog,
+      CatalogReadinessUnit: () => catalog,
+      CatalogReadinessUntyped: () => catalog,
+      CatalogSetProductLocalizedFacts: () => catalog,
+      CatalogSetVariantLocalizedFacts: () => catalog,
+      CatalogUpdateProduct: () => catalog,
+      InventoryImport: ({ payload }) => {
+        const [proposal] = payload.items;
+        return proposal === undefined
+          ? Effect.fail(symmyJobWorkerInvalid())
+          : Schema.encodeUnknownEffect(InventorySourceImportReceiptRequestSchema)({
+              actionInvocationId: invocationId,
+              itemIndex: 0,
+              proposal,
+            }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(InventorySourceImportReceiptRequestSchema)));
+      },
+      InventoryProvision: ({ payload }) =>
+        Schema.decodeUnknownEffect(SourceStockItemProvisioningReceiptRequestSchema)({
+          actionInvocationId: invocationId,
+          input: payload,
+        }),
+      PriceDefine: () => price,
+      PriceDefineFromGroupEffect: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceGroupCreate: () => group,
+      PriceGroupCreateAtCatalogHead: () => Effect.fail(symmyJobWorkerInvalid()),
+      PriceGroupRevise: () => group,
+      PriceRevise: () => price,
+    }),
+    Match.exhaustive,
+    Effect.mapError(symmyJobWorkerUnavailable),
+  );
+  return computeCanonicalValueHash(result);
+});
+
+const freshRecoveryGateway = Effect.fn('SymmyOwnerAdapters.freshRecoveryGateway')(function* recoveryGateway(
+  input: SymmyEffectAdapterInput,
+  intent: SymmyCatalogPricingInventoryIntent,
+  contract: AdapterContract,
+  crypto: Crypto.Crypto,
+  invocationId: string,
+) {
+  if (
+    input.originalExecutorPrincipalId === undefined ||
+    input.originalRequestHash === undefined ||
+    input.originalAuthContextRef === undefined
+  ) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  const requestHash = yield* recoveryReadRequestHash(intent, invocationId);
+  const requestCorrelation = yield* crypto.randomUUIDv4().pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  type RecoverySubject = Extract<GatewayDelegationSubject, { readonly _tag: 'RegisteredRecovery' }>;
+  let source: RecoverySubject['source'] =
+    input.context === undefined
+      ? { ...input.admission, _tag: 'Admission' }
+      : { _tag: 'Worker', context: input.context };
+  const legalEntityId = contract.audience === 'pricing' ? input.legalEntityId : undefined;
+  if (legalEntityId !== undefined) {
+    source = { ...source, legalEntityId };
+  }
+  const gateway = yield* acquireDelegatedGatewayContext(
+    {
+      audience: contract.audience,
+      callingAppId: 'symmy-integration',
+      legalEntityScope: legalEntityId === undefined ? 'tenant' : 'subject',
+      requestCorrelation,
+      subject: {
+        _tag: 'RegisteredRecovery',
+        declarationKey: contract.recoveryDeclarationKey,
+        operationRequirementKey: symmyOwnerOperationRequirementKey(
+          input.context === undefined ? 'admission' : 'worker',
+          contract.recoveryEntrypointKey,
+        ),
+        originalActionKey: contract.entrypointKey,
+        originalIdempotencyKey: input.effect.ref.effectId,
+        originalPrincipalId: input.originalExecutorPrincipalId,
+        originalRequestHash: input.originalRequestHash,
+        requestHash,
+        source,
+      },
+    },
+    crypto,
+  ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  return {
+    credential: gateway.authorization,
+    machineContext: gateway.machineContext,
+    options: {
+      baseUrl: gateway.apiBaseUrl,
+      compositionRevision: gateway.compositionRevision,
+      idempotencyKey: input.effect.ref.effectId,
+    },
+    requestCorrelation,
+  };
+});
+
 const readCatalogSourceProduct = Effect.fn('SymmyOwnerAdapters.readCatalogSourceProduct')(function* readSourceProduct(
   input: SymmyEffectAdapterInput,
   source: typeof CatalogSourceCorrelationSchema.Type,
@@ -987,7 +1101,105 @@ const parentSourceProduct = Effect.fn('SymmyOwnerAdapters.parentSourceProduct')(
   ) {
     return yield* symmyJobWorkerInvalid();
   }
-  return sourceIntent.payload;
+  return { parent, sourceProduct: sourceIntent.payload };
+});
+
+const recoveredCreationMatches = (
+  recovered: typeof CreateProductRecoveryResponseSchema.Type,
+  product: ProductCreatedReceipt,
+) => {
+  const variants = recovered.product.variants.filter(({ variantId }) => variantId === recovered.variantId);
+  const [variant] = variants;
+  return (
+    recovered.businessOriginalCreateInvocationId === product.actionInvocationId &&
+    sameRef(recovered.product.productRef, product.productRef) &&
+    recovered.variantId === product.initialVariantRef.resourceId &&
+    recovered.product.revision === product.productRevision &&
+    recovered.initialVariantRevision === product.variantRevision &&
+    variants.length === 1 &&
+    variant !== undefined &&
+    sameRef(variant.productRef, product.productRef) &&
+    sameRef(variant.variantRef, product.initialVariantRef)
+  );
+};
+
+/**
+ * A resumed draft keeps the immutable creation witness, not the new delivery's text. Recover the current parent
+ * invocation under its exact existing recovery authority: its saved semantic replay contains the original create
+ * result. The business-original invocation and the qualified source binding must both name the parent receipt.
+ */
+const readinessSourceProduct = Effect.fn('SymmyOwnerAdapters.readinessSourceProduct')(function* readinessSource(
+  input: SymmyEffectAdapterInput,
+  intent: ProductDependentIntent,
+  product: ProductCreatedReceipt,
+  crypto: Crypto.Crypto,
+) {
+  const { parent, sourceProduct } = yield* parentSourceProduct(input, intent);
+  const invocationId = Option.getOrUndefined(parent.ownerInvocationId ?? Option.none());
+  if (invocationId === undefined) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  // This job performed the original create: its admitted payload is already the exact creation witness.
+  if (invocationId === product.actionInvocationId) {
+    return sourceProduct;
+  }
+  const executorPrincipalId = Option.getOrUndefined(parent.ownerExecutorPrincipalId ?? Option.none());
+  const requestHash = Option.getOrUndefined(parent.ownerRequestHash ?? Option.none());
+  const authContextRef = Option.getOrUndefined(parent.ownerAuthContextRef ?? Option.none());
+  const contract = symmyCatalogPricingInventoryContracts.find(({ tag }) => tag === 'CatalogCreateProduct');
+  if (
+    executorPrincipalId === undefined ||
+    requestHash === undefined ||
+    authContextRef === undefined ||
+    contract === undefined ||
+    sourceProduct.sourceCorrelation === undefined
+  ) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  const parentInput = {
+    ...input,
+    effect: parent.effect,
+    originalAuthContextRef: authContextRef,
+    originalExecutorPrincipalId: executorPrincipalId,
+    originalInvocationId: invocationId,
+    originalOwnerReceipt: product,
+    originalRequestHash: requestHash,
+  };
+  const original = yield* readOriginalOwnerAttempt(parentInput);
+  if (original.status !== 'committed' || original.invocationId !== invocationId) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  const bound = yield* readCatalogSourceProduct(parentInput, sourceProduct.sourceCorrelation, contract, crypto);
+  if (
+    bound.entityKind !== 'PRODUCT' ||
+    !isOccurrenceSource(parentInput, bound.source) ||
+    bound.originalActionInvocationId !== product.actionInvocationId ||
+    bound.variantId !== product.initialVariantRef.resourceId ||
+    !sameRef(bound.product.productRef, product.productRef)
+  ) {
+    return yield* symmyJobWorkerInvalid();
+  }
+  const wire = yield* freshRecoveryGateway(
+    parentInput,
+    { _tag: 'CatalogCreateProduct', payload: sourceProduct },
+    contract,
+    crypto,
+    invocationId,
+  );
+  const recovered = yield* executeCreateProductRecoveryWithAuthorization(
+    { invocationId },
+    wire.credential,
+    wire.requestCorrelation,
+    wire.options,
+  ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+  if (!recoveredCreationMatches(recovered, product)) {
+    return yield* symmyJobWorkerInvalid();
+  }
+  const { description: _description, name: _name, ...identity } = sourceProduct;
+  return {
+    ...identity,
+    ...Struct.pick(recovered.product, ['name', 'description']),
+  };
 });
 
 /**
@@ -1024,7 +1236,7 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
           return yield* symmyJobWorkerInvalid();
         }
         // The lifecycle applies to the Product as Catalog holds it now, which a re-import does not know in advance.
-        const sourceProduct = yield* parentSourceProduct(input, intent);
+        const { sourceProduct } = yield* parentSourceProduct(input, intent);
         if (sourceProduct.sourceCorrelation === undefined) {
           return yield* symmyJobWorkerInvalid();
         }
@@ -1128,7 +1340,7 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
           return yield* symmyJobWorkerInvalid();
         }
         const variantRef = yield* requireCreatedVariant(input, intent, product);
-        const sourceProduct = yield* parentSourceProduct(input, intent);
+        const sourceProduct = yield* readinessSourceProduct(input, intent, product, crypto);
         const reason = 'Symmy product import';
         const { evidenceRefs } = request;
         if (request.step === 'AXES') {
@@ -1999,120 +2211,6 @@ const recoveryOutcome = Effect.fn('SymmyOwnerAdapters.recoveryOutcome')(function
     }),
     Match.exhaustive,
   );
-});
-
-const recoveryReadRequestHash = Effect.fn('SymmyOwnerAdapters.recoveryReadRequestHash')(function* readHash(
-  requestIntent: SymmyCatalogPricingInventoryIntent,
-  invocationId: string,
-) {
-  const catalog = Schema.decodeUnknownEffect(CreateProductRecoveryRequestSchema)({ invocationId });
-  const price = Schema.decodeUnknownEffect(PriceSourceResultLookupRequestSchema)({ actionInvocationId: invocationId });
-  const group = Schema.decodeUnknownEffect(PriceGroupResultLookupRequestSchema)({ actionInvocationId: invocationId });
-  const result = yield* Match.value(requestIntent).pipe(
-    Match.tags({
-      CatalogAddProductCategoryAssignment: () => catalog,
-      CatalogAssignVariantSku: () => catalog,
-      CatalogBindInitialVariantSource: () => catalog,
-      CatalogConfirmGtin: () => catalog,
-      CatalogCorrectProduct: () => catalog,
-      CatalogCreateProduct: () => catalog,
-      CatalogCreateVariant: () => catalog,
-      CatalogCreateVariantFromProductEffect: () => Effect.fail(symmyJobWorkerInvalid()),
-      CatalogProductDependentEffect: () => Effect.fail(symmyJobWorkerInvalid()),
-      CatalogReadinessAxes: () => catalog,
-      CatalogReadinessConfirm: () => catalog,
-      CatalogReadinessName: () => catalog,
-      CatalogReadinessUnit: () => catalog,
-      CatalogReadinessUntyped: () => catalog,
-      CatalogSetProductLocalizedFacts: () => catalog,
-      CatalogSetVariantLocalizedFacts: () => catalog,
-      CatalogUpdateProduct: () => catalog,
-      InventoryImport: ({ payload }) => {
-        const [proposal] = payload.items;
-        return proposal === undefined
-          ? Effect.fail(symmyJobWorkerInvalid())
-          : Schema.encodeUnknownEffect(InventorySourceImportReceiptRequestSchema)({
-              actionInvocationId: invocationId,
-              itemIndex: 0,
-              proposal,
-            }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(InventorySourceImportReceiptRequestSchema)));
-      },
-      InventoryProvision: ({ payload }) =>
-        Schema.decodeUnknownEffect(SourceStockItemProvisioningReceiptRequestSchema)({
-          actionInvocationId: invocationId,
-          input: payload,
-        }),
-      PriceDefine: () => price,
-      PriceDefineFromGroupEffect: () => Effect.fail(symmyJobWorkerInvalid()),
-      PriceGroupCreate: () => group,
-      PriceGroupCreateAtCatalogHead: () => Effect.fail(symmyJobWorkerInvalid()),
-      PriceGroupRevise: () => group,
-      PriceRevise: () => price,
-    }),
-    Match.exhaustive,
-    Effect.mapError(symmyJobWorkerUnavailable),
-  );
-  return computeCanonicalValueHash(result);
-});
-
-const freshRecoveryGateway = Effect.fn('SymmyOwnerAdapters.freshRecoveryGateway')(function* recoveryGateway(
-  input: SymmyEffectAdapterInput,
-  intent: SymmyCatalogPricingInventoryIntent,
-  contract: AdapterContract,
-  crypto: Crypto.Crypto,
-  invocationId: string,
-) {
-  if (
-    input.originalExecutorPrincipalId === undefined ||
-    input.originalRequestHash === undefined ||
-    input.originalAuthContextRef === undefined
-  ) {
-    return yield* symmyJobWorkerUnavailable();
-  }
-  const requestHash = yield* recoveryReadRequestHash(intent, invocationId);
-  const requestCorrelation = yield* crypto.randomUUIDv4().pipe(Effect.mapError(symmyJobWorkerUnavailable));
-  type RecoverySubject = Extract<GatewayDelegationSubject, { readonly _tag: 'RegisteredRecovery' }>;
-  let source: RecoverySubject['source'] =
-    input.context === undefined
-      ? { ...input.admission, _tag: 'Admission' }
-      : { _tag: 'Worker', context: input.context };
-  const legalEntityId = contract.audience === 'pricing' ? input.legalEntityId : undefined;
-  if (legalEntityId !== undefined) {
-    source = { ...source, legalEntityId };
-  }
-  const gateway = yield* acquireDelegatedGatewayContext(
-    {
-      audience: contract.audience,
-      callingAppId: 'symmy-integration',
-      legalEntityScope: legalEntityId === undefined ? 'tenant' : 'subject',
-      requestCorrelation,
-      subject: {
-        _tag: 'RegisteredRecovery',
-        declarationKey: contract.recoveryDeclarationKey,
-        operationRequirementKey: symmyOwnerOperationRequirementKey(
-          input.context === undefined ? 'admission' : 'worker',
-          contract.recoveryEntrypointKey,
-        ),
-        originalActionKey: contract.entrypointKey,
-        originalIdempotencyKey: input.effect.ref.effectId,
-        originalPrincipalId: input.originalExecutorPrincipalId,
-        originalRequestHash: input.originalRequestHash,
-        requestHash,
-        source,
-      },
-    },
-    crypto,
-  ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
-  return {
-    credential: gateway.authorization,
-    machineContext: gateway.machineContext,
-    options: {
-      baseUrl: gateway.apiBaseUrl,
-      compositionRevision: gateway.compositionRevision,
-      idempotencyKey: input.effect.ref.effectId,
-    },
-    requestCorrelation,
-  };
 });
 
 const executeNative = Effect.fn('SymmyOwnerAdapters.executeNative')(function* execute(

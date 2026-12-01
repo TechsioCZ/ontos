@@ -19,6 +19,7 @@ export const partyRegistryRegistration = defineVerticalRuntimeRegistration({
       'counterparty-role-history': () => import('./src/api/counterparty-role-history-client.ts'),
       'crm-client-intake-review': () => import('./src/api/crm-client-intake-review-client.ts'),
       'customer-list': () => import('./src/api/customer-list-client.ts'),
+      'customer-profile-export': () => import('./src/api/customer-profile-export-client.ts'),
       'duplicate-candidate-detail': () => import('./src/api/duplicate-candidate-detail-client.ts'),
       'duplicate-candidate-list': () => import('./src/api/duplicate-candidate-list-client.ts'),
       'guest-party-resolution': () => import('./src/api/guest-party-resolution-client.ts'),

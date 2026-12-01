@@ -292,6 +292,7 @@ import { customerPaymentTermEntitlementReadReadApiLive } from './customer-paymen
 import { customerPriceGroupAssignmentReadReadApiLive } from './customer-price-group-assignment-read-read-server.ts';
 import { customerPriceGroupAssignmentReceiptReadApiLive } from './customer-price-group-assignment-receipt-read-server.ts';
 import { customerPriceGroupResolutionReadApiLive } from './customer-price-group-resolution-read-server.ts';
+import { customerProfileExportPageReadApiLive } from './customer-profile-export-page-read-server.ts';
 import { customerProfileIcoMigrationReadApiLive } from './customer-profile-ico-migration-read-server.ts';
 import { customerProfileIcoReadApiLive } from './customer-profile-ico-read-server.ts';
 import { customerProfileOrganizationIcoFactsReadApiLive } from './customer-profile-organization-ico-facts-read-server.ts';
@@ -1494,6 +1495,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     customerPriceGroupAssignmentReadReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerPriceGroupAssignmentReceiptReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerPriceGroupResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    customerProfileExportPageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerProfileIcoMigrationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerProfileIcoReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerProfileOrganizationIcoFactsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

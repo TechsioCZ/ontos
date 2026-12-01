@@ -1,4 +1,4 @@
-import { ActionPermissionDenied } from '@app/core-runtime';
+import { ActionAlreadyCommitted, ActionPermissionDenied } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Result, Schema } from 'effect';
@@ -9,6 +9,7 @@ import {
   ManageSymmyRoutesRejected,
   SymmyExecutorWorkloadKeySchema,
 } from '../../shared/actions/manage-symmy-routes.ts';
+import type { ManageSymmyRoutesPayload } from '../../shared/actions/manage-symmy-routes.ts';
 import { manageSymmyRoutesAction } from '../../src/actions/manage-symmy-routes.action.ts';
 import type { manageSymmyRoutesServices } from '../../src/actions/manage-symmy-routes.action.ts';
 import { SymmyRouteEnrollmentRefused } from '../../src/ops/symmy-route-enrollment-refused.ts';
@@ -25,6 +26,7 @@ const workloadKeyOf = (workloadKey: string) => SymmyExecutorWorkloadKeySchema.ma
 type Services = Effect.Success<ReturnType<typeof manageSymmyRoutesServices>>;
 type EnableInput = Parameters<Services['enable']>[0];
 type DisableInput = Parameters<Services['disable']>[0];
+type FeatureInput = Parameters<Services['enableVariantGtin']>[0];
 
 const principal = {
   authBindingId: '55555555-5555-4555-8555-555555555555',
@@ -52,6 +54,7 @@ const payload = Schema.decodeUnknownSync(ManageSymmyRoutesPayloadSchema)({
 const recordingServices = () => {
   const enabled: EnableInput[] = [];
   const disabled: DisableInput[] = [];
+  const features: FeatureInput[] = [];
   const steps: string[] = [];
   const services: Services = {
     disable: (input) => {
@@ -92,6 +95,20 @@ const recordingServices = () => {
         sourcePeers: [],
       });
     },
+    enableVariantGtin: (input) => {
+      features.push(input);
+      steps.push('enable variant GTIN');
+      return Effect.succeed({
+        changeToken: input.expectedChangeToken + 1,
+        executors: [],
+        executorWorkloads: [],
+        outcome: 'replaced' as const,
+        requiredBindings: [],
+        routeId: input.reference.routeId,
+        routeKey: input.reference.routeKey,
+        sourcePeers: [],
+      });
+    },
     lockExecutorWorkloads: () =>
       Effect.sync(() => {
         steps.push('lock executor workloads');
@@ -102,10 +119,15 @@ const recordingServices = () => {
         return [{ change: 'withdrawn' as const, workloadKey: workloadKeyOf('region.read') }];
       }),
   };
-  return { disabled, enabled, services, steps };
+  return { disabled, enabled, features, services, steps };
 };
 
-const run = (access: 'allowed' | 'denied', services: Services, key: string) =>
+const run = (
+  access: 'allowed' | 'denied',
+  services: Services,
+  key: string,
+  input: ManageSymmyRoutesPayload = payload,
+) =>
   Effect.gen(function* runManageSymmyRoutes() {
     const harness = yield* makeActionTestHarness({
       access,
@@ -114,7 +136,7 @@ const run = (access: 'allowed' | 'denied', services: Services, key: string) =>
     });
     const outcome = yield* harness.runtime
       .runAction({
-        payload,
+        payload: input,
         principal,
         registration: manageSymmyRoutesAction,
         transport: { correlationId: `symmy-routes-${key}`, idempotencyKey: `symmy-routes-${key}` },
@@ -199,6 +221,54 @@ describe('integration.symmy.manage-symmy-routes', () => {
         }),
       ]);
       expect(disabled[0]?.attribution.operatorRef.startsWith(`${adminPrincipalId}@`)).toBe(true);
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect('adds a standalone feature to the named physical route without template enable or tenant withdrawal', () =>
+    Effect.gen(function* standaloneFeature() {
+      const recorded = recordingServices();
+      const input = Schema.decodeUnknownSync(ManageSymmyRoutesPayloadSchema)({
+        changes: [
+          {
+            expectedChangeToken: 99,
+            kind: 'enable-variant-gtin',
+            nextRouteRevision: 'v6',
+            routeId: '66666666-6666-4666-8666-666666666666',
+            routeKey: 'productsBatch',
+          },
+        ],
+        integrationPrincipalId,
+        reason: 'Reviewed native GTIN addition',
+      });
+      const { harness, outcome } = yield* run('allowed', recorded.services, 'gtin-feature', input);
+      expect(Result.isSuccess(outcome)).toBe(true);
+      expect(recorded.steps).toEqual(['lock executor workloads', 'enable variant GTIN']);
+      expect(recorded.enabled).toHaveLength(0);
+      expect(recorded.disabled).toHaveLength(0);
+      expect(recorded.features).toEqual([
+        expect.objectContaining({
+          expectedChangeToken: 99,
+          nextRouteRevision: 'v6',
+          reference: {
+            legalEntityId,
+            principalId: integrationPrincipalId,
+            routeId: '66666666-6666-4666-8666-666666666666',
+            routeKey: 'productsBatch',
+            tenantId,
+          },
+        }),
+      ]);
+      const replay = yield* harness.runtime
+        .runAction({
+          payload: input,
+          principal,
+          registration: manageSymmyRoutesAction,
+          transport: { correlationId: 'symmy-routes-gtin-feature', idempotencyKey: 'symmy-routes-gtin-feature' },
+        })
+        .pipe(Effect.result);
+      // Without savedReply, normal Core replay stops at the committed receipt, before this handler runs again.
+      expect(Result.isFailure(replay) && Schema.is(ActionAlreadyCommitted)(replay.failure)).toBe(true);
+      expect(recorded.features).toHaveLength(1);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 

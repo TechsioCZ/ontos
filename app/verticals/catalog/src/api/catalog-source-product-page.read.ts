@@ -33,8 +33,8 @@ export const readCatalogSourceProductPage = Effect.fn('CatalogSourceProductPage.
   function* readCatalogSourceProductPage(input: CatalogSourceProductPageRequest, services: SourceProductPageServices) {
     const [total, rows] = yield* Effect.all([services.count(input), services.rows(input)], { concurrency: 1 });
     const productIds = rows.map(({ productId }) => productId);
-    const [names, skus] = yield* Effect.all(
-      [services.variantNames(productIds), services.variantSkus(input, productIds)],
+    const [productNames, names, skus] = yield* Effect.all(
+      [services.productNames(productIds), services.variantNames(productIds), services.variantSkus(input, productIds)],
       { concurrency: 1 },
     );
     const items = yield* Effect.forEach(
@@ -62,6 +62,9 @@ export const readCatalogSourceProductPage = Effect.fn('CatalogSourceProductPage.
         }
         return {
           entityKind: row.entityKind,
+          localizedNames: productNames.flatMap((fact) =>
+            fact.productId === row.productId && fact.name !== null ? [{ locale: fact.locale, name: fact.name }] : [],
+          ),
           originalActionInvocationId: row.actionInvocationId,
           product: product.value,
           source: sourceOf(row),

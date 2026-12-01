@@ -11,6 +11,8 @@ import {
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { PriceGroupAssignmentResolutionRequestSchema } from '@app/pricing-contracts/domain/price-group-interpretation';
+import { CurrentSupportedCurrenciesSuccessSchema } from '@app/pricing-contracts/current-supported-currencies';
+import { ExactPriceLookupRequestSchema } from '@app/pricing-contracts/domain/exact-price-lookup';
 import { ValidatePriceGroupCompatibilityRequestSchema } from '@app/price-group-catalog-contracts/validate-price-group-compatibility';
 import { DateTime, Effect, Match, Schema } from 'effect';
 
@@ -41,6 +43,8 @@ import type {
 import { makePriceGroupInterpretationService } from '../services/price-group-interpretation.service.ts';
 import { quantityTierPersistenceForScope } from '../services/quantity-tier-persistence.service.ts';
 import { pricePersistenceForScope } from '../services/price-persistence.service.ts';
+import { classifyExactPriceOwnerLookup } from '../services/exact-price-conflict.service.ts';
+import { resolveCurrentSupportedCurrencies } from './current-supported-currencies.read.ts';
 
 const MODULE_KEY = 'commerce.pricing' as const;
 /** The one module whose portal admits a signed-in customer and may name that customer here. */
@@ -209,55 +213,108 @@ const prepareCatalogPagePrices = Effect.fn('CatalogPagePricesRead.prepare')(func
   return { trustedOperationAt: trusted.trustedOperationAt, variants } satisfies CatalogPagePricesPrepared;
 });
 
+const sameExactRequest = Schema.toEquivalence(ExactPriceLookupRequestSchema);
+
 /**
  * Staff ERP editor: each variant's Current Price under exactly the Price Group's own key, whichever source last wrote
- * it (Symmy or staff), with no fallback to the no-group Price. A variant without such a Price is NO_APPLICABLE_PRICE.
+ * it (Symmy or staff), with no fallback to the no-group Price. Only proven absence is NO_APPLICABLE_PRICE; native
+ * conflict, invalidity and unavailable or unverifiable state retain their terminal classification.
  */
-const staffGroupPrices = (
+export const readStaffGroupCatalogPagePrices = Effect.fn('CatalogPagePricesRead.staffGroup')(function* staffGroupPrices(
   input: CatalogPagePricesRequest,
   priceGroupRef: PriceGroupRef,
-  legalEntityId: string,
-  trustedOperationAt: DateTime.Utc,
-  lookupExact: ExactPriceResolutionDependencies['lookupExact'],
-) => {
-  const effectiveAt = DateTime.formatIso(trustedOperationAt);
+  trusted: ExactPriceResolutionTrustedContext,
+  owner: Pick<CatalogPagePricesReadServices, 'loadCurrencySupport' | 'lookupExact'>,
+) {
+  const effectiveAt = DateTime.formatIso(trusted.trustedOperationAt);
+  const currencySupport = yield* resolveCurrentSupportedCurrencies(
+    { effectiveAt, tenantId: trusted.tenantId },
+    { tenantId: trusted.tenantId },
+    owner.loadCurrencySupport,
+  );
+  if (!Schema.is(CurrentSupportedCurrenciesSuccessSchema)(currencySupport)) {
+    return { _tag: 'CURRENCY_SUPPORT_NOT_CURRENT' as const, currencySupport, effectiveAt };
+  }
   const priceGroupSelector = { kind: 'PRICE_GROUP' as const, priceGroupRef };
-  return Effect.forEach(
+  const prices = yield* Effect.forEach(
     input.items,
-    (item) =>
-      lookupExact({
+    (item) => {
+      if (!currencySupport.supportedCurrencies.includes(input.currencyCode)) {
+        return Effect.succeed<CatalogPagePrice>({
+          _tag: 'PRICING_CONFIGURATION_ERROR',
+          ...item,
+          reason: 'UNSUPPORTED_CURRENCY',
+          retryable: false,
+        });
+      }
+      const request = {
         effectiveAt,
         exactKey: {
           catalogSelection: item.catalogSelection,
           commercialScope: {
             channelId: input.channelId,
             marketId: input.marketId,
-            sellingLegalEntityId: legalEntityId,
+            sellingLegalEntityId: trusted.legalEntityId,
           },
           currencyCode: input.currencyCode,
           priceGroupSelector,
           unitBasis: item.unitBasis,
         },
-      }).pipe(
-        Effect.map((found): CatalogPagePrice =>
-          Match.value(found).pipe(
-            Match.tag(
-              'FOUND',
-              (current) =>
-                ({
-                  _tag: 'PRICE_FOUND',
-                  catalogSelection: item.catalogSelection,
-                  channelId: input.channelId,
-                  priceGroupSelector,
-                  priceRef: current.priceRef,
-                  priceRevision: current.priceRevision,
-                  quantityTiers: { _tag: 'QUANTITY_TIERS_UNAVAILABLE', retryable: true },
-                  unitBasis: item.unitBasis,
-                }) satisfies CatalogPagePrice,
-            ),
-            Match.orElse(() => ({ _tag: 'NO_APPLICABLE_PRICE', ...item, retryable: false }) satisfies CatalogPagePrice),
-          ),
-        ),
+      };
+      return owner.lookupExact(request).pipe(
+        Effect.map((found): CatalogPagePrice => {
+          const { lookup } = classifyExactPriceOwnerLookup(request, found);
+          if (!sameExactRequest(lookup.request, request)) {
+            return {
+              _tag: 'PRICING_INDETERMINATE',
+              ...item,
+              reason: 'OWNER_STATE_UNVERIFIABLE',
+              retryable: true,
+            };
+          }
+          return Match.value(lookup).pipe(
+            Match.tag('FOUND', (current): CatalogPagePrice => ({
+              _tag: 'PRICE_FOUND',
+              catalogSelection: item.catalogSelection,
+              channelId: input.channelId,
+              priceGroupSelector,
+              priceRef: current.priceRef,
+              priceRevision: current.priceRevision,
+              quantityTiers: { _tag: 'QUANTITY_TIERS_UNAVAILABLE', retryable: true },
+              unitBasis: item.unitBasis,
+            })),
+            Match.tag('ABSENT', (): CatalogPagePrice => ({
+              _tag: 'NO_APPLICABLE_PRICE',
+              ...item,
+              retryable: false,
+            })),
+            Match.tag('CONFLICT', (): CatalogPagePrice => ({
+              _tag: 'PRICING_CONFLICT',
+              ...item,
+              reason: 'COMPETING_CURRENT_EXACT_PRICES',
+              retryable: false,
+            })),
+            Match.tag('INVALID', ({ reason }): CatalogPagePrice => ({
+              _tag: 'PRICING_CONFIGURATION_ERROR',
+              ...item,
+              reason,
+              retryable: false,
+            })),
+            Match.tag('UNAVAILABLE', (): CatalogPagePrice => ({
+              _tag: 'PRICING_INDETERMINATE',
+              ...item,
+              reason: 'OWNER_STATE_UNAVAILABLE',
+              retryable: true,
+            })),
+            Match.tag('UNVERIFIABLE', (): CatalogPagePrice => ({
+              _tag: 'PRICING_INDETERMINATE',
+              ...item,
+              reason: 'OWNER_STATE_UNVERIFIABLE',
+              retryable: true,
+            })),
+            Match.exhaustive,
+          );
+        }),
         Effect.catchTag('PricePersistenceUnavailable', () =>
           Effect.succeed<CatalogPagePrice>({
             _tag: 'PRICING_INDETERMINATE',
@@ -266,10 +323,12 @@ const staffGroupPrices = (
             retryable: true,
           }),
         ),
-      ),
+      );
+    },
     { concurrency: 1 },
   );
-};
+  return { _tag: 'CATALOG_PAGE_PRICED' as const, effectiveAt, prices };
+});
 
 /** In the Read's transaction: every prepared variant through the one scoped exact Price resolution. */
 const loadCatalogPagePrices = Effect.fn('CatalogPagePricesRead.load')(function* load(
@@ -278,28 +337,10 @@ const loadCatalogPagePrices = Effect.fn('CatalogPagePricesRead.load')(function* 
 ) {
   const { legalEntityId, tenantId } = context.services;
   const { priceGroupRef } = context.prepared;
-  if (priceGroupRef !== undefined) {
-    const prices = yield* staffGroupPrices(
-      _input,
-      priceGroupRef,
-      legalEntityId,
-      context.prepared.trustedOperationAt,
-      context.services.lookupExact,
-    );
-    return {
-      evidence: { resultCount: prices.length },
-      result: {
-        _tag: 'CATALOG_PAGE_PRICED' as const,
-        effectiveAt: DateTime.formatIso(context.prepared.trustedOperationAt),
-        prices,
-      },
-    };
-  }
-  const result = yield* readCatalogPagePrices(
-    { legalEntityId, tenantId, trustedOperationAt: context.prepared.trustedOperationAt },
-    context.services,
-    context.prepared.variants,
-  );
+  const trusted = { legalEntityId, tenantId, trustedOperationAt: context.prepared.trustedOperationAt };
+  const result = yield* priceGroupRef === undefined
+    ? readCatalogPagePrices(trusted, context.services, context.prepared.variants)
+    : readStaffGroupCatalogPagePrices(_input, priceGroupRef, trusted, context.services);
   return {
     evidence: {
       resultCount: Match.value(result).pipe(

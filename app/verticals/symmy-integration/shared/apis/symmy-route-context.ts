@@ -11,10 +11,18 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { AdmitSymmyJobPayloadSchema } from '../domain/symmy-job-admission.ts';
 import { PriceSourceSystemSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 
+export { symmyAdmissionOwnerOperations } from '../domain/symmy-admission-owner-operations.ts';
+export {
+  symmyCustomerExportHops,
+  symmyCustomerExportOriginalWorkload,
+  symmyRouteOriginalWorkloads,
+} from '../domain/symmy-route-original-workloads.ts';
+
 export const SymmyRouteContextRequestSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300))),
   replayIdempotencyKey: Schema.optionalKey(AdmitSymmyJobPayloadSchema.fields.idempotencyKey),
   routeKey: Schema.Literals([
+    'adminCustomerExport',
     'adminCustomers',
     'adminProducts',
     'adminRegions',

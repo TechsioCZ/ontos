@@ -58,6 +58,13 @@ const customerProfileReadEntrypoint = defineTenantModuleEntrypoint({
 
 export const customerProfileReadRead = defineRead(
   {
+    accessActor: {
+      callers: ['party-registry'],
+      reason:
+        'Only the private Party customer-export dependency may revalidate a native company export profile; human owner rules remain unchanged.',
+      subject: 'rights',
+      subjectWorkloads: ['commerce.customer-context.customer-export'],
+    },
     accessDeclaration: {
       key: 'commerce.customer-context.customer-profile.read',
       kind: 'read',
@@ -67,7 +74,28 @@ export const customerProfileReadRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
-    accessOwnerFacts: customerProfileSubjectOwnerFacts,
+    accessOwnerFacts: (input) => {
+      const facts = {
+        ...customerProfileSubjectOwnerFacts(input),
+        customerExportProfileId: input.profileRef.resourceId,
+        customerExportProfileKind: input.profileRef.kind,
+        customerExportSubjectId:
+          input.authorizationSubject.kind === 'RETAIL'
+            ? input.authorizationSubject.partyRef.resourceId
+            : input.authorizationSubject.counterpartyRef.resourceId,
+        customerExportTenantId: input.profileRef.tenantId,
+      };
+      const seller = input.authorizationSubject.sellingLegalEntityRef;
+      if (seller === undefined) {
+        return facts;
+      }
+      return { ...facts, customerExportCompanyId: seller.resourceId, customerExportCompanyTenantId: seller.tenantId };
+    },
+    accessWorkload: {
+      reason:
+        'The finite native company-export callback revalidates the exact stored profile and subject, never an ERP direct detail lookup.',
+      workloads: ['commerce.customer-context.customer-export'],
+    },
     entrypoint: customerProfileReadEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

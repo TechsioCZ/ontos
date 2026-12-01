@@ -59,6 +59,7 @@ const sourceItem = () => {
     products: [
       {
         id: `~c14r1.${'a'.repeat(43)}`,
+        localizedNames: [],
         product: {
           catalogReady: false,
           createdAt: at,
@@ -115,6 +116,48 @@ it('maps accepted source figures and keeps the source timestamp in its wire form
     sourceUpdatedAt: at,
     variants: [{ catalogVariantId: variantId, priceNetMinor: 1234, sku: 'ERP-V1', stockOnHand: 5 }],
   });
+});
+
+it('requires current product localized facts and uses the creation display default only without a Czech name', () => {
+  const item = sourceItem();
+  const { localizedNames: _localizedNames, ...missingFacts } = item;
+  void _localizedNames;
+  expect(Schema.is(SymmyInternalProductsProjectionSchema.fields.products.value)(missingFacts)).toBe(false);
+  expect(Schema.is(SymmyInternalProductsProjectionSchema.fields.products.value)(item)).toBe(true);
+  expect(symmyUpsertSourceProductCommand(item)?.name).toBe('Source title');
+  expect(
+    symmyUpsertSourceProductCommand({ ...item, localizedNames: [{ locale: 'en', name: 'English display name' }] })
+      ?.name,
+  ).toBe('Source title');
+});
+
+it('copies Czech product rename and replay without changing creation name or variant facts', () => {
+  const item = sourceItem();
+  const figures = new Map([[variantId, { priceNetMinor: 1234, stockOnHand: '5' }]]);
+  for (const locale of ['cs', 'cs-CZ', 'CS', 'cS-cZ']) {
+    const initial = {
+      ...item,
+      localizedNames: [
+        { locale: 'en', name: 'Ignored English display name' },
+        { locale, name: 'Vrut DIN 7997 A2' },
+      ],
+    };
+    const before = symmyUpsertSourceProductCommand(initial, figures);
+    assert.isOk(before);
+    expect(before.name).toBe('Vrut DIN 7997 A2');
+    const renamed = {
+      ...initial,
+      localizedNames: [{ locale, name: 'Vrut zápustný DIN 7997 A2' }],
+    };
+    const after = symmyUpsertSourceProductCommand(renamed, figures);
+    expect(after).toEqual({ ...before, name: 'Vrut zápustný DIN 7997 A2' });
+    expect(symmyUpsertSourceProductCommand(renamed, figures)).toEqual(after);
+    expect(renamed.product).toBe(item.product);
+    expect(renamed.product.name).toBe('Source title');
+    expect(after?.variants).toEqual([
+      { catalogVariantId: variantId, priceNetMinor: 1234, sku: 'ERP-V1', stockOnHand: 5 },
+    ]);
+  }
 });
 
 it('copies each DIN2642 price by its own canonical Variant id, not its source-key suffix or container price', () => {
@@ -177,6 +220,24 @@ it('names each of several variants by its Czech source name without the product 
     variantSources: [named(variantId, 'ERP-V1', 'Source title 4 x 40')],
   });
   expect(single?.variants).toEqual([{ catalogVariantId: variantId, sku: 'ERP-V1' }]);
+});
+
+it('uses the current localized product name to remove the repeated prefix from variant names', () => {
+  const item = sourceItem();
+  const secondId = '55555555-5555-4555-8555-555555555555';
+  const command = symmyUpsertSourceProductCommand({
+    ...item,
+    localizedNames: [{ locale: 'cs-CZ', name: 'Vrut zápustný DIN 7997 A2' }],
+    variantSources: [
+      named(variantId, 'ERP-V1', 'Vrut zápustný DIN 7997 A2 4 × 20'),
+      named(secondId, 'ERP-V2', 'Vrut zápustný DIN 7997 A2 5 × 50'),
+    ],
+  });
+  expect(command?.name).toBe('Vrut zápustný DIN 7997 A2');
+  expect(command?.variants).toEqual([
+    { catalogVariantId: variantId, name: '4 × 20', sku: 'ERP-V1' },
+    { catalogVariantId: secondId, name: '5 × 50', sku: 'ERP-V2' },
+  ]);
 });
 
 it('refuses a known owner balance that cannot reach Merchandise unchanged instead of copying a rounded or unknown balance', () => {
@@ -242,7 +303,7 @@ const deniedCatalogPage = () =>
     { headers: { 'content-type': 'application/problem+json' }, status: 403 },
   );
 
-const catalogSkuPage = (sku?: string) => {
+const catalogSkuPage = (sku?: string, localizedNames: ReturnType<typeof sourceItem>['localizedNames'] = []) => {
   const item = sourceItem();
   const correlation = {
     issuerId: route.issuerId,
@@ -260,6 +321,7 @@ const catalogSkuPage = (sku?: string) => {
       items: [
         {
           entityKind: 'PRODUCT',
+          localizedNames,
           originalActionInvocationId: '99999999-9999-4999-8999-999999999999',
           product: item.product,
           source: { ...correlation, recordId: item.source_record_id },
@@ -326,6 +388,34 @@ it.effect(
         variantId,
       });
     }),
+);
+
+it.effect('preserves current product names, creation name and assigned SKU through owner projection', () =>
+  Effect.gen(function* projectCurrentProductNames() {
+    for (const localizedNames of [
+      [],
+      [{ locale: 'cs', name: 'Vrut DIN 7997 A2' }],
+      [{ locale: 'cs-CZ', name: 'Vrut zápustný DIN 7997 A2' }],
+    ]) {
+      const current = fixture(false, false, () => catalogSkuPage('ACTUAL-SKU', localizedNames));
+      const result = yield* projectSymmySourceProducts(
+        route,
+        { limit: 100, offset: 0 },
+        current.admission('localized-product'),
+        Effect.succeed('localized-product-read'),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch));
+      const [product] = result.products;
+      assert.isOk(product);
+      expect(product.localizedNames).toEqual(localizedNames);
+      expect(product.product.name).toBe('Source title');
+      expect(product.variantSources[0]).toMatchObject({
+        sku: 'ACTUAL-SKU',
+        source_record_id: 'variant:variantId:opaque-realization-1',
+        variantId,
+      });
+      expect(symmyUpsertSourceProductCommand(product)?.name).toBe(localizedNames[0]?.name ?? 'Source title');
+    }
+  }),
 );
 
 it.effect(

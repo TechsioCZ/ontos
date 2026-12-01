@@ -22,13 +22,15 @@
  * it stops and stops it whatever it enrolls or has admitted: its receipt lists the work it strands and the Action that
  * resolves it.
  */
+import { isDeepStrictEqual } from 'node:util';
+
 import {
   makeLegalEntityContext,
   makeTenantModuleStateService,
   principalEligibilityForTransaction,
 } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { readActiveWorkloadBindingHolders } from '@app/core-runtime/access/enforcement';
+import { readActiveWorkloadBindingHolders, readScopedWorkloadEnrollment } from '@app/core-runtime/access/enforcement';
 import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import type { PriceSourceSystem } from '@app/pricing-contracts/domain/price-source-provenance';
 import { and, eq, inArray, isNull, ne, notExists, sql } from 'drizzle-orm';
@@ -38,6 +40,7 @@ import type { Crypto } from 'effect';
 import { SymmyExecutorWorkloadChangeSchema } from '../../shared/actions/manage-symmy-routes.ts';
 import type { SymmyExecutorWorkloadChange } from '../../shared/actions/manage-symmy-routes.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
+import { symmyCustomerExportHops } from '../../shared/domain/symmy-route-original-workloads.ts';
 import { SymmyJobLifecyclePolicyRefSchema } from '../../shared/domain/symmy-job-notification.ts';
 import type { SymmyJobRetentionPolicy } from '../../shared/domain/symmy-job-retention.ts';
 import {
@@ -48,9 +51,15 @@ import {
   symmyRouteEnrollmentRecords,
   symmySyncAdmissions,
 } from '../db/schema.ts';
-import { writeSymmyPriceReadSource, writeSymmyRetentionPolicy } from '../persistence/symmy-route-settings-store.ts';
+import {
+  readSymmyRetentionPolicies,
+  writeSymmyPriceReadSource,
+  writeSymmyRetentionPolicy,
+} from '../persistence/symmy-route-settings-store.ts';
+import { prepareSymmyVariantGtinFeature } from './symmy-variant-gtin-feature.ts';
 import {
   SymmyRequiredBindingSchema,
+  SYMMY_JOB_KEY,
   checkSymmyRouteBindings,
   deriveSymmyRouteBindings,
   symmyBindingWorkloads,
@@ -397,12 +406,63 @@ const recordChange = (
     .values({ ...recorded, reason: attribution.reason, statedOperatorRef: attribution.operatorRef })
     .pipe(Effect.mapError(unavailable('The route change could not be recorded')));
 
+type RouteCheckPlan = Pick<SymmyRouteBindingPlan, 'bindings' | 'moduleKeys' | 'nativeReadReceivers'>;
+const checkCustomerExportNativeReceivers = Effect.fn('SymmyRouteEnrollment.checkNativeReadReceivers')(
+  function* checkNativeReadReceivers(
+    transaction: ScopedTransactionExecutor,
+    request: SymmyRouteEnrollmentRequest,
+    plan: RouteCheckPlan,
+  ) {
+    if (request.routeKey !== 'adminCustomerExport') {
+      return [];
+    }
+    const required = plan.nativeReadReceivers ?? [];
+    const expected: ReadonlySet<string> = new Set(symmyCustomerExportHops.map(({ workload }) => workload));
+    const workloadKeys = required.map(({ enrollment }) => enrollment.workloadKey);
+    if (
+      transaction.scope.tenantId !== request.tenantId ||
+      request.legalEntityId === undefined ||
+      transaction.scope.legalEntityId !== request.legalEntityId ||
+      required.length !== expected.size ||
+      new Set(workloadKeys).size !== expected.size ||
+      workloadKeys.some((key) => !expected.has(key))
+    ) {
+      return [
+        {
+          code: 'native_read_receiver_not_enrolled',
+          detail: 'Customer export requires the exact three Kernel receivers in its selected company',
+        },
+      ] satisfies SymmyRouteEnrollmentRefusal[];
+    }
+    const refusals = yield* Effect.forEach(
+      required,
+      ({ enrollment, purpose }) =>
+        readScopedWorkloadEnrollment(transaction, { ...enrollment, requireCompanyRegistration: true }).pipe(
+          Effect.map((receiver): SymmyRouteEnrollmentRefusal[] =>
+            Option.isNone(receiver)
+              ? [
+                  {
+                    code: 'native_read_receiver_not_enrolled',
+                    detail: `No current company-bound Kernel receiver serves ${purpose}`,
+                    workloads: [enrollment.workloadKey],
+                  },
+                ]
+              : [],
+          ),
+          Effect.mapError(unavailable('The exact native Read receiver could not be checked')),
+        ),
+      { concurrency: 1 },
+    );
+    return refusals.flat();
+  },
+);
+
 /** The bindings, Core facts and sibling routes a route depends on: none of them decides a deactivation. */
 const routeChecks = Effect.fn('SymmyRouteEnrollment.routeChecks')(function* routeChecks(
   transaction: ScopedTransactionExecutor,
   input: {
     readonly inventory: SymmyRouteInventory;
-    readonly plan: Pick<SymmyRouteBindingPlan, 'bindings' | 'moduleKeys'>;
+    readonly plan: RouteCheckPlan;
     readonly request: SymmyRouteEnrollmentRequest;
   },
 ) {
@@ -435,11 +495,13 @@ const routeChecks = Effect.fn('SymmyRouteEnrollment.routeChecks')(function* rout
     legalEntityId: request.legalEntityId,
     principalId: request.principalId,
   });
+  const nativeReadRefusals = yield* checkCustomerExportNativeReceivers(transaction, request, plan);
   const related = symmyRelatedRouteRefusals(request, inventory, yield* readRelatedRoutes(transaction, request));
   return {
     executors: [...bindings.executors].map(([workloadKey, principalId]) => ({ principalId, workloadKey })),
+    holders,
     peers: related.peers,
-    refusals: [...core, ...bindings.refusals, ...related.refusals],
+    refusals: [...core, ...bindings.refusals, ...nativeReadRefusals, ...related.refusals],
   };
 });
 
@@ -493,7 +555,7 @@ export const applySymmyRouteEnrollment = Effect.fn('SymmyRouteEnrollment.apply')
     readonly change: Exclude<SymmyRouteChange, { readonly kind: 'deactivate' }>;
     readonly grantExecutorWorkloads: SymmyExecutorWorkloadGrantor;
     readonly inventory: SymmyRouteInventory;
-    readonly plan: Pick<SymmyRouteBindingPlan, 'bindings' | 'moduleKeys'>;
+    readonly plan: RouteCheckPlan;
     readonly request: SymmyRouteEnrollmentRequest;
   },
 ) {
@@ -591,6 +653,216 @@ export const enableSymmyRoute = Effect.fn('SymmyRouteEnrollment.enable')(functio
   yield* refused(symmyRetentionRefusals(request, Option.toArray(input.retentionPolicy)));
   return yield* applySymmyRouteEnrollment(transaction, { ...input, inventory, plan });
 });
+
+/**
+ * One server-owned operation delta, never an ordinary enable: retains fixture IDs, raw extension fields, side rows and
+ * all existing authority. The Action already holds the executor lock; this takes family then exact active row locks.
+ */
+export const enableSymmyVariantGtinFeature = Effect.fn('SymmyRouteEnrollment.enableVariantGtin')(
+  function* enableVariantGtin(
+    transaction: ScopedTransactionExecutor,
+    input: {
+      readonly attribution: SymmyRouteEnrollmentAttribution;
+      readonly contracts: SymmyRouteContracts;
+      readonly expectedChangeToken: number;
+      readonly grantExecutorWorkloads: SymmyExecutorWorkloadGrantor;
+      readonly nextRouteRevision: string;
+      readonly reference: SymmyRouteReference;
+    },
+  ) {
+    const { attribution, reference } = input;
+    if (
+      reference.tenantId !== transaction.scope.tenantId ||
+      reference.legalEntityId === undefined ||
+      reference.legalEntityId !== transaction.scope.legalEntityId ||
+      reference.routeKey !== 'productsBatch' ||
+      reference.routeCode !== undefined
+    ) {
+      return yield* refuse(
+        refusalOf('route_not_enrolled', 'The feature must name the Action scope exact company Product route'),
+      );
+    }
+    yield* lockEnrollment(transaction, reference);
+    const selected = yield* readSelector(transaction, reference, 'update');
+    if (Option.isNone(selected)) {
+      return yield* refuse(refusalOf('route_not_enrolled', 'The exact active Product selector is not enrolled'));
+    }
+    const current = selected.value;
+    const prepared = yield* prepareSymmyVariantGtinFeature({ ...input, current });
+    const { afterPlan, beforeConfiguration, beforePlan, changed, configuration, executorDelta, inventory, request } =
+      prepared;
+    const audit = yield* transaction
+      .select({ changeToken: symmyRouteEnrollmentRecords.changeToken })
+      .from(symmyRouteEnrollmentRecords)
+      .where(
+        and(
+          eq(symmyRouteEnrollmentRecords.tenantId, current.tenantId),
+          eq(symmyRouteEnrollmentRecords.routeId, current.routeId),
+          eq(symmyRouteEnrollmentRecords.routeKey, current.routeKey),
+          current.legalEntityId === null
+            ? isNull(symmyRouteEnrollmentRecords.legalEntityId)
+            : eq(symmyRouteEnrollmentRecords.legalEntityId, current.legalEntityId),
+          eq(symmyRouteEnrollmentRecords.routeRevision, current.routeRevision),
+          eq(symmyRouteEnrollmentRecords.changeToken, current.changeToken),
+          inArray(symmyRouteEnrollmentRecords.change, ['enroll', 'replace']),
+        ),
+      )
+      .limit(2)
+      .pipe(Effect.mapError(unavailable('The current enrollment proof could not be read')));
+    if (audit.length !== 1) {
+      return yield* refuse(
+        refusalOf(
+          'route_drift',
+          'The current route must have exactly one matching append-only native enrollment record',
+        ),
+      );
+    }
+    const retention = yield* readSymmyRetentionPolicies(transaction, request).pipe(
+      Effect.mapError(unavailable('The stored retention policies could not be read')),
+    );
+    yield* refused(symmyRetentionRefusals(request, retention));
+    const beforeChecked = yield* routeChecks(transaction, {
+      inventory,
+      plan: beforePlan,
+      request: { ...request, configuration: beforeConfiguration, routeRevision: current.routeRevision },
+    });
+    yield* refused(beforeChecked.refusals);
+    const receipt = (
+      outcome: SymmyRouteEnrollmentReceipt['outcome'],
+      changeToken: number,
+      checked: typeof beforeChecked,
+      executorWorkloads: readonly SymmyExecutorWorkloadChange[],
+    ) =>
+      decodeReceipt({
+        changeToken,
+        executors: checked.executors,
+        executorWorkloads,
+        outcome,
+        requiredBindings: afterPlan.bindings,
+        routeId: request.routeId,
+        routeKey: request.routeKey,
+        sourcePeers: checked.peers,
+      }).pipe(Effect.mapError(unavailable('The feature receipt could not be built')));
+    // A current-token no-op validates the complete current authority but never repairs a binding or writes an audit row.
+    if (!changed) {
+      return yield* receipt('unchanged', current.changeToken, beforeChecked, []);
+    }
+    yield* refused(symmyOutstandingRefusals(yield* outstandingWork(transaction, reference)));
+    const isNewExecutor = (binding: SymmyRequiredBinding) =>
+      binding.identity === 'executor' &&
+      binding.workloads.every((workload) =>
+        executorDelta.some(
+          (delta) => delta.companyScoped === binding.companyScoped && delta.workloads.includes(workload),
+        ),
+      );
+    // All modules, siblings, old authority and new integration authority must be valid before the first Core write.
+    const prerequisite = yield* routeChecks(transaction, {
+      inventory,
+      plan: { ...afterPlan, bindings: afterPlan.bindings.filter((binding) => !isNewExecutor(binding)) },
+      request,
+    });
+    yield* refused(prerequisite.refusals);
+    const deltaHolders = new Map(
+      yield* Effect.forEach(
+        symmyBindingWorkloads(executorDelta),
+        (workload) =>
+          readActiveWorkloadBindingHolders(
+            transaction,
+            request.tenantId,
+            workload,
+            executorDelta.some((binding) => binding.companyScoped && binding.workloads.includes(workload))
+              ? request.legalEntityId
+              : undefined,
+          ).pipe(
+            Effect.map((found) => [workload, found] as const),
+            Effect.mapError(unavailable('The new receiver authority could not be read')),
+          ),
+        { concurrency: 1 },
+      ),
+    );
+    // Missing new bindings are the only grant candidates. Existing holders must already be this route's one executor;
+    // only the bounded new company registration is allowed to be missing at this point.
+    const presentNew = executorDelta.flatMap((binding) =>
+      binding.workloads.some((workload) =>
+        (deltaHolders.get(workload) ?? []).some((holder) => holder.kind === 'system'),
+      )
+        ? [{ ...binding, companyScoped: false }]
+        : [],
+    );
+    const compatible = checkSymmyRouteBindings({
+      bindings: [
+        ...beforePlan.bindings.filter(
+          (binding) => binding.identity === 'executor' && binding.workloads.includes(SYMMY_JOB_KEY),
+        ),
+        ...presentNew,
+      ],
+      holders: new Map([...beforeChecked.holders, ...deltaHolders]),
+      legalEntityId: request.legalEntityId,
+      principalId: request.principalId,
+    });
+    yield* refused(compatible.refusals);
+    const variantIndex = beforeConfiguration.items.findIndex((item) => item.source.entityKind === 'VARIANT');
+    const added = configuration.items[variantIndex]?.effects.at(-1);
+    if (added === undefined) {
+      return yield* unavailable('The validated Variant GTIN delta is missing')();
+    }
+    // Patch only the existing JSONB effects leaf. Even opaque extension subtrees keep their database representation.
+    const effectsPath = sql`ARRAY['items', ${String(variantIndex)}::text, 'effects']::text[]`;
+    const appendedEffects = sql`(${symmyJobRoutes.fixturePlan} #> ${effectsPath}) || jsonb_build_array(
+      jsonb_build_object('effectKey', ${added.effectKey}::text, 'operation',
+        jsonb_build_object('entrypointKey', ${added.operation.entrypointKey}::text,
+          'moduleId', ${added.operation.moduleId}::text, 'schemaVersion', ${added.operation.schemaVersion}::text)))`;
+    // One connection, in order: the complete post-check must read the bounded grants just written.
+    const [executorWorkloads, afterChecked] = yield* Effect.all(
+      [
+        input.grantExecutorWorkloads({ bindings: executorDelta, legalEntityId: request.legalEntityId }),
+        routeChecks(transaction, { inventory, plan: afterPlan, request }),
+      ],
+      { concurrency: 1 },
+    );
+    yield* refused(afterChecked.refusals);
+    const stored = yield* transaction
+      .update(symmyJobRoutes)
+      .set({
+        fixturePlan: sql`jsonb_set(${symmyJobRoutes.fixturePlan}, ${effectsPath}, ${appendedEffects}, false)`,
+        routeRevision: request.routeRevision,
+      })
+      .where(
+        and(routeIs(reference), eq(symmyJobRoutes.changeToken, current.changeToken), eq(symmyJobRoutes.active, true)),
+      )
+      .returning()
+      .pipe(Effect.mapError(unavailable('The GTIN feature delta could not be written')));
+    const [written] = stored;
+    if (
+      stored.length !== 1 ||
+      written === undefined ||
+      written.changeToken === current.changeToken ||
+      !isDeepStrictEqual(written, {
+        ...current,
+        changeToken: written.changeToken,
+        fixturePlan: configuration,
+        routeRevision: request.routeRevision,
+      })
+    ) {
+      return yield* unavailable('The complete feature route did not read back with only its permitted delta')();
+    }
+    yield* recordChange(
+      transaction,
+      attribution,
+      recordedWrite(
+        request,
+        {
+          admissions: 'outstanding',
+          changed: ['configuration', 'routeRevision'],
+          kind: 'replace',
+          previous: { changeToken: current.changeToken, routeRevision: current.routeRevision },
+        },
+        written.changeToken,
+      ),
+    );
+    return yield* receipt('replaced', written.changeToken, afterChecked, executorWorkloads);
+  },
+);
 
 /**
  * Deactivates the stored route the reference names at the change token the administrator read, whatever its kind and

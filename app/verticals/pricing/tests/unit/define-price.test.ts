@@ -322,6 +322,167 @@ describe('Define Price Action', () => {
     }),
   );
 
+  it.effect('rejects self-consistent source evidence for another exact key, including unchanged amounts', () =>
+    Effect.gen(function* rejectAnotherCanonicalKey() {
+      const mismatchedKeys: readonly (typeof payload.identityKey)[] = [
+        {
+          ...payload.identityKey,
+          catalogSelection: {
+            ...payload.identityKey.catalogSelection,
+            productRef: {
+              ...payload.identityKey.catalogSelection.productRef,
+              resourceId: 'acacacac-acac-4cac-8cac-acacacacacac',
+            },
+          },
+        },
+        {
+          ...payload.identityKey,
+          catalogSelection: {
+            ...payload.identityKey.catalogSelection,
+            variantRef: {
+              ...payload.identityKey.catalogSelection.variantRef,
+              resourceId: 'adadadad-adad-4dad-8dad-adadadadadad',
+            },
+          },
+        },
+        {
+          ...payload.identityKey,
+          commercialScope: { ...payload.identityKey.commercialScope, channelId: 'B2B' },
+        },
+        {
+          ...payload.identityKey,
+          commercialScope: { ...payload.identityKey.commercialScope, marketId: 'another-market' },
+        },
+        {
+          ...payload.identityKey,
+          commercialScope: {
+            ...payload.identityKey.commercialScope,
+            sellingLegalEntityId: 'aeaeaeae-aeae-4eae-8eae-aeaeaeaeaeae',
+          },
+        },
+        {
+          ...payload.identityKey,
+          priceGroupSelector: {
+            kind: 'PRICE_GROUP',
+            priceGroupRef: {
+              moduleId: 'pricing.price-group-catalog',
+              resourceId: 'afafafaf-afaf-4faf-8faf-afafafafafaf',
+              resourceType: 'pricing.price-group-catalog.price-group',
+              tenantId,
+            },
+          },
+        },
+      ];
+      const outcomes: readonly ('CREATED' | 'REUSED')[] = ['CREATED', 'REUSED'];
+      const resent = sameKeyAssertion({
+        amount: payload.monetaryAmount.amount,
+        effectiveFrom: '2026-09-28T10:00:00.000Z',
+        sourceAssertionId: 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd',
+      });
+      for (const returnedKey of mismatchedKeys) {
+        // The response is internally valid, and its source fact fingerprint still matches: the fingerprint
+        // deliberately does not contain the target Product, Variant, commercial scope or Price Group.
+        const otherProvenance = yield* Schema.decodeUnknownEffect(PriceSourceProvenanceSchema)({
+          ...provenance,
+          canonicalLink: { ...provenance.canonicalLink, identityKey: returnedKey },
+        });
+        for (const outcome of outcomes) {
+          const services = servicesFor(() =>
+            Effect.succeed({
+              definition: { ...definition, identityKey: returnedKey },
+              outcome,
+              provenance: otherProvenance,
+            }),
+          );
+          const result = yield* Effect.exit(applyPriceDefinition(payload, trusted, services));
+          expect(result.toString()).toContain(PricePersistenceUnavailable.name);
+          if (outcome === 'REUSED') {
+            // A no-change response must bind the same key even when the newly imported source fact differs.
+            const unchanged = yield* Effect.exit(applyPriceDefinition(resent, laterTrusted, services));
+            expect(unchanged.toString()).toContain(PricePersistenceUnavailable.name);
+          }
+        }
+      }
+    }),
+  );
+
+  it.effect('keeps the class-1 base key separate from fixture price groups for classes 0, 2 and 3', () =>
+    Effect.gen(function* separatePriceClasses() {
+      // These are CI fixture identities, not AKROS group IDs or proof of its external class mapping.
+      const selectors: readonly (typeof payload.identityKey.priceGroupSelector)[] = [
+        { kind: 'NO_GROUP' },
+        ...[
+          'a0000000-0000-4000-8000-000000000000',
+          'a0000000-0000-4000-8000-000000000002',
+          'a0000000-0000-4000-8000-000000000003',
+        ].map((resourceId): typeof payload.identityKey.priceGroupSelector => ({
+          kind: 'PRICE_GROUP',
+          priceGroupRef: {
+            moduleId: 'pricing.price-group-catalog',
+            resourceId,
+            resourceType: 'pricing.price-group-catalog.price-group',
+            tenantId,
+          },
+        })),
+      ];
+      for (const requestedSelector of selectors) {
+        const requested = {
+          ...payload,
+          identityKey: { ...payload.identityKey, priceGroupSelector: requestedSelector },
+        };
+        for (const returnedSelector of selectors) {
+          const returnedKey = { ...payload.identityKey, priceGroupSelector: returnedSelector };
+          const returnedProvenance = yield* Schema.decodeUnknownEffect(PriceSourceProvenanceSchema)({
+            ...provenance,
+            canonicalLink: { ...provenance.canonicalLink, identityKey: returnedKey },
+          });
+          const services = servicesFor(() =>
+            Effect.succeed({
+              definition: { ...definition, identityKey: returnedKey },
+              outcome: 'REUSED',
+              provenance: returnedProvenance,
+            }),
+          );
+          if (requestedSelector === returnedSelector) {
+            const result = yield* applyPriceDefinition(requested, trusted, services);
+            expect(result).toEqual({
+              outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED',
+              provenance: returnedProvenance,
+            });
+          } else {
+            const result = yield* Effect.exit(applyPriceDefinition(requested, trusted, services));
+            expect(result.toString()).toContain(PricePersistenceUnavailable.name);
+          }
+        }
+      }
+    }),
+  );
+
+  it.effect('accepts the same exact key when storage pads the unit quantity to nine decimal places', () =>
+    Effect.gen(function* acceptStoredUnitQuantity() {
+      const storedKey = {
+        ...payload.identityKey,
+        unitBasis: { ...payload.identityKey.unitBasis, quantity: '1.000000000' },
+      };
+      const storedProvenance = yield* Schema.decodeUnknownEffect(PriceSourceProvenanceSchema)({
+        ...provenance,
+        canonicalLink: { ...provenance.canonicalLink, identityKey: storedKey },
+      });
+      const result = yield* applyPriceDefinition(
+        payload,
+        trusted,
+        servicesFor(() =>
+          Effect.succeed({
+            definition: { ...definition, identityKey: storedKey },
+            outcome: 'CREATED',
+            provenance: storedProvenance,
+          }),
+        ),
+      );
+      expect(result).toEqual({ outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance: storedProvenance });
+    }),
+  );
+
   it.effect('fails closed on rejected, unresolved, or unavailable source authority before persistence', () =>
     Effect.gen(function* rejectUnprovenSourceAuthority() {
       const assessments = [

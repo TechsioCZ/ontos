@@ -42,6 +42,7 @@ const operations: ReadonlyMap<string, ReadonlySet<string>> = new Map([
       'reads/customer-group-definition-source',
       'reads/customer-profile-source',
       'reads/customer-profile-source-page',
+      'reads/customer-profile-export-page',
       'reads/customer-profile-source-parties',
       'reads/customer-profile-ico',
       'reads/organization-customer-profile-ico',

@@ -7,7 +7,10 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { symmyRouteSourceWorkloads } from '../../api/symmy/native-evidence-policy.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
-import { RegisteredGatewayWorkloadSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
+import {
+  RegisteredGatewayRouteScopeSchema,
+  RegisteredGatewayWorkloadSchema,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { GatewayRegisteredAssertionSubjectSchema } from '@app/shared-contracts';
@@ -24,6 +27,30 @@ type DatabaseFreeOperations = {
     ...input: Parameters<GatewayNativeEvidence['Service'][Method]>
   ) => Effect.Effect<unknown, unknown>;
 };
+
+it.effect('selects only the dedicated original export workload and refuses unknown or mismatched route purposes', () =>
+  Effect.gen(function* exactRouteWorkloads() {
+    expect(yield* symmyRouteSourceWorkloads('read', 'adminCustomerExport')).toEqual({
+      preferred: 'integration.symmy-customer-export',
+    });
+    expect(yield* symmyRouteSourceWorkloads('read', 'adminCustomers')).toEqual({
+      preferred: 'integration.symmy-admit',
+      secondary: 'integration.symmy-poll',
+    });
+    expect(yield* symmyRouteSourceWorkloads('poll', 'job')).toEqual({ preferred: 'integration.symmy-poll' });
+    expect(yield* symmyRouteSourceWorkloads('read', 'demoOrders')).toEqual({
+      preferred: 'integration.symmy-admit',
+      secondary: 'integration.symmy-poll',
+    });
+    for (const effect of [
+      symmyRouteSourceWorkloads('admit', 'adminCustomerExport'),
+      symmyRouteSourceWorkloads('poll', 'adminCustomerExport'),
+      symmyRouteSourceWorkloads('read', 'unknown'),
+    ]) {
+      expect(yield* effect.pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+    }
+  }),
+);
 
 it.effect('captures native custody, rechecks revocation on each call, and exposes no database requirement', () =>
   Effect.gen(function* nativeCustody() {
@@ -60,14 +87,170 @@ it.effect('captures native custody, rechecks revocation on each call, and expose
     const admitted: Effect.Effect<
       typeof TrustedPrincipalContextSchema.Type,
       Effect.Error<ReturnType<typeof native.validateRoutePrincipal>>
-    > = (native satisfies DatabaseFreeOperations).validateRoutePrincipal(principal, symmyRouteSourceWorkloads('admit'));
+    > = (native satisfies DatabaseFreeOperations).validateRoutePrincipal(
+      principal,
+      yield* symmyRouteSourceWorkloads('admit', 'customersBatch'),
+    );
     expect(yield* admitted).toEqual(principal);
     active = false;
     const revoked = yield* native
-      .validateRoutePrincipal(principal, symmyRouteSourceWorkloads('admit'))
+      .validateRoutePrincipal(principal, yield* symmyRouteSourceWorkloads('admit', 'customersBatch'))
       .pipe(Effect.flip);
     expect(revoked).toMatchObject({ code: 'forbidden', reason: 'symmy_route_not_admitted' });
     expect(reads).toBe(2);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('rechecks the dedicated original company at the first receiver and every onward native Read', () =>
+  Effect.gen(function* originalExportCompany() {
+    const id = '10000000-0000-4000-8000-000000000001';
+    const tenantId = '10000000-0000-4000-8000-000000000002';
+    const company = '10000000-0000-4000-8000-000000000003';
+    const originalPrincipalId = '10000000-0000-4000-8000-000000000004';
+    const original = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authBindingId: id,
+      authContextRef: 'better-auth-api-key:export-key',
+      authenticationNamespaceId: 'export-test',
+      authMethod: 'api_key',
+      principalId: originalPrincipalId,
+      tenantId,
+    });
+    const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authContextRef: `job:integration.symmy.route-read:run:${id}`,
+      authMethod: 'system',
+      principalId: id,
+      tenantId,
+    });
+    const routeScope = yield* Schema.decodeUnknownEffect(RegisteredGatewayRouteScopeSchema)({
+      legalEntityId: company,
+      nativeReadReceiver: {
+        bindingIncarnation: id,
+        enrollmentLegalEntityId: company,
+        originalPrincipalId,
+        originalWorkloadBindingIncarnation: id,
+        originalWorkloadKey: 'integration.symmy-customer-export',
+        workloadKey: 'commerce.customer-context.customer-export',
+      },
+      operations: [{ entrypointKey: 'commerce.customer-context.api.customer-profile-export-page', schemaVersion: '1' }],
+      principalId: id,
+      routeId: id,
+      routeKey: 'adminCustomerExport',
+      routeRevision: '1',
+      sourceRouteId: id,
+      sourceRouteRevision: '1',
+      tenantId,
+    });
+    const nativeReceiver = routeScope.nativeReadReceiver;
+    if (nativeReceiver === undefined) {
+      return yield* Effect.die('Missing native receiver in the company-proof fixture');
+    }
+    let companyActive = true;
+    let sourceCompanyActive = true;
+    let targetCompanyActive = true;
+    let guardedReads = 0;
+    const connection = testSqlConnection((statement, parameters) => {
+      if (!statement.includes('original_binding')) {
+        return Effect.succeed([]);
+      }
+      expect(statement).toContain('original_company.workload_binding_id=original_binding.binding_id');
+      expect(statement).toContain('original_company.tenant_id=original_binding.tenant_id');
+      expect(statement).toContain("original_company.status='active'");
+      expect(statement).toContain('receiver_company.workload_binding_id=b.binding_id');
+      const onwardRead = statement.includes('current_source');
+      if (onwardRead) {
+        expect(statement).toContain('receiver_company.workload_binding_id=current_source.binding_id');
+        expect(statement).toContain('receiver_company.tenant_id=current_source.tenant_id');
+      }
+      expect(parameters).toContain(company);
+      guardedReads += 1;
+      return Effect.succeed(
+        companyActive && targetCompanyActive && (!onwardRead || sourceCompanyActive)
+          ? [
+              {
+                bindingIncarnation: id,
+                originalWorkloadBindingIncarnation: id,
+                originalWorkloadKey: 'integration.symmy-customer-export',
+                principalId: id,
+              },
+            ]
+          : [],
+      );
+    });
+    const database = Layer.effect(CoreDatabase, testCoreDatabase.pipe(Effect.map((executor) => ({ executor })))).pipe(
+      Layer.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    );
+    const native = Context.get(
+      yield* Layer.build(GatewayNativeEvidenceLive.pipe(Layer.provide(database))),
+      GatewayNativeEvidence,
+    );
+    const workloads = yield* symmyRouteSourceWorkloads('read', 'adminCustomerExport');
+    const first = native.selectNativeReadReceiver(
+      original,
+      company,
+      'commerce.customer-context.customer-export',
+      workloads,
+    );
+    const onward = native.selectOnwardNativeReadReceiver({
+      principal,
+      routeScope,
+      workloadKey: 'party.registry.customer-export',
+    });
+    expect((yield* first).principalId).toBe(id);
+    expect((yield* onward).principalId).toBe(id);
+    for (const [sourceWorkload, sourceOperation, targetWorkload] of [
+      [
+        'commerce.customer-context.customer-export',
+        'commerce.customer-context.api.customer-profile-export-page',
+        'party.registry.customer-export',
+      ],
+      [
+        'party.registry.customer-export',
+        'party.registry.api.customer-profile-export',
+        'privacy.core.source-processing-check',
+      ],
+      [
+        'party.registry.customer-export',
+        'party.registry.api.customer-profile-export',
+        'commerce.customer-context.customer-export',
+      ],
+    ] as const) {
+      const handoff = native.selectOnwardNativeReadReceiver({
+        principal,
+        routeScope: {
+          ...routeScope,
+          nativeReadReceiver: { ...nativeReceiver, workloadKey: sourceWorkload },
+          operations: [{ entrypointKey: sourceOperation, schemaVersion: '1' }],
+        },
+        workloadKey: targetWorkload,
+      });
+      expect((yield* handoff).principalId).toBe(id);
+      sourceCompanyActive = false;
+      expect(yield* handoff.pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+      sourceCompanyActive = true;
+      targetCompanyActive = false;
+      expect(yield* handoff.pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+      targetCompanyActive = true;
+    }
+    companyActive = false;
+    expect(yield* first.pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+    expect(yield* onward.pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+    const reads = guardedReads;
+    expect(
+      yield* native
+        .selectNativeReadReceiver(original, undefined, 'commerce.customer-context.customer-export', workloads)
+        .pipe(Effect.flip),
+    ).toMatchObject({ code: 'forbidden' });
+    expect(
+      yield* native
+        .selectOnwardNativeReadReceiver({
+          principal,
+          routeScope: { ...routeScope, routeKey: 'adminCustomers' },
+          workloadKey: 'party.registry.customer-export',
+        })
+        .pipe(Effect.flip),
+    ).toMatchObject({ code: 'forbidden' });
+    expect(guardedReads).toBe(reads);
+    return yield* Effect.void;
   }).pipe(Effect.scoped),
 );
 

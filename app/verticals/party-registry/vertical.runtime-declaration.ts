@@ -53,6 +53,8 @@ import { createPartyRelationshipAction } from './src/actions/create-party-relati
 import { CrmClientIntakeReviewApi } from './shared/apis/crm-client-intake-review.ts';
 import { crmClientIntakeReviewRead } from './src/api/crm-client-intake-review.read.ts';
 import { CustomerListApi } from './shared/apis/customer-list.ts';
+import { CustomerProfileExportApi } from './shared/apis/customer-profile-export.ts';
+import { customerProfileExportRead } from './src/api/customer-profile-export.read.ts';
 import { dismissDuplicateCandidateAction } from './src/actions/dismiss-duplicate-candidate.action.ts';
 import { DuplicateCandidateDetailApi } from './shared/apis/duplicate-candidate-detail.ts';
 import { DuplicateCandidateListApi } from './shared/apis/duplicate-candidate-list.ts';
@@ -241,6 +243,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       'counterparty-role-history': CounterpartyRoleHistoryApi,
       'crm-client-intake-review': CrmClientIntakeReviewApi,
       'customer-list': CustomerListApi,
+      'customer-profile-export': CustomerProfileExportApi,
       'duplicate-candidate-detail': DuplicateCandidateDetailApi,
       'duplicate-candidate-list': DuplicateCandidateListApi,
       'guest-party-resolution': GuestPartyResolutionApi,
@@ -328,6 +331,11 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         apiKey: 'crm-client-intake-review',
         operationKey: 'crmClientIntakeReview.execute',
         registration: crmClientIntakeReviewRead,
+      },
+      {
+        apiKey: 'customer-profile-export',
+        operationKey: 'customerProfileExport.execute',
+        registration: customerProfileExportRead,
       },
       {
         apiKey: 'guest-party-resolution',
@@ -634,6 +642,31 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
     intrinsic: [],
     operations: [
       {
+        condition: 'party.registry.condition.company-customer-export',
+        entrypointKey: 'party.registry.api.customer-profile-export',
+        evidence: ['party.registry.evidence.current-company-customer-profile'],
+        key: 'party.registry.requirement.customer-profile-export-profile',
+        provider: {
+          entrypointKey: 'commerce.customer-context.api.customer-profile-read',
+          moduleId: 'commerce.customer-context',
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: 'party.registry.condition.native-profile-export-privacy',
+        entrypointKey: 'party.registry.api.customer-profile-export',
+        evidence: [
+          'party.registry.evidence.current-company-customer',
+          'party.registry.evidence.current-native-profile-export-privacy',
+        ],
+        key: 'party.registry.requirement.customer-profile-export-privacy',
+        provider: {
+          entrypointKey: 'privacy.core.api.source-processing-eligibility',
+          moduleId: 'privacy.core',
+          schemaVersion: '1',
+        },
+      },
+      {
         condition: 'party.registry.condition.governed-organization-business-name-export',
         entrypointKey: organizationBusinessNameExportRead.descriptor.entrypoint.entrypointKey,
         evidence: [
@@ -878,6 +911,7 @@ export const partyRegistryRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     counterpartyMigrationCorrelationRead,
     counterpartyOrganizationIcoFactsRead,
     crmClientIntakeReviewRead,
+    customerProfileExportRead,
     guestPartyResolutionRead,
     legacyIcoInventoryRead,
     organizationBusinessNameExportRead,

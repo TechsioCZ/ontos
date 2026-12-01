@@ -1703,6 +1703,114 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
     categoryFreePrices.map(({ price_id }) => price_id),
   );
   expect(finalPrices.filter(({ item_key }) => item_key !== categoryFreeItemKey)).toEqual(originalPrices);
+
+  // Inventory-only regression: use the existing category-free Product's separate stream after every original
+  // baseline/count assertion. Restore fixture route authority withdrawn above; never replay the cancelled admission.
+  yield* admin`update symmy_integration.job_routes set active=(route_id=${stockRouteId}), principal_id=${integration.principalId}
+          where tenant_id=${tenantId} and route_id in (${stockRouteId},${replacementStockRouteId})`;
+  const combinedStockKey = 'INTERNAL_C14_LOCALIZED_PRODUCT_STOCK_2';
+  const combinedStock = stockRow({
+    amount: '12',
+    itemKey: internalSyncCategoryFreeKey,
+    revision: '2',
+    sourceReference: combinedStockKey,
+  });
+  const combinedAccepted = yield* submitStock(combinedStockKey, [combinedStock]);
+  expect(combinedAccepted.items[0]).toMatchObject({ itemKey: internalSyncCategoryFreeKey, outcome: 'accepted' });
+  expect(combinedAccepted.items[0].effects[0]).toMatchObject({ owner: inventoryOwner, status: 'accepted_change' });
+  // Observe the latest accepted source figure and its native binding, not the unchanged UNKNOWN base Position.
+  // This proves no Merchandise projection or movement behavior; that boundary has its own source-copy tests.
+  const combinedState = admin`
+          select c.product_id::text, c.variant_id::text, b.binding_id::text, p.stock_position_id::text,
+            f.name, l.assertion_id::text, l.ordering_evidence_value as revision,
+            a.quantity_amount as persisted_amount, l.outcome_json#>>'{postEffectOnHand,amount}' as balance,
+            (count(*) over())::integer as accepted_count
+          from catalog.catalog_source_correlations c
+          join inventory.catalog_to_stock_bindings b on b.tenant_id=c.tenant_id
+            and b.catalog_selection#>>'{productRef,resourceId}'=c.product_id::text
+            and b.catalog_selection#>>'{variantRef,resourceId}'=c.variant_id::text
+          join inventory.stock_positions p on p.tenant_id=b.tenant_id and p.stock_item_id=b.stock_item_id
+          join catalog.product_localized_facts f on f.tenant_id=c.tenant_id and f.product_id=c.product_id
+            and f.locale='en' and f.state='SET'
+          join inventory.source_import_ledger l on l.tenant_id=p.tenant_id and l.position_id=p.stock_position_id
+            and l.status='ACCEPTED' and l.fact_meaning='ABSOLUTE_PHYSICAL_ON_HAND'
+          join inventory.source_assertions a on a.tenant_id=l.tenant_id and a.assertion_id=l.assertion_id
+          where c.tenant_id=${tenantId} and c.entity_kind='PRODUCT' and c.record_id=${categoryFreeItemKey}
+            and c.issuer_id=${internalSyncSource.issuerId} and c.record_namespace=${internalSyncSource.namespace}
+            and c.route_scope=${stockLogicalRouteId} and p.lifecycle_state='CURRENT'
+            and p.customer_configuration_id=${setup.policy.customerConfigurationId}
+          order by l.ordering_evidence_value::numeric desc limit 1
+        `.pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.Tuple([
+          Schema.Struct({
+            accepted_count: Schema.Int,
+            assertion_id: Schema.String,
+            balance: Schema.String,
+            binding_id: Schema.String,
+            name: Schema.String,
+            persisted_amount: Schema.String,
+            product_id: Schema.String,
+            revision: Schema.String,
+            stock_position_id: Schema.String,
+            variant_id: Schema.String,
+          }),
+        ]),
+      ),
+    ),
+    Effect.map(([state]) => state),
+  );
+  const beforeLocalizedUpdate = yield* combinedState;
+  expect(beforeLocalizedUpdate).toMatchObject({
+    accepted_count: 1,
+    assertion_id: deriveInternalStockAssertionId(combinedStockKey, 0),
+    balance: '12',
+    name: internalSyncCategoryFreeKey,
+    persisted_amount: '12',
+    revision: '2',
+  });
+  const localizedName = 'INTERNAL_C14 renamed Product keeps its accepted Inventory figure';
+  yield* runSourceJob({
+    body: {
+      products: [
+        {
+          identifier: { type: 'sku', value: internalSyncCategoryFreeKey },
+          lifecycle: 'ACTIVE',
+          localized: [{ locale: 'en', name: localizedName }],
+          name: internalSyncCategoryFreeKey,
+          variants: [{ identifier: { type: 'sku', value: internalSyncCategoryFreeKey } }],
+        },
+      ],
+    },
+    effectCount: 9,
+    interrupted: false,
+    key: 'INTERNAL_C14_LOCALIZED_PRODUCT_WITH_ACCEPTED_STOCK',
+    path: productsPath,
+  });
+  expect(yield* combinedState).toEqual({ ...beforeLocalizedUpdate, name: localizedName });
+  const newerCombinedKey = 'INTERNAL_C14_LOCALIZED_PRODUCT_STOCK_3';
+  const newerCombinedStock = {
+    ...combinedStock,
+    quantity: { ...combinedStock.quantity, amount: '5' },
+    revision: '3',
+    sourceReference: newerCombinedKey,
+  };
+  const newerCombinedReceipt = yield* submitStock(newerCombinedKey, [newerCombinedStock]);
+  expect(newerCombinedReceipt.items[0]).toMatchObject({ itemKey: internalSyncCategoryFreeKey, outcome: 'accepted' });
+  expect(newerCombinedReceipt.items[0].effects[0]).toMatchObject({ owner: inventoryOwner, status: 'accepted_change' });
+  const afterAbsoluteUpdate = yield* combinedState;
+  expect(afterAbsoluteUpdate).toEqual({
+    ...beforeLocalizedUpdate,
+    accepted_count: 2,
+    assertion_id: deriveInternalStockAssertionId(newerCombinedKey, 0),
+    balance: '5',
+    name: localizedName,
+    persisted_amount: '5',
+    revision: '3',
+  });
+  expect(yield* submitStock(newerCombinedKey, [newerCombinedStock])).toEqual(newerCombinedReceipt);
+  expect(yield* combinedState).toEqual(afterAbsoluteUpdate);
   return yield* Effect.void;
 });
 

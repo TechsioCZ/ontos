@@ -56,6 +56,7 @@ it('lists exactly the approved internal methods, paths, response modes and path 
     'selector' in route ? route.selector : undefined,
   ]);
   const expected = [
+    ['GET', '/api/symmy/v1/admin/customer-export', 'business_read', 200, undefined],
     ['GET', '/api/symmy/v1/admin/customers', 'business_read', 200, undefined],
     ['GET', '/api/symmy/v1/admin/products', 'business_read', 200, undefined],
     ['GET', '/api/symmy/v1/admin/regions', 'business_read', 200, undefined],

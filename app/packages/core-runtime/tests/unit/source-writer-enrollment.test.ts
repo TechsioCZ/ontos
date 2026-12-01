@@ -15,12 +15,14 @@ const incarnation = '10000000-0000-4000-8000-000000000004';
 const nativeSourceWriters = ['party.registry.source-write', 'commerce.customer-context.source-write'];
 interface Enrollment {
   readonly bindingIncarnation: string;
+  readonly companyRegistered?: boolean;
   readonly principalId: string;
 }
 
 const run = (input: {
   readonly company?: boolean;
   readonly enrollmentMode?: 'system' | 'system-or-canonical-company-service';
+  readonly requireCompanyRegistration?: true;
   readonly services?: readonly Enrollment[];
   readonly systems?: readonly Enrollment[];
   readonly workloadKey: string;
@@ -53,20 +55,37 @@ const run = (input: {
       }
       if (sql.includes('"core"."access_workload_bindings"')) {
         statements.push({ sql, values });
-        const rows = sql.includes('"platform_role"') ? (input.services ?? []) : (input.systems ?? []);
-        return Effect.succeed(rows.map(({ bindingIncarnation, principalId }) => ({ bindingIncarnation, principalId })));
+        const serviceQuery = sql.includes('"platform_role"');
+        const rows = serviceQuery ? (input.services ?? []) : (input.systems ?? []);
+        return Effect.succeed(
+          rows.map(({ bindingIncarnation, companyRegistered, principalId }) => {
+            if (serviceQuery) {
+              return { bindingIncarnation, principalId };
+            }
+            // The scripted PostgreSQL adapter maps selected columns positionally.
+            return {
+              bindingIncarnation,
+              companyRegistered: input.requireCompanyRegistration === true ? companyRegistered === true : true,
+              principalId,
+            };
+          }),
+        );
       }
       return Effect.succeed([]);
     });
     const result = yield* database
       .transaction((transaction) =>
         installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
-          Effect.flatMap((scoped) =>
-            readScopedWorkloadEnrollment(scoped, {
+          Effect.flatMap((scoped) => {
+            const declaration: Parameters<typeof readScopedWorkloadEnrollment>[1] = {
               enrollmentMode: input.enrollmentMode ?? 'system',
               workloadKey: input.workloadKey,
-            }),
-          ),
+            };
+            if (input.requireCompanyRegistration === true) {
+              Object.assign(declaration, { requireCompanyRegistration: input.requireCompanyRegistration });
+            }
+            return readScopedWorkloadEnrollment(scoped, declaration);
+          }),
         ),
       )
       .pipe(Effect.result);
@@ -114,6 +133,60 @@ it.effect('preserves unique legacy system identity without requiring a company r
       expect(result.success).toEqual(Option.some({ bindingIncarnation: incarnation, principalId: legacyId }));
     }
     expect(statements).toHaveLength(1);
+  }),
+);
+
+it.effect('requires a SYSTEM native Read binding itself to be registered for the exact current company', () =>
+  Effect.gen(function* nativeReadCompanyRegistration() {
+    const workloadKey = 'commerce.customer-context.customer-export';
+    for (const companyRegistered of [true, false]) {
+      const { result, statements } = yield* run({
+        enrollmentMode: 'system-or-canonical-company-service',
+        requireCompanyRegistration: true,
+        services: [
+          {
+            bindingIncarnation: incarnation,
+            principalId: internalWorkloadPrincipalId({ legalEntityId, tenantId, workloadKey }),
+          },
+        ],
+        systems: [{ bindingIncarnation: incarnation, companyRegistered, principalId: legacyId }],
+        workloadKey,
+      });
+      expect(result).toMatchObject({
+        success: companyRegistered
+          ? Option.some({ bindingIncarnation: incarnation, principalId: legacyId })
+          : Option.none(),
+      });
+      expect(statements).toHaveLength(1);
+      expect(statements[0]?.sql).toContain('"workload_binding_id" = "core"."access_workload_bindings"."binding_id"');
+      expect(statements[0]?.values).toContain(legalEntityId);
+    }
+    const missingCompany = yield* run({
+      company: false,
+      requireCompanyRegistration: true,
+      systems: [{ bindingIncarnation: incarnation, companyRegistered: true, principalId: legacyId }],
+      workloadKey,
+    });
+    expect(missingCompany.result).toMatchObject({ success: Option.none() });
+    expect(missingCompany.statements).toHaveLength(0);
+  }),
+);
+
+it.effect('checks independent native owner receivers without requiring one shared worker identity', () =>
+  Effect.gen(function* independentReadReceivers() {
+    for (const [workloadKey, principalId] of new Map<string, string>([
+      ['commerce.customer-context.customer-export', legacyId],
+      ['party.registry.customer-export', legalEntityId],
+      ['privacy.core.source-processing-check', tenantId],
+    ])) {
+      const { result } = yield* run({
+        enrollmentMode: 'system-or-canonical-company-service',
+        requireCompanyRegistration: true,
+        systems: [{ bindingIncarnation: incarnation, companyRegistered: true, principalId }],
+        workloadKey,
+      });
+      expect(result).toMatchObject({ success: Option.some({ bindingIncarnation: incarnation, principalId }) });
+    }
   }),
 );
 

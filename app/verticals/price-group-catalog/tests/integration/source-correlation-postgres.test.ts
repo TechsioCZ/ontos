@@ -165,15 +165,16 @@ it.live('atomically correlates source groups, isolates issuers, pages and recove
         ),
       );
       expect(Schema.is(PriceGroupIdempotencyReuseConflict)(collision)).toBe(true);
+      const secondInput = {
+        ...input,
+        actionInvocationId: randomUUID(),
+        businessCode: 'INTERNAL_C14_B',
+        classificationPurpose: 'Internal C14 contract fixture for dealer price classification B.',
+        expectedCatalogRevision: 1,
+        sourceCorrelation: { ...sourceCorrelation, recordKey: 'opaque/list/b' },
+      };
       const second = yield* inScope((invoker) =>
-        priceGroupCatalogPersistenceFromRoutineInvoker(invoker, scope).createPriceGroup({
-          ...input,
-          actionInvocationId: randomUUID(),
-          businessCode: 'INTERNAL_C14_B',
-          classificationPurpose: 'Internal C14 contract fixture for dealer price classification B.',
-          expectedCatalogRevision: 1,
-          sourceCorrelation: { ...sourceCorrelation, recordKey: 'opaque/list/b' },
-        }),
+        priceGroupCatalogPersistenceFromRoutineInvoker(invoker, scope).createPriceGroup(secondInput),
       );
       expect(second.businessResult.initialDefinition.acceptedCatalogRevision).toBe(2);
       const otherIssuer = yield* inScope((invoker) =>
@@ -340,6 +341,106 @@ it.live('atomically correlates source groups, isolates issuers, pages and recove
         ),
       );
       expect(mappingAfterHistoricalReplay.associations[0]?.sourceCorrelation.mappingVersion).toBe('2');
+
+      // The occurrence journal is optional: native invocation replay must preserve freshness on its own.
+      const secondDefinition = second.businessResult.initialDefinition;
+      const secondRevisionInput = {
+        ...revisionInput,
+        actionInvocationId: randomUUID(),
+        classificationPurpose: secondInput.classificationPurpose,
+        expectedCurrent: {
+          catalogRevision: secondDefinition.acceptedCatalogRevision,
+          definitionRevisionId: secondDefinition.definitionRevisionId,
+          definitionRevisionNumber: secondDefinition.revisionNumber,
+          meaningFingerprint: secondDefinition.meaningFingerprint,
+          priceGroupRef: secondDefinition.priceGroupRef,
+        },
+        semanticDecision: {
+          comparedDefinitionRevisionId: secondDefinition.definitionRevisionId,
+          decision: 'SAME_MEANING' as const,
+        },
+        sourceCorrelation: { ...secondInput.sourceCorrelation, mappingVersion: '2' },
+      };
+      const secondRevision = yield* inScope((invoker) =>
+        priceGroupCatalogPersistenceFromRoutineInvoker(invoker, scope).createDefinitionRevision(secondRevisionInput),
+      );
+      const secondAssociationRequest = { ...request, recordKey: secondInput.sourceCorrelation.recordKey };
+      const readSecondAssociation = inScope((invoker, selected) =>
+        Effect.flatMap(priceGroupSourcePersistenceForScope(invoker, selected), (service) =>
+          service.list(secondAssociationRequest),
+        ),
+      );
+      const secondAssociationAtRevision = yield* readSecondAssociation;
+      expect(secondAssociationAtRevision.associations).toEqual([
+        { priceGroupRef: secondDefinition.priceGroupRef, sourceCorrelation: secondRevisionInput.sourceCorrelation },
+      ]);
+      const headBeforeNativeCreateReplay = yield* readHead;
+      const readSecondCreateReceipt = inScope((invoker, selected) =>
+        Effect.flatMap(priceGroupSourcePersistenceForScope(invoker, selected), (service) =>
+          service.recover({ actionInvocationId: secondInput.actionInvocationId }, principalId),
+        ),
+      );
+      const secondCreateReceipt = yield* readSecondCreateReceipt;
+      expect(secondCreateReceipt).toMatchObject({
+        outcome: 'PRICE_GROUP_OPERATION_FOUND',
+        receipt: {
+          actionInvocationId: secondInput.actionInvocationId,
+          operationKind: 'CREATE_PRICE_GROUP',
+          priceGroupRef: secondDefinition.priceGroupRef,
+        },
+      });
+      const replayedSecondCreate = yield* inScope((invoker) =>
+        priceGroupCatalogPersistenceFromRoutineInvoker(invoker, scope).createPriceGroup(secondInput),
+      );
+      expect(replayedSecondCreate).toEqual(second);
+      expect(yield* readSecondAssociation).toEqual(secondAssociationAtRevision);
+      expect(yield* readHead).toEqual(headBeforeNativeCreateReplay);
+      expect(yield* readSecondCreateReceipt).toEqual(secondCreateReceipt);
+
+      const readSecondRevisionReceipt = inScope((invoker, selected) =>
+        Effect.flatMap(priceGroupSourcePersistenceForScope(invoker, selected), (service) =>
+          service.recover({ actionInvocationId: secondRevisionInput.actionInvocationId }, principalId),
+        ),
+      );
+      const secondRevisionReceipt = yield* readSecondRevisionReceipt;
+      expect(secondRevisionReceipt).toMatchObject({
+        outcome: 'PRICE_GROUP_OPERATION_FOUND',
+        receipt: {
+          actionInvocationId: secondRevisionInput.actionInvocationId,
+          definitionRevisionId: secondRevision.definitionRevisionId,
+          operationKind: 'CREATE_DEFINITION_REVISION',
+          priceGroupRef: secondDefinition.priceGroupRef,
+        },
+      });
+      const nextSecondRevision = yield* inScope((invoker) =>
+        priceGroupCatalogPersistenceFromRoutineInvoker(invoker, scope).createDefinitionRevision({
+          ...secondRevisionInput,
+          actionInvocationId: randomUUID(),
+          effectiveFrom: new Date('2026-11-07T11:00:00.000Z'),
+          expectedCurrent: {
+            catalogRevision: secondRevision.acceptedCatalogRevision,
+            definitionRevisionId: secondRevision.definitionRevisionId,
+            definitionRevisionNumber: secondRevision.revisionNumber,
+            meaningFingerprint: secondRevision.meaningFingerprint,
+            priceGroupRef: secondRevision.priceGroupRef,
+          },
+          semanticDecision: {
+            comparedDefinitionRevisionId: secondRevision.definitionRevisionId,
+            decision: 'SAME_MEANING' as const,
+          },
+          sourceCorrelation: { ...secondInput.sourceCorrelation, mappingVersion: '3' },
+          trustedEffectiveAt: new Date('2026-11-07T11:00:00.000Z'),
+        }),
+      );
+      const secondAssociationAtNextRevision = yield* readSecondAssociation;
+      expect(secondAssociationAtNextRevision.associations[0]?.sourceCorrelation.mappingVersion).toBe('3');
+      const replayedSecondRevision = yield* inScope((invoker) =>
+        priceGroupCatalogPersistenceFromRoutineInvoker(invoker, scope).createDefinitionRevision(secondRevisionInput),
+      );
+      expect(replayedSecondRevision).toEqual(secondRevision);
+      expect(yield* readSecondAssociation).toEqual(secondAssociationAtNextRevision);
+      expect(yield* readHead).toEqual({ catalogRevision: nextSecondRevision.acceptedCatalogRevision });
+      expect(yield* readSecondRevisionReceipt).toEqual(secondRevisionReceipt);
 
       const recoveredAgain = yield* inScope((invoker, selected) =>
         Effect.flatMap(priceGroupSourcePersistenceForScope(invoker, selected), (service) =>

@@ -30,6 +30,9 @@ import {
   OrganizationBusinessCounterpartyContextReason,
   OrganizationBusinessCustomerRoleReason,
   OrganizationBusinessOnboardTemplateProjectionVersion,
+  OrganizationRecordFactsRequestSchema,
+  OrganizationRecordFactsResponseSchema,
+  OrganizationSourceNameOwnershipSchema,
 } from '@app/party-registry/apis/organization-record-facts';
 import {
   UpdateCustomerGroupActionIneligibleProblemSchema,
@@ -69,6 +72,9 @@ import {
   PartyCommandAlreadyCommittedProblemSchema,
   PartyCommandCommitIndeterminateProblemSchema,
   PartyCommandForbiddenProblemSchema,
+  PartyCommandConflictProblemSchema,
+  UpdatePartyPayloadSchema,
+  UpdatePartyResultSchema,
 } from '@app/party-registry/api';
 import {
   PartySourceEffectReceiptRequestSchema,
@@ -90,7 +96,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { ConfigProvider, Effect, Match, Option, Result, Schema, Struct } from 'effect';
 import type { Crypto } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { describe, expect, it } from 'effect-rstest';
+import { assert, describe, expect, it } from 'effect-rstest';
 
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 
@@ -268,6 +274,11 @@ const owners = {
     success: CounterpartyCustomerOnboardResultSchema,
     write: true,
   }),
+  organizationFacts: ownerEndpoint('/reads/organization-record-facts', {
+    body: OrganizationRecordFactsRequestSchema,
+    success: OrganizationRecordFactsResponseSchema,
+    write: false,
+  }),
   organizationIco: ownerEndpoint('/commerce-customer-context/actions/change-organization-customer-profile-ico', {
     body: ChangeOrganizationCustomerProfileIcoPayloadSchema,
     success: ChangeOrganizationCustomerProfileIcoResultSchema,
@@ -301,6 +312,11 @@ const owners = {
   updateGroup: ownerEndpoint('/commerce-customer-context/actions/update-customer-group', {
     body: UpdateCustomerGroupPayloadSchema,
     success: UpdateCustomerGroupResultSchema,
+    write: true,
+  }),
+  updateParty: ownerEndpoint('/party-registry/actions/update-party', {
+    body: UpdatePartyPayloadSchema,
+    success: UpdatePartyResultSchema,
     write: true,
   }),
 };
@@ -1394,6 +1410,316 @@ describe('immutable canonical dependency resolution', () => {
     }).pipe(asSymmyWorker),
   );
 });
+const nameSource = { issuer: 'internal-symmy', namespace: 'customers', recordType: 'CUSTOMER', routeRef: routeId };
+const ownedName = Schema.decodeUnknownSync(OrganizationSourceNameOwnershipSchema.members[0])({
+  acceptedByActionInvocationId: invocationId,
+  assertionId: '10000000-0000-4000-8000-000000000091',
+  assertionRevision: 'a'.repeat(64),
+  outcome: 'SOURCE_OWNED',
+  sourceRecord: { recordId: 'customer-1', source: nameSource },
+});
+const nameSelector = { assertionId: ownedName.assertionId, assertionRevision: ownedName.assertionRevision };
+const unprovenNameOutcome = OrganizationSourceNameOwnershipSchema.members[1].fields.outcome.literal;
+const nameAssertion = {
+  kind: 'CLIENT_SOURCE_ASSERTION',
+  observedSubject: 'ORGANIZATION',
+  occurrenceId: 'name-occurrence-1',
+  recordId: 'customer-1',
+  source: nameSource,
+  sourceObservedAt: '2026-11-07T00:00:00.000Z',
+  statement: OrganizationBusinessSourceStatement,
+  subjectKey: 'customer-1',
+};
+const nameParentEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...effect,
+  intent: {
+    _tag: 'PartyCreate',
+    payload: {
+      candidate: {
+        businessName: 'Original company',
+        evidenceRefs: [],
+        officialIdentifiers: [],
+        partyType: 'ORGANIZATION',
+        provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: routeId },
+        subjectEvidence: [{ ...nameAssertion, occurrenceId: 'occurrence-1' }],
+        validFrom: '2026-11-07T00:00:00.000Z',
+      },
+    },
+  },
+});
+const pendingNameEffect = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...effect,
+  dependsOn: [{ effectKey: effect.effectKey, itemKey: 'customer-1' }],
+  effectKey: 'organization-name-update',
+  intent: {
+    _tag: 'UpdateOrganizationNameFromParty',
+    fromPartyEffect: { effectKey: effect.effectKey, itemKey: 'customer-1' },
+    payload: {
+      businessName: 'Renamed company',
+      provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+      provenanceSource: routeId,
+      subjectEvidence: [nameAssertion],
+      validFrom: '2026-11-07T00:00:00.000Z',
+    },
+  },
+  itemId: '10000000-0000-4000-8000-000000000092',
+  ref: {
+    ...effect.ref,
+    effectId: '10000000-0000-4000-8000-000000000093',
+    occurrence: { ...effect.ref.occurrence, occurrenceId: 'name-occurrence-1' },
+    operation: { entrypointKey: 'party.registry.update-party', moduleId: 'party.registry', schemaVersion: '1' },
+  },
+});
+const namePlan = Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+  items: [
+    { effects: [nameParentEffect], itemId: nameParentEffect.itemId, itemKey: 'customer-1' },
+    { effects: [pendingNameEffect], itemId: pendingNameEffect.itemId, itemKey: 'customer-name-1' },
+  ],
+});
+const nameInput = (): SymmyEffectAdapterInput => ({
+  ...input(),
+  acceptedPlan: namePlan,
+  dependencies: [{ ...retailParent(), effect: nameParentEffect }],
+  effect: pendingNameEffect,
+  legalEntityId: sellingLegalEntityId,
+});
+const nameFacts = (ownership: typeof OrganizationSourceNameOwnershipSchema.Type = ownedName) =>
+  Schema.decodeUnknownSync(OrganizationRecordFactsResponseSchema)({
+    outcome: 'CURRENT_ORGANIZATION',
+    partyRef: canonicalPartyRef,
+    partyRevision: 7,
+    sourceCitation: {
+      originalOccurrenceId: 'occurrence-1',
+      sourceActionInvocationId: invocationId,
+      sourceDecisionRef: created.decisionRef,
+    },
+    sourceNameOwnership: ownership,
+    typeAssertionId: '10000000-0000-4000-8000-000000000094',
+    typeAssertionRevision: 'b'.repeat(64),
+    typeRecordedAt: '2026-11-07T00:00:00.000Z',
+    typeValidFrom: '2026-11-07T00:00:00.000Z',
+    typeValidTo: null,
+  });
+const nameResult = (revision: number) =>
+  Schema.decodeUnknownSync(UpdatePartyResultSchema)({
+    _tag: 'OrganizationBusinessPartyUpdated',
+    partyRef: canonicalPartyRef,
+    revision,
+  });
+const nameConflict = (detail: string) =>
+  peer.updateParty.fail(
+    PartyCommandConflictProblemSchema,
+    PartyCommandConflictProblemSchema.make({
+      code: 'party_lifecycle_conflict',
+      detail,
+      status: 409,
+      title: 'Conflict',
+      type: 'about:blank',
+    }),
+  );
+const nameAdapter = Effect.gen(function* nameAdapter() {
+  const adapters = yield* makeSymmyPartyCommerceAdapters;
+  const adapter = adapters.find((candidate) => candidate.operation.entrypointKey === 'party.registry.update-party');
+  if (adapter === undefined) {
+    return yield* symmyJobWorkerUnavailable();
+  }
+  return adapter;
+});
+
+describe('source-owned organization name dependency', () => {
+  it.effect('pins the acknowledged Party, fresh revision and exact name selector before the native write', () =>
+    Effect.gen(function* exactNameWrite() {
+      reset();
+      peer.organizationFacts.answer(() => {
+        peer.order.push('name-facts');
+        return nameFacts();
+      });
+      peer.updateParty.answer(() => {
+        peer.order.push('name-write');
+        return nameResult(8);
+      });
+      const recorded: (typeof SymmyPinnedEffectSchema.Type)[] = [];
+      const adapter = yield* nameAdapter;
+      const result = yield* adapter.execute({
+        ...nameInput(),
+        recordResolvedEffect: (resolved) =>
+          Effect.sync(() => {
+            recorded.push(resolved);
+            peer.order.push('resolve-name');
+          }),
+      });
+      expect(result.status).toBe('accepted_change');
+      expect(peer.order).toEqual(['name-facts', 'resolve-name', 'pin-request', 'name-write']);
+      expect(peer.organizationFacts.bodies).toEqual([
+        {
+          includeSourceNameOwnership: true,
+          partyRef: canonicalPartyRef,
+          sourceRecord: { recordId: 'customer-1', source: nameSource },
+          target: 'PARTY',
+        },
+      ]);
+      expect(recorded).toMatchObject([
+        {
+          intent: {
+            _tag: 'PartyUpdate',
+            payload: {
+              businessName: 'Renamed company',
+              expectedRevision: 7,
+              expectedSourceNameAssertion: nameSelector,
+              partyRef: canonicalPartyRef,
+            },
+          },
+          ref: { originalTarget: canonicalPartyRef },
+        },
+      ]);
+      expect(peer.updateParty.bodies[0]?.expectedSourceNameAssertion).toEqual(nameSelector);
+      expect(peer.privacy.sent).toHaveLength(0);
+      expect(peer.create.sent).toHaveLength(0);
+      const [resolved] = recorded;
+      assert.isDefined(resolved);
+      const pinned = yield* withOriginalRequest({ ...nameInput(), effect: resolved });
+      peer.receipt.succeed(
+        Schema.decodeUnknownSync(PartySourceEffectReceiptResponseSchema)({
+          actionInvocationId: invocationId,
+          operation: 'UPDATE',
+          outcome: 'COMMITTED',
+          result: { partyRef: canonicalPartyRef, revision: 8 },
+        }),
+      );
+      const recovered = yield* adapter.recover({ ...pinned, originalInvocationId: invocationId });
+      expect(recovered).toMatchObject({ outcome: { status: 'accepted_change' }, status: 'settled' });
+      expect(peer.organizationFacts.sent).toHaveLength(1);
+      expect(peer.updateParty.sent).toHaveLength(1);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('leaves an unowned equal-name decision to the native no-op without claiming ownership', () =>
+    Effect.gen(function* nativeSameNameNoop() {
+      reset();
+      peer.organizationFacts.succeed(nameFacts({ currentAssertion: nameSelector, outcome: unprovenNameOutcome }));
+      peer.updateParty.succeed(nameResult(7));
+      const recorded: (typeof SymmyPinnedEffectSchema.Type)[] = [];
+      const adapter = yield* nameAdapter;
+      const result = yield* adapter.execute({
+        ...nameInput(),
+        recordResolvedEffect: (resolved) =>
+          Effect.sync(() => {
+            recorded.push(resolved);
+          }),
+      });
+      expect(result.status).toBe('accepted_no_change');
+      expect(peer.updateParty.bodies[0]?.expectedSourceNameAssertion).toEqual(nameSelector);
+      expect(peer.privacy.sent).toHaveLength(0);
+      const [resolved] = recorded;
+      assert.isDefined(resolved);
+      peer.receipt.succeed(
+        Schema.decodeUnknownSync(PartySourceEffectReceiptResponseSchema)({
+          actionInvocationId: invocationId,
+          operation: 'UPDATE',
+          outcome: 'COMMITTED',
+          result: { partyRef: canonicalPartyRef, revision: 7 },
+        }),
+      );
+      const pinned = yield* withOriginalRequest({ ...nameInput(), effect: resolved });
+      expect(yield* adapter.recover({ ...pinned, originalInvocationId: invocationId })).toMatchObject({
+        outcome: { status: 'accepted_no_change' },
+        status: 'settled',
+      });
+      expect(peer.organizationFacts.sent).toHaveLength(1);
+      expect(peer.updateParty.sent).toHaveLength(1);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('preserves the native non-owned different-name conflict without broadening authority', () =>
+    Effect.gen(function* nativeNameConflict() {
+      reset();
+      peer.organizationFacts.succeed(nameFacts({ currentAssertion: nameSelector, outcome: unprovenNameOutcome }));
+      nameConflict('Current name cannot be changed by this source');
+      const adapter = yield* nameAdapter;
+      const result = yield* adapter.execute(nameInput());
+      expect(result.status).toBe('conflict');
+      expect(peer.updateParty.sent).toHaveLength(1);
+      expect(peer.create.sent).toHaveLength(0);
+      expect(peer.privacy.sent).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('never refreshes the resolved revision or selector for an exact pinned retry', () =>
+    Effect.gen(function* noNameRepinning() {
+      reset();
+      peer.organizationFacts.succeed(nameFacts());
+      nameConflict('Pinned revision is stale');
+      const recorded: (typeof SymmyPinnedEffectSchema.Type)[] = [];
+      const adapter = yield* nameAdapter;
+      const first = yield* adapter.execute({
+        ...nameInput(),
+        recordResolvedEffect: (resolved) =>
+          Effect.sync(() => {
+            recorded.push(resolved);
+          }),
+      });
+      expect(first.status).toBe('conflict');
+      const [resolved] = recorded;
+      assert.isDefined(resolved);
+      const pinned = yield* withOriginalRequest({ ...nameInput(), effect: resolved });
+      const result = yield* adapter.execute({ ...pinned, recordResolvedEffect: () => Effect.die('Must not repin') });
+      expect(result.status).toBe('conflict');
+      expect(peer.organizationFacts.sent).toHaveLength(1);
+      expect(peer.updateParty.bodies.map((body) => body.expectedRevision)).toEqual([7, 7]);
+      expect(peer.updateParty.bodies.map((body) => body.expectedSourceNameAssertion)).toEqual([
+        nameSelector,
+        nameSelector,
+      ]);
+      const intent = yield* Schema.decodeUnknownEffect(
+        SymmyPartyCommerceIntentSchema.pipe(Schema.toTaggedUnion('_tag')).cases.PartyUpdate,
+      )(resolved.intent);
+      const changedPayload = {
+        ...resolved,
+        intent: { ...intent, payload: { ...intent.payload, businessName: 'Different payload on the same key' } },
+      };
+      const rejected = yield* adapter.execute({ ...pinned, effect: changedPayload }).pipe(Effect.result);
+      expect(Result.isFailure(rejected)).toBe(true);
+      expect(peer.updateParty.sent).toHaveLength(2);
+      expect(peer.organizationFacts.sent).toHaveLength(1);
+    }).pipe(asSymmyWorker),
+  );
+
+  it.effect('rejects missing parent, revoked authority and uncertain ownership before any name write', () =>
+    Effect.gen(function* rejectUnboundName() {
+      reset();
+      const adapter = yield* nameAdapter;
+      for (const candidate of [
+        { ...nameInput(), dependencies: [] },
+        { ...nameInput(), dependencies: [retailParent()] },
+        { ...nameInput(), canExecuteNewEffects: false },
+        { ...nameInput(), effect: { ...pendingNameEffect, dependsOn: [] } },
+      ]) {
+        expect(Result.isFailure(yield* adapter.execute(candidate).pipe(Effect.result))).toBe(true);
+      }
+      expect(peer.organizationFacts.sent).toHaveLength(0);
+      peer.organizationFacts.succeed(nameFacts({ currentAssertion: null, outcome: unprovenNameOutcome }));
+      expect(Result.isFailure(yield* adapter.execute(nameInput()).pipe(Effect.result))).toBe(true);
+      peer.organizationFacts.succeed({ outcome: 'NOT_CURRENT_ORGANIZATION' });
+      expect(Result.isFailure(yield* adapter.execute(nameInput()).pipe(Effect.result))).toBe(true);
+      const wrongTenant = Schema.decodeUnknownSync(OrganizationRecordFactsResponseSchema)({
+        ...Schema.encodeSync(OrganizationRecordFactsResponseSchema)(nameFacts()),
+        partyRef: { ...canonicalPartyRef, tenantId: '10000000-0000-4000-8000-000000000099' },
+      });
+      peer.organizationFacts.succeed(wrongTenant);
+      expect(Result.isFailure(yield* adapter.execute(nameInput()).pipe(Effect.result))).toBe(true);
+      peer.organizationFacts.succeed(
+        nameFacts({
+          ...ownedName,
+          sourceRecord: { ...ownedName.sourceRecord, recordId: 'another-customer' },
+        }),
+      );
+      expect(Result.isFailure(yield* adapter.execute(nameInput()).pipe(Effect.result))).toBe(true);
+      expect(peer.updateParty.sent).toHaveLength(0);
+      expect(peer.hashes).toHaveLength(0);
+    }).pipe(asSymmyWorker),
+  );
+});
+
 const addressSource = {
   effectId,
   identity: {

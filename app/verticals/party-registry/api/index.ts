@@ -41,6 +41,7 @@ import { counterpartyRoleHistoryReadApiLive } from './counterparty-role-history-
 import { createCrmClientPartyActionApiLive } from './create-crm-client-party-action-server.ts';
 import { crmClientIntakeReviewReadApiLive } from './crm-client-intake-review-read-server.ts';
 import { customerListReadApiLive } from './customer-list-read-server.ts';
+import { customerProfileExportReadApiLive } from './customer-profile-export-read-server.ts';
 import { duplicateCandidateDetailReadApiLive } from './duplicate-candidate-detail-read-server.ts';
 import { duplicateCandidateListReadApiLive } from './duplicate-candidate-list-read-server.ts';
 import { enrollRetailCustomerActionApiLive } from './enroll-retail-customer-action-server.ts';
@@ -225,6 +226,7 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
       Layer.provide(governedActionRuntimeLive),
     ),
     customerListReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    customerProfileExportReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     duplicateCandidateDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     duplicateCandidateListReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     enrollRetailCustomerActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

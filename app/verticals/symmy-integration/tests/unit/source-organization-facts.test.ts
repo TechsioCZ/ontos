@@ -194,6 +194,161 @@ describe('accepted organization semantic DAG', () => {
   );
 });
 
+const pendingNameIntent = {
+  _tag: 'UpdateOrganizationNameFromParty',
+  fromPartyEffect: { effectKey: 'party-create', itemKey: 'company' },
+  payload: {
+    businessName: 'Changed organization',
+    provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+    provenanceSource: routeId,
+    subjectEvidence: candidate.subjectEvidence.map((assertion) => ({
+      ...assertion,
+      occurrenceId: 'name-occurrence-1',
+    })),
+    validFrom: '2026-01-01T00:00:00.000Z',
+  },
+};
+const pendingName = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+  ...effect,
+  dependsOn: [{ effectKey: 'party-create', itemKey: 'company' }],
+  effectKey: 'organization-name-update',
+  intent: pendingNameIntent,
+  itemId: '10000000-0000-4000-8000-000000000010',
+  ref: {
+    ...effect.ref,
+    effectId: '10000000-0000-4000-8000-000000000011',
+    occurrence: { ...effect.ref.occurrence, occurrenceId: 'name-occurrence-1' },
+    operation: { entrypointKey: 'party.registry.update-party', moduleId: 'party.registry', schemaVersion: '1' },
+  },
+});
+const namePlan = (parent = effect, child = pendingName) =>
+  Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+    items: [
+      { effects: [parent], itemId: parent.itemId, itemKey: 'company' },
+      { effects: [child], itemId: child.itemId, itemKey: 'customer-name-0' },
+    ],
+  });
+describe('accepted company-name semantic DAG', () => {
+  it.effect('classifies only the exact name template on its qualified organization source parent', () =>
+    Effect.gen(function* nameProjection() {
+      const projected = yield* projectSymmyOrganizationAcceptedEffect(namePlan(), pendingName);
+      expect(Option.isSome(projected)).toBe(true);
+      expect(Option.getOrUndefined(projected)?.parents).toEqual([{ effectKey: 'party-create', itemKey: 'company' }]);
+      expect(Option.getOrUndefined(projected)?.sourceReference.occurrenceId).toBe('name-occurrence-1');
+      expect(JSON.stringify(Option.getOrUndefined(projected))).not.toContain('Changed organization');
+      const matchParent = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        ...effect,
+        intent: { _tag: 'PartyMatch', payload: { candidate } },
+        ref: { ...effect.ref, operation: { ...effect.ref.operation, entrypointKey: 'party.registry.match-party' } },
+      });
+      expect(Option.isSome(yield* projectSymmyOrganizationAcceptedEffect(namePlan(matchParent), pendingName))).toBe(
+        true,
+      );
+    }),
+  );
+  it.effect(
+    'refuses missing dependencies, changed source, reused occurrence, extra personal fields and non-company parents',
+    () =>
+      Effect.gen(function* rejectsUnsafeNameProjection() {
+        const changedSource = { ...source, namespace: 'other-company-source' };
+        const decodeChild = Schema.decodeUnknownResult(SymmyPinnedEffectSchema, { onExcessProperty: 'error' });
+        for (const extra of [{ firstName: 'Personal' }, { expectedRevision: 1 }]) {
+          const decoded = decodeChild({
+            ...pendingName,
+            intent: { ...pendingNameIntent, payload: { ...pendingNameIntent.payload, ...extra } },
+          });
+          expect(Result.isFailure(decoded)).toBe(true);
+        }
+        const invalidChildren = [
+          { ...pendingName, dependsOn: [] },
+          { ...pendingName, ref: { ...pendingName.ref, mappingVersion: 'other-mapping' } },
+          { ...pendingName, ref: { ...pendingName.ref, routeRevision: 'other-route-revision' } },
+          {
+            ...pendingName,
+            ref: { ...pendingName.ref, operation: { ...pendingName.ref.operation, schemaVersion: '2' } },
+          },
+          {
+            ...pendingName,
+            ref: {
+              ...pendingName.ref,
+              occurrence: {
+                ...pendingName.ref.occurrence,
+                record: {
+                  ...pendingName.ref.occurrence.record,
+                  route: {
+                    ...pendingName.ref.occurrence.record.route,
+                    integrationRouteId: '10000000-0000-4000-8000-000000000098',
+                  },
+                },
+              },
+            },
+          },
+          {
+            ...pendingName,
+            intent: {
+              ...pendingNameIntent,
+              payload: {
+                ...pendingNameIntent.payload,
+                subjectEvidence: candidate.subjectEvidence,
+              },
+            },
+            ref: { ...pendingName.ref, occurrence: effect.ref.occurrence },
+          },
+          {
+            ...pendingName,
+            intent: {
+              ...pendingNameIntent,
+              payload: {
+                ...pendingNameIntent.payload,
+                subjectEvidence: pendingNameIntent.payload.subjectEvidence.map((assertion) => ({
+                  ...assertion,
+                  source: changedSource,
+                })),
+              },
+            },
+            ref: {
+              ...pendingName.ref,
+              occurrence: {
+                ...pendingName.ref.occurrence,
+                record: { ...pendingName.ref.occurrence.record, sourceNamespace: changedSource.namespace },
+              },
+            },
+          },
+        ];
+        for (const input of invalidChildren) {
+          const child = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)(input);
+          expect(Option.isNone(yield* projectSymmyOrganizationAcceptedEffect(namePlan(effect, child), child))).toBe(
+            true,
+          );
+        }
+        for (const input of [
+          {
+            ...effect,
+            intent: { _tag: 'PartyCreate', payload: { candidate: { ...candidate, firstName: 'Personal' } } },
+          },
+          {
+            ...effect,
+            ref: {
+              ...effect.ref,
+              occurrence: {
+                ...effect.ref.occurrence,
+                record: {
+                  ...effect.ref.occurrence.record,
+                  route: { ...effect.ref.occurrence.record.route, tenantId: '10000000-0000-4000-8000-000000000099' },
+                },
+              },
+            },
+          },
+        ]) {
+          const parent = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)(input);
+          expect(Option.isNone(yield* projectSymmyOrganizationAcceptedEffect(namePlan(parent), pendingName))).toBe(
+            true,
+          );
+        }
+      }),
+  );
+});
+
 it.effect(
   'binds the full Counterparty profile template and independent qualified citations without future native IDs',
   () =>

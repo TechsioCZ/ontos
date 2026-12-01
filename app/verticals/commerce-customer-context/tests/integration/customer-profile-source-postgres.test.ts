@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
-import { ContextAccessLive, ReadRuntime, runAction, makeActiveApplicationCompositionService } from '@app/core-runtime';
+import {
+  ContextAccessLive,
+  ReadHandlerUnavailable,
+  ReadPermissionDenied,
+  ReadRuntime,
+  runAction,
+  makeActiveApplicationCompositionService,
+} from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
@@ -15,6 +22,7 @@ import { EnsureRetailCustomerProfilePayloadSchema } from '../../shared/actions/e
 import { CreateCounterpartyPurchasingProfilePayloadSchema } from '../../shared/actions/create-counterparty-purchasing-profile.ts';
 import { CustomerProfileSourceResponseSchema } from '../../shared/apis/customer-profile-source.ts';
 import type { CustomerProfileSourceRequest } from '../../shared/apis/customer-profile-source.ts';
+import { CustomerProfileSourcePageTargetSchema } from '../../shared/apis/customer-profile-source-page.ts';
 import type { CustomerProfileSourcePageRequest } from '../../shared/apis/customer-profile-source-page.ts';
 import type { CustomerProfileSourcePartiesRequest } from '../../shared/apis/customer-profile-source-parties.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
@@ -415,6 +423,54 @@ it.live(
         expect(retry.outcome).toBe('PROFILE_CREATED');
         expect([first.sourceEffect?.replayed, retry.sourceEffect?.replayed].filter(Boolean)).toHaveLength(1);
         const original = first.sourceEffect?.replayed === false ? first : retry;
+        const associationTarget = yield* Schema.decodeUnknownEffect(CustomerProfileSourcePageTargetSchema)({
+          partyRef: payload.subject.partyRef,
+          profileRef: { ...original.profileRef, kind: 'RETAIL' },
+        });
+        const associationRequest = { ...authority, limit: 1, offset: 0, targets: [associationTarget] };
+        expect(yield* readPage(associationRequest)).toMatchObject({
+          count: 1,
+          items: [
+            {
+              partyRef: associationTarget.partyRef,
+              profile: { profileRef: associationTarget.profileRef },
+              source: {
+                issuer: source.issuer,
+                namespace: source.namespace,
+                recordId: source.recordId,
+                recordType: source.recordType,
+              },
+            },
+          ],
+        });
+        expect(
+          Schema.is(ReadHandlerUnavailable)(
+            yield* Effect.flip(
+              readPage({
+                ...associationRequest,
+                targets: [
+                  { ...associationTarget, partyRef: { ...associationTarget.partyRef, resourceId: randomUUID() } },
+                ],
+              }),
+            ),
+          ),
+        ).toBe(true);
+        expect(
+          Schema.is(ReadPermissionDenied)(
+            yield* Effect.flip(readPage({ ...associationRequest, issuer: 'another-source' })),
+          ),
+        ).toBe(true);
+        expect(
+          yield* readPage({
+            ...associationRequest,
+            targets: [
+              {
+                partyRef: { ...associationTarget.partyRef, resourceId: randomUUID() },
+                profileRef: { ...associationTarget.profileRef, resourceId: randomUUID() },
+              },
+            ],
+          }),
+        ).toEqual({ count: 0, items: [] });
         expect(observedPrivacy).toContainEqual({ operation: 'PROFILE_CREATE', targetKind: 'PARTY' });
         expect(observedPartyCitations).toContainEqual(partySourceReference);
 
@@ -462,6 +518,7 @@ it.live(
         });
         expect(second.outcome).toBe('PROFILE_ALREADY_EXISTS_ACTIVE');
         expect(second.profileRef).toEqual(original.profileRef);
+        expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(readPage(associationRequest)))).toBe(true);
         const page = yield* read({ ...authority, cursor: null, limit: 1, mode: 'LIST' });
         expect(page).toMatchObject({
           items: [{ icoAuthority: 'PERSONAL', source: { recordId: 'customer-001' } }],

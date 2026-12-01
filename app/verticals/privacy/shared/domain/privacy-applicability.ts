@@ -1,4 +1,5 @@
 import { DateTime, Option, Schema } from 'effect';
+import { NativeOrganizationProfileExportProjectionVersion } from '@app/privacy-contracts/source-processing-eligibility';
 import {
   OrganizationBusinessSourceFieldSchema,
   OrganizationBusinessSourceProjectionVersion,
@@ -219,6 +220,15 @@ const organizationBusinessFields = <const Fields extends readonly string[]>(fiel
     Schema.isMaxLength(fields.length),
     uniqueOrganizationBusinessFields,
   );
+export const NativeOrganizationProfileExportMarkerSchema = Schema.Struct({
+  allowedFields: Schema.Tuple([Schema.Literal('ORGANIZATION_NAME')]),
+  classification: Schema.Literal('CANONICAL_ORGANIZATION'),
+  consumerModuleId: Schema.Literal('party.registry'),
+  holdBehavior: Schema.Literal('NO_ACTIVE_SCOPE_HOLD'),
+  kind: Schema.Literal('ORGANIZATION_BUSINESS_ONLY'),
+  operation: Schema.Literal('PROFILE_EXPORT'),
+  projectionVersion: Schema.Literal(NativeOrganizationProfileExportProjectionVersion),
+});
 const organizationBusinessMarker = {
   holdBehavior: Schema.Literal('NO_ACTIVE_SCOPE_HOLD'),
   kind: Schema.Literal('ORGANIZATION_BUSINESS_ONLY'),
@@ -347,6 +357,7 @@ export const OrganizationBusinessNonPersonalApplicabilitySchema = Schema.Union([
     operation: Schema.Literal('ORGANIZATION_BUSINESS_NAME_EXPORT'),
     projectionVersion: Schema.Literal(OrganizationBusinessNameExportProjectionVersion),
   }),
+  NativeOrganizationProfileExportMarkerSchema,
 ]);
 export const PrivacyNonPersonalApplicabilitySchema = Schema.Union([
   OrganizationIcoNonPersonalApplicabilitySchema,
@@ -373,10 +384,17 @@ export const PrivacyApplicabilityPolicySchema = Schema.Struct({
   sourceEvidenceRefs: Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(32)),
 }).check(
   Schema.makeFilter((policy) => {
-    if (policy.effectiveTo !== null && policy.effectiveTo <= policy.effectiveFrom) {
+    const hasValidPeriod = () => policy.effectiveTo === null || policy.effectiveTo > policy.effectiveFrom;
+    if (!hasValidPeriod()) {
       return 'Applicability policy effective period is invalid';
     }
     const mandatoryDimensions = new Set(policy.mandatoryDimensions);
+    const hasExactRecipient = () =>
+      mandatoryDimensions.has('RECIPIENT') &&
+      policy.factPredicates.some(
+        (predicate) =>
+          predicate.dimension === 'RECIPIENT' && predicate.operator === 'EQUALS' && predicate.values.length === 1,
+      );
     if (mandatoryDimensions.size !== policy.mandatoryDimensions.length) {
       return 'Applicability policy mandatory dimensions must be unique';
     }
@@ -412,6 +430,9 @@ export const PrivacyApplicabilityPolicySchema = Schema.Struct({
           !required.every((dimension) => mandatoryDimensions.has(dimension))
         ) {
           return 'Organization business policy requires exact classification, projection, operation and current owner facts';
+        }
+        if (marker.operation === 'PROFILE_EXPORT' && !hasExactRecipient()) {
+          return 'Native organization export requires one explicit exact recipient policy predicate';
         }
         const predicateDimensions = new Set(policy.factPredicates.map(({ dimension }) => dimension));
         return policy.mandatoryDimensions.every((dimension) => predicateDimensions.has(dimension))

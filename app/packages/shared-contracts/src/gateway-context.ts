@@ -500,16 +500,49 @@ const GatewayContextV8ClaimsSchema = organizationGovernanceClaims(
 );
 export type GatewayContextV6Claims = typeof GatewayContextV6ClaimsSchema.Type;
 
-/** Symmy signed route authority refines Core's structural receiver to its exact admission workloads. */
+const customerExportOriginalWorkload = 'integration.symmy-customer-export';
+/** Symmy signed route authority refines Core's structural receiver to its finite original workloads. */
 export const SymmyGatewayRouteScopeSchema = Schema.Struct({
   ...RegisteredGatewayRouteScopeSchema.fields,
   nativeReadReceiver: Schema.optionalKey(
     Schema.Struct({
       ...NativeRouteReadReceiverSchema.fields,
-      originalWorkloadKey: Schema.Literals(['integration.symmy-admit', 'integration.symmy-poll']),
+      originalWorkloadKey: Schema.Literals([
+        'integration.symmy-admit',
+        'integration.symmy-poll',
+        customerExportOriginalWorkload,
+      ]),
     }),
   ),
-});
+}).check(
+  Schema.makeFilter(
+    (scope) => {
+      const receiver = scope.nativeReadReceiver;
+      if (receiver === undefined) {
+        return true;
+      }
+      if (scope.routeKey !== 'adminCustomerExport') {
+        return receiver.originalWorkloadKey !== customerExportOriginalWorkload;
+      }
+      const [operation] = scope.operations;
+      return (
+        receiver.originalWorkloadKey === customerExportOriginalWorkload &&
+        scope.legalEntityId !== undefined &&
+        receiver.enrollmentLegalEntityId === scope.legalEntityId &&
+        scope.operations.length === 1 &&
+        operation?.schemaVersion === '1' &&
+        ((receiver.workloadKey === 'commerce.customer-context.customer-export' &&
+          (operation.entrypointKey === 'commerce.customer-context.api.customer-profile-export-page' ||
+            operation.entrypointKey === 'commerce.customer-context.api.customer-profile-read')) ||
+          (receiver.workloadKey === 'party.registry.customer-export' &&
+            operation.entrypointKey === 'party.registry.api.customer-profile-export') ||
+          (receiver.workloadKey === 'privacy.core.source-processing-check' &&
+            operation.entrypointKey === 'privacy.core.api.source-processing-eligibility'))
+      );
+    },
+    { description: 'Customer export requires its exact company, original workload and finite native Read' },
+  ),
+);
 export type SymmyGatewayRouteScope = typeof SymmyGatewayRouteScopeSchema.Type;
 
 /** A synchronous source Read executes as its native receiver without inventing an Action invocation. */

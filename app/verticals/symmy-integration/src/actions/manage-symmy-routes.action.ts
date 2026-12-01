@@ -28,7 +28,11 @@ import {
 } from '../ops/symmy-executor-workloads.ts';
 import type { SymmyExecutorAttribution } from '../ops/symmy-executor-workloads.ts';
 import type { SymmyRouteEnrollmentRefused } from '../ops/symmy-route-enrollment-refused.ts';
-import { deactivateSymmyRoute, enableSymmyRoute } from '../ops/symmy-route-enrollment-store.ts';
+import {
+  deactivateSymmyRoute,
+  enableSymmyRoute,
+  enableSymmyVariantGtinFeature,
+} from '../ops/symmy-route-enrollment-store.ts';
 import type { SymmyRouteContracts, SymmyRouteEnrollmentAttribution } from '../ops/symmy-route-enrollment-store.ts';
 import { SymmyRouteReferenceSchema } from '../ops/symmy-route-enrollment.ts';
 import {
@@ -40,6 +44,7 @@ import {
 import type { SymmyManagedRouteScope } from '../ops/symmy-route-templates.ts';
 
 const moduleKey = 'integration.symmy';
+const variantGtinFeatureKind = 'enable-variant-gtin';
 
 const contextUnavailable = (reason: string) => (cause?: unknown) =>
   Object.defineProperty(new OperationContextUnavailable({ code: 'operation_context_unavailable', reason }), 'cause', {
@@ -76,6 +81,15 @@ export const manageSymmyRoutesServices = Effect.fn('ManageSymmyRoutesAction.serv
         grantExecutorWorkloads: (needed) =>
           grantSymmyExecutorWorkloads(transaction, { ...needed, attribution: input.attribution, scope }),
       }),
+    enableVariantGtin: (
+      input: Omit<Parameters<typeof enableSymmyVariantGtinFeature>[1], 'contracts' | 'grantExecutorWorkloads'>,
+    ) =>
+      enableSymmyVariantGtinFeature(transaction, {
+        ...input,
+        contracts,
+        grantExecutorWorkloads: (needed) =>
+          grantSymmyExecutorWorkloads(transaction, { ...needed, attribution: input.attribution, scope }),
+      }),
     /** Taken first, before any route's enrollment lock. */
     lockExecutorWorkloads: () => lockSymmyExecutorWorkloads(transaction, scope.tenantId),
     withdrawExecutorWorkloads: (attribution: SymmyExecutorAttribution) =>
@@ -99,6 +113,19 @@ const applyChange = Effect.fn('ManageSymmyRoutesAction.applyChange')(function* a
   attribution: SymmyRouteEnrollmentAttribution,
   services: Services,
 ) {
+  if (change.kind === variantGtinFeatureKind) {
+    const reference = yield* Schema.decodeUnknownEffect(SymmyRouteReferenceSchema)({
+      ...scope,
+      routeId: change.routeId,
+      routeKey: change.routeKey,
+    }).pipe(Effect.mapError(({ message }) => invalid(message)));
+    return yield* services.enableVariantGtin({
+      attribution,
+      expectedChangeToken: change.expectedChangeToken,
+      nextRouteRevision: change.nextRouteRevision,
+      reference,
+    });
+  }
   if (change.kind === 'disable') {
     const legalEntityId = symmyManagedRouteCompany(change.routeKey, scope);
     const named = {
@@ -162,6 +189,10 @@ export const handleManageSymmyRoutes = Effect.fn('ManageSymmyRoutesAction.handle
   if (legalEntityId === undefined) {
     return yield* invalid('Symmy routes are enabled for the selected company');
   }
+  const variantGtin = payload.changes.some(({ kind }) => kind === variantGtinFeatureKind);
+  if (variantGtin && payload.changes.length !== 1) {
+    return yield* invalid('A variant GTIN feature change is standalone');
+  }
   const scope: SymmyManagedRouteScope = { legalEntityId, principalId: payload.integrationPrincipalId, tenantId };
   const attribution: SymmyRouteEnrollmentAttribution = {
     operatorRef: `${principalId}@${context.actionInvocationId}`,
@@ -187,7 +218,7 @@ export const handleManageSymmyRoutes = Effect.fn('ManageSymmyRoutesAction.handle
             routeId: receipt.routeId,
             routeKey: change.routeKey,
           };
-          if (change.routeCode !== undefined) {
+          if (change.kind !== variantGtinFeatureKind && change.routeCode !== undefined) {
             Object.assign(route, { routeCode: change.routeCode });
           }
           return route;
@@ -206,9 +237,9 @@ export const handleManageSymmyRoutes = Effect.fn('ManageSymmyRoutesAction.handle
   }
   const routes = decided.flatMap((outcome) => (Result.isSuccess(outcome) ? [outcome.success] : []));
   // After every change: what a disabled route alone needed is withdrawn, what another active route needs stays.
-  const withdrawn = yield* context.services
-    .withdrawExecutorWorkloads(attribution)
-    .pipe(Effect.mapError(unavailableRejection));
+  const withdrawn = variantGtin
+    ? []
+    : yield* context.services.withdrawExecutorWorkloads(attribution).pipe(Effect.mapError(unavailableRejection));
   yield* context.recordDataAccess({
     accessKind: 'read',
     queryHash: `symmy-route-enrollment:${payload.integrationPrincipalId}:${legalEntityId}`,

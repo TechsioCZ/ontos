@@ -76,6 +76,16 @@ const pricingPriceGroupCatalogSourceWrite = 'pricing.price-group-catalog.source-
  */
 export const symmyIntegrationRegisteredWorkloadCalls = [
   {
+    audience: partyRegistry,
+    declarationKey: 'party.registry.organization-record-facts.read',
+    entrypointKey: 'party.registry.api.organization-record-facts',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceRead,
+  },
+  {
     audience: 'catalog',
     declarationKey: 'commerce.catalog.gtin.confirm',
     entrypointKey: 'commerce.catalog.confirm-gtin',

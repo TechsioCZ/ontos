@@ -13,6 +13,7 @@ import {
   SymmyRouteContextResponseSchema,
 } from '../../shared/apis/symmy-route-context.ts';
 import type { SymmyRouteContextRequest } from '../../shared/apis/symmy-route-context.ts';
+import { symmyCustomerExportOriginalWorkload } from '../../shared/domain/symmy-route-original-workloads.ts';
 
 type Services = Effect.Success<ReturnType<typeof symmyJobOperationFactory>>;
 
@@ -48,7 +49,7 @@ export const symmyRouteContextRead = defineRead(
     accessKind: 'detail',
     accessWorkload: {
       reason: 'Only enrolled integration principals may resolve their current exact route',
-      workloads: ['integration.symmy-admit', 'integration.symmy-poll'],
+      workloads: ['integration.symmy-admit', 'integration.symmy-poll', symmyCustomerExportOriginalWorkload],
     },
     entrypoint: symmyRouteContextEntrypoint,
     evidencePolicy: {
@@ -72,6 +73,9 @@ export const symmyRouteContextRead = defineRead(
     }
     const kind = yield* context.services.readPrincipalKind().pipe(Effect.mapError(unavailable));
     if (Option.getOrUndefined(kind) !== 'integration') {
+      return yield* denied();
+    }
+    if (!(yield* context.services.readRouteWorkload(input.routeKey).pipe(Effect.mapError(unavailable)))) {
       return yield* denied();
     }
     const result = yield* context.services

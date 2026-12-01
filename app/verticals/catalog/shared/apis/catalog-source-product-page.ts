@@ -4,7 +4,8 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { CatalogSourceCorrelationSchema } from '../domain/catalog-source-correlation.ts';
 import { SkuCodeSchema } from '../actions/assign-sku.ts';
-import { ProductSchema, ProductUuidSchema } from '../domain/product.ts';
+import { ProductNameSchema, ProductSchema, ProductUuidSchema } from '../domain/product.ts';
+import { StoredCatalogLocaleSchema } from '../domain/product-descriptive-facts.ts';
 
 /**
  * One page of the source products of a qualified source scope, in ascending source record id order.
@@ -25,6 +26,8 @@ export const CatalogSourceProductPageResponseSchema = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({
       entityKind: Schema.Literal('PRODUCT'),
+      /** Current owner-authored names, distinct from the immutable Product creation text. */
+      localizedNames: Schema.Array(Schema.Struct({ locale: StoredCatalogLocaleSchema, name: ProductNameSchema })),
       originalActionInvocationId: ProductUuidSchema,
       product: ProductSchema,
       source: CatalogSourceCorrelationSchema,

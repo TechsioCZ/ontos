@@ -59,6 +59,7 @@ import { changeCounterpartyPurchaseLimitAction } from './src/actions/change-coun
 import { changeCustomerPaymentTermsAction } from './src/actions/change-customer-payment-terms.action.ts';
 import { changeCustomerProfileIcoAction } from './src/actions/change-customer-profile-ico.action.ts';
 import { changeOrganizationCustomerProfileIcoAction } from './src/actions/change-organization-customer-profile-ico.action.ts';
+import { changeOwnCustomerPasswordAction } from './src/actions/change-own-customer-password.action.ts';
 import { changePrincipalPurchaseLimitOverrideAction } from './src/actions/change-principal-purchase-limit-override.action.ts';
 import { changeRetailPaymentTermPreferenceAction } from './src/actions/change-retail-payment-term-preference.action.ts';
 import { claimCounterpartyAccessInvitationAction } from './src/actions/claim-counterparty-access-invitation.action.ts';
@@ -110,6 +111,8 @@ import { customerPriceGroupAssignmentReceiptRead } from './src/api/customer-pric
 import { customerPriceGroupAssignmentResourceDescriptor } from './shared/resources/customer-price-group-assignment.ts';
 import { CustomerPriceGroupResolutionApi } from './shared/apis/customer-price-group-resolution.ts';
 import { customerPriceGroupResolutionRead } from './src/api/customer-price-group-resolution.read.ts';
+import { CustomerProfileExportPageApi } from './shared/apis/customer-profile-export-page.ts';
+import { customerProfileExportPageRead } from './src/api/customer-profile-export-page.read.ts';
 import { CustomerProfileIcoApi } from './shared/apis/customer-profile-ico.ts';
 import { CustomerProfileIcoMigrationApi } from './shared/apis/customer-profile-ico-migration.ts';
 import { customerProfileIcoMigrationRead } from './src/api/customer-profile-ico-migration.read.ts';
@@ -229,14 +232,13 @@ import { savedAddressSourceReceiptRead } from './src/api/saved-address-source-re
 import { setDefaultBillingAddressAction } from './src/actions/set-default-billing-address.action.ts';
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
-import { changeOwnCustomerPasswordAction } from './src/actions/change-own-customer-password.action.ts';
-import { updateOwnCustomerConsentAction } from './src/actions/update-own-customer-consent.action.ts';
-import { updateOwnCustomerProfileAction } from './src/actions/update-own-customer-profile.action.ts';
 import { submitPurchaseApprovalRequestAction } from './src/actions/submit-purchase-approval-request.action.ts';
 import { suspendCustomerProfileAction } from './src/actions/suspend-customer-profile.action.ts';
 import { terminatePortalEnrollmentAction } from './src/actions/terminate-portal-enrollment.action.ts';
 import { triggerPurchaseApprovalAction } from './src/actions/trigger-purchase-approval.action.ts';
 import { updateCustomerGroupAction } from './src/actions/update-customer-group.action.ts';
+import { updateOwnCustomerConsentAction } from './src/actions/update-own-customer-consent.action.ts';
+import { updateOwnCustomerProfileAction } from './src/actions/update-own-customer-profile.action.ts';
 import { updateSavedAddressAction } from './src/actions/update-saved-address.action.ts';
 import { VerifyEffectiveCustomerGroupMembershipSetV1Api } from './shared/apis/verify-effective-customer-group-membership-set-v1.ts';
 import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verify-effective-customer-group-membership-set-v1.read.ts';
@@ -309,11 +311,15 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     supportedStates: ['inactive', 'active', 'read_only', 'suspended', 'quarantined', 'deprecated', 'archived'],
   },
   executorEnrollments: [
+    { uses: ['assertion'], workloadKey: 'commerce.customer-context.customer-export' },
     { uses: ['admission', 'assertion', 'recovery'], workloadKey: 'commerce.customer-context.source-write' },
     { uses: ['assertion', 'recovery'], workloadKey: 'commerce.customer-context.source-read' },
     { uses: ['assertion', 'recovery'], workloadKey: 'commerce.customer-context.organization-ico-facts.read' },
   ],
-  internalWorkloads: ['commerce.customer-context.organization-ico-facts.read'],
+  internalWorkloads: [
+    'commerce.customer-context.organization-ico-facts.read',
+    'commerce.customer-context.customer-export',
+  ],
   module: {
     description: 'Commerce Customer Context business capability.',
     displayName: 'Commerce Customer Context',
@@ -449,6 +455,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'customer-price-group-assignment-read': CustomerPriceGroupAssignmentReadApi,
       'customer-price-group-assignment-receipt': CustomerPriceGroupAssignmentReceiptApi,
       'customer-price-group-resolution': CustomerPriceGroupResolutionApi,
+      'customer-profile-export-page': CustomerProfileExportPageApi,
       'customer-profile-ico': CustomerProfileIcoApi,
       'customer-profile-ico-migration': CustomerProfileIcoMigrationApi,
       'customer-profile-organization-ico-facts': CustomerProfileOrganizationIcoFactsApi,
@@ -617,6 +624,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'customer-price-group-resolution',
         operationKey: 'customerPriceGroupResolution.execute',
         registration: customerPriceGroupResolutionRead,
+      },
+      {
+        apiKey: 'customer-profile-export-page',
+        operationKey: 'customerProfileExportPage.execute',
+        registration: customerProfileExportPageRead,
       },
       {
         apiKey: 'customer-profile-ico-migration',
@@ -827,6 +839,17 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
     operations: [
+      {
+        condition: 'commerce.customer-context.condition.company-customer-export',
+        entrypointKey: 'commerce.customer-context.api.customer-profile-export-page',
+        evidence: ['commerce.customer-context.evidence.current-company-customer-profile'],
+        key: 'commerce.customer-context.requirement.customer-profile-export-party',
+        provider: {
+          entrypointKey: 'party.registry.api.customer-profile-export',
+          moduleId: 'party.registry',
+          schemaVersion: '1',
+        },
+      },
       {
         condition: currentSourceProcessingCondition,
         entrypointKey: createCounterpartyProfileEntrypoint,

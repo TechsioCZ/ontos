@@ -1,7 +1,8 @@
 import type { WorkloadBindingHolder } from '@app/core-runtime/access/enforcement';
-import { Option } from 'effect';
+import { Array as EffectArray, Option, Order } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { symmyCustomerExportHops } from '../../shared/domain/symmy-route-original-workloads.ts';
 import { symmyIntegrationRegisteredWorkloadCalls } from '../../src/registered-workload-calls.ts';
 import {
   SYMMY_JOB_KEY,
@@ -60,7 +61,7 @@ const contract = (
   calls: Calls = [],
   operations: readonly Requirement[] = [],
 ): SymmyRouteContract => ({
-  deployment: { appId },
+  deployment: { appId, buildMarker: 'route-bindings-test' },
   manifest: {
     module: { id: moduleId },
     publicSurface: { actions: surface.actions ?? [], operationContracts: surface.operationContracts ?? [] },
@@ -69,10 +70,32 @@ const contract = (
   },
 });
 const carrier = (entrypointKey: string, workloads: readonly string[], declarationKey = `${entrypointKey}.read`) => ({
-  entrypoint: { entrypointKey },
+  entrypoint: { access: 'read', entrypointKey },
   schemaVersion: '1',
   workloadCarrier: { declarationKey, workloads },
 });
+const customerExportCalls = (consumer: string): Calls =>
+  symmyCustomerExportHops
+    .filter((hop) => hop.consumer === consumer)
+    .map((hop) => ({
+      audience: hop.audience,
+      declarationKey: hop.declaration,
+      entrypointKey: hop.operation,
+      jobKey: SYMMY_JOB_KEY,
+      legalEntityScope: 'required',
+      schemaVersion: '1',
+      sourceWorkloadKey: hop.sourceWorkload,
+      workloadKey: hop.workload,
+    }));
+const customerExportRequirements = (consumer: string): Requirement[] =>
+  symmyCustomerExportHops
+    .filter((hop) => hop.consumer === consumer)
+    .map((hop) => ({
+      entrypointKey: hop.sourceOperation,
+      key: hop.requirement,
+      provider: { entrypointKey: hop.operation, moduleId: hop.destination, schemaVersion: '1' },
+    }));
+
 /**
  * The receiving side of every call Symmy registers for one entrypoint, exactly as Symmy registers it: from its job
  * worker, or from its synchronous admission.
@@ -829,6 +852,153 @@ describe('Symmy route bindings', () => {
       `executor ${SYMMY_JOB_KEY}: false`,
     ]);
     expect(prices(false).bindings.some(({ companyScoped }) => companyScoped)).toBe(false);
+  });
+
+  it('enrolls exactly the three private export Reads and refuses a changed, missing or companyless edge', () => {
+    const exportNative = 'commerce.customer-context.customer-export';
+    const customer = contract(
+      'commerce-customer-context',
+      'commerce.customer-context',
+      {
+        operationContracts: [
+          carrier(
+            'commerce.customer-context.api.customer-profile-export-page',
+            [exportNative],
+            'commerce.customer-context.customer-profile-export-page.read',
+          ),
+          carrier(
+            'commerce.customer-context.api.customer-profile-read',
+            [exportNative],
+            'commerce.customer-context.customer-profile.read',
+          ),
+        ],
+      },
+      customerExportCalls('commerce.customer-context'),
+      customerExportRequirements('commerce.customer-context'),
+    );
+    const party = contract(
+      'party-registry',
+      'party.registry',
+      {
+        operationContracts: [
+          carrier(
+            'party.registry.api.customer-profile-export',
+            ['party.registry.customer-export'],
+            'party.registry.customer-profile-export.read',
+          ),
+        ],
+      },
+      customerExportCalls('party.registry'),
+      customerExportRequirements('party.registry'),
+    );
+    const privacy = contract(
+      'privacy',
+      'privacy.core',
+      {
+        operationContracts: [
+          carrier(
+            'privacy.core.api.source-processing-eligibility',
+            ['privacy.core.source-processing-check'],
+            'privacy.core.source-processing-eligibility.read',
+          ),
+        ],
+      },
+      [],
+      [
+        {
+          entrypointKey: 'privacy.core.api.source-processing-eligibility',
+          key: 'privacy.core.requirement.legacy-source-person',
+          provider: {
+            entrypointKey: 'party.registry.api.source-person-admission',
+            moduleId: 'party.registry',
+            schemaVersion: '1',
+          },
+        },
+      ],
+    );
+    const contracts = [symmy, customer, party, privacy];
+    const plan = readRoute('adminCustomerExport', contracts);
+    expect(plan.refusals).toEqual([]);
+    expect(symmyBindingWorkloads(plan.bindings)).toEqual(['integration.symmy-customer-export']);
+    expect(plan.bindings.every(({ companyScoped, identity }) => companyScoped && identity === 'integration')).toBe(
+      true,
+    );
+    expect(plan.bindings.filter(({ identity }) => identity === 'executor')).toEqual([]);
+    expect(
+      EffectArray.sort(
+        (plan.nativeReadReceivers ?? []).map(({ enrollment }) => enrollment.workloadKey),
+        Order.String,
+      ),
+    ).toEqual(
+      EffectArray.sort(
+        [exportNative, 'party.registry.customer-export', 'privacy.core.source-processing-check'],
+        Order.String,
+      ),
+    );
+    expect((plan.nativeReadReceivers ?? []).map(({ enrollment }) => enrollment.enrollmentMode)).toEqual([
+      'system',
+      'system',
+      'system',
+    ]);
+    expect(symmyBindingWorkloads(plan.bindings)).not.toContain(SYMMY_JOB_KEY);
+    for (const change of [
+      { schemaVersion: '2' },
+      { declarationKey: 'party.registry.source-profile-export.read' },
+      { audience: 'privacy' },
+      { legalEntityScope: 'optional' },
+      { workloadKey: 'party.registry.source-read' },
+      { sourceWorkloadKey: 'commerce.customer-context.source-read' },
+    ] satisfies readonly Partial<Calls[number]>[]) {
+      const changed = contract(
+        'commerce-customer-context',
+        'commerce.customer-context',
+        customer.manifest.publicSurface,
+        customerExportCalls('commerce.customer-context').map((call) => ({ ...call, ...change })),
+        customerExportRequirements('commerce.customer-context'),
+      );
+      expect(readRoute('adminCustomerExport', [symmy, changed, party, privacy]).refusals.length).toBeGreaterThan(0);
+    }
+    expect(readRoute('adminCustomerExport', [symmy, customer, privacy]).refusals.length).toBeGreaterThan(0);
+    const inventory = inventoryOf('adminCustomerExport');
+    expect(
+      deriveSymmyRouteBindings({ companyScoped: false, contracts, enrolled: inventory.operations, inventory }).refusals
+        .length,
+    ).toBeGreaterThan(0);
+  });
+
+  it('does not borrow another workload binding company for the dedicated export original', () => {
+    const workloadKey = 'integration.symmy-customer-export';
+    const result = checkSymmyRouteBindings({
+      bindings: [{ companyScoped: true, identity: 'integration', purpose: 'route context', workloads: [workloadKey] }],
+      holders: new Map([
+        [
+          workloadKey,
+          [{ apiKey: true, companyRegistration: 'other_binding', kind: 'integration', principalId: integrationId }],
+        ],
+      ]),
+      legalEntityId: company,
+      principalId: integrationId,
+    });
+    expect(result.refusals.map(({ code }) => code)).toEqual(['integration_company_registration_missing']);
+    expect(result.executors.size).toBe(0);
+  });
+
+  it('refuses customer export enrollment when its private owner graph is absent', () => {
+    const exportWorkload = 'integration.symmy-customer-export';
+    const nativeWorkload = 'commerce.customer-context.customer-export';
+    const plan = readRoute('adminCustomerExport', [
+      symmy,
+      contract('commerce-customer-context', 'commerce.customer-context', {
+        operationContracts: [carrier('commerce.customer-context.api.customer-profile-export-page', [nativeWorkload])],
+      }),
+    ]);
+    expect(plan.refusals).toHaveLength(3);
+    expect(scoped(plan)).toEqual([`integration ${exportWorkload}: true`]);
+    expect(plan.bindings.every(({ identity }) => identity === 'integration')).toBe(true);
+    expect(integrationRefusals(plan.bindings, 'none').map(({ workloads }) => workloads)).toEqual([[exportWorkload]]);
+    expect(symmyBindingWorkloads(plan.bindings)).not.toContain(SYMMY_JOB_KEY);
+    expect(symmyBindingWorkloads(plan.bindings)).not.toContain(admit);
+    expect(symmyBindingWorkloads(plan.bindings)).not.toContain(poll);
   });
 
   it('asks a registration of an owner read exactly when its published scope lets it run in the company', () => {

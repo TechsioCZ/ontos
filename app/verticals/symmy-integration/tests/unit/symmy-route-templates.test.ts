@@ -23,6 +23,7 @@ const scope = {
 };
 const source = { issuerId: 'symmy-akros', sourceNamespace: 'akros-erp' };
 const reads: ReadonlySet<SymmyManagedRouteKey> = new Set<SymmyManagedRouteKey>([
+  'adminCustomerExport',
   'adminCustomers',
   'adminProducts',
   'adminRegions',
@@ -49,13 +50,30 @@ const enrolled = (request: SymmyRouteEnrollmentRequest) => ({
 
 describe('Symmy routes a tenant administrator enables', () => {
   it('enrolls every bulk-import and read family as a route the enrollment accepts', () => {
-    for (const routeKey of [...SYMMY_BULK_IMPORT_ROUTE_KEYS, 'adminRegions'] as const) {
+    for (const routeKey of [...SYMMY_BULK_IMPORT_ROUTE_KEYS, 'adminRegions', 'adminCustomerExport'] as const) {
       const request = requestOf(routeKey);
       const inventory = Option.getOrThrow(symmyRouteInventoryOf(routeKey));
       expect([routeKey, symmyRouteRequestRefusals(request, inventory)]).toEqual([routeKey, []]);
       expect(request.legalEntityId).toBe(scope.legalEntityId);
       expect(request.routeId).toBe(symmyManagedRouteId(scope, routeKey));
     }
+  });
+
+  it('keeps the company customer export separate from the source-inspection route and job lifecycle', () => {
+    const exportRoute = requestOf('adminCustomerExport');
+    const inventory = Option.getOrThrow(symmyRouteInventoryOf('adminCustomerExport'));
+    expect(inventory.admission).toBe('read');
+    expect(inventory.companyRequired).toBe(true);
+    expect(inventory.operations.map(({ entrypointKey }) => entrypointKey)).toEqual([
+      'commerce.customer-context.api.customer-profile-export-page',
+    ]);
+    expect(exportRoute.configuration.sourceRouteId).not.toBe(requestOf('adminCustomers').configuration.sourceRouteId);
+    expect(exportRoute.lifecyclePolicy).toBeUndefined();
+    const { legalEntityId: _company, ...companyless } = exportRoute;
+    expect(symmyRouteRequestRefusals(companyless, inventory).map(({ code }) => code)).toContain(
+      'company_scope_required',
+    );
+    expect(SYMMY_BULK_IMPORT_ROUTE_KEYS).not.toContain('adminCustomerExport');
   });
 
   it('gives the routes of one source one logical source, so their readers and writers agree', () => {

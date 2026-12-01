@@ -112,6 +112,7 @@ const ownerOperationProviders = [
     requiredOperations: [
       { entrypointKey: 'party.registry.create-party', schemaVersion: '1' },
       { entrypointKey: 'party.registry.match-party', schemaVersion: '1' },
+      { entrypointKey: 'party.registry.api.organization-record-facts', schemaVersion: '1' },
       { entrypointKey: 'party.registry.update-party', schemaVersion: '1' },
       { entrypointKey: 'party.registry.correct-party-fact', schemaVersion: '1' },
       { entrypointKey: 'party.registry.counterparty-customer-onboard', schemaVersion: '1' },
@@ -194,7 +195,8 @@ const ownerOperationRequirements = ownerOperationProviders.flatMap(({ moduleId, 
 /** Symmy's backend declaration: the API, the Outbox worker host and the full UI view share it; it imports no UI. */
 export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
-    description: 'Durable admission and authorized status for scoped integration fixtures.',
+    description:
+      'Durable admission, authorized source inspection and company-scoped customer export for Symmy integrations.',
     displayName: 'Symmy Integration',
     id: 'integration.symmy',
     implementedAs: 'ultramodern_microvertical',

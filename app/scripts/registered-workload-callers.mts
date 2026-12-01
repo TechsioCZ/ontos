@@ -33,6 +33,7 @@ export const registeredWorkloadCallReceiptIssues = (
 
 const symmyIntegration = 'symmy-integration';
 const customerContext = 'commerce-customer-context';
+const partyRegistry = 'party-registry';
 /**
  * The reviewed callers of each registered workload. A receiver admits a registered workload, not a calling module, so
  * without this table any module could declare a call as another module's workload and act as its principal wherever a
@@ -59,6 +60,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLERS: ReadonlyMap<string, readonly 
   ['commerce.catalog.symmy-variant-localized-facts-recovery', [symmyIntegration]],
   ['commerce.catalog.symmy-variant-sku', [symmyIntegration]],
   ['commerce.catalog.symmy-variant-sku-recovery', [symmyIntegration]],
+  ['commerce.customer-context.customer-export', [partyRegistry]],
   ['commerce.customer-context.organization-ico-facts.read', ['privacy']],
   ['commerce.customer-context.source-read', [symmyIntegration]],
   ['commerce.customer-context.source-write', [symmyIntegration]],
@@ -71,15 +73,16 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLERS: ReadonlyMap<string, readonly 
   ['commerce.tax.symmy-seller-vat-fixture-import', [symmyIntegration]],
   ['communications.core.request-source', [customerContext]],
   ['integration.symmy.source-organization-facts.read', ['privacy']],
+  ['party.registry.customer-export', [customerContext]],
   ['party.registry.source-read', [customerContext, 'privacy', symmyIntegration]],
   ['party.registry.source-write', [symmyIntegration]],
   ['payment.source-ingress', ['payment']],
   ['pricing.price-group-catalog.source-read', [customerContext, symmyIntegration]],
   ['pricing.price-group-catalog.source-write', [symmyIntegration]],
-  ['privacy.core.organization-business-check', [customerContext, 'party-registry']],
+  ['privacy.core.organization-business-check', [customerContext, partyRegistry]],
   ['privacy.core.organization-profile-ico-check', [customerContext]],
   ['privacy.core.pre-verification-subject-source', [customerContext]],
-  ['privacy.core.source-processing-check', [customerContext, 'party-registry', symmyIntegration]],
+  ['privacy.core.source-processing-check', [customerContext, partyRegistry, symmyIntegration]],
 ]);
 
 /**
@@ -123,6 +126,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLS = {
     '{"audience":"storefront-registry","declarationKey":"commerce.storefront-registry.storefront-application.read-current","entrypointKey":"commerce.storefront-registry.api.current-storefront-application","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"optional","schemaVersion":"1","sourceWorkloadKey":"commerce.assortment.symmy-fixture-rule-import","workloadKey":"commerce.assortment.symmy-fixture-currentness"}',
   ],
   'commerce-customer-context': [
+    '{"audience":"party-registry","declarationKey":"party.registry.customer-profile-export.read","entrypointKey":"party.registry.api.customer-profile-export","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.customer-context.customer-export","workloadKey":"party.registry.customer-export"}',
     '{"allowRecoverySource":true,"audience":"party-registry","declarationKey":"party.registry.counterparty-organization-ico-facts.read","entrypointKey":"party.registry.api.counterparty-organization-ico-facts","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.customer-context.organization-ico-facts.read","workloadKey":"party.registry.source-read"}',
     '{"allowRecoverySource":true,"audience":"party-registry","declarationKey":"party.registry.source-counterparty-admission.read","entrypointKey":"party.registry.api.source-counterparty-admission","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.customer-context.source-read","workloadKey":"party.registry.source-read"}',
     '{"allowRecoverySource":true,"audience":"party-registry","declarationKey":"party.registry.source-person-admission.read","entrypointKey":"party.registry.api.source-person-admission","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"optional","schemaVersion":"1","sourceWorkloadKey":"commerce.customer-context.source-read","workloadKey":"party.registry.source-read"}',
@@ -147,6 +151,8 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLS = {
     '{"audience":"privacy","declarationKey":"privacy.core.source-processing-eligibility-set.read","entrypointKey":"privacy.core.api.source-processing-eligibility-set","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.customer-context.source-read","workloadKey":"privacy.core.source-processing-check"}',
   ],
   'party-registry': [
+    '{"audience":"commerce-customer-context","declarationKey":"commerce.customer-context.customer-profile.read","entrypointKey":"commerce.customer-context.api.customer-profile-read","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"party.registry.customer-export","workloadKey":"commerce.customer-context.customer-export"}',
+    '{"audience":"privacy","declarationKey":"privacy.core.source-processing-eligibility.read","entrypointKey":"privacy.core.api.source-processing-eligibility","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"party.registry.customer-export","workloadKey":"privacy.core.source-processing-check"}',
     '{"allowRecoverySource":true,"audience":"privacy","declarationKey":"privacy.core.organization-business-applicability.read","entrypointKey":"privacy.core.api.organization-business-applicability","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"party.registry.source-read","workloadKey":"privacy.core.organization-business-check"}',
     '{"allowRecoverySource":true,"audience":"privacy","declarationKey":"privacy.core.source-processing-eligibility.read","entrypointKey":"privacy.core.api.source-processing-eligibility","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"party.registry.source-read","workloadKey":"privacy.core.source-processing-check"}',
     '{"audience":"privacy","declarationKey":"privacy.core.organization-business-applicability.read","entrypointKey":"privacy.core.api.organization-business-applicability","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"party.registry.source-read","workloadKey":"privacy.core.organization-business-check"}',
@@ -182,6 +188,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLS = {
     '{"audience":"symmy-integration","declarationKey":"integration.symmy.symmy-source-organization-facts.read","entrypointKey":"integration.symmy.api.symmy-source-organization-facts","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"privacy.core.organization-business-check","workloadKey":"integration.symmy.source-organization-facts.read"}',
   ],
   'symmy-integration': [
+    '{"audience":"party-registry","declarationKey":"party.registry.organization-record-facts.read","entrypointKey":"party.registry.api.organization-record-facts","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"optional","schemaVersion":"1","workerKey":"integration.symmy.execute-symmy-job","workloadKey":"party.registry.source-read"}',
     '{"allowHistoricalDeliveryRecovery":true,"audience":"catalog","declarationKey":"commerce.catalog.confirm-gtin-recovery.read","entrypointKey":"commerce.catalog.api.confirm-gtin-recovery","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"forbidden","recoveryOf":{"actionKey":"commerce.catalog.confirm-gtin","jobKey":"integration.symmy.execute-symmy-job"},"schemaVersion":"1","workerKey":"integration.symmy.execute-symmy-job","workloadKey":"commerce.catalog.symmy-variant-gtin-recovery"}',
     '{"audience":"catalog","declarationKey":"commerce.catalog.gtin-current.read","entrypointKey":"commerce.catalog.api.gtin-current","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","workerKey":"integration.symmy.execute-symmy-job","workloadKey":"commerce.catalog.symmy-variant-gtin-read"}',
     '{"audience":"catalog","declarationKey":"commerce.catalog.gtin.confirm","entrypointKey":"commerce.catalog.confirm-gtin","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"forbidden","schemaVersion":"1","workerKey":"integration.symmy.execute-symmy-job","workloadKey":"commerce.catalog.symmy-variant-gtin"}',

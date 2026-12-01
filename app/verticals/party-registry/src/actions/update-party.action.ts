@@ -1,7 +1,7 @@
 import { withPartyClientSourcePrivacyRequirement } from '../services/party-client-source-privacy.service.ts';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { Effect, Match, Schema } from 'effect';
 import { OrganizationBusinessUpdateOutcomeSchema } from '../services/organization-business-update.service.ts';
 
 import { UpdatePartyPayloadSchema, UpdatePartyResultSchema } from '../../shared/actions/update-party.ts';
@@ -100,7 +100,7 @@ const handle = Effect.fn('UpdatePartyAction.handle')(function* updateParty(
       Match.exhaustive,
     );
     yield* recordPartyInvariantAccess(context, updated.result, 'party-update-invariants');
-    if (!updated.replayed) {
+    if (!updated.replayed && updated.changed) {
       const event = yield* context.addDomainEvent({
         eventType: 'party.registry.party-updated.v1',
         payloadJson: { partyRef: updated.result.partyRef },
@@ -125,7 +125,7 @@ const handle = Effect.fn('UpdatePartyAction.handle')(function* updateParty(
     requestedState: 'ACTIVE',
   });
   yield* recordPartyInvariantAccess(context, result, 'party-update-invariants');
-  if (persistenceResult.replayed === true) {
+  if (persistenceResult.replayed === true || persistenceResult.changed === false) {
     return result;
   }
   const event = yield* context.addDomainEvent({
@@ -150,36 +150,26 @@ export { ErrorSchema as UpdatePartyErrorSchema, domainEvents as updatePartyDomai
 /** Shared only by this owner's bounded composite Actions; permission checks stay on each outer registration. */
 export const updatePartyServices: ActionServiceFactory<UpdatePartyServices> = (transaction, scope) =>
   Effect.succeed({
-    update: (payload: UpdatePartyPayload, actionInvocationId: string) =>
-      requireAdmittedPartySourceReference(transaction, scope, clientSourceAssertion(payload.subjectEvidence)).pipe(
-        Effect.andThen(
-          clientSourceAssertion(payload.subjectEvidence) === undefined
-            ? authorizePartyEvidence(payload.subjectEvidence, scope, {
-                operation: 'UPDATE',
-                partyId: payload.partyRef.resourceId,
-              })
-            : Effect.void,
-        ),
-        Effect.andThen(
-          updatePartyIdentityRecord(transaction, scope.tenantId, {
-            actionInvocationId,
-            sourceScope: scope,
-            firstName: payload.firstName,
-            lastName: payload.lastName,
-            businessName: payload.businessName,
-            expectedRevision: payload.expectedRevision,
-            externalEvidence: payload.externalEvidence,
-            partyId: payload.partyRef.resourceId,
-            partyType: payload.partyType,
-            principalId: scope.principalId,
-            provenanceMethod: payload.provenanceMethod,
-            provenanceSource: payload.provenanceSource,
-            subjectEvidence: payload.subjectEvidence,
-            validFrom: DateTime.formatIso(DateTime.makeUnsafe(payload.validFrom)),
-          }),
-        ),
-        withPartyClientSourcePrivacyRequirement('party.registry.update-party'),
-      ),
+    update: Effect.fn('UpdatePartyAction.persist')(function* persist(
+      { partyRef, ...command }: UpdatePartyPayload,
+      actionInvocationId: string,
+    ) {
+      const source = clientSourceAssertion(command.subjectEvidence);
+      yield* requireAdmittedPartySourceReference(transaction, scope, source);
+      if (source === undefined) {
+        yield* authorizePartyEvidence(command.subjectEvidence, scope, {
+          operation: 'UPDATE',
+          partyId: partyRef.resourceId,
+        });
+      }
+      return yield* updatePartyIdentityRecord(transaction, scope.tenantId, {
+        ...command,
+        actionInvocationId,
+        sourceScope: scope,
+        partyId: partyRef.resourceId,
+        principalId: scope.principalId,
+      });
+    }, withPartyClientSourcePrivacyRequirement('party.registry.update-party')),
   });
 
 export const updatePartyAction = defineAction(

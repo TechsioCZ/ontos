@@ -33,6 +33,16 @@ const privacyCoreSourceProcessingEligibilitySetRead = 'privacy.core.source-proce
  * declaration, and a tenant still needs an active registration of that workload.
  */
 export const commerceCustomerContextRegisteredWorkloadCalls = [
+  {
+    audience: 'party-registry',
+    declarationKey: 'party.registry.customer-profile-export.read',
+    entrypointKey: 'party.registry.api.customer-profile-export',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    sourceWorkloadKey: 'commerce.customer-context.customer-export',
+    workloadKey: 'party.registry.customer-export',
+  },
   // #1406 D1: the Portal Auth source worker submits each relayed, committed Communication Request to the public Communications
   // Action inside its own genuine delivery (no fixture names this call yet; its receiver admission is proven by the
   // Communications `registered-source-worker-admission` suite)

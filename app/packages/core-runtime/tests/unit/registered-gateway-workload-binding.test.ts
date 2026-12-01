@@ -61,6 +61,69 @@ it('keeps the original integration admission live without requiring an external 
   expect(query.params).not.toContain(workloadKey);
 });
 
+it('requires the dedicated customer export original company from the verified exact native scope', () => {
+  const route = Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
+    legalEntityId,
+    nativeReadReceiver: {
+      bindingIncarnation,
+      enrollmentLegalEntityId: legalEntityId,
+      originalPrincipalId,
+      originalWorkloadBindingIncarnation,
+      originalWorkloadKey: 'integration.symmy-customer-export',
+      workloadKey: 'commerce.customer-context.customer-export',
+    },
+    operations: [{ entrypointKey: 'commerce.customer-context.api.customer-profile-export-page', schemaVersion: '1' }],
+    principalId,
+    routeId: workload.runReference,
+    routeKey: 'adminCustomerExport',
+    routeRevision: '1',
+    sourceRouteId: workload.runReference,
+    sourceRouteRevision: '1',
+    tenantId,
+  });
+  const principal = trustVerifiedGatewayPrincipalContext(
+    Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      authContextRef: `job:integration.symmy.route-read:run:${workload.runReference}`,
+      authMethod: 'system',
+      principalId,
+      tenantId,
+    }),
+    'a'.repeat(64),
+    undefined,
+    undefined,
+    undefined,
+    route,
+  );
+  const scope = preserveSystemPrincipalContextTrust(principal, {
+    ...principal,
+    correlationId: 'export-company',
+    legalEntityId: LegalEntityIdSchema.make(legalEntityId),
+  });
+  const original = { ...workload, originalWorkloadKey: 'integration.symmy-customer-export' };
+  const query = dialect.sqlToQuery(registeredGatewayOriginalAdmission({ principalId, scope, tenantId }, original));
+  expect(query.sql).toContain('original_company.workload_binding_id=b.binding_id');
+  expect(query.sql).toContain('original_company.tenant_id=b.tenant_id');
+  expect(query.sql).toContain("original_company.status='active'");
+  expect(query.sql).toContain("original_legal_entity.status='active'");
+  expect(query.params).toContain(legalEntityId);
+  expect(query.params).toContain(originalWorkloadBindingIncarnation);
+  expect(
+    dialect.sqlToQuery(registeredGatewayOriginalAdmission({ principalId, scope, tenantId }, workload)).sql,
+  ).toContain('and false');
+  for (const invalid of [
+    { principalId, tenantId },
+    { principalId, scope: { ...scope }, tenantId },
+  ]) {
+    expect(dialect.sqlToQuery(registeredGatewayOriginalAdmission(invalid, original)).sql).toContain('and false');
+  }
+  expect(() =>
+    preserveSystemPrincipalContextTrust(principal, {
+      ...scope,
+      legalEntityId: LegalEntityIdSchema.make(originalPrincipalId),
+    }),
+  ).toThrow();
+});
+
 it('admits native SYSTEM and exact company-canonical SERVICE receivers, never an integration or arbitrary service', () => {
   const query = dialect.sqlToQuery(registeredGatewayExecutorEligibility({ principalId, tenantId }, workload));
   expect(query.sql).toContain("s.kind = 'system'");

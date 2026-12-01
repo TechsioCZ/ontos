@@ -3,6 +3,8 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
   openScopedSourceExecutionFence,
+  readActiveWorkloadBindingHolders,
+  readScopedAdmittedWorkload,
   readScopedOriginalActionInvocation,
   readScopedSourceExecutionFence,
   readScopedWorkloadEnrollment,
@@ -13,6 +15,7 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { SQLWrapper } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
+import { symmyCustomerExportOriginalWorkload } from '../../shared/domain/symmy-route-original-workloads.ts';
 import {
   SymmyFixtureExecutionPlanSchema,
   SymmyJobExecutionProjectionSchema,
@@ -129,6 +132,53 @@ const routeDenied = (cause?: unknown) => {
     ? error
     : Object.defineProperty(error, 'cause', { configurable: false, enumerable: false, value: cause, writable: false });
 };
+
+const requireCustomerExportRouteCompany = Effect.fn('SymmyJobStore.requireExportRouteCompany')(
+  function* requireExportRouteCompany(
+    transaction: ScopedTransactionExecutor,
+    scope: OperationalScope,
+    routeKey: SymmyDurableRouteKey,
+    rows: readonly (typeof symmyJobRoutes.$inferSelect)[],
+  ) {
+    if (routeKey !== 'adminCustomerExport') {
+      return yield* Effect.void;
+    }
+    const [row, competing] = rows;
+    if (
+      row === undefined ||
+      competing !== undefined ||
+      row.legalEntityId === null ||
+      scope.authMethod !== 'api_key' ||
+      (scope.legalEntityId !== undefined && scope.legalEntityId !== row.legalEntityId)
+    ) {
+      return yield* routeDenied();
+    }
+    const admitted = yield* readScopedAdmittedWorkload(transaction, scope, symmyCustomerExportOriginalWorkload).pipe(
+      Effect.mapError(unavailable),
+    );
+    if (!admitted) {
+      return yield* routeDenied();
+    }
+    const holders = yield* readActiveWorkloadBindingHolders(
+      transaction,
+      scope.tenantId,
+      symmyCustomerExportOriginalWorkload,
+      row.legalEntityId,
+    ).pipe(Effect.mapError(unavailable));
+    if (
+      !holders.some(
+        (holder) =>
+          holder.principalId === scope.principalId &&
+          holder.kind === 'integration' &&
+          holder.apiKey &&
+          holder.companyRegistration === 'binding',
+      )
+    ) {
+      return yield* routeDenied();
+    }
+    return yield* Effect.void;
+  },
+);
 
 const hash = (value: string) =>
   Effect.tryPromise({
@@ -1936,6 +1986,7 @@ export const symmyJobStoreFactory = (
         )
         .limit(2)
         .pipe(Effect.mapError(unavailable));
+      yield* requireCustomerExportRouteCompany(transaction, scope, input.routeKey, rows);
       if (
         rows.length === 0 &&
         input.routeKey === 'inventoryStockBatch' &&

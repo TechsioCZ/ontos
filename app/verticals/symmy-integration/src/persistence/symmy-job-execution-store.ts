@@ -174,6 +174,7 @@ const projectionPhase = (job: SymmyExecutionJob, acceptedCount: number) => {
  */
 export const symmyRequestItemKey = (itemKey: string): string =>
   itemKey
+    .replace(/^customer-name-(?<customer>\d+)$/u, 'customer-$<customer>')
     .replace(/^(?:contact|address)-(?<customer>\d+)-\d+$/u, 'customer-$<customer>')
     .replace(/^(?<list>price-list-\d+)-price-\d+$/u, '$<list>')
     .replace(/^(?<product>product-\d+)-variant-\d+(?:-price-\d+)?$/u, '$<product>');

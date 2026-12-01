@@ -1,3 +1,4 @@
+import { CustomerProfileExportPageResponseSchema } from '@app/commerce-customer-context/api/customer-profile-export-page';
 import { GatewayAuthenticationRequiredProblemSchema } from '@app/shared-contracts';
 import { problemDetailsContentType } from '@app/shared-contracts/problem-details';
 import {
@@ -288,6 +289,7 @@ export interface SymmyIngressDispatch {
     | typeof SymmyInternalProductsProjectionSchema.Type
     | typeof SymmyInternalPriceListsProjectionSchema.Type
     | typeof SymmyInternalCustomersProjectionSchema.Type
+    | typeof CustomerProfileExportPageResponseSchema.Type
   >;
   readonly submit: FixtureDispatch<
     FixtureSubmit,
@@ -439,6 +441,7 @@ const repeatsCredential = Effect.fn('SymmyIngress.repeatsCredential')(function* 
   }
   return yield* Match.value(request).pipe(
     Match.whenOr(
+      { route: 'adminCustomerExport' },
       { route: 'adminCustomers' },
       { route: 'adminProducts' },
       { route: 'adminRegions' },
@@ -623,6 +626,23 @@ const projectItems = <Items extends readonly SymmyItemOutcome[]>(items: Items) =
     outcome: summarizeSymmyItemOutcome(item),
   }))(items);
 
+const validateCustomerExportBody = Schema.decodeUnknownEffect(Schema.toType(CustomerProfileExportPageResponseSchema));
+/** The export accepts only its native owner page, never the source-inspection projection. */
+const handleCustomerExportRead = handle(
+  CustomerProfileExportPageResponseSchema,
+  (ingress, input: FixtureInput<FixtureRead>) =>
+    ingress.dispatch.read(input).pipe(
+      Effect.timeoutOrElse({
+        duration: '25 seconds',
+        orElse: () => Effect.fail(symmyUnavailableProblem),
+      }),
+      Effect.flatMap((result) =>
+        validateCustomerExportBody(result).pipe(
+          Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)),
+        ),
+      ),
+    ),
+);
 const validateCustomersBody = Schema.decodeUnknownEffect(Schema.toType(SymmyCustomersResponseSchema));
 /** Below the Node host's 30 s HTTP budget (SHELL_HTTP_BUDGET), which would answer a bare 500 instead. */
 const SYMMY_CUSTOMERS_READ_DEADLINE = '25 seconds';
@@ -878,12 +898,16 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
         success: SymmyDemoCatalogBatchResponseSchema,
       }),
     )
-    .handle('adminCustomers', ({ query: { fields, ...read } }) =>
-      handleCustomersRead({
-        query: { ...read, contractVersion: 'INTERNAL_C14', fields: fields?.filter(isSymmyCustomerFieldName) },
-        route: 'adminCustomers',
-      }),
+    .handle('adminCustomerExport', ({ query }) =>
+      handleCustomerExportRead({ query: { ...query, contractVersion: 'INTERNAL_C14' }, route: 'adminCustomerExport' }),
     )
+    .handle('adminCustomers', ({ query: { fields, ...read } }) => {
+      const query = { ...read, contractVersion: 'INTERNAL_C14' } satisfies NonNullable<FixtureRead['query']>;
+      return handleCustomersRead({
+        query: fields === undefined ? query : { ...query, fields: fields.filter(isSymmyCustomerFieldName) },
+        route: 'adminCustomers',
+      });
+    })
     .handle('adminProducts', ({ query: { fields, ...read } }) =>
       handleProductsRead({
         fields: fields?.filter(isSymmyProductFieldName),

@@ -3402,9 +3402,13 @@ class DataFactoryProof {
     }
     if (['Array', 'NonEmptyArray'].includes(operation) && args.length === 1 && args[0]?.kind === 'schema')
       return { ...schema(array(args[0].payload ?? BAD), array(args[0].encoded ?? args[0].payload ?? BAD)), ...(this.strictSchemaExports ? { astTag: 'Arrays', astElement: args[0], astRequiredElement: operation === 'NonEmptyArray' } : {}) };
-    if (this.publicCodecs && operation === 'Tuple' && args.length === 1 && args[0]?.kind === 'array') {
+    if (operation === 'Tuple' && args.length === 1 && args[0]?.kind === 'array') {
       const fields = args[0].fields;
       if (fields === undefined || ![...fields.values()].every((value) => value.kind === 'schema')) return BAD;
+      // A fixed tuple is data only when every decoded and encoded member is closed data.
+      // Keep unknown, executable and dynamically spread elements outside the factory proof.
+      if (!this.publicCodecs && ![...fields.values()].every((value) =>
+        isClosedData(value.payload ?? BAD) && isClosedData(value.encoded ?? value.payload ?? BAD))) return BAD;
       const payload = { ...array(merge([...fields.values()].map((value) => value.payload ?? BAD))),
         fields: new Map([...fields].map(([key, value]) => [key, value.payload ?? BAD])) };
       const encoded = { ...array(merge([...fields.values()].map((value) => value.encoded ?? value.payload ?? BAD))),

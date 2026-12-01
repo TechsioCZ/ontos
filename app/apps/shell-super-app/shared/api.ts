@@ -1,9 +1,11 @@
+import { CustomerProfileExportPageResponseSchema } from '@app/commerce-customer-context/api/customer-profile-export-page';
 import { PaymentReconciliationGroup } from '@app/payment/payment-gateway-relay';
 import { GatewayContextApiGroup } from '@app/shared-contracts';
 import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { OpenApi } from 'effect/http-api';
 import {
+  SymmyCustomerExportReadQuerySchema,
   SymmyCustomersReadQuerySchema,
   SymmyPriceListsReadQuerySchema,
   SymmyProductsReadQuerySchema,
@@ -57,6 +59,11 @@ import { ShellAuthenticationApi as ShellBrowserApi } from './browser-api.ts';
 const nativeSymmyPath = (path: `/${string}`): `/${string}` =>
   `/${path.slice(1).replace('{code}', ':code').replace('{id}', ':id')}`;
 
+const adminCustomerExportEndpoint = HttpApiEndpoint.get('adminCustomerExport', SYMMY_ROUTES.adminCustomerExport.path, {
+  ...symmyReadOptions,
+  query: SymmyCustomerExportReadQuerySchema,
+  success: CustomerProfileExportPageResponseSchema,
+});
 const adminCustomersEndpoint = HttpApiEndpoint.get('adminCustomers', SYMMY_ROUTES.adminCustomers.path, {
   ...symmyReadOptions,
   query: SymmyCustomersReadQuerySchema,
@@ -164,6 +171,7 @@ const sellerVatDeclarationsFixtureBatchEndpoint = HttpApiEndpoint.post(
 
 type SymmyAuthenticatedEndpoints = HttpApiEndpoint.AddMiddleware<
   HttpApiEndpoint.AddMiddleware<
+    | typeof adminCustomerExportEndpoint
     | typeof adminCustomersEndpoint
     | typeof adminProductsEndpoint
     | typeof adminRegionsEndpoint
@@ -201,6 +209,7 @@ export const SymmyIngressGroup: SymmyIngressGroupContract = HttpApiGroup.make('s
   // Shell's OpenAPI describes endpoints callable through the normal Shell mount.
   .annotate(OpenApi.Exclude, true)
   .add(
+    adminCustomerExportEndpoint,
     adminCustomersEndpoint,
     adminProductsEndpoint,
     adminRegionsEndpoint,

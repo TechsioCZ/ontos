@@ -201,6 +201,16 @@ type RouteFields = Omit<
 >;
 /** A valid request of every route kind; a test changes one field of it at a time. */
 const valid = {
+  adminCustomerExport: () => ({
+    configuration: {
+      items: [
+        item('CUSTOMER', [
+          operation('commerce.customer-context', 'commerce.customer-context.api.customer-profile-export-page'),
+        ]),
+      ],
+    },
+    legalEntityId,
+  }),
   adminCustomers: () => ({ configuration: { items: [item('CUSTOMER', [customerPage])] }, legalEntityId }),
   adminProducts: () => ({ configuration: { items: [item('PRODUCT', [productPage])] } }),
   adminRegions: () => ({ configuration: { items: [item('REGION', [currentMarkets, currencies])] }, legalEntityId }),
@@ -245,6 +255,7 @@ const valid = {
   }),
 } satisfies Record<Enrollable, () => RouteFields>;
 const enrollable: readonly Enrollable[] = [
+  'adminCustomerExport',
   'adminCustomers',
   'adminProducts',
   'adminRegions',
@@ -597,7 +608,7 @@ describe('Symmy route request refusals', () => {
   });
 
   it('keeps the routes of one company off a Tenant-only route', () => {
-    for (const routeKey of ['adminCustomers', 'adminRegions', 'customersBatch'] as const) {
+    for (const routeKey of ['adminCustomerExport', 'adminCustomers', 'adminRegions', 'customersBatch'] as const) {
       expect([routeKey, codes(request(routeKey, {}, ['legalEntityId']))]).toEqual([
         routeKey,
         ['company_scope_required'],

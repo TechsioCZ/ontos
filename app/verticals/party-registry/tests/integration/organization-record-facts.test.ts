@@ -1,7 +1,7 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { ConfigProvider, DateTime, Effect, Schema, Result } from 'effect';
+import { ConfigProvider, Crypto, DateTime, Effect, Schema, Result } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { OrganizationBusinessSourceStatement } from '../../shared/apis/organization-record-facts.ts';
@@ -149,6 +149,83 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                 originalOccurrenceId: 'original-accepted-occurrence',
               });
               expect(current.sourceCitation?.originalOccurrenceId).not.toBe('incoming-uncommitted-update');
+              const ownership = yield* readOrganizationRecordFacts(transaction, scope, {
+                ...request,
+                includeSourceNameOwnership: true,
+              });
+              assert.isOk(ownership.outcome === 'CURRENT_ORGANIZATION');
+              assert.isOk(ownership.sourceNameOwnership?.outcome === 'SOURCE_OWNED');
+              expect(ownership.sourceNameOwnership.acceptedByActionInvocationId).toBe(invocationId);
+              expect(ownership.sourceNameOwnership.sourceRecord).toEqual(sourceRecord);
+              expect(ownership.sourceNameOwnership).not.toHaveProperty('businessName');
+              expect(ownership.sourceNameOwnership).not.toHaveProperty('normalizedValue');
+              expect(yield* readOrganizationRecordFacts(transaction, scope, request)).toEqual(current);
+              const crypto = yield* Crypto.Crypto;
+              const staffCandidate = yield* Schema.decodeUnknownEffect(PartyCandidateSchema)({
+                partyType: 'ORGANIZATION',
+                businessName: 'Native staff-owned organization fixture',
+                officialIdentifiers: [{ identifierType: 'ICO', value: '12345679' }],
+                evidenceRefs: [],
+                validFrom: instant,
+                provenance: { method: 'DOCUMENT', source: 'explicit-isolated-staff-fixture' },
+                subjectEvidence: [
+                  {
+                    kind: 'ACTOR_ATTESTATION',
+                    basis: 'DIRECT_INTERACTION',
+                    evidenceRef: 'explicit-native-fixture',
+                    observedSubject: 'ORGANIZATION',
+                    statement: 'Observed one concrete real-world subject of the declared type',
+                    subjectKey: 'staff-organization',
+                  },
+                ],
+              });
+              const staffCreated = yield* createOrMatchParty(transaction, {
+                tenantId,
+                legalEntityId,
+                principalId: reviewerScope.principalId,
+                sourceScope: reviewerScope,
+                actionInvocationId: yield* crypto.randomUUIDv4(),
+                candidate: staffCandidate,
+              });
+              assert.isOk(staffCreated.outcome === 'CREATED');
+              const matchRecord = { source, recordId: 'matched-staff-record' };
+              const matchCandidate = yield* Schema.decodeUnknownEffect(PartyCandidateSchema)({
+                ...(yield* Schema.encodeEffect(PartyCandidateSchema)(staffCandidate)),
+                provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: source.routeRef },
+                subjectEvidence: [
+                  {
+                    kind: 'CLIENT_SOURCE_ASSERTION',
+                    observedSubject: 'ORGANIZATION',
+                    statement: OrganizationBusinessSourceStatement,
+                    source,
+                    sourceObservedAt: instant,
+                    recordId: matchRecord.recordId,
+                    subjectKey: matchRecord.recordId,
+                    occurrenceId: 'match-only-owner-citation',
+                  },
+                ],
+              });
+              const matchActionId = yield* crypto.randomUUIDv4();
+              const matchedStaff = yield* matchParty(transaction, {
+                tenantId,
+                legalEntityId,
+                sourceScope: scope,
+                actionInvocationId: matchActionId,
+                candidate: matchCandidate,
+              });
+              assert.isOk(matchedStaff.outcome === 'MATCHED');
+              expect(matchedStaff.candidateParties).toEqual([staffCreated.partyRef]);
+              yield* recordSourceCreateReceipt(transaction, scope, matchActionId, matchedStaff.decisionRef.resourceId);
+              const staffFacts = yield* readOrganizationRecordFacts(transaction, scope, {
+                target: 'PARTY',
+                partyRef: staffCreated.partyRef,
+                sourceRecord: matchRecord,
+                includeSourceNameOwnership: true,
+              });
+              assert.isOk(staffFacts.outcome === 'CURRENT_ORGANIZATION');
+              expect(staffFacts.sourceCitation?.sourceActionInvocationId).toBe(matchActionId);
+              assert.isOk(staffFacts.sourceNameOwnership?.outcome === 'NOT_SOURCE_OWNED');
+              expect(staffFacts.sourceNameOwnership.currentAssertion).not.toBeNull();
               expect(yield* readOrganizationRecordFacts(transaction, reviewerScope, request)).toEqual(current);
               yield* transaction.execute(sql`set local timezone = 'Europe/Prague'`, 'objects');
               expect(yield* readOrganizationRecordFacts(transaction, scope, request)).toEqual(current);

@@ -196,6 +196,7 @@ export const projectSymmySourceProducts = Effect.fn('SymmyReadProjection.product
     offset: paging.offset,
     products: result.items.map((item) => ({
       id: qualifySymmyReadId(scope, 'PRODUCT', item.source.recordId),
+      localizedNames: item.localizedNames,
       product: item.product,
       source_record_id: item.source.recordId,
       variantSources: item.variantSources.map((variant) => {

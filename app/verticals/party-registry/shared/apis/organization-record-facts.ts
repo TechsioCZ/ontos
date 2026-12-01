@@ -10,7 +10,7 @@ import {
   PartyClientSourceReferenceSchema,
   PartyDisplayNameSchema,
 } from '../domain/identity-contracts.ts';
-import { UpdatePartyPayloadSchema } from '../actions/update-party.ts';
+import { PartySourceNameAssertionSelectorSchema, UpdatePartyPayloadSchema } from '../actions/update-party.ts';
 import { IdentityCorrectionCommandSchema, PartyCorrectionPolicyVersion } from '../domain/correction-contracts.ts';
 import { CounterpartyCustomerOnboardPayloadSchema } from '../actions/counterparty-customer-onboard.ts';
 import { SymmySourceOrganizationWitnessSchema } from '@app/shared-contracts/symmy/organization-source-witness';
@@ -53,6 +53,8 @@ export const OrganizationBusinessRecordProjectionVersion =
   'party.registry.organization-business-record-fields.v1' as const;
 export const OrganizationBusinessOnboardTemplateProjectionVersion =
   'party.registry.organization-business-onboard-template.v1' as const;
+export const OrganizationBusinessNameUpdateTemplateProjectionVersion =
+  'party.registry.organization-business-name-update-template.v1' as const;
 const currentFields = [
   'current.partyRef',
   'current.partyRevision',
@@ -78,6 +80,8 @@ export const OrganizationBusinessUpdateFields = [
   ...assertionFields,
   'input.partyRef',
   'input.expectedRevision',
+  'input.expectedSourceNameAssertion.assertionId',
+  'input.expectedSourceNameAssertion.assertionRevision',
   'input.businessName',
   'input.partyType',
   'input.validFrom',
@@ -195,6 +199,15 @@ export const OrganizationBusinessSourceAssertionSchema = Schema.Struct({
   observedSubject: Schema.Literal('ORGANIZATION'),
   statement: Schema.Literal(OrganizationBusinessSourceStatement),
 });
+const organizationNameUpdateMetadataCheck = (input: {
+  readonly provenanceSource: string;
+  readonly subjectEvidence: readonly [typeof OrganizationBusinessSourceAssertionSchema.Type];
+}) => {
+  const [assertion] = input.subjectEvidence;
+  return assertion.subjectKey === assertion.recordId && input.provenanceSource === assertion.source.routeRef
+    ? undefined
+    : 'Expected the same qualified organization source locator';
+};
 export const OrganizationBusinessUpdateInputSchema = Schema.Struct({
   ...UpdatePartyPayloadSchema.fields,
   businessName: PartyDisplayNameSchema,
@@ -204,14 +217,7 @@ export const OrganizationBusinessUpdateInputSchema = Schema.Struct({
   partyType: Schema.optionalKey(Schema.Literal('ORGANIZATION')),
   provenanceMethod: Schema.Literal('CLIENT_SOURCE_ASSERTION'),
   subjectEvidence: Schema.Tuple([OrganizationBusinessSourceAssertionSchema]),
-}).check(
-  Schema.makeFilter((input) => {
-    const [assertion] = input.subjectEvidence;
-    return assertion.subjectKey === assertion.recordId && input.provenanceSource === assertion.source.routeRef
-      ? undefined
-      : 'Expected the same qualified organization source locator';
-  }),
-);
+}).check(Schema.makeFilter(organizationNameUpdateMetadataCheck));
 export const OrganizationBusinessCorrectionInputSchema = Schema.Struct({
   ...IdentityCorrectionCommandSchema.fields,
   factKind: Schema.Literal('BUSINESS_NAME'),
@@ -280,6 +286,36 @@ export const OrganizationBusinessOnboardTemplateSchema = Schema.TaggedStruct('On
     Struct.omit(OrganizationBusinessOnboardInputSchema.fields, ['partyRef', 'sourceOrganizationWitness']),
   ).check(Schema.makeFilter(organizationOnboardMetadataCheck)),
 });
+/** A pending Party dependency carries no guessed UUID, Party revision or current-name selector. */
+export const OrganizationBusinessNameUpdateTemplateSchema = Schema.TaggedStruct('UpdateOrganizationNameFromParty', {
+  fromPartyEffect: OrganizationBusinessPartyEffectReferenceSchema,
+  payload: Schema.Struct({
+    ...Struct.omit(OrganizationBusinessUpdateInputSchema.fields, [
+      'partyRef',
+      'expectedRevision',
+      'expectedSourceNameAssertion',
+    ]),
+    expectedSourceNameAssertion: Schema.optionalKey(Schema.Never),
+  }).check(Schema.makeFilter(organizationNameUpdateMetadataCheck)),
+});
+/** The accepting DAG must bind this child record to its referenced Create and require a NEW occurrence. */
+export const organizationBusinessNameUpdateTemplateDigest = (input: Schema.Json) =>
+  Schema.decodeUnknownEffect(OrganizationBusinessNameUpdateTemplateSchema, { onExcessProperty: 'error' })(input).pipe(
+    Effect.flatMap((decoded) =>
+      Schema.encodeEffect(OrganizationBusinessNameUpdateTemplateSchema)(decoded).pipe(
+        Effect.map((encoded) => ({
+          fromPartyEffect: decoded.fromPartyEffect,
+          projectionVersion: OrganizationBusinessNameUpdateTemplateProjectionVersion,
+          semanticInputDigest: fingerprintPartySourceEffect(encoded),
+          sourceReference: {
+            source: decoded.payload.subjectEvidence[0].source,
+            recordId: decoded.payload.subjectEvidence[0].recordId,
+            occurrenceId: decoded.payload.subjectEvidence[0].occurrenceId,
+          },
+        })),
+      ),
+    ),
+  );
 export const organizationBusinessOnboardTemplateDigest = (input: Schema.Json) =>
   Schema.decodeUnknownEffect(OrganizationBusinessOnboardTemplateSchema, { onExcessProperty: 'error' })(input).pipe(
     Effect.flatMap((decoded) =>
@@ -404,6 +440,22 @@ export const OrganizationSourceRecordSchema = Schema.Struct({
   source: PartyClientSourceIdentitySchema,
   recordId: identifier,
 });
+/** This metadata is evidence/optimistic selection only, never a permission to write an organization name. */
+export const OrganizationSourceNameOwnershipSchema = Schema.Union([
+  Schema.Struct({
+    ...PartySourceNameAssertionSelectorSchema.fields,
+    acceptedByActionInvocationId: Schema.String.check(Schema.isUUID()).pipe(
+      Schema.brand('OrganizationNameAcceptedActionInvocationId'),
+    ),
+    outcome: Schema.Literal('SOURCE_OWNED'),
+    sourceRecord: OrganizationSourceRecordSchema,
+  }),
+  Schema.Struct({
+    currentAssertion: Schema.toEncoded(Schema.OptionFromNullOr(Schema.toType(PartySourceNameAssertionSelectorSchema))),
+    outcome: Schema.Literal('NOT_SOURCE_OWNED'),
+  }),
+]);
+export type OrganizationSourceNameOwnership = typeof OrganizationSourceNameOwnershipSchema.Type;
 const sourceCitation = Schema.Struct({
   sourceDecisionRef: PartyMatchDecisionRefSchema,
   sourceActionInvocationId: Schema.String.check(Schema.isUUID()),
@@ -424,7 +476,15 @@ export const OrganizationRecordFactsRequestSchema = Schema.Union([
     target: Schema.Literal('PARTY'),
     partyRef: PartyRefSchema,
     sourceRecord: Schema.optionalKey(OrganizationSourceRecordSchema),
-  }),
+    includeSourceNameOwnership: Schema.optionalKey(Schema.Literal(true)),
+  }).check(
+    Schema.makeFilter(
+      (input) =>
+        input.includeSourceNameOwnership !== true ||
+        input.sourceRecord !== undefined ||
+        'Source-name ownership requires an exact qualified source record',
+    ),
+  ),
   Schema.Struct({
     target: Schema.Literal('SOURCE_COUNTERPARTY_CUSTOMER'),
     counterpartyRef: CounterpartyRefSchema,
@@ -437,6 +497,7 @@ export const CurrentOrganizationRecordFactsSchema = Schema.Struct({
   outcome: Schema.Literal('CURRENT_ORGANIZATION'),
   ...organizationFacts,
   sourceCitation: Schema.toEncoded(Schema.OptionFromNullOr(sourceCitation)),
+  sourceNameOwnership: Schema.optionalKey(OrganizationSourceNameOwnershipSchema),
 });
 export const CurrentOrganizationCustomerRecordFactsSchema = Schema.Struct({
   outcome: Schema.Literal('CURRENT_ORGANIZATION_CUSTOMER'),
