@@ -51,5 +51,3 @@ export const resendMessageHandoffLayerFrom = (environment?: Readonly<Record<stri
       return yield* makeMessagingTransport(configuration);
     }),
   );
-
-export const resendMessageHandoffLayer = resendMessageHandoffLayerFrom();

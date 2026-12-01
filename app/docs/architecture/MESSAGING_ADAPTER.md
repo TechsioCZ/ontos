@@ -285,9 +285,9 @@ and the email transport, and has no database, owner call, queue, ledger or retry
 | `./provider-reference` | `providerReferenceOf`, the one mapping of a provider's id to a safe reference         |
 
 `verticals/communications/src/integrations/resend/resend-submission.service.ts` builds
-`resendMessageHandoffLayer` from the variables and the host's `HttpClient`. It reads the environment
-itself and keeps empty values, which Effect's default provider would take for unset ones. **No production process
-composes it** and no deployment declares the variables yet (#1619).
+`resendMessageHandoffLayerFrom()` from the variables and the host's `HttpClient`. It reads the
+environment itself and keeps empty values, which Effect's default provider would take for unset ones.
+**No production process composes it** and no deployment declares the variables yet (#1619).
 
 ### Configuration (#1638)
 
