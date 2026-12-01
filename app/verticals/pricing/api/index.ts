@@ -193,6 +193,8 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
     Layer.provide(currentPricingDecisionEvaluationFactoryLive),
     Layer.provide(pricingOrdinaryCurrentPublicationLive),
     Layer.provide(pricingCurrentDecisionOwnerFinalFenceGatewaysLive),
+    // Without it the Read cannot ask Customer Context about its subject and answers unavailable.
+    Layer.provide(pricingFinalizationCustomerContextGatewayIssuerLive.pipe(Layer.provide(nodeCryptoLayer))),
   ),
   currentSupportedCurrenciesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   defineCommercialFeeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
