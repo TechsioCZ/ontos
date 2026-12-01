@@ -13,7 +13,7 @@ import { Effect, Layer, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { mapAddSavedAddressActionProblem } from '../../api/add-saved-address-action-problems.ts';
-import { AddSavedAddressActionForbiddenProblemSchema } from '../../shared/apis/add-saved-address-action.ts';
+import { AddSavedAddressActionForbiddenProblemSchema } from '../../shared/domain/add-saved-address-problems.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { addSavedAddressAction } from '../../src/actions/add-saved-address.action.ts';

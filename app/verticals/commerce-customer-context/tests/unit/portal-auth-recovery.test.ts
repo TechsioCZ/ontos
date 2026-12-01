@@ -44,11 +44,11 @@ import {
   commercePortalAuthRecoveryInvalidProblem,
   commercePortalAuthRecoveryUntrustedOriginProblem,
 } from '../../api/portal-auth/provider/recovery/problems.ts';
+import { CommercePortalAuthRecoveryApi } from '../../shared/portal-auth/recovery-api.ts';
 import {
-  CommercePortalAuthRecoveryApi,
   CommercePortalAuthRecoveryForbiddenProblemSchema,
   CommercePortalAuthRecoveryInvalidProblemSchema,
-} from '../../shared/portal-auth/recovery-api.ts';
+} from '../../shared/portal-auth/recovery-problems.ts';
 import { unauditedCommercePortalAuthRecorder } from '../../src/portal-auth/audit/audit.ts';
 import type { CommercePortalAuthAuditRecorder } from '../../src/portal-auth/audit/audit.ts';
 import type { CommercePortalAuthAuditEvent } from '../../src/portal-auth/audit/audit-contracts.ts';
