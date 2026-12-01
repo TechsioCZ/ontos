@@ -80,15 +80,18 @@ describe('Commerce portal roles', () => {
     ]);
   });
 
-  it('opens exactly the entrypoints a grantable Counterparty Permission protects', () => {
-    const expected = new Set(
-      [...counterpartyPermissionByOperation].flatMap(([entrypoint, permission]) => {
-        const descriptor = COUNTERPARTY_PERMISSION_CATALOG[permission];
-        const capability = capabilityOfEntrypoint.get(entrypoint);
-        return (descriptor.customerDelegable || descriptor.internalGrantable) && capability !== undefined
-          ? [capability, ...(fieldGroupsOf.get(capability) ?? [])]
-          : [];
-      }),
+  it('opens exactly the entrypoints a grantable Counterparty Permission protects and the own subject list', () => {
+    const protectedCapabilities = [...counterpartyPermissionByOperation].flatMap(([entrypoint, permission]) => {
+      const descriptor = COUNTERPARTY_PERMISSION_CATALOG[permission];
+      const capability = capabilityOfEntrypoint.get(entrypoint);
+      return (descriptor.customerDelegable || descriptor.internalGrantable) && capability !== undefined
+        ? [capability, ...(fieldGroupsOf.get(capability) ?? [])]
+        : [];
+    });
+    // The own list names no Counterparty, so no Permission lists it; its owner query narrows to the person's grants.
+    const expected = new Set([...protectedCapabilities, 'commerce.customer-context.portal-counterparty-subjects.read']);
+    expect(counterpartyPermissionByOperation.has('commerce.customer-context.api.portal-counterparty-subjects')).toBe(
+      false,
     );
     expect(new Set(COUNTERPARTY_CUSTOMER_PORTAL_ROLE.capabilities)).toEqual(expected);
   });

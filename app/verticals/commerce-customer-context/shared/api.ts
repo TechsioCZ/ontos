@@ -107,6 +107,7 @@ import { PaymentTermPolicyCurrentApi } from './apis/payment-term-policy-current.
 import { PaymentTermsResolutionApi } from './apis/payment-terms-resolution.ts';
 import { PortalAccessSubjectsApi } from './apis/portal-access-subjects.ts';
 import { PortalAuthIssuanceSourceApi } from '@app/portal-auth-contracts/portal-auth-issuance-source';
+import { PortalCounterpartySubjectsApi } from './apis/portal-counterparty-subjects.ts';
 import { PreparePurchaseProposalBasisActionApi } from './apis/prepare-purchase-proposal-basis-action.ts';
 import { PricingPurchaseContextVerificationApi } from './apis/pricing-purchase-context-verification.ts';
 import { PrivacyMeasureExecutionApi } from './apis/privacy-measure-execution.ts';
@@ -301,6 +302,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof PaymentTermsResolutionApi
   | typeof PortalAccessSubjectsApi
   | typeof PortalAuthIssuanceSourceApi
+  | typeof PortalCounterpartySubjectsApi
   | typeof PreparePurchaseProposalBasisActionApi
   | typeof PricingPurchaseContextVerificationApi
   | typeof PrivacyMeasureExecutionApi
@@ -464,6 +466,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(PaymentTermsResolutionApi)
   .addHttpApi(PortalAccessSubjectsApi)
   .addHttpApi(PortalAuthIssuanceSourceApi)
+  .addHttpApi(PortalCounterpartySubjectsApi)
   .addHttpApi(PreparePurchaseProposalBasisActionApi)
   .addHttpApi(PricingPurchaseContextVerificationApi)
   .addHttpApi(PrivacyMeasureExecutionApi)

@@ -5,9 +5,13 @@
   "description": "Commerce Customer Context-owned consumer views of the operations a channel consumer calls, and their clients.",
   "type": "module",
   "exports": {
+    "./counterparty-access": "./src/counterparty-access.ts",
+    "./counterparty-profile": "./src/counterparty-profile.ts",
+    "./counterparty-refs": "./src/counterparty-refs.ts",
     "./market-bootstrap-context": "./src/market-bootstrap-context.ts",
     "./market-bootstrap-context/client": "./src/market-bootstrap-context-client.ts",
     "./portal-access-subjects": "./src/portal-access-subjects.ts",
+    "./portal-counterparty-subjects": "./src/portal-counterparty-subjects.ts",
     "./portal-session": "./src/portal-session.ts",
     "./portal-session/client": "./src/portal-session-client.ts",
     "./retail-address-book": "./src/retail-address-book.ts",

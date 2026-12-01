@@ -159,6 +159,8 @@ import { PortalAccessSubjectsApi } from './shared/apis/portal-access-subjects.ts
 import { portalAccessSubjectsRead } from './src/api/portal-access-subjects.read.ts';
 import { PortalAuthIssuanceSourceApi } from '@app/portal-auth-contracts/portal-auth-issuance-source';
 import { portalAuthIssuanceSourceRead } from './src/api/portal-auth-issuance-source.read.ts';
+import { PortalCounterpartySubjectsApi } from './shared/apis/portal-counterparty-subjects.ts';
+import { portalCounterpartySubjectsRead } from './src/api/portal-counterparty-subjects.read.ts';
 import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purchase-proposal-basis.action.ts';
 import { PricingPurchaseContextVerificationApi } from './shared/apis/pricing-purchase-context-verification.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
@@ -460,6 +462,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'payment-terms-resolution': PaymentTermsResolutionApi,
       'portal-access-subjects': PortalAccessSubjectsApi,
       'portal-auth-issuance-source': PortalAuthIssuanceSourceApi,
+      'portal-counterparty-subjects': PortalCounterpartySubjectsApi,
       'pricing-purchase-context-verification': PricingPurchaseContextVerificationApi,
       'privacy-measure-execution': PrivacyMeasureExecutionApi,
       'profile-reconciliation-read': ProfileReconciliationReadApi,
@@ -672,6 +675,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'portal-auth-issuance-source',
         operationKey: 'portalAuthIssuanceSource.execute',
         registration: portalAuthIssuanceSourceRead,
+      },
+      {
+        apiKey: 'portal-counterparty-subjects',
+        operationKey: 'portalCounterpartySubjects.execute',
+        registration: portalCounterpartySubjectsRead,
       },
       {
         apiKey: 'pricing-purchase-context-verification',

@@ -1,11 +1,12 @@
 /**
- * The consumer view of the Retail saved address owner: references, the address facts a customer sees and the reads
- * about the profile the caller is bound to. Party and contact point references, source revisions and evidence stay
+ * The consumer view of the saved address owner: references, the address facts a customer sees and the reads about a
+ * Retail profile the caller is bound to or a Counterparty purchasing profile it holds access to. Party and contact point references, source revisions and evidence stay
  * with the owner. The owner asserts that its own schemas conform to these.
  */
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import { CounterpartyPurchasingProfileViewRefSchema, CounterpartyViewRefSchema } from './counterparty-refs.ts';
 import { ownerReadProblems } from './owner-problems.ts';
 
 // Branded identifiers, published as the plain strings the consumer view is read and written with.
@@ -34,6 +35,18 @@ export const RetailAddressBookProfileViewSchema = Schema.Struct({
   kind: Schema.Literal('RETAIL'),
   profileRef: RetailCustomerProfileViewRefSchema,
 });
+
+export const CounterpartyAddressBookProfileViewSchema = Schema.Struct({
+  counterpartyRef: CounterpartyViewRefSchema,
+  kind: Schema.Literal('COUNTERPARTY'),
+  profileRef: CounterpartyPurchasingProfileViewRefSchema,
+});
+
+export const AddressBookProfileViewSchema = Schema.Union([
+  RetailAddressBookProfileViewSchema,
+  CounterpartyAddressBookProfileViewSchema,
+]);
+export type AddressBookProfileView = typeof AddressBookProfileViewSchema.Type;
 
 export const PostalAddressViewSchema = Schema.Struct({
   addressLine1: text,
@@ -70,14 +83,14 @@ export const SavedAddressDefaultsViewSchema = Schema.Struct({
 });
 export type SavedAddressDefaultsView = typeof SavedAddressDefaultsViewSchema.Type;
 
-export const SavedAddressListViewRequestSchema = Schema.Struct({ profile: RetailAddressBookProfileViewSchema });
+export const SavedAddressListViewRequestSchema = Schema.Struct({ profile: AddressBookProfileViewSchema });
 export const SavedAddressListViewSchema = Schema.Struct({ addresses: Schema.Array(SavedAddressViewSchema) });
 export const SavedAddressDetailViewRequestSchema = Schema.Struct({
-  profile: RetailAddressBookProfileViewSchema,
+  profile: AddressBookProfileViewSchema,
   savedAddressRef: SavedAddressViewRefSchema,
 });
 export const SavedAddressDetailViewSchema = Schema.Struct({ address: SavedAddressViewSchema });
-export const SavedAddressDefaultsViewRequestSchema = Schema.Struct({ profile: RetailAddressBookProfileViewSchema });
+export const SavedAddressDefaultsViewRequestSchema = Schema.Struct({ profile: AddressBookProfileViewSchema });
 export const SavedAddressDefaultsAnswerViewSchema = Schema.Struct({ defaults: SavedAddressDefaultsViewSchema });
 
 export type SavedAddressListViewRequest = typeof SavedAddressListViewRequestSchema.Type;

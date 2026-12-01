@@ -5,7 +5,10 @@
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import type { Redacted } from 'effect';
 
+import { CounterpartyAccessActionViewApi, CounterpartyAccessReadApi } from './counterparty-access.ts';
+import { CounterpartyProfileReadApi } from './counterparty-profile.ts';
 import { PortalAccessSubjectsReadApi } from './portal-access-subjects.ts';
+import { PortalCounterpartySubjectsReadApi } from './portal-counterparty-subjects.ts';
 import { SavedAddressActionViewApi } from './retail-address-changes.ts';
 import { SavedAddressReadApi } from './retail-address-book.ts';
 import { RetailProfileReadApi } from './retail-profile.ts';
@@ -40,5 +43,23 @@ export const savedAddressReadClient = (request: RetailCustomerClientRequest) =>
 export const savedAddressActionClient = (request: RetailCustomerClientRequest, idempotencyKey: string) =>
   makeGovernedEffectBffClient(
     { api: SavedAddressActionViewApi, ...clientConfiguration(request), idempotencyKey },
+    transport(request),
+  );
+
+export const portalCounterpartySubjectsClient = (request: RetailCustomerClientRequest) =>
+  makeGovernedEffectBffClient(
+    { api: PortalCounterpartySubjectsReadApi, ...clientConfiguration(request) },
+    transport(request),
+  );
+
+export const counterpartyProfileClient = (request: RetailCustomerClientRequest) =>
+  makeGovernedEffectBffClient({ api: CounterpartyProfileReadApi, ...clientConfiguration(request) }, transport(request));
+
+export const counterpartyAccessReadClient = (request: RetailCustomerClientRequest) =>
+  makeGovernedEffectBffClient({ api: CounterpartyAccessReadApi, ...clientConfiguration(request) }, transport(request));
+
+export const counterpartyAccessActionClient = (request: RetailCustomerClientRequest, idempotencyKey: string) =>
+  makeGovernedEffectBffClient(
+    { api: CounterpartyAccessActionViewApi, ...clientConfiguration(request), idempotencyKey },
     transport(request),
   );

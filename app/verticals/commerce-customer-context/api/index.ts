@@ -292,6 +292,7 @@ import { paymentTermPolicyCurrentReadApiLive } from './payment-term-policy-curre
 import { paymentTermsResolutionReadApiLive } from './payment-terms-resolution-read-server.ts';
 import { portalAccessSubjectsReadApiLive } from './portal-access-subjects-read-server.ts';
 import { portalAuthIssuanceSourceReadApiLive } from './portal-auth-issuance-source-read-server.ts';
+import { portalCounterpartySubjectsReadApiLive } from './portal-counterparty-subjects-read-server.ts';
 import { preparePurchaseProposalBasisActionApiLive } from './prepare-purchase-proposal-basis-action-server.ts';
 import { pricingPurchaseContextVerificationReadApiLive } from './pricing-purchase-context-verification-read-server.ts';
 import { privacyMeasureExecutionReadApiLive } from './privacy-measure-execution-read-server.ts';
@@ -1358,6 +1359,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     paymentTermsResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     portalAccessSubjectsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     portalAuthIssuanceSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    portalCounterpartySubjectsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     preparePurchaseProposalBasisActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     pricingPurchaseContextVerificationReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     privacyMeasureExecutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

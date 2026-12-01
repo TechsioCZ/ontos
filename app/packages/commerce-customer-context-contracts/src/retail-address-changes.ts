@@ -1,5 +1,5 @@
 /**
- * The consumer view of the Retail saved address Actions a channel forwards: the Commerce-only subset of each owner
+ * The consumer view of the saved address Actions a channel forwards: the Commerce-only subset of each owner
  * payload, the committed result and the declared problems. Source assertions, transitions and proposals are not part
  * of this view. The owner asserts that its own schemas conform to these.
  */
@@ -8,8 +8,8 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { ownerActionProblems } from './owner-problems.ts';
 import {
+  AddressBookProfileViewSchema,
   PostalAddressViewSchema,
-  RetailAddressBookProfileViewSchema,
   SavedAddressDefaultsViewSchema,
   SavedAddressPurposeViewSchema,
   SavedAddressPurposesViewSchema,
@@ -25,7 +25,7 @@ const commerceOnlyOrigin = Schema.Struct({
   kind: Schema.Literal('COMMERCE_ONLY'),
   postalAddress: PostalAddressViewSchema,
 });
-const profile = RetailAddressBookProfileViewSchema;
+const profile = AddressBookProfileViewSchema;
 
 export const AddSavedAddressViewRequestSchema = Schema.Struct({
   label: Schema.optionalKey(label),

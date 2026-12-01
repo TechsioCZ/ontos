@@ -96,6 +96,7 @@ import { paymentTermAffectedUseAssessmentRead } from './src/api/payment-term-aff
 import { paymentTermsResolutionRead } from './src/api/payment-terms-resolution.read.ts';
 import { portalAccessSubjectsRead } from './src/api/portal-access-subjects.read.ts';
 import { portalAuthIssuanceSourceRead } from './src/api/portal-auth-issuance-source.read.ts';
+import { portalCounterpartySubjectsRead } from './src/api/portal-counterparty-subjects.read.ts';
 import { preparePurchaseProposalBasisAction } from './src/actions/prepare-purchase-proposal-basis.action.ts';
 import { pricingPurchaseContextVerificationRead } from './src/api/pricing-purchase-context-verification.read.ts';
 import { purchaseCurrencyResolutionRead } from './src/api/purchase-currency-resolution.read.ts';
@@ -310,6 +311,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'payment-terms-resolution': () => import('./src/api/payment-terms-resolution-client.ts'),
       'portal-access-subjects': () => import('./src/api/portal-access-subjects-client.ts'),
       'portal-auth-issuance-source': () => import('@app/portal-auth-contracts/portal-auth-issuance-source/client'),
+      'portal-counterparty-subjects': () => import('./src/api/portal-counterparty-subjects-client.ts'),
       'pricing-purchase-context-verification': () =>
         import('./src/api/pricing-purchase-context-verification-client.ts'),
       'privacy-measure-execution': () => import('./src/api/privacy-measure-execution-client.ts'),
@@ -422,6 +424,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     paymentTermsResolutionRead,
     portalAccessSubjectsRead,
     portalAuthIssuanceSourceRead,
+    portalCounterpartySubjectsRead,
     pricingPurchaseContextVerificationRead,
     purchaseCurrencyResolutionRead,
     retailConsentBindingRead,
