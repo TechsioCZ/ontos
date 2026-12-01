@@ -403,8 +403,8 @@ product code changed.
 
 ### Edge defects, 1 December 2026
 
-Code commits `5bb4fb4761`, `e691d1bd27` and `19448a95e1`, test commits `044c97cd38` and `ddad994073`,
-local developer runs against the branch's throwaway PostgreSQL and SpiceDB; logs are not committed.
+Code commits `5bb4fb4761`, `e691d1bd27`, `19448a95e1` and `6329165aad`, test commits `044c97cd38` and
+`ddad994073`, local developer runs against the branch's throwaway PostgreSQL and SpiceDB; logs are not committed.
 
 - **Malformed JSON.** The edge now parses a JSON body itself, after admission
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#request-admission)). Composed: a malformed
@@ -429,10 +429,15 @@ local developer runs against the branch's throwaway PostgreSQL and SpiceDB; logs
   committed in `ca72459c91`): DIAG, ACTIONS, E2E, B2B and TERMS. Passed on `ddad994073`: the
   [composed Consent](../../../apps/shell-super-app/tests/integration/commerce-storefront-consent.test.ts)
   suite, TOKEN, IDENT, PERMCTX and STAFF.
-- Passed: Core unit (2234), edge unit (166) and channel-ingress generator (11) tests, typecheck, lint,
-  semantic lint of the changed areas and Effect diagnostics of the changed test projects.
-- Not run: the full `pnpm check`, `test:unit`, `test:scripts` and `test:integration`, `pnpm build` of
-  the workspace, CI, any deployment or load test.
+- `pnpm check` on `d548d212ac` failed five steps: two because the channel-edge boundary did not admit
+  the new request hook (repaired in `6329165aad`, which admits only that hook, verbatim), two on an
+  ignored cache file left by an earlier integration run, and the quality audit on analyzer timeouts.
+  All five passed on `6329165aad` with that file moved aside; the whole command was not repeated.
+- Every package's `test:unit` on `d548d212ac`: 14441 pass, 13 fail. The 11 Customer Context and 1 Tax
+  tests read absent build outputs, as recorded above; 1 Core S3 adapter test timed out and passes
+  alone. Channel-ingress generator tests 12/12 on `6329165aad`.
+- Not run: the full `test:scripts` and `test:integration`, component and type tests on their own,
+  `pnpm build` of the workspace, CI, any deployment or load test.
 
 ## Matrix
 
