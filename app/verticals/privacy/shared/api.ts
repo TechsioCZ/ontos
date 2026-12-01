@@ -37,6 +37,8 @@ import { NoticeVersionsApi } from './apis/notice-versions.ts';
 import { OrganizationBusinessApplicabilityApi } from './apis/organization-business-applicability.ts';
 import { OrganizationIcoApplicabilityApi } from './apis/organization-ico-applicability.ts';
 import { OrganizationProfileIcoApplicabilityApi } from './apis/organization-profile-ico-applicability.ts';
+import { OwnConsentsApi } from './apis/own-consents.ts';
+import { OwnConsentWithdrawActionApi } from './apis/own-consent-withdraw-action.ts';
 import { OwnerInventoryApi } from './apis/owner-inventory.ts';
 import { PreVerificationBindingsApi } from './apis/pre-verification-bindings.ts';
 import { PreVerificationEligibilityApi } from '@app/privacy-contracts/pre-verification-eligibility';
@@ -298,6 +300,8 @@ export const privacyApi = HttpApi.make('PrivacyApi')
   .addHttpApi(OrganizationBusinessApplicabilityApi)
   .addHttpApi(OrganizationIcoApplicabilityApi)
   .addHttpApi(OrganizationProfileIcoApplicabilityApi)
+  .addHttpApi(OwnConsentsApi)
+  .addHttpApi(OwnConsentWithdrawActionApi)
   .addHttpApi(OwnerInventoryApi)
   .addHttpApi(PreVerificationBindingsApi)
   .addHttpApi(PreVerificationEligibilityApi)

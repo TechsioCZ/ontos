@@ -5,6 +5,8 @@ import {
 } from '@app/core-runtime/testing/native-reads';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context/portal-auth/contracts';
+import { OwnConsentWithdrawPayloadSchema } from '@app/privacy-contracts/domain/own-consent';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -17,6 +19,8 @@ import { ChildProcess } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
 import { privacyRegistration } from '../../vertical.registration.ts';
+import { prepareOwnConsentWithdrawal } from '../../src/services/own-consent.service.ts';
+import { fakeOwnConsentOwners } from '../support/own-consent-owners.ts';
 
 import type { ConsentDecision } from '../../shared/domain/privacy-consent-decision.ts';
 import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-persistence-error.ts';
@@ -47,7 +51,13 @@ const legacyPrivacySubjects = pgSchema('privacy').table('privacy_subjects', {
 });
 
 const prepareConsentSubjectFixture = Effect.fn('PrivacyConsentSubjectFixture.prepare')(
-  function* prepareConsentSubjectFixture(fixture: NativeConsentContext, schema: 'current' | 'legacy' = 'current') {
+  function* prepareConsentSubjectFixture(
+    fixture: NativeConsentContext,
+    schema: 'current' | 'legacy' = 'current',
+    // Makes the two Subjects Data Subjects of these Parties instead of anonymous contexts. A person Subject is admitted
+    // by Party Registry, which this ledger fixture does not run, so its row is written directly.
+    parties?: readonly [string, string],
+  ) {
     const crypto = yield* SecureRandom.SecureRandom;
     const nextId = () => crypto.uuidV4();
     const subjectA = yield* nextId();
@@ -71,20 +81,31 @@ const prepareConsentSubjectFixture = Effect.fn('PrivacyConsentSubjectFixture.pre
           requiredConsentDimensions: ['COMMUNICATION_CHANNEL'],
         });
         const version = Option.getOrThrow(Option.fromUndefinedOr(createdPurpose.versions[0]));
-        for (const subjectId of [subjectA, subjectB]) {
+        for (const [index, subjectId] of [subjectA, subjectB].entries()) {
+          const partyId = parties?.[index];
+          const anonymous = {
+            anonymousContext: {
+              addressability: 'SESSION',
+              contextRef: `session:${subjectId}`,
+              createdAt: '2026-01-01T00:00:00Z',
+              expiresAt: '2027-01-01T00:00:00Z',
+              kind: 'ANONYMOUS_PRIVACY_CONTEXT',
+              provenance: { method: 'SESSION', source: 'native-consent-test' },
+            },
+            kind: 'ANONYMOUS',
+          };
+          const dataSubject = {
+            kind: 'DATA_SUBJECT',
+            partyRef: {
+              moduleId: 'party.registry',
+              resourceId: partyId,
+              resourceType: 'party.registry.party',
+              tenantId,
+            },
+          };
           const subject = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
             createdAt: '2026-01-01T00:00:00Z',
-            subject: {
-              anonymousContext: {
-                addressability: 'SESSION',
-                contextRef: `session:${subjectId}`,
-                createdAt: '2026-01-01T00:00:00Z',
-                expiresAt: '2027-01-01T00:00:00Z',
-                kind: 'ANONYMOUS_PRIVACY_CONTEXT',
-                provenance: { method: 'SESSION', source: 'native-consent-test' },
-              },
-              kind: 'ANONYMOUS',
-            },
+            subject: partyId === undefined ? anonymous : dataSubject,
             subjectRef: {
               moduleId: 'privacy.core',
               resourceId: subjectId,
@@ -93,6 +114,16 @@ const prepareConsentSubjectFixture = Effect.fn('PrivacyConsentSubjectFixture.pre
             },
             updatedAt: '2026-01-01T00:00:00Z',
           });
+          const insertCurrent =
+            partyId === undefined
+              ? owner.createSubject({ legalEntityId, tenantId }, { actionInvocationId: yield* nextId(), subject })
+              : transaction.insert(privacySubjects).values({
+                  legalEntityId,
+                  privacySubjectId: subjectId,
+                  subjectKind: 'DATA_SUBJECT',
+                  subjectRecord: yield* Schema.encodeEffect(PrivacySubjectRecordSchema)(subject),
+                  tenantId,
+                });
           yield* schema === 'legacy'
             ? transaction.insert(legacyPrivacySubjects).values({
                 createdAt: new Date(subject.createdAt),
@@ -103,7 +134,7 @@ const prepareConsentSubjectFixture = Effect.fn('PrivacyConsentSubjectFixture.pre
                 tenantId,
                 updatedAt: new Date(subject.updatedAt),
               })
-            : owner.createSubject({ legalEntityId, tenantId }, { actionInvocationId: yield* nextId(), subject });
+            : insertCurrent;
           for (const scopeRef of [mainScope, raceScope, independentScope, rollbackScope]) {
             const notice = yield* owner.createNoticeVersion(
               { legalEntityId, tenantId },
@@ -659,4 +690,128 @@ it.live(
         }).pipe(Effect.provide(fixture.layer));
       }),
     ).pipe(Effect.provide(legacyNativeServices)),
+);
+
+const inScopeOrder = (...scopeRefs: readonly string[]) =>
+  scopeRefs.toSorted((left, right) => left.localeCompare(right));
+const grantedScopes = (...scopeRefs: readonly string[]) =>
+  inScopeOrder(...scopeRefs).map((scopeRef) => [scopeRef, 'GRANTED']);
+const withdrawnScope = (withdrawn: string, ...scopeRefs: readonly string[]) =>
+  inScopeOrder(...scopeRefs).map((scopeRef) => [scopeRef, scopeRef === withdrawn ? 'WITHDRAWN' : 'GRANTED']);
+
+const ownConsentStates = (fixture: NativeConsentContext, partyId: string) =>
+  fixture
+    .prepareOwner(
+      Effect.fn('readOwnConsent')(function* readOwnConsent(transaction, scope) {
+        const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+        return yield* repository.listCurrentConsentsByParty(
+          scope.tenantId,
+          Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId)),
+          partyId,
+        );
+      }),
+    )
+    .pipe(
+      Effect.map((retained) =>
+        retained.map(({ resolution, scopeRef }) => [
+          scopeRef,
+          resolution.outcome === 'CURRENT' ? resolution.decision.decision : resolution.outcome,
+        ]),
+      ),
+    );
+
+interface NativeWithdrawal {
+  readonly expectedDecisionId: string;
+  readonly partyId: string;
+  readonly scopeRef: string;
+}
+
+/** Records, with the real ledger, the decision the Action builds for a storefront customer. */
+const withdrawAsStorefrontCustomer = Effect.fn('OwnConsentNative.withdraw')(function* withdraw(
+  fixture: NativeConsentContext,
+  { expectedDecisionId, partyId, scopeRef }: NativeWithdrawal,
+) {
+  const crypto = yield* SecureRandom.SecureRandom;
+  const identities = yield* Effect.all(
+    {
+      authBindingId: crypto.uuidV4(),
+      invocation: crypto.uuidV4(),
+      retailProfileId: crypto.uuidV4(),
+      trustedStorefrontId: crypto.uuidV4(),
+    },
+    { concurrency: 1 },
+  );
+  const record = Effect.fn('withdrawOwnConsent')(function* record(
+    transaction: Parameters<typeof privacyOperationRepositoryForScope>[0],
+    scope: Parameters<typeof privacyOperationRepositoryForScope>[1],
+  ) {
+    const { authBindingId, invocation, retailProfileId, trustedStorefrontId } = identities;
+    const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+    const legalEntityId = Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId));
+    const owners = yield* fakeOwnConsentOwners({
+      legalEntityId,
+      partyId,
+      principalId: scope.principalId,
+      retailProfileId,
+      tenantId: scope.tenantId,
+    });
+    const payload = yield* Schema.decodeUnknownEffect(OwnConsentWithdrawPayloadSchema)({
+      expectedDecisionId,
+      retailProfileId,
+      scopeRef,
+    });
+    const { decision } = yield* prepareOwnConsentWithdrawal(
+      {
+        ...scope,
+        authBindingId,
+        authContextRef: 'better-auth-session:own-consent-native',
+        authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'session',
+        trustedStorefrontId,
+      },
+      payload,
+      { actionInvocationId: invocation, now: '2026-12-01T00:00:00.000Z' },
+      { authority: owners.authority, consents: repository },
+    ).pipe(owners.overNetwork);
+    return yield* repository.recordConsentDecision(scope.tenantId, legalEntityId, invocation, decision);
+  });
+  return yield* fixture.prepareOwner(record);
+});
+
+it.live("reads a Party's own Consent and withdraws one scope of it under the runtime role", () =>
+  Effect.scoped(
+    Effect.gen(function* nativeOwnConsent() {
+      const fixture = yield* makeNativeReadTestContext({
+        access: 'allowed',
+        contextPermissions: ['privacy.consent.read'],
+        moduleId: 'privacy.core',
+        ownerFixtureRetention: 'retain-complete-context',
+      }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, privacyRegistration));
+      yield* Effect.gen(function* ownConsentAssertions() {
+        const crypto = yield* SecureRandom.SecureRandom;
+        const [partyA, partyB] = [yield* crypto.uuidV4(), yield* crypto.uuidV4()];
+        const { consent, independentScope, mainScope, nextId, raceScope, subjectA, subjectB, write } =
+          yield* prepareConsentSubjectFixture(fixture, 'current', [partyA, partyB]);
+        for (const decision of [
+          consent(subjectA, mainScope, 'GRANTED', '2026-02-01T00:00:00Z'),
+          consent(subjectA, independentScope, 'GRANTED', '2026-02-01T00:00:00Z'),
+          consent(subjectB, raceScope, 'GRANTED', '2026-02-01T00:00:00Z'),
+        ]) {
+          yield* write(yield* nextId(), decision);
+        }
+        const states = (partyId: string) => ownConsentStates(fixture, partyId);
+        expect(yield* states(partyA)).toEqual(grantedScopes(mainScope, independentScope));
+        expect(yield* states(partyB)).toEqual(grantedScopes(raceScope));
+        expect(yield* states(yield* nextId())).toEqual([]);
+
+        yield* withdrawAsStorefrontCustomer(fixture, {
+          expectedDecisionId: `decision:${subjectA}:${mainScope}:2026-02-01T00:00:00Z`,
+          partyId: partyA,
+          scopeRef: mainScope,
+        });
+        expect(yield* states(partyA)).toEqual(withdrawnScope(mainScope, mainScope, independentScope));
+        expect(yield* states(partyB)).toEqual(grantedScopes(raceScope));
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ).pipe(Effect.provide(NodeCrypto.layer)),
 );

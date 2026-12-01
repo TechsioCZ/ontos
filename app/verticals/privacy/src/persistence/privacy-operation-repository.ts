@@ -115,6 +115,11 @@ export interface PrivacyMeasureDispatchAdmission {
   readonly handoff: PrivacyMeasureHandoff;
 }
 
+export interface PartyCurrentConsent {
+  readonly resolution: ConsentCurrentResolution;
+  readonly scopeRef: string;
+}
+
 export interface PrivacyOperationRepositoryService {
   readonly admitMeasureDispatch: (
     tenantId: string,
@@ -201,6 +206,12 @@ export interface PrivacyOperationRepositoryService {
     tenantId: string,
     legalEntityId: string,
   ) => Effect.Effect<readonly PrivacyApplicabilityPolicy[], PrivacyOperationPersistenceError>;
+  /** Every Consent scope of the Data Subjects of one Party, with its Current resolution, ordered by scope. */
+  readonly listCurrentConsentsByParty: (
+    tenantId: string,
+    legalEntityId: string,
+    partyResourceId: string,
+  ) => Effect.Effect<readonly PartyCurrentConsent[], PrivacyOperationPersistenceError>;
   readonly listDsrCases: (
     tenantId: string,
     legalEntityId: string,

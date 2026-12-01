@@ -104,6 +104,8 @@ const privacyMcpContributionWith = (
         destructive: false,
         title: { cs: 'Zaznamenat zastoupení subjektu údajů', en: 'Record data subject representation' },
       },
+      // Only a signed-in storefront customer withdraws their own Consent; never an agent tool.
+      'own-consent-withdraw': OntosMcpHidden,
       // Production installs no processing intervention authority; every invocation fails until it is wired.
       'record-processing-intervention': OntosMcpHidden,
       'record-retention-exception': {
@@ -150,6 +152,8 @@ const privacyMcpContributionWith = (
       'organization-ico-applicability': OntosMcpHidden,
       // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
       'organization-profile-ico-applicability': OntosMcpHidden,
+      // A signed-in storefront customer's own Consent; never an agent tool.
+      'own-consents': OntosMcpHidden,
       'owner-inventory': { title: { cs: 'Přehled vlastníků osobních údajů', en: 'Personal data owner inventory' } },
       // A Privacy operator's locate Read of a pre-verification binding; no product approval for an agent tool exists yet.
       'pre-verification-bindings': OntosMcpHidden,

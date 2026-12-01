@@ -220,6 +220,11 @@ export {
   executeWithdrawPreVerificationBindingWithAuthorization,
 } from './withdraw-pre-verification-binding-action-client.ts';
 export type { WithdrawPreVerificationBindingActionClientOptions } from './withdraw-pre-verification-binding-action-client.ts';
+export {
+  executeOwnConsentWithdraw,
+  executeOwnConsentWithdrawWithAuthorization,
+} from './own-consent-withdraw-action-client.ts';
+export type { OwnConsentWithdrawActionClientOptions } from './own-consent-withdraw-action-client.ts';
 // </generated-action-http-client-exports>
 
 type PrivacyApiGroups = typeof privacyApi extends HttpApi.HttpApi<infer _ApiId, infer Groups> ? Groups : never;
