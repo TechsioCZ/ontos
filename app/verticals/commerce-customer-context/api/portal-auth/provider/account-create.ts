@@ -56,6 +56,8 @@ const replayUnavailableReason = {
     'Commerce portal account creation does not know what happened to the earlier verification email and does not send another',
   PREVIOUS_ROUTE_DIFFERS:
     'Commerce portal account creation started on another e-mail route and does not send its verification on this one',
+  PREVIOUS_SUBMISSION_REFUSED:
+    'Commerce portal account creation found the earlier verification email refused by the provider and does not send another',
   ROUTE_UNDETERMINED: 'Commerce portal account creation cannot send while the e-mail route is not determined',
 } as const satisfies Record<VerificationReplayUnavailable['reason'], string>;
 
@@ -263,7 +265,17 @@ export const makeCommercePortalAuthAccountCreationGateway = Effect.fn('CommerceP
             ),
           ),
           Effect.flatMap((decision) =>
-            decision === 'ISSUE' ? sendAccountVerificationEmail(input.email, input.reason) : Effect.void,
+            decision === 'ISSUE'
+              ? sendAccountVerificationEmail(input.email, input.reason).pipe(
+                  // only a failed send gives its claim back; an interrupted one keeps it
+                  Effect.tapError(() =>
+                    verificationReplay.releaseUnsubmitted({
+                      ownerInvocationId: input.ownerInvocationId,
+                      providerSubjectId: input.providerSubjectId,
+                    }),
+                  ),
+                )
+              : Effect.void,
           ),
           Effect.ensuring(verificationReplay.release({ providerSubjectId: input.providerSubjectId })),
         );

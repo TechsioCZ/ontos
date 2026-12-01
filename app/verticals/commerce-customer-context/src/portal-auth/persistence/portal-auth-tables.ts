@@ -68,6 +68,13 @@ export const user = commercePortalAuthSchema.table(
      * accounts outside enrollment and from before this record, proves nothing.
      */
     verificationPossibleSubmissions: integer('verification_possible_submissions'),
+    /** How many of those possible submissions the provider answered with a refusal (#1616 AC3). */
+    verificationRefusedSubmissions: integer('verification_refused_submissions').default(0).notNull(),
+    /**
+     * Whether the one automatic verification send of the enrollment is taken (#1616): set by a conditional write before
+     * the send, given back only after a send that submitted nothing. A process that stops while holding it leaves it set.
+     */
+    verificationSendClaimed: boolean('verification_send_claimed').default(false).notNull(),
   },
   (table) => [
     // One governed invocation may create at most one account. The index is partial because every

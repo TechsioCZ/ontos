@@ -21,9 +21,17 @@ const reconciliationUnavailable = (reason: string, cause?: unknown): CommercePor
 const UNRESOLVED_REASON =
   'Commerce portal account reconciliation sends nothing while the earlier verification message is unresolved';
 const OTHER_ROUTE_REASON = 'Commerce portal account reconciliation does not send on another e-mail route';
+const PROVIDER_REFUSED_REASON =
+  'Commerce portal account reconciliation sends nothing after the provider refused the verification message';
 
-const refusedReason = ({ reason }: VerificationReplayUnavailable) =>
-  reason === 'PREVIOUS_ROUTE_DIFFERS' || reason === 'ROUTE_UNDETERMINED' ? OTHER_ROUTE_REASON : UNRESOLVED_REASON;
+const refusedReason = ({ reason }: VerificationReplayUnavailable) => {
+  if (reason === 'PREVIOUS_SUBMISSION_REFUSED') {
+    return PROVIDER_REFUSED_REASON;
+  }
+  return reason === 'PREVIOUS_ROUTE_DIFFERS' || reason === 'ROUTE_UNDETERMINED'
+    ? OTHER_ROUTE_REASON
+    : UNRESOLVED_REASON;
+};
 
 const makeCommercePortalAuthAccountCreationReconciliation = Effect.fn(
   'CommercePortalAuthAccountCreationReconciliation.make',
@@ -48,16 +56,17 @@ const makeCommercePortalAuthAccountCreationReconciliation = Effect.fn(
       if (decision !== 'ISSUE') {
         return yield* reconciliationUnavailable(UNRESOLVED_REASON);
       }
-      return yield* provider.api
-        .sendVerificationEmail({ body: { email } })
-        .pipe(
-          Effect.mapError((cause) =>
-            reconciliationUnavailable(
-              'Commerce portal account reconciliation could not send the verification email',
-              cause,
-            ),
+      const { ownerInvocationId, providerSubjectId } = operation;
+      return yield* provider.api.sendVerificationEmail({ body: { email } }).pipe(
+        // only a failed send gives its claim back; an interrupted one keeps it
+        Effect.tapError(() => verificationReplay.releaseUnsubmitted({ ownerInvocationId, providerSubjectId })),
+        Effect.mapError((cause) =>
+          reconciliationUnavailable(
+            'Commerce portal account reconciliation could not send the verification email',
+            cause,
           ),
-        );
+        ),
+      );
     },
     (effect, { providerSubjectId }) => effect.pipe(Effect.ensuring(verificationReplay.release({ providerSubjectId }))),
   );

@@ -2655,8 +2655,8 @@ it.live(
 );
 
 /**
- * #1616: after an unknown answer the continuation sends nothing. The account stays unresolved until the user asks Auth for
- * a new message and verifies; the Attempt then reconciles with no further send.
+ * #1616: after an unknown answer the continuation sends nothing. The account stays unresolved until a requested message
+ * verifies the address; the Attempt then reconciles with no further send.
  */
 it.live(
   'never repeats an unknown verification send through continuation, and reconciles once the user verified',
@@ -2763,7 +2763,8 @@ it.live(
         expect(deliveryAttempts).toBe(1);
         expect(delivered).toStrictEqual([]);
 
-        // the user's own request to Auth for a new message
+        // the message a user requests, issued here on the realm in process; the public route that asks for it is proven in
+        // `portal-auth-verification-resend-http.test.ts`
         yield* Effect.promise(
           async () =>
             await auth.api.sendVerificationEmail({ body: { email }, headers: new Headers({ origin: ORIGIN }) }),

@@ -140,6 +140,7 @@ const makeMemoryRecoveryStore = (
     readEmailVerificationIssuanceState: () => Effect.succeed('NOT_LOCATED' as const),
     readOtpIssuanceState: () => Effect.succeed('NOT_LOCATED' as const),
     readPasswordResetIssuanceState: () => Effect.succeed('NOT_LOCATED' as const),
+    recordVerificationRefusal: () => Effect.void,
     recordVerificationSubmission: () => Effect.void,
     withdrawVerificationSubmission: () => Effect.void,
     // This fixture keeps no reset ledger (`peekPasswordResetLedger` answers none), so there is
@@ -519,7 +520,11 @@ for (const [name, failure, expected] of [
     new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: 500 }),
     ['counted', 'delivered'],
   ],
-  ['a refusal', new EmailDeliveryRejected({ reason: 'provider_rejected', status: 422 }), ['counted', 'delivered']],
+  [
+    'a refusal',
+    new EmailDeliveryRejected({ reason: 'provider_rejected', status: 422 }),
+    ['counted', 'delivered', 'refusal recorded'],
+  ],
   ['an unclassified failure', new Error('delivery failed'), ['counted', 'delivered']],
   [
     'a transport that is not configured',
@@ -548,6 +553,7 @@ for (const [name, failure, expected] of [
     };
     const store: CommercePortalAuthRecoveryStore = {
       ...makeMemoryRecoveryStore().store,
+      recordVerificationRefusal: () => note('refusal recorded'),
       recordVerificationSubmission: () => note('counted'),
       withdrawVerificationSubmission: () => note('taken back'),
     };

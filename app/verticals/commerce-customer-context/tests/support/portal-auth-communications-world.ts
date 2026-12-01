@@ -78,6 +78,7 @@ import type {
   PortalAuthEmailRouteService,
 } from '../../src/portal-auth/communications/email-route.ts';
 import { CommercePortalAuthAccountLookupLive } from '../../src/portal-auth/persistence/portal-auth-account-lookup.ts';
+import { CommercePortalAuthVerificationSendStoreLive } from '../../src/portal-auth/persistence/portal-auth-verification-send-store.ts';
 import { CommercePortalAuthCommunicationStoreLive } from '../../src/portal-auth/persistence/portal-auth-communication-store.ts';
 import {
   CommercePortalAuthDatabase,
@@ -486,6 +487,12 @@ export interface EnrollmentGatewayOptions {
   readonly withReplay: boolean;
 }
 
+/** The send claim on the realm's own account rows. */
+export const verificationSendStoreOf = (realm: PostgresRealm) =>
+  CommercePortalAuthVerificationSendStoreLive.pipe(
+    Layer.provide(Layer.succeed(CommercePortalAuthDatabase, realm.database)),
+  );
+
 /** The enrollment account-creation gateway over the realm with the given verification replay rule. */
 export const makeGatewayOverReplay = Effect.fn('PortalAuthCommunicationsRealm.gatewayOverReplay')(
   function* makeGatewayOver(realm: PostgresRealm, replay: Layer.Layer<CommercePortalAuthVerificationReplay>) {
@@ -545,6 +552,7 @@ export const makeEnrollmentGateway = Effect.fn('PortalAuthCommunicationsRealm.ga
         declaredEmailRouteLayer('COMMUNICATIONS'),
         outcomes,
         commercePortalAuthPlatformCryptoLive,
+        verificationSendStoreOf(realm),
       ),
     ),
   );

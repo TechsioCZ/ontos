@@ -75,6 +75,7 @@ const makeCommercePortalAuthAccountLookup = (
         .select({
           emailVerified: user.emailVerified,
           possibleSubmissions: user.verificationPossibleSubmissions,
+          refusedSubmissions: user.verificationRefusedSubmissions,
         })
         .from(user)
         .where(eq(user.id, providerSubjectId))

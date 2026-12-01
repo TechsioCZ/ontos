@@ -1,4 +1,8 @@
-import { EmailDeliveryInvalidMessage, EmailDeliveryUnavailable } from '@app/email-delivery/server';
+import {
+  EmailDeliveryInvalidMessage,
+  EmailDeliveryRejected,
+  EmailDeliveryUnavailable,
+} from '@app/email-delivery/server';
 import { DateTime, Duration, Effect, Layer, Redacted, Schema } from 'effect';
 
 import { withCause } from '../../problems-support.ts';
@@ -29,7 +33,10 @@ const unavailable = (operation: string, cause: unknown): CommercePortalAuthRecov
     cause,
   );
 
-/** A delivery failure that proves no provider was asked; every other failure leaves the submission unknown (#1616). */
+/**
+ * A delivery failure that proves no provider was asked (#1616). A refusal is recorded as one; every other failure leaves
+ * the submission unknown.
+ */
 const provesNothingSubmitted = (cause: unknown): boolean =>
   Schema.is(EmailDeliveryInvalidMessage)(cause) ||
   (Schema.is(EmailDeliveryUnavailable)(cause) && cause.reason === 'configuration');
@@ -84,13 +91,20 @@ export const makeCommercePortalAuthEmailDelivery = Effect.fn('CommercePortalAuth
         catch: (cause) => ({
           failure: unavailable('verification-email-delivery', cause),
           nothingSubmitted: provesNothingSubmitted(cause),
+          refused: Schema.is(EmailDeliveryRejected)(cause),
         }),
         try: raw.sendVerificationEmail.bind(raw, data),
       }).pipe(
-        Effect.catch(({ failure, nothingSubmitted }) =>
-          (nothingSubmitted ? store.withdrawVerificationSubmission(account) : Effect.void).pipe(
-            Effect.andThen(Effect.fail(failure)),
-          ),
+        Effect.catch(
+          Effect.fnUntraced(function* recordWhatTheAnswerProves({ failure, nothingSubmitted, refused }) {
+            if (nothingSubmitted) {
+              yield* store.withdrawVerificationSubmission(account);
+            }
+            if (refused) {
+              yield* store.recordVerificationRefusal(account);
+            }
+            return yield* failure;
+          }),
         ),
         Effect.timeoutOrElse({
           duration: Duration.millis(COMMERCE_PORTAL_AUTH_POLICY.accountCreation.providerCallTimeoutMilliseconds),

@@ -394,6 +394,15 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
       countVerificationSubmission(input.providerSubjectId, 1);
     const withdrawVerificationSubmission: CommercePortalAuthRecoveryStore['withdrawVerificationSubmission'] = (input) =>
       countVerificationSubmission(input.providerSubjectId, -1);
+    const recordVerificationRefusal: CommercePortalAuthRecoveryStore['recordVerificationRefusal'] = (input) =>
+      database
+        .update(user)
+        .set({ verificationRefusedSubmissions: sql`${user.verificationRefusedSubmissions} + 1` })
+        .where(eq(user.id, input.providerSubjectId))
+        .pipe(
+          Effect.asVoid,
+          Effect.mapError((cause) => unavailable('verification-refusal-record', cause)),
+        );
 
     const reserveEmailVerificationSubject = Effect.fn(
       'CommercePortalAuthRecoveryStore.reserveEmailVerificationSubject',
@@ -1309,6 +1318,7 @@ export const makeCommercePortalAuthRecoveryStore = Effect.fn('CommercePortalAuth
       readOtpIssuanceState,
       readPasswordResetIssuanceState,
       recordRecoveryReconciliation,
+      recordVerificationRefusal,
       recordVerificationSubmission,
       registerEmailVerificationToken,
       registerPasswordResetToken,

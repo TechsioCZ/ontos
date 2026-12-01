@@ -110,6 +110,7 @@ it.effect('serves prefixed recovery routes through the owner group and rejects a
       peekEmailVerificationLedger: () => Effect.succeed(Option.none()),
       peekPasswordResetLedger: () => Effect.die('unused: this test substitutes reconciliation.detect directly'),
       recordRecoveryReconciliation: () => Effect.die('unused: this test substitutes reconciliation.detect directly'),
+      recordVerificationRefusal: () => Effect.void,
       recordVerificationSubmission: () => Effect.void,
       registerEmailVerificationToken: () => Effect.succeed(true),
       registerPasswordResetToken: () => Effect.die('unused: this test substitutes reconciliation.detect directly'),

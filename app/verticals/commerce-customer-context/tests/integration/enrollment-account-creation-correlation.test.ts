@@ -45,6 +45,7 @@ import { commerceEnrollmentPortalAuthOwnerReconciliationForLookup } from '../../
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 import { makeCommercePortalAuthEmailDelivery } from '../../api/portal-auth/provider/recovery/email-delivery.ts';
 import { CommercePortalAuthRecoveryStoreLive } from '../../src/portal-auth/persistence/portal-auth-recovery-store.ts';
+import { CommercePortalAuthVerificationSendStoreLive } from '../../src/portal-auth/persistence/portal-auth-verification-send-store.ts';
 import { CommercePortalAuthCommunicationOutcomeReader } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
 import type { PortalAuthSourceOutcome } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
 import { verificationReplayLayer } from '../../src/portal-auth/communications/verification-replay.ts';
@@ -259,6 +260,15 @@ it.live('replays a retried start to the same subject and creates no second accou
     Effect.gen(function* replaysTheRetriedStart() {
       const fixture = yield* makeCorrelationFixture('retried-start');
       const created = yield* createAccountFor(fixture);
+      // the first verification message was claimed and sent, so the retry sends no second one and stays unavailable
+      // until the address is verified (#1616); then it replays to the very subject it produced
+      expect(
+        Schema.is(CommercePortalAuthAccountCreationUnavailable)(yield* Effect.flip(createAccountFor(fixture))),
+      ).toBe(true);
+      yield* fixture.database.executor
+        .update(user)
+        .set({ emailVerified: true })
+        .where(eq(user.id, created.providerSubjectId));
       const replayed = yield* createAccountFor(fixture);
 
       expect(replayed.providerSubjectId).toBe(created.providerSubjectId);
@@ -367,6 +377,9 @@ const makeVerificationSendFixture = Effect.fn('CommerceEnrollmentAccountCorrelat
           declaredEmailRouteLayer('COMMUNICATIONS'),
           outcomeReader,
           commercePortalAuthPlatformCryptoLive,
+          CommercePortalAuthVerificationSendStoreLive.pipe(
+            Layer.provide(Layer.succeed(CommercePortalAuthDatabase, database)),
+          ),
         ),
       ),
     );
@@ -425,11 +438,12 @@ const spendVerificationLink = Effect.fn('CommerceEnrollmentAccountCorrelation.sp
 /**
  * DIRECT DELIVERY (a deployment that has NOT moved the verification e-mail onto Communications). The first send fails after
  * the user row committed, with nothing that proves it was never submitted. Creation awaits that send, so the outcome is
- * unavailable rather than CREATED, and a retry sends no second message (#1616). The user's own request to Auth still
- * delivers a link, proven usable by spending it through Better Auth's own `/verify-email`; the retry then converges.
+ * unavailable rather than CREATED, and a retry sends no second message (#1616). A later link from the realm, issued here in
+ * process (the public request is proven in `portal-auth-verification-resend-http.test.ts`), is proven usable by spending
+ * it through Better Auth's own `/verify-email`; the retry then converges.
  */
 it.live(
-  'direct delivery: an unknown first send is not repeated by a retry, and the user’s own request still sends',
+  'direct delivery: an unknown first send is not repeated by a retry, and a later requested link settles it',
   () =>
     Effect.scoped(
       Effect.gen(function* reportsUnavailableWithoutResending() {
@@ -489,7 +503,6 @@ it.live(
         expect(fixture.sends.count).toBe(2);
         const token =
           fixture.deliveredTokens.at(0) ?? (yield* Effect.die('The continuation delivered no verification token'));
-        expect((yield* spendVerificationLink(fixture, token)).response.user.id).toBe(continued.providerSubjectId);
 
         // an uncertain, accepted, in-progress or continuing previous message: nothing new is sent or issued, the subject is reported
         for (const outcome of ['UNCERTAIN', 'ACCEPTED', 'IN_PROGRESS', 'NON_ACCEPTANCE_PROVEN'] as const) {
@@ -507,6 +520,11 @@ it.live(
           expect(fixture.sends.count).toBe(2);
         }
         expect(fixture.deliveredTokens).toHaveLength(1);
+
+        // the delivered link is usable, and a verified account settles whatever the outcome Read says
+        expect((yield* spendVerificationLink(fixture, token)).response.user.id).toBe(continued.providerSubjectId);
+        expect((yield* fixture.attemptOnce()).providerSubjectId).toBe(continued.providerSubjectId);
+        expect(fixture.sends.count).toBe(2);
       }),
     ),
 );

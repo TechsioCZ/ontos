@@ -22,6 +22,7 @@ import type {
 } from '../../src/portal-auth/communications/protected-handoff.ts';
 import { protectedValueSealerLayer } from '../../src/portal-auth/communications/protected-value.ts';
 import { portalAuthCommunicationRequest } from '../../src/portal-auth/communications/request.ts';
+import { CommercePortalAuthVerificationSendStore } from '../../src/portal-auth/communications/verification-send-store.ts';
 
 /**
  * TEST-ONLY, LABELLED DOUBLE of Auth's PostgreSQL communication store (`portal-auth-communication-store.ts`), for unit tests that
@@ -286,6 +287,27 @@ export const handoffOverDouble = (probe: IssuanceLedgerProbe) =>
   protectedHandoffLayer(probe).pipe(Layer.provide(communicationStoreDoubleLayer));
 
 /**
+ * LABELLED DOUBLE of the account rows that arbitrate verification sends, one per `Effect.provide`: the first claim of a
+ * subject wins until it is given back. The conditional write itself is proven on PostgreSQL.
+ */
+export const verificationSendStoreDoubleLayer = Layer.sync(CommercePortalAuthVerificationSendStore, () => {
+  const claimed = new Set<string>();
+  return {
+    accountByAddress: () => Effect.succeedNone,
+    claim: ({ providerSubjectId }) =>
+      Effect.sync(() => {
+        const free = !claimed.has(providerSubjectId);
+        claimed.add(providerSubjectId);
+        return free;
+      }),
+    releaseClaim: ({ providerSubjectId }) =>
+      Effect.sync(() => {
+        claimed.delete(providerSubjectId);
+      }),
+  };
+});
+
+/**
  * The production replay rule of a `DIRECT` deployment that never held a Communications issuance: the declared route, an
  * empty handoff over the store double and the production-default unavailable outcome Read.
  */
@@ -296,6 +318,7 @@ export const directReplayRuleLayer = verificationReplayLayer.pipe(
       handoffOverDouble(() => Effect.succeed('CURRENT')),
       unavailableCommunicationOutcomeReaderLayer,
       commercePortalAuthPlatformCryptoLive,
+      verificationSendStoreDoubleLayer,
     ),
   ),
 );

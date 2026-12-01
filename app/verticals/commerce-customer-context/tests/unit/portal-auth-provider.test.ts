@@ -782,6 +782,8 @@ it.effect('a Communications replay rule that holds the previous issuance owed se
   const owed = Layer.succeed(CommercePortalAuthVerificationReplay, {
     begin: () => Effect.succeed('NO_NEW_ISSUANCE'),
     release: () => Effect.void,
+    releaseUnsubmitted: () => Effect.void,
+    requireOriginalRoute: () => Effect.void,
   });
   return replayCreate(owed, sends).pipe(
     Effect.tap((account) =>
@@ -800,6 +802,8 @@ it.effect(
     const stopped = Layer.succeed(CommercePortalAuthVerificationReplay, {
       begin: () => Effect.fail(new VerificationReplayUnavailable({ reason: 'PREVIOUS_ISSUANCE_STOPPED' })),
       release: () => Effect.void,
+      releaseUnsubmitted: () => Effect.void,
+      requireOriginalRoute: () => Effect.void,
     });
     return Effect.flip(replayCreate(stopped, sends)).pipe(
       Effect.tap((failure) =>

@@ -917,37 +917,63 @@ What is not proven or not closed:
 
 ### The enrollment sends no second verification e-mail
 
-Product owner decision of 2026-12-01: after an unknown outcome the Portal Auth enrollment sends no
-verification e-mail again and issues no new link. The unknown outcome stays unknown. Paths are under
-`verticals/commerce-customer-context/`.
+Product owner decisions of 2026-12-01: after an unknown outcome the Portal Auth enrollment sends no
+verification e-mail again and issues no new link, and a public request lets the user ask for one. The
+unknown outcome stays unknown. Paths are under `verticals/commerce-customer-context/`.
 
 Two things run the enrollment again: the continuation (the sweeper of the API host or a read of the
 Attempt) and a repeated start of the same owner invocation. Both ask one replay rule
-(`src/portal-auth/communications/verification-replay.ts`) and send only when it answers that nothing
-ever left:
+(`src/portal-auth/communications/verification-replay.ts`):
 
-- **Direct route.** `commerce_auth."user".verification_possible_submissions` starts at 0 for an
-  enrollment account. The delivery wrapper (`api/portal-auth/provider/recovery/email-delivery.ts`) adds
-  one before it hands a verification e-mail to the delivery, and takes it back only for a failure that
-  proves nothing was submitted: transport `configuration` or an invalid message. Zero allows the send.
-  A larger count, or no count (accounts from before this record), sends nothing. An accepted message,
-  a timeout, a 5xx, a refusal and a process that stopped after the count all stay counted.
+- **One claim per send.** Every enrollment send, the first included, is claimed on the account row in one
+  conditional write (`commerce_auth."user".verification_send_claimed`) before it happens, so two passes
+  never both send. A claim is given back only after a failed send that submitted nothing. A process that
+  stops while holding it leaves it taken, and nothing is then sent automatically.
+- **Direct route.** `verification_possible_submissions` starts at 0 for an enrollment account. The
+  delivery wrapper (`api/portal-auth/provider/recovery/email-delivery.ts`) adds one before it hands a
+  verification e-mail to the delivery, and takes it back only for a failure that proves nothing was
+  submitted: transport `configuration` or an invalid message. Only zero allows the send. No count
+  (accounts from before this record) sends nothing.
+- **Refusal and unknown stay apart.** A provider refusal is also counted in
+  `verification_refused_submissions`. When every possible submission was refused, the replay and the
+  continuation say the provider refused; an accepted message, a timeout, a 5xx and a process that
+  stopped after the count read as unknown. Neither is sent again automatically.
 - **Communications route.** The continuation sends only for an operation whose issuance Auth never
   committed and for which Communications reads no request; the send is the one deterministic issuance
   of that operation. The API composes no outcome Read, so there this cannot be proven and nothing is
   sent.
-- **Verified address.** Nothing needs sending and the account reconciles.
+- **Verified address.** Nothing needs sending: the account reconciles and a repeated start settles, on
+  any route.
 
-Otherwise the `provider.account.create` transition stays unresolved. It settles once the user verifies
-the address, with a message that did arrive or with a new one they ask Auth for: the realm's own
-`/send-verification-email` is unchanged and sends as often as Auth's limits allow. The sweeper stops
-after its budget (`SWEEP_BUDGET`); a later read of the Attempt resumes it. No operator action marks a
-message as not sent.
+Otherwise the `provider.account.create` transition stays unresolved until the user verifies the address,
+with a message that did arrive or with a new one they request. The sweeper stops after its budget
+(`SWEEP_BUDGET`); a later read of the Attempt resumes it.
+
+#### The user's request for a new e-mail
+
+`POST /api/portal-auth/send-verification-email` takes the address and nothing else
+(`api/portal-auth/provider/recovery/verification-resend.ts`). It is the only public way to get a new
+verification link: Better Auth's own handler is not mounted.
+
+- The origin must be trusted. The budget is the realm's `/send-verification-email` rule, per named
+  address, spent whether or not an account has it.
+- An unknown, an unverified and a verified address get the same answer
+  (`EMAIL_VERIFICATION_REQUESTED`). The account is read and the message sent after the answer, detached,
+  so neither the answer nor its time depends on them. A failure of that work is logged without address,
+  link or cause, and the caller does not learn of it.
+- Only an unverified account gets a message, with a fresh link, on the deployment's current route. An
+  enrollment account that started on the other route gets nothing: it stays on its pinned route.
+- It answers unavailable only for the whole deployment: no determined route, no realm, or an audit or
+  budget store that cannot answer.
+
+Not covered: the detached send does not survive a process that stops right after the answer, and a
+runtime that ends work with the response would not run it. Proven on the Node API composition only.
 
 Proof, with doubles for the transport and the Communications outcome Read:
 `tests/integration/portal-auth-verification-resend.test.ts`,
-`enrollment-journeys-http.test.ts`, `enrollment-account-creation-correlation.test.ts` and
-`portal-auth-route-pinning.test.ts`. No live provider evidence.
+`portal-auth-verification-resend-http.test.ts`, `enrollment-journeys-http.test.ts`,
+`enrollment-account-creation-correlation.test.ts` and `portal-auth-route-pinning.test.ts`. No live
+provider evidence.
 
 ## Gaps and their owners
 

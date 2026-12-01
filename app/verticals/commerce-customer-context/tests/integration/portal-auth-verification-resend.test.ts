@@ -35,14 +35,16 @@ import {
   makePostgresRealm,
   makeRoutedRealm,
   PASSWORD,
+  verificationSendStoreOf,
 } from '../support/portal-auth-communications-world.ts';
 
 /**
  * #1616 / #1678 AC-D4: after an unknown outcome neither the enrollment continuation nor a replay of the same enrollment
- * invocation sends the verification e-mail again or creates a new issuance. A PROVEN non-submission behaves as before, and
- * the user's own request to Auth still sends. Real Better Auth realm and `commerce_auth` schema in native PostgreSQL. The
- * e-mail transport (DIRECT) and the Communications outcome Read (the scripted cases) are LABELLED DOUBLES; no Communications,
- * worker or provider runs. Every address is FICTIONAL.
+ * invocation sends the verification e-mail again or creates a new issuance. A PROVEN non-submission behaves as before. The
+ * user's own request for a new message is the public route, proven over HTTP in
+ * `portal-auth-verification-resend-http.test.ts`. Real Better Auth realm and `commerce_auth` schema in native PostgreSQL.
+ * The e-mail transport (DIRECT) and the Communications outcome Read (the scripted cases) are LABELLED DOUBLES; no
+ * Communications, worker or provider runs. Every address is FICTIONAL.
  */
 
 const enrollmentOf = (email: string) => ({
@@ -64,6 +66,9 @@ const reasonOf = <Value>(effect: Effect.Effect<Value, unknown>) =>
 
 const UNRESOLVED = 'earlier verification message is unresolved';
 const REPLAY_UNKNOWN = 'does not know what happened to the earlier verification email';
+/** A refusal is told apart from an unknown outcome (#1616 AC3), and still sends nothing. */
+const REFUSED = 'after the provider refused the verification message';
+const REPLAY_REFUSED = 'refused by the provider';
 
 type Routed = Effect.Success<ReturnType<typeof makeRoutedRealm>>;
 
@@ -97,19 +102,20 @@ const commitWithoutSending = (realm: Routed['realm'], enrollment: Enrollment) =>
       }),
   );
 
-const askForNewMessage = (realm: Routed['realm'], email: string) =>
-  Effect.promise(
-    async () => await realm.auth.api.sendVerificationEmail({ body: { email }, headers: headersOf(realm.ip) }),
-  );
-
-const UNKNOWN_ANSWERS: readonly (readonly [string, EmailDeliveryError])[] = [
-  ['timeout', new EmailDeliveryAcceptanceIndeterminate({ reason: 'timeout' })],
-  ['server-error', new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: 500 })],
-  ['refusal', new EmailDeliveryRejected({ reason: 'provider_rejected', status: 422 })],
+const UNREPEATED_ANSWERS: readonly (readonly [string, EmailDeliveryError, string, string])[] = [
+  ['timeout', new EmailDeliveryAcceptanceIndeterminate({ reason: 'timeout' }), UNRESOLVED, REPLAY_UNKNOWN],
+  [
+    'server-error',
+    new EmailDeliveryUnavailable({ reason: 'provider_unavailable', status: 500 }),
+    UNRESOLVED,
+    REPLAY_UNKNOWN,
+  ],
+  ['refusal', new EmailDeliveryRejected({ reason: 'provider_rejected', status: 422 }), REFUSED, REPLAY_REFUSED],
+  ['rate-limit', new EmailDeliveryRejected({ reason: 'rate_limited', status: 429 }), REFUSED, REPLAY_REFUSED],
 ];
 
 describe('DIRECT: nothing is sent again once the transport may have been given the message', () => {
-  for (const [name, answer] of UNKNOWN_ANSWERS) {
+  for (const [name, answer, continuationReason, replayReason] of UNREPEATED_ANSWERS) {
     it.live(`[${name}] neither the continuation nor a replay hands the transport a second message`, () =>
       Effect.gen(function* unknown() {
         const direct = yield* directDeployment(`resend-${name}`, Option.some(answer));
@@ -120,9 +126,9 @@ describe('DIRECT: nothing is sent again once the transport may have been given t
 
         // the transport recovers; nothing automatic uses it for this operation
         direct.failure.current = Option.none();
-        expect(yield* reasonOf(direct.continuation(operation))).toContain(UNRESOLVED);
-        expect(yield* reasonOf(direct.continuation(operation))).toContain(UNRESOLVED);
-        expect(yield* reasonOf(direct.gateway.create(enrollment))).toContain(REPLAY_UNKNOWN);
+        expect(yield* reasonOf(direct.continuation(operation))).toContain(continuationReason);
+        expect(yield* reasonOf(direct.continuation(operation))).toContain(continuationReason);
+        expect(yield* reasonOf(direct.gateway.create(enrollment))).toContain(replayReason);
         expect(yield* direct.sent).toBe(1);
       }).pipe(Effect.scoped),
     );
@@ -149,21 +155,41 @@ describe('DIRECT: nothing is sent again once the transport may have been given t
         expect(yield* direct.sent).toBe(1);
       }).pipe(Effect.scoped),
   );
+});
 
-  it.live("the user's own request to Auth still sends, and does not reopen the automatic send", () =>
-    Effect.gen(function* userRequest() {
-      const direct = yield* directDeployment(
-        'resend-user-request',
-        Option.some(new EmailDeliveryAcceptanceIndeterminate({ reason: 'transport' })),
-      );
+/** One pass's own answer, so two passes can run side by side whatever each one answers. */
+const settledOrRefused = <Value>(pass: Effect.Effect<Value, unknown>) =>
+  pass.pipe(Effect.match({ onFailure: () => 'refused' as const, onSuccess: () => 'settled' as const }));
+
+describe('two passes of one operation hand the transport one message (#1616)', () => {
+  it.live('DIRECT: two concurrent continuations of an account nothing was sent for', () =>
+    Effect.gen(function* twoContinuations() {
+      const direct = yield* directDeployment('resend-two-fibers', Option.none());
       const enrollment = enrollmentOf(direct.realm.email);
-      yield* Effect.flip(direct.gateway.create(enrollment));
-      direct.failure.current = Option.none();
+      const operation = { ownerInvocationId: enrollment.ownerInvocationId };
+      yield* commitWithoutSending(direct.realm, enrollment);
+      const answers = yield* Effect.all(
+        [settledOrRefused(direct.continuation(operation)), settledOrRefused(direct.continuation(operation))],
+        { concurrency: 2 },
+      );
+      expect(yield* direct.sent).toBe(1);
+      expect(answers.toSorted()).toEqual(['refused', 'settled']);
+    }).pipe(Effect.scoped),
+  );
 
-      yield* askForNewMessage(direct.realm, enrollment.email);
-      expect(yield* direct.sent).toBe(2);
-      yield* Effect.flip(direct.continuation({ ownerInvocationId: enrollment.ownerInvocationId }));
-      expect(yield* direct.sent).toBe(2);
+  it.live('DIRECT: a repeated start and a continuation side by side', () =>
+    Effect.gen(function* startAndContinuation() {
+      const direct = yield* directDeployment('resend-start-and-pass', Option.none());
+      const enrollment = enrollmentOf(direct.realm.email);
+      yield* commitWithoutSending(direct.realm, enrollment);
+      yield* Effect.all(
+        [
+          settledOrRefused(direct.gateway.create(enrollment)),
+          settledOrRefused(direct.continuation({ ownerInvocationId: enrollment.ownerInvocationId })),
+        ],
+        { concurrency: 2 },
+      );
+      expect(yield* direct.sent).toBe(1);
     }).pipe(Effect.scoped),
   );
 });
@@ -260,6 +286,7 @@ const communicationsWithOutcome = Effect.fn('VerificationResend.communications')
           outcomeOf: () => Effect.sync(() => outcome.current),
         }),
         commercePortalAuthPlatformCryptoLive,
+        verificationSendStoreOf(realm),
       ),
     ),
   );
@@ -322,15 +349,36 @@ describe('COMMUNICATIONS: nothing new is issued while the earlier message may ex
     }).pipe(Effect.scoped),
   );
 
-  it.live("the user's own request to Auth still issues a new link", () =>
-    Effect.gen(function* userRequest() {
-      const communications = yield* communicationsWithOutcome('resend-comms-user');
+  it.live('two concurrent continuations commit one issuance and one request', () =>
+    Effect.gen(function* twoCommunications() {
+      const communications = yield* communicationsWithOutcome('resend-comms-two-fibers');
       const enrollment = enrollmentOf(communications.realm.email);
-      yield* communications.gateway.create(enrollment);
-      communications.outcome.current = 'UNCERTAIN';
-      yield* askForNewMessage(communications.realm, enrollment.email);
-      const after = yield* communications.committed;
-      expect([after.issuances.length, after.requests]).toEqual([2, 2]);
+      const operation = { ownerInvocationId: enrollment.ownerInvocationId };
+      yield* commitWithoutSending(communications.realm, enrollment);
+      yield* Effect.all(
+        [
+          settledOrRefused(communications.continuation(operation)),
+          settledOrRefused(communications.continuation(operation)),
+        ],
+        { concurrency: 2 },
+      );
+      const committed = yield* communications.committed;
+      expect([committed.issuances.length, committed.requests]).toEqual([1, 1]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live('a repeated start of a verified account settles, with the outcome Read answering nothing useful', () =>
+    Effect.gen(function* verifiedReplay() {
+      const communications = yield* communicationsWithOutcome('resend-comms-verified');
+      const enrollment = enrollmentOf(communications.realm.email);
+      const { providerSubjectId } = yield* communications.gateway.create(enrollment);
+      communications.outcome.current = 'STOPPED';
+      yield* communications.realm.database.executor
+        .update(user)
+        .set({ emailVerified: true })
+        .where(eq(user.id, providerSubjectId));
+      expect(yield* communications.gateway.create(enrollment)).toEqual({ providerSubjectId });
+      expect((yield* communications.committed).requests).toBe(1);
     }).pipe(Effect.scoped),
   );
 });

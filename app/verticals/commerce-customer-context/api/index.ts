@@ -70,6 +70,7 @@ import { CommercePortalAuthDatabaseLive } from '../src/portal-auth/persistence/p
 import { CommercePortalAuthAuditLive } from '../src/portal-auth/audit/audit.ts';
 import { CommercePortalAuthAccountLookupLive } from '../src/portal-auth/persistence/portal-auth-account-lookup.ts';
 import { CommercePortalAuthAccountCreationReconciliationLive } from '../src/portal-auth/persistence/portal-auth-account-creation-reconciliation.ts';
+import { CommercePortalAuthVerificationSendStoreLive } from '../src/portal-auth/persistence/portal-auth-verification-send-store.ts';
 import {
   CommerceEnrollmentContinuationLive,
   commerceEnrollmentContinuationUnavailableLive,
@@ -148,6 +149,7 @@ import {
   CommercePortalAuthRecoveryRateLimitLive,
 } from './portal-auth/provider/recovery/provider-service.ts';
 import { CommercePortalAuthRecoveryServiceLive } from './portal-auth/provider/recovery/service.ts';
+import { CommercePortalAuthVerificationResendServiceLive } from './portal-auth/provider/recovery/verification-resend.ts';
 import { CommercePortalAuthSessionReaderLive } from '../src/portal-auth/persistence/portal-auth-session-reader.ts';
 import { portalAuthStepUpApiLive } from './portal-auth/provider/step-up/http.ts';
 import { CommercePortalAuthStepUpHttpProviderUnavailableLive } from './portal-auth/provider/step-up/http-provider-unavailable.ts';
@@ -466,8 +468,12 @@ const commercePortalAuthProtectedHandoffLive = commercePortalAuthCommunicationsI
  * Communications proves about a message. The reader's transport is the typed unavailable form in the API process (see
  * `communication-outcome-transport-unavailable.ts`).
  */
+const commercePortalAuthVerificationSendStoreLive = CommercePortalAuthVerificationSendStoreLive.pipe(
+  Layer.provide(CommercePortalAuthDatabaseLive),
+);
 const commercePortalAuthReplayPartsLive = Layer.mergeAll(
   commercePortalAuthProtectedHandoffLive,
+  commercePortalAuthVerificationSendStoreLive,
   communicationOutcomeReaderLayer.pipe(Layer.provide(communicationOutcomeTransportUnavailableLayer)),
 );
 /**
@@ -594,6 +600,7 @@ const commercePortalAuthRealmPortsLive = Layer.mergeAll(
   CommercePortalAuthMfaStepUpCodeVerifierLive,
   CommercePortalAuthRecoveryProviderLive,
   CommercePortalAuthRecoveryRateLimitLive,
+  commercePortalAuthVerificationSendStoreLive,
   // The recovery service reads this authority, so it is published one tier beneath it, beside the
   // owner store it is built from rather than alongside its own consumer.
   CommercePortalAuthRecoveryReconciliationServiceLive,
@@ -606,6 +613,7 @@ const commercePortalAuthRealmServicesLive = Layer.mergeAll(
   CommercePortalAuthMfaServiceLive,
   CommercePortalAuthRecoveryServiceLive,
   CommercePortalAuthStepUpLive,
+  CommercePortalAuthVerificationResendServiceLive,
 ).pipe(Layer.provideMerge(commercePortalAuthLifecycleLive));
 
 const actionAuthorizationPreflightDatabaseWithCoreLive = ActionAuthorizationPreflightDatabaseLive.pipe(

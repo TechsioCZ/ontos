@@ -17,7 +17,11 @@ import {
   enrollmentVerificationIssuanceRef,
   verificationReplayLayer,
 } from '../../src/portal-auth/communications/verification-replay.ts';
-import { handoffOverDouble, holdWithRequest } from '../support/portal-auth-communication-store.double.ts';
+import {
+  handoffOverDouble,
+  holdWithRequest,
+  verificationSendStoreDoubleLayer,
+} from '../support/portal-auth-communication-store.double.ts';
 
 /**
  * #1681: what the route declaration, the worker host and the enrollment replay rule decide. Pure decisions over the store and
@@ -85,7 +89,9 @@ const replayOf = (options: {
     outcomeOf: () => Effect.succeed(options.outcome),
   });
   const replayLive = verificationReplayLayer.pipe(
-    Layer.provide(Layer.mergeAll(route, handoff, reader, commercePortalAuthPlatformCryptoLive)),
+    Layer.provide(
+      Layer.mergeAll(route, handoff, reader, commercePortalAuthPlatformCryptoLive, verificationSendStoreDoubleLayer),
+    ),
   );
   return Effect.gen(function* replayed() {
     const replay = yield* CommercePortalAuthVerificationReplay;

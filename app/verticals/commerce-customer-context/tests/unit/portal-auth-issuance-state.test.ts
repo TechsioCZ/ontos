@@ -23,7 +23,11 @@ import {
   CommercePortalAuthVerificationReplay,
   verificationReplayLayer,
 } from '../../src/portal-auth/communications/verification-replay.ts';
-import { handoffOverDouble, holdWithRequest } from '../support/portal-auth-communication-store.double.ts';
+import {
+  handoffOverDouble,
+  holdWithRequest,
+  verificationSendStoreDoubleLayer,
+} from '../support/portal-auth-communication-store.double.ts';
 
 /**
  * #1406 own-reason stops and OTP state: each lifecycle end of an issuance is its OWN state key (Communications maps each to its own
@@ -203,6 +207,7 @@ describe('Portal Auth issuance states and the one-time code state (#1406)', () =
               handoff,
               reader,
               commercePortalAuthPlatformCryptoLive,
+              verificationSendStoreDoubleLayer,
             ),
           ),
         ),

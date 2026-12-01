@@ -59,6 +59,7 @@ const makeReconciliationStore = (input: {
         Effect.sync(() => {
           recorded.push(conflict);
         }),
+      recordVerificationRefusal: unusedRequiredMethod,
       recordVerificationSubmission: unusedRequiredMethod,
       registerEmailVerificationToken: unusedRequiredMethod,
       registerPasswordResetToken: unusedRequiredMethod,
@@ -284,6 +285,7 @@ const makeIndeterminateStore = (input: {
         Effect.sync(() => {
           recorded.push(conflict);
         }),
+      recordVerificationRefusal: unusedRequiredMethod,
       recordVerificationSubmission: unusedRequiredMethod,
       registerEmailVerificationToken: unusedRequiredMethod,
       registerPasswordResetToken: unusedRequiredMethod,
