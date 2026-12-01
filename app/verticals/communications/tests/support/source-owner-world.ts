@@ -222,7 +222,7 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
         producerModuleKey: 'communications.core',
         tenantId,
         tenantSequenceNo: 1n,
-        topic: 'communications.core.message-intent-prepared.v1',
+        topic: 'communications.core.message-handoff-requested.v1',
         workerKey: OWNER_ASK_CONSUMERS.PREPARE_HANDOFF,
       },
       OWNER_ASK_CONSUMERS.PREPARE_HANDOFF,
@@ -261,8 +261,8 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
       /** The REAL handler under the sealed registered-source-worker principal of `sourceModule`, in one Core transaction. */
       submit: (request: CommunicationRequest, sourceModule: string) =>
         runner.submit(tenantId, request, undefined, sourceModule),
-      /** One delivery of the pre-handoff step of an intent, with the given Messaging Adapter double (the REAL worker step). */
-      step: (handoff: MessagingAdapterDouble, intentId: string) =>
+      /** One delivery of the pre-handoff step of an intent, with the given Messaging Adapter (the REAL worker step). */
+      step: (handoff: Pick<MessagingAdapterDouble, 'layer'>, intentId: string) =>
         preHandoffCall.pipe(
           Effect.flatMap((call) =>
             processIntentHandoff({ intentId: MessageIntentIdSchema.make(intentId), tenantId }, scopedRunner).pipe(

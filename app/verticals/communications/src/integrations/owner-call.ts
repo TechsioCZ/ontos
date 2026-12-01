@@ -11,6 +11,8 @@ import { Context, Effect, Option } from 'effect';
 import { OWNER_ASK_CONSUMERS, ownerAskRequirementKey } from '../handoff/requirement-keys.ts';
 import type { OwnerAsk, OwnerAskConsumer } from '../handoff/requirement-keys.ts';
 
+type GatewayWorkloadSubject = Extract<GatewayDelegationSubject, { readonly _tag: 'RegisteredWorkload' }>;
+
 /**
  * The authority under which Communications asks ANOTHER owner something Now. An owner is always asked under the
  * authority of the operation that needs the answer, never under a credential of its own: an intake Action asks as the
@@ -68,16 +70,20 @@ export const actionOwnerCall = (scope: OperationalScope): OwnerCall => ({
 /**
  * The worker asks as its own verified, claimed delivery; the issuer re-proves the claim and the live lease. `consumer` is the
  * entrypoint of the worker itself: the manifest binds each requirement to exactly one consuming entrypoint.
+ * `legalEntityId` is the intent's own company: the issuer compares it with the delivery's originating invocation and
+ * refuses a company that invocation did not run in, so it is never dropped to get an answer.
  */
 export const workerOwnerCall = (
   context: OutboxWorkerHandlerContext,
   consumer: Exclude<OwnerAskConsumer, typeof OWNER_ASK_CONSUMERS.SUBMIT>,
+  legalEntityId?: GatewayWorkloadSubject['legalEntityId'],
 ): OwnerCall => ({
   correlation: () => context.correlationId ?? context.deliveryId,
   mayAsk: (ask) => ownerAskRequirementKey(consumer, ask) !== undefined,
   subjectFor: ({ ask, declarationKey }) => {
     const requirementKey = ownerAskRequirementKey(consumer, ask);
-    const subject = { _tag: 'RegisteredWorkload', context, declarationKey } as const;
-    return requirementKey === undefined ? subject : { ...subject, operationRequirementKey: requirementKey };
+    const subject: GatewayWorkloadSubject = { _tag: 'RegisteredWorkload', context, declarationKey };
+    const scoped = legalEntityId === undefined ? subject : { ...subject, legalEntityId };
+    return requirementKey === undefined ? scoped : { ...scoped, operationRequirementKey: requirementKey };
   },
 });

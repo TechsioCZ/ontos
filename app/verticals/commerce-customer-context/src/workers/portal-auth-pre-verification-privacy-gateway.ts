@@ -18,6 +18,7 @@ import {
   GatewayHttpUrlSchema,
   PORTAL_AUTH_COMMUNICATION_RELAY_VARIABLES,
 } from '../portal-auth/communications/relay-configuration.ts';
+import { PORTAL_AUTH_SOURCE_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
 import { SubmitPortalAuthCommunicationRequestRejected } from './submit-portal-auth-communication-request-rejected.ts';
 
 const PRIVACY_AUDIENCE = 'privacy';
@@ -89,7 +90,12 @@ const registeredWorkloadTransport = (
         audience: PRIVACY_AUDIENCE,
         legalEntityScope: 'subject',
         requestCorrelation,
-        subject: { _tag: 'RegisteredWorkload', context, declarationKey: BIND_DECLARATION_KEY },
+        subject: {
+          _tag: 'RegisteredWorkload',
+          context,
+          declarationKey: BIND_DECLARATION_KEY,
+          operationRequirementKey: PORTAL_AUTH_SOURCE_REQUIREMENTS.BIND_SUBJECT.key,
+        },
       },
       crypto,
     ).pipe(Effect.mapError(bindFailure('PRIVACY_UNAVAILABLE')));

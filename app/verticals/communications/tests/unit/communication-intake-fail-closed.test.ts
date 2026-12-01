@@ -6,6 +6,7 @@ import { ObservationTenantIdSchema } from '@app/communications-contracts/message
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
+import { FetchHttpClient } from 'effect/http';
 
 import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { OutboxPayloadSchema } from '../../shared/outbox/communications-core-message-intent-prepared-v1.ts';
@@ -210,7 +211,7 @@ describe('The production composition fails closed (#1401)', () => {
 
   for (const [name, composition] of [
     ['the explicit unavailable adapter', unavailableMessageHandoffLayer],
-    // [#1613] the transport exists in the workspace, but the production worker is not composed with it
+    // [#1619] the production worker is composed with the real adapter, which finds no provider variable here
     ['what the production worker is composed with', communicationsWorkerOwnerPortsLive],
   ] as const) {
     it.effect(`the handoff port of ${name} answers that nothing was submitted, never "accepted"`, () =>
@@ -252,7 +253,7 @@ describe('The production composition fails closed (#1401)', () => {
             tenantId,
           },
         });
-      }).pipe(Effect.provide(composition), Effect.provide(NodeCrypto.layer)),
+      }).pipe(Effect.provide(composition), Effect.provide(NodeCrypto.layer), Effect.provide(FetchHttpClient.layer)),
     );
   }
 
@@ -280,7 +281,11 @@ describe('The production composition fails closed (#1401)', () => {
           }),
         );
         expect(failure).toBeInstanceOf(ProtectedReleaseUnavailable);
-      }).pipe(Effect.provide(communicationsWorkerOwnerPortsLive), Effect.provide(NodeCrypto.layer)),
+      }).pipe(
+        Effect.provide(communicationsWorkerOwnerPortsLive),
+        Effect.provide(NodeCrypto.layer),
+        Effect.provide(FetchHttpClient.layer),
+      ),
   );
 
   it('composes the production ports without a provider adapter, an EmailDeliveryService or a real recipient owner', () => {

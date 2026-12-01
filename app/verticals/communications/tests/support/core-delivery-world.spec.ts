@@ -30,6 +30,7 @@ import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/
 import { makeNativeOutboxWorkerFixture } from '../../../../packages/core-runtime/tests/support/outbox-worker-native-fixture.ts';
 import type { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
 import { prepareMessageHandoffWorker } from '../../src/workers/prepare-message-handoff.worker.ts';
+import { relayPreparedHandoff } from './handoff-relay.ts';
 import type { intakeWorld } from './intake-world.ts';
 import { decided } from './intake-world.ts';
 import { makeRuntimeDatabase, nativeServices, nextId } from './persistence.fixture.ts';
@@ -151,14 +152,20 @@ export const makeCoreDeliveryWorld = Effect.fn('CoreDeliveryWorld.make')(functio
     return tenantId;
   });
 
-  /** The real self-outbox message of a decision, stored as Core stores it and matched to the real worker. */
+  /**
+   * The real self-outbox message of a decision, taken through the real handoff relay, stored as Core stores it and
+   * matched to the real worker.
+   */
   const publish = Effect.fn('CoreDeliveryWorld.publish')(function* publish(tenantId: string, submitted: Submitted) {
     decided(submitted);
-    const [published, ...others] = submitted.outbox;
-    const message = yield* Effect.fromOption(Option.fromNullishOr(published));
+    const [prepared, ...others] = submitted.outbox;
     if (others.length > 0) {
       return yield* Effect.die('the fixture decision publishes one message');
     }
+    const decision = yield* Effect.fromOption(Option.fromNullishOr(prepared));
+    const message = yield* database.inTenant(tenantId, (transaction) =>
+      relayPreparedHandoff(transaction, tenantId, decision),
+    );
     const [event] = yield* core.executor
       .insert(domainEvents)
       .values({

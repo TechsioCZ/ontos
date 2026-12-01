@@ -21,6 +21,7 @@ import { PrepareTemplateRevisionActionApi } from './apis/prepare-template-revisi
 import { PrivacyOwnerCoverageApi } from '@app/communications-contracts/privacy-owner-coverage';
 import { PrivacyOwnerExecutionOutcomeApi } from '@app/communications-contracts/privacy-owner-execution-outcome';
 import { RecordOwnerExecutionEvidenceActionApi } from './apis/record-owner-execution-evidence-action.ts';
+import { RelayMessageHandoffActionApi } from './apis/relay-message-handoff-action.ts';
 import { SetLanguagePolicyActionApi } from './apis/set-language-policy-action.ts';
 import { SubmitCommunicationRequestActionApi } from './apis/submit-communication-request-action.ts';
 import { TemplateRevisionListApi } from './apis/template-revision-list.ts';
@@ -62,6 +63,7 @@ export const communicationsApi = HttpApi.make('CommunicationsApi')
   .addHttpApi(PrivacyOwnerCoverageApi)
   .addHttpApi(PrivacyOwnerExecutionOutcomeApi)
   .addHttpApi(RecordOwnerExecutionEvidenceActionApi)
+  .addHttpApi(RelayMessageHandoffActionApi)
   .addHttpApi(SetLanguagePolicyActionApi)
   .addHttpApi(SubmitCommunicationRequestActionApi)
   .addHttpApi(TemplateRevisionListApi)

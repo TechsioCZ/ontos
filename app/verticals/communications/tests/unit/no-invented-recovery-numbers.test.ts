@@ -38,6 +38,8 @@ const CORE_WORKER_DEFINITIONS = [
   'src/workers/receive-privacy-measure.worker.ts',
   'src/workers/reconcile-provider-evidence.worker.ts',
   'src/workers/report-privacy-owner-outcome.worker.ts',
+  // the handoff relay (#1618): it asks for an intent's first evaluation and recovers nothing
+  'src/workers/request-message-handoff.worker.ts',
 ];
 const DEFERRING_WORKERS = new Set([
   'src/workers/prepare-message-handoff.worker.ts',
@@ -162,7 +164,7 @@ describe('no invented recovery numbers (#1403)', () => {
     expect(readers).toEqual(CORE_WORKER_DEFINITIONS);
   });
 
-  it('introduces no queue, worker or schedule of its own for recovery: the existing pre-handoff step and the Privacy handoff record step', () => {
+  it('introduces no queue, worker or schedule of its own for recovery: only the reviewed workers define one', () => {
     const workers = scanned.filter((file) => /defineOutboxWorker\(/u.test(codeOf(file))).map(relativeOf);
     expect(workers).toEqual(CORE_WORKER_DEFINITIONS);
   });

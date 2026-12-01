@@ -4,6 +4,10 @@
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY, defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { OWNER_ASKS } from './src/handoff/requirement-keys.ts';
+import {
+  communicationsHandoffWorkload,
+  communicationsRegisteredWorkloadCalls,
+} from './src/registered-workload-calls.ts';
 // <generated-module-manifest-imports>
 import { activateTemplateRevisionAction } from './src/actions/activate-template-revision.action.ts';
 import { BuiltInTemplateDefaultsApi } from './shared/apis/built-in-template-defaults.ts';
@@ -25,8 +29,10 @@ import { privacyOwnerCoverageRead } from './src/api/privacy-owner-coverage.read.
 import { PrivacyOwnerExecutionOutcomeApi } from '@app/communications-contracts/privacy-owner-execution-outcome';
 import { privacyOwnerExecutionOutcomeRead } from './src/api/privacy-owner-execution-outcome.read.ts';
 import { recordOwnerExecutionEvidenceAction } from './src/actions/record-owner-execution-evidence.action.ts';
+import { relayMessageHandoffAction } from './src/actions/relay-message-handoff.action.ts';
 import { setLanguagePolicyAction } from './src/actions/set-language-policy.action.ts';
 import { submitCommunicationRequestAction } from './src/actions/submit-communication-request.action.ts';
+import { SubmitCommunicationRequestActionApi } from './shared/apis/submit-communication-request-action.ts';
 import { TemplateRevisionListApi } from './shared/apis/template-revision-list.ts';
 import { templateRevisionListRead } from './src/api/template-revision-list.read.ts';
 // </generated-module-manifest-imports>
@@ -56,7 +62,11 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
     implementedAs: 'ultramodern_microvertical',
     kind: 'business_module',
   },
-  originatorActions: ['privacy.core.dispatch-privacy-measure'],
+  originatorActions: [
+    // The pre-handoff delivery acts for the invocation of the handoff relay that asked for it (#1618).
+    relayMessageHandoffAction.descriptor.actionKey,
+    'privacy.core.dispatch-privacy-measure',
+  ],
   publicSurface: {
     actions: [
       // <generated-module-manifest-actions>
@@ -66,6 +76,7 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
       invalidateTemplateRevisionAction,
       prepareTemplateRevisionAction,
       recordOwnerExecutionEvidenceAction,
+      relayMessageHandoffAction,
       setLanguagePolicyAction,
       submitCommunicationRequestAction,
       // </generated-module-manifest-actions>
@@ -79,6 +90,7 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
       'message-history-list': MessageHistoryListApi,
       'privacy-owner-coverage': PrivacyOwnerCoverageApi,
       'privacy-owner-execution-outcome': PrivacyOwnerExecutionOutcomeApi,
+      'submit-communication-request-action': SubmitCommunicationRequestActionApi,
       'template-revision-list': TemplateRevisionListApi,
       // </generated-module-manifest-apis>
     },
@@ -119,6 +131,11 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
         apiKey: 'privacy-owner-execution-outcome',
         operationKey: 'privacyOwnerExecutionOutcome.execute',
         registration: privacyOwnerExecutionOutcomeRead,
+      },
+      {
+        apiKey: 'submit-communication-request-action',
+        operationKey: 'submitCommunicationRequestAction.execute',
+        registration: submitCommunicationRequestAction,
       },
       {
         apiKey: 'template-revision-list',
@@ -165,6 +182,7 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
       timelines: [],
     },
   },
+  registeredWorkloadCalls: communicationsRegisteredWorkloadCalls,
   requirements: {
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
@@ -201,4 +219,5 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
     ],
     schemaVersion: '1',
   },
+  systemWorkloads: [communicationsHandoffWorkload],
 });

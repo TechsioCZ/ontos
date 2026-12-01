@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
-import { loadActiveApplicationComposition } from '@app/core-runtime';
+import {
+  defineTenantModuleEntrypoint,
+  loadActiveApplicationComposition,
+  OntosOperationContractSchema,
+} from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
 import { extractOutboxWorkerSubscriptions } from '@app/core-runtime/outbox/worker';
@@ -52,6 +56,7 @@ import type { PortalAuthSubmission } from '../../src/portal-auth/communications/
 import { CommercePortalAuthCommunicationDecisionReporter } from '../../src/portal-auth/communications/decision-report.ts';
 import { preVerificationBindPayloadOf } from '../../src/portal-auth/communications/pre-verification-privacy-binding.ts';
 import { submitPortalAuthCommunicationRequestWorker } from '../../src/workers/submit-portal-auth-communication-request.worker.ts';
+import { commerceCustomerContextManifest } from '../../vertical.manifest.ts';
 import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 
 /*
@@ -251,6 +256,45 @@ const frozenClock = (real: Clock.Clock, now: Date): Clock.Clock => {
   };
 };
 
+/**
+ * The composition the gateways check their delegation against: the worker's REAL declared operation requirements (#1618),
+ * with LABELLED doubles of the two providers, which publish no more than the required operation.
+ */
+const deliveryComposition = Effect.fn('PortalAuthCommunicationDeliveryTest.composition')(function* composition() {
+  const operations = (commerceCustomerContextManifest.requirements?.operations ?? []).filter(
+    ({ entrypointKey }) => entrypointKey === WORKER_KEY,
+  );
+  const providers = yield* Effect.forEach(
+    operations,
+    ({ provider }) =>
+      Schema.decodeUnknownEffect(OntosOperationContractSchema)({
+        apiKey: `${provider.moduleId}.proof-api`,
+        entrypoint: defineTenantModuleEntrypoint({
+          access: 'read',
+          authorization: { kind: 'authenticated_principal' },
+          entrypointKey: provider.entrypointKey,
+          moduleKey: provider.moduleId,
+          role: 'api',
+        }),
+        operationKey: provider.entrypointKey.slice(provider.moduleId.length + 1),
+        schemaVersion: provider.schemaVersion,
+      }).pipe(
+        Effect.map((operation) => ({
+          appId: provider.moduleId.slice(0, provider.moduleId.indexOf('.')),
+          moduleId: provider.moduleId,
+          operationContracts: [operation],
+        })),
+      ),
+    { concurrency: 1 },
+  );
+  return makeNativeOutboxWorkerFixture(getVerticalRuntimeOutboxWorkers(commerceCustomerContextRegistration), {
+    additionalModules: providers,
+    requirements: {
+      'commerce.customer-context': { coreCapabilities: [], intrinsic: [], operations, schemaVersion: '1' },
+    },
+  });
+});
+
 const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(function* scenario(input: {
   /** Privacy answers the first bind and then withholds the committed reply from every redelivery. */
   readonly bindReplyWithheld?: boolean;
@@ -259,7 +303,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
   readonly refusal?: SubmitRefusal;
   readonly validForMinutes: number;
 }) {
-  const fixture = makeNativeOutboxWorkerFixture(getVerticalRuntimeOutboxWorkers(commerceCustomerContextRegistration));
+  const fixture = yield* deliveryComposition();
   const snapshot = yield* loadActiveApplicationComposition(fixture.authority);
   const { revision } = snapshot.composition;
   const isolated = yield* makeIsolatedNativeDatabaseFixture({

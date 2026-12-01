@@ -2,7 +2,7 @@
 // @ontos-outbox-worker-key communications.core.prepare-message-handoff
 // @ontos-outbox-worker-owner communications.core
 // @ontos-outbox-worker-producer communications.core
-// @ontos-outbox-worker-topic communications.core.message-intent-prepared.v1
+// @ontos-outbox-worker-topic communications.core.message-handoff-requested.v1
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { defineOutboxWorker, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
@@ -10,7 +10,7 @@ import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
   outboxTopic,
-} from '@app/communications/outbox/communications-core-message-intent-prepared-v1';
+} from '@app/communications/outbox/communications-core-message-handoff-requested-v1';
 import { Effect } from 'effect';
 import { underOwnerCall, workerOwnerCall } from '../integrations/owner-call.ts';
 import { OWNER_ASK_CONSUMERS } from '../handoff/requirement-keys.ts';
@@ -20,7 +20,8 @@ import { processIntentHandoff, requireRedeliveryWhenRetryDue } from '../handoff/
 import { tenantScopedRunner } from '../handoff/tenant-scoped-runner.ts';
 
 /**
- * The owner's own pre-handoff step for ONE decided Message Intent (#1401). Core delivers the self-outbox message at
+ * The owner's own pre-handoff step for ONE decided Message Intent (#1401), asked for through the handoff relay (#1618),
+ * whose invocation the Shell issues this step's owner calls from. Core delivers the self-outbox message at
  * least once, so the step is idempotent; it never claims exactly-once and never replaces the Communications decision:
  * the pinned intent is the only record of what is sent. See `processIntentHandoff` for the order of its gates.
  */
@@ -31,7 +32,7 @@ const handlePrepareMessageHandoff = Effect.fn('PrepareMessageHandoffWorker.handl
   const tenantScope = yield* OutboxWorkerTenantScope;
   const scoped = tenantScopedRunner(tenantScope.run, context);
   const outcome = yield* processIntentHandoff({ intentId: payload.intentId, tenantId: context.tenantId }, scoped).pipe(
-    underOwnerCall(workerOwnerCall(context, OWNER_ASK_CONSUMERS.PREPARE_HANDOFF)),
+    underOwnerCall(workerOwnerCall(context, OWNER_ASK_CONSUMERS.PREPARE_HANDOFF, payload.legalEntityId)),
   );
   yield* Effect.logInfo('Message Intent pre-handoff processed').pipe(
     Effect.annotateLogs({ intentId: outcome.intentId, outcome: outcome.kind }),

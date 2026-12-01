@@ -8,6 +8,7 @@
     "./api/submit-communication-request-action": "./shared/apis/submit-communication-request-action.ts",
     "./api/submit-communication-request-action/client": "./src/api/submit-communication-request-action-client.ts",
     "./outbox-worker-host": "./src/worker-host/entry.ts",
+    "./outbox/communications-core-message-handoff-requested-v1": "./shared/outbox/communications-core-message-handoff-requested-v1.ts",
     "./outbox/communications-core-message-intent-prepared-v1": "./shared/outbox/communications-core-message-intent-prepared-v1.ts",
     "./outbox/communications-core-owner-execution-evidence-recorded-v1": "./shared/outbox/communications-core-owner-execution-evidence-recorded-v1.ts",
     "./outbox/communications-core-provider-observation-recorded-v1": "./shared/outbox/communications-core-provider-observation-recorded-v1.ts",

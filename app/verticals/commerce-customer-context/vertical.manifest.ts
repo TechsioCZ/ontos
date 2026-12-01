@@ -231,6 +231,11 @@ import { VerifyEffectiveCustomerGroupMembershipSetV1Api } from './shared/apis/ve
 import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verify-effective-customer-group-membership-set-v1.read.ts';
 import { VerifyRetailPurchasingSubjectCurrentV1Api } from './shared/apis/verify-retail-purchasing-subject-current-v1.ts';
 // </generated-module-manifest-imports>
+import {
+  PORTAL_AUTH_SOURCE_REQUIREMENTS,
+  PORTAL_AUTH_SOURCE_WORKER_KEY,
+  portalAuthSourceWorkload,
+} from './src/portal-auth/communications/requirement-keys.ts';
 import { commerceCustomerContextRegisteredWorkloadCalls } from './src/registered-workload-calls.ts';
 
 const createCounterpartyProfileEntrypoint = 'commerce.customer-context.create-counterparty-purchasing-profile';
@@ -297,6 +302,8 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     kind: 'business_module',
   },
   originatorActions: [
+    // The Portal Auth source worker's bind and submit act for the relay invocation that queued the request (#1618).
+    relayPortalAuthCommunicationRequestAction.descriptor.actionKey,
     // Owner calls of a Retail enrollment act for the invocation that started its Attempt.
     startPortalEnrollmentAction.descriptor.actionKey,
     // The owner's outbox delivery of a privacy measure acts for the invocation that dispatched it.
@@ -785,6 +792,10 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
     intrinsic: [],
     operations: [
+      ...Object.values(PORTAL_AUTH_SOURCE_REQUIREMENTS).map((requirement) => ({
+        ...requirement,
+        entrypointKey: PORTAL_AUTH_SOURCE_WORKER_KEY,
+      })),
       {
         condition: currentSourceProcessingCondition,
         entrypointKey: createCounterpartyProfileEntrypoint,
@@ -1634,4 +1645,5 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
     ],
     schemaVersion: '1',
   },
+  systemWorkloads: [portalAuthSourceWorkload],
 });

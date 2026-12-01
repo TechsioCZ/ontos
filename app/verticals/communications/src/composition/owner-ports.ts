@@ -2,11 +2,11 @@ import { Effect, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { unavailableDocumentLinkOwnerLayer } from '../domain/documents/document-owner.ts';
-import { unavailableMessageHandoffLayer } from '../domain/handoff/message-handoff.ts';
 import { productionCatalogLayer } from '../domain/intake/message-type-catalog.ts';
 import { notEstablishedRecipientLanguageLayer } from '../domain/intake/recipient-language.ts';
 import { sourceDeclaredProcessingScopeLayer } from '../domain/intake/scope-declaration.ts';
 import { unavailableAntiResurrectionProtectionsLayer } from '../domain/retention/anti-resurrection-protections.ts';
+import { messageHandoffRequesterLive } from '../integrations/handoff-relay.ts';
 import {
   portalAuthOwnerPortsOver,
   portalAuthOwnerTransportLive,
@@ -19,6 +19,7 @@ import {
   privacyProcessingEligibilityGateOver,
 } from '../integrations/privacy-eligibility-gate.ts';
 import type { PrivacyOwnerTransport } from '../integrations/privacy-eligibility-gate.ts';
+import { resendMessageHandoffLayerFrom } from '../integrations/resend/resend-submission.service.ts';
 
 /**
  * Deadline of one Current-gate check. The domain has no default on purpose: a check that cannot be bounded cannot be wired, and
@@ -84,15 +85,21 @@ const productionProtectedReleaseLive = Layer.unwrap(
 );
 
 /**
- * The ports of the pre-handoff worker: the same decision ports (each asked again, never remembered) plus the protected
- * release and the handoff port. Until step 22 provides the Messaging Adapter the handoff is the explicit unavailable form,
- * which answers that nothing was submitted. No provider adapter and no `EmailDeliveryService` is wired here.
+ * The ports of the worker host: the same decision ports (each asked again, never remembered) plus the protected release,
+ * the Messaging Adapter (#1619) and the handoff relay's transport (#1618). The adapter reads the deployment's provider
+ * variables over the host's HTTP client: without them every handoff is a proven non-submission
+ * (`NOT_ATTEMPTED/NO_ADAPTER_CONFIGURED`), and a broken value stops no host and sends nothing.
  */
-export const communicationsWorkerOwnerPortsLive = Layer.mergeAll(
-  communicationsProductionOwnerPortsLive,
-  productionProtectedReleaseLive,
-  unavailableMessageHandoffLayer,
-);
+export const communicationsWorkerOwnerPortsFrom = (providerEnvironment?: Readonly<Record<string, string>>) =>
+  Layer.mergeAll(
+    communicationsProductionOwnerPortsLive,
+    productionProtectedReleaseLive,
+    resendMessageHandoffLayerFrom(providerEnvironment),
+    messageHandoffRequesterLive,
+  );
+
+/** The deployed worker: the adapter reads the process environment. */
+export const communicationsWorkerOwnerPortsLive = communicationsWorkerOwnerPortsFrom();
 
 /**
  * The owner port of the public history Reads. No source owner publishes a Read that says whether a principal may see the

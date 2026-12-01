@@ -56,6 +56,7 @@ import { prepareTemplateRevisionActionApiLive } from './prepare-template-revisio
 import { privacyOwnerCoverageReadApiLive } from './privacy-owner-coverage-read-server.ts';
 import { privacyOwnerExecutionOutcomeReadApiLive } from './privacy-owner-execution-outcome-read-server.ts';
 import { recordOwnerExecutionEvidenceActionApiLive } from './record-owner-execution-evidence-action-server.ts';
+import { relayMessageHandoffActionApiLive } from './relay-message-handoff-action-server.ts';
 import { setLanguagePolicyActionApiLive } from './set-language-policy-action-server.ts';
 import { submitCommunicationRequestActionApiLive } from './submit-communication-request-action-server.ts';
 import { templateRevisionListReadApiLive } from './template-revision-list-read-server.ts';
@@ -179,6 +180,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   privacyOwnerCoverageReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   privacyOwnerExecutionOutcomeReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   recordOwnerExecutionEvidenceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  relayMessageHandoffActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   setLanguagePolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   submitCommunicationRequestActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   templateRevisionListReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

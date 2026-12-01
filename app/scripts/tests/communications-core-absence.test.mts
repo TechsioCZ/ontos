@@ -10,6 +10,7 @@ import {
   privacyDispatchConsumers,
 } from '../../packages/shared-contracts/src/privacy-dispatch-consumers.ts';
 import { ApplicationReleaseIntentSchema, selectApplicationReleaseUnits } from '../application-release-intent.mts';
+import { REVIEWED_REGISTERED_WORKLOAD_CALLS } from '../registered-workload-callers.mts';
 
 /**
  * E21 (#1392): Communications is optional. Lean Core, staff Auth and unrelated compositions neither depend on it nor
@@ -553,6 +554,7 @@ const REVIEWED_COMMUNICATIONS_CONSTANTS = {
     'commerce.customer-context.communications-protected-release',
     'commerce.customer-context.communications-source-assessment',
     'commerce.customer-context.portal-auth-communication-relay',
+    'communications.core.handoff-relay',
     'communications.core.messaging-adapter',
     'communications.core.request-source',
     'privacy.core.communications-pre-verification-check',
@@ -577,6 +579,12 @@ const REVIEWED_COMMUNICATIONS_CONSTANTS = {
     'privacy.core.requirement.communications-owner-execution-outcome',
   ],
 } satisfies Record<string, readonly string[]>;
+const ChainCallSchema = Schema.fromJsonString(
+  Schema.Struct({
+    jobKey: Schema.String.pipe(Schema.brand('JobKey')),
+    workloadKey: Schema.String.pipe(Schema.brand('WorkloadKey')),
+  }),
+);
 const COMMUNICATIONS_IDENTIFIER = /(?<![\w.-])[\w.-]*[Cc]ommunications?[\w.-]*/gu;
 const BLOCK_COMMENT = /\/\*[\s\S]*?\*\//gu;
 const LINE_COMMENT = /\/\/.*/gu;
@@ -610,6 +618,31 @@ it('pins every Communications constant inside lean Core, the Shell and the gatew
     ]),
   );
   expect(found).toEqual(reviewed);
+});
+
+it('gives every workload key of the Communications owner chain to one job, so one system Principal holds it', () => {
+  // Core refuses a call whose receiver key two system Principals of a Tenant hold, and an enrolment binds by job
+  const chain = Object.entries(REVIEWED_REGISTERED_WORKLOAD_CALLS).flatMap(([caller, calls]) =>
+    caller === 'communications' || caller === 'commerce-customer-context'
+      ? calls.map((call) => Schema.decodeUnknownSync(ChainCallSchema)(call))
+      : [],
+  );
+  const jobsOf = (workloadKey: string) => [
+    ...new Set(chain.filter((call) => String(call.workloadKey) === workloadKey).map(({ jobKey }) => String(jobKey))),
+  ];
+  const handoff = 'communications.core.message-handoff';
+  const source = 'commerce.customer-context.submit-portal-auth-communication-request';
+  /** Each receiver key with the one job whose system Principal holds it. */
+  const holders = [
+    ['commerce.customer-context.communications-source-assessment', handoff],
+    ['commerce.customer-context.communications-protected-release', handoff],
+    ['privacy.core.communications-pre-verification-check', handoff],
+    ['communications.core.request-source', source],
+    ['privacy.core.pre-verification-subject-source', source],
+  ] as const;
+  expect(holders.map(([workloadKey]) => [workloadKey, jobsOf(workloadKey)])).toEqual(
+    holders.map(([workloadKey, jobKey]) => [workloadKey, [jobKey]]),
+  );
 });
 
 it('keeps the Communications identifier scan honest: it finds an added constant and ignores a comment', () => {

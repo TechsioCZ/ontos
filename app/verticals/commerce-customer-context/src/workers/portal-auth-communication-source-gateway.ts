@@ -12,6 +12,7 @@ import {
   GatewayHttpUrlSchema,
   PORTAL_AUTH_COMMUNICATION_RELAY_VARIABLES,
 } from '../portal-auth/communications/relay-configuration.ts';
+import { PORTAL_AUTH_SOURCE_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
 import { PortalAuthCommunicationRequestAlreadySubmitted } from './portal-auth-communication-request-already-submitted.ts';
 import { PortalAuthCommunicationRequestRefused } from './portal-auth-communication-request-refused.ts';
 import type { PortalAuthCommunicationRefusalCode } from './portal-auth-communication-request-refused.ts';
@@ -105,7 +106,12 @@ const makeGateway = (
         audience: COMMUNICATIONS_AUDIENCE,
         legalEntityScope: 'subject',
         requestCorrelation,
-        subject: { _tag: 'RegisteredWorkload', context, declarationKey: SUBMIT_DECLARATION_KEY },
+        subject: {
+          _tag: 'RegisteredWorkload',
+          context,
+          declarationKey: SUBMIT_DECLARATION_KEY,
+          operationRequirementKey: PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST.key,
+        },
       },
       crypto,
     ).pipe(Effect.mapError(unavailable));

@@ -15,6 +15,7 @@ import { ingestProviderObservationAction } from '../../src/actions/ingest-provid
 import { invalidateTemplateRevisionAction } from '../../src/actions/invalidate-template-revision.action.ts';
 import { prepareTemplateRevisionAction } from '../../src/actions/prepare-template-revision.action.ts';
 import { recordOwnerExecutionEvidenceAction } from '../../src/actions/record-owner-execution-evidence.action.ts';
+import { relayMessageHandoffAction } from '../../src/actions/relay-message-handoff.action.ts';
 import { setLanguagePolicyAction } from '../../src/actions/set-language-policy.action.ts';
 import { submitCommunicationRequestAction } from '../../src/actions/submit-communication-request.action.ts';
 import { privacyOwnerCoverageRead } from '../../src/api/privacy-owner-coverage.read.ts';
@@ -49,6 +50,7 @@ describe('Communications module contract', () => {
       'communications.core.invalidate-template-revision',
       'communications.core.prepare-template-revision',
       'communications.core.record-owner-execution-evidence',
+      'communications.core.relay-message-handoff',
       'communications.core.set-language-policy',
       'communications.core.submit-communication-request',
     ]);
@@ -60,6 +62,8 @@ describe('Communications module contract', () => {
       'message-history-list',
       'privacy-owner-coverage',
       'privacy-owner-execution-outcome',
+      // published so a source workload's declared requirement on it can be checked before the call leaves (#1618)
+      'submit-communication-request-action',
       'template-revision-list',
     ]);
     expect(communicationsManifest.publicSurface.operationContracts?.map((contract) => contract.operationKey)).toEqual([
@@ -70,6 +74,7 @@ describe('Communications module contract', () => {
       'messageHistoryList.execute',
       'privacyOwnerCoverage.execute',
       'privacyOwnerExecutionOutcome.execute',
+      'submitCommunicationRequestAction.execute',
       'templateRevisionList.execute',
     ]);
     expect(communicationsRegistration.moduleId).toBe('communications.core');
@@ -171,7 +176,11 @@ describe('Communications module contract', () => {
     });
     // the dispatch consumer declares exactly the Privacy dispatch it receives and the one report it makes, from the
     // take-over worker and from the continuation worker of a later human-recorded confirmation, to the same Action only
-    expect(communicationsManifest.originatorActions).toEqual(['privacy.core.dispatch-privacy-measure']);
+    // the handoff relay (#1618) is the other originator: its Action's delivery is what the pre-handoff step runs in
+    expect(communicationsManifest.originatorActions).toEqual([
+      'communications.core.relay-message-handoff',
+      'privacy.core.dispatch-privacy-measure',
+    ]);
     const outcomeProvider = {
       entrypointKey: 'privacy.core.record-owner-execution-outcome',
       moduleId: 'privacy.core',
@@ -299,6 +308,7 @@ describe('Communications module contract', () => {
       invalidateTemplateRevisionAction,
       prepareTemplateRevisionAction,
       recordOwnerExecutionEvidenceAction,
+      relayMessageHandoffAction,
       setLanguagePolicyAction,
       submitCommunicationRequestAction,
     ];

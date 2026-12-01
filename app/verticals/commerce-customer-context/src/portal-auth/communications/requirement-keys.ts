@@ -1,0 +1,37 @@
+import { registerSystemWorkload } from '@app/core-runtime';
+
+/**
+ * The operation requirements of the Portal Auth source worker (#1618): the manifest declares them, and the gateways name
+ * one on every delegated call, so the Shell issues an assertion only for the provider operation the worker declares. The
+ * condition and evidence names are PROPOSED: no owner has confirmed them, and Core never evaluates them.
+ */
+export const PORTAL_AUTH_SOURCE_WORKER_KEY = 'commerce.customer-context.submit-portal-auth-communication-request';
+
+/**
+ * The system workload the Tenant enrols for the source worker: the Shell runs its bind and submit under that Principal.
+ * Without this declaration no Tenant can create it.
+ */
+export const portalAuthSourceWorkload = registerSystemWorkload({ jobKey: PORTAL_AUTH_SOURCE_WORKER_KEY });
+
+export const PORTAL_AUTH_SOURCE_REQUIREMENTS = {
+  BIND_SUBJECT: {
+    condition: 'commerce.customer-context.condition.portal-auth-pre-verification-subject',
+    evidence: ['commerce.customer-context.evidence.portal-auth.committed-communication-request'],
+    key: 'commerce.customer-context.requirement.portal-auth-bind-pre-verification-subject',
+    provider: {
+      entrypointKey: 'privacy.core.bind-pre-verification-subject',
+      moduleId: 'privacy.core',
+      schemaVersion: '1',
+    },
+  },
+  SUBMIT_REQUEST: {
+    condition: 'commerce.customer-context.condition.portal-auth-committed-communication-request',
+    evidence: ['commerce.customer-context.evidence.portal-auth.committed-communication-request'],
+    key: 'commerce.customer-context.requirement.portal-auth-submit-communication-request',
+    provider: {
+      entrypointKey: 'communications.core.submit-communication-request',
+      moduleId: 'communications.core',
+      schemaVersion: '1',
+    },
+  },
+} as const;
