@@ -225,14 +225,6 @@ const harness = Effect.fnUntraced(function* harness() {
         makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
       ),
     ),
-    Layer.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromUnknown({
-          ONTOS_COMMUNICATIONS_API_BASE_URL: ORIGIN,
-          ONTOS_SHELL_GATEWAY_BASE_URL: SHELL,
-        }),
-      ),
-    ),
   );
 
   /** The webhook program as a route would call it, answering what the route would. */
@@ -244,7 +236,12 @@ const harness = Effect.fnUntraced(function* harness() {
           Effect.provideService(FetchHttpClient.Fetch, transportAt(Math.floor(now.getTime() / 1000))),
         ),
       ),
-      configuredWith(webhookVariables(...routes)),
+      // the deployment of the receiving process: its webhook routes and the two addresses the handover calls
+      configuredWith({
+        ...webhookVariables(...routes),
+        ONTOS_COMMUNICATIONS_API_BASE_URL: ORIGIN,
+        ONTOS_SHELL_GATEWAY_BASE_URL: SHELL,
+      }),
       Effect.result,
       Effect.map(
         Result.match({

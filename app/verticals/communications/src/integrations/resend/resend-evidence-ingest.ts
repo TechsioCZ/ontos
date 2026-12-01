@@ -1,13 +1,12 @@
 import type { ProviderObservationInput } from '@app/communications-contracts/message-handoff';
 import { ActiveApplicationCompositionService } from '@app/core-runtime';
 import { loadActiveApplicationComposition } from '@app/core-runtime/modules/active-application-composition';
-import { issueApiKeyGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
-import { Config, Context, Effect, Layer, Match, Option, Schema } from 'effect';
+import { Context, Effect, Layer, Match, Schema } from 'effect';
 import type { Redacted } from 'effect';
 
 import type { IngestOutcome } from '../../../shared/provider-observation-ingest.ts';
 import { executeIngestProviderObservationWithAuthorization } from '../../api/ingest-provider-observation-action-client.ts';
-import { ACTION_GATEWAY_AUDIENCE } from '../../api/action-gateway.ts';
+import { ownApiCall, OwnApiNotConfigured } from '../own-api-gateway.ts';
 
 /**
  * The adapter's one way to hand evidence to Communications (#1622, #1655): the managed API key of the route's integration
@@ -15,21 +14,6 @@ import { ACTION_GATEWAY_AUDIENCE } from '../../api/action-gateway.ts';
  * principal bound to the `communications.core.messaging-adapter` workload of that Tenant is admitted. Nothing is written
  * any other way, and nothing here can send.
  */
-
-const SHELL_BASE_URL = 'ONTOS_SHELL_GATEWAY_BASE_URL';
-const COMMUNICATIONS_BASE_URL = 'ONTOS_COMMUNICATIONS_API_BASE_URL';
-
-const GatewayHttpUrlSchema = Schema.URLFromString.check(
-  Schema.makeFilter((url) =>
-    (url.protocol === 'http:' || url.protocol === 'https:') &&
-    url.username === '' &&
-    url.password === '' &&
-    url.search === '' &&
-    url.hash === ''
-      ? undefined
-      : 'Gateway URL must be HTTP(S) without credentials, query, or fragment',
-  ),
-);
 
 const notTakenOverFields = {
   /** The closed step that did not complete; whether the owner committed is then unknown to the adapter. */
@@ -80,33 +64,33 @@ const notTakenOver =
   (failure: { readonly _tag: string }): NotTakenOver =>
     new ProviderEvidenceNotTakenOver({ failure: failure._tag, step });
 
-const gatewayUrl = (name: string) => Config.schema(GatewayHttpUrlSchema, name).pipe(Effect.option);
-
 export const ProviderEvidenceIngestLive = Layer.effect(
   ProviderEvidenceIngest,
   Effect.gen(function* makeProviderEvidenceIngest() {
     const compositions = yield* ActiveApplicationCompositionService;
-    const [shellBaseUrl, ownBaseUrl] = yield* Effect.all(
-      [gatewayUrl(SHELL_BASE_URL), gatewayUrl(COMMUNICATIONS_BASE_URL)],
-      { concurrency: 1 },
-    );
     const ingest: ProviderEvidenceIngestService['ingest'] = Effect.fn('ProviderEvidenceIngest.ingest')(
       function* ingestEvidence(observation, { apiKey, idempotencyKey }) {
-        if (Option.isNone(shellBaseUrl) || Option.isNone(ownBaseUrl)) {
-          return yield* new ProviderEvidenceNotTakenOver({ step: 'CONFIGURATION' });
-        }
         const { composition } = yield* loadActiveApplicationComposition(compositions).pipe(
           Effect.mapError(notTakenOver('COMPOSITION')),
         );
-        const issued = yield* issueApiKeyGatewayContext(
-          { audience: ACTION_GATEWAY_AUDIENCE, compositionRevision: composition.revision },
-          { apiKey, baseUrl: shellBaseUrl.value, requestCorrelation: idempotencyKey },
-        ).pipe(Effect.mapError(notTakenOver('ASSERTION')));
+        const own = yield* ownApiCall({
+          apiKey,
+          compositionRevision: composition.revision,
+          requestCorrelation: idempotencyKey,
+        }).pipe(
+          Effect.mapError((failure) =>
+            notTakenOver(Schema.is(OwnApiNotConfigured)(failure) ? 'CONFIGURATION' : 'ASSERTION')(failure),
+          ),
+        );
         return yield* executeIngestProviderObservationWithAuthorization(
           observation,
-          `Bearer ${issued.token}`,
+          own.authorization,
           idempotencyKey,
-          { baseUrl: ownBaseUrl.value, compositionRevision: issued.compositionRevision, idempotencyKey },
+          {
+            baseUrl: own.baseUrl,
+            compositionRevision: own.compositionRevision,
+            idempotencyKey,
+          },
         ).pipe(
           Effect.map(({ outcome }): ProviderEvidenceReceipt => ({ kind: 'INGESTED', outcome })),
           Effect.catch((error) =>

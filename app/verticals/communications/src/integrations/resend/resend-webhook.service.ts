@@ -42,7 +42,7 @@ const encodeObservation = Schema.encodeEffect(Schema.fromJsonString(ProviderObse
  * same invocation; the same event identity with other content is another one, so it reaches the owner and is recorded
  * there as a CONFLICT instead of being swallowed by Core's replay.
  */
-const invocationKeyOf = (observation: ProviderObservationInput) =>
+export const invocationKeyOf = (observation: ProviderObservationInput) =>
   encodeObservation(observation).pipe(
     Effect.orDie,
     Effect.flatMap((content) => deterministicUuid('communications.provider-callback', content)),
