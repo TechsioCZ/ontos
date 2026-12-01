@@ -11,10 +11,8 @@ import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { eligibleMarketTuplesOperation } from '@app/commerce-market-catalog/api/eligible-market-tuples';
 import { resolveCommerceMarketOperation } from '@app/commerce-market-catalog/api/resolve-commerce-market';
-import {
-  CurrentSupportedCurrenciesRequestSchema,
-  currentSupportedCurrenciesOperation,
-} from '@app/pricing-contracts/current-supported-currencies';
+import { CurrentSupportedCurrenciesRequestSchema } from '@app/pricing-contracts/current-supported-currencies';
+import { currentSupportedCurrenciesOperation } from '@app/pricing-contracts/current-supported-currencies/operation';
 import { DateTime, Duration, Effect, Option, Result, Schema } from 'effect';
 
 import {
