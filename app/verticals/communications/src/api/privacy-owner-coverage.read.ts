@@ -95,7 +95,7 @@ export const privacyOwnerCoverageRead = defineRead(
   },
   readPrivacyOwnerCoverage,
   (transaction, scope) =>
-    Effect.succeed({
-      privacy: privacyOwnerCoverageForScope(transaction, scope, productionPrivacyOwnerInputSource(scope).coverage),
-    }),
+    productionPrivacyOwnerInputSource(scope).pipe(
+      Effect.map(({ coverage }) => ({ privacy: privacyOwnerCoverageForScope(transaction, scope, coverage) })),
+    ),
 );

@@ -591,7 +591,7 @@ Proof, with fictional secrets and signed test payloads (none of it is evidence o
 `tests/unit/resend-webhook.test.ts`, `tests/integration/provider-callback-handoff.test.ts` and
 `handoff-provider-suppression.test.ts`.
 
-## External copies (#1670)
+## External copies and provider changes (#1670, #1671)
 
 The Privacy owner coverage Read derives the external copies from stored attempts, their pre-call
 bindings and observations. Nothing is stored for it, and no address, content, link or document byte is
@@ -616,6 +616,17 @@ returned.
   never `NO_DATA`. It stays partial while an effect is `POSSIBLE` or a holder is unresolved.
 - Its retention business start is the attempt's `prepared_at`. A callback, switch or lookup does not
   move it.
+
+A change of provider, account, credential or sender configuration rewrites none of this:
+
+- The same account and environment is the same holder through a rotation or another
+  `configurationRef`. Another account is another holder, and the former one stays listed.
+- The only configuration read is which account the Tenant's sender uses now, to mark holders
+  `CURRENT_TRANSPORT` or `PRIOR_PROVIDER`. Without a usable sender every holder is
+  `HISTORICAL_TRANSPORT`. The API process needs the same sender variables as the worker for this.
+- A former account that can no longer be reached leaves its work open. Nothing is sent through it, no
+  old credential is kept, and its webhook route stays listed so a late callback still verifies.
+- Configuration changes start no send, retry or deletion.
 
 ## What the demo dispatcher keeps to itself (#1615)
 

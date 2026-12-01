@@ -5,9 +5,11 @@ import { describe, expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
-import { messageIntents } from '../../src/database/schema.ts';
+import { deliveryAttemptBindings, messageIntents, COMMUNICATIONS_TABLES } from '../../src/database/schema.ts';
 import type { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
 import { processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
+import { currentResendProviderKeyOf } from '../../src/integrations/resend/resend-submission.service.ts';
+import { privacyOwnerCoverageForScope } from '../../src/services/privacy-owner-coverage.service.ts';
 import type { PrivacyOwnerCoverageOptions } from '../../src/services/privacy-owner-coverage.service.ts';
 import { assetRef, LINK_CANARY } from '../support/document-owner-double.ts';
 import { documentWorld } from '../support/document-world.spec.ts';
@@ -16,7 +18,7 @@ import type { World } from '../support/history-world.ts';
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
-import { coverageOf, subject } from '../support/privacy-coverage-world.ts';
+import { coverageOf, operationalScope, subject } from '../support/privacy-coverage-world.ts';
 import { attemptsOf } from '../support/recovery-world.ts';
 import { providerAnswering, resendAdapter, senderOf, variablesOf } from '../support/resend-adapter-world.ts';
 import type { ProviderSide } from '../support/resend-adapter-world.ts';
@@ -24,13 +26,14 @@ import { step22Double } from '../support/step22-observation-double.ts';
 import { ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
 
 /**
- * [#1670] The external copies of one subject, read by the owner coverage from the stored attempts, their bindings and
+ * [#1670, #1671] The external copies of one subject, read by the owner coverage from the stored attempts, their bindings and
  * observations on native PostgreSQL. The submissions go through the real step and, where a binding matters, the REAL
  * Messaging Adapter over a TEST DOUBLE of the provider's HTTP side. Every sender, credential, processing relationship and
  * backup evaluation is FICTIONAL; nothing here is evidence of Resend or of what a provider keeps.
  */
 
 const ACCOUNT_X = 'resend:account-x:production';
+const ACCOUNT_Y = 'resend:account-y:production';
 const COPY_SCOPE = 'communications.provider-copy-working-copy-protection';
 
 const setup = () => makeRuntimeDatabase().pipe(Effect.flatMap((database) => intakeWorld(database)));
@@ -94,6 +97,13 @@ const submitted = Effect.fn('ExternalCopiesTest.submitted')(function* submit(pro
   const attempt = yield* onlyAttempt(world, intentId);
   return { adapter, attempt, intentId, world };
 });
+
+const rowsOf = (world: World) =>
+  world.database.inTenant(world.tenantId, (transaction) =>
+    Effect.all(COMMUNICATIONS_TABLES.map((table) => transaction.select().from(table))).pipe(
+      Effect.map((tables) => Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(tables)),
+    ),
+  );
 
 const text = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -262,6 +272,94 @@ describe('a linked document stays apart from its Media Asset (#1670 AC-D4, LINK 
         },
       ]);
       expect(['asset-1', LINK_CANARY].filter((value) => text(answer.externalCopies).includes(value))).toStrictEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('a provider change keeps the former account and what was owed there (#1671)', () => {
+  it.live('A to B: A keeps its possible copy and binding, B is current only for its own, nothing is sent again', () =>
+    Effect.gen(function* switched() {
+      const { adapter: former, attempt, intentId, world } = yield* submitted(lostConnection);
+      const bindings = () =>
+        world.read((tx) =>
+          tx.select().from(deliveryAttemptBindings).where(eq(deliveryAttemptBindings.intentId, intentId)),
+        );
+      const starts = () =>
+        world.database.inTenant(world.tenantId, (transaction) =>
+          privacyOwnerCoverageForScope(transaction, operationalScope(world.tenantId)).businessStarts(),
+        );
+      const boundBefore = yield* bindings();
+      const startsBefore = yield* starts();
+
+      const variablesY = variablesOf(
+        senderOf(world.tenantId, { accountRef: 'account-y', apiKey: 're_fictional_y', configurationRef: 'sender-y-1' }),
+      );
+      const current = resendAdapter(providerAnswering(200, { id: 'provider-message-2' }));
+      const later = yield* decideOne(world, 'customer-1', 'occurrence-after-switch');
+      yield* stepOver(world, current.deployed(variablesY), later.intentId);
+      // the unanswered attempt is not asked again, neither of the old account nor of the new one
+      yield* stepOver(world, current.deployed(variablesY), intentId).pipe(Effect.exit);
+      expect([former.requests.length, current.requests.length]).toStrictEqual([1, 1]);
+      expect(yield* bindings()).toStrictEqual(boundBefore);
+
+      const currentKey = yield* currentResendProviderKeyOf(world.tenantId, variablesY);
+      const rows = yield* rowsOf(world);
+      const answer = yield* answerOf(world, {
+        ...evaluated,
+        currentTransportProviderKey: Option.getOrThrow(currentKey),
+      });
+      expect(
+        answer.externalCopies.map(({ disclosures, holderRef, relationship }) => [
+          holderRef,
+          relationship,
+          (disclosures ?? []).map(({ certainty }) => certainty),
+        ]),
+      ).toStrictEqual([
+        [`step-22-provider:${ACCOUNT_X}`, 'PRIOR_PROVIDER', ['POSSIBLE']],
+        [`step-22-provider:${ACCOUNT_Y}`, 'CURRENT_TRANSPORT', ['ACCEPTED']],
+      ]);
+      // the former account cannot be reached any more: still open, never completed or absent
+      expect(copyPart(answer)).toMatchObject({ reason: 'EXTERNAL_PROVIDER_EFFECT_UNKNOWN', status: 'PARTIAL' });
+      expect(copyPart(answer).found).toContain(disclosureRef(attempt.attemptId));
+      expect(answer.ownerMutationBoundary).toBe('NO_AUTOMATIC_OR_DESTRUCTIVE_OWNER_OPERATION');
+      expect(yield* rowsOf(world)).toBe(rows);
+      // the retention start of the former copy is the original handoff and does not move with the switch
+      const startsAfter = yield* starts();
+      for (const start of startsBefore) {
+        expect(startsAfter).toContainEqual(start);
+      }
+      expect(startsAfter.filter(({ contentRef }) => contentRef === disclosureRef(attempt.attemptId))).toStrictEqual([
+        {
+          category: 'PROVIDER_COPY_WORKING_COPY_PROTECTION',
+          contentRef: disclosureRef(attempt.attemptId),
+          startAt: DateTime.makeUnsafe(attempt.preparedAt),
+        },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('another credential or sender configuration of the same account is the same holder', () =>
+    Effect.gen(function* rotated() {
+      const { world } = yield* submitted(providerAnswering(200, { id: 'provider-message-1' }));
+      const rotatedVariables = variablesOf(
+        senderOf(world.tenantId, { apiKey: 're_fictional_rotated', configurationRef: 'sender-x-2' }),
+      );
+      const rotatedAdapter = resendAdapter(providerAnswering(200, { id: 'provider-message-2' }));
+      const later = yield* decideOne(world, 'customer-1', 'occurrence-after-rotation');
+      yield* stepOver(world, rotatedAdapter.deployed(rotatedVariables), later.intentId);
+
+      const currentKey = yield* currentResendProviderKeyOf(world.tenantId, rotatedVariables);
+      const answer = yield* answerOf(world, {
+        ...evaluated,
+        currentTransportProviderKey: Option.getOrThrow(currentKey),
+      });
+      expect(answer.externalCopies).toMatchObject([
+        {
+          disclosures: [{ configurationRef: 'sender-x-1' }, { configurationRef: 'sender-x-2' }],
+          holderRef: `step-22-provider:${ACCOUNT_X}`,
+          relationship: 'CURRENT_TRANSPORT',
+        },
+      ]);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
