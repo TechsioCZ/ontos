@@ -30,8 +30,7 @@ const KEY_INFO = 'commerce.customer-context/counterparty-invitation/proof-seal/v
 /** A local cipher call that does not answer in time is an unavailable sealer, never a hang of the transaction. */
 const CIPHER_TIMEOUT = '5 seconds';
 
-// oxlint-disable-next-line effect-native/no-nullable-schema-field -- A Counterparty-wide invitation has no Storefront, and the position stays so that no other value can take its place.
-const AssociatedDataSchema = Schema.fromJsonString(Schema.Array(Schema.NullOr(Schema.String)));
+const AssociatedDataSchema = Schema.fromJsonString(Schema.Array(Schema.String));
 const encodeAssociatedData = Schema.encodeEffect(AssociatedDataSchema);
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
@@ -58,7 +57,8 @@ const associatedDataOf = (binding: CounterpartyInvitationProofSealBinding) =>
         binding.tenantId.toLowerCase(),
         binding.legalEntityId.toLowerCase(),
         binding.counterpartyResourceId,
-        binding.storefrontResourceId,
+        // a Counterparty-wide invitation has no Storefront; a Storefront identifier is never empty
+        binding.storefrontResourceId ?? '',
         binding.invitationId.toLowerCase(),
         binding.proofReference,
         binding.issueActionInvocationId.toLowerCase(),

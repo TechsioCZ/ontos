@@ -41,8 +41,10 @@ const proofVersion = 'commerce-invitation-proof.v1' as const;
 const invitationExpiredReason = 'The invitation has expired';
 const invitationClaimProofInvalidReason = 'The invitation claim proof is invalid';
 const accessManagementPermission = 'counterparty.access.manage' as const;
+// Core checks a routine row against its decoded type, so no codec can turn SQL NULL into anything else here.
 // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL routine result codecs intentionally preserve SQL NULL at the owner boundary.
-const nullableText = Schema.NullOr(Schema.String);
+const sqlNullable = <Column extends Schema.Top>(column: Column) => Schema.NullOr(column);
+const nullableText = sqlNullable(Schema.String);
 const timestamp = Schema.Union([Schema.Date, Schema.String]);
 type ClaimVerificationInput = Parameters<CounterpartyInvitationClaimAuthorityService['verifyAndConsume']>[0];
 type ClaimRedemptionInput = Parameters<CounterpartyInvitationClaimRedemptionService['redeem']>[0];
@@ -104,8 +106,8 @@ const registerProofRoutine = defineScopedRoutine({
 });
 
 const DeliveryStageRowSchema = Schema.Struct({
-  // oxlint-disable-next-line effect-native/no-nullable-schema-field -- PostgreSQL returns SQL NULL when nothing was staged.
-  issued_at: Schema.NullOr(timestamp),
+  /** SQL NULL when nothing was staged. */
+  issued_at: sqlNullable(timestamp),
   operation_outcome: Schema.Literals(['INVALID', 'STAGED', 'REPLAYED']),
   proof_reference: nullableText,
 });
@@ -128,11 +130,11 @@ const stageDeliveryRoutine = defineScopedRoutine({
   schema: 'commerce_customer_context',
 });
 
-/* oxlint-disable effect-native/no-nullable-schema-field -- The routine projects SQL NULL for every fact of a proof it does not find releasable, and none of them may be presented then. */
+/** Every fact is SQL NULL for a proof the routine does not find releasable: none of them may be presented then. */
 const ReleaseRowSchema = Schema.Struct({
-  delivery_method: Schema.NullOr(CounterpartyAccessInvitationDeliveryMethodSchema),
+  delivery_method: sqlNullable(CounterpartyAccessInvitationDeliveryMethodSchema),
   delivery_reference: nullableText,
-  expires_at: Schema.NullOr(timestamp),
+  expires_at: sqlNullable(timestamp),
   inviter_principal_id: nullableText,
   sealed_delivery_material: nullableText,
   verdict: Schema.Literals([
@@ -145,7 +147,6 @@ const ReleaseRowSchema = Schema.Struct({
     'UNCONFIRMED',
   ]),
 });
-/* oxlint-enable effect-native/no-nullable-schema-field */
 
 /** The owner's read-only judgement of one exact, committed invitation proof (#1662). It writes and locks nothing. */
 const readProofReleaseRoutine = defineScopedRoutine({
@@ -297,7 +298,7 @@ type ReleaseRow = typeof ReleaseRowSchema.Type;
 type ProofReleaseRow =
   | { readonly verdict: Exclude<ReleaseRow['verdict'], 'RELEASABLE'> }
   | {
-      readonly deliveryMethod: NonNullable<ReleaseRow['delivery_method']>;
+      readonly deliveryMethod: typeof CounterpartyAccessInvitationDeliveryMethodSchema.Type;
       readonly deliveryReference: string;
       readonly expiresAt: AccessInstant;
       readonly inviterPrincipalId: string;
@@ -511,9 +512,9 @@ const validateRegistration = Effect.fn('InvitationClaimAuthorityPersistence.vali
 
 /** When the sealed proof was stored. Anything else than a staged row rolls the issuing transaction back. */
 const stagedAt = (staged: DeliveryStageRow | undefined) =>
-  staged !== undefined && staged.operation_outcome !== 'INVALID' && staged.issued_at !== null
-    ? Effect.succeed(instant(staged.issued_at))
-    : Effect.fail(unavailable());
+  staged === undefined || staged.operation_outcome === 'INVALID' || staged.issued_at === null
+    ? Effect.fail(unavailable())
+    : Effect.succeed(instant(staged.issued_at));
 
 const validateConsumption = Effect.fn('InvitationClaimAuthorityPersistence.validateConsumption')(
   function* validateInvitationProofConsumption(row: ConsumptionRow | undefined): Effect.fn.Return<
