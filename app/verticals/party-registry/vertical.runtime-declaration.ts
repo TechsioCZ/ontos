@@ -78,6 +78,8 @@ import { PartyRelationshipDetailApi } from './shared/apis/party-relationship-det
 import { PartySourceEffectReceiptApi } from './shared/apis/party-source-effect-receipt.ts';
 import { partySourceEffectReceiptRead } from './src/api/party-source-effect-receipt.read.ts';
 import { PersonEngagementProfileApi } from './shared/apis/person-engagement-profile.ts';
+import { PersonPartyEvidenceApi } from './shared/apis/person-party-evidence.ts';
+import { personPartyEvidenceRead } from './src/api/person-party-evidence.read.ts';
 import { PrivacyMeasureExecutionApi } from './shared/apis/privacy-measure-execution.ts';
 import { requestSearchRebuildAction } from './src/actions/request-search-rebuild.action.ts';
 import { resolveDuplicateCandidateCreateAction } from './src/actions/resolve-duplicate-candidate-create.action.ts';
@@ -201,6 +203,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       'party-relationship-detail': PartyRelationshipDetailApi,
       'party-source-effect-receipt': PartySourceEffectReceiptApi,
       'person-engagement-profile': PersonEngagementProfileApi,
+      'person-party-evidence': PersonPartyEvidenceApi,
       'privacy-measure-execution': PrivacyMeasureExecutionApi,
       'source-counterparty-admission': SourceCounterpartyAdmissionApi,
       'source-party-search': SourcePartySearchApi,
@@ -289,6 +292,11 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         apiKey: 'party-source-effect-receipt',
         operationKey: 'partySourceEffectReceipt.execute',
         registration: partySourceEffectReceiptRead,
+      },
+      {
+        apiKey: 'person-party-evidence',
+        operationKey: 'personPartyEvidence.execute',
+        registration: personPartyEvidenceRead,
       },
       {
         apiKey: 'source-counterparty-admission',
@@ -652,6 +660,7 @@ export const partyRegistryRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     partyContactPointDetailRead,
     partyDetailRead,
     partySourceEffectReceiptRead,
+    personPartyEvidenceRead,
     sourceCounterpartyAdmissionRead,
     sourcePartySearchRead,
     sourcePersonAdmissionRead,

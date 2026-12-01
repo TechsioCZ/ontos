@@ -33,6 +33,7 @@ import { organizationBusinessNameExportReadApiLive } from './organization-busine
 import { organizationIcoFactsReadApiLive } from './organization-ico-facts-read-server.ts';
 import { organizationRecordFactsReadApiLive } from './organization-record-facts-read-server.ts';
 import { partySourceEffectReceiptReadApiLive } from './party-source-effect-receipt-read-server.ts';
+import { personPartyEvidenceReadApiLive } from './person-party-evidence-read-server.ts';
 import { privacyMeasureExecutionReadApiLive } from './privacy-measure-execution-read-server.ts';
 import { sourceCounterpartyAdmissionReadApiLive } from './source-counterparty-admission-read-server.ts';
 import { sourcePartySearchReadApiLive } from './source-party-search-read-server.ts';
@@ -184,6 +185,7 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
     partyRelationshipDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     partySourceEffectReceiptReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     personEngagementProfileReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    personPartyEvidenceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     privacyMeasureExecutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceCounterpartyAdmissionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourcePartySearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

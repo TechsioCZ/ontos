@@ -35,6 +35,7 @@ export const partyRegistryRegistration = defineVerticalRuntimeRegistration({
       'party-relationship-detail': () => import('./src/api/party-relationship-detail-client.ts'),
       'party-source-effect-receipt': () => import('./src/api/party-source-effect-receipt-client.ts'),
       'person-engagement-profile': () => import('./src/api/person-engagement-profile-client.ts'),
+      'person-party-evidence': () => import('./src/api/person-party-evidence-client.ts'),
       'privacy-measure-execution': () => import('./src/api/privacy-measure-execution-client.ts'),
       'source-counterparty-admission': () => import('./src/api/source-counterparty-admission-client.ts'),
       'source-party-search': () => import('./src/api/source-party-search-client.ts'),
