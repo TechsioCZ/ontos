@@ -410,6 +410,23 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search persistence', 
       const legalEntityScope = yield* partyRequestScope(issuer, principalId, tenantId, legalEntityId);
       const counterpartyHits = yield* counterpartySearch(legalEntityId, legalEntityScope);
       expect(counterpartyHits.map(({ ref }) => ref.resourceId)).toEqual([counterpartyId]);
+      // ReadRuntime has already queried and installed scope before its handler calls Search.
+      // Effect SQL nests that call with a savepoint on the request role's current connection.
+      const transactionSettings = queryEffect(
+        partyRequest,
+        `select current_setting('transaction_isolation') as isolation_level,
+                current_setting('transaction_read_only') as read_only,
+                pg_current_xact_id()::text as transaction_id`,
+      );
+      const nestedCounterpartyHits = yield* partyRequest.withTransaction(
+        Effect.gen(function* searchWithinRequestTransaction() {
+          const before = yield* transactionSettings;
+          const hits = yield* counterpartySearch(legalEntityId, legalEntityScope);
+          expect(yield* transactionSettings).toEqual(before);
+          return hits;
+        }),
+      );
+      expect(nestedCounterpartyHits).toEqual(counterpartyHits);
       // Tenant-wide grants may narrow to either entity. Entity grants cannot widen to another.
       expect((yield* counterpartySearch(legalEntityId, scope)).map(({ ref }) => ref.resourceId)).toEqual([
         counterpartyId,

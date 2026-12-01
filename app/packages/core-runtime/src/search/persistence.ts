@@ -1430,7 +1430,12 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
       authorization?: CoreSearchAuthorization,
       matchingAt?: number,
     ) {
-      yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(unavailable));
+      // Legacy Search runs inside an admitted ReadRuntime transaction. Its single authorized
+      // SELECT inherits that transaction; SET TRANSACTION cannot change isolation in a savepoint.
+      // Registered projections also read generation fences, so they still need one stable snapshot.
+      if (input.projection !== undefined) {
+        yield* transaction.setTransaction(coreSearchReadTransaction).pipe(Effect.mapError(unavailable));
+      }
       const relation = yield* prepareQueryRelation(
         transaction,
         input,
