@@ -364,28 +364,26 @@ const untilPastWindowOf = (preparedAt: Date | undefined, now: DateTime.Utc) =>
 
 describe('duplicate, reordered and conflicting observations through the public Action (#1654)', () => {
   it.live(
-    '[AC5] a reconciliation recorded AFTER a conflict is settled by the owner worker from stored facts; every fact stays',
+    '[AC5] a reconciliation recorded AFTER a conflict that decides the disputed fact is settled by the owner worker from stored facts; every fact stays',
     () =>
       Effect.gen(function* settledThroughThePublicPath() {
         const { attemptId, handoff, intentId, requestId, target, world } = yield* submitted(answers.timeout);
         const adapter = yield* boundary(world);
         const next = handoffDouble(answers.accepted);
         const payload = { attemptId, intentId };
-        const first = step22Double.nonAcceptanceProven(target, { key: 'recon-1', observedAt: at(10) });
+        const first = step22Double.acceptanceProven(target, { key: 'recon-1', observedAt: at(10) });
         expect(yield* adapter.issue(first)).toEqual({ outcome: 'RECORDED' });
         expect(
-          yield* adapter.issue(step22Double.nonAcceptanceProven(target, { key: 'recon-1', observedAt: at(11) })),
+          yield* adapter.issue(step22Double.acceptanceProven(target, { key: 'recon-1', observedAt: at(11) })),
         ).toEqual({ outcome: 'CONFLICT' });
         // the only reconciliation was recorded BEFORE the conflict: it settles nothing and the guard stays
         yield* deliver(world, payload, next);
         expect(yield* resolutionsOf(world, intentId)).toEqual([]);
-        expect(next.calls).toEqual([]);
         expect((yield* intentHistoryOf(world, requestId)).history.summary.needsReconciliation).toBe(true);
         // an event of the provider is no reconciliation and settles nothing either
         yield* adapter.issue(step22Double.delivered(target, { key: 'event-1', observedAt: at(12) }));
         yield* deliver(world, payload, next);
         expect(yield* resolutionsOf(world, intentId)).toEqual([]);
-        expect(next.calls).toEqual([]);
         // the qualified reconciliation that follows settles the exact conflict, by one appended resolution
         expect(
           yield* adapter.issue(step22Double.acceptanceProven(target, { key: 'recon-2', observedAt: at(13) })),
@@ -399,11 +397,37 @@ describe('duplicate, reordered and conflicting observations through the public A
         ]);
         expect(yield* conflictsOf(world, intentId)).toHaveLength(1);
         expect(yield* observationsOf(world, intentId)).toHaveLength(3);
-        // settling the conflict is no send authority: the evidence still contradicts itself and nothing is sent
+        // settling the conflict is no send authority
         expect(next.calls).toEqual([]);
         expect(handoff.calls).toHaveLength(1);
         const { summary } = (yield* intentHistoryOf(world, requestId)).history;
-        expect(summary).toMatchObject({ contradictory: true, needsReconciliation: false, status: 'INDETERMINATE' });
+        expect(summary).toMatchObject({ needsReconciliation: false, status: 'DELIVERED' });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '[AC5] a later reconciliation that does not decide the disputed fact leaves the conflict unresolved and blocking',
+    () =>
+      Effect.gen(function* notDecided() {
+        for (const disputedFact of ['delivery', 'non-acceptance'] as const) {
+          const { attemptId, intentId, requestId, target, world } = yield* submitted(answers.timeout);
+          const adapter = yield* boundary(world);
+          const next = handoffDouble(answers.accepted);
+          const disputed = (minutes: number) =>
+            disputedFact === 'delivery'
+              ? step22Double.delivered(target, { key: 'event-1', observedAt: at(minutes) })
+              : step22Double.nonAcceptanceProven(target, { key: 'recon-1', observedAt: at(minutes) });
+          expect(yield* adapter.issue(disputed(10))).toEqual({ outcome: 'RECORDED' });
+          expect(yield* adapter.issue(disputed(11))).toEqual({ outcome: 'CONFLICT' });
+          // an acceptance proves neither a delivery nor that nothing was accepted
+          expect(
+            yield* adapter.issue(step22Double.acceptanceProven(target, { key: 'recon-2', observedAt: at(12) })),
+          ).toEqual({ outcome: 'RECORDED' });
+          yield* deliver(world, { attemptId, intentId }, next);
+          expect(yield* resolutionsOf(world, intentId)).toEqual([]);
+          expect(next.calls).toEqual([]);
+          expect((yield* intentHistoryOf(world, requestId)).history.summary.needsReconciliation).toBe(true);
+        }
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 

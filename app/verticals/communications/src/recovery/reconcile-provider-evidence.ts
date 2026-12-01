@@ -1,9 +1,10 @@
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { evidencesPresence } from '../domain/history/delivery-result.ts';
 import type { ProviderObservationInput } from '../domain/history/provider-observation.ts';
+import { settlingObservationOf } from '../domain/recovery/conflict-settlement.ts';
 import { CONFLICT_RESOLUTION_REASON_CODE } from '../domain/recovery/vocabulary.ts';
 import { PREPARE_MESSAGE_HANDOFF_LEASE_MS } from '../handoff/handoff-lease.ts';
 import { processIntentHandoff, storeUnavailable } from '../handoff/process-intent-handoff.ts';
@@ -26,8 +27,8 @@ import {
  * - a proven ACCEPTANCE ends the doubt the other way: it is recorded, and the next evaluation never repeats the send;
  * - a proven NON-acceptance lets the SAME intent continue, but only through the next evaluation of the pre-handoff step, which
  *   asks every Current gate again and needs an approved recovery rule: this flow never begins an attempt;
- * - a conflict of provider evidence is settled by a RESOLUTION fact appended when a reconciliation of the same attempt was
- *   recorded after it, never by removing the conflict;
+ * - a conflict of provider evidence is settled by a RESOLUTION fact appended when a later reconciliation of the same attempt
+ *   decides the disputed fact (`conflict-settlement.ts`), never by removing the conflict; otherwise it stays unresolved;
  * - an attempt that was begun and never answered (a crash between the call and its evidence) is closed as an unanswered
  *   INDETERMINATE once a reconciliation proved non-acceptance, so it can be the basis of a retry; it is never closed otherwise,
  *   and NEVER while its provider call may still be running (see `callLeaseMs`): such an attempt stays PREPARED and the outcome
@@ -70,9 +71,8 @@ const CloseAnswerSchema = Schema.Struct({
 const sumOf = (counts: readonly number[]) => counts.reduce((total, count) => total + count, 0);
 
 /**
- * Appends a resolution for every unresolved conflict whose attempt has a stored reconciliation. The latest one of the attempt is
- * offered as the basis; `worker_resolve_observation_conflict` alone decides that it was recorded at or after the conflict, so
- * an older reconciliation, a provider event or another attempt settles nothing.
+ * Appends a resolution for every unresolved conflict a stored reconciliation decides (`settlingObservationOf`). That one is
+ * offered as the basis, and `worker_resolve_observation_conflict` refuses one recorded before the conflict.
  */
 const settleConflicts = Effect.fn('Communications.settleConflicts')(function* settle(
   invoker: ScopedRoutineInvoker,
@@ -82,14 +82,12 @@ const settleConflicts = Effect.fn('Communications.settleConflicts')(function* se
   const settled = yield* Effect.forEach(
     facts.conflicts.filter(({ resolvedAt }) => resolvedAt === undefined),
     (conflict) => {
-      // the observations are read in this owner's own recorded order
-      const basis = facts.observations.findLast(
-        (observation) => observation.attemptId === conflict.attemptId && observation.basis === 'RECONCILIATION',
-      );
-      return basis === undefined
+      // the routine returns the observations in this owner's own recorded order
+      const basis = settlingObservationOf(facts, conflict);
+      return Option.isNone(basis)
         ? Effect.succeed(0)
         : resolveObservationConflict(invoker, {
-            basisObservationId: basis.observationId,
+            basisObservationId: basis.value.observationId,
             conflictId: conflict.conflictId,
             intentId,
             reasonCode: CONFLICT_RESOLUTION_REASON_CODE,

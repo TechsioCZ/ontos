@@ -63,10 +63,15 @@ boundary needs approval), so no Resend evidence reaches Communications yet. Obta
 a submission: the send endpoint is not used to look anything up, and reconciliation has no Messaging
 Adapter in its requirements.
 
-Communications records what is evidenced, settles an observation conflict only with a reconciliation of
-the same attempt recorded after it, and lets the same intent continue only after a proven non-acceptance,
-an approved recovery rule and every Current gate. Resend cannot prove non-acceptance, so with this
-provider an unknown outcome ends only with positive evidence or stays unknown.
+Communications records what is evidenced and lets the same intent continue only after a proven
+non-acceptance, an approved recovery rule and every Current gate. An observation conflict is settled only
+by a reconciliation of the same attempt, recorded after it and not disputed itself, that proves the
+disputed acceptance or non-acceptance, and only while the attempt's evidence does not contradict itself.
+Any other conflict stays unresolved and keeps blocking: no reconciliation can prove a delivery or a bounce.
+
+Resend cannot prove non-acceptance, so with this provider an unknown outcome ends only with positive
+evidence or stays unknown. Its planned webhook mapping records provider events only, never a
+reconciliation, so **no conflict of Resend evidence is ever settled**.
 
 ## The unresolved outcome
 
