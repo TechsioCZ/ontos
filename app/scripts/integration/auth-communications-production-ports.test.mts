@@ -41,6 +41,7 @@ export const findSuppliedOwnerPorts = (source: string): readonly string[] =>
 
 const appRoot = path.resolve(import.meta.dirname, '../..');
 const familyFiles = [
+  'scripts/integration/auth-communications-adapter.test.mts',
   'scripts/integration/auth-communications-contract.test.mts',
   'scripts/integration/auth-communications-otp.test.mts',
   'scripts/integration/auth-communications-password-reset.test.mts',

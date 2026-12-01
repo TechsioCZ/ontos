@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { inArray, like } from 'drizzle-orm';
+import { eq, inArray, like } from 'drizzle-orm';
 import { DateTime, Effect, Option, Redacted } from 'effect';
 import { TestClock } from 'effect/testing';
 import { assert, describe, expect, it } from 'effect-rstest';
 
-import { verification } from '@app/commerce-customer-context/testing/portal-auth-communications';
+import { user, verification } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import {
   FICTIONAL_COPY,
   authWorld,
@@ -110,6 +110,19 @@ describe('One-time code e-mail: real Auth source -> public Action -> durable dec
           template: { language: 'cs', mode: 'B', revisionNumber: 1 },
         });
       }).pipe(Effect.scoped, Effect.provide(worldServices)),
+  );
+
+  it.live('[AUTH-COM-04 #1678] the ORIGINAL address is bound: a later address change does not redirect the code', () =>
+    Effect.gen(function* originalBinding() {
+      const { challenge, realm, world } = yield* setup();
+      yield* sendCode(world, realm, challenge.headers);
+      yield* realm.realm.database.executor
+        .update(user)
+        .set({ email: `moved-${realm.email}` })
+        .where(eq(user.email, realm.email));
+      expect((yield* step(world, world.messageHandoff, yield* onlyIntent(world))).kind).toBe('HANDED_OFF');
+      expect(world.mailbox.map(({ to }) => Redacted.value(to))).toEqual([realm.email]);
+    }).pipe(Effect.scoped, Effect.provide(worldServices)),
   );
 
   it.live(
