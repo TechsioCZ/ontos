@@ -1,0 +1,2184 @@
+{
+  "version": "1",
+  "description": "Fictional example exchanges of the Commerce Storefront API, one set per published route. Identifiers, names and addresses are invented. Authorization (the storefront access token) and Ontos-Customer-Session are secrets and are left out of every request.",
+  "token": {
+    "method": "POST",
+    "path": "/shell-super-app-api/auth/oauth2/token",
+    "form": {
+      "grant_type": "client_credentials",
+      "legal_entity_id": "55555555-5555-4555-8555-555555555555"
+    },
+    "response": {
+      "access_token": "<access token>",
+      "expires_in": 300,
+      "token_type": "Bearer"
+    }
+  },
+  "routes": {
+    "context.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/context",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "channel": "B2C",
+              "choices": [
+                {
+                  "channel": "B2C",
+                  "marketId": "33333333-3333-4333-8333-333333333333",
+                  "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
+                }
+              ],
+              "market": {
+                "marketId": "33333333-3333-4333-8333-333333333333",
+                "selectionSource": "SOLE_ELIGIBLE",
+                "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
+              },
+              "status": "RESOLVED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/context",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "33333333-3333-4333-8333-333333333333",
+              "sellingLegalEntityId": "55555555-5555-4555-8555-555555555555"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "_tag": "StorefrontIneligibleProblem",
+              "detail": "Pro zvolený výběr trh není dostupný.",
+              "status": 422,
+              "title": "market unavailable for selection",
+              "type": "https://ontos.dev/problems/commerce-storefront/market-unavailable-for-selection",
+              "code": "MARKET_UNAVAILABLE_FOR_SELECTION",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.market.notAllowed",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "products.list": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/products",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "limit": "24",
+              "locale": "cs-CZ"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "channel": "B2C",
+              "items": [
+                {
+                  "locale": "cs-CZ",
+                  "name": "Ukázkový produkt",
+                  "notices": [],
+                  "productId": "11111111-1111-4111-8111-111111111111"
+                }
+              ],
+              "listing": "NOT_EXHAUSTIVE",
+              "nextCursor": "example-opaque-cursor",
+              "visibilityContext": "PUBLIC"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/products",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "locale": "cs-CZ"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Nabídku teď nelze ověřit. Zkuste to prosím později.",
+              "status": 503,
+              "title": "assortment verification unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/assortment-verification-unavailable",
+              "retryable": true,
+              "code": "ASSORTMENT_VERIFICATION_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.assortment.verificationUnavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "products.detail": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "locale": "sk-SK"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "channel": "B2C",
+              "locale": "sk-SK",
+              "notices": [
+                {
+                  "code": "PRODUCT_TRANSLATION_MISSING",
+                  "component": "translation",
+                  "messageKey": "storefront.product.translationMissing",
+                  "retryable": false,
+                  "severity": "info"
+                }
+              ],
+              "productId": "11111111-1111-4111-8111-111111111111",
+              "variants": [
+                {
+                  "variantId": "22222222-2222-4222-8222-222222222222"
+                }
+              ],
+              "visibilityContext": "PUBLIC"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/products/11111111-1111-4111-8111-111111111111",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "locale": "cs-CZ"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Produkt není dostupný.",
+              "status": 404,
+              "title": "product not found or visible",
+              "type": "https://ontos.dev/problems/commerce-storefront/product-not-found-or-visible",
+              "code": "PRODUCT_NOT_FOUND_OR_VISIBLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.product.notFoundOrVisible",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "me.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/me",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "retailProfiles": [
+                {
+                  "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                  "state": "ACTIVE"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/me",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "counterparties": [
+                {
+                  "counterpartyId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                  "permissions": [
+                    "counterparty.profile.read",
+                    "counterparty.address_book.use"
+                  ],
+                  "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                  "state": "ACTIVE"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/me",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "_tag": "StorefrontConflictProblem",
+              "detail": "Údaje profilu je potřeba ověřit, než bude možné pokračovat.",
+              "status": 409,
+              "title": "profile reconciliation required",
+              "type": "https://ontos.dev/problems/commerce-storefront/profile-reconciliation-required",
+              "code": "PROFILE_RECONCILIATION_REQUIRED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.profile.reconciliationRequired",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-profile.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "completeness": "FULL",
+              "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              "revision": 1,
+              "state": "ACTIVE",
+              "unavailableSections": []
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "K požadovaným údajům nemáte oprávnění.",
+              "status": 403,
+              "title": "profile access denied",
+              "type": "https://ontos.dev/problems/commerce-storefront/profile-access-denied",
+              "code": "PROFILE_ACCESS_DENIED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.profile.accessDenied",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-profile.address.list": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "addresses": [
+                {
+                  "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                  "label": "Example office",
+                  "postalAddress": {
+                    "addressLine1": "Example Street 1",
+                    "city": "Exampleville",
+                    "countryCode": "CZ",
+                    "postalCode": "000 00"
+                  },
+                  "purposes": [
+                    "BILLING",
+                    "DELIVERY"
+                  ],
+                  "revision": 1,
+                  "source": "COMMERCE"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Přihlášení se nepodařilo ověřit. Přihlaste se prosím znovu.",
+              "status": 401,
+              "title": "customer session invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-invalid",
+              "code": "CUSTOMER_SESSION_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-profile.address.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": {
+                "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "label": "Example office",
+                "postalAddress": {
+                  "addressLine1": "Example Street 1",
+                  "city": "Exampleville",
+                  "countryCode": "CZ",
+                  "postalCode": "000 00"
+                },
+                "purposes": [
+                  "BILLING",
+                  "DELIVERY"
+                ],
+                "revision": 1,
+                "source": "COMMERCE"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadované údaje nebyly nalezeny.",
+              "status": 404,
+              "title": "customer data not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
+              "code": "CUSTOMER_DATA_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-profile.address-defaults.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "defaults": {
+                "billingAddressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "revision": 1
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Vaše údaje teď nelze načíst. Zkuste to prosím později.",
+              "status": 503,
+              "title": "customer data unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-unavailable",
+              "retryable": true,
+              "code": "CUSTOMER_DATA_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.dataUnavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-address-book.add": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "label": "Example office",
+              "postalAddress": {
+                "addressLine1": "Example Street 1",
+                "city": "Exampleville",
+                "countryCode": "CZ",
+                "postalCode": "000 00"
+              },
+              "purposes": [
+                "BILLING",
+                "DELIVERY"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": {
+                "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "label": "Example office",
+                "postalAddress": {
+                  "addressLine1": "Example Street 1",
+                  "city": "Exampleville",
+                  "countryCode": "CZ",
+                  "postalCode": "000 00"
+                },
+                "purposes": [
+                  "BILLING",
+                  "DELIVERY"
+                ],
+                "revision": 1,
+                "source": "COMMERCE"
+              },
+              "outcome": "ADDED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "label": "Example office",
+              "postalAddress": {
+                "addressLine1": "Example Street 1",
+                "city": "Exampleville",
+                "countryCode": "CZ",
+                "postalCode": "000 00"
+              },
+              "purposes": [
+                "BILLING",
+                "DELIVERY"
+              ]
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "_tag": "StorefrontIneligibleProblem",
+              "detail": "Některé zadané údaje nejsou platné. Zkontrolujte je prosím.",
+              "status": 422,
+              "title": "action invalid input",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-invalid-input",
+              "code": "ACTION_INVALID_INPUT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.invalidInput",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-address-book.update": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedRevision": 1,
+              "label": "Example office"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": {
+                "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "label": "Example office",
+                "postalAddress": {
+                  "addressLine1": "Example Street 1",
+                  "city": "Exampleville",
+                  "countryCode": "CZ",
+                  "postalCode": "000 00"
+                },
+                "purposes": [
+                  "BILLING",
+                  "DELIVERY"
+                ],
+                "revision": 2,
+                "source": "COMMERCE"
+              },
+              "clearedDefaults": [],
+              "outcome": "UPDATED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedRevision": 1,
+              "label": "Example office"
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "_tag": "StorefrontConflictProblem",
+              "detail": "Údaje se mezitím změnily. Načtěte aktuální verzi a zkuste to znovu.",
+              "status": 409,
+              "title": "action revision conflict",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-revision-conflict",
+              "code": "ACTION_REVISION_CONFLICT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.revisionConflict",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-address-book.remove": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/removal",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedRevision": 1
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": {
+                "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "label": "Example office",
+                "postalAddress": {
+                  "addressLine1": "Example Street 1",
+                  "city": "Exampleville",
+                  "countryCode": "CZ",
+                  "postalCode": "000 00"
+                },
+                "purposes": [
+                  "BILLING",
+                  "DELIVERY"
+                ],
+                "revision": 2,
+                "source": "COMMERCE"
+              },
+              "clearedDefaults": [
+                "BILLING"
+              ],
+              "outcome": "REMOVED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/removal",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedRevision": 1
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontActionCommitUnconfirmedProblem",
+              "detail": "Výsledek změny se nepodařilo potvrdit. Ověřte stav původního požadavku.",
+              "status": 503,
+              "title": "action commit unconfirmed",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-commit-unconfirmed",
+              "code": "ACTION_COMMIT_UNCONFIRMED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.commitUnconfirmed",
+              "severity": "error",
+              "invocationId": "example-invocation-1",
+              "resolution": "RESOLVE_COMMIT",
+              "retryCommand": false
+            }
+          }
+        }
+      ]
+    },
+    "retail-address-book.set-default-billing": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "expectedDefaultsRevision": 0
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "defaults": {
+                "billingAddressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "revision": 1
+              },
+              "outcome": "SET"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "expectedDefaultsRevision": 0
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "_tag": "StorefrontActionAlreadyCommittedProblem",
+              "detail": "Změna již byla provedena. Obnovte si aktuální údaje.",
+              "status": 409,
+              "title": "action already committed",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-already-committed",
+              "code": "ACTION_ALREADY_COMMITTED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.alreadyCommitted",
+              "severity": "error",
+              "invocationId": "example-invocation-1",
+              "resolution": "REFRESH_GOVERNED_READS",
+              "retryCommand": false
+            }
+          }
+        }
+      ]
+    },
+    "retail-address-book.set-default-delivery": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "expectedDefaultsRevision": 0
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "defaults": {
+                "deliveryAddressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "revision": 1
+              },
+              "outcome": "SET"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "expectedDefaultsRevision": 0
+            }
+          },
+          "response": {
+            "status": 409,
+            "body": {
+              "_tag": "StorefrontConflictProblem",
+              "detail": "Tento požadavek už byl použit pro jinou změnu.",
+              "status": 409,
+              "title": "action idempotency conflict",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-idempotency-conflict",
+              "code": "ACTION_IDEMPOTENCY_CONFLICT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.idempotencyConflict",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-address-book.clear-default-billing": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing/removal",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedDefaultsRevision": 1
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "defaults": {
+                "revision": 2
+              },
+              "outcome": "CLEARED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing/removal",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedDefaultsRevision": 1
+            }
+          },
+          "response": {
+            "status": 428,
+            "body": {
+              "_tag": "StorefrontPreconditionProblem",
+              "detail": "Požadavek na změnu není úplný.",
+              "status": 428,
+              "title": "action idempotency key required",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-idempotency-key-required",
+              "code": "ACTION_IDEMPOTENCY_KEY_REQUIRED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.idempotencyKeyRequired",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-address-book.clear-default-delivery": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery/removal",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedDefaultsRevision": 1
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "defaults": {
+                "revision": 2
+              },
+              "outcome": "CLEARED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery/removal",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedDefaultsRevision": 1
+            }
+          },
+          "response": {
+            "status": 503,
+            "body": {
+              "_tag": "StorefrontUnavailableProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 503,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "retryable": true,
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-profile.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "completeness": "FULL",
+              "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              "revision": 1,
+              "state": "ACTIVE",
+              "unavailableSections": [],
+              "counterpartyId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "Tento prodejní kanál není pro e-shop povolen.",
+              "status": 403,
+              "title": "storefront channel forbidden",
+              "type": "https://ontos.dev/problems/commerce-storefront/storefront-channel-forbidden",
+              "code": "STOREFRONT_CHANNEL_FORBIDDEN",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.app.channelForbidden",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-profile.address.list": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "addresses": [
+                {
+                  "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                  "label": "Example office",
+                  "postalAddress": {
+                    "addressLine1": "Example Street 1",
+                    "city": "Exampleville",
+                    "countryCode": "CZ",
+                    "postalCode": "000 00"
+                  },
+                  "purposes": [
+                    "BILLING",
+                    "DELIVERY"
+                  ],
+                  "revision": 1,
+                  "source": "COMMERCE"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Pro zobrazení se prosím přihlaste.",
+              "status": 401,
+              "title": "customer session required",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-required",
+              "code": "CUSTOMER_SESSION_REQUIRED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.required",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-profile.address.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": {
+                "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "label": "Example office",
+                "postalAddress": {
+                  "addressLine1": "Example Street 1",
+                  "city": "Exampleville",
+                  "countryCode": "CZ",
+                  "postalCode": "000 00"
+                },
+                "purposes": [
+                  "BILLING",
+                  "DELIVERY"
+                ],
+                "revision": 1,
+                "source": "COMMERCE"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadované údaje nebyly nalezeny.",
+              "status": 404,
+              "title": "customer data not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
+              "code": "CUSTOMER_DATA_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-profile.address-defaults.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "defaults": {
+                "billingAddressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "revision": 1
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "E-shop teď není aktivní.",
+              "status": 403,
+              "title": "storefront not current",
+              "type": "https://ontos.dev/problems/commerce-storefront/storefront-not-current",
+              "code": "STOREFRONT_NOT_CURRENT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.app.notCurrent",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-address-book.add": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "label": "Example office",
+              "postalAddress": {
+                "addressLine1": "Example Street 1",
+                "city": "Exampleville",
+                "countryCode": "CZ",
+                "postalCode": "000 00"
+              },
+              "purposes": [
+                "BILLING",
+                "DELIVERY"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": {
+                "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "label": "Example office",
+                "postalAddress": {
+                  "addressLine1": "Example Street 1",
+                  "city": "Exampleville",
+                  "countryCode": "CZ",
+                  "postalCode": "000 00"
+                },
+                "purposes": [
+                  "BILLING",
+                  "DELIVERY"
+                ],
+                "revision": 1,
+                "source": "COMMERCE"
+              },
+              "outcome": "ADDED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "label": "Example office",
+              "postalAddress": {
+                "addressLine1": "Example Street 1",
+                "city": "Exampleville",
+                "countryCode": "CZ",
+                "postalCode": "000 00"
+              },
+              "purposes": [
+                "BILLING",
+                "DELIVERY"
+              ]
+            }
+          },
+          "response": {
+            "status": 413,
+            "body": {
+              "_tag": "StorefrontRequestTooLargeProblem",
+              "detail": "Požadavek překračuje povolenou velikost.",
+              "title": "request too large",
+              "type": "https://ontos.dev/problems/commerce-storefront/request-too-large",
+              "code": "REQUEST_TOO_LARGE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.request.tooLarge",
+              "severity": "error",
+              "status": 413
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-address-book.update": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedRevision": 1,
+              "label": "Example office"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": {
+                "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "label": "Example office",
+                "postalAddress": {
+                  "addressLine1": "Example Street 1",
+                  "city": "Exampleville",
+                  "countryCode": "CZ",
+                  "postalCode": "000 00"
+                },
+                "purposes": [
+                  "BILLING",
+                  "DELIVERY"
+                ],
+                "revision": 2,
+                "source": "COMMERCE"
+              },
+              "clearedDefaults": [],
+              "outcome": "UPDATED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedRevision": 1,
+              "label": "Example office"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "K provedení této změny nemáte oprávnění.",
+              "status": 403,
+              "title": "action permission denied",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-permission-denied",
+              "code": "ACTION_PERMISSION_DENIED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.permissionDenied",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-address-book.remove": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/removal",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedRevision": 1
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "address": {
+                "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "label": "Example office",
+                "postalAddress": {
+                  "addressLine1": "Example Street 1",
+                  "city": "Exampleville",
+                  "countryCode": "CZ",
+                  "postalCode": "000 00"
+                },
+                "purposes": [
+                  "BILLING",
+                  "DELIVERY"
+                ],
+                "revision": 2,
+                "source": "COMMERCE"
+              },
+              "clearedDefaults": [
+                "BILLING"
+              ],
+              "outcome": "REMOVED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/addresses/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/removal",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedRevision": 1
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "_tag": "StorefrontIneligibleProblem",
+              "detail": "Uloženou adresu je potřeba ověřit, než ji bude možné změnit.",
+              "status": 422,
+              "title": "saved address reconciliation required",
+              "type": "https://ontos.dev/problems/commerce-storefront/saved-address-reconciliation-required",
+              "code": "SAVED_ADDRESS_RECONCILIATION_REQUIRED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.address.reconciliationRequired",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-address-book.set-default-billing": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "expectedDefaultsRevision": 0
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "defaults": {
+                "billingAddressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "revision": 1
+              },
+              "outcome": "SET"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "expectedDefaultsRevision": 0
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "Tato změna vyžaduje schválení.",
+              "status": 403,
+              "title": "action approval required",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-approval-required",
+              "code": "ACTION_APPROVAL_REQUIRED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.approvalRequired",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-address-book.set-default-delivery": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "expectedDefaultsRevision": 0
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "defaults": {
+                "deliveryAddressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "revision": 1
+              },
+              "outcome": "SET"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "addressId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "expectedDefaultsRevision": 0
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "E-shop se nyní nemůže připojit k obchodní službě.",
+              "status": 401,
+              "title": "storefront authentication failed",
+              "type": "https://ontos.dev/problems/commerce-storefront/storefront-authentication-failed",
+              "code": "STOREFRONT_AUTHENTICATION_FAILED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.app.authenticationFailed",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-address-book.clear-default-billing": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing/removal",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedDefaultsRevision": 1
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "defaults": {
+                "revision": 2
+              },
+              "outcome": "CLEARED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/billing/removal",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedDefaultsRevision": 1
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Pro tuto změnu se prosím přihlaste.",
+              "status": 401,
+              "title": "action authentication required",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-authentication-required",
+              "code": "ACTION_AUTHENTICATION_REQUIRED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.authenticationRequired",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-address-book.clear-default-delivery": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery/removal",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedDefaultsRevision": 1
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "defaults": {
+                "revision": 2
+              },
+              "outcome": "CLEARED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/address-defaults/delivery/removal",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedDefaultsRevision": 1
+            }
+          },
+          "response": {
+            "status": 504,
+            "body": {
+              "_tag": "StorefrontActionTimeoutProblem",
+              "detail": "Změnu teď nelze zpracovat. Zkuste to prosím později.",
+              "status": 504,
+              "title": "action service unavailable",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-service-unavailable",
+              "code": "ACTION_SERVICE_UNAVAILABLE",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.unavailable",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-access.list": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "grants": [
+                {
+                  "grantId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                  "permission": "counterparty.address_book.use",
+                  "principalId": "99999999-9999-4999-8999-999999999999",
+                  "scope": "STOREFRONT",
+                  "state": "ACTIVE"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "K požadovaným údajům nemáte oprávnění.",
+              "status": 403,
+              "title": "profile access denied",
+              "type": "https://ontos.dev/problems/commerce-storefront/profile-access-denied",
+              "code": "PROFILE_ACCESS_DENIED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.profile.accessDenied",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-access-change.grant": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "permission": "counterparty.address_book.use",
+              "principalId": "99999999-9999-4999-8999-999999999999",
+              "scope": "STOREFRONT"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "grant": {
+                "grantId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                "permission": "counterparty.address_book.use",
+                "principalId": "99999999-9999-4999-8999-999999999999",
+                "scope": "STOREFRONT",
+                "state": "ACTIVE"
+              },
+              "outcome": "APPLIED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "permission": "counterparty.address_book.use",
+              "principalId": "99999999-9999-4999-8999-999999999999",
+              "scope": "STOREFRONT"
+            }
+          },
+          "response": {
+            "status": 429,
+            "body": {
+              "_tag": "StorefrontRetryableRateLimitedProblem",
+              "detail": "Bylo provedeno příliš mnoho požadavků. Zkuste to prosím později.",
+              "status": 429,
+              "title": "action rate limited",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-rate-limited",
+              "retryable": true,
+              "code": "ACTION_RATE_LIMITED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.rateLimited",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-access-change.revoke": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/dddddddd-dddd-4ddd-8ddd-dddddddddddd/removal",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "permission": "counterparty.address_book.use",
+              "principalId": "99999999-9999-4999-8999-999999999999",
+              "scope": "STOREFRONT"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "grant": {
+                "grantId": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                "permission": "counterparty.address_book.use",
+                "principalId": "99999999-9999-4999-8999-999999999999",
+                "scope": "STOREFRONT",
+                "state": "REVOKED"
+              },
+              "outcome": "REVOKED"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/dddddddd-dddd-4ddd-8ddd-dddddddddddd/removal",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "permission": "counterparty.address_book.use",
+              "principalId": "99999999-9999-4999-8999-999999999999",
+              "scope": "STOREFRONT"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "outcome": "SCOPE_MISMATCH"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/access/dddddddd-dddd-4ddd-8ddd-dddddddddddd/removal",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "permission": "counterparty.address_book.use",
+              "principalId": "99999999-9999-4999-8999-999999999999",
+              "scope": "STOREFRONT"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "K provedení této změny nemáte oprávnění.",
+              "status": 403,
+              "title": "action permission denied",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-permission-denied",
+              "code": "ACTION_PERMISSION_DENIED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.permissionDenied",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-payment-terms.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/payment-terms",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              "revision": 1,
+              "terms": []
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/payment-terms",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 404,
+            "body": {
+              "_tag": "StorefrontNotFoundProblem",
+              "detail": "Požadované údaje nebyly nalezeny.",
+              "status": 404,
+              "title": "customer data not found",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-data-not-found",
+              "code": "CUSTOMER_DATA_NOT_FOUND",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.customer.notFound",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "counterparty-payment-terms.read": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/payment-terms",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "profileId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+              "revision": 1,
+              "terms": [
+                {
+                  "days": 14,
+                  "effectiveFrom": "2026-01-01T00:00:00.000Z",
+                  "kind": "NET_DAYS",
+                  "name": "Net 14 days",
+                  "paymentTermId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                  "state": "ACTIVE"
+                }
+              ],
+              "counterpartyId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+              "preference": {
+                "effectiveFrom": "2026-01-01T00:00:00.000Z",
+                "paymentTermId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+              }
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/counterparties/cccccccc-cccc-4ccc-8ccc-cccccccccccc/profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/payment-terms",
+            "headers": {
+              "ontos-channel": "B2B",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 504,
+            "body": {
+              "_tag": "StorefrontTimeoutProblem",
+              "detail": "Požadované informace se nepodařilo načíst včas.",
+              "status": 504,
+              "title": "owner service timeout",
+              "type": "https://ontos.dev/problems/commerce-storefront/owner-service-timeout",
+              "retryable": true,
+              "code": "OWNER_SERVICE_TIMEOUT",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.owner.timeout",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-payment-term-preference.set": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "Published, but no Tenant can complete it yet: the owner grants neither the required Retail Permission nor a Retail payment term entitlement (#332). Every change answers ACTION_PERMISSION_DENIED.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "PUT",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/payment-term-preference",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "effectiveFrom": "2026-02-01T00:00:00.000Z",
+              "expectedRevision": 1,
+              "paymentTermId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "K provedení této změny nemáte oprávnění.",
+              "status": 403,
+              "title": "action permission denied",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-permission-denied",
+              "code": "ACTION_PERMISSION_DENIED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.permissionDenied",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-payment-term-preference.clear": {
+      "availability": "BLOCKED_ON_OWNER",
+      "note": "Published, but no Tenant can complete it yet: the owner grants neither the required Retail Permission nor a Retail payment term entitlement (#332). Every change answers ACTION_PERMISSION_DENIED.",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/payment-term-preference/removal",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "effectiveAt": "2026-02-01T00:00:00.000Z",
+              "expectedRevision": 1
+            }
+          },
+          "response": {
+            "status": 403,
+            "body": {
+              "_tag": "StorefrontForbiddenProblem",
+              "detail": "K provedení této změny nemáte oprávnění.",
+              "status": 403,
+              "title": "action permission denied",
+              "type": "https://ontos.dev/problems/commerce-storefront/action-permission-denied",
+              "code": "ACTION_PERMISSION_DENIED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.action.permissionDenied",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-consents.list": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "scopeRef": [
+                "example-scope-1",
+                "example-scope-2"
+              ]
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "consents": [
+                {
+                  "decisionId": "example-decision-1",
+                  "effectiveAt": "2026-01-01T00:00:00.000Z",
+                  "materialDimensions": [
+                    {
+                      "kind": "channel",
+                      "value": "email"
+                    }
+                  ],
+                  "purposeMeaning": "Example product news",
+                  "scopeRef": "example-scope-1",
+                  "state": "GRANTED"
+                },
+                {
+                  "scopeRef": "example-scope-2",
+                  "state": "UNRESOLVED"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            }
+          },
+          "response": {
+            "status": 429,
+            "body": {
+              "_tag": "StorefrontRetryableRateLimitedProblem",
+              "detail": "Bylo odesláno příliš mnoho požadavků. Zkuste to později.",
+              "status": 429,
+              "title": "request limit exceeded",
+              "type": "https://ontos.dev/problems/commerce-storefront/request-limit-exceeded",
+              "retryable": true,
+              "code": "REQUEST_LIMIT_EXCEEDED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.request.limitExceeded",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
+    "retail-consent.withdraw": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents/withdrawal",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedDecisionId": "example-decision-1",
+              "scopeRef": "example-scope-1"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "consent": {
+                "decisionId": "example-decision-2",
+                "effectiveAt": "2026-01-01T00:00:00.000Z",
+                "materialDimensions": [
+                  {
+                    "kind": "channel",
+                    "value": "email"
+                  }
+                ],
+                "purposeMeaning": "Example product news",
+                "scopeRef": "example-scope-1",
+                "state": "WITHDRAWN"
+              },
+              "outcome": "WITHDRAWN"
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/retail-profiles/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb/consents/withdrawal",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "expectedDecisionId": "example-decision-1",
+              "scopeRef": "example-scope-1"
+            }
+          },
+          "response": {
+            "status": 422,
+            "body": {
+              "_tag": "StorefrontIneligibleProblem",
+              "detail": "Tento souhlas se nepodařilo změnit. Zkontrolujte jeho aktuální stav.",
+              "status": 422,
+              "title": "consent update rejected",
+              "type": "https://ontos.dev/problems/commerce-storefront/consent-update-rejected",
+              "code": "CONSENT_UPDATE_REJECTED",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.consent.updateRejected",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

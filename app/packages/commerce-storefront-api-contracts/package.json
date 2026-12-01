@@ -30,7 +30,8 @@
     "./counterparty-payment-terms": "./src/counterparty-payment-terms.ts",
     "./retail-consents": "./src/retail-consents.ts",
     "./retail-consent-view": "./src/retail-consent-view.ts",
-    "./retail-consent": "./src/retail-consent.ts"
+    "./retail-consent": "./src/retail-consent.ts",
+    "./examples/storefront-v1.json": "./examples/storefront-v1.json"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
