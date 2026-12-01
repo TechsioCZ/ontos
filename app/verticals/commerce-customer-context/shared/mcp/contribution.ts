@@ -527,6 +527,8 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'customer-price-group-assignment-receipt': OntosMcpHidden,
     'customer-price-group-resolution': 'hidden',
+    // Only the sealed customer-export workload may retrieve this finite projection.
+    'customer-profile-export-page': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'customer-profile-ico': OntosMcpHidden,
     // Critical evidence for people only; never a general agent tool.

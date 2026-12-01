@@ -10,6 +10,9 @@ import {
   DuplicateCandidateListRequestSchema,
 } from '../../verticals/party-registry/shared/apis/duplicate-candidate-list.ts';
 import { SearchLabelsApi } from '../../verticals/party-registry/shared/apis/search-labels.ts';
+import { CustomerProfileExportApi } from '../../verticals/party-registry/shared/apis/customer-profile-export.ts';
+import { CustomerProfileExportPageApi } from '../../verticals/commerce-customer-context/shared/apis/customer-profile-export-page.ts';
+import { commerceCustomerContextMcpContribution } from '../../verticals/commerce-customer-context/shared/mcp/contribution.ts';
 import { partyRegistryMcpContribution } from '../../verticals/party-registry/shared/mcp/contribution.ts';
 import { LeaseInvoicesApi } from '../../verticals/finance-billing/shared/apis/lease-invoices.ts';
 import { RecordsApi as FinanceRecordsApi } from '../../verticals/finance-billing/shared/apis/records.ts';
@@ -22,6 +25,7 @@ import { facilityOperationsRuntimeManifest } from '../../verticals/facility-oper
 import { facilityOperationsMcpContribution } from '../../verticals/facility-operations/shared/mcp/contribution.ts';
 import { taxManifest } from '../../verticals/tax/vertical.manifest.ts';
 import { deriveOntosMcpContribution, OntosMcpContributionDerivationError } from '../ontos-mcp-contribution.mts';
+import type { DeriveOntosMcpContributionInput } from '../ontos-mcp-contribution.mts';
 
 const APP_ID = 'party-registry';
 const MODULE_ID = 'party.registry';
@@ -129,6 +133,50 @@ it.effect('keeps the Party Registry search label projection out of the MCP tool 
     });
     expect(partyRegistryMcpContribution.reads['search-labels']).toBe(OntosMcpHidden);
     if (derived !== undefined) {
+      const catalog = yield* Schema.decodeEffect(OntosMcpToolCatalogJsonSchema)(derived.toolCatalog);
+      expect(catalog.tools).toEqual([]);
+    }
+  }),
+);
+
+it.effect('keeps both sealed customer export reads out of the MCP tool catalog', () =>
+  Effect.gen(function* customerExportContributions() {
+    expect(partyRegistryMcpContribution.reads['customer-profile-export']).toBe(OntosMcpHidden);
+    expect(commerceCustomerContextMcpContribution.reads['customer-profile-export-page']).toBe(OntosMcpHidden);
+    const contributions: readonly DeriveOntosMcpContributionInput[] = [
+      {
+        actions: [],
+        api: { 'customer-profile-export': CustomerProfileExportApi },
+        appId: APP_ID,
+        authored: {
+          ...partyRegistryMcpContribution,
+          actions: {},
+          commands: {},
+          reads: { 'customer-profile-export': partyRegistryMcpContribution.reads['customer-profile-export'] },
+        },
+        moduleId: MODULE_ID,
+      },
+      {
+        actions: [],
+        api: { 'customer-profile-export-page': CustomerProfileExportPageApi },
+        appId: 'commerce-customer-context',
+        authored: {
+          ...commerceCustomerContextMcpContribution,
+          actions: {},
+          commands: {},
+          reads: {
+            'customer-profile-export-page':
+              commerceCustomerContextMcpContribution.reads['customer-profile-export-page'],
+          },
+        },
+        moduleId: 'commerce.customer-context',
+      },
+    ];
+    for (const contribution of contributions) {
+      const derived = deriveOntosMcpContribution(contribution);
+      if (derived === undefined) {
+        expect.unreachable('Expected the customer export owner MCP contribution');
+      }
       const catalog = yield* Schema.decodeEffect(OntosMcpToolCatalogJsonSchema)(derived.toolCatalog);
       expect(catalog.tools).toEqual([]);
     }

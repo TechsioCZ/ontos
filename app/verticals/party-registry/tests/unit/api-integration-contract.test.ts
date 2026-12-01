@@ -20,6 +20,7 @@ const apiNames = [
   'createCrmClientPartyAction',
   'crmClientIntakeReview',
   'customerList',
+  'customerProfileExport',
   'duplicateCandidateDetail',
   'duplicateCandidateList',
   'enrollRetailCustomerAction',
