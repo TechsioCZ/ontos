@@ -1,4 +1,4 @@
-import { Effect, Predicate, Schema } from 'effect';
+import { Effect, Fiber, Predicate, References, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -12,6 +12,9 @@ import {
   CoreSearchProjectionStore,
   createCoreSearchQueryRuntime,
   makeInMemoryCoreSearchProjectionStore,
+  prepareCoreSearchProjectionChange,
+  coreSearchReplacementFingerprint,
+  CoreSearchProjectionReplacementSchema,
 } from '../../src/search/projection.ts';
 import type { CoreSearchGenerationProgress, CoreSearchProjectionRegistration } from '../../src/search/projection.ts';
 
@@ -832,6 +835,191 @@ it.effect('authenticated identity invalidates before a malformed body is decoded
           'CoreSearchProjectionUnavailable',
         ),
       ).toBe(true);
+    }
+  }),
+);
+
+it.effect('a checkpoint cannot verify a registered unit that has never been persisted', () =>
+  Effect.gen(function* verifyMissingUnitCheckpoint() {
+    const store = makeInMemoryCoreSearchProjectionStore([registration]);
+    const failure = yield* Effect.flip(
+      store.checkpoint(
+        {
+          ...unit,
+          coverage: { basis: 'owner-current', digest: CORE_SEARCH_EMPTY_GENERATION_DIGEST, documentCount: 0 },
+          expectedActiveRevision: '0',
+          expectedInvalidationRevision: '0',
+        },
+        worker(),
+      ),
+    );
+    expect(Predicate.isTagged(failure, 'CoreSearchProjectionInvalid')).toBe(true);
+    expect((yield* store.readGeneration(unit, scope)).coverageVerified).toBe(false);
+    // A real begin creates the same unit row as PostgreSQL, even before activation or invalidation.
+    yield* store.rebuildGeneration(begin, worker());
+    const state = yield* store.checkpoint(
+      {
+        ...unit,
+        coverage: { basis: 'owner-current', digest: CORE_SEARCH_EMPTY_GENERATION_DIGEST, documentCount: 0 },
+        expectedActiveRevision: '0',
+        expectedInvalidationRevision: '0',
+      },
+      worker(),
+    );
+    expect(state.coverageVerified).toBe(true);
+  }),
+);
+
+it.effect('an authenticated change is detached from caller mutation across the fence yield', () =>
+  Effect.gen(function* verifyImmutableAuthenticatedChange() {
+    const source = {
+      changeKey: 'immutable-change',
+      mutation: { document: document('original'), kind: 'upsert', projection: { ...projection } },
+    };
+    const authenticated = yield* prepareCoreSearchProjectionChange(source);
+    yield* Effect.yieldNow;
+    source.changeKey = 'swapped-change';
+    source.mutation.document.ref.resourceId = 'swapped-resource';
+    source.mutation.document.title = 'x'.repeat(301);
+    source.mutation.projection.sliceKey = 'swapped-slice';
+    const decoded = yield* authenticated.decode;
+    expect(authenticated.changeKey).toBe('immutable-change');
+    expect(authenticated.projection.sliceKey).toBe(projection.sliceKey);
+    expect(decoded.kind === 'upsert' && decoded.document.ref.resourceId).toBe('original');
+    expect(decoded.kind === 'upsert' && decoded.document.title).toBe('Visible item');
+    expect(Object.isFrozen(authenticated.ref)).toBe(true);
+    expect(Object.isFrozen(authenticated.projection)).toBe(true);
+  }),
+);
+
+it.effect('uncloneable or excess body data invalidates before rejection through both registered ingresses', () =>
+  Effect.gen(function* verifyStrictChangeBoundary() {
+    for (const ingress of ['applyChange', 'ingestion']) {
+      for (const body of [
+        { ...document('item-1'), title: () => 'uncloneable' },
+        { ...document('item-1'), undeclared: 'must not be stripped' },
+      ]) {
+        const store = makeInMemoryCoreSearchProjectionStore([registration]);
+        const ingestion = makeCoreSearchIngestion(store, [
+          {
+            consumerModuleKey: projection.writerModuleKey,
+            producerModuleKey: unit.moduleId,
+            topic: 'test.catalog.changed.v1',
+            workerKey: 'test.discovery.project-items',
+          },
+        ]);
+        const mutation = { document: body, kind: 'upsert', projection };
+        const change =
+          ingress === 'applyChange'
+            ? store.applyChange({ changeKey: 'strict-body', mutation }, worker()).pipe(Effect.asVoid)
+            : ingestion.ingest(
+                {
+                  consumerModuleKey: projection.writerModuleKey,
+                  mutation,
+                  producerModuleKey: unit.moduleId,
+                  projectionVersion: '1',
+                  tenantId,
+                  topic: 'test.catalog.changed.v1',
+                  workerKey: 'test.discovery.project-items',
+                },
+                worker(),
+              );
+        const failure = yield* Effect.flip(change);
+        expect(Predicate.isTagged(failure, 'CoreSearchProjectionInvalid')).toBe(true);
+        const state = yield* store.readGeneration(unit, scope);
+        expect(state.invalidationRevision).toBe('1');
+        expect(state.activeRevision).toBe('0');
+      }
+    }
+  }),
+);
+
+it.effect('an ingestion version mismatch leaves one durable fence and applies no document', () =>
+  Effect.gen(function* verifyIngestionVersionFence() {
+    const store = makeInMemoryCoreSearchProjectionStore([registration]);
+    const ingestion = makeCoreSearchIngestion(store, [
+      {
+        consumerModuleKey: projection.writerModuleKey,
+        producerModuleKey: unit.moduleId,
+        topic: 'test.catalog.changed.v1',
+        workerKey: 'test.discovery.project-items',
+      },
+    ]);
+    const failure = yield* Effect.flip(
+      ingestion.ingest(
+        {
+          consumerModuleKey: projection.writerModuleKey,
+          mutation: { document: document('item-1'), kind: 'upsert', projection },
+          producerModuleKey: unit.moduleId,
+          projectionVersion: '2',
+          tenantId,
+          topic: 'test.catalog.changed.v1',
+          workerKey: 'test.discovery.project-items',
+        },
+        worker(),
+      ),
+    );
+    expect(Predicate.isTagged(failure, 'CoreSearchProjectionInvalid')).toBe(true);
+    const state = yield* store.readGeneration(unit, scope);
+    expect(state.invalidationRevision).toBe('1');
+    expect(state.activeRevision).toBe('0');
+  }),
+);
+
+it.effect('a yielding memory stage cannot overwrite a superseding generation or invalidation', () =>
+  Effect.gen(function* verifyStageCompareAndSwap() {
+    for (const concurrent of ['begin', 'invalidate']) {
+      const store = makeInMemoryCoreSearchProjectionStore([registration]);
+      yield* store.rebuildGeneration(begin, worker());
+      const stage = yield* store
+        .rebuildGeneration(
+          {
+            ...unit,
+            documents: Array.from({ length: 1000 }, (_, index) => document(`race-${index}`)),
+            generationKey,
+            kind: 'stage',
+            page: 0,
+          },
+          worker(),
+        )
+        .pipe(
+          Effect.result,
+          Effect.provideService(References.MaxOpsBeforeYield, 50),
+          Effect.forkChild({ startImmediately: true }),
+        );
+      yield* concurrent === 'begin'
+        ? store.rebuildGeneration({ ...begin, generationKey: nextGenerationKey, rebuildVersion: '20' }, worker())
+        : store.invalidate({ ...unit, changeKey: 'during-stage' }, worker());
+      const result = yield* Fiber.join(stage);
+      expect(Result.isFailure(result)).toBe(true);
+      const state = yield* store.readGeneration(unit, scope);
+      expect(state.stage?.generationKey).toBe(concurrent === 'begin' ? nextGenerationKey : generationKey);
+      expect(state.stage?.documentCount).toBe(0);
+      expect(state.invalidationRevision).toBe(concurrent === 'begin' ? '0' : '1');
+    }
+  }),
+);
+
+it.effect('replacement fingerprints pin a total Unicode order independently of document input order', () =>
+  Effect.gen(function* verifyCanonicalReplacementVectors() {
+    const vectors = [
+      { fingerprint: '15775155de910bced54c9048fc37117b2d72d396b0414ac1e24e03094de9844b', ids: ['é', 'e\u0301'] },
+      {
+        fingerprint: '0e4e79919a2dc20a902dcfdba8db6e00feb7b7cc79c8029e77b010ebf16def07',
+        ids: ['a', 'A', '😀', '\uE000'],
+      },
+    ];
+    for (const { fingerprint, ids } of vectors) {
+      for (const ordered of [ids, ids.toReversed()]) {
+        const replacement = yield* Schema.decodeUnknownEffect(CoreSearchProjectionReplacementSchema)({
+          documents: ordered.map((id) => document(id)),
+          moduleId: unit.moduleId,
+          rebuildVersion: '10',
+          resourceType: unit.resourceType,
+          tenantId,
+        });
+        expect(coreSearchReplacementFingerprint(replacement)).toBe(fingerprint);
+      }
     }
   }),
 );

@@ -10,6 +10,8 @@ import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts
 import { makeCoreSearchIngestion } from '../../src/search/ingestion.ts';
 import { makePostgresCoreSearchProjectionStore } from '../../src/search/persistence.ts';
 import {
+  CORE_SEARCH_EMPTY_GENERATION_DIGEST,
+  CoreSearchQuerySchema,
   CoreSearchProjectionInvalid,
   CoreSearchProjectionStore,
   createCoreSearchQueryRuntime,
@@ -591,6 +593,186 @@ it.layer(NodeCrypto.layer, {
           'CoreSearchProjectionUnavailable',
         ),
       ).toBe(true);
+    }),
+  );
+
+  suite.effect('outer rollback cannot erase a fence acknowledged by registered worker ingress', () =>
+    Effect.gen(function* verifyTopLevelFenceOwnership() {
+      const { context, document, executor, scope, store, unit } = yield* fixture();
+      const malformed = yield* Effect.flip(
+        store.applyChange(
+          {
+            changeKey: 'durable-before-outer',
+            mutation: { document: { ...document('item-1', 'x'.repeat(301)) }, kind: 'upsert', projection },
+          },
+          context,
+        ),
+      );
+      expect(Predicate.isTagged(malformed, 'CoreSearchProjectionInvalid')).toBe(true);
+      let acknowledgedNestedFence = false;
+      const acknowledgeNestedFence = Effect.sync(() => {
+        acknowledgedNestedFence = true;
+      });
+      const failure = yield* Effect.flip(
+        executor.transaction(() =>
+          store
+            .applyChange(
+              {
+                changeKey: 'unsafe-nested-fence',
+                mutation: { document: document('item-1', 'Visible'), kind: 'upsert', projection },
+              },
+              context,
+            )
+            .pipe(
+              Effect.andThen(acknowledgeNestedFence),
+              Effect.andThen(
+                Effect.fail(
+                  new CoreSearchProjectionInvalid({
+                    code: 'core_search_projection_invalid',
+                    reason: 'Force outer rollback',
+                  }),
+                ),
+              ),
+            ),
+        ),
+      );
+      expect(Predicate.isTagged(failure, 'CoreSearchProjectionUnavailable')).toBe(true);
+      expect(acknowledgedNestedFence).toBe(false);
+      const state = yield* store.readGeneration(unit, scope);
+      expect(state.invalidationRevision).toBe('1');
+      expect(state.activeRevision).toBe('0');
+      const readFailure = yield* Effect.flip(executor.transaction(() => store.readGeneration(unit, scope)));
+      expect(Predicate.isTagged(readFailure, 'CoreSearchProjectionUnavailable')).toBe(true);
+    }),
+  );
+
+  suite.effect('uncloneable authenticated content leaves a committed fence after store reconstruction', () =>
+    Effect.gen(function* verifyUncloneableBodyDurability() {
+      const { context, document, executor, scope, store, unit } = yield* fixture();
+      const failure = yield* Effect.flip(
+        store.applyChange(
+          {
+            changeKey: 'uncloneable-body',
+            mutation: {
+              document: { ...document('item-1', 'Visible'), title: () => 'not transport data' },
+              kind: 'upsert',
+              projection,
+            },
+          },
+          context,
+        ),
+      );
+      expect(Predicate.isTagged(failure, 'CoreSearchProjectionInvalid')).toBe(true);
+      const restarted = makePostgresCoreSearchProjectionStore({ executor }, [registration]);
+      const state = yield* restarted.readGeneration(unit, scope);
+      expect(state.invalidationRevision).toBe('1');
+      expect(state.activeRevision).toBe('0');
+    }),
+  );
+
+  suite.effect('missing-unit checkpoints have identical SQL and memory preconditions', () =>
+    Effect.gen(function* verifyMissingCheckpointParity() {
+      const { context, scope, store, unit } = yield* fixture();
+      const memory = makeInMemoryCoreSearchProjectionStore([registration]);
+      for (const target of [store, memory]) {
+        const failure = yield* Effect.flip(
+          target.checkpoint(
+            {
+              ...unit,
+              coverage: { basis: 'owner-current', digest: CORE_SEARCH_EMPTY_GENERATION_DIGEST, documentCount: 0 },
+              expectedActiveRevision: '0',
+              expectedInvalidationRevision: '0',
+            },
+            context,
+          ),
+        );
+        expect(Predicate.isTagged(failure, 'CoreSearchProjectionInvalid')).toBe(true);
+        expect((yield* target.readGeneration(unit, scope)).coverageVerified).toBe(false);
+      }
+    }),
+  );
+
+  suite.effect('corrupt persisted payloads and rows fail in the typed unavailable channel', () =>
+    Effect.gen(function* verifyCorruptProjectionBoundary() {
+      const { admin, context, document, query, scope, store, unit } = yield* fixture();
+      yield* store.applyChange(
+        {
+          changeKey: 'good-before-corruption',
+          mutation: { document: document('item-1', 'Visible'), kind: 'upsert', projection },
+        },
+        context,
+      );
+      yield* store.checkpoint(
+        {
+          ...unit,
+          coverage: { basis: 'owner-current', digest: CORE_SEARCH_EMPTY_GENERATION_DIGEST, documentCount: 1 },
+          expectedActiveRevision: '1',
+          expectedInvalidationRevision: '1',
+        },
+        context,
+      );
+      const decodedQuery = yield* Schema.decodeUnknownEffect(CoreSearchQuerySchema)(query);
+      yield* admin.unsafe("update core.search_index_entries set facets_json = '{}'::jsonb where tenant_id = $1", [
+        unit.tenantId,
+      ]);
+      const payloadFailure = yield* Effect.flip(store.queryCandidates(decodedQuery, scope));
+      expect(Predicate.isTagged(payloadFailure, 'CoreSearchProjectionUnavailable')).toBe(true);
+      // Restore valid payload through a newer technical version, then corrupt a non-JSON row field.
+      yield* store.applyChange(
+        {
+          changeKey: 'restore-corruption',
+          mutation: {
+            document: { ...document('item-1', 'Visible'), projectionVersion: '2' },
+            kind: 'upsert',
+            projection,
+          },
+        },
+        context,
+      );
+      yield* store.checkpoint(
+        {
+          ...unit,
+          coverage: { basis: 'owner-current', digest: CORE_SEARCH_EMPTY_GENERATION_DIGEST, documentCount: 1 },
+          expectedActiveRevision: '2',
+          expectedInvalidationRevision: '2',
+        },
+        context,
+      );
+      yield* admin.unsafe('update core.search_index_entries set title = $1 where tenant_id = $2', [
+        'x'.repeat(301),
+        unit.tenantId,
+      ]);
+      const rowFailure = yield* Effect.flip(store.queryCandidates(decodedQuery, scope));
+      expect(Predicate.isTagged(rowFailure, 'CoreSearchProjectionUnavailable')).toBe(true);
+    }),
+  );
+
+  suite.effect('an incompatible persisted replacement fingerprint is never silently reinterpreted', () =>
+    Effect.gen(function* verifyPersistedFingerprintMismatch() {
+      const { admin, context, document, store, unit } = yield* fixture();
+      const owner = attestOutboxWorkerHandlerContext({ ...context, consumerModuleKey: unit.moduleId });
+      const replacement = {
+        documents: [document('é', 'Visible'), document('e\u0301', 'Visible')],
+        moduleId: unit.moduleId,
+        rebuildVersion: '10',
+        resourceType: unit.resourceType,
+        tenantId: unit.tenantId,
+      };
+      yield* store.replace(replacement, owner);
+      // Represents a persisted digest from another ordering contract. Never rewrite it on retry.
+      const priorFingerprint = '0'.repeat(64);
+      yield* admin.unsafe('update core.search_projection_rebuilds set fingerprint = $1 where tenant_id = $2', [
+        priorFingerprint,
+        unit.tenantId,
+      ]);
+      const failure = yield* Effect.flip(store.replace(replacement, owner));
+      expect(Predicate.isTagged(failure, 'CoreSearchProjectionInvalid')).toBe(true);
+      const [persisted] = yield* admin.unsafe<{ fingerprint: string }>(
+        'select fingerprint from core.search_projection_rebuilds where tenant_id = $1',
+        [unit.tenantId],
+      );
+      expect(persisted?.fingerprint).toBe(priorFingerprint);
+      yield* store.replace({ ...replacement, rebuildVersion: '11' }, owner);
     }),
   );
 });

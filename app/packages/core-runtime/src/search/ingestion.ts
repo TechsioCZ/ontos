@@ -141,9 +141,9 @@ export const makeCoreSearchIngestion = (
     input: UnparsedCoreSearchIngestionObservation,
     context: OutboxWorkerHandlerContext,
   ) {
-    const observation = yield* Schema.decodeUnknownEffect(CoreSearchIngestionEnvelopeSchema)(input).pipe(
-      Effect.mapError((cause) => invalid('Core Search ingestion identity envelope is invalid', cause)),
-    );
+    const observation = yield* Schema.decodeUnknownEffect(CoreSearchIngestionEnvelopeSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search ingestion identity envelope is invalid', cause)));
     const identity = yield* Schema.decodeUnknownEffect(CoreSearchProjectionMutationIdentitySchema)(
       observation.mutation,
     ).pipe(Effect.mapError((cause) => invalid('Core Search ingestion mutation identity is invalid', cause)));
@@ -181,36 +181,26 @@ export const makeCoreSearchIngestion = (
       return yield* invalid('Core Search ingestion identity does not match its post-commit observation');
     }
     if (identity.projection !== undefined) {
-      yield* store.invalidate(
+      // The store owns the only full mutation decode, after its durable authenticated fence.
+      yield* store.applyChange(
         {
           changeKey: context.domainEventId,
-          moduleId: ref.moduleId,
-          projection: identity.projection,
-          resourceType: ref.resourceType,
-          tenantId: ref.tenantId,
+          expectedProjectionVersion: observation.projectionVersion,
+          mutation: observation.mutation,
         },
         context,
       );
+      return yield* Effect.void;
     }
-    const complete = yield* Schema.decodeUnknownEffect(CoreSearchIngestionObservationSchema)(input).pipe(
-      Effect.mapError((cause) => invalid('Core Search ingestion observation is invalid', cause)),
-    );
+    const complete = yield* Schema.decodeUnknownEffect(CoreSearchIngestionObservationSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(Effect.mapError((cause) => invalid('Core Search ingestion observation is invalid', cause)));
     const mutationVersion =
       complete.mutation.kind === 'upsert'
         ? complete.mutation.document.projectionVersion
         : complete.mutation.projectionVersion;
     if (mutationVersion !== complete.projectionVersion) {
       return yield* invalid('Core Search ingestion version does not match its post-commit observation');
-    }
-    if (identity.projection !== undefined) {
-      yield* store.applyChange(
-        {
-          changeKey: context.domainEventId,
-          mutation: complete.mutation,
-        },
-        context,
-      );
-      return yield* Effect.void;
     }
     return yield* store.apply(complete.mutation, context);
   }),

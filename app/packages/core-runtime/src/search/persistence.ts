@@ -33,8 +33,6 @@ import {
   CoreSearchGenerationKeySchema,
   CoreSearchProjectionUnitSchema,
   CoreSearchInvalidationSchema,
-  CoreSearchApplyChangeEnvelopeSchema,
-  CoreSearchProjectionMutationIdentitySchema,
   CoreSearchCheckpointSchema,
   coreSearchGenerationPageFingerprint,
   coreSearchGenerationDigest,
@@ -54,8 +52,9 @@ import {
   CoreSearchTemporalSearchableTextSchema,
   coreSearchReplacementFingerprint,
   createCoreSearchQueryRuntime,
-  decodeCoreSearchProjectionMutation,
-  decodeCoreSearchProjectionReplacement,
+  decodeCoreSearchProjectionMutationEffect,
+  decodeCoreSearchProjectionReplacementEffect,
+  prepareCoreSearchProjectionChange,
   validateCoreSearchProjectionWorkerContext,
 } from './projection.ts';
 
@@ -390,7 +389,7 @@ const searchMatchSql = (
 const rowMatchesDocument = (
   row: SearchIndexEntry,
   document: CoreSearchProjectionDocument,
-): Result.Result<boolean, CoreSearchProjectionInvalid> =>
+): Result.Result<boolean, InstanceType<typeof CoreSearchProjectionUnavailable>> =>
   decodePersistedPayload(row.facetsJson).pipe(
     Result.map(
       (persistedPayload) =>
@@ -404,33 +403,19 @@ const rowMatchesDocument = (
             persistedPayload.sourceSearchableText.every((text, index) => text === document.searchableText[index]))) &&
         persistedPayloadEquivalence(persistedPayload, payload(document)),
     ),
-    Result.mapError((cause) => invalid('Core Search persisted payload is invalid', cause)),
+    Result.mapError(unavailable),
   );
 
-const persistedDeleteMutation = (
-  row: SearchIndexEntry,
-  projectionVersion: string,
-): Extract<
-  CoreSearchProjectionMutation,
-  {
-    readonly kind: 'delete';
-  }
-> => {
-  const mutation = decodeCoreSearchProjectionMutation({
-    kind: 'delete',
-    projectionVersion,
-    ref: {
-      moduleId: row.sourceModuleKey,
-      resourceId: row.sourceResourceId,
-      resourceType: row.sourceResourceType,
-      tenantId: row.tenantId,
-    },
-  });
-  if (mutation.kind !== 'delete') {
-    throw invalid('Core Search persisted resource reference is invalid');
-  }
-  return mutation;
-};
+const persistedDeleteMutation = (row: SearchIndexEntry, projectionVersion: string) =>
+  Schema.decodeUnknownEffect(CoreSearchResourceRefSchema)({
+    moduleId: row.sourceModuleKey,
+    resourceId: row.sourceResourceId,
+    resourceType: row.sourceResourceType,
+    tenantId: row.tenantId,
+  }).pipe(
+    Effect.mapError(unavailable),
+    Effect.map((ref) => ({ kind: 'delete', projectionVersion, ref }) satisfies CoreSearchProjectionMutation),
+  );
 
 /**
  * `body_text` is the normalized title followed by the normalized searchable text (`bodyText()`), so
@@ -448,12 +433,8 @@ const searchableTextOfRow = (row: SearchIndexEntry): readonly string[] => {
   return remainder.length === 0 ? [] : [remainder];
 };
 
-const decodeRow = (row: SearchIndexEntry): CoreSearchProjectionDocument => {
-  const decoded = Result.getOrThrow(
-    decodePersistedPayload(row.facetsJson).pipe(
-      Result.mapError((cause) => invalid('Core Search persisted payload is invalid', cause)),
-    ),
-  );
+const decodeRow = Effect.fn('CoreSearchPersistence.decodeRow')(function* decodePersistedRow(row: SearchIndexEntry) {
+  const decoded = yield* Effect.fromResult(decodePersistedPayload(row.facetsJson)).pipe(Effect.mapError(unavailable));
   const document: PersistedDocumentInput = {
     archived: decoded.archived,
     facets: decoded.facets,
@@ -495,33 +476,17 @@ const decodeRow = (row: SearchIndexEntry): CoreSearchProjectionDocument => {
   if (decoded.temporalSearchableText !== undefined) {
     document.temporalSearchableText = decoded.temporalSearchableText;
   }
-  const mutation = decodeCoreSearchProjectionMutation({
-    document,
-    kind: 'upsert',
-  });
-  if (mutation.kind !== 'upsert') {
-    throw invalid('Core Search persisted document is invalid');
-  }
-  return mutation.document;
-};
+  const parsed = yield* Schema.decodeUnknownEffect(CoreSearchProjectionDocumentSchema)(document).pipe(
+    Effect.mapError(unavailable),
+  );
+  return yield* Effect.fromResult(validateCoreSearchProjectionDocument(parsed, parsed.ref)).pipe(
+    Effect.mapError(unavailable),
+    Effect.as(parsed),
+  );
+});
 
-const decodeMutation = (input: CoreSearchProjectionInput) =>
-  Effect.try({
-    catch: (error) =>
-      Schema.is(CoreSearchProjectionInvalid)(error)
-        ? error
-        : invalid('Core Search mutation does not match its declared contract', error),
-    try: () => decodeCoreSearchProjectionMutation(input),
-  });
-
-const decodeReplacement = (input: CoreSearchProjectionInput) =>
-  Effect.try({
-    catch: (error) =>
-      Schema.is(CoreSearchProjectionInvalid)(error)
-        ? error
-        : invalid('Core Search replacement does not match its declared contract', error),
-    try: () => decodeCoreSearchProjectionReplacement(input),
-  });
+const decodeMutation = decodeCoreSearchProjectionMutationEffect;
+const decodeReplacement = decodeCoreSearchProjectionReplacementEffect;
 
 const ensureProjectionUnit = (transaction: CoreTransaction, unit: ProjectionUnit) => {
   const location = projectionLocation(unit.projection);
@@ -888,7 +853,10 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
     );
     yield* Effect.forEach(
       staleRows,
-      (row) => persistDelete(transaction, persistedDeleteMutation(row, replacement.rebuildVersion), updatedAt),
+      (row) =>
+        persistedDeleteMutation(row, replacement.rebuildVersion).pipe(
+          Effect.flatMap((mutation) => persistDelete(transaction, mutation, updatedAt)),
+        ),
       {
         concurrency: 1,
         discard: true,
@@ -1448,10 +1416,7 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
         .from(searchIndexEntries)
         .where(relation.predicate)
         .pipe(Effect.mapError(unavailable));
-      return yield* Effect.try({
-        catch: unavailable,
-        try: () => rows.map(decodeRow),
-      });
+      return yield* Effect.forEach(rows, decodeRow, { concurrency: 1 });
     },
   );
   const queryPageTransaction = Effect.fn('CoreSearchPersistence.queryPageTransaction')(
@@ -1516,10 +1481,7 @@ const makeTransactionOperations = (registrations: readonly CoreSearchProjectionR
           concurrency: 1,
         },
       );
-      const documents = yield* Effect.try({
-        catch: unavailable,
-        try: () => rows.slice(0, request.pageSize).map(decodeRow),
-      });
+      const documents = yield* Effect.forEach(rows.slice(0, request.pageSize), decodeRow, { concurrency: 1 });
       const total = totals[0]?.total;
       if (total === undefined || !Number.isSafeInteger(total)) {
         return yield* unavailable();
@@ -1578,6 +1540,16 @@ export const makePostgresCoreSearchProjectionStore = (
       Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
       Effect.catchTag('SqlError', (failure) => Effect.fail(unavailable(failure))),
     );
+  // Savepoints cannot provide a durable fence: registered entry points must own BEGIN/COMMIT.
+  const requireTransactionOwnership = Effect.gen(function* requireSearchTransactionOwnership() {
+    const ambient = yield* Effect.serviceOption(database.executor.$client.transactionService);
+    if (Option.isSome(ambient)) {
+      return yield* unavailable('Registered Core Search operations require top-level SQL transaction ownership');
+    }
+    return yield* Effect.void;
+  });
+  const runOwnedTransaction = <Value, Failure>(body: (transaction: CoreTransaction) => Effect.Effect<Value, Failure>) =>
+    requireTransactionOwnership.pipe(Effect.andThen(runTransaction(body)));
   const apply: CoreSearchProjectionStoreService['apply'] = Effect.fn('CoreSearchProjectionStore.applyPostgres')(
     function* applyCoreSearchProjection(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
       const mutation = yield* transactionOperations.decodeMutation(input);
@@ -1609,13 +1581,10 @@ export const makePostgresCoreSearchProjectionStore = (
   ) {
     const transactionBody = (transaction: CoreTransaction) =>
       transactionOperations.queryCandidatesTransaction(transaction, input, scope, authorization, matchingAt);
-    const documents = yield* runTransaction(transactionBody);
-    return yield* Schema.decodeEffect(Schema.Array(CoreSearchProjectionDocumentSchema))(documents).pipe(
-      Effect.mapError(unavailable),
-    );
+    return yield* (input.projection === undefined ? runTransaction : runOwnedTransaction)(transactionBody);
   });
   const queryPage: CoreSearchProjectionStoreService['queryPage'] = (input, scope, authorization, matchingAt) =>
-    runTransaction((transaction) =>
+    runOwnedTransaction((transaction) =>
       transactionOperations.queryPageTransaction(transaction, input, scope, authorization, matchingAt),
     );
   const replace: CoreSearchProjectionStoreService['replace'] = Effect.fn('CoreSearchProjectionStore.replacePostgres')(
@@ -1645,7 +1614,7 @@ export const makePostgresCoreSearchProjectionStore = (
       onExcessProperty: 'error',
     })(input).pipe(Effect.mapError((cause) => invalid('Core Search generation command is invalid', cause)));
     yield* validateCoreSearchProjectionWriter(registrations, command.projection, command, context);
-    return yield* runTransaction(
+    return yield* runOwnedTransaction(
       Effect.fn('CoreSearchPersistence.fencedGeneration')(function* fencedGeneration(transaction: CoreTransaction) {
         yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
           Effect.mapError(unavailable),
@@ -1661,7 +1630,7 @@ export const makePostgresCoreSearchProjectionStore = (
       onExcessProperty: 'error',
     })(input).pipe(Effect.mapError((cause) => invalid('Core Search invalidation is invalid', cause)));
     yield* validateCoreSearchProjectionWriter(registrations, parsed.projection, parsed, context);
-    return yield* runTransaction(
+    return yield* runOwnedTransaction(
       Effect.fn('CoreSearchPersistence.fencedInvalidation')(function* fencedInvalidation(transaction: CoreTransaction) {
         yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
           Effect.mapError(unavailable),
@@ -1673,51 +1642,31 @@ export const makePostgresCoreSearchProjectionStore = (
   const applyChange: CoreSearchProjectionStoreService['applyChange'] = Effect.fn(
     'CoreSearchProjectionStore.applyChangePostgres',
   )(function* applyProjectionChange(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
-    const parsed = yield* Schema.decodeUnknownEffect(CoreSearchApplyChangeEnvelopeSchema, {
-      onExcessProperty: 'error',
-    })(input).pipe(Effect.mapError((cause) => invalid('Core Search change is invalid', cause)));
-    const mutation = yield* Schema.decodeUnknownEffect(CoreSearchProjectionMutationIdentitySchema)(
-      parsed.mutation,
-    ).pipe(Effect.mapError((cause) => invalid('Core Search change identity is invalid', cause)));
-    const ref = mutation.kind === 'upsert' ? mutation.document.ref : mutation.ref;
-    if (mutation.projection === undefined) {
-      return yield* invalid('Core Search applyChange requires a registered projection');
-    }
-    // This transaction commits independently. A later validation, mutation or commit failure leaves
-    // a known invalidation visible to every query instead of returning stale positives.
-    return yield* invalidate(
-      {
-        changeKey: parsed.changeKey,
-        moduleId: ref.moduleId,
-        projection: mutation.projection,
-        resourceType: ref.resourceType,
-        tenantId: ref.tenantId,
-      },
+    yield* requireTransactionOwnership;
+    const authenticated = yield* prepareCoreSearchProjectionChange(input);
+    const { changeKey, projection, ref } = authenticated;
+    const fence = yield* invalidate(
+      { changeKey, moduleId: ref.moduleId, projection, resourceType: ref.resourceType, tenantId: ref.tenantId },
       context,
-    ).pipe(
-      Effect.flatMap(
-        Effect.fn('CoreSearchPersistence.applyAfterInvalidation')(function* applyAfterInvalidation(fence: {
-          readonly invalidationRevision: string;
-        }) {
-          const decoded = yield* transactionOperations.decodeMutation(parsed.mutation);
-          yield* runTransaction(
-            Effect.fn('CoreSearchPersistence.fencedChange')(function* fencedChange(transaction: CoreTransaction) {
-              yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
-                Effect.mapError(unavailable),
-              );
-              yield* transactionOperations.applyMutationTransaction(
-                transaction,
-                decoded,
-                DateTime.toDateUtc(yield* DateTime.now),
-                fence.invalidationRevision,
-              );
-            }),
-          );
-          return fence;
-        }),
-      ),
     );
+    // Ownership above guarantees this fence committed, even if body validation or the next commit fails.
+    const decoded = yield* authenticated.decode;
+    yield* runOwnedTransaction(
+      Effect.fn('CoreSearchPersistence.fencedChange')(function* fencedChange(transaction: CoreTransaction) {
+        yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
+          Effect.mapError(unavailable),
+        );
+        yield* transactionOperations.applyMutationTransaction(
+          transaction,
+          decoded,
+          DateTime.toDateUtc(yield* DateTime.now),
+          fence.invalidationRevision,
+        );
+      }),
+    );
+    return fence;
   });
+
   const checkpoint: CoreSearchProjectionStoreService['checkpoint'] = Effect.fn(
     'CoreSearchProjectionStore.checkpointPostgres',
   )(function* checkpointProjection(input: CoreSearchProjectionInput, context: OutboxWorkerHandlerContext) {
@@ -1725,7 +1674,7 @@ export const makePostgresCoreSearchProjectionStore = (
       onExcessProperty: 'error',
     })(input).pipe(Effect.mapError((cause) => invalid('Core Search checkpoint is invalid', cause)));
     yield* validateCoreSearchProjectionWriter(registrations, parsed.projection, parsed, context);
-    return yield* runTransaction(
+    return yield* runOwnedTransaction(
       Effect.fn('CoreSearchPersistence.fencedCheckpoint')(function* fencedCheckpoint(transaction: CoreTransaction) {
         yield* lockApplicationCompositionAuthority(transaction, context.compositionRevision, 'worker').pipe(
           Effect.mapError(unavailable),
@@ -1740,7 +1689,7 @@ export const makePostgresCoreSearchProjectionStore = (
     const parsed = yield* Schema.decodeUnknownEffect(CoreSearchProjectionUnitSchema, {
       onExcessProperty: 'error',
     })(input).pipe(Effect.mapError((cause) => invalid('Core Search projection unit is invalid', cause)));
-    return yield* runTransaction((transaction) =>
+    return yield* runOwnedTransaction((transaction) =>
       transactionOperations.readGenerationTransaction(transaction, parsed, scope),
     );
   });
