@@ -104,13 +104,23 @@ export const assortment = 'assortment';
 export const paymentTermCatalog = 'payment-term-catalog';
 export const privacy = 'privacy';
 export const partyRegistry = 'party-registry';
+export const inventory = 'inventory';
+export const availability = 'availability';
 export const owners = [registry, customerContext, marketCatalog, catalog, assortment, edge] as const;
-export type Unit = (typeof owners)[number] | typeof partyRegistry | typeof paymentTermCatalog | typeof privacy;
+export type Unit =
+  | (typeof owners)[number]
+  | typeof availability
+  | typeof inventory
+  | typeof partyRegistry
+  | typeof paymentTermCatalog
+  | typeof privacy;
 const prefixes = {
   [assortment]: '/assortment-api',
+  [availability]: '/availability-api',
   [catalog]: '/catalog-api',
   [customerContext]: '/commerce-customer-context-api',
   [edge]: '/commerce-storefront-api-api',
+  [inventory]: '/inventory-api',
   [marketCatalog]: '/commerce-market-catalog-api',
   [partyRegistry]: '/party-registry-api',
   [paymentTermCatalog]: '/payment-term-catalog-api',
@@ -238,12 +248,25 @@ const migrateOwners = Effect.fn(function* migrateOwners(accessCase: AccessAdminC
   yield* grantCustomerRuntimePrivileges(accessCase);
 });
 
+/** Availability and Inventory as real processes. */
+export interface AvailabilityOption {
+  /** A module bundled in place of the Availability API entry; absent, the production entry runs. */
+  readonly apiModule?: string;
+  /** The Inventory Customer Configuration the deployment setting names for Tenant A. */
+  readonly customerConfigurationId: string;
+  /** Further settings of the Availability process, for a substituted entry. */
+  readonly environment?: Readonly<Record<string, string>>;
+  /** Customer Context's purchasing context key: 32 bytes in base64. */
+  readonly purchasingContextKey: string;
+}
+
 export interface WorldOptions {
   /**
    * Further storefront Principals of Tenant A the Shell is configured for, with the application each is bound to and
    * the companies it may sell for. Their registrations and Markets are the suite's to seed.
    */
   readonly additionalStorefronts?: readonly ConfiguredStorefront[];
+  readonly availability?: AvailabilityOption;
   /**
    * Privacy and Party Registry as real processes, so that the relayed customer reaches them. Needs
    * `customerDelegation`.
@@ -414,6 +437,38 @@ const withPaymentTerms = (
     verifiers: [revalidator],
   };
 };
+
+/** Inventory's and Availability's own migrations and what the release adds when a suite serves Availability. */
+const prepareStockOwners = Effect.fn(function* prepareStockOwners<Key extends { readonly providerKeyId: string }>(
+  accessCase: AccessAdminCase,
+  options: WorldOptions,
+  availabilityModule: Key,
+) {
+  const none = { installedApps: [], moduleKeys: [], relayingModules: [], units: [] };
+  if (options.availability === undefined) {
+    return none satisfies StockOwners<Key>;
+  }
+  const sql = sqlOf(accessCase);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${inventory}/drizzle`);
+  yield* applyMigrations(accessCase, `${c14AppRoot}/verticals/${availability}/drizzle`);
+  yield* sql('grant usage on schema inventory to ontos_runtime');
+  yield* sql('grant select, insert, update, delete on all tables in schema inventory to ontos_runtime');
+  yield* sql('grant usage, select on all sequences in schema inventory to ontos_runtime');
+  yield* sql('grant execute on all functions in schema inventory to ontos_runtime');
+  return {
+    installedApps: [inventory, availability],
+    moduleKeys: ['commerce.inventory', 'commerce.availability'],
+    relayingModules: [availabilityModule],
+    units: [inventory, availability],
+  } satisfies StockOwners<Key>;
+});
+
+interface StockOwners<Key> {
+  readonly installedApps: readonly string[];
+  readonly moduleKeys: readonly string[];
+  readonly relayingModules: readonly Key[];
+  readonly units: readonly Unit[];
+}
 
 const makeCompositionFor = Effect.fn(function* makeComposition(
   ports: ReadonlyMap<string, number>,
@@ -697,8 +752,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     directWorkload,
   );
   const consent = yield* prepareConsentOwners(accessCase, worldOptions, directWorkload);
+  const stock = yield* prepareStockOwners(accessCase, worldOptions, yield* principal(tenantA, 'module'));
   for (const tenant of [tenantA, tenantB]) {
-    for (const moduleKey of delegation.moduleKeys) {
+    for (const moduleKey of [...delegation.moduleKeys, ...stock.moduleKeys]) {
       yield* sql(
         `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state)
          values (gen_random_uuid(), '${tenant}', '${moduleKey}', 'active')
@@ -732,13 +788,12 @@ export const makeWorld = Effect.fn(function* makeWorld(
     tenantId,
   }));
 
-  const ports = yield* nativePorts(delegation.installedApps);
+  const ports = new Map(yield* nativePorts([...delegation.installedApps, ...stock.installedApps]));
   const customerContextOrigin = `http://127.0.0.1:${ports.get(customerContext) ?? 0}`;
-  const { contracts, snapshot } = yield* makeCompositionFor(
-    ports,
-    composed.makeCompositionSnapshot,
-    delegation.installedApps,
-  );
+  const { contracts, snapshot } = yield* makeCompositionFor(ports, composed.makeCompositionSnapshot, [
+    ...delegation.installedApps,
+    ...stock.installedApps,
+  ]);
   const verificationWorkloads = [...customerWorkloads, ...delegation.verifiers];
   yield* publish(accessCase, snapshot);
   const { revision } = snapshot.composition;
@@ -768,6 +823,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       moduleBinding(edgeModule, edge),
       moduleBinding(customerModule, customerContext),
       moduleBinding(assortmentModule, assortment),
+      ...stock.relayingModules.map((key) => moduleBinding(key, availability)),
       ...delegation.relayingModules.map(({ appId, key }) => moduleBinding(key, appId)),
     ]),
     ONTOS_GATEWAY_PUBLIC_JWKS: publicJwks,
@@ -978,11 +1034,24 @@ export const makeWorld = Effect.fn(function* makeWorld(
             workloads: verificationWorkloads,
           }),
           ONTOS_GATEWAY_MODULE_API_KEY: customerModule.secret,
+          ONTOS_PURCHASING_CONTEXT_KEY: worldOptions.availability?.purchasingContextKey ?? '',
         }
       : ownerEnvironment;
   };
+  const stockEnvironment = () => ({
+    ...ownerEnvironment,
+    ...worldOptions.availability?.environment,
+    ONTOS_AVAILABILITY_CUSTOMER_CONFIGURATIONS: JSON.stringify([
+      { customerConfigurationId: worldOptions.availability?.customerConfigurationId, tenantId: tenantA },
+    ]),
+    ONTOS_GATEWAY_MODULE_API_KEY: stock.relayingModules[0]?.secret ?? '',
+  });
   const processes = new Map<Unit, Effect.Success<ReturnType<typeof startProductOwner>>>();
-  for (const unit of delegation.units) {
+  const originOf = (unit: Unit) => processes.get(unit)?.origin ?? '';
+  const substitutedApiOf = (unit: Unit) => (unit === availability ? worldOptions.availability?.apiModule : undefined);
+  const startedEnvironmentOf = (unit: Unit) =>
+    processEnvironment(worldOptions, unit, unit === availability ? stockEnvironment() : environmentOf(unit));
+  for (const unit of [...delegation.units, ...stock.units]) {
     const contract = contracts.find(({ deployment }) => deployment.appId === unit);
     const port = ports.get(unit);
     if (contract === undefined || port === undefined) {
@@ -991,9 +1060,9 @@ export const makeWorld = Effect.fn(function* makeWorld(
     processes.set(
       unit,
       yield* startProductOwner({
-        artifacts: yield* buildProductOwner(contract),
+        artifacts: yield* buildProductOwner(contract, substitutedApiOf(unit)),
         contract,
-        environment: processEnvironment(worldOptions, unit, environmentOf(unit)),
+        environment: startedEnvironmentOf(unit),
         port,
         portalAuthRealm: unit === customerContext,
         prefix: prefixes[unit],
@@ -1107,6 +1176,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
     accessToken,
     additionalStorefronts,
     applicationId,
+    availabilityOrigin: originOf(availability),
     bindKey,
     companyA,
     compositionRevision: revision,

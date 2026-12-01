@@ -257,7 +257,7 @@ const cachedBundle = Effect.fn('SymmyC14ProductFixture.cachedBundle')(function* 
   readonly cache: string;
   readonly directory: string;
   readonly key: string;
-  readonly name: 'owner' | 'receiver';
+  readonly name: 'owner' | 'receiver' | 'substituted-owner';
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -308,6 +308,8 @@ const cachedBundle = Effect.fn('SymmyC14ProductFixture.cachedBundle')(function* 
 
 export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(function* buildOwner(
   contract: OntosModuleDeploymentContract,
+  /** A module bundled in place of the owner's API entry, for a proof that substitutes part of its composition. */
+  apiModule?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -328,7 +330,7 @@ export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(
   const ownerArtifact = yield* cachedBundle({
     arguments: Effect.fnUntraced(function* ownerEntry(staging: string) {
       const entry = path.join(staging, 'owner-entry.ts');
-      const api = path.relative(staging, path.join(directory, 'api/index.ts'));
+      const api = path.relative(staging, apiModule ?? path.join(directory, 'api/index.ts'));
       const marker = path.relative(staging, path.join(directory, 'shared/ultramodern-build.ts'));
       // Bundled inside its own package: only the actual owner's public server entry runs in this child.
       yield* fs.writeFileString(
@@ -340,7 +342,7 @@ export const buildProductOwner = Effect.fn('SymmyC14ProductFixture.buildOwner')(
     cache,
     directory,
     key: buildMarker,
-    name: 'owner',
+    name: apiModule === undefined ? 'owner' : 'substituted-owner',
   });
   return { ownerArtifact, receiverArtifact };
 });
@@ -367,6 +369,7 @@ export const startProductOwner = Effect.fn('SymmyC14ProductFixture.startOwner')(
     | '/price-group-catalog-api'
     | '/inventory-api'
     | '/assortment-api'
+    | '/availability-api'
     | '/tax-api'
     | '/commerce-market-catalog-api'
     | '/storefront-registry-api'

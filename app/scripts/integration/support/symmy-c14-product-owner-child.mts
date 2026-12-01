@@ -104,6 +104,7 @@ const serve = Effect.scoped(
         '/price-group-catalog-api',
         '/inventory-api',
         '/assortment-api',
+        '/availability-api',
         '/tax-api',
         '/commerce-market-catalog-api',
         '/storefront-registry-api',
