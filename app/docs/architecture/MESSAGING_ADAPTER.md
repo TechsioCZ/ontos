@@ -591,6 +591,32 @@ Proof, with fictional secrets and signed test payloads (none of it is evidence o
 `tests/unit/resend-webhook.test.ts`, `tests/integration/provider-callback-handoff.test.ts` and
 `handoff-provider-suppression.test.ts`.
 
+## External copies (#1670)
+
+The Privacy owner coverage Read derives the external copies from stored attempts, their pre-call
+bindings and observations. Nothing is stored for it, and no address, content, link or document byte is
+returned.
+
+| Stored fact of an attempt                                                          | External fact              |
+| ---------------------------------------------------------------------------------- | -------------------------- |
+| Accepted, or a later observation proves the provider had it                        | `ACCEPTED`                 |
+| Unknown or contradicted, an unsettled non-acceptance and every `PREPARED` included | `POSSIBLE`                 |
+| Refused, or non-acceptance proven by reconciliation                                | `TRANSMITTED_NOT_ACCEPTED` |
+| Not attempted, invalid message or `UNAVAILABLE` / `configuration`                  | none: provably no request  |
+
+- A holder is a provider account (`holderRef` `step-22-provider:<providerKey>`, or `...:unresolved`).
+  It is a technical reference, never a legal role holder. Account and environment come from the
+  binding.
+- Each disclosure of the requester's own message names the intent, attempt, bound sender
+  configuration, provider reference, carried data kinds, document pins (links, never the Media Asset)
+  and the stored Privacy intended use. An attachment cannot be handed over.
+- Processing Relationships, subprocessors included, are inputs of their owners. None is supplied, so
+  every holder is unresolved. A subprocessor's copy stays `POSSIBLE` whatever the provider proved.
+- The part `communications.provider-copy-working-copy-protection` finds every such attempt, so it is
+  never `NO_DATA`. It stays partial while an effect is `POSSIBLE` or a holder is unresolved.
+- Its retention business start is the attempt's `prepared_at`. A callback, switch or lookup does not
+  move it.
+
 ## What the demo dispatcher keeps to itself (#1615)
 
 The demo commit `987b04163cb2d7f3feaac2ff2dd5d01e9295c85a` is evidence only. It is not an ancestor of
@@ -876,7 +902,7 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 | An integration key cannot select a Legal Entity, so a company-scoped intent has no originator for its owner calls                                                                                                                                            | Product owner                 |
 | The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                                                                                                     | Product owner decision, #1605 |
 | Privacy has no confirmed controller, purpose, activity or legal basis value for any message type                                                                                                                                                             | Privacy owner                 |
-| Privacy gets no provider, account or environment fact about actual or possible copies                                                                                                                                                                        | #1670                         |
+| No owner supplies a Processing Relationship, role holder or subprocessor of a provider account, so every external copy has an unresolved holder                                                                                                              | Privacy owner, #1670          |
 | A hashed provider reference cannot be used to look a message up, and Resend offers no lookup by key or tag                                                                                                                                                   | #1657                         |
 | Resend documents no account or team scope of an idempotency key                                                                                                                                                                                              | Provider evidence, not run    |
 | For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                            | none                          |

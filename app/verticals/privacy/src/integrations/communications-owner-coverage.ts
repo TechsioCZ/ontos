@@ -126,11 +126,22 @@ const detailOf = (answer: PrivacyOwnerCoverageResponse): PrivacyOwnerAnswerDetai
       gapInputs: gapInputs.map(({ input, owner }) => ({ input, owner })),
       state,
     })),
-    externalCopies: answer.externalCopies.map((copy) => ({
-      ...copy,
-      firstObservedAt: DateTime.formatIso(copy.firstObservedAt),
-      lastObservedAt: DateTime.formatIso(copy.lastObservedAt),
-    })),
+    externalCopies: answer.externalCopies.map(({ disclosures, ...copy }) => {
+      const entry = {
+        ...copy,
+        firstObservedAt: DateTime.formatIso(copy.firstObservedAt),
+        lastObservedAt: DateTime.formatIso(copy.lastObservedAt),
+      };
+      return disclosures === undefined
+        ? entry
+        : {
+            ...entry,
+            disclosures: disclosures.map((disclosure) => ({
+              ...disclosure,
+              preparedAt: DateTime.formatIso(disclosure.preparedAt),
+            })),
+          };
+    }),
   };
   return Option.isSome(answer.contribution) ? { ...detail, contribution: answer.contribution.value } : detail;
 };

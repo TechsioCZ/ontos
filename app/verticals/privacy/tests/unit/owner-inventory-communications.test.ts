@@ -317,12 +317,23 @@ describe('Privacy owner inventory with Communications coverage', () => {
           right: 'ACCESS' as const,
           unresolvedCategories: ['PROVIDER_COPY_WORKING_COPY_PROTECTION' as const],
         };
+        const disclosure = {
+          attemptRef: 'communications.core.attempt:a1',
+          certainty: 'POSSIBLE' as const,
+          dataKinds: ['RECIPIENT_ENDPOINT' as const],
+          intentRef: 'communications.core.intent:i1',
+          preparedAt: DateTime.makeUnsafe('2026-11-01T00:00:00.000Z'),
+        };
         const copy = {
+          accountRef: 'account-x',
+          disclosures: [disclosure],
+          environment: 'production',
           firstObservedAt: DateTime.makeUnsafe('2026-11-01T00:00:00.000Z'),
           holderRef: 'step-22-provider:fixture',
           lastObservedAt: DateTime.makeUnsafe('2026-11-02T00:00:00.000Z'),
           providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS' as const,
           relationship: 'HISTORICAL_TRANSPORT' as const,
+          unresolvedHolder: true,
         };
         const configuration = [
           {
@@ -346,7 +357,12 @@ describe('Privacy owner inventory with Communications coverage', () => {
           configuration,
           contribution,
           externalCopies: [
-            { ...copy, firstObservedAt: '2026-11-01T00:00:00.000Z', lastObservedAt: '2026-11-02T00:00:00.000Z' },
+            {
+              ...copy,
+              disclosures: [{ ...disclosure, preparedAt: '2026-11-01T00:00:00.000Z' }],
+              firstObservedAt: '2026-11-01T00:00:00.000Z',
+              lastObservedAt: '2026-11-02T00:00:00.000Z',
+            },
           ],
         });
         // an answer to another scope than the one asked brings none of it along: it is not the owner's answer to this question

@@ -568,16 +568,75 @@ export const isOpenObligation = (outcome: PrivacyOwnerExecutionOutcomeEncoded): 
 /* External copy inventory (#603)                                                                   */
 /* ------------------------------------------------------------------------------------------------ */
 
-/** One fact that a provider was handed a message: an accepted handoff attempt or a provider observation of it. */
+/**
+ * What the owner's records prove about ONE attempt that may have reached a provider:
+ * - `ACCEPTED`: the provider took the message (never delivery, retention or every copy);
+ * - `POSSIBLE`: nobody knows whether it did, or the evidence disagrees;
+ * - `TRANSMITTED_NOT_ACCEPTED`: it was refused or proven not accepted. That proves no acceptance, never that the
+ *   provider holds no log or other data.
+ * An attempt that provably made no request has no external fact at all.
+ */
+const ExternalDisclosureCertaintySchema = Schema.Literals(['ACCEPTED', 'POSSIBLE', 'TRANSMITTED_NOT_ACCEPTED']);
+export type ExternalDisclosureCertainty = typeof ExternalDisclosureCertaintySchema.Type;
+
+/** What kind of data a submission carries. Technical kinds, never Privacy's Personal Data Categories. */
+const DisclosedDataKindSchema = Schema.Literals([
+  'DOCUMENT_LINK',
+  'MESSAGE_CONTENT',
+  'PROVIDER_CORRELATION',
+  'RECIPIENT_ENDPOINT',
+]);
+export type DisclosedDataKind = typeof DisclosedDataKindSchema.Type;
+
+/** One attempt's disclosure to a provider account, in safe references only: never an address, content, link or secret. */
+export const ExternalDisclosureSchema = Schema.Struct({
+  attemptRef: Schema.String,
+  certainty: ExternalDisclosureCertaintySchema,
+  /** The sender configuration the attempt was bound to before it could be called; absent without a binding. */
+  configurationRef: Schema.optionalKey(Schema.String),
+  dataKinds: Schema.Array(DisclosedDataKindSchema),
+  /** The message's document pins whose links the copy carries: the pin, never the Media Asset or the link itself. */
+  documentPinRefs: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The Privacy intended use the message was decided under, as stored; a reference, never a permission. */
+  intendedUse: Schema.optionalKey(Schema.Struct({ ref: Schema.String, version: Schema.String })),
+  intentRef: Schema.String,
+  /** The ORIGINAL business event of the copy; no later switch, callback or lookup moves it. */
+  preparedAt: Schema.DateTimeUtcFromString,
+  providerRef: Schema.optionalKey(Schema.String),
+});
+export type ExternalDisclosure = typeof ExternalDisclosureSchema.Type;
+
+/**
+ * One fact that a message may have reached a provider: an attempt, or a provider observation of one. Without a
+ * `providerKey` no stored fact names the provider, and the possible effect is listed all the same.
+ */
 export interface ProviderObservationFact {
+  readonly accountRef?: string;
+  readonly disclosure?: ExternalDisclosure;
+  readonly environment?: string;
   readonly observedAtMillis: number;
+  readonly providerKey?: string;
+}
+
+/**
+ * A Processing Relationship an authoritative owner supplied for one provider account. Nothing here is derived from a
+ * provider key, route or host. A `subprocessor` stands behind the provider, whose own facts say nothing about it.
+ */
+export interface ExternalProcessingRelationship {
+  readonly processingRelationshipRef: string;
   readonly providerKey: string;
+  readonly subprocessor?: boolean;
 }
 
 export interface ExternalCopyHolder {
+  readonly accountRef?: string;
+  readonly disclosures: readonly ExternalDisclosure[];
+  readonly environment?: string;
   readonly firstObservedAt: DateTime.Utc;
+  /** A technical reference to the transport account, NOT a legal role holder. */
   readonly holderRef: string;
   readonly lastObservedAt: DateTime.Utc;
+  readonly processingRelationshipRef?: string;
   /** A provider request is never evidence of provider-side disposition: that evidence is step 22's. */
   readonly providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS';
   /**
@@ -587,42 +646,116 @@ export interface ExternalCopyHolder {
    *   claims neither. The latest fact is never taken for the current transport: it only says who was handed a message last.
    */
   readonly relationship: 'CURRENT_TRANSPORT' | 'HISTORICAL_TRANSPORT' | 'PRIOR_PROVIDER';
+  /** No authoritative Processing Relationship was supplied: who legally holds the copy is open. */
+  readonly unresolvedHolder: boolean;
 }
 
+/** What every entry of one provider shares, while it is put together. */
+type SharedHolder = Omit<ExternalCopyHolder, 'disclosures' | 'unresolvedHolder'>;
+type HolderDraft = { -readonly [Key in keyof SharedHolder]: SharedHolder[Key] };
+
+interface ProviderFacts {
+  accountRef: string | undefined;
+  readonly disclosures: Map<string, ExternalDisclosure>;
+  environment: string | undefined;
+  first: number;
+  last: number;
+  readonly providerKey: string | undefined;
+}
+
+const factsByProvider = (facts: readonly ProviderObservationFact[]): readonly ProviderFacts[] => {
+  const byProvider = new Map<string | undefined, ProviderFacts>();
+  for (const { accountRef, disclosure, environment, observedAtMillis, providerKey } of facts) {
+    const known = byProvider.get(providerKey) ?? {
+      accountRef,
+      disclosures: new Map<string, ExternalDisclosure>(),
+      environment,
+      first: observedAtMillis,
+      last: observedAtMillis,
+      providerKey,
+    };
+    known.accountRef ??= accountRef;
+    known.environment ??= environment;
+    known.first = Math.min(known.first, observedAtMillis);
+    known.last = Math.max(known.last, observedAtMillis);
+    if (disclosure !== undefined) {
+      known.disclosures.set(disclosure.attemptRef, disclosure);
+    }
+    byProvider.set(providerKey, known);
+  }
+  // a possible effect with no known provider sorts last
+  return [...byProvider.values()].toSorted((left, right) =>
+    (left.providerKey ?? '\uFFFF').localeCompare(right.providerKey ?? '\uFFFF', 'en'),
+  );
+};
+
+const relationshipOf = (
+  providerKey: string | undefined,
+  currentProviderKey: string | undefined,
+): ExternalCopyHolder['relationship'] => {
+  if (providerKey === undefined || currentProviderKey === undefined) {
+    return 'HISTORICAL_TRANSPORT';
+  }
+  return providerKey === currentProviderKey ? 'CURRENT_TRANSPORT' : 'PRIOR_PROVIDER';
+};
+
+const byPreparation = (left: ExternalDisclosure, right: ExternalDisclosure): number =>
+  DateTime.toEpochMillis(left.preparedAt) - DateTime.toEpochMillis(right.preparedAt) ||
+  left.attemptRef.localeCompare(right.attemptRef, 'en');
+
+const holdersOfProvider = (
+  { accountRef, disclosures, environment, first, last, providerKey }: ProviderFacts,
+  currentProviderKey: string | undefined,
+  relationships: readonly ExternalProcessingRelationship[],
+): readonly ExternalCopyHolder[] => {
+  const held: HolderDraft = {
+    firstObservedAt: DateTime.makeUnsafe(first),
+    holderRef: `step-22-provider:${providerKey ?? 'unresolved'}`,
+    lastObservedAt: DateTime.makeUnsafe(last),
+    providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS',
+    relationship: relationshipOf(providerKey, currentProviderKey),
+  };
+  if (accountRef !== undefined) {
+    held.accountRef = accountRef;
+  }
+  if (environment !== undefined) {
+    held.environment = environment;
+  }
+  const listed = [...disclosures.values()].toSorted(byPreparation);
+  const supplied = relationships.filter((relationship) => relationship.providerKey === providerKey);
+  const direct = supplied.filter(({ subprocessor }) => subprocessor !== true);
+  const directHolders: readonly ExternalCopyHolder[] =
+    direct.length === 0
+      ? [{ ...held, disclosures: listed, unresolvedHolder: true }]
+      : direct.map(({ processingRelationshipRef }) => ({
+          ...held,
+          disclosures: listed,
+          processingRelationshipRef,
+          unresolvedHolder: false,
+        }));
+  // what the provider proved says nothing about a further processor: its copy of each message stays only possible
+  const possible = listed.map((disclosure): ExternalDisclosure => ({ ...disclosure, certainty: 'POSSIBLE' }));
+  const furtherHolders = supplied.flatMap(({ processingRelationshipRef, subprocessor }): ExternalCopyHolder[] =>
+    subprocessor === true
+      ? [{ ...held, disclosures: possible, processingRelationshipRef, unresolvedHolder: false }]
+      : [],
+  );
+  return [...directHolders, ...furtherHolders];
+};
+
 /**
- * The known external holders of a copy, from every provider that was handed a message (accepted handoff attempts AND
- * provider observations). Replacing a provider keeps every earlier holder: a provider change never erases a historical
- * obligation (#603) and nothing here asks any provider to delete anything. `currentProviderKey` is a deployment fact
- * (step 22's configured transport); without it no holder is called current.
+ * The known external holders of a copy, from every attempt that may have reached a provider and every provider
+ * observation. Replacing a provider keeps every earlier holder: a provider change never erases a historical obligation
+ * (#603) and nothing here asks any provider to delete anything. `currentProviderKey` is a deployment fact (step 22's
+ * configured transport); without it no holder is called current. `relationships` are the owners' own; a provider with
+ * none supplied stays an unresolved holder.
  */
 export const externalCopyInventoryOf = (
   facts: readonly ProviderObservationFact[],
   currentProviderKey?: string,
-): readonly ExternalCopyHolder[] => {
-  const byProvider = new Map<string, { first: number; last: number }>();
-  for (const { observedAtMillis, providerKey } of facts) {
-    const known = byProvider.get(providerKey);
-    byProvider.set(providerKey, {
-      first: Math.min(known?.first ?? observedAtMillis, observedAtMillis),
-      last: Math.max(known?.last ?? observedAtMillis, observedAtMillis),
-    });
-  }
-  const relationshipOf = (providerKey: string): ExternalCopyHolder['relationship'] => {
-    if (currentProviderKey === undefined) {
-      return 'HISTORICAL_TRANSPORT';
-    }
-    return providerKey === currentProviderKey ? 'CURRENT_TRANSPORT' : 'PRIOR_PROVIDER';
-  };
-  return [...byProvider.entries()]
-    .toSorted(([left], [right]) => left.localeCompare(right, 'en'))
-    .map(([providerKey, { first, last }]) => ({
-      firstObservedAt: DateTime.makeUnsafe(first),
-      holderRef: `step-22-provider:${providerKey}`,
-      lastObservedAt: DateTime.makeUnsafe(last),
-      providerSideDispositionEvidence: 'NOT_HELD_BY_COMMUNICATIONS',
-      relationship: relationshipOf(providerKey),
-    }));
-};
+  relationships: readonly ExternalProcessingRelationship[] = [],
+): readonly ExternalCopyHolder[] =>
+  factsByProvider(facts).flatMap((provider) => holdersOfProvider(provider, currentProviderKey, relationships));
 
 /* ------------------------------------------------------------------------------------------------ */
 /* The manual-operable disposition process (AC-13), as a typed contract                             */
