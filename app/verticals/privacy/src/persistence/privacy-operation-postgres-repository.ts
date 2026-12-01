@@ -2980,12 +2980,11 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         const row = rows.at(0);
         if (row !== undefined) {
           const current = yield* decode(ExternalObligationSchema, row.record, 'External Obligation');
-          if (requested.revision !== current.revision + 1) {
+          // first: a refused content stays refused whatever revision it names, unlike a stale revision
+          const obligation = yield* reviseExternalObligation(current, requested);
+          if (obligation.revision !== current.revision + 1) {
             return yield* conflict('External Obligation revision must advance exactly once');
           }
-          const obligation = yield* reviseExternalObligation(current, requested).pipe(
-            Effect.mapError(({ reason }) => conflict(reason)),
-          );
           const changed = yield* transaction
             .update(externalObligations)
             .set({
@@ -3013,9 +3012,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         if (requested.revision !== 1) {
           return yield* conflict('A new External Obligation must start at revision one');
         }
-        const obligation = yield* createExternalObligation(requested).pipe(
-          Effect.mapError(({ reason }) => conflict(reason)),
-        );
+        const obligation = yield* createExternalObligation(requested);
         yield* transaction
           .insert(externalObligations)
           .values({

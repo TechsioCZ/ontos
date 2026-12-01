@@ -108,6 +108,55 @@ describe('Privacy external recipient and processor obligations', () => {
   );
 
   it.effect.each([
+    ['source decision', 'decision-1'],
+    ['measure', 'measure-1'],
+    ['obligation', 'obligation-a'],
+    ['processing relationship', 'disclosure-a'],
+    ['subject', 'subject-1'],
+    ['role holder', 'processor-a'],
+    ['affected scope', 'scope-a'],
+    ['provenance', 'transfer-a'],
+  ] as const)('never takes the %s reference of the obligation itself as evidence of its effect', ([, ownRef]) =>
+    Effect.gen(function* ownRecord() {
+      expect(yield* reasonOf(createExternalObligation({ ...base, evidenceRefs: [ownRef] }))).toContain('evidence');
+      // beside real effect evidence the approval or other record may be carried: one receipt may hold both
+      expect(yield* reasonOf(createExternalObligation({ ...base, evidenceRefs: [ownRef, 'fictional-effect'] }))).toBe(
+        'ACCEPTED',
+      );
+    }),
+  );
+
+  it.effect.each([
+    ['PENDING', 'ACHIEVED'],
+    ['PENDING', 'PARTIAL'],
+    ['INDETERMINATE', 'ACHIEVED'],
+    ['PARTIAL', 'ACHIEVED'],
+  ] as const)('from %s, states %s only on a reference the obligation did not already hold', ([from, to]) =>
+    Effect.gen(function* newEvidence() {
+      // what is already held may be the acknowledgement, or may have proven only a part
+      const current = { ...base, evidenceRefs: ['fictional-ack'], executionStatus: from } as const;
+      const next = { ...current, executionStatus: to, revision: 2 } as const;
+      expect(yield* reasonOf(reviseExternalObligation(current, next))).toContain('evidence');
+      const relabelled = { ...next, evidenceRefs: ['fictional-ack', 'activity-a'] };
+      expect(yield* reasonOf(reviseExternalObligation(current, relabelled))).toContain('evidence');
+      const evidenced = { ...next, evidenceRefs: ['fictional-ack', 'fictional-effect'] };
+      expect(yield* reasonOf(reviseExternalObligation(current, evidenced))).toBe('ACCEPTED');
+    }),
+  );
+
+  it.effect('keeps every earlier evidence reference, and lets a claim stay or shrink without a new one', () =>
+    Effect.gen(function* kept() {
+      const pending = { ...base, evidenceRefs: ['fictional-ack'], executionStatus: 'PENDING' } as const;
+      const dropped = { ...pending, evidenceRefs: [], revision: 2 };
+      expect(yield* reasonOf(reviseExternalObligation(pending, dropped))).toContain('earlier evidence');
+      for (const executionStatus of ['ACHIEVED', 'PARTIAL', 'INDETERMINATE'] as const) {
+        const next = { ...base, executionStatus, reason: 'fictional correction', revision: 2 };
+        expect(yield* reasonOf(reviseExternalObligation(base, next))).toBe('ACCEPTED');
+      }
+    }),
+  );
+
+  it.effect.each([
     ['measure', { measureId: 'measure-2' }],
     ['role holder', { roleHolder: { ...base.roleHolder, holderRef: 'processor-b' } }],
     ['role', { roleHolder: { ...base.roleHolder, role: 'RECIPIENT' } }],

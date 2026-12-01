@@ -201,8 +201,11 @@ purpose version, activity or legal basis.
   Communications and Commerce Customer Context first and configure policies afterwards; a skewed peer
   makes the Read unavailable or the request unaccepted, never a send.
 - A provider observation changes no Privacy Measure or External Obligation (#1677). An obligation
-  keeps its measure, role holder, scope, relationship, decision revision and required result across
-  revisions, and `ACHIEVED` or `PARTIAL` needs evidence references.
+  keeps its measure, role holder, scope, relationship, decision revision, required result and every
+  evidence reference across revisions. `ACHIEVED` or `PARTIAL` needs a reference other than the
+  obligation's own (decision, measure, subject, scope, holder, provenance), and a revision that newly
+  states one needs a reference it did not already hold. Such a refusal is final (422). References are
+  opaque: nothing proves that a new one evidences an effect.
 
 Not delivered here: provider, account and environment facts about actual or possible copies and their
 historical holders (#1670), and per-Tenant workload admission in production (#1618). Proof, with

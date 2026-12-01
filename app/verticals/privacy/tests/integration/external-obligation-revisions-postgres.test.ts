@@ -3,8 +3,17 @@ import { Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 
-import { ExternalObligationSchema } from '../../shared/domain/external-obligations.ts';
+import {
+  ExternalObligationInvariantError,
+  ExternalObligationSchema,
+} from '../../shared/domain/external-obligations.ts';
 import type { ExternalObligation } from '../../shared/domain/external-obligations.ts';
+import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
+import { mapRecordExternalObligationActionProblem } from '../../api/record-external-obligation-action-problems.ts';
+import {
+  handleRecordExternalObligation,
+  recordExternalObligationAction,
+} from '../../src/actions/record-external-obligation.action.ts';
 import { externalObligations, privacyMeasureDispatches } from '../../src/database/schema.ts';
 import { privacyOperationRepositoryForScope } from '../../src/persistence/privacy-operation-postgres-repository.ts';
 import {
@@ -30,6 +39,46 @@ const recordIn = (scope: PrivacyLedgerScope, invocationId: string, value: Extern
       ),
     ),
   );
+
+/**
+ * The same write through the Action's own handler and the real repository, answered as its HTTP surface publishes a
+ * refusal. Core's runtime (admission, idempotency) is not part of this seam.
+ */
+const publishedRefusalIn = (scope: PrivacyLedgerScope, invocationId: string, obligation: ExternalObligation) => {
+  const collector = createActionCollector(
+    recordExternalObligationAction.descriptor.domainEvents,
+    'privacy.core',
+    recordExternalObligationAction.descriptor.accessEvidencePolicy,
+    recordExternalObligationAction.descriptor.auditEvidenceSchema,
+    'a'.repeat(64),
+  );
+  return inPrivacyLedger(scope, (transaction) =>
+    privacyOperationRepositoryForScope(transaction, scope).pipe(
+      Effect.flatMap((services) =>
+        handleRecordExternalObligation(
+          { obligation },
+          {
+            actionInvocationId: invocationId,
+            addDomainEvent: collector.addDomainEvent,
+            addOutboxMessage: collector.addOutboxMessage,
+            compositionRevision: 'a'.repeat(64),
+            recordAuditEvidence: collector.recordAuditEvidence,
+            recordDataAccess: collector.recordDataAccess,
+            scope,
+            services,
+          },
+        ),
+      ),
+    ),
+  ).pipe(
+    Effect.flip,
+    Effect.map((failure) =>
+      mapRecordExternalObligationActionProblem(
+        Schema.decodeUnknownSync(recordExternalObligationAction.descriptor.domainErrorSchema)(failure),
+      ),
+    ),
+  );
+};
 
 const world = Effect.fn('PrivacyTests.externalObligationWorld')(function* makeWorld() {
   const crypto = yield* SecureRandom.SecureRandom;
@@ -60,6 +109,8 @@ const world = Effect.fn('PrivacyTests.externalObligationWorld')(function* makeWo
     });
   const record = (value: ExternalObligation) =>
     crypto.uuidV4().pipe(Effect.flatMap((invocationId) => recordIn(scope, invocationId, value)));
+  const publishedRefusal = (value: ExternalObligation) =>
+    crypto.uuidV4().pipe(Effect.flatMap((invocationId) => publishedRefusalIn(scope, invocationId, value)));
   // the obligation names a recorded Privacy Measure of this scope (a foreign key); its content is not read here
   yield* inPrivacyLedger(scope, (transaction) =>
     transaction.insert(privacyMeasureDispatches).values({
@@ -83,7 +134,7 @@ const world = Effect.fn('PrivacyTests.externalObligationWorld')(function* makeWo
       })),
     ),
   );
-  return { obligation, record, stored };
+  return { obligation, publishedRefusal, record, stored };
 });
 
 describe('#1677 an External Obligation keeps its identity and needs evidence for an effect (native PostgreSQL)', () => {
@@ -93,7 +144,7 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
       yield* w.record(w.obligation(1));
       for (const executionStatus of ['ACHIEVED', 'PARTIAL'] as const) {
         const refused = yield* Effect.flip(w.record(w.obligation(2, { executionStatus })));
-        expect(refused).toMatchObject({ code: 'privacy_operation_conflict' });
+        expect(Schema.is(ExternalObligationInvariantError)(refused)).toBe(true);
       }
       const rows = yield* w.stored;
       expect(rows.map(({ record, status }) => [record.revision, record.executionStatus, status])).toEqual([
@@ -106,7 +157,7 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
     Effect.gen(function* claimed() {
       const w = yield* world();
       const refused = yield* Effect.flip(w.record(w.obligation(1, { executionStatus: 'ACHIEVED' })));
-      expect(refused).toMatchObject({ code: 'privacy_operation_conflict' });
+      expect(Schema.is(ExternalObligationInvariantError)(refused)).toBe(true);
       expect(yield* w.stored).toEqual([]);
     }).pipe(Effect.provide(layer)),
   );
@@ -134,7 +185,7 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
         const refused = yield* Effect.flip(
           w.record(w.obligation(3, { ...change, evidenceRefs: ['fictional-effect'], executionStatus: 'ACHIEVED' })),
         );
-        expect(refused).toMatchObject({ code: 'privacy_operation_conflict' });
+        expect(Schema.is(ExternalObligationInvariantError)(refused)).toBe(true);
       }
       // each read is a new transaction: what stays is what a restarted process finds
       const [row] = yield* w.stored;
@@ -145,6 +196,43 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
         w.obligation(3, { evidenceRefs: ['fictional-partial-effect'], executionStatus: 'INDETERMINATE' }),
       );
       expect((yield* w.stored).map(({ status }) => status)).toEqual(['INDETERMINATE']);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.live('publishes a changed identity as a final refusal, and only a stale revision as retryable', () =>
+    Effect.gen(function* published() {
+      const w = yield* world();
+      yield* w.record(w.obligation(1));
+      // whatever revision it names: no repetition of the same write can ever succeed
+      for (const revision of [2, 1, 7]) {
+        const refused = yield* w.publishedRefusal(w.obligation(revision, { measureId: 'fictional-measure-2' }));
+        expect(refused).toMatchObject({ code: 'privacy_action_rejected', status: 422 });
+        expect(refused).not.toHaveProperty('retryable');
+      }
+      expect(yield* w.publishedRefusal(w.obligation(7))).toMatchObject({
+        code: 'privacy_operation_conflict',
+        retryable: true,
+        status: 503,
+      });
+      expect((yield* w.stored).map(({ record }) => record.revision)).toEqual([1]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.live('never turns a held acknowledgement or the approval record into effect evidence', () =>
+    Effect.gen(function* acknowledgementReference() {
+      const w = yield* world();
+      yield* w.record(w.obligation(1, { evidenceRefs: ['fictional-ack'] }));
+      for (const evidenceRefs of [['fictional-ack'], ['fictional-ack', 'fictional-decision']]) {
+        const refused = yield* w.publishedRefusal(w.obligation(2, { evidenceRefs, executionStatus: 'ACHIEVED' }));
+        expect(refused).toMatchObject({ code: 'privacy_action_rejected', status: 422 });
+      }
+      // dropping the acknowledgement first would let the next revision present it as new
+      expect(yield* w.publishedRefusal(w.obligation(2))).toMatchObject({ status: 422 });
+      expect((yield* w.stored).map(({ record, status }) => [record.revision, status])).toEqual([[1, 'PENDING']]);
+      yield* w.record(
+        w.obligation(2, { evidenceRefs: ['fictional-ack', 'fictional-effect'], executionStatus: 'ACHIEVED' }),
+      );
+      expect((yield* w.stored).map(({ status }) => status)).toEqual(['ACHIEVED']);
     }).pipe(Effect.provide(layer)),
   );
 });

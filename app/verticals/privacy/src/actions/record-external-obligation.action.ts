@@ -38,15 +38,19 @@ export const handleRecordExternalObligation = Effect.fn('RecordExternalObligatio
       });
     }
     // the domain invariants of an obligation (scope, provenance, role holder, evidence for a stated effect); the
-    // repository checks them again and keeps the identity of a revised obligation
-    const obligation = yield* createExternalObligation(payload.obligation).pipe(
-      Effect.mapError(({ reason }) => new PrivacyActionRejected({ code: 'privacy_action_rejected', reason })),
-    );
-    const result = yield* context.services.recordExternalObligation(
-      scope.tenantId,
-      scope.legalEntityId,
-      context.actionInvocationId,
-      obligation,
+    // repository checks them again, with what a revision of a recorded obligation may change. Both refusals are final.
+    const result = yield* createExternalObligation(payload.obligation).pipe(
+      Effect.flatMap((obligation) =>
+        context.services.recordExternalObligation(
+          scope.tenantId,
+          scope.legalEntityId,
+          context.actionInvocationId,
+          obligation,
+        ),
+      ),
+      Effect.catchTag('ExternalObligationInvariantError', ({ reason }) =>
+        Effect.fail(new PrivacyActionRejected({ code: 'privacy_action_rejected', reason })),
+      ),
     );
     return yield* completePrivacyAction(context, 'record-external-obligation', result.obligationId, result);
   },
