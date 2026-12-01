@@ -8,6 +8,7 @@ import {
   ContextAccessLive,
   DatabaseConfigLive,
   drainApplicationCompositionAuthority,
+  findPostgresFailure,
   GatewayAssertionRedemptionService,
   GatewayAssertionReplayError,
   loadDatabaseConnectionPair,
@@ -31,7 +32,19 @@ import type {
 } from '@app/customer-market-retirement-contracts';
 import { eq, sql } from 'drizzle-orm';
 import { NodeServices } from '@effect/platform-node';
-import { Array as EffectArray, ConfigProvider, Context, Effect, Layer, Order, Redacted, Result, Schema } from 'effect';
+import {
+  Array as EffectArray,
+  ConfigProvider,
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Order,
+  Redacted,
+  Result,
+  Schema,
+} from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
 import { SignJWT } from 'jose';
@@ -817,8 +830,8 @@ it.live(
 );
 
 // Known defect, recorded for #1806: the bootstrap policy owner rewrites its whole retained history on every
-// change, and the retirement guard also fires for the unchanged rows. The block marked "Known defect" pins
-// today's refusal and must become a success once a Customer Context migration corrects the routine or guard.
+// change, and the retirement guard also fires for the unchanged rows. The "Known defect" assertions pin
+// today's refusals and must become successes once a Customer Context migration corrects the routine or guard.
 it.live(
   'closes a live default through the registered Action before retirement, then records the frozen history defect',
   () =>
@@ -1005,17 +1018,55 @@ it.live(
         const reservation = yield* jsonBody(reserved).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(ReserveMarketRetirementResultSchema)),
         );
-        expect((yield* post(reservationPath, commitPayload(reservation))).status).toBe(200);
 
-        // Known defect: a default for another Market can no longer be ended in this Legal Entity.
-        const frozen = yield* Effect.result(retire(otherRevisionId, 3));
-        assert(Result.isFailure(frozen));
-        expect(frozen.failure).toMatchObject({
-          code: 'PERSISTENCE_UNAVAILABLE',
-          reason:
-            'Customer Commerce Policy routine failed (customer-commerce-policy.persist-market-bootstrap-policy-state)',
+        // The Action boundary drops the database cause. Re-inserting the unchanged retained row, with the conflict
+        // ignored, shows the constraint: the guard fires before the insert discovers the existing row.
+        const reinsertRetainedRow = Effect.exit(
+          database.execute(
+            sql`insert into commerce_customer_context.market_bootstrap_policy_revisions
+                select * from commerce_customer_context.market_bootstrap_policy_revisions
+                 where policy_revision_id = ${retiringRevisionId}::uuid
+                on conflict (policy_revision_id) do nothing`,
+            'objects',
+          ),
+        );
+        // Known defect: no bootstrap default of this Legal Entity can be changed or added, even for another Market.
+        const expectBootstrapPolicyFrozen = Effect.fnUntraced(function* expectBootstrapPolicyFrozen(state: string) {
+          const writes = [
+            retire(otherRevisionId, 3),
+            administer({
+              _tag: 'CREATE_REVISION',
+              expectedGeneration: 3,
+              revision: defaultFor(randomUUID(), randomUUID(), 'kiosk'),
+            }),
+          ];
+          for (const write of writes) {
+            const refused = yield* Effect.result(write);
+            assert(Result.isFailure(refused));
+            expect(refused.failure, state).toMatchObject({
+              code: 'PERSISTENCE_UNAVAILABLE',
+              reason:
+                'Customer Commerce Policy routine failed (customer-commerce-policy.persist-market-bootstrap-policy-state)',
+              retryable: true,
+            });
+          }
+          const reinserted = yield* reinsertRetainedRow;
+          expect(
+            Exit.isFailure(reinserted) &&
+              Option.exists(
+                findPostgresFailure(reinserted.cause),
+                ({ constraint }) => constraint === 'market_retirement_reservation_conflict',
+              ),
+            state,
+          ).toBe(true);
         });
-        expect((yield* assess(otherMarketId)).liveBlockingReferences.bootstrapDefaults).toHaveLength(1);
+        yield* expectBootstrapPolicyFrozen('RESERVED');
+        expect((yield* post(reservationPath, commitPayload(reservation))).status).toBe(200);
+        yield* expectBootstrapPolicyFrozen('COMMITTED');
+        // The other Market keeps its open-ended live default, so it cannot be reserved for retirement either.
+        const stillLive = yield* assess(otherMarketId);
+        expect(stillLive.liveBlockingReferences.bootstrapDefaults).toHaveLength(1);
+        expect((yield* post(reservationPath, reservePayload(stillLive))).status).toBe(409);
         // Control: the first Market's reservation is the only cause. Without it the same change is accepted.
         yield* cleanup();
         expect(yield* retire(otherRevisionId, 3)).toMatchObject({ changed: true, generation: 4 });
