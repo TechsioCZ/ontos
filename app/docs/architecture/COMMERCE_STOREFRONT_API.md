@@ -463,10 +463,55 @@ which production binds to its unavailable implementation
 (`verticals/commerce-customer-context/api/commerce-customer-context-production-layers.ts`), so both
 always fail (#326, #1405). Revoke, read and claim are left with them, as one lifecycle.
 
+### Payment terms and preference
+
+_Implemented_. Route groups `retail-payment-terms` (`B2C`), `counterparty-payment-terms` (`B2B`) and
+`retail-payment-term-preference` (`B2C`).
+
+| Route                                                                    | Owner operation                          | Permission                                       |
+| ------------------------------------------------------------------------ | ---------------------------------------- | ------------------------------------------------ |
+| `GET retail-profiles/{profileId}/payment-terms`                          | `customer-payment-term-entitlement-read` | `retail.profile.read`                            |
+| `GET counterparties/{counterpartyId}/profiles/{profileId}/payment-terms` | `customer-payment-term-entitlement-read` | `counterparty.profile.read`                      |
+| `PUT retail-profiles/{profileId}/payment-term-preference`                | `change-retail-payment-term-preference`  | `retail.settings.payment_term_preference.manage` |
+| `POST retail-profiles/{profileId}/payment-term-preference/removal`       | `change-retail-payment-term-preference`  | `retail.settings.payment_term_preference.manage` |
+
+**Read.** Customer Context is asked first, as the customer, for the terms held now and the preference.
+Payment Term Catalog is then asked, as the storefront workload
+(`payment.term-catalog.api.current-payment-terms`, `identity`), for exactly the granted semantic
+revision of each held term; it is not asked when none is held. The answer is
+`{ "profileId", "revision", "preference"?, "terms": [{ "paymentTermId", "name", "kind", "days"?,
+"state", "effectiveFrom", "effectiveTo"? }] }` (plus `counterpartyId` on `B2B`). `kind` is
+`IMMEDIATE` or `NET_DAYS` (calendar days from the invoice issue date), and `state` is `RETIRED` for a
+held term the catalog has retired. Nothing else the catalog answers is published. One held term the
+catalog cannot name exactly, or in the current calculation rule, makes the whole answer
+`CUSTOMER_DATA_UNAVAILABLE`. A missing profile, another Counterparty's profile and an inactive
+profile are all `CUSTOMER_DATA_NOT_FOUND`. This is what the profile holds, not the Payment Terms
+resolution of a purchase, which is not published.
+
+**Preference.** `PUT` states `{ "paymentTermId", "effectiveFrom", "expectedRevision" }`, the removal
+`{ "effectiveAt", "expectedRevision" }`; both answer `{ "changed", "revision" }`. The instant is the
+client's, with milliseconds in UTC, so that a repeated request with one `Idempotency-Key` stays one
+change. Each is the one owner Action; it creates no entitlement and changes no definition. Choosing a
+term makes Customer Context check it with the catalog, which needs the
+[relay of the signed-in customer](#delegating-a-signed-in-customer); clearing needs none. Without the
+relay the change answers a retryable `ACTION_SERVICE_UNAVAILABLE` and nothing is committed.
+
+**Not usable yet.** No tenant can complete a preference change today, because two owner capabilities
+are missing (Customer Context, #332):
+
+- the Retail Permission grant Action refuses `retail.settings.payment_term_preference.manage` with
+  `PERMISSION_NOT_ENABLED`, so every change answers `ACTION_PERMISSION_DENIED`;
+- no owner operation grants a Payment Term entitlement to a Retail profile, so a Retail read lists no
+  term and there is none to prefer.
+
+A Counterparty preference change is not published: the only owner Action that sets one,
+`change-customer-payment-terms`, also grants and ends entitlements, under the non-delegable
+`counterparty.settings.payment_terms.manage`.
+
 ### Delegating a signed-in customer
 
 _Implemented in Shell, dormant_ ([ADR-0034](../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md)).
-No owner operation uses it yet and no deployment grants it.
+No deployment grants it.
 
 An owner that calls another owner while serving a customer relays the customer assertion through
 `POST /auth/delegated/gateway-context`. For a Commerce-namespace session subject, `Assertion` only,
@@ -475,8 +520,8 @@ Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this orde
 1. The caller's own version 2 assertion with no `act`, `authMethod: session`, a Commerce session
    reference, no impersonator, `legalEntityId` and `trustedStorefrontId`, and `legalEntityScope:
    "subject"`.
-2. A reviewed pair: `privacy` to `commerce-customer-context` or to `party-registry`, in the admitted
-   release.
+2. A reviewed pair: `privacy` to `commerce-customer-context` or to `party-registry`, or
+   `commerce-customer-context` to `payment-term-catalog`, in the admitted release.
 3. Exactly one `delegation-revalidate` grant for that Tenant with `targetAudience` equal to the
    destination.
 4. The trusted Storefront still Current for the company: client binding, workload binding, company,
@@ -495,8 +540,9 @@ one exchange per `exchangeId`, version 3 with `act` and the source validity wind
 
 Every other customer delegation is refused, including `Originator`, registered evidence, and any owner
 that is not in the list. Delegation is addressed to a module, not an operation: the destination decides
-per operation through `accessActor`, and each destination pins the operations admitting `privacy` in a
-test.
+per operation through `accessActor`, and each destination pins the operations admitting its calling
+module in a test. In Payment Term Catalog only the Current catalog read admits Customer Context, and the
+catalog accepts the Commerce portal namespace for it.
 
 ## Guest
 
