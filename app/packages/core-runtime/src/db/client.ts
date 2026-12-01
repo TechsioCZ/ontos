@@ -9,11 +9,15 @@ import { DatabaseConfig } from './config.ts';
 import { DatabaseConnectionError } from './connection-error.ts';
 import type { DatabasePoolDeadlines } from './pool-configuration.ts';
 import { configureDatabasePool } from './pool-configuration.ts';
+import { keepBoundValuesOutOfQueryErrors } from './query-error-redaction.ts';
 import { coreRelations } from './schema.ts';
 import type { CoreDatabaseExecutor } from './types.ts';
 
 export { DatabaseConnectionError } from './connection-error.ts';
 export type { DatabasePoolDeadlines } from './pool-configuration.ts';
+
+// Every runtime process composes the Core database, so no process logs what a failed statement bound.
+keepBoundValuesOutOfQueryErrors();
 
 export class CoreDatabase extends Context.Service<
   CoreDatabase,
