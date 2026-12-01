@@ -24,9 +24,10 @@ export const CHANNEL_JSON_BODY_SEAM = `const leaveJsonBodyToHttpApi = <Answer>({
   readonly next: () => Answer;
   readonly request: Request;
 }) => {
-  if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json') {
+  if (request.headers.get('content-type')?.toLowerCase().includes('application/json') === true) {
     request.headers.delete('content-type');
   }
+  request.headers.delete('x-modernjs-data-envelope');
   return next();
 };
 `;

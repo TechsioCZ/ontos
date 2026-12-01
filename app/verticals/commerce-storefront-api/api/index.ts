@@ -127,9 +127,10 @@ const channelGatewayDependenciesLive = Layer.mergeAll(
 );
 
 /**
- * The platform answers an unparsable `application/json` body itself, before any edge code and without the error
- * contract or a correlation id. Without the media type it passes the body on unread, and HttpApi, whose default media
- * type is JSON, parses it after the edge's admission and answers a failure as the declared `REQUEST_INVALID`.
+ * The platform answers an unparsable `application/json` body or data envelope header itself, before any edge code and
+ * without the error contract or a correlation id. It reads a body whose content type merely contains that media type;
+ * without the content type it passes the body on unread, and HttpApi, whose default media type is JSON, parses it after
+ * the edge's admission and answers a failure as the declared `REQUEST_INVALID`. The edge uses no data envelope.
  */
 const leaveJsonBodyToHttpApi = <Answer>({
   next,
@@ -138,9 +139,10 @@ const leaveJsonBodyToHttpApi = <Answer>({
   readonly next: () => Answer;
   readonly request: Request;
 }) => {
-  if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json') {
+  if (request.headers.get('content-type')?.toLowerCase().includes('application/json') === true) {
     request.headers.delete('content-type');
   }
+  request.headers.delete('x-modernjs-data-envelope');
   return next();
 };
 

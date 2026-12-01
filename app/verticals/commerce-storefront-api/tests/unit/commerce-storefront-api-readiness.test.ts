@@ -137,30 +137,49 @@ it.live('leaves a malformed JSON body to the edge admission', () =>
   }),
 );
 
-/** The platform would buffer a whole JSON body before routing or authentication. */
+/**
+ * The platform would buffer a whole JSON body before routing or authentication, for every media type that merely
+ * contains `application/json`.
+ */
 it.live('refuses an unauthenticated change without reading its JSON body', () =>
   Effect.gen(function* unreadBody() {
     const send = yield* startRuntime({ ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits });
-    let pulls = 0;
-    const body = new ReadableStream<Uint8Array>(
-      {
-        // Only a read pulls; the body then ends, so a reader fails the count below instead of waiting.
-        pull: (controller) => {
-          pulls += 1;
-          controller.close();
+    for (const contentType of ['application/json', 'application/json-patch+json', 'text/plain, application/json']) {
+      let pulls = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          // Only a read pulls; the body then ends, so a reader fails the count below instead of waiting.
+          pull: (controller) => {
+            pulls += 1;
+            controller.close();
+          },
         },
-      },
-      { highWaterMark: 0 },
-    );
-    const init: RequestInit & { readonly duplex: 'half' } = {
-      body,
-      duplex: 'half',
-      headers: { 'content-type': 'application/json', 'ontos-channel': 'B2C' },
-      method: 'POST',
-    };
-    const response = yield* send('/storefront/v1/retail-profiles/11111111-1111-4111-8111-111111111111/addresses', init);
+        { highWaterMark: 0 },
+      );
+      const init: RequestInit & { readonly duplex: 'half' } = {
+        body,
+        duplex: 'half',
+        headers: { 'content-type': contentType, 'ontos-channel': 'B2C' },
+        method: 'POST',
+      };
+      const path = '/storefront/v1/retail-profiles/11111111-1111-4111-8111-111111111111/addresses';
+      const response = yield* send(path, init);
+      expect(response.status, contentType).toBe(401);
+      expect(pulls, contentType).toBe(0);
+    }
+  }),
+);
+
+/** The platform would decode its data envelope header, and answer an invalid one itself, before admission. */
+it.live('leaves no data envelope header for the platform to answer', () =>
+  Effect.gen(function* envelopeHeader() {
+    const send = yield* startRuntime({ ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits });
+    const response = yield* send('/storefront/v1/context', {
+      headers: { 'ontos-channel': 'B2C', 'x-correlation-id': 'edge-unit', 'x-modernjs-data-envelope': 'none' },
+    });
     expect(response.status).toBe(401);
-    expect(pulls).toBe(0);
+    expect(response.headers.get('x-correlation-id')).toBe('edge-unit');
+    expect(response.headers.get('content-type')).toContain('application/problem+json');
   }),
 );
 
