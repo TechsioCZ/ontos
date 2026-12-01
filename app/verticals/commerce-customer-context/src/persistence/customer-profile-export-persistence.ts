@@ -1,13 +1,11 @@
 import { defineScopedRoutine, OperationContextUnavailable, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { ReadServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { CustomerProfileExportRequestSchema } from '@app/party-registry/apis/customer-profile-export';
 import { Effect, Option, Schema } from 'effect';
 
-export const CustomerExportCandidateSchema = Schema.Struct({
-  ...CustomerProfileExportRequestSchema.fields,
-});
-export type CustomerExportCandidate = typeof CustomerExportCandidateSchema.Type;
+import { CustomerExportScanRowSchema } from '../../shared/domain/customer-profile-export-candidate.ts';
+import type { CustomerExportCandidate } from '../../shared/domain/customer-profile-export-candidate.ts';
+
 export const customerExportPageUnavailable = (cause?: unknown) =>
   Object.defineProperty(
     new ReadHandlerUnavailable({
@@ -17,12 +15,6 @@ export const customerExportPageUnavailable = (cause?: unknown) =>
     'cause',
     { value: cause },
   );
-// The SQL result always includes candidate: a denied profile encodes None as literal JSON null, not omission.
-export const CustomerExportScanRowSchema = Schema.Struct({
-  candidate: Schema.OptionFromNullOr(CustomerExportCandidateSchema),
-  profile_id: Schema.String,
-  profile_kind: Schema.Literals(['RETAIL', 'COUNTERPARTY']),
-});
 const candidatesRoutine = defineScopedRoutine({
   name: 'read_customer_profile_export_candidates',
   ownerModuleKey: 'commerce.customer-context',

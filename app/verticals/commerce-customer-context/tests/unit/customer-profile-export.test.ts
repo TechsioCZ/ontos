@@ -1,20 +1,23 @@
 import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Array as Arr, Effect, Option, Order, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
-import { CustomerProfileExportAvailableSchema } from '@app/party-registry/apis/customer-profile-export';
+import {
+  CustomerProfileExportAvailableSchema,
+  CustomerProfileExportRequestSchema,
+} from '@app/party-registry/apis/customer-profile-export';
 import type {
   CustomerProfileExportRequest,
   CustomerProfileExportResponse,
 } from '@app/party-registry/apis/customer-profile-export';
 import type { CustomerProfileExportPageRequest } from '../../shared/apis/customer-profile-export-page.ts';
-import { pageEligibleCustomers as readOwnerPage } from '../../src/api/customer-profile-export-page.read.ts';
-import type {
-  CustomerExportCandidate,
-  CustomerExportCursor,
-} from '../../src/persistence/customer-profile-export-persistence.ts';
 import {
   CustomerExportCandidateSchema,
   CustomerExportScanRowSchema,
+} from '../../shared/domain/customer-profile-export-candidate.ts';
+import type { CustomerExportCandidate } from '../../shared/domain/customer-profile-export-candidate.ts';
+import { pageEligibleCustomers as readOwnerPage } from '../../src/api/customer-profile-export-page.read.ts';
+import type { CustomerExportCursor } from '../../src/persistence/customer-profile-export-persistence.ts';
+import {
   customerExportBatchSize,
   customerExportPageUnavailable,
 } from '../../src/persistence/customer-profile-export-persistence.ts';
@@ -115,6 +118,17 @@ const pageEligibleCustomers = (
 };
 
 describe('canonical company customer export', () => {
+  it('uses the exact request field codecs without treating a scan candidate as an authorized request', () => {
+    const { fields } = CustomerExportCandidateSchema;
+    const request = CustomerProfileExportRequestSchema.fields;
+    expect(Object.keys(fields)).toEqual(Object.keys(request));
+    expect(fields.authorizationSubject).toBe(request.authorizationSubject);
+    expect(fields.profileRef).toBe(request.profileRef);
+    const valid = candidate('a');
+    const mismatched = { ...valid, profileRef: { ...valid.profileRef, tenantId: legalEntityId } };
+    expect(Option.isSome(Schema.decodeUnknownOption(CustomerExportCandidateSchema)(mismatched))).toBe(true);
+    expect(Option.isNone(Schema.decodeUnknownOption(CustomerProfileExportRequestSchema)(mismatched))).toBe(true);
+  });
   it.effect('round-trips denied SQL candidates as explicit null while keeping their private cursor', () =>
     Effect.gen(function* scanRowCodec() {
       const wire = Schema.fromJsonString(CustomerExportScanRowSchema);
@@ -127,8 +141,23 @@ describe('canonical company customer export', () => {
       const json = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(encoded);
       expect(json).toEqual({ candidate: null, profile_id: 'p001', profile_kind: 'RETAIL' });
       expect(yield* Schema.decodeUnknownEffect(wire)(encoded)).toEqual(row);
-      const allowed = { ...row, candidate: Option.some(candidate('a')) };
-      expect(yield* Schema.decodeUnknownEffect(wire)(yield* Schema.encodeEffect(wire)(allowed))).toEqual(allowed);
+      const permitted = candidate('a');
+      const allowed = { ...row, candidate: Option.some(permitted) };
+      const encodedAllowed = yield* Schema.encodeEffect(wire)(allowed);
+      expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(encodedAllowed)).toEqual({
+        candidate: yield* Schema.encodeEffect(CustomerProfileExportRequestSchema)(permitted),
+        profile_id: row.profile_id,
+        profile_kind: row.profile_kind,
+      });
+      expect(yield* Schema.decodeUnknownEffect(wire)(encodedAllowed)).toEqual(allowed);
+      expect(
+        Option.isNone(
+          Schema.decodeUnknownOption(CustomerExportScanRowSchema)({
+            profile_id: row.profile_id,
+            profile_kind: row.profile_kind,
+          }),
+        ),
+      ).toBe(true);
     }),
   );
   it.effect('exports the completed-shop native profile without an import binding or fabricated Abra id', () =>

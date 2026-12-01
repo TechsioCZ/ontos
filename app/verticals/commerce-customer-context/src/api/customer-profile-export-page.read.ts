@@ -19,8 +19,9 @@ import type {
   CustomerProfileExportPageRequest,
   CustomerProfileExportPageResponse,
 } from '../../shared/apis/customer-profile-export-page.ts';
+import { CustomerExportCandidateSchema } from '../../shared/domain/customer-profile-export-candidate.ts';
+import type { CustomerExportCandidate } from '../../shared/domain/customer-profile-export-candidate.ts';
 import {
-  CustomerExportCandidateSchema,
   customerExportBatchSize,
   customerExportPageServices,
   customerExportPageUnavailable,
@@ -28,7 +29,6 @@ import {
   readCustomerExportCandidates,
 } from '../persistence/customer-profile-export-persistence.ts';
 import type {
-  CustomerExportCandidate,
   CustomerExportCursor,
   CustomerExportPageServices,
   CustomerExportWindow,
