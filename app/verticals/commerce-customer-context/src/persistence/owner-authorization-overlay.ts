@@ -10,7 +10,7 @@ import {
   readVerifiedGatewayActor,
   readVerifiedGatewayRouteScope,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { CustomerProfileReadRequestSchema } from '../../shared/apis/customer-profile-read.ts';
+import { CustomerProfileReadRequestSchema } from '../../shared/domain/customer-profile-read-request.ts';
 import { sameCommerceCustomerProfileSubject } from '../api/customer-profile-read-support.ts';
 import { readCustomerExportEligibility } from './customer-profile-export-persistence.ts';
 import { DateTime, Effect, Layer, Match, Option, Result, Schema } from 'effect';

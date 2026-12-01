@@ -2,10 +2,8 @@ import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
 import { Effect, Match, Option, Predicate, Schema } from 'effect';
 import { CustomerProfileIcoResponseSchema } from '../../shared/apis/customer-profile-ico.ts';
-import {
-  CustomerProfileReadRequestSchema,
-  CustomerProfileReadResponseSchema,
-} from '../../shared/apis/customer-profile-read.ts';
+import { CustomerProfileReadResponseSchema } from '../../shared/apis/customer-profile-read.ts';
+import { CustomerProfileReadRequestSchema } from '../../shared/domain/customer-profile-read-request.ts';
 import {
   CustomerProfileTradingGateRequestSchema,
   CustomerProfileTradingGateResponseSchema,

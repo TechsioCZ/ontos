@@ -2,6 +2,7 @@ import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-v
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import {
   RegisteredGatewayRouteScopeSchema,
+  readVerifiedGatewayWorkload,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { RouteAnswerSchema } from '@app/core-runtime/execution/module-call-route';
@@ -123,7 +124,7 @@ const nativeRequest: CallRouteRequest = {
     callerSource: { _tag: 'RequestPrincipal', principal: nativePrincipal },
     facts: {
       compositionRevision: revision,
-      identity: { _tag: 'Request', via: 'workload' },
+      identity: { _tag: 'Request', via: 'system' },
       operationKey: 'commerce.customer-context.api.customer-profile-export-page',
       owningModuleKey: 'commerce.customer-context',
     },
@@ -341,6 +342,8 @@ it.effect('builds a RegisteredAssertion with the requirement, the pinned princip
 
 it.effect('keeps verified native Read custody and hashes exactly the encoded outgoing request', () =>
   Effect.gen(function* nativeRead() {
+    // Native v9/v10 verification carries a system principal and a route witness, not a v4 workload claim.
+    expect(readVerifiedGatewayWorkload(nativePrincipal)).toBeUndefined();
     const requestSchema = Schema.Struct({ requestedAt: Schema.DateTimeUtcFromString });
     const decoded = yield* Schema.decodeUnknownEffect(requestSchema)({ requestedAt: '2026-09-28T09:00:00.000Z' });
     const encodedInput = yield* Schema.encodeEffect(requestSchema)(decoded);
@@ -431,7 +434,7 @@ it.effect('refuses native caller mismatches rather than bypassing selected calle
       expect(delegations).toHaveLength(0);
       expect(sent).toHaveLength(0);
     }
-    const otherOrigins: readonly RequestExecution['via'][] = ['person', 'recovery', 'system'];
+    const otherOrigins: readonly RequestExecution['via'][] = ['person', 'recovery', 'workload'];
     for (const via of otherOrigins) {
       const { answer, delegations } = yield* sendWith(
         {},

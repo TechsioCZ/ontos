@@ -23,7 +23,7 @@ import { RequestExecutionSchema } from '@app/core-runtime/sdk';
 import { customerProfileExportCalls, runCustomerProfileExport } from '../../src/api/customer-profile-export.read.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { expect, it } from 'effect-rstest';
+import { describe, expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 import {
   CUSTOMER_PROFILE_EXPORT_MAX_PROFILES,
@@ -538,7 +538,7 @@ it.effect('carries real finite organization business evidence into the private A
       ...nativeUse,
       identity: { ...identity, partyType: 'ORGANIZATION' },
     };
-    const organization = Schema.decodeUnknownSync(CustomerProfileExportAvailableSchema)({
+    const organization = yield* Schema.decodeUnknownEffect(CustomerProfileExportAvailableSchema)({
       outcome: 'AVAILABLE',
       partyRef,
       partyType: 'ORGANIZATION',
@@ -634,93 +634,94 @@ interface BatchKernelOptions {
   readonly privacyDenied?: boolean;
 }
 /** Real kernel budgets and transaction exclusion; only external answers and database rows are scripted. */
-const runBatchWithKernel = (
-  rows: readonly CustomerProfileExportRowRequest[] = batchRows(12),
-  options: BatchKernelOptions = {},
-) =>
-  Effect.scoped(
-    Effect.gen(function* boundedBatch() {
-      const scope = nativeBatchScope(options.actorAppId);
-      const statements: string[] = [];
-      const requests: CallExecutionRequest[] = [];
-      const insideTransactions: number[] = [];
-      const database = yield* makeTestDatabase((statement) =>
-        Effect.sync(() => {
-          statements.push(statement);
-          if (statement.includes('statement_timestamp()')) {
-            return [{ operation_at: new Date('2026-11-07T12:00:00.000Z') }];
-          }
-          if (statement.includes("set_config('ontos.tenant_id', $1, true) as tenant_id")) {
-            return [{ legal_entity_id: companyId, role: 'ontos_runtime', tenant_id: tenantId }];
-          }
-          return [];
+const makeBatchKernel = (options: BatchKernelOptions = {}) => {
+  const scope = nativeBatchScope(options.actorAppId);
+  const operationAt = Schema.decodeUnknownSync(Schema.DateFromString)('2026-11-07T12:00:00.000Z');
+  const statements: string[] = [];
+  const requests: CallExecutionRequest[] = [];
+  const insideTransactions: number[] = [];
+  const database = makeTestDatabase((statement) =>
+    Effect.sync(() => {
+      statements.push(statement);
+      if (statement.includes('statement_timestamp()')) {
+        return [{ operation_at: operationAt }];
+      }
+      if (statement.includes("set_config('ontos.tenant_id', $1, true) as tenant_id")) {
+        return [{ legal_entity_id: companyId, role: 'ontos_runtime', tenant_id: tenantId }];
+      }
+      return [];
+    }),
+  );
+  const answerCall = (request: CallExecutionRequest): CallOutcome<unknown> => {
+    if (options.failure?.name === request.name) {
+      return options.failure.outcome;
+    }
+    if (request.name === 'profile') {
+      const row = Schema.decodeUnknownSync(CustomerProfileExportRowRequestSchema)(request.input);
+      return {
+        _tag: 'Ok',
+        value: Schema.decodeUnknownSync(CustomerProfileReadResponseSchema)({
+          _tag: 'PROFILE_AVAILABLE',
+          completeness: 'FULL',
+          profile: {
+            createdAt: '2026-11-07T12:00:00.000Z',
+            kind: 'RETAIL',
+            profileRef: row.profileRef,
+            revision: 1,
+            state: 'ACTIVE',
+            stateChangedAt: '2026-11-07T12:00:00.000Z',
+            subject: row.authorizationSubject,
+            updatedAt: '2026-11-07T12:00:00.000Z',
+          },
+          provenance: [],
+          unavailableSections: [],
         }),
-      );
-      const answerCall = (request: CallExecutionRequest): CallOutcome<unknown> => {
-        if (options.failure?.name === request.name) {
-          return options.failure.outcome;
-        }
-        if (request.name === 'profile') {
-          const row = Schema.decodeUnknownSync(CustomerProfileExportRowRequestSchema)(request.input);
-          return {
-            _tag: 'Ok',
-            value: Schema.decodeUnknownSync(CustomerProfileReadResponseSchema)({
-              _tag: 'PROFILE_AVAILABLE',
-              completeness: 'FULL',
-              profile: {
-                createdAt: '2026-11-07T12:00:00.000Z',
-                kind: 'RETAIL',
-                profileRef: row.profileRef,
-                revision: 1,
-                state: 'ACTIVE',
-                stateChangedAt: '2026-11-07T12:00:00.000Z',
-                subject: row.authorizationSubject,
-                updatedAt: '2026-11-07T12:00:00.000Z',
+      };
+    }
+    return {
+      _tag: 'Ok',
+      value: options.privacyDenied === true ? denied('PROCESSING_NOT_ALLOWED') : nativePersonDecision(),
+    };
+  };
+  const kernelLayer = KernelSessionsLive.pipe(
+    Layer.provide(KernelTransactionsLive),
+    Layer.provide(Layer.effect(CoreDatabase, database.pipe(Effect.map((executor) => ({ executor }))))),
+    Layer.provide(Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT)),
+    Layer.provide(
+      Layer.succeed(KernelCalls, {
+        execute: (request) =>
+          Effect.sync(() => {
+            requests.push(request);
+            insideTransactions.push(
+              statements.filter((statement) => /^begin/iu.test(statement)).length -
+                statements.filter((statement) => /^(?:commit|rollback)$/iu.test(statement.trim())).length,
+            );
+            const outcome = answerCall(request);
+            return {
+              outcome,
+              record: {
+                callerKind: 'in_process',
+                durationMillis: 0,
+                name: request.name,
+                outcome: outcome._tag,
+                placement: request.placement,
+                provider: request.declared.operation.provider,
+                requirementKey: request.declared.requirementKey,
+                route: 'Module',
+                sequence: request.sequence,
               },
-              provenance: [],
-              unavailableSections: [],
-            }),
-          };
-        }
-        return { _tag: 'Ok', value: options.privacyDenied ? denied('PROCESSING_NOT_ALLOWED') : nativePersonDecision() };
-      };
-      const kernel = KernelSessionsLive.pipe(
-        Layer.provide(KernelTransactionsLive),
-        Layer.provide(Layer.succeed(CoreDatabase, { executor: database })),
-        Layer.provide(Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT)),
-        Layer.provide(
-          Layer.succeed(KernelCalls, {
-            execute: (request) =>
-              Effect.sync(() => {
-                requests.push(request);
-                insideTransactions.push(
-                  statements.filter((statement) => /^begin/iu.test(statement)).length -
-                    statements.filter((statement) => /^(?:commit|rollback)$/iu.test(statement.trim())).length,
-                );
-                const outcome = answerCall(request);
-                return {
-                  outcome,
-                  record: {
-                    callerKind: 'in_process',
-                    durationMillis: 0,
-                    name: request.name,
-                    outcome: outcome._tag,
-                    placement: request.placement,
-                    provider: request.declared.operation.provider,
-                    requirementKey: request.declared.requirementKey,
-                    route: 'Module',
-                    sequence: request.sequence,
-                  },
-                };
-              }),
+            };
           }),
-        ),
-      );
-      const local: CustomerExportLocalServices = {
-        identity: () => Effect.succeed(Option.some(identity)),
-        details: () => Effect.succeed(Option.some(available)),
-      };
-      return yield* Effect.gen(function* executeKernel() {
+      }),
+    ),
+  );
+  const local: CustomerExportLocalServices = {
+    identity: () => Effect.succeed(Option.some(identity)),
+    details: () => Effect.succeed(Option.some(available)),
+  };
+  const runBatch = (rows: readonly CustomerProfileExportRowRequest[] = batchRows(12)) =>
+    Effect.scoped(
+      Effect.gen(function* executeKernel() {
         const sessions = yield* KernelSessions;
         const session = yield* sessions.open(
           {
@@ -729,7 +730,7 @@ const runBatchWithKernel = (
             calls: customerProfileExportCalls,
             facts: {
               compositionRevision: undefined,
-              identity: Schema.decodeUnknownSync(RequestExecutionSchema)({ _tag: 'Request', via: 'system' }),
+              identity: yield* Schema.decodeUnknownEffect(RequestExecutionSchema)({ _tag: 'Request', via: 'system' }),
               operationKey: 'party.registry.api.customer-profile-export',
               owningModuleKey: 'party.registry',
             },
@@ -760,9 +761,10 @@ const runBatchWithKernel = (
         );
         yield* session.settle;
         return { exit, requests, insideTransactions, transactions: yield* session.transactionCount };
-      }).pipe(Effect.provide(kernel));
-    }),
-  );
+      }),
+    );
+  return { kernelLayer, runBatch };
+};
 
 it('bounds the private batch to twelve actual row contracts, never an empty or oversized batch', () => {
   expect(CUSTOMER_PROFILE_EXPORT_MAX_PROFILES).toBe(12);
@@ -773,95 +775,121 @@ it('bounds the private batch to twelve actual row contracts, never an empty or o
   }
   expect(Schema.is(CustomerProfileExportRequestSchema)({ profiles: batchRows(12) })).toBe(true);
 });
-it.effect('exports twelve ordered, correlated rows through the real SDK within 24 calls and 24 transactions', () =>
-  Effect.gen(function* maximumBatchBudget() {
-    const rows = batchRows(12);
-    const observed = yield* runBatchWithKernel(rows);
-    expect(Exit.isSuccess(observed.exit)).toBe(true);
-    if (Exit.isSuccess(observed.exit)) {
-      expect(Schema.is(CustomerProfileExportResponseSchema)(observed.exit.value.result)).toBe(true);
-      expect(observed.exit.value.result.profiles).toEqual(rows.map((request) => ({ request, result: available })));
-      expect(observed.exit.value.evidence.resultCount).toBe(12);
-    }
-    expect(observed.requests).toHaveLength(24);
-    expect(observed.transactions).toBe(24);
-    expect(observed.insideTransactions).toEqual(Array.from({ length: 24 }, () => 0));
-    expect(observed.requests.map(({ name }) => name)).toEqual(rows.flatMap(() => ['profile', 'privacy']));
-    expect(observed.requests.filter(({ name }) => name === 'profile').map(({ input: body }) => body)).toEqual(rows);
-    expect(observed.requests.map(({ declared }) => declared.requirementKey)).toEqual(
-      rows.flatMap(() => [
-        'party.registry.requirement.customer-profile-export-profile',
-        'party.registry.requirement.customer-profile-export-privacy',
-      ]),
+describe('maximum native batch budget', () => {
+  const { kernelLayer, runBatch } = makeBatchKernel();
+  it.layer(kernelLayer)((suite) => {
+    suite.effect(
+      'exports twelve ordered, correlated rows through the real SDK within 24 calls and 24 transactions',
+      () =>
+        Effect.gen(function* maximumBatchBudget() {
+          const rows = batchRows(12);
+          const observed = yield* runBatch(rows);
+          expect(Exit.isSuccess(observed.exit)).toBe(true);
+          if (Exit.isSuccess(observed.exit)) {
+            expect(Schema.is(CustomerProfileExportResponseSchema)(observed.exit.value.result)).toBe(true);
+            expect(observed.exit.value.result.profiles).toEqual(
+              rows.map((request) => ({ request, result: available })),
+            );
+            expect(observed.exit.value.evidence.resultCount).toBe(12);
+          }
+          expect(observed.requests).toHaveLength(24);
+          expect(observed.transactions).toBe(24);
+          expect(observed.insideTransactions).toEqual(Array.from({ length: 24 }, () => 0));
+          expect(observed.requests.map(({ name }) => name)).toEqual(rows.flatMap(() => ['profile', 'privacy']));
+          expect(observed.requests.filter(({ name }) => name === 'profile').map(({ input: body }) => body)).toEqual(
+            rows,
+          );
+          expect(observed.requests.map(({ declared }) => declared.requirementKey)).toEqual(
+            rows.flatMap(() => [
+              'party.registry.requirement.customer-profile-export-profile',
+              'party.registry.requirement.customer-profile-export-privacy',
+            ]),
+          );
+        }),
     );
-  }),
-);
-it.effect('an oversized or cross-company row fails the whole batch before any SDK call or owner transaction', () =>
-  Effect.gen(function* invalidBatch() {
-    const foreign = Schema.decodeUnknownSync(CustomerProfileExportRowRequestSchema)({
-      ...input,
-      authorizationSubject: {
-        ...input.authorizationSubject,
-        sellingLegalEntityRef: {
-          ...input.authorizationSubject.sellingLegalEntityRef,
-          resourceId: '10000000-0000-4000-8000-000000000099',
-        },
-      },
-    });
-    for (const rows of [batchRows(13), [input, foreign]]) {
-      const observed = yield* runBatchWithKernel(rows);
-      expect(Exit.isFailure(observed.exit)).toBe(true);
-      expect(observed.requests).toEqual([]);
-      expect(observed.transactions).toBe(0);
-    }
-  }),
-);
-it.effect('non-native caller custody cannot use the private batch', () =>
-  Effect.gen(function* wrongCaller() {
-    const observed = yield* runBatchWithKernel(batchRows(1), { actorAppId: 'symmy-integration' });
-    expect(Exit.isFailure(observed.exit)).toBe(true);
-    expect(observed.requests).toEqual([]);
-    expect(observed.transactions).toBe(0);
-  }),
-);
-it.effect('failed profile or Privacy calls fail the entire batch, never becoming ineligible rows', () =>
-  Effect.gen(function* failedCalls() {
-    const failures: readonly CallFailure[] = [
-      { _tag: 'Forbidden', reason: 'denied' },
-      { _tag: 'Rejected', code: 'not_current', reason: 'rejected' },
-      { _tag: 'Unavailable', reason: 'budget_exhausted', retryable: false },
-    ];
-    for (const name of ['profile', 'privacy'] as const) {
-      for (const outcome of failures) {
-        const observed = yield* runBatchWithKernel(batchRows(2), { failure: { name, outcome } });
+  });
+});
+describe.each([{ label: 'oversized' }, { label: 'cross-company' }])('$label native batch', ({ label }) => {
+  const { kernelLayer, runBatch } = makeBatchKernel();
+  it.layer(kernelLayer)((suite) => {
+    suite.effect('fails the whole batch before any SDK call or owner transaction', () =>
+      Effect.gen(function* invalidBatch() {
+        const foreign = yield* Schema.decodeUnknownEffect(CustomerProfileExportRowRequestSchema)({
+          ...input,
+          authorizationSubject: {
+            ...input.authorizationSubject,
+            sellingLegalEntityRef: {
+              ...input.authorizationSubject.sellingLegalEntityRef,
+              resourceId: '10000000-0000-4000-8000-000000000099',
+            },
+          },
+        });
+        const rows = label === 'oversized' ? batchRows(13) : [input, foreign];
+        const observed = yield* runBatch(rows);
+        expect(Exit.isFailure(observed.exit)).toBe(true);
+        expect(observed.requests).toEqual([]);
+        expect(observed.transactions).toBe(0);
+      }),
+    );
+  });
+});
+describe('non-native batch caller custody', () => {
+  const { kernelLayer, runBatch } = makeBatchKernel({ actorAppId: 'symmy-integration' });
+  it.layer(kernelLayer)((suite) => {
+    suite.effect('cannot use the private batch', () =>
+      Effect.gen(function* wrongCaller() {
+        const observed = yield* runBatch(batchRows(1));
+        expect(Exit.isFailure(observed.exit)).toBe(true);
+        expect(observed.requests).toEqual([]);
+        expect(observed.transactions).toBe(0);
+      }),
+    );
+  });
+});
+describe.each<NonNullable<BatchKernelOptions['failure']>>([
+  ...(['profile', 'privacy'] as const).flatMap((name) =>
+    (
+      [
+        { _tag: 'Forbidden', reason: 'denied' },
+        { _tag: 'Rejected', code: 'not_current', reason: 'rejected' },
+        { _tag: 'Unavailable', reason: 'budget_exhausted', retryable: false },
+      ] satisfies readonly CallFailure[]
+    ).map((outcome) => ({ name, outcome })),
+  ),
+  { name: 'privacy', outcome: { _tag: 'NotFound', reason: 'missing authority' } },
+])('failed $name ($outcome._tag)', ({ name, outcome }) => {
+  const { kernelLayer, runBatch } = makeBatchKernel({ failure: { name, outcome } });
+  it.layer(kernelLayer)((suite) => {
+    suite.effect('fails the entire batch, never becoming ineligible rows', () =>
+      Effect.gen(function* failedCalls() {
+        const observed = yield* runBatch(batchRows(2));
         expect(Exit.isFailure(observed.exit)).toBe(true);
         expect(observed.requests).toHaveLength(name === 'profile' ? 1 : 2);
         expect(observed.transactions).toBe(name === 'profile' ? 0 : 1);
-      }
-    }
-    const missingPrivacy = yield* runBatchWithKernel(batchRows(2), {
-      failure: { name: 'privacy', outcome: { _tag: 'NotFound', reason: 'missing authority' } },
-    });
-    expect(Exit.isFailure(missingPrivacy.exit)).toBe(true);
-  }),
-);
-it.effect('genuine missing profiles or negative Privacy decisions retain every exact ordered row', () =>
-  Effect.gen(function* negativeRows() {
-    const rows = batchRows(2);
-    for (const options of [
-      { failure: { name: 'profile', outcome: { _tag: 'NotFound', reason: 'absent profile' } } },
-      { privacyDenied: true },
-    ] satisfies readonly BatchKernelOptions[]) {
-      const observed = yield* runBatchWithKernel(rows, options);
-      expect(Exit.isSuccess(observed.exit)).toBe(true);
-      if (Exit.isSuccess(observed.exit)) {
-        expect(observed.exit.value.result.profiles).toEqual(
-          rows.map((request) => ({ request, result: { outcome: 'NOT_AVAILABLE' } })),
-        );
-      }
-    }
-  }),
-);
+      }),
+    );
+  });
+});
+describe.each<BatchKernelOptions>([
+  { failure: { name: 'profile', outcome: { _tag: 'NotFound', reason: 'absent profile' } } },
+  { privacyDenied: true },
+])('genuine missing profiles or negative Privacy decisions (%j)', (options) => {
+  const { kernelLayer, runBatch } = makeBatchKernel(options);
+  it.layer(kernelLayer)((suite) => {
+    suite.effect('retains every exact ordered row', () =>
+      Effect.gen(function* negativeRows() {
+        const rows = batchRows(2);
+        const observed = yield* runBatch(rows);
+        expect(Exit.isSuccess(observed.exit)).toBe(true);
+        if (Exit.isSuccess(observed.exit)) {
+          expect(observed.exit.value.result.profiles).toEqual(
+            rows.map((request) => ({ request, result: { outcome: 'NOT_AVAILABLE' } })),
+          );
+        }
+      }),
+    );
+  });
+});
 it.effect('a later row cannot release an earlier row whose actual native deadline has elapsed', () =>
   Effect.gen(function* expiryDuringBatch() {
     yield* TestClock.setTime(0);

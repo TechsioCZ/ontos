@@ -4,7 +4,7 @@ import { declaredCall } from '@app/core-runtime/sdk';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
 import { customerProfileReadOperation } from '@app/commerce-customer-context/api/customer-profile-read';
-import { sourceProcessingEligibilityOperation } from '@app/privacy-contracts/source-processing-eligibility';
+import { sourceProcessingEligibilityOperation } from '@app/privacy-contracts/source-processing-eligibility/operation';
 import { Effect, Match, Option } from 'effect';
 import {
   CustomerProfileExportRequestSchema,

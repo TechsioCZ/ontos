@@ -9,7 +9,7 @@ import { DateTime, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { nativeCustomerExportProfileProof } from '../../src/persistence/owner-authorization-overlay.ts';
 import { customerProfileReadRead } from '../../src/api/customer-profile-read.read.ts';
-import { CustomerProfileReadRequestSchema } from '../../shared/apis/customer-profile-read.ts';
+import { CustomerProfileReadRequestSchema } from '../../shared/domain/customer-profile-read-request.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const companyId = '10000000-0000-4000-8000-000000000002';

@@ -2,14 +2,10 @@
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { ReadLoadContext, ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import { Effect, Match } from 'effect';
-import {
-  CustomerProfileReadRequestSchema,
-  CustomerProfileReadResponseSchema,
-} from '../../shared/apis/customer-profile-read.ts';
-import type {
-  CustomerProfileReadRequest,
-  CustomerProfileReadResponse,
-} from '../../shared/apis/customer-profile-read.ts';
+import { CustomerProfileReadResponseSchema } from '../../shared/apis/customer-profile-read.ts';
+import type { CustomerProfileReadResponse } from '../../shared/apis/customer-profile-read.ts';
+import { CustomerProfileReadRequestSchema } from '../../shared/domain/customer-profile-read-request.ts';
+import type { CustomerProfileReadRequest } from '../../shared/domain/customer-profile-read-request.ts';
 import { profileReadServicesForVerifiedScope } from '../profile-service-factory.ts';
 import { customerProfileNotFound, sameCommerceCustomerProfileSubject } from './customer-profile-read-support.ts';
 import { customerProfileSubjectOwnerFacts } from './read-owner-facts.ts';

@@ -40,7 +40,7 @@ const problem = (status: number, reason: string, code: string | undefined): Rout
  * The gateway delegation subject of the selected caller: the person relayed as an `Assertion` of the
  * execution's verified scope; the module registered for the principal as a `RegisteredAssertion` naming
  * the requirement, the pinned principal and the recovery request when present. A verified native Read
- * keeps its existing subject for an unpinned, subject-scoped registered workload call. A worker delivery
+ * keeps its existing subject for an unpinned, subject-scoped registered call of the native system principal. A worker delivery
  * (`workload`) and an in-process caller never reach this route today.
  */
 const delegationSubjectOf = (request: CallRouteRequest): Option.Option<GatewayDelegationSubject> => {
@@ -53,7 +53,7 @@ const delegationSubjectOf = (request: CallRouteRequest): Option.Option<GatewayDe
       caller.expectedPrincipalId === undefined &&
       caller.recoveryRequestHash === undefined &&
       Schema.is(RequestExecutionSchema)(identity) &&
-      identity.via === 'workload' &&
+      identity.via === 'system' &&
       request.operation.kind === 'read'
       ? Option.some<GatewayDelegationSubject>({
           _tag: 'NativeRouteRead',

@@ -5,7 +5,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { CustomerProfileReadRequestSchema } from '@app/commerce-customer-context/api/customer-profile-read';
+import { CustomerProfileReadRequestSchema } from '@app/commerce-customer-context/domain/customer-profile-read-request';
 import { PartyRefSchema } from '../resources/party.ts';
 
 /** Private Commerce-to-Party proof request. No claimed Party, recipient, consent or source identity is accepted. */

@@ -3,23 +3,11 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+import { CustomerProfileReadRequestSchema } from '../domain/customer-profile-read-request.ts';
 import { CommerceCustomerProfileSubjectSchema, ProfileReadProvenanceSchema } from '../domain/profile-contracts.ts';
 import { CommerceCustomerProfileRefSchema, CommerceCustomerProfileSchema } from '../domain/profile-decisions.ts';
 import { ProfileReconciliationCaseRefSchema } from '../resources/profile-reconciliation-case.ts';
 
-export const CustomerProfileReadRequestSchema = Schema.Struct({
-  authorizationSubject: CommerceCustomerProfileSubjectSchema,
-  profileRef: CommerceCustomerProfileRefSchema,
-}).check(
-  Schema.makeFilter(({ authorizationSubject, profileRef }) =>
-    authorizationSubject.kind === profileRef.kind &&
-    (authorizationSubject.kind === 'RETAIL'
-      ? authorizationSubject.partyRef.tenantId === profileRef.tenantId
-      : authorizationSubject.counterpartyRef.tenantId === profileRef.tenantId)
-      ? undefined
-      : 'The authorization subject must match the requested profile kind and Tenant',
-  ),
-);
 export type CustomerProfileReadRequest = typeof CustomerProfileReadRequestSchema.Type;
 
 const CustomerProfileReadSectionSchema = Schema.Literals([

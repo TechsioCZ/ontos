@@ -2,7 +2,7 @@ import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identi
 import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
 import { LegacyIcoInventoryAssertionSchema } from '@app/party-registry/apis/legacy-ico-inventory';
 import { Schema } from 'effect';
-import { CustomerProfileReadRequestSchema } from '../apis/customer-profile-read.ts';
+import { CustomerProfileReadRequestSchema } from './customer-profile-read-request.ts';
 import { ProfileBoundedKeySchema, ProfileInstantSchema } from '../domain/profile-contracts.ts';
 
 const RevisionSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));

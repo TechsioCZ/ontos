@@ -96,6 +96,7 @@
     "./api/verify-effective-customer-group-membership-set-v1/client": "./src/api/verify-effective-customer-group-membership-set-v1-client.ts",
     "./api/verify-retail-purchasing-subject-current-v1": "./shared/apis/verify-retail-purchasing-subject-current-v1.ts",
     "./api/verify-retail-purchasing-subject-current-v1/client": "./src/api/verify-retail-purchasing-subject-current-v1-client.ts",
+    "./domain/customer-profile-read-request": "./shared/domain/customer-profile-read-request.ts",
     "./domain/native-action-request-identity": "./shared/domain/native-action-request-identity.ts",
     "./domain/organization-membership-source": "./shared/domain/organization-membership-source.ts",
     "./domain/organization-price-assignment-fields": "./shared/domain/organization-price-assignment-fields.ts",
