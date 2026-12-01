@@ -1,20 +1,24 @@
 import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Array as Arr, Effect, Option, Order, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import {
   CustomerProfileExportAvailableSchema,
-  CustomerProfileExportRequestSchema,
-} from '@app/party-registry/apis/customer-profile-export';
+  CustomerProfileExportRowRequestSchema,
+} from '@app/party-registry/api/customer-profile-export';
 import type {
   CustomerProfileExportRequest,
   CustomerProfileExportResponse,
-} from '@app/party-registry/apis/customer-profile-export';
+  CustomerProfileExportRowRequest,
+  CustomerProfileExportRowResponse,
+} from '@app/party-registry/api/customer-profile-export';
 import type { CustomerProfileExportPageRequest } from '../../shared/apis/customer-profile-export-page.ts';
 import {
   CustomerExportCandidateSchema,
   CustomerExportScanRowSchema,
 } from '../../shared/domain/customer-profile-export-candidate.ts';
 import type { CustomerExportCandidate } from '../../shared/domain/customer-profile-export-candidate.ts';
+import { SellingLegalEntityRefSchema } from '../../shared/domain/profile-contracts.ts';
 import { pageEligibleCustomers as readOwnerPage } from '../../src/api/customer-profile-export-page.read.ts';
 import type { CustomerExportCursor } from '../../src/persistence/customer-profile-export-persistence.ts';
 import {
@@ -38,12 +42,12 @@ const partyRef = (id: string) => ({
   resourceType: 'party.registry.party',
   tenantId,
 });
-const company = {
+const company = Schema.decodeUnknownSync(SellingLegalEntityRefSchema)({
   moduleId: 'core.identity',
   resourceId: legalEntityId,
   resourceType: 'core.identity.legal-entity',
   tenantId,
-};
+});
 const candidate = (id: string) =>
   Schema.decodeUnknownSync(CustomerExportCandidateSchema)({
     authorizationSubject: { kind: 'RETAIL', partyRef: partyRef(id), sellingLegalEntityRef: company },
@@ -55,7 +59,7 @@ const candidate = (id: string) =>
       tenantId,
     },
   });
-const available = (id: string) =>
+const available = (id: string, profileExportValidUntil = '2100-01-01T00:00:00.000Z') =>
   Schema.decodeUnknownSync(CustomerProfileExportAvailableSchema)({
     contacts: [{ type: 'EMAIL', value: `${id}@example.test` }],
     firstName: 'Synthetic',
@@ -63,11 +67,12 @@ const available = (id: string) =>
     outcome: 'AVAILABLE',
     partyRef: partyRef(id),
     partyType: 'PERSON',
+    profileExportValidUntil,
     revision: 1,
   });
 const inspectRequest =
   (denied: readonly string[] = []) =>
-  (request: CustomerProfileExportRequest): Effect.Effect<CustomerProfileExportResponse> => {
+  (request: CustomerProfileExportRowRequest): Effect.Effect<CustomerProfileExportRowResponse> => {
     if (request.authorizationSubject.kind !== 'RETAIL') {
       return Effect.die('Retail fixture requires a Party subject');
     }
@@ -75,7 +80,7 @@ const inspectRequest =
     return Effect.succeed(denied.includes(id) ? { outcome: 'NOT_AVAILABLE' } : available(id));
   };
 const cursorKey = ({ kind, resourceId }: CustomerExportCursor) => `${kind === 'RETAIL' ? 0 : 1}:${resourceId}`;
-const projectMixedProfile = ({ authorizationSubject }: CustomerProfileExportRequest) => {
+const projectMixedProfile = ({ authorizationSubject }: CustomerProfileExportRowRequest) => {
   if (authorizationSubject.kind === 'RETAIL') {
     return Effect.succeed({ ...available('party-z'), contacts: [] });
   }
@@ -86,9 +91,14 @@ const pageEligibleCustomers = (
   input: CustomerProfileExportPageRequest,
   readScope: typeof scope,
   candidates: readonly CustomerExportCandidate[],
-  inspect: Parameters<typeof readOwnerPage>[3]['inspect'],
+  inspect: (
+    request: CustomerProfileExportRowRequest,
+  ) => Effect.Effect<CustomerProfileExportRowResponse, ReadHandlerUnavailable>,
   owner: {
+    currentRead?: () => void;
     currentRows?: () => readonly CustomerExportCandidate[];
+    inspectBatch?: Parameters<typeof readOwnerPage>[3]['inspect'];
+    inspected?: (request: CustomerProfileExportRequest) => void;
     scanned?: (size: number) => void;
   } = {},
 ) => {
@@ -108,10 +118,22 @@ const pageEligibleCustomers = (
     {
       current: (requested) =>
         Effect.sync(() => {
+          owner.currentRead?.();
           const ids = new Set(requested.map(({ profileRef }) => profileRef.resourceId));
           return currentRows().filter(({ profileRef }) => ids.has(profileRef.resourceId));
         }),
-      inspect,
+      inspect: (request) =>
+        Effect.sync(() => owner.inspected?.(request)).pipe(
+          Effect.andThen(
+            owner.inspectBatch === undefined
+              ? Effect.forEach(
+                  request.profiles,
+                  (row) => inspect(row).pipe(Effect.map((result) => ({ request: row, result }))),
+                  { concurrency: 1 },
+                ).pipe(Effect.map((profiles) => ({ profiles })))
+              : owner.inspectBatch(request),
+          ),
+        ),
       scan: (after, limit) => Effect.sync(() => scan(after, limit)),
     },
   );
@@ -120,14 +142,14 @@ const pageEligibleCustomers = (
 describe('canonical company customer export', () => {
   it('uses the exact request field codecs without treating a scan candidate as an authorized request', () => {
     const { fields } = CustomerExportCandidateSchema;
-    const request = CustomerProfileExportRequestSchema.fields;
+    const request = CustomerProfileExportRowRequestSchema.fields;
     expect(Object.keys(fields)).toEqual(Object.keys(request));
     expect(fields.authorizationSubject).toBe(request.authorizationSubject);
     expect(fields.profileRef).toBe(request.profileRef);
     const valid = candidate('a');
     const mismatched = { ...valid, profileRef: { ...valid.profileRef, tenantId: legalEntityId } };
     expect(Option.isSome(Schema.decodeUnknownOption(CustomerExportCandidateSchema)(mismatched))).toBe(true);
-    expect(Option.isNone(Schema.decodeUnknownOption(CustomerProfileExportRequestSchema)(mismatched))).toBe(true);
+    expect(Option.isNone(Schema.decodeUnknownOption(CustomerProfileExportRowRequestSchema)(mismatched))).toBe(true);
   });
   it.effect('round-trips denied SQL candidates as explicit null while keeping their private cursor', () =>
     Effect.gen(function* scanRowCodec() {
@@ -145,7 +167,7 @@ describe('canonical company customer export', () => {
       const allowed = { ...row, candidate: Option.some(permitted) };
       const encodedAllowed = yield* Schema.encodeEffect(wire)(allowed);
       expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(encodedAllowed)).toEqual({
-        candidate: yield* Schema.encodeEffect(CustomerProfileExportRequestSchema)(permitted),
+        candidate: yield* Schema.encodeEffect(CustomerProfileExportRowRequestSchema)(permitted),
         profile_id: row.profile_id,
         profile_kind: row.profile_kind,
       });
@@ -283,6 +305,159 @@ describe('canonical company customer export', () => {
       expect(page.hasMore).toBe(true);
     }),
   );
+  for (const { calls, inspections, limit, offset, ownerReads } of [
+    { calls: 10, inspections: 101, limit: 50, offset: 50, ownerReads: 9 },
+    { calls: 16, inspections: 165, limit: 100, offset: 64, ownerReads: 13 },
+  ]) {
+    it.effect(`bounds pure-helper batch calls and owner reads for offset ${offset}, limit ${limit}`, () =>
+      Effect.gen(function* boundedBatchPaging() {
+        const rows = Array.from({ length: 200 }, (_, i) => candidate(String(i).padStart(3, '0')));
+        const batches: CustomerProfileExportRequest[] = [];
+        const windows: number[] = [];
+        let reads = 0;
+        const page = yield* pageEligibleCustomers({ limit, offset }, scope, rows, inspectRequest(), {
+          currentRead: () => {
+            reads += 1;
+          },
+          inspected: (request) => {
+            batches.push(request);
+          },
+          scanned: (size) => {
+            windows.push(size);
+            reads += 1;
+          },
+        });
+        const fullWindows = Math.floor(inspections / 32);
+        expect(windows).toEqual([...Array.from({ length: fullWindows }, () => 32), inspections % 32]);
+        expect(batches.map(({ profiles }) => profiles.length)).toEqual([
+          ...Array.from({ length: fullWindows }, () => [12, 12, 8]).flat(),
+          inspections % 32,
+        ]);
+        expect(batches).toHaveLength(calls);
+        expect(batches.every(({ profiles }) => profiles.length >= 1 && profiles.length <= 12)).toBe(true);
+        expect(batches.flatMap(({ profiles }) => profiles)).toEqual(rows.slice(0, inspections));
+        // These are exact page-helper port counts, not a native SDK transaction-budget proof.
+        expect(reads).toBe(ownerReads);
+        expect(page.customers.map(({ party }) => party.lastName)).toEqual(
+          Array.from({ length: limit }, (_, i) => String(offset + i).padStart(3, '0')),
+        );
+        expect(page.hasMore).toBe(true);
+      }),
+    );
+  }
+  it.effect('rejects empty, missing, extra, duplicate or reordered batch decisions without partial results', () =>
+    Effect.gen(function* batchCardinalityAndOrder() {
+      const corruptions: readonly ((
+        profiles: CustomerProfileExportResponse['profiles'],
+      ) => CustomerProfileExportResponse['profiles'])[] = [
+        () => [],
+        (profiles) => profiles.slice(0, 1),
+        (profiles) => [...profiles, ...profiles],
+        (profiles) => profiles.flatMap((row, index) => (index === 0 ? [row, row] : [])),
+        (profiles) => Arr.reverse(profiles),
+      ];
+      for (const corrupt of corruptions) {
+        const failure = yield* Effect.flip(
+          pageEligibleCustomers({ limit: 1, offset: 0 }, scope, [candidate('a'), candidate('b')], inspectRequest(), {
+            inspectBatch: ({ profiles }) =>
+              Effect.succeed({
+                profiles: corrupt(
+                  profiles.map((request) => ({
+                    request,
+                    result: available(request.profileRef.resourceId.slice('profile-'.length)),
+                  })),
+                ),
+              }),
+          }),
+        );
+        expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+        expect(failure).not.toHaveProperty('customers');
+      }
+    }),
+  );
+  it.effect('rejects changed profile, tenant or selling-company echoes even for NOT_AVAILABLE decisions', () =>
+    Effect.gen(function* exactBatchEchoes() {
+      const changes: readonly ((request: CustomerProfileExportRowRequest) => CustomerProfileExportRowRequest)[] = [
+        (request) => ({ ...request, profileRef: { ...request.profileRef, resourceId: 'unexpected-profile' } }),
+        (request) => ({ ...request, profileRef: { ...request.profileRef, tenantId: legalEntityId } }),
+        (request) => ({
+          ...request,
+          authorizationSubject: {
+            ...request.authorizationSubject,
+            sellingLegalEntityRef: { ...company, resourceId: tenantId },
+          },
+        }),
+      ];
+      for (const change of changes) {
+        for (const denied of [false, true]) {
+          const failure = yield* Effect.flip(
+            pageEligibleCustomers({ limit: 1, offset: 0 }, scope, [candidate('a'), candidate('b')], inspectRequest(), {
+              inspectBatch: ({ profiles }) =>
+                Effect.succeed({
+                  profiles: profiles.map((request, index) => ({
+                    request: index === 0 ? request : change(request),
+                    result:
+                      denied && index === 1
+                        ? { outcome: 'NOT_AVAILABLE' as const }
+                        : available(request.profileRef.resourceId.slice('profile-'.length)),
+                  })),
+                }),
+            }),
+          );
+          expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+          expect(failure).not.toHaveProperty('customers');
+        }
+      }
+    }),
+  );
+  it.effect('rejects batch results carrying another Party identity or tenant', () =>
+    Effect.gen(function* batchPartyIdentity() {
+      for (const party of [
+        available('other-party'),
+        { ...available('b'), partyRef: { ...available('b').partyRef, tenantId: legalEntityId } },
+      ]) {
+        const failure = yield* Effect.flip(
+          pageEligibleCustomers({ limit: 1, offset: 0 }, scope, [candidate('a'), candidate('b')], inspectRequest(), {
+            inspectBatch: ({ profiles }) =>
+              Effect.succeed({
+                profiles: profiles.map((request, index) => ({ request, result: index === 0 ? available('a') : party })),
+              }),
+          }),
+        );
+        expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+        expect(failure).not.toHaveProperty('customers');
+      }
+    }),
+  );
+  it.effect('propagates a later batch failure instead of returning a truncated page', () =>
+    Effect.gen(function* laterBatchUnavailable() {
+      let calls = 0;
+      const failure = yield* Effect.flip(
+        pageEligibleCustomers(
+          { limit: 50, offset: 0 },
+          scope,
+          Array.from({ length: 60 }, (_, i) => candidate(String(i).padStart(3, '0'))),
+          inspectRequest(),
+          {
+            inspectBatch: ({ profiles }) => {
+              calls += 1;
+              return calls === 3
+                ? Effect.fail(customerExportPageUnavailable())
+                : Effect.succeed({
+                    profiles: profiles.map((request) => ({
+                      request,
+                      result: available(request.profileRef.resourceId.slice('profile-'.length)),
+                    })),
+                  });
+            },
+          },
+        ),
+      );
+      expect(calls).toBe(3);
+      expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+      expect(failure).not.toHaveProperty('customers');
+    }),
+  );
   it.effect(
     'deduplicates the Party resolved by the counterparty owner; search cannot use a losing profile’s fields',
     () =>
@@ -369,6 +544,85 @@ describe('canonical company customer export', () => {
         expect(page.hasMore).toBe(true);
       }),
   );
+  it('requires a finite private permission deadline for both person and organization exports', () => {
+    const person = available('private');
+    const organization = {
+      businessName: 'Private Organization',
+      contacts: person.contacts,
+      outcome: person.outcome,
+      partyRef: person.partyRef,
+      partyType: 'ORGANIZATION',
+      profileExportValidUntil: person.profileExportValidUntil,
+      revision: person.revision,
+    };
+    for (const response of [person, organization]) {
+      expect(Option.isSome(Schema.decodeUnknownOption(CustomerProfileExportAvailableSchema)(response))).toBe(true);
+      for (const profileExportValidUntil of [undefined, null, '', 'unbounded', 'not-a-timestamp']) {
+        expect(
+          Option.isNone(
+            Schema.decodeUnknownOption(CustomerProfileExportAvailableSchema)({ ...response, profileExportValidUntil }),
+          ),
+        ).toBe(true);
+      }
+    }
+  });
+  for (const scenario of [
+    { expectedId: 'a', expiredId: 'a', name: 'returned winner', query: { limit: 1, offset: 0 } },
+    { expectedId: 'b', expiredId: 'a', name: 'skipped offset', query: { limit: 1, offset: 1 } },
+    { expectedId: 'b', expiredId: 'a', name: 'nonmatching search', query: { limit: 1, offset: 0, q: 'matches' } },
+    { expectedId: 'a', expiredId: 'b', name: 'lookahead', query: { limit: 1, offset: 0 } },
+  ]) {
+    for (const elapsed of [999, 1000]) {
+      it.effect(
+        `${scenario.name} permission ${elapsed === 1000 ? 'fails closed at exclusive expiry' : 'remains valid just before expiry'} during later inspection`,
+        () =>
+          Effect.gen(function* permissionExpiry() {
+            const start = Date.parse('2026-11-25T10:00:00.000Z');
+            const deadline = '2026-11-25T10:00:01.000Z';
+            for (const partyType of ['PERSON', 'ORGANIZATION'] as const) {
+              yield* TestClock.setTime(start);
+              const calls: string[] = [];
+              const read = pageEligibleCustomers(scenario.query, scope, ['a', 'b', 'c'].map(candidate), (request) =>
+                Effect.gen(function* laterInspection() {
+                  const id = request.profileRef.resourceId.slice('profile-'.length);
+                  calls.push(id);
+                  const response = available(id, id === scenario.expiredId ? deadline : undefined);
+                  const firstName = id === 'a' ? 'Private' : 'Matches';
+                  const result =
+                    partyType === 'PERSON'
+                      ? { ...response, firstName }
+                      : Schema.decodeUnknownSync(CustomerProfileExportAvailableSchema)({
+                          businessName: `${firstName} Organization ${id}`,
+                          contacts: response.contacts,
+                          outcome: response.outcome,
+                          partyRef: response.partyRef,
+                          partyType,
+                          profileExportValidUntil: response.profileExportValidUntil,
+                          revision: response.revision,
+                        });
+                  if (id === 'b') {
+                    yield* TestClock.adjust(elapsed);
+                  }
+                  return result;
+                }),
+              );
+              if (elapsed === 1000) {
+                const failure = yield* Effect.flip(read);
+                expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+                expect(failure).not.toHaveProperty('customers');
+                expect(JSON.stringify(failure)).not.toContain(`${scenario.expiredId}@example.test`);
+                expect(JSON.stringify(failure)).not.toContain('Private');
+              } else {
+                const page = yield* read;
+                expect(page.customers.map(({ party }) => party.partyRef.resourceId)).toEqual([scenario.expectedId]);
+                expect(page.hasMore).toBe(true);
+              }
+              expect(calls.slice(0, 2)).toEqual(['a', 'b']);
+            }
+          }),
+      );
+    }
+  }
   it.effect('does not convert owner failure or cross-company/tenant candidates to empty success', () =>
     Effect.gen(function* scopeAndFailure() {
       const local = candidate('a');

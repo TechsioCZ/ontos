@@ -1,5 +1,6 @@
 // @rstest-environment node
-import { Deferred, Effect, Fiber, Redacted, Schema } from 'effect';
+import { Deferred, Effect, Fiber, Redacted, Schema, Struct } from 'effect';
+import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { CustomerProfileExportPageResponseSchema } from '@app/commerce-customer-context/api/customer-profile-export-page';
@@ -9,7 +10,8 @@ import type { SymmySourceReadScope } from '../../api/symmy/source-read-projectio
 import type { SymmyIngressAdmission } from '../../api/symmy/transport.ts';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { GatewayForbiddenProblemSchema } from '@app/shared-contracts';
-import { SymmyUnavailableProblemSchema } from '../../api/symmy/contract.ts';
+import { symmyCustomerExportReadOptions, SymmyUnavailableProblemSchema } from '../../api/symmy/contract.ts';
+import { SymmyCustomerExportResponseSchema } from '../../api/symmy/customer-export-public-contract.ts';
 import { problemDetailsContentType } from '@app/shared-contracts/problem-details';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -54,6 +56,7 @@ const item = {
     outcome: 'AVAILABLE',
     partyRef,
     partyType: 'PERSON',
+    profileExportValidUntil: '1970-01-01T00:01:00.000Z',
     revision: 1,
   },
   profileRef: {
@@ -192,13 +195,17 @@ it.effect(
   'calls the canonical company owner API, not source inspection, with a fresh company assertion per request',
   () =>
     Effect.gen(function* canonicalRoute() {
-      const expected = Schema.decodeUnknownSync(CustomerProfileExportPageResponseSchema)({
+      const ownerPage = Schema.decodeUnknownSync(CustomerProfileExportPageResponseSchema)({
         customers: [item],
         hasMore: false,
         limit: 50,
         offset: 0,
       });
-      const current = fixture(expected);
+      const expected = {
+        ...ownerPage,
+        customers: [{ ...item, party: Struct.omit(item.party, ['profileExportValidUntil']) }],
+      };
+      const current = fixture(ownerPage);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const result = yield* projectSymmyCustomerExport(
           scope,
@@ -208,6 +215,9 @@ it.effect(
         ).pipe(Effect.provideService(FetchHttpClient.Fetch, current.fetch));
         expect(result).toEqual(expected);
         expect(result).not.toHaveProperty('count');
+        expect(result.customers[0]?.party).not.toHaveProperty('profileExportValidUntil');
+        expect(Schema.is(SymmyCustomerExportResponseSchema)(result)).toBe(true);
+        expect(symmyCustomerExportReadOptions.success).toBe(SymmyCustomerExportResponseSchema);
         expect(result.customers[0]?.sourceCorrelation).toBeUndefined();
       }
       expect(current.acquisitions).toEqual([
@@ -250,6 +260,11 @@ it.effect(
       ).pipe(Effect.provideService(FetchHttpClient.Fetch, current.fetch));
       expect(result.customers[0]?.sourceCorrelation).toEqual(sourceCorrelation);
       expect(result.customers[0]?.exportRef).toEqual(item.exportRef);
+      expect(result).toEqual({
+        ...page,
+        customers: [{ ...item, party: Struct.omit(item.party, ['profileExportValidUntil']), sourceCorrelation }],
+      });
+      expect(result.customers[0]?.party).not.toHaveProperty('profileExportValidUntil');
       const request = current.requests.find((entry) =>
         new URL(entry.url).pathname.endsWith('/reads/customer-profile-source-page'),
       );
@@ -337,6 +352,95 @@ it.effect('interruption while old-source assertion is pending restores the expor
     expect(current.routes).toEqual(['adminCustomers', 'adminCustomerExport']);
     expect(current.selected()).toBe('adminCustomerExport');
     return yield* Effect.void;
+  }),
+);
+it.effect('rechecks exclusive expiry after asynchronous source enrichment and export-route restoration', () =>
+  Effect.gen(function* disclosureDeadline() {
+    for (const remainingMillis of [1, 0]) {
+      yield* TestClock.setTime(0);
+      const current = fixture({ customers: [item], hasMore: false, limit: 50, offset: 0 }, 'available', {
+        count: 1,
+        items: [sourceItem],
+      });
+      const entered = yield* Deferred.make<boolean>();
+      const release = yield* Deferred.make<boolean>();
+      const acquireOwner = current.admission.acquireOwnerAssertion;
+      if (acquireOwner === undefined) {
+        return yield* Effect.die('The transport fixture must provide owner assertion acquisition');
+      }
+      const admission: SymmyIngressAdmission = {
+        ...current.admission,
+        acquireOwnerAssertion: (input) =>
+          Effect.gen(function* delayedSourceRead() {
+            if (current.selected() === 'adminCustomers') {
+              yield* Deferred.succeed(entered, true);
+              yield* Deferred.await(release);
+            }
+            return yield* acquireOwner(input);
+          }),
+      };
+      const fiber = yield* projectSymmyCustomerExport(
+        scope,
+        {},
+        admission,
+        Effect.succeed('synthetic-delayed-source'),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, current.fetch), Effect.forkChild);
+      yield* Deferred.await(entered);
+      yield* TestClock.setTime(Date.parse(item.party.profileExportValidUntil) - remainingMillis);
+      yield* Deferred.succeed(release, true);
+      if (remainingMillis === 0) {
+        const failure = yield* Effect.flip(Fiber.join(fiber));
+        expect(Schema.is(SymmyUnavailableProblemSchema)(failure)).toBe(true);
+        expect(JSON.stringify(failure)).not.toContain('local@example.test');
+        expect(JSON.stringify(failure)).not.toContain('ORIGINAL-ABRA-KEY');
+      } else {
+        const result = yield* Fiber.join(fiber);
+        expect(result.customers[0]?.sourceCorrelation?.recordId).toBe('ORIGINAL-ABRA-KEY');
+        expect(result.customers[0]?.party).toEqual(Struct.omit(item.party, ['profileExportValidUntil']));
+        expect(result.customers[0]?.party).not.toHaveProperty('profileExportValidUntil');
+      }
+      expect(current.requests).toHaveLength(2);
+      expect(current.routes).toEqual(['adminCustomers', 'adminCustomerExport']);
+      expect(current.selected()).toBe('adminCustomerExport');
+    }
+    return yield* Effect.void;
+  }),
+);
+it.effect('missing or invalid private disclosure deadlines fail closed before source enrichment', () =>
+  Effect.gen(function* malformedDisclosureDeadline() {
+    for (const party of [
+      Struct.omit(item.party, ['profileExportValidUntil']),
+      { ...item.party, profileExportValidUntil: 'not-a-timestamp' },
+    ]) {
+      const current = fixture({ customers: [{ ...item, party }], hasMore: false, limit: 50, offset: 0 });
+      const failure = yield* Effect.flip(
+        projectSymmyCustomerExport(scope, {}, current.admission, Effect.succeed('synthetic-invalid-deadline')).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, current.fetch),
+        ),
+      );
+      expect(Schema.is(SymmyUnavailableProblemSchema)(failure)).toBe(true);
+      expect(current.routes).toEqual([]);
+      expect(JSON.stringify(failure)).not.toContain('local@example.test');
+    }
+  }),
+);
+it.effect('the public export codec retains Party name and contact constraints without private authority', () =>
+  Effect.sync(() => {
+    const party = Struct.omit(item.party, ['profileExportValidUntil']);
+    const page = { customers: [{ ...item, party }], hasMore: false, limit: 50, offset: 0 };
+    const isPublicPage = Schema.is(SymmyCustomerExportResponseSchema);
+    expect(isPublicPage(page)).toBe(true);
+    for (const invalidParty of [
+      { ...party, businessName: 'Cannot substitute an organization' },
+      { ...party, partyType: 'ORGANIZATION' },
+      { ...party, contacts: Array.from({ length: 257 }, () => ({ type: 'EMAIL', value: 'extra@example.test' })) },
+    ]) {
+      expect(isPublicPage({ ...page, customers: [{ ...item, party: invalidParty }] })).toBe(false);
+    }
+    const validatePublicWire = Schema.decodeUnknownOption(SymmyCustomerExportResponseSchema, {
+      onExcessProperty: 'error',
+    });
+    expect(validatePublicWire({ ...page, customers: [item] })._tag).toBe('None');
   }),
 );
 it.effect('rejects cross-company, duplicate or wrong-source owner responses instead of disclosing them', () =>

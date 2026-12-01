@@ -1,7 +1,4 @@
-import {
-  CustomerProfileExportPageRequestSchema,
-  CustomerProfileExportPageResponseSchema,
-} from '@app/commerce-customer-context/api/customer-profile-export-page';
+import { CustomerProfileExportPageRequestSchema } from '@app/commerce-customer-context/api/customer-profile-export-page';
 import {
   GatewayAuthenticationRequiredProblemSchema,
   GatewayForbiddenProblemSchema,
@@ -15,6 +12,7 @@ import { SymmyInternalExecutionPlanSchema, SymmyStockRowSchema } from '@app/symm
 import { HttpApiSchema } from '@modern-js/bff-effect/effect-client';
 import { Schema, SchemaTransformation } from 'effect';
 import { HttpApiMiddleware } from 'effect/http-api';
+import { SymmyCustomerExportResponseSchema } from './customer-export-public-contract.ts';
 
 import {
   SymmyEncodedSourceCodeSchema,
@@ -299,7 +297,7 @@ export const symmyReadOptions = { ...base, query: SymmyInternalReadQuerySchema, 
 export const symmyCustomerExportReadOptions = {
   ...symmyReadOptions,
   query: SymmyCustomerExportReadQuerySchema,
-  success: CustomerProfileExportPageResponseSchema,
+  success: SymmyCustomerExportResponseSchema,
 };
 export const symmyWriteOptions = {
   ...base,

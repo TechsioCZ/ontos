@@ -7,7 +7,7 @@ import { PgClient } from '@effect/sql-pg';
 import { Context, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
-import { CustomerProfileExportAvailableSchema } from '@app/party-registry/apis/customer-profile-export';
+import { CustomerProfileExportAvailableSchema } from '@app/party-registry/api/customer-profile-export';
 import { pageEligibleCustomers } from '../../src/api/customer-profile-export-page.read.ts';
 import { EnsureRetailCustomerProfilePayloadSchema } from '../../shared/actions/ensure-retail-customer-profile.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
@@ -217,6 +217,7 @@ it.live(
           outcome: 'AVAILABLE',
           partyRef: payload.subject.partyRef,
           partyType: 'PERSON',
+          profileExportValidUntil: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 })),
           revision: 1,
         });
         const raced = yield* pageEligibleCustomers(
@@ -228,9 +229,9 @@ it.live(
               fixture
                 .prepareOwner((tx) => readCurrentCustomerExportCandidates(tx, requested), 'required')
                 .pipe(Effect.provideContext(runtime), Effect.mapError(customerExportPageUnavailable)),
-            inspect: () =>
+            inspect: ({ profiles }) =>
               admin`update commerce_customer_context.retail_portal_profile_bindings set lifecycle='REVOKED',authorization_operation='revoke',authorization_state='REVOKED',revoked_at=now() where retail_portal_profile_binding_id=${bindingId}::uuid`.pipe(
-                Effect.as(projection),
+                Effect.as({ profiles: profiles.map((request) => ({ request, result: projection })) }),
                 Effect.mapError(customerExportPageUnavailable),
               ),
             scan: (after, limit) => scan(limit, after),

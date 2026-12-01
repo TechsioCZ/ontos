@@ -1,4 +1,4 @@
-import { CustomerProfileExportPageResponseSchema } from '@app/commerce-customer-context/api/customer-profile-export-page';
+import { SymmyCustomerExportResponseSchema } from './customer-export-public-contract.ts';
 import { GatewayAuthenticationRequiredProblemSchema } from '@app/shared-contracts';
 import { problemDetailsContentType } from '@app/shared-contracts/problem-details';
 import {
@@ -289,7 +289,7 @@ export interface SymmyIngressDispatch {
     | typeof SymmyInternalProductsProjectionSchema.Type
     | typeof SymmyInternalPriceListsProjectionSchema.Type
     | typeof SymmyInternalCustomersProjectionSchema.Type
-    | typeof CustomerProfileExportPageResponseSchema.Type
+    | typeof SymmyCustomerExportResponseSchema.Type
   >;
   readonly submit: FixtureDispatch<
     FixtureSubmit,
@@ -626,10 +626,12 @@ const projectItems = <Items extends readonly SymmyItemOutcome[]>(items: Items) =
     outcome: summarizeSymmyItemOutcome(item),
   }))(items);
 
-const validateCustomerExportBody = Schema.decodeUnknownEffect(Schema.toType(CustomerProfileExportPageResponseSchema));
-/** The export accepts only its native owner page, never the source-inspection projection. */
+const validateCustomerExportBody = Schema.decodeUnknownEffect(Schema.toType(SymmyCustomerExportResponseSchema), {
+  onExcessProperty: 'error',
+});
+/** The export accepts only its public native page, never private authority or the source-inspection projection. */
 const handleCustomerExportRead = handle(
-  CustomerProfileExportPageResponseSchema,
+  SymmyCustomerExportResponseSchema,
   (ingress, input: FixtureInput<FixtureRead>) =>
     ingress.dispatch.read(input).pipe(
       Effect.timeoutOrElse({

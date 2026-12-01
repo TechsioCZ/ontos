@@ -1,15 +1,11 @@
-import { ReadHandlerUnavailable, requireModuleOperation } from '@app/core-runtime';
-import type { OperationalScope, ReadOwnerTransaction } from '@app/core-runtime';
-import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { ReadHandlerUnavailable } from '@app/core-runtime';
+import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import {
   readVerifiedGatewayActor,
   readVerifiedGatewayRouteScope,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import {
-  CustomerProfileReadApi,
-  CustomerProfileReadResponseSchema,
-} from '@app/commerce-customer-context/api/customer-profile-read';
-import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
+import { CustomerProfileReadResponseSchema } from '@app/commerce-customer-context/api/customer-profile-read';
+import type { CustomerProfileReadResponse } from '@app/commerce-customer-context/api/customer-profile-read';
 import {
   NativeOrganizationBusinessExportEvidenceSchema,
   NativeOrganizationCustomerFactsSchema,
@@ -20,18 +16,22 @@ import type {
   NativeOrganizationBusinessExportEvidence,
   NativeOrganizationCustomerFacts,
   ProfileExportField,
+  SourceProcessingEligibilityRequest,
   SourceProcessingEligibilityResponse,
 } from '@app/privacy-contracts/source-processing-eligibility';
-import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility/client';
 import { PrivacyEligibilityEvidenceSchema } from '@app/privacy-contracts/domain/privacy-eligibility-evidence';
-import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { and, eq, gt, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
-import { Crypto, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import type {
   CustomerProfileExportRequest,
   CustomerProfileExportResponse,
+  CustomerProfileExportRowRequest,
+  CustomerProfileExportRowResponse,
 } from '../../shared/apis/customer-profile-export.ts';
-import { CustomerProfileExportAvailableSchema } from '../../shared/apis/customer-profile-export.ts';
+import {
+  CustomerProfileExportAvailableSchema,
+  CustomerProfileExportRequestSchema,
+} from '../../shared/apis/customer-profile-export.ts';
 import {
   CurrentCanonicalOrganizationCustomerRecordFactsSchema,
   OrganizationRecordFactsRequestSchema,
@@ -60,31 +60,32 @@ type Available = typeof CustomerProfileExportAvailableSchema.Type;
 type ExportPersonNames = { -readonly [Key in 'firstName' | 'lastName']?: Available[Key] };
 export interface CustomerExportPermission {
   readonly fields: readonly ProfileExportField[];
-  readonly validUntil?: NativeOrganizationBusinessExportEvidence['validUntil'];
+  readonly validUntil: NativeOrganizationBusinessExportEvidence['validUntil'];
 }
 
 const assertCurrentDisclosurePermission = Effect.fn('CustomerProfileExport.currentDisclosure')(
-  function* currentDisclosure(permission: CustomerExportPermission) {
-    if (permission.validUntil !== undefined) {
-      const now = yield* DateTime.now;
-      if (DateTime.toEpochMillis(DateTime.makeUnsafe(permission.validUntil)) <= DateTime.toEpochMillis(now)) {
-        return yield* customerExportUnavailable();
-      }
+  function* currentDisclosure(permission: Pick<CustomerExportPermission, 'validUntil'>) {
+    const validUntil = yield* Schema.decodeUnknownEffect(
+      CustomerProfileExportAvailableSchema.fields.profileExportValidUntil,
+    )(permission.validUntil).pipe(Effect.mapError(customerExportUnavailable));
+    const now = yield* DateTime.now;
+    if (DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)) <= DateTime.toEpochMillis(now)) {
+      return yield* customerExportUnavailable();
     }
-    return yield* Effect.void;
+    return validUntil;
   },
 );
 
 export interface CustomerExportPorts {
-  readonly profileCurrent: (input: CustomerProfileExportRequest) => Effect.Effect<boolean, ReadHandlerUnavailable>;
+  readonly profileCurrent: (input: CustomerProfileExportRowRequest) => Effect.Effect<boolean, ReadHandlerUnavailable>;
   readonly identity: (
-    input: CustomerProfileExportRequest,
+    input: CustomerProfileExportRowRequest,
   ) => Effect.Effect<Option.Option<ExportPartyIdentity>, ReadHandlerUnavailable>;
   readonly permitted: (
     identity: ExportPartyIdentity,
   ) => Effect.Effect<CustomerExportPermission | false, ReadHandlerUnavailable>;
   readonly details: (
-    input: CustomerProfileExportRequest,
+    input: CustomerProfileExportRowRequest,
     identity: ExportPartyIdentity,
     permission: CustomerExportPermission,
   ) => Effect.Effect<Option.Option<Available>, ReadHandlerUnavailable>;
@@ -92,9 +93,9 @@ export interface CustomerExportPorts {
 
 /** No name/contact query runs before fresh Commerce, company CUSTOMER role and native PROFILE_EXPORT decisions. */
 export const exportCustomerProfile = Effect.fn('CustomerProfileExport.export')(function* exportProfile(
-  input: CustomerProfileExportRequest,
+  input: CustomerProfileExportRowRequest,
   ports: CustomerExportPorts,
-): Effect.fn.Return<CustomerProfileExportResponse, ReadHandlerUnavailable> {
+): Effect.fn.Return<CustomerProfileExportRowResponse, ReadHandlerUnavailable> {
   if (!(yield* ports.profileCurrent(input))) {
     return { outcome: 'NOT_AVAILABLE' };
   }
@@ -111,11 +112,19 @@ export const exportCustomerProfile = Effect.fn('CustomerProfileExport.export')(f
   }
   yield* assertCurrentDisclosurePermission(permission);
   const details = yield* ports.details(input, identity.value, permission);
-  yield* assertCurrentDisclosurePermission(permission);
+  const profileExportValidUntil = yield* assertCurrentDisclosurePermission(permission);
   if (Option.isNone(details)) {
     return { outcome: 'NOT_AVAILABLE' };
   }
-  return details.value;
+  if (
+    details.value.partyRef.tenantId !== input.profileRef.tenantId ||
+    details.value.partyRef.resourceId !== identity.value.partyId ||
+    details.value.revision !== identity.value.revision ||
+    details.value.partyType !== identity.value.partyType
+  ) {
+    return yield* customerExportUnavailable();
+  }
+  return { ...details.value, profileExportValidUntil };
 });
 
 type Transaction = Pick<PartyTransaction, 'select'>;
@@ -123,7 +132,7 @@ type Transaction = Pick<PartyTransaction, 'select'>;
 export const resolveExportParty = Effect.fn('CustomerProfileExport.resolveParty')(function* resolveParty(
   transaction: Transaction,
   scope: OperationalScope,
-  input: CustomerProfileExportRequest,
+  input: CustomerProfileExportRowRequest,
 ): Effect.fn.Return<Option.Option<ExportPartyIdentity>, ReadHandlerUnavailable> {
   const { legalEntityId, tenantId } = scope;
   if (legalEntityId === undefined || input.profileRef.tenantId !== tenantId) {
@@ -255,7 +264,7 @@ const nativeOrganizationExportFacts = Effect.fn('CustomerProfileExport.organizat
 const readExportDetails = Effect.fn('CustomerProfileExport.details')(function* details(
   transaction: Transaction,
   scope: OperationalScope,
-  input: CustomerProfileExportRequest,
+  input: CustomerProfileExportRowRequest,
   identity: ExportPartyIdentity,
   permission: CustomerExportPermission,
 ): Effect.fn.Return<Option.Option<Available>, ReadHandlerUnavailable> {
@@ -281,8 +290,7 @@ const readExportDetails = Effect.fn('CustomerProfileExport.details')(function* d
   }
   yield* assertCurrentDisclosurePermission(permission);
   const { fields } = permission;
-  const disclosureCurrent =
-    permission.validUntil === undefined ? undefined : sql`${permission.validUntil}::timestamptz > clock_timestamp()`;
+  const disclosureCurrent = sql`${permission.validUntil}::timestamptz > clock_timestamp()`;
   const currentParty = and(
     disclosureCurrent,
     eq(parties.tenantId, scope.tenantId),
@@ -358,6 +366,7 @@ const readExportDetails = Effect.fn('CustomerProfileExport.details')(function* d
   yield* assertCurrentDisclosurePermission(permission);
   return yield* Schema.decodeUnknownEffect(CustomerProfileExportAvailableSchema)({
     outcome: 'AVAILABLE',
+    profileExportValidUntil: permission.validUntil,
     partyRef: {
       moduleId: 'party.registry',
       resourceType: 'party.registry.party',
@@ -371,7 +380,7 @@ const readExportDetails = Effect.fn('CustomerProfileExport.details')(function* d
 });
 
 const profileMatches = (
-  input: CustomerProfileExportRequest,
+  input: CustomerProfileExportRowRequest,
   response: typeof CustomerProfileReadResponseSchema.Type,
 ): boolean => {
   if (
@@ -445,7 +454,7 @@ export const nativeProfileExportPermission = (
     evidence.outcome !== 'ALLOWED' ||
     evidence.evaluatedScope.operation !== 'PROFILE_EXPORT' ||
     evidence.evaluatedScope.subjectRef.tenantId !== use.tenantId ||
-    decision.profileExportValidUntil === undefined ||
+    !Schema.is(CustomerProfileExportAvailableSchema.fields.profileExportValidUntil)(decision.profileExportValidUntil) ||
     fields.includes('ORGANIZATION_NAME')
   ) {
     return Effect.fail(customerExportUnavailable());
@@ -456,7 +465,7 @@ export const nativeProfileExportPermission = (
 const resolveNativeExportParty = Effect.fn('CustomerProfileExport.nativeIdentity')(function* nativeIdentity(
   transaction: Transaction,
   scope: OperationalScope,
-  input: CustomerProfileExportRequest,
+  input: CustomerProfileExportRowRequest,
 ): Effect.fn.Return<Option.Option<ExportPartyIdentity>, ReadHandlerUnavailable> {
   const identity = yield* resolveExportParty(transaction, scope, input);
   if (Option.isNone(identity)) {
@@ -466,80 +475,59 @@ const resolveNativeExportParty = Effect.fn('CustomerProfileExport.nativeIdentity
   return Option.isNone(facts) ? identity : Option.some({ ...identity.value, nativeOrganizationFacts: facts.value });
 });
 
-/** All remote evidence is acquired after commit; local reads use independent short owner transactions. */
+export type CustomerExportLocalServices = Pick<CustomerExportPorts, 'identity' | 'details'>;
+
+/** Only Core's current owner transaction is captured; no transaction handle reaches the run function. */
+export const customerExportReadServices: ReadServiceFactory<CustomerExportLocalServices> = (transaction, scope) =>
+  Effect.succeed({
+    identity: (input) => resolveNativeExportParty(transaction, scope, input),
+    details: (input, identity, permission) => readExportDetails(transaction, scope, input, identity, permission),
+  });
+
+export interface CustomerExportEvidencePorts {
+  readonly profile: (
+    input: CustomerProfileExportRowRequest,
+  ) => Effect.Effect<Option.Option<CustomerProfileReadResponse>, ReadHandlerUnavailable>;
+  readonly privacy: (
+    input: SourceProcessingEligibilityRequest,
+  ) => Effect.Effect<SourceProcessingEligibilityResponse, ReadHandlerUnavailable>;
+}
+
+/** Remote ports are declared SDK calls; local ports open independent, budgeted owner transactions. */
 export const nativeCustomerExportPorts = Effect.fn('CustomerProfileExport.ports')(function* ports(
   scope: OperationalScope,
-  transaction: ReadOwnerTransaction,
-) {
-  const crypto = yield* Crypto.Crypto;
-  const credential = Effect.fn('CustomerProfileExport.credential')(function* credential(
-    audience: string,
-    requirement: string,
-    payload: Schema.Json,
+  local: CustomerExportLocalServices,
+  evidence: CustomerExportEvidencePorts,
+): Effect.fn.Return<CustomerExportPorts, ReadHandlerUnavailable> {
+  const route = readVerifiedGatewayRouteScope(scope);
+  if (
+    scope.authMethod !== 'system' ||
+    scope.legalEntityId === undefined ||
+    route?.routeKey !== 'adminCustomerExport' ||
+    route.tenantId !== scope.tenantId ||
+    route.principalId !== scope.principalId ||
+    readVerifiedGatewayActor(scope)?.appId !== 'commerce-customer-context' ||
+    route.nativeReadReceiver?.originalWorkloadKey !== 'integration.symmy-customer-export' ||
+    route.nativeReadReceiver.workloadKey !== 'party.registry.customer-export' ||
+    route.legalEntityId !== scope.legalEntityId ||
+    route.nativeReadReceiver.enrollmentLegalEntityId !== scope.legalEntityId ||
+    route.nativeReadReceiver.originalPrincipalId === scope.principalId ||
+    route.operations.length !== 1 ||
+    route.operations[0]?.entrypointKey !== 'party.registry.api.customer-profile-export' ||
+    route.operations[0]?.schemaVersion !== '1'
   ) {
-    const route = readVerifiedGatewayRouteScope(scope);
-    if (
-      scope.authMethod !== 'system' ||
-      scope.legalEntityId === undefined ||
-      route?.routeKey !== 'adminCustomerExport' ||
-      route.tenantId !== scope.tenantId ||
-      route.principalId !== scope.principalId ||
-      readVerifiedGatewayActor(scope)?.appId !== 'commerce-customer-context' ||
-      route.nativeReadReceiver?.originalWorkloadKey !== 'integration.symmy-customer-export' ||
-      route.nativeReadReceiver.workloadKey !== 'party.registry.customer-export' ||
-      route.legalEntityId !== scope.legalEntityId ||
-      route.nativeReadReceiver.enrollmentLegalEntityId !== scope.legalEntityId ||
-      route.nativeReadReceiver.originalPrincipalId === scope.principalId ||
-      route.operations.length !== 1 ||
-      route.operations[0]?.entrypointKey !== 'party.registry.api.customer-profile-export' ||
-      route.operations[0]?.schemaVersion !== '1'
-    ) {
-      return yield* customerExportUnavailable();
-    }
-    yield* requireModuleOperation(requirement).pipe(Effect.mapError(customerExportUnavailable));
-    return yield* acquireDelegatedGatewayContext(
-      {
-        audience,
-        callingAppId: 'party-registry',
-        legalEntityScope: 'subject',
-        requestCorrelation: scope.correlationId,
-        subject: {
-          _tag: 'NativeRouteRead',
-          scope,
-          operationRequirementKey: requirement,
-          requestHash: computeCanonicalValueHash(payload),
-        },
-      },
-      crypto,
-    ).pipe(Effect.mapError(customerExportUnavailable));
-  });
+    return yield* customerExportUnavailable();
+  }
+  const { legalEntityId } = scope;
+  const { originalPrincipalId: originalIntegrationPrincipalId } = route.nativeReadReceiver;
   return {
+    ...local,
     profileCurrent: Effect.fn('CustomerProfileExport.profileCurrent')(function* profileCurrent(
-      input: CustomerProfileExportRequest,
+      input: CustomerProfileExportRowRequest,
     ) {
-      const issued = yield* credential(
-        'commerce-customer-context',
-        'party.registry.requirement.customer-profile-export-profile',
-        input,
-      );
-      const result = yield* makeGovernedEffectBffClient(
-        {
-          api: CustomerProfileReadApi,
-          credential: Redacted.make(issued.authorization),
-          defaultApiPrefix: '/commerce-customer-context-api',
-          requestCorrelation: scope.correlationId,
-        },
-        { baseUrl: issued.apiBaseUrl, compositionRevision: issued.compositionRevision },
-      ).pipe(
-        Effect.flatMap((client) => client.customerProfileRead.execute({ payload: input })),
-        Effect.map(Option.some),
-        Effect.catchTag('CustomerProfileReadNotFoundProblem', () => Effect.succeed(Option.none())),
-        Effect.mapError(customerExportUnavailable),
-      );
+      const result = yield* evidence.profile(input);
       return Option.isSome(result) && profileMatches(input, result.value);
     }),
-    identity: (input: CustomerProfileExportRequest) =>
-      transaction((tx) => resolveNativeExportParty(tx, scope, input)).pipe(Effect.mapError(customerExportUnavailable)),
     permitted: Effect.fn('CustomerProfileExport.permitted')(function* permitted(identity: ExportPartyIdentity) {
       const nativeFacts = identity.nativeOrganizationFacts;
       if (identity.partyType === 'ORGANIZATION' && nativeFacts === undefined) {
@@ -554,39 +542,57 @@ export const nativeCustomerExportPorts = Effect.fn('CustomerProfileExport.ports'
       const payload = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)(
         nativeFacts === undefined ? request : { ...request, nativeOrganizationFacts: nativeFacts },
       ).pipe(Effect.mapError(customerExportUnavailable));
-      const issued = yield* credential(
-        'privacy',
-        'party.registry.requirement.customer-profile-export-privacy',
-        payload,
-      );
-      const response = yield* executeSourceProcessingEligibilityWithAuthorization(
-        payload,
-        issued.authorization,
-        scope.correlationId,
-        { baseUrl: issued.apiBaseUrl, compositionRevision: issued.compositionRevision },
-      ).pipe(Effect.mapError(customerExportUnavailable));
+      const response = yield* evidence.privacy(payload);
       const decision = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityResponseSchema)(response).pipe(
         Effect.mapError(customerExportUnavailable),
       );
-      const route = readVerifiedGatewayRouteScope(scope);
-      const originalIntegrationPrincipalId = route?.nativeReadReceiver?.originalPrincipalId;
-      if (scope.legalEntityId === undefined || originalIntegrationPrincipalId === undefined) {
-        return yield* customerExportUnavailable();
-      }
       return yield* nativeProfileExportPermission(decision, {
         identity,
-        legalEntityId: scope.legalEntityId,
+        legalEntityId,
         originalIntegrationPrincipalId,
         tenantId: scope.tenantId,
       });
     }),
-    details: (
-      input: CustomerProfileExportRequest,
-      identity: ExportPartyIdentity,
-      permission: CustomerExportPermission,
-    ) =>
-      transaction((tx) => readExportDetails(tx, scope, input, identity, permission)).pipe(
-        Effect.mapError(customerExportUnavailable),
-      ),
-  } satisfies CustomerExportPorts;
+  };
+});
+
+/** A bounded native domain batch retains every decision's exact request and never hides failed evidence. */
+export const exportCustomerProfiles = Effect.fn('CustomerProfileExport.batch')(function* exportProfiles(
+  input: CustomerProfileExportRequest,
+  scope: Pick<OperationalScope, 'tenantId' | 'legalEntityId'>,
+  ports: CustomerExportPorts,
+): Effect.fn.Return<CustomerProfileExportResponse, ReadHandlerUnavailable> {
+  const batch = yield* Schema.decodeUnknownEffect(CustomerProfileExportRequestSchema)(input).pipe(
+    Effect.mapError(customerExportUnavailable),
+  );
+  for (const { profileRef, authorizationSubject } of batch.profiles) {
+    const seller = authorizationSubject.sellingLegalEntityRef;
+    const subjectRef =
+      authorizationSubject.kind === 'RETAIL' ? authorizationSubject.partyRef : authorizationSubject.counterpartyRef;
+    if (
+      scope.legalEntityId === undefined ||
+      profileRef.tenantId !== scope.tenantId ||
+      profileRef.kind !== authorizationSubject.kind ||
+      subjectRef.tenantId !== scope.tenantId ||
+      seller?.tenantId !== scope.tenantId ||
+      seller.resourceId !== scope.legalEntityId
+    ) {
+      return yield* customerExportUnavailable();
+    }
+  }
+  const profiles = yield* Effect.forEach(
+    batch.profiles,
+    (request) => exportCustomerProfile(request, ports).pipe(Effect.map((result) => ({ request, result }))),
+    { concurrency: 1 },
+  );
+  // Later rows can outlive an earlier row's native permission. Never release a stale positive in the batch.
+  yield* Effect.forEach(
+    profiles,
+    ({ result }) =>
+      result.outcome === 'AVAILABLE'
+        ? assertCurrentDisclosurePermission({ validUntil: result.profileExportValidUntil }).pipe(Effect.asVoid)
+        : Effect.void,
+    { concurrency: 1, discard: true },
+  );
+  return { profiles };
 });

@@ -1,17 +1,41 @@
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
 import { ReadHandlerUnavailable } from '@app/core-runtime';
+import type { OperationalScope } from '@app/core-runtime';
+import type { CallFailure, CallOutcome } from '@app/core-runtime/sdk';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
+import {
+  RegisteredGatewayRouteScopeSchema,
+  preserveSystemPrincipalContextTrust,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
+import { CustomerProfileReadResponseSchema } from '@app/commerce-customer-context/api/customer-profile-read';
+import { CoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { DatabaseIdentityEnrollmentContext } from '../../../../packages/core-runtime/src/db/database-identities.ts';
+import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../../../../packages/core-runtime/tests/support/database-identities.ts';
+import { READ_EXECUTION_BUDGET } from '../../../../packages/core-runtime/src/execution/contract.ts';
+import type { CallExecutionRequest } from '../../../../packages/core-runtime/src/execution/contract.ts';
+import { KernelCalls } from '../../../../packages/core-runtime/src/execution/kernel-calls.ts';
+import { KernelSessions } from '../../../../packages/core-runtime/src/execution/kernel-sessions.ts';
+import { KernelSessionsLive } from '../../../../packages/core-runtime/src/execution/runner.ts';
+import { KernelTransactionsLive } from '../../../../packages/core-runtime/src/execution/transaction.ts';
+import { RequestExecutionSchema } from '@app/core-runtime/sdk';
+import { customerProfileExportCalls, runCustomerProfileExport } from '../../src/api/customer-profile-export.read.ts';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 import {
+  CUSTOMER_PROFILE_EXPORT_MAX_PROFILES,
   CustomerProfileExportAvailableSchema,
   CustomerProfileExportRequestSchema,
+  CustomerProfileExportResponseSchema,
+  CustomerProfileExportRowRequestSchema,
 } from '../../shared/apis/customer-profile-export.ts';
+import type { CustomerProfileExportRowRequest } from '../../shared/apis/customer-profile-export.ts';
 import {
   customerExportUnavailable,
   exportCustomerProfile,
+  exportCustomerProfiles,
   nativeProfileExportPermission,
   projectCustomerExportFields,
   resolveExportParty,
@@ -23,6 +47,7 @@ import {
 } from '@app/privacy-contracts/source-processing-eligibility';
 import type {
   CustomerExportDetailReader,
+  CustomerExportLocalServices,
   CustomerExportPorts,
   NativeCustomerExportUse,
 } from '../../src/services/customer-profile-export.service.ts';
@@ -35,7 +60,7 @@ const partyRef = {
   tenantId,
   resourceId: 'synthetic-shop-party',
 };
-const input = Schema.decodeUnknownSync(CustomerProfileExportRequestSchema)({
+const input = Schema.decodeUnknownSync(CustomerProfileExportRowRequestSchema)({
   profileRef: {
     moduleId: 'commerce.customer-context',
     resourceType: 'commerce.customer-context.retail-customer-profile',
@@ -66,8 +91,10 @@ const nativeUse = {
   originalIntegrationPrincipalId: '10000000-0000-4000-8000-000000000004',
   tenantId,
 };
+const profileExportValidUntil = '2026-11-07T12:30:00.000Z';
 const available = Schema.decodeUnknownSync(CustomerProfileExportAvailableSchema)({
   outcome: 'AVAILABLE',
+  profileExportValidUntil,
   partyRef,
   partyType: 'PERSON',
   revision: 1,
@@ -88,7 +115,7 @@ const ports = (calls: string[]): CustomerExportPorts => ({
   permitted: () =>
     Effect.sync(() => {
       calls.push('native-privacy-exact-party');
-      return { fields: ['PERSON_NAME', 'EMAIL', 'PHONE'] as const };
+      return { fields: ['PERSON_NAME', 'EMAIL', 'PHONE'] as const, validUntil: profileExportValidUntil };
     }),
   details: () =>
     Effect.sync(() => {
@@ -166,7 +193,10 @@ it.effect('a fresh read observes revocation, with no retained positive permit', 
     let allowed = true;
     const current: CustomerExportPorts = {
       ...ports(calls),
-      permitted: () => Effect.sync(() => (allowed ? { fields: ['PERSON_NAME'] as const } : false)),
+      permitted: () =>
+        Effect.sync(() =>
+          allowed ? { fields: ['PERSON_NAME'] as const, validUntil: profileExportValidUntil } : false,
+        ),
     };
     expect((yield* exportCustomerProfile(input, current)).outcome).toBe('AVAILABLE');
     allowed = false;
@@ -207,6 +237,28 @@ it.effect('owner and indeterminate Privacy failures stay unavailable rather than
   Effect.gen(function* unavailable() {
     const current = { ...ports([]), permitted: () => Effect.fail(customerExportUnavailable()) };
     expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(exportCustomerProfile(input, current)))).toBe(true);
+  }),
+);
+it('requires a valid finite private wire deadline', () => {
+  const { profileExportValidUntil: _deadline, ...withoutDeadline } = available;
+  expect(Schema.is(CustomerProfileExportAvailableSchema)(withoutDeadline)).toBe(false);
+  for (const invalid of ['', 'not-a-time', 'Infinity', '2026-99-99T12:30:00.000Z']) {
+    expect(Schema.is(CustomerProfileExportAvailableSchema)({ ...available, profileExportValidUntil: invalid })).toBe(
+      false,
+    );
+  }
+});
+it.effect('an invalid owner deadline fails unavailable before reading fields', () =>
+  Effect.gen(function* invalidPermission() {
+    for (const validUntil of ['', 'not-a-time', 'Infinity', '2026-99-99T12:30:00.000Z']) {
+      const calls: string[] = [];
+      const current: CustomerExportPorts = {
+        ...ports(calls),
+        permitted: () => Effect.succeed({ fields: ['PERSON_NAME'], validUntil }),
+      };
+      expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(exportCustomerProfile(input, current)))).toBe(true);
+      expect(calls).not.toContain('names-contacts');
+    }
   }),
 );
 it('rejects organization/person name substitution in the published response', () => {
@@ -277,6 +329,94 @@ it.effect('the actual native decision mapper never turns unknown authority into 
   }),
 );
 
+const nativePersonDecision = () =>
+  Schema.decodeUnknownSync(SourceProcessingEligibilityResponseSchema.members[1])({
+    outcome: 'ALLOWED',
+    authorityIncarnation: 'native-person-incarnation',
+    authorityRevision: 'native-person-revision',
+    evaluatedAt: '2026-11-07T12:00:00.000Z',
+    profileExportFields: ['PERSON_NAME', 'EMAIL'],
+    profileExportValidUntil,
+    evidence: {
+      authoritativeReferences: [{ kind: 'ACTIVITY', reference: 'native-export-activity', revision: '1' }],
+      currentnessConditions: [
+        {
+          authoritative: true,
+          input: 'ACTIVITY',
+          observedAt: '2026-11-07T12:00:00.000Z',
+          revision: '1',
+          sourceRef: 'native-export-activity',
+          state: 'CURRENT',
+          validUntil: profileExportValidUntil,
+        },
+      ],
+      evaluatedScope: {
+        controllerRef: companyId,
+        dataCategoryRefs: ['native-person-name-category', 'native-email-category'],
+        operation: 'PROFILE_EXPORT',
+        processingScopeRef: { scopeId: 'native-person-export-scope', scopeType: 'privacy.processing-scope' },
+        purposeRef: 'native-person-export-purpose',
+        purposeVersionId: 'native-person-export-purpose-v1',
+        recipientRefs: ['native-configured-recipient'],
+        subjectRef: {
+          moduleId: 'privacy.core',
+          resourceType: 'privacy.core.privacy-subject',
+          resourceId: 'native-person-subject',
+          tenantId,
+        },
+      },
+      outcome: 'ALLOWED',
+      policyRevisions: [{ policyRef: 'native-person-export-policy', revision: '1' }],
+      reasonCodes: ['PROCESSING_ALLOWED'],
+      trustedDecisionTime: '2026-11-07T12:00:00.000Z',
+    },
+  });
+it.effect('carries the actual PERSON permit deadline, not a detail reader deadline, into the private response', () =>
+  Effect.gen(function* personalPermissionDeadline() {
+    yield* TestClock.setTime(Date.parse('2026-11-07T12:00:00.000Z'));
+    const decision = nativePersonDecision();
+    const result = yield* exportCustomerProfile(input, {
+      ...ports([]),
+      permitted: () => nativeProfileExportPermission(decision, nativeUse),
+      details: () => Effect.succeed(Option.some({ ...available, profileExportValidUntil: '2026-11-08T12:00:00.000Z' })),
+    });
+    expect(result).toEqual({ ...available, profileExportValidUntil: decision.profileExportValidUntil });
+  }),
+);
+it.effect('a real PERSON permit expiring at Party return is refused despite a later detail deadline', () =>
+  Effect.gen(function* expiredNativePermission() {
+    yield* TestClock.setTime(Date.parse('2026-11-07T12:00:00.000Z'));
+    const decision = nativePersonDecision();
+    const current: CustomerExportPorts = {
+      ...ports([]),
+      permitted: () => nativeProfileExportPermission(decision, nativeUse),
+      details: () =>
+        Effect.gen(function* delayedDetails() {
+          yield* TestClock.setTime(Date.parse(profileExportValidUntil));
+          return Option.some({ ...available, profileExportValidUntil: '2026-11-08T12:00:00.000Z' });
+        }),
+    };
+    expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(exportCustomerProfile(input, current)))).toBe(true);
+  }),
+);
+it.effect('missing or invalid finite PERSON authority never becomes permission', () =>
+  Effect.gen(function* invalidPersonAuthority() {
+    const decision = nativePersonDecision();
+    const { profileExportValidUntil: _deadline, ...withoutDeadline } = decision;
+    const invalidDecisions = [
+      withoutDeadline,
+      ...['', 'not-a-time', 'Infinity', '2026-99-99T12:30:00.000Z'].map((invalid) => ({
+        ...decision,
+        profileExportValidUntil: invalid,
+      })),
+    ];
+    for (const invalid of invalidDecisions) {
+      expect(
+        Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(nativeProfileExportPermission(invalid, nativeUse))),
+      ).toBe(true);
+    }
+  }),
+);
 const nativeOrganizationDecision = () => {
   const privacyRef = (resourceType: string, resourceId: string) => ({
     moduleId: 'privacy.core',
@@ -368,6 +508,31 @@ it.effect(
       }
     }),
 );
+it.effect('carries real finite organization business evidence into the private AVAILABLE response', () =>
+  Effect.gen(function* organizationPermissionDeadline() {
+    yield* TestClock.setTime(Date.parse('2026-11-07T12:00:00.000Z'));
+    const organizationUse: NativeCustomerExportUse = {
+      ...nativeUse,
+      identity: { ...identity, partyType: 'ORGANIZATION' },
+    };
+    const organization = Schema.decodeUnknownSync(CustomerProfileExportAvailableSchema)({
+      outcome: 'AVAILABLE',
+      partyRef,
+      partyType: 'ORGANIZATION',
+      revision: 1,
+      businessName: 'Synthetic organization',
+      contacts: [],
+      profileExportValidUntil: '2026-11-08T12:00:00.000Z',
+    });
+    const result = yield* exportCustomerProfile(input, {
+      ...ports([]),
+      identity: () => Effect.succeed(Option.some(organizationUse.identity)),
+      permitted: () => nativeProfileExportPermission(nativeOrganizationDecision(), organizationUse),
+      details: () => Effect.succeed(Option.some(organization)),
+    });
+    expect(result).toEqual({ ...organization, profileExportValidUntil });
+  }),
+);
 it('the native discriminator cannot bypass the evidence union tenant and exclusive-time validation', () => {
   const decision = Schema.decodeUnknownSync(SourceProcessingEligibilityResponseSchema.members[1])(
     nativeOrganizationDecision(),
@@ -393,3 +558,329 @@ it('native organization authority cannot be widened to contact or personal-name 
     ).toBe(false);
   }
 });
+
+const batchRows = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    ...input,
+    profileRef: { ...input.profileRef, resourceId: `synthetic-shop-profile-${index}` },
+  }));
+const nativeBatchScope = (actorAppId = 'commerce-customer-context'): OperationalScope => {
+  const principalId = '10000000-0000-4000-8000-000000000003';
+  const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    authContextRef: 'job:integration.symmy.route-read:run:10000000-0000-4000-8000-000000000004',
+    authMethod: 'system',
+    principalId,
+    tenantId,
+  });
+  const route = Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
+    legalEntityId: companyId,
+    nativeReadReceiver: {
+      bindingIncarnation: '10000000-0000-4000-8000-000000000008',
+      enrollmentLegalEntityId: companyId,
+      originalPrincipalId: nativeUse.originalIntegrationPrincipalId,
+      originalWorkloadBindingIncarnation: '10000000-0000-4000-8000-000000000007',
+      originalWorkloadKey: 'integration.symmy-customer-export',
+      workloadKey: 'party.registry.customer-export',
+    },
+    operations: [{ entrypointKey: 'party.registry.api.customer-profile-export', schemaVersion: '1' }],
+    principalId,
+    routeId: '10000000-0000-4000-8000-000000000005',
+    routeKey: 'adminCustomerExport',
+    routeRevision: '1',
+    sourceRouteId: '10000000-0000-4000-8000-000000000005',
+    sourceRouteRevision: '1',
+    tenantId,
+  });
+  const verified = trustVerifiedGatewayPrincipalContext(
+    principal,
+    'a'.repeat(64),
+    undefined,
+    { appId: actorAppId, buildMarker: 'synthetic-batch', principalId: '10000000-0000-4000-8000-000000000009' },
+    undefined,
+    route,
+  );
+  return preserveSystemPrincipalContextTrust(verified, {
+    ...verified,
+    correlationId: 'synthetic-batch',
+    legalEntityId: LegalEntityIdSchema.make(companyId),
+  });
+};
+interface BatchKernelOptions {
+  readonly actorAppId?: string;
+  readonly failure?: { readonly name: 'profile' | 'privacy'; readonly outcome: CallFailure };
+  readonly privacyDenied?: boolean;
+}
+/** Real kernel budgets and transaction exclusion; only external answers and database rows are scripted. */
+const runBatchWithKernel = (
+  rows: readonly CustomerProfileExportRowRequest[] = batchRows(12),
+  options: BatchKernelOptions = {},
+) =>
+  Effect.scoped(
+    Effect.gen(function* boundedBatch() {
+      const scope = nativeBatchScope(options.actorAppId);
+      const statements: string[] = [];
+      const requests: CallExecutionRequest[] = [];
+      const insideTransactions: number[] = [];
+      const database = yield* makeTestDatabase((statement) =>
+        Effect.sync(() => {
+          statements.push(statement);
+          if (statement.includes('statement_timestamp()')) {
+            return [{ operation_at: new Date('2026-11-07T12:00:00.000Z') }];
+          }
+          if (statement.includes("set_config('ontos.tenant_id', $1, true) as tenant_id")) {
+            return [{ legal_entity_id: companyId, role: 'ontos_runtime', tenant_id: tenantId }];
+          }
+          return [];
+        }),
+      );
+      const answerCall = (request: CallExecutionRequest): CallOutcome<unknown> => {
+        if (options.failure?.name === request.name) {
+          return options.failure.outcome;
+        }
+        if (request.name === 'profile') {
+          const row = Schema.decodeUnknownSync(CustomerProfileExportRowRequestSchema)(request.input);
+          return {
+            _tag: 'Ok',
+            value: Schema.decodeUnknownSync(CustomerProfileReadResponseSchema)({
+              _tag: 'PROFILE_AVAILABLE',
+              completeness: 'FULL',
+              profile: {
+                createdAt: '2026-11-07T12:00:00.000Z',
+                kind: 'RETAIL',
+                profileRef: row.profileRef,
+                revision: 1,
+                state: 'ACTIVE',
+                stateChangedAt: '2026-11-07T12:00:00.000Z',
+                subject: row.authorizationSubject,
+                updatedAt: '2026-11-07T12:00:00.000Z',
+              },
+              provenance: [],
+              unavailableSections: [],
+            }),
+          };
+        }
+        return { _tag: 'Ok', value: options.privacyDenied ? denied('PROCESSING_NOT_ALLOWED') : nativePersonDecision() };
+      };
+      const kernel = KernelSessionsLive.pipe(
+        Layer.provide(KernelTransactionsLive),
+        Layer.provide(Layer.succeed(CoreDatabase, { executor: database })),
+        Layer.provide(Layer.succeed(DatabaseIdentityEnrollmentContext, FIXTURE_DATABASE_IDENTITY_ENROLLMENT)),
+        Layer.provide(
+          Layer.succeed(KernelCalls, {
+            execute: (request) =>
+              Effect.sync(() => {
+                requests.push(request);
+                insideTransactions.push(
+                  statements.filter((statement) => /^begin/iu.test(statement)).length -
+                    statements.filter((statement) => /^(?:commit|rollback)$/iu.test(statement.trim())).length,
+                );
+                const outcome = answerCall(request);
+                return {
+                  outcome,
+                  record: {
+                    callerKind: 'in_process',
+                    durationMillis: 0,
+                    name: request.name,
+                    outcome: outcome._tag,
+                    placement: request.placement,
+                    provider: request.declared.operation.provider,
+                    requirementKey: request.declared.requirementKey,
+                    route: 'Module',
+                    sequence: request.sequence,
+                  },
+                };
+              }),
+          }),
+        ),
+      );
+      const local: CustomerExportLocalServices = {
+        identity: () => Effect.succeed(Option.some(identity)),
+        details: () => Effect.succeed(Option.some(available)),
+      };
+      return yield* Effect.gen(function* executeKernel() {
+        const sessions = yield* KernelSessions;
+        const session = yield* sessions.open(
+          {
+            budget: READ_EXECUTION_BUDGET,
+            callerSource: { _tag: 'RequestPrincipal', principal: scope },
+            calls: customerProfileExportCalls,
+            facts: {
+              compositionRevision: undefined,
+              identity: Schema.decodeUnknownSync(RequestExecutionSchema)({ _tag: 'Request', via: 'system' }),
+              operationKey: 'party.registry.api.customer-profile-export',
+              owningModuleKey: 'party.registry',
+            },
+            scope,
+            transactionMode: 'session_default',
+          },
+          {
+            build: () => Effect.succeed(local),
+            decide: () => Effect.succeed('allowed'),
+            seal: (transaction) => ({
+              transaction,
+              close: () => {
+                /* The scripted seal has no external resource to release. */
+              },
+            }),
+          },
+        );
+        const exit = yield* Effect.exit(
+          runCustomerProfileExport(
+            { profiles: rows },
+            {
+              ...session.capabilities,
+              access: {},
+              readKey: 'party.registry.api.customer-profile-export',
+              scope,
+            },
+          ),
+        );
+        yield* session.settle;
+        return { exit, requests, insideTransactions, transactions: yield* session.transactionCount };
+      }).pipe(Effect.provide(kernel));
+    }),
+  );
+
+it('bounds the private batch to twelve actual row contracts, never an empty or oversized batch', () => {
+  expect(CUSTOMER_PROFILE_EXPORT_MAX_PROFILES).toBe(12);
+  expect(Schema.is(CustomerProfileExportRowRequestSchema)(input)).toBe(true);
+  expect(Schema.is(CustomerProfileExportRequestSchema)(input)).toBe(false);
+  for (const count of [0, 13]) {
+    expect(Schema.is(CustomerProfileExportRequestSchema)({ profiles: batchRows(count) })).toBe(false);
+  }
+  expect(Schema.is(CustomerProfileExportRequestSchema)({ profiles: batchRows(12) })).toBe(true);
+});
+it.effect('exports twelve ordered, correlated rows through the real SDK within 24 calls and 24 transactions', () =>
+  Effect.gen(function* maximumBatchBudget() {
+    const rows = batchRows(12);
+    const observed = yield* runBatchWithKernel(rows);
+    expect(Exit.isSuccess(observed.exit)).toBe(true);
+    if (Exit.isSuccess(observed.exit)) {
+      expect(Schema.is(CustomerProfileExportResponseSchema)(observed.exit.value.result)).toBe(true);
+      expect(observed.exit.value.result.profiles).toEqual(rows.map((request) => ({ request, result: available })));
+      expect(observed.exit.value.evidence.resultCount).toBe(12);
+    }
+    expect(observed.requests).toHaveLength(24);
+    expect(observed.transactions).toBe(24);
+    expect(observed.insideTransactions).toEqual(Array.from({ length: 24 }, () => 0));
+    expect(observed.requests.map(({ name }) => name)).toEqual(rows.flatMap(() => ['profile', 'privacy']));
+    expect(observed.requests.filter(({ name }) => name === 'profile').map(({ input: body }) => body)).toEqual(rows);
+    expect(observed.requests.map(({ declared }) => declared.requirementKey)).toEqual(
+      rows.flatMap(() => [
+        'party.registry.requirement.customer-profile-export-profile',
+        'party.registry.requirement.customer-profile-export-privacy',
+      ]),
+    );
+  }),
+);
+it.effect('an oversized or cross-company row fails the whole batch before any SDK call or owner transaction', () =>
+  Effect.gen(function* invalidBatch() {
+    const foreign = Schema.decodeUnknownSync(CustomerProfileExportRowRequestSchema)({
+      ...input,
+      authorizationSubject: {
+        ...input.authorizationSubject,
+        sellingLegalEntityRef: {
+          ...input.authorizationSubject.sellingLegalEntityRef,
+          resourceId: '10000000-0000-4000-8000-000000000099',
+        },
+      },
+    });
+    for (const rows of [batchRows(13), [input, foreign]]) {
+      const observed = yield* runBatchWithKernel(rows);
+      expect(Exit.isFailure(observed.exit)).toBe(true);
+      expect(observed.requests).toEqual([]);
+      expect(observed.transactions).toBe(0);
+    }
+  }),
+);
+it.effect('non-native caller custody cannot use the private batch', () =>
+  Effect.gen(function* wrongCaller() {
+    const observed = yield* runBatchWithKernel(batchRows(1), { actorAppId: 'symmy-integration' });
+    expect(Exit.isFailure(observed.exit)).toBe(true);
+    expect(observed.requests).toEqual([]);
+    expect(observed.transactions).toBe(0);
+  }),
+);
+it.effect('failed profile or Privacy calls fail the entire batch, never becoming ineligible rows', () =>
+  Effect.gen(function* failedCalls() {
+    const failures: readonly CallFailure[] = [
+      { _tag: 'Forbidden', reason: 'denied' },
+      { _tag: 'Rejected', code: 'not_current', reason: 'rejected' },
+      { _tag: 'Unavailable', reason: 'budget_exhausted', retryable: false },
+    ];
+    for (const name of ['profile', 'privacy'] as const) {
+      for (const outcome of failures) {
+        const observed = yield* runBatchWithKernel(batchRows(2), { failure: { name, outcome } });
+        expect(Exit.isFailure(observed.exit)).toBe(true);
+        expect(observed.requests).toHaveLength(name === 'profile' ? 1 : 2);
+        expect(observed.transactions).toBe(name === 'profile' ? 0 : 1);
+      }
+    }
+    const missingPrivacy = yield* runBatchWithKernel(batchRows(2), {
+      failure: { name: 'privacy', outcome: { _tag: 'NotFound', reason: 'missing authority' } },
+    });
+    expect(Exit.isFailure(missingPrivacy.exit)).toBe(true);
+  }),
+);
+it.effect('genuine missing profiles or negative Privacy decisions retain every exact ordered row', () =>
+  Effect.gen(function* negativeRows() {
+    const rows = batchRows(2);
+    for (const options of [
+      { failure: { name: 'profile', outcome: { _tag: 'NotFound', reason: 'absent profile' } } },
+      { privacyDenied: true },
+    ] satisfies readonly BatchKernelOptions[]) {
+      const observed = yield* runBatchWithKernel(rows, options);
+      expect(Exit.isSuccess(observed.exit)).toBe(true);
+      if (Exit.isSuccess(observed.exit)) {
+        expect(observed.exit.value.result.profiles).toEqual(
+          rows.map((request) => ({ request, result: { outcome: 'NOT_AVAILABLE' } })),
+        );
+      }
+    }
+  }),
+);
+it.effect('a later row cannot release an earlier row whose actual native deadline has elapsed', () =>
+  Effect.gen(function* expiryDuringBatch() {
+    yield* TestClock.setTime(0);
+    let details = 0;
+    const current: CustomerExportPorts = {
+      ...ports([]),
+      permitted: () =>
+        Effect.succeed({
+          fields: ['PERSON_NAME'],
+          validUntil: details === 0 ? '1970-01-01T00:00:01.000Z' : '1970-01-01T00:00:02.000Z',
+        }),
+      details: () =>
+        Effect.gen(function* rowDetails() {
+          details += 1;
+          if (details === 2) {
+            yield* TestClock.setTime(1000);
+          }
+          return Option.some(available);
+        }),
+    };
+    const failure = yield* Effect.flip(
+      exportCustomerProfiles(
+        { profiles: batchRows(2) },
+        { tenantId: input.profileRef.tenantId, legalEntityId: LegalEntityIdSchema.make(companyId) },
+        current,
+      ),
+    );
+    expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+    expect(details).toBe(2);
+  }),
+);
+it.effect('a detail reader cannot substitute the Party behind a correlated profile result', () =>
+  Effect.gen(function* substitutedParty() {
+    const failure = yield* Effect.flip(
+      exportCustomerProfile(input, {
+        ...ports([]),
+        details: () =>
+          Effect.succeed(
+            Option.some({ ...available, partyRef: { ...available.partyRef, resourceId: 'different-party' } }),
+          ),
+      }),
+    );
+    expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+  }),
+);

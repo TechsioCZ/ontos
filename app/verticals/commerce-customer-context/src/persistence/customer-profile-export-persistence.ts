@@ -93,7 +93,14 @@ export const readCurrentCustomerExportCandidates = (
     );
 
 export interface CustomerExportPageServices {
+  readonly current: (
+    candidates: readonly CustomerExportCandidate[],
+  ) => Effect.Effect<readonly CustomerExportCandidate[], ReadHandlerUnavailable>;
   readonly firstWindow: (limit: number) => Effect.Effect<CustomerExportWindow, ReadHandlerUnavailable>;
+  readonly scan: (
+    after: CustomerExportCursor,
+    limit: number,
+  ) => Effect.Effect<CustomerExportWindow, ReadHandlerUnavailable>;
 }
 
 export const customerExportPageServices: ReadServiceFactory<CustomerExportPageServices> = (transaction, scope) => {
@@ -122,6 +129,9 @@ export const customerExportPageServices: ReadServiceFactory<CustomerExportPageSe
     );
   }
   return Effect.succeed({
+    current: (candidates: readonly CustomerExportCandidate[]) =>
+      readCurrentCustomerExportCandidates(transaction, candidates),
     firstWindow: (limit: number) => readCustomerExportCandidates(transaction, limit),
+    scan: (after: CustomerExportCursor, limit: number) => readCustomerExportCandidates(transaction, limit, after),
   });
 };

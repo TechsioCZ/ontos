@@ -4,7 +4,7 @@ import {
   CustomerProfileExportPageResponseSchema,
 } from '@app/commerce-customer-context/api/customer-profile-export-page';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import {
   CustomerProfileSourcePageApi,
   CustomerProfileSourcePageRequestSchema,
@@ -12,6 +12,8 @@ import {
 } from '@app/commerce-customer-context/api/customer-profile-source-page';
 import { symmyInvalidProblem, symmyUnavailableProblem } from './contract.ts';
 import type { SymmyIngressProblem } from './contract.ts';
+import { mapSymmyCustomerExportProjection } from './customer-export-public-contract.ts';
+import type { SymmyCustomerExportResponseSchema } from './customer-export-public-contract.ts';
 import { acquireSymmyReadAssertion, mapSymmyOwnerReadProblem, requireRouteRead } from './source-read-projections.ts';
 import type { SymmySourceReadScope } from './source-read-projections.ts';
 import type { SymmyIngressAdmission } from './transport.ts';
@@ -151,7 +153,7 @@ export const projectSymmyCustomerExport = Effect.fn('SymmyCustomerExport.project
   query: { readonly limit?: number; readonly offset?: number; readonly q?: string },
   admission: SymmyIngressAdmission,
   requestIdentifier: Effect.Effect<string, typeof symmyUnavailableProblem>,
-): Effect.fn.Return<typeof CustomerProfileExportPageResponseSchema.Type, SymmyIngressProblem> {
+): Effect.fn.Return<typeof SymmyCustomerExportResponseSchema.Type, SymmyIngressProblem> {
   if (scope.legalEntityId === undefined) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
@@ -200,5 +202,15 @@ export const projectSymmyCustomerExport = Effect.fn('SymmyCustomerExport.project
   ) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
-  return yield* enrichCustomerExportAssociations(result, scope, admission, requestIdentifier);
+  const page = yield* enrichCustomerExportAssociations(result, scope, admission, requestIdentifier);
+  // Association reads and route restoration can outlive an otherwise valid owner's disclosure.
+  const now = DateTime.toEpochMillis(yield* DateTime.now);
+  if (
+    page.customers.some(
+      ({ party }) => DateTime.toEpochMillis(DateTime.makeUnsafe(party.profileExportValidUntil)) <= now,
+    )
+  ) {
+    return yield* Effect.fail(symmyUnavailableProblem);
+  }
+  return mapSymmyCustomerExportProjection(page);
 });

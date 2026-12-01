@@ -4,7 +4,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { CustomerProfileExportAvailableSchema } from '@app/party-registry/apis/customer-profile-export';
+import { CustomerProfileExportAvailableSchema } from '@app/party-registry/api/customer-profile-export';
 import { CommerceCustomerProfileRefSchema } from '../domain/profile-decisions.ts';
 import { SellingLegalEntityRefSchema } from '../domain/profile-contracts.ts';
 import { CustomerProfileSourceAssertionSchema } from '../domain/customer-profile-source.ts';

@@ -48,6 +48,24 @@ export const readCustomerProfileFromServices = (
   );
 };
 
+const customerProfileReadOwnerFacts = (input: CustomerProfileReadRequest) => {
+  const facts = {
+    ...customerProfileSubjectOwnerFacts(input),
+    customerExportProfileId: input.profileRef.resourceId,
+    customerExportProfileKind: input.profileRef.kind,
+    customerExportSubjectId:
+      input.authorizationSubject.kind === 'RETAIL'
+        ? input.authorizationSubject.partyRef.resourceId
+        : input.authorizationSubject.counterpartyRef.resourceId,
+    customerExportTenantId: input.profileRef.tenantId,
+  };
+  const seller = input.authorizationSubject.sellingLegalEntityRef;
+  if (seller === undefined) {
+    return facts;
+  }
+  return { ...facts, customerExportCompanyId: seller.resourceId, customerExportCompanyTenantId: seller.tenantId };
+};
+
 const customerProfileReadEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
   authorization: { kind: 'protected' },
@@ -74,23 +92,7 @@ export const customerProfileReadRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
-    accessOwnerFacts: (input) => {
-      const facts = {
-        ...customerProfileSubjectOwnerFacts(input),
-        customerExportProfileId: input.profileRef.resourceId,
-        customerExportProfileKind: input.profileRef.kind,
-        customerExportSubjectId:
-          input.authorizationSubject.kind === 'RETAIL'
-            ? input.authorizationSubject.partyRef.resourceId
-            : input.authorizationSubject.counterpartyRef.resourceId,
-        customerExportTenantId: input.profileRef.tenantId,
-      };
-      const seller = input.authorizationSubject.sellingLegalEntityRef;
-      if (seller === undefined) {
-        return facts;
-      }
-      return { ...facts, customerExportCompanyId: seller.resourceId, customerExportCompanyTenantId: seller.tenantId };
-    },
+    accessOwnerFacts: customerProfileReadOwnerFacts,
     accessWorkload: {
       reason:
         'The finite native company-export callback revalidates the exact stored profile and subject, never an ERP direct detail lookup.',
