@@ -641,6 +641,9 @@ it.layer(nativeServices)('portal access written by Core', (suite) => {
         expect(ended.map((row) => row.executor)).toEqual([worker, worker, worker]);
         yield* inScopedTransaction(tenant, scope, revokeMachineGrant);
         expect(yield* provenanceOf(tenant)).toHaveLength(8);
+        // A stale grant of the ended source revives nothing and records nothing.
+        yield* inScopedTransaction(tenant, scope, (writes) => writes.grant(grantOf('binding:7:1')));
+        expect(yield* provenanceOf(tenant)).toHaveLength(8);
 
         // Readback names the executor of each change of the record it is asked about.
         const ownerScope = yield* scopeFor(tenant.tenantId, owner);
@@ -729,6 +732,18 @@ it.layer(nativeServices)('portal access written by Core', (suite) => {
         expect(portalRefusalCode(rolledBack)).toEqual(['access_portal_role_unreleased']);
         expect(yield* assignmentsOf(tenant, customer)).toEqual([]);
         expect(yield* provenanceOf(tenant)).toEqual([]);
+
+        // Provenance that cannot be written takes the access with it: nothing is granted without its executor.
+        yield* tenant.admin
+          .unsafe(`create trigger refuse_provenance before insert on core.access_write_provenance
+                     for each row execute function core.reject_access_append_only_change()`)
+          .pipe(Effect.orDie);
+        expect(portalRefusalCode(yield* grantExit(tenant, grantOf('binding:unrecorded')))).toEqual([
+          'access_portal_unavailable',
+        ]);
+        expect(yield* assignmentsOf(tenant, customer)).toEqual([]);
+        expect(yield* membershipsOf(tenant, customer)).toEqual([]);
+        yield* tenant.admin.unsafe('drop trigger refuse_provenance on core.access_write_provenance').pipe(Effect.orDie);
 
         const granted = yield* inOwnerTransaction(tenant, storefront, (writes) => writes.grant(grantOf('binding:9:1')));
         const written = yield* provenanceOf(tenant);
