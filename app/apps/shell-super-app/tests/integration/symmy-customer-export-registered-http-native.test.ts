@@ -242,7 +242,9 @@ it.live(
       const human = yield* shell.fixtureHumanSession();
       const client = yield* HttpClient.HttpClient;
       const humanHeaders = { origin: human.origin };
-      const humanCookies = yield* Ref.make(Cookies.fromSetCookie(Redacted.value(human.cookie).split('; ')));
+      const issuedCookies = Cookies.fromSetCookie(Redacted.value(human.cookie).split('; '));
+      expect(Object.hasOwn(issuedCookies.cookies, '__Secure-better-auth.session_token')).toBe(true);
+      const humanCookies = yield* Ref.make(issuedCookies);
       const humanClient = HttpClient.withCookiesRef(client, humanCookies);
       const selectCompany = (legalEntityId: string) =>
         Effect.gen(function* selectActualSessionCompany() {

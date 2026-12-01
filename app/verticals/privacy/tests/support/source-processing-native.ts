@@ -20,7 +20,7 @@ import { executeCustomerProfileSourceWithAuthorization } from '@app/commerce-cus
 import { and, eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Config, Crypto, DateTime, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
-import type { Context } from 'effect';
+import type { Context, Scope } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 
@@ -823,7 +823,18 @@ export type NativeProfileExportSetupConfiguration = Pick<NativeActionFixtureConf
     >
   >;
 
-type NativeActionFixture = Effect.Success<ReturnType<typeof makeLiveOperationFixture>>;
+type NativeActionFixtureEffect = ReturnType<typeof makeLiveOperationFixture>;
+type NativeActionFixture = Effect.Success<NativeActionFixtureEffect>;
+type NativeExportSetupFailure =
+  | SourceProcessingNativeFixtureError
+  | NativeProfileExportFixturePrerequisiteError
+  | Schema.SchemaError
+  | Effect.Error<NativeActionFixtureEffect | ReturnType<typeof assertIsolatedConnections>>;
+type NativeExportSetupRequirements = Crypto.Crypto | Scope.Scope;
+interface NativeExportSetupInput {
+  readonly configuration: NativeProfileExportSetupConfiguration;
+  readonly ownedDatabase: OwnedNativeDatabaseFixture;
+}
 export interface NativeProfileExportSetupFixture {
   readonly actionContext: Context.Context<Layer.Success<NativeActionFixture['layer']>>;
   readonly actionFixture: NativeActionFixture;
@@ -857,11 +868,12 @@ export interface NativeProfileExportSetupFixture {
  * its tenancy before registering the original integration. The manager intentionally has its own
  * provider subject, never the browser operator's subject. Only named Privacy setup Actions get a gate.
  */
-export const makeNativeProfileExportSetupFixture = Effect.fn('PrivacyNativeFixture.makeNativeExportSetup')(
-  function* makeNativeProfileExportSetup(input: {
-    readonly configuration: NativeProfileExportSetupConfiguration;
-    readonly ownedDatabase: OwnedNativeDatabaseFixture;
-  }) {
+export const makeNativeProfileExportSetupFixture: (
+  input: NativeExportSetupInput,
+) => Effect.Effect<NativeProfileExportSetupFixture, NativeExportSetupFailure, NativeExportSetupRequirements> =
+  Effect.fn('PrivacyNativeFixture.makeNativeExportSetup')(function* makeNativeProfileExportSetup(
+    input: NativeExportSetupInput,
+  ) {
     const { configuration, ownedDatabase } = input;
     const { connections } = ownedDatabase;
     yield* requireOwnedNativeDatabaseFixture(ownedDatabase, {
@@ -965,8 +977,7 @@ export const makeNativeProfileExportSetupFixture = Effect.fn('PrivacyNativeFixtu
       tenantId: actionFixture.tenantId,
     };
     return setup;
-  },
-);
+  });
 const hasCreatorRuntime = (setup: NativeProfileExportSetupFixture) => {
   const { target } = setup.actionFixture.runtimeHandoff;
   const { runtime } = setup.connections;

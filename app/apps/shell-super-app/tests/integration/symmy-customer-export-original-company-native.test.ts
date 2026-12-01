@@ -13,6 +13,7 @@ import { CoreDatabase, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { bindGatewayPrincipalVerifier } from '@app/gateway-principal-verifier/server';
+import { GatewayContextProtectedHeaderSchema } from '@app/shared-contracts';
 import { NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import { Clock, Context, Crypto, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
@@ -135,10 +136,11 @@ it.live('revoking the original customer-export company fences mint, onward selec
       const { privateKey, publicKey } = yield* Effect.promise(() => generateKeyPair('EdDSA', { extractable: true }));
       const publicJwk = yield* Effect.promise(() => exportJWK(publicKey));
       const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+      const header = GatewayContextProtectedHeaderSchema.make({ alg: 'EdDSA', kid: 'export-company', typ: 'JWT' });
       const sign = (claims: ConstructorParameters<typeof SignJWT>[0]) =>
         Effect.promise(() =>
           new SignJWT(claims)
-            .setProtectedHeader({ alg: 'EdDSA', kid: 'export-company' })
+            .setProtectedHeader(header)
             .setAudience(deployment.appId)
             .setSubject(commerceId)
             .setIssuer('https://export-company.test')

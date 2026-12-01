@@ -1712,8 +1712,20 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
 
   // Inventory-only regression: use the existing category-free Product's separate stream after every original
   // baseline/count assertion. Restore fixture route authority withdrawn above; never replay the cancelled admission.
-  yield* admin`update symmy_integration.job_routes set active=(route_id=${stockRouteId}), principal_id=${integration.principalId}
-          where tenant_id=${tenantId} and route_id in (${stockRouteId},${replacementStockRouteId})`;
+  // Release the active tenant selector before reclaiming it; the unique index is checked per row.
+  yield* admin.withTransaction(
+    Effect.gen(function* restoreStockRoute() {
+      const retired = yield* admin`update symmy_integration.job_routes set active=false
+            where tenant_id=${tenantId} and route_id=${replacementStockRouteId}
+              and principal_id=${integration.principalId} and active returning route_id`;
+      expect(retired).toEqual([{ route_id: replacementStockRouteId }]);
+      const restored =
+        yield* admin`update symmy_integration.job_routes set active=true, principal_id=${integration.principalId}
+            where tenant_id=${tenantId} and route_id=${stockRouteId}
+              and principal_id=${integration.issuerPrincipalId} and not active returning route_id`;
+      expect(restored).toEqual([{ route_id: stockRouteId }]);
+    }),
+  );
   const combinedStockKey = 'INTERNAL_C14_LOCALIZED_PRODUCT_STOCK_2';
   const combinedStock = stockRow({
     amount: '12',
