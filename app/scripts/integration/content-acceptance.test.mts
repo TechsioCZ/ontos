@@ -216,7 +216,7 @@ const narrowsAndFailsApart = Effect.fnUntraced(function* narrowsAndFailsApart({ 
   expect(yield* mediaStates(page)).toEqual(usual);
   // The company the person selects narrows the answer: another company's asset is as absent as no asset.
   expect(yield* mediaStates(page, legalEntityId)).toEqual(usual);
-  const otherCompany = yield* addCompany([CURRENT_RIGHT, 'commerce.content.media.read']);
+  const otherCompany = yield* addCompany;
   expect(yield* mediaStates(page, otherCompany)).toEqual(everyPlacement('ABSENT'));
 
   // The object store cannot answer: unavailable per asset, and nothing is promoted or called missing.

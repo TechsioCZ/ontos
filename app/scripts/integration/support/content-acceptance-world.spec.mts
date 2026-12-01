@@ -577,16 +577,17 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     }),
   };
 
-  /** Another company of the first Tenant that the person may act in, added when a case first needs it. */
-  const addCompany = Effect.fn('ContentAcceptance.addCompany')(function* addCompany(
-    capabilityKeys: readonly [string, ...string[]],
-  ) {
+  /**
+   * Another company of the first Tenant that the person may act in, added when a case needs it. Its grant repeats a
+   * capability the person already holds, so it opens that company and gives nothing else.
+   */
+  const addCompany = Effect.gen(function* addCompany() {
     const company = randomUUID();
     yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
       values(${company},${tenantId},'D23 second company','CZ','D23-A2','active')`;
     yield* grantTestTenantRoleAccess({
       adminConnectionString: adminUrl,
-      holders: [{ capabilityKeys, principalId: editor.principalId }],
+      holders: [{ capabilityKeys: ['commerce.content.media.read'], principalId: editor.principalId }],
       legalEntityIds: [company],
       spiceDb,
       tenantId,
