@@ -19,6 +19,7 @@ import { CurrentSupportedCurrenciesApi } from '@app/pricing-contracts/current-su
 import { DefineCommercialFeeActionApi } from './apis/define-commercial-fee-action.ts';
 import { DefinePriceActionApi } from './apis/define-price-action.ts';
 import { ExactPriceResolutionApi } from './apis/exact-price-resolution.ts';
+import { ExternalPriceSourcePolicyApi } from './apis/external-price-source-policy.ts';
 import { ManageCommitmentConfirmationActionApi } from './apis/manage-commitment-confirmation-action.ts';
 import { ManageContractualDiscountActionApi } from './apis/manage-contractual-discount-action.ts';
 import { ManageExternalPriceSourcePolicyActionApi } from './apis/manage-external-price-source-policy-action.ts';
@@ -79,6 +80,7 @@ export const pricingApi = HttpApi.make('PricingApi')
   .addHttpApi(DefineCommercialFeeActionApi)
   .addHttpApi(DefinePriceActionApi)
   .addHttpApi(ExactPriceResolutionApi)
+  .addHttpApi(ExternalPriceSourcePolicyApi)
   .addHttpApi(ManageCommitmentConfirmationActionApi)
   .addHttpApi(ManageContractualDiscountActionApi)
   .addHttpApi(ManageExternalPriceSourcePolicyActionApi)

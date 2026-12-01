@@ -315,6 +315,8 @@ export interface ResolveActionCommitInput {
   /** Owner-specific resolution must pin its Action, not just a principal's invocation identifier. */
   readonly expectedActionKey?: unknown;
   readonly invocationId: unknown;
+  /** A legal-entity-scoped Action must also pin the invocation to the principal's selected Legal Entity. */
+  readonly legalEntityScope?: 'required';
   readonly principal: unknown;
 }
 
@@ -3445,6 +3447,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         {
           expectedActionKey,
           invocationId,
+          legalEntityScope: input.legalEntityScope,
           principal,
         },
       )

@@ -59,6 +59,7 @@ import { currentSupportedCurrenciesReadApiLive } from './current-supported-curre
 import { defineCommercialFeeActionApiLive } from './define-commercial-fee-action-server.ts';
 import { definePriceActionApiLive } from './define-price-action-server.ts';
 import { exactPriceResolutionReadApiLive } from './exact-price-resolution-read-server.ts';
+import { externalPriceSourcePolicyReadApiLive } from './external-price-source-policy-read-server.ts';
 import { manageCommitmentConfirmationActionApiLive } from './manage-commitment-confirmation-action-server.ts';
 import { manageContractualDiscountActionApiLive } from './manage-contractual-discount-action-server.ts';
 import { manageExternalPriceSourcePolicyActionApiLive } from './manage-external-price-source-policy-action-server.ts';
@@ -80,6 +81,7 @@ import { revisePriceActionApiLive } from './revise-price-action-server.ts';
 import { setSupportedCurrenciesActionApiLive } from './set-supported-currencies-action-server.ts';
 import { zeroFloorAuthorizationResultLookupReadApiLive } from './zero-floor-authorization-result-lookup-read-server.ts';
 // </generated-governed-http-handler-imports>
+import { manageExternalPriceSourcePolicyCommitApiLive } from './manage-external-price-source-policy-commit-server.ts';
 
 const pricingReadinessLayer = HttpApiBuilder.group(pricingApi, 'foundation', (handlers) =>
   handlers.handle('readiness', () =>
@@ -181,6 +183,7 @@ const pricingGatewayAssertionRedemptionDatabaseLive = GatewayAssertionRedemption
 
 export const governedReadApiHandlersLive = Layer.mergeAll(
   pricingReadinessLayer,
+  manageExternalPriceSourcePolicyCommitApiLive.pipe(Layer.provide(governedActionRuntimeLive)),
   // <generated-governed-http-handler-layers>
   commercialFeeDefinitionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   commercialFeeResultLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -198,6 +201,7 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
   defineCommercialFeeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   definePriceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   exactPriceResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  externalPriceSourcePolicyReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   manageCommitmentConfirmationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageContractualDiscountActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageExternalPriceSourcePolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
