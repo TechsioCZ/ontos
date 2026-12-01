@@ -1,4 +1,4 @@
-import { Redacted, Schema } from 'effect';
+import { Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -43,30 +43,30 @@ const assessmentOf = Schema.decodeUnknownResult(CounterpartyInvitationAssessment
 const assessmentRequestOf = Schema.decodeUnknownResult(CounterpartyInvitationAssessmentRequestSchema, strict);
 
 it('asks about one exact operation by reference only, never naming a Tenant, company scope, proof or address', () => {
-  expect(requestOf({ ...subject, binding })._tag).toBe('Success');
-  expect(assessmentRequestOf({ ...subject, storefrontId: 'storefront-one' })._tag).toBe('Success');
+  expect(Result.isSuccess(requestOf({ ...subject, binding }))).toBe(true);
+  expect(Result.isSuccess(assessmentRequestOf({ ...subject, storefrontId: 'storefront-one' }))).toBe(true);
   for (const extra of ['tenantId', 'legalEntityId', 'proof', 'endpoint', 'intendedPermissions']) {
-    expect(assessmentRequestOf({ ...subject, [extra]: 'x' })._tag).toBe('Failure');
+    expect(Result.isFailure(assessmentRequestOf({ ...subject, [extra]: 'x' }))).toBe(true);
   }
   for (const required of ['contactProofReference', 'invitationId', 'issueActionInvocationId', 'proofReference']) {
     const incomplete = Object.fromEntries(Object.entries(subject).filter(([key]) => key !== required));
-    expect(assessmentRequestOf(incomplete)._tag).toBe('Failure');
+    expect(Result.isFailure(assessmentRequestOf(incomplete))).toBe(true);
   }
 });
 
 it('keeps the safe assessment unable to carry a proof, an address, a link or a Permission', () => {
-  expect(assessmentOf(current)._tag).toBe('Success');
+  expect(Result.isSuccess(assessmentOf(current))).toBe(true);
   for (const extra of ['endpoint', 'claimLink', 'proof', 'intendedPermissions', 'deliveryReference']) {
-    expect(assessmentOf({ ...current, [extra]: 'x' })._tag).toBe('Failure');
+    expect(Result.isFailure(assessmentOf({ ...current, [extra]: 'x' }))).toBe(true);
   }
-  expect(assessmentOf({ kind: 'REFUSED', reason: 'AUTHORITY_LOST' })._tag).toBe('Success');
-  expect(assessmentOf({ kind: 'UNCONFIRMED' })._tag).toBe('Success');
-  expect(assessmentOf({ kind: 'REFUSED', reason: 'UNKNOWN_STATE' })._tag).toBe('Failure');
+  expect(Result.isSuccess(assessmentOf({ kind: 'REFUSED', reason: 'AUTHORITY_LOST' }))).toBe(true);
+  expect(Result.isSuccess(assessmentOf({ kind: 'UNCONFIRMED' }))).toBe(true);
+  expect(Result.isFailure(assessmentOf({ kind: 'REFUSED', reason: 'UNKNOWN_STATE' }))).toBe(true);
 });
 
 it('releases only complete values, redacted in memory', () => {
   const decoded = releaseOf(released);
-  expect(decoded._tag).toBe('Success');
+  expect(Result.isSuccess(decoded)).toBe(true);
   const value = Schema.decodeUnknownSync(CounterpartyInvitationReleaseResponseSchema)(released);
   if (value.kind === 'RELEASED') {
     expect(Redacted.value(value.endpoint)).toBe(released.endpoint);
@@ -80,7 +80,7 @@ it('releases only complete values, redacted in memory', () => {
     ['claimLink', ''],
     ['invitingCompanyName', '   '],
   ] as const) {
-    expect(releaseOf({ ...released, [key]: unusable })._tag).toBe('Failure');
+    expect(Result.isFailure(releaseOf({ ...released, [key]: unusable }))).toBe(true);
   }
-  expect(releaseOf({ ...released, intendedPermissions: [] })._tag).toBe('Failure');
+  expect(Result.isFailure(releaseOf({ ...released, intendedPermissions: [] }))).toBe(true);
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
-import { Deferred, Effect, Fiber, Redacted, Result, Schema } from 'effect';
+import { Deferred, Effect, Exit, Fiber, Redacted, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { AccessInstantSchema } from '../../shared/domain/access-contract.ts';
@@ -212,7 +212,7 @@ describe('the invitation owner release', () => {
               ),
             )
             .pipe(Effect.exit);
-          expect(rollback._tag).toBe('Failure');
+          expect(Exit.isFailure(rollback)).toBe(true);
 
           expect(yield* release((yield* latest()).subject)).toEqual(UNCONFIRMED);
         }),
