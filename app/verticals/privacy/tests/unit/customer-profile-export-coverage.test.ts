@@ -3,10 +3,26 @@ import {
   ProfileExportFieldSchema,
   SourceProcessingEligibilityRequestSchema,
 } from '@app/privacy-contracts/source-processing-eligibility';
-import { Effect, Option, Schema } from 'effect';
-import { ReadHandlerUnavailable } from '@app/core-runtime';
+import { ConfigProvider, Effect, Layer, Logger, Option, Schema } from 'effect';
+import { Reactivity } from 'effect/reactivity';
+import { SqlError, UnknownError } from 'effect/sql/SqlError';
+import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
+import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
+import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
-import { resolveCustomerProfileExportFields } from '../../src/services/customer-profile-export-coverage.service.ts';
+import {
+  readCustomerProfileExportFields,
+  resolveCustomerProfileExportFields,
+} from '../../src/services/customer-profile-export-coverage.service.ts';
+import { privacyRelations } from '../../src/database/schema.ts';
+import {
+  applyProcessingActivityTransition,
+  buildProcessingActivity,
+} from '../../src/domain/processing-activity-registry.ts';
+import { PrivacyApplicabilityScopeSchema } from '../../shared/domain/privacy-applicability.ts';
+import { SourceProcessingContextSchema } from '../../shared/domain/source-processing-context.ts';
+import { PrivacyResponsibilityAssignmentSchema } from '../../shared/domain/privacy-responsibility-assignment.ts';
+import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-repository.ts';
 import { ProcessingActivitySchema } from '../../shared/domain/processing-activity.ts';
 import {
   makeProfileExportActivity,
@@ -314,5 +330,471 @@ it.effect(
         const decoded = Schema.decodeUnknownSync(ProcessingActivitySchema)(alternative);
         expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(resolve([decoded])))).toBe(true);
       }
+    }),
+);
+
+const observeCoverage = <Value, Failure, Requirements>(
+  effect: Effect.Effect<Value, Failure, Requirements>,
+  enabled: boolean,
+) =>
+  Effect.gen(function* observeClosedCoverageTrace() {
+    const logged: unknown[] = [];
+    const result = yield* effect.pipe(
+      Effect.match({ onFailure: (failure) => failure, onSuccess: (value) => value }),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown(enabled ? { ONTOS_C14_TRACE_PROBLEMS: 'true' } : {}),
+      ),
+      Effect.provideService(Logger.CurrentLoggers, new Set([Logger.make(({ message }) => logged.push(message))])),
+    );
+    return { logged, result };
+  });
+const expectTrace = (logged: readonly unknown[], stages: readonly string[]) =>
+  expect(logged).toEqual(stages.map((stage) => [{ boundary: 'privacy-source-processing', stage }]));
+type CoverageArguments = Parameters<typeof resolveCustomerProfileExportFields>;
+const coverageApproval = { decision: fixture.decision, policies: [fixture.policy], purposeVersionEnd: fixture.until };
+const coverageArguments: CoverageArguments = [
+  [activity],
+  context,
+  evidence,
+  fixture.evaluatedAt,
+  { decision: fixture.decision, policies: [fixture.policy], purposeVersionEnd: fixture.until },
+  [fixture.controller],
+];
+
+it.effect(
+  'coverage tracing stays closed, off by default, and reports simultaneous Activity predicate failures in one pass',
+  () =>
+    Effect.gen(function* simultaneousActivityFailures() {
+      const broken = Schema.decodeUnknownSync(ProcessingActivitySchema)({
+        ...activity,
+        activityRef: { ...activity.activityRef, tenantId: '20000000-0000-4000-8000-000000000001' },
+        applicabilityDecisions: [],
+        currentLifecycle: 'SUSPENDED',
+        legalBasisAssignmentRefs: [],
+        legalEntityId: '20000000-0000-4000-8000-000000000002',
+        lifecycle: activity.lifecycle.map((event) => ({ ...event, to: 'ENDED' })),
+        processingScope: {
+          ...activity.processingScope,
+          applicabilityScope: { ...activity.processingScope.applicabilityScope, facts: [] },
+          purposeRef: { ...activity.processingScope.purposeRef, resourceId: '20000000-0000-4000-8000-000000000010' },
+          purposeVersionId: '20000000-0000-4000-8000-000000000011',
+        },
+        recipientRefs: activity.recipientRefs.map((ref) => ({
+          ...ref,
+          resourceId: 'private-test-recipient',
+          tenantId: '20000000-0000-4000-8000-000000000001',
+        })),
+        updatedAt: fixture.until,
+      });
+      const args: CoverageArguments = [
+        [broken],
+        context,
+        evidence,
+        fixture.evaluatedAt,
+        coverageArguments[4],
+        [fixture.controller],
+      ];
+      const on = yield* observeCoverage(resolveCustomerProfileExportFields(...args), true);
+      const off = yield* observeCoverage(resolveCustomerProfileExportFields(...args), false);
+      expect(on.result).toEqual(off.result);
+      expect(Schema.is(ReadHandlerUnavailable)(on.result)).toBe(true);
+      expect(off.logged).toEqual([]);
+      expectTrace(on.logged, [
+        'coverage-activities-no-match',
+        'coverage-basis-activity-binding',
+        'coverage-activity-tenant',
+        'coverage-activity-company',
+        'coverage-activity-current-lifecycle',
+        'coverage-activity-effective-lifecycle',
+        'coverage-activity-updated-at',
+        'coverage-activity-purpose',
+        'coverage-activity-purpose-version',
+        'coverage-activity-scope',
+        'coverage-activity-recipients',
+        'coverage-activity-recipient-tenant',
+        'coverage-decision-activity-approval',
+      ]);
+      const approvedOn = yield* observeCoverage(resolveCustomerProfileExportFields(...coverageArguments), true);
+      const approvedOff = yield* observeCoverage(resolveCustomerProfileExportFields(...coverageArguments), false);
+      expect(approvedOn).toEqual(approvedOff);
+      expect(approvedOn.logged).toEqual([]);
+    }),
+);
+
+it.effect(
+  'coverage diagnostics distinguish every remaining pure rejection family without changing decisions or leaking inputs',
+  () =>
+    Effect.gen(function* closedCoverageFailureFamilies() {
+      const approval = coverageApproval;
+      const brokenContext = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
+        ...context,
+        applicabilityAuthority: {
+          ...context.applicabilityAuthority,
+          authority: {
+            ...context.applicabilityAuthority.authority,
+            legalEntityId: '20000000-0000-4000-8000-000000000002',
+          },
+          status: 'STALE',
+          validUntil: fixture.from,
+        },
+        effectiveFrom: fixture.until,
+        request: { ...context.request, consumerModuleId: 'commerce.customer-context' },
+        validUntil: fixture.from,
+      });
+      const brokenEvidence = Schema.decodeUnknownSync(PrivacyEligibilityEvidenceSchema)({
+        ...evidence,
+        evaluatedScope: {
+          ...context.intendedScope,
+          controllerRef: 'private-test-controller',
+          operation: 'CREATE',
+          processingScopeRef: { scopeId: 'private-test-scope', scopeType: 'privacy.processing-scope' },
+          purposeRef: 'private-test-purpose',
+          purposeVersionId: 'private-test-version',
+          recipientRefs: [],
+        },
+        outcome: 'NOT_ALLOWED',
+        trustedDecisionTime: fixture.from,
+      });
+      const [condition] = evidence.currentnessConditions;
+      const brokenBasis = {
+        ...evidence,
+        currentnessConditions: [
+          {
+            ...condition,
+            authoritative: false,
+            observedAt: fixture.until,
+            sourceRef: 'private-test-unbound',
+            state: 'STALE',
+            validUntil: fixture.from,
+          },
+        ],
+      } satisfies typeof evidence;
+      const brokenDecision = {
+        ...fixture.decision,
+        authority: {
+          ...context.applicabilityAuthority.authority,
+          legalEntityId: '20000000-0000-4000-8000-000000000002',
+        },
+        evaluatedAt: fixture.evaluatedAt,
+        evaluatedScope: { ...fixture.decision.evaluatedScope, facts: [] },
+        outcome: 'UNRESOLVED',
+      } satisfies typeof fixture.decision;
+      const brokenController = Schema.decodeUnknownSync(Schema.toType(PrivacyResponsibilityAssignmentSchema))({
+        ...fixture.controller,
+        actor: { ...fixture.controller.actor, tenantId: '20000000-0000-4000-8000-000000000001' },
+        assignmentRef: { ...fixture.controller.assignmentRef, tenantId: '20000000-0000-4000-8000-000000000001' },
+        effectiveFrom: fixture.until,
+        effectiveTo: Option.some(fixture.from),
+        holder: {
+          holder: {
+            moduleId: 'core.identity',
+            resourceId: '20000000-0000-4000-8000-000000000002',
+            resourceType: 'core.identity.legal-entity',
+            tenantId: '20000000-0000-4000-8000-000000000001',
+          },
+          holderKind: 'LEGAL_ENTITY',
+        },
+        provenance: { ...fixture.controller.provenance, recordedAt: fixture.until },
+        role: 'PROCESSOR',
+        scopeRef: { scopeId: 'private-test-scope', scopeType: 'privacy.processing-scope' },
+      });
+      const brokenMapping = Schema.decodeUnknownSync(ProcessingActivitySchema)({
+        ...activity,
+        dataCategoryRefs: [],
+        dataCoverage: activity.dataCoverage.map((coverage) => ({
+          ...coverage,
+          dataCategoryRef: {
+            ...coverage.dataCategoryRef,
+            resourceId: 'private-test-category',
+            tenantId: '20000000-0000-4000-8000-000000000001',
+          },
+          ownerCapability: 'private-test-capability',
+          ownerModuleId: 'private-test-owner',
+          recordContentScope: 'private-test-content',
+          systemOfRecordRef: { ...coverage.systemOfRecordRef, tenantId: '20000000-0000-4000-8000-000000000001' },
+        })),
+        recipientTransfers: [],
+        systemOfRecordRefs: [],
+      });
+      const cases: readonly { readonly args: CoverageArguments; readonly stages: readonly string[] }[] = [
+        {
+          args: [[activity], brokenContext, brokenEvidence, fixture.evaluatedAt, approval, [fixture.controller]],
+          stages: [
+            'coverage-context-decision-time',
+            'coverage-context-effective-from',
+            'coverage-context-valid-until',
+            'coverage-context-authority-status',
+            'coverage-context-authority-valid-until',
+            'coverage-use-outcome',
+            'coverage-use-operation',
+            'coverage-use-intended-scope',
+            'coverage-use-processing-scope',
+            'coverage-use-recipients-empty',
+            'coverage-use-request',
+            'coverage-use-authority-company',
+            'coverage-use-controller',
+            'coverage-use-purpose',
+            'coverage-use-purpose-version',
+          ],
+        },
+        {
+          args: [[], context, evidence, fixture.evaluatedAt, approval, [fixture.controller]],
+          stages: ['coverage-activities-absent'],
+        },
+        {
+          args: [[activity, activity], context, evidence, fixture.evaluatedAt, approval, [fixture.controller]],
+          stages: ['coverage-activities-ambiguous'],
+        },
+        {
+          args: [[activity], context, brokenBasis, fixture.evaluatedAt, approval, [fixture.controller]],
+          stages: [
+            'coverage-activities-no-match',
+            'coverage-basis-currentness',
+            'coverage-basis-authoritative',
+            'coverage-basis-source-binding',
+            'coverage-basis-observed-at',
+            'coverage-basis-valid-until',
+          ],
+        },
+        {
+          args: [
+            [activity],
+            context,
+            {
+              ...evidence,
+              authoritativeReferences: [...evidence.authoritativeReferences, ...evidence.authoritativeReferences],
+              currentnessConditions: [...evidence.currentnessConditions, ...evidence.currentnessConditions],
+            },
+            fixture.evaluatedAt,
+            approval,
+            [fixture.controller],
+          ],
+          stages: [
+            'coverage-activities-no-match',
+            'coverage-basis-reference-cardinality',
+            'coverage-basis-condition-cardinality',
+          ],
+        },
+        {
+          args: [
+            [activity],
+            context,
+            evidence,
+            fixture.evaluatedAt,
+            { ...approval, decision: brokenDecision },
+            [fixture.controller],
+          ],
+          stages: [
+            'coverage-activities-no-match',
+            'coverage-decision-outcome',
+            'coverage-decision-authority',
+            'coverage-decision-scope',
+            'coverage-decision-time',
+            'coverage-decision-activity-approval',
+          ],
+        },
+        {
+          args: [[activity], context, evidence, fixture.evaluatedAt, approval, []],
+          stages: ['coverage-controller-absent'],
+        },
+        {
+          args: [[activity], context, evidence, fixture.evaluatedAt, approval, [brokenController]],
+          stages: [
+            'coverage-controller-no-match',
+            'coverage-controller-role',
+            'coverage-controller-tenant',
+            'coverage-controller-scope',
+            'coverage-controller-holder',
+            'coverage-controller-recorded-at',
+            'coverage-controller-effective-from',
+            'coverage-controller-effective-to',
+          ],
+        },
+        {
+          args: [
+            [activity],
+            context,
+            evidence,
+            fixture.evaluatedAt,
+            approval,
+            [fixture.controller, fixture.controller],
+          ],
+          stages: ['coverage-controller-ambiguous'],
+        },
+        {
+          args: [
+            [activity],
+            context,
+            evidence,
+            fixture.evaluatedAt,
+            approval,
+            [
+              {
+                ...fixture.controller,
+                assignmentRef: { ...fixture.controller.assignmentRef, resourceId: 'private-test-unapproved' },
+              },
+            ],
+          ],
+          stages: ['coverage-controller-decision-approval', 'coverage-controller-activity-approval'],
+        },
+        {
+          args: [
+            [{ ...activity, dataCoverage: [] }],
+            context,
+            evidence,
+            fixture.evaluatedAt,
+            approval,
+            [fixture.controller],
+          ],
+          stages: ['coverage-fields-empty', 'coverage-mapping-absent'],
+        },
+        {
+          args: [[brokenMapping], context, evidence, fixture.evaluatedAt, approval, [fixture.controller]],
+          stages: [
+            'coverage-fields-empty',
+            'coverage-mapping-owner',
+            'coverage-mapping-content-scope',
+            'coverage-mapping-category-tenant',
+            'coverage-mapping-system-tenant',
+            'coverage-mapping-system-binding',
+            'coverage-mapping-intended-category',
+            'coverage-mapping-activity-category',
+            'coverage-mapping-recipient-transfer',
+          ],
+        },
+        {
+          args: [
+            [activity],
+            context,
+            evidence,
+            fixture.evaluatedAt,
+            { ...approval, purposeVersionEnd: fixture.from },
+            [fixture.controller],
+          ],
+          stages: ['coverage-deadline-expired'],
+        },
+      ];
+      for (const { args, stages } of cases) {
+        const on = yield* observeCoverage(resolveCustomerProfileExportFields(...args), true);
+        const off = yield* observeCoverage(resolveCustomerProfileExportFields(...args), false);
+        expect(on.result).toEqual(off.result);
+        expect(Schema.is(ReadHandlerUnavailable)(on.result)).toBe(true);
+        expect(off.logged).toEqual([]);
+        expectTrace(on.logged, stages);
+      }
+    }),
+);
+
+it.effect(
+  'uses the real Drizzle/Postgres statement and persisted Activity codec while separating read boundary failures',
+  () =>
+    Effect.gen(function* persistedCoverageReadFailures() {
+      const proposed = buildProcessingActivity({
+        actor: fixture.controller.actor,
+        createdAt: fixture.from,
+        legalEntityId: context.legalEntityId,
+        request: activity,
+        resourceId: activity.activityRef.resourceId,
+        tenantId: context.tenantId,
+      });
+      const effective = applyProcessingActivityTransition(
+        proposed,
+        fixture.controller.actor,
+        'EFFECTIVE',
+        ['private-test-authority'],
+        fixture.from,
+        fixture.from,
+      );
+      const persisted = Schema.decodeUnknownSync(Schema.fromJsonString(ProcessingActivitySchema))(
+        Schema.encodeSync(Schema.fromJsonString(ProcessingActivitySchema))(effective),
+      );
+      const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        authContextRef: 'job:private-test:run:10000000-0000-4000-8000-000000000005',
+        authMethod: 'system',
+        principalId: context.principalId,
+        tenantId: context.tenantId,
+      });
+      const tenantScope = { ...principal, correlationId: 'private-test-correlation' };
+      const scope = { ...tenantScope, legalEntityId: context.legalEntityId };
+      const statements: { readonly params: readonly unknown[]; readonly statement: string }[] = [];
+      const queryFailure = new SqlError({ reason: new UnknownError({ cause: 'private-test-query' }) });
+      const responsibilityFailure = new PrivacyOperationPersistenceError({
+        code: 'privacy_operation_persistence_unavailable',
+        reason: 'private-test-responsibility',
+      });
+      const scenarios: readonly ('allowed' | 'scope' | 'encoding' | 'query' | 'bound' | 'decode' | 'responsibility')[] =
+        ['allowed', 'scope', 'encoding', 'query', 'bound', 'decode', 'responsibility'];
+      for (const scenario of scenarios) {
+        const connection = testSqlConnection((statement, params) => {
+          statements.push({ params, statement });
+          return scenario === 'query'
+            ? Effect.fail(queryFailure)
+            : Effect.succeed(
+                scenario === 'bound'
+                  ? Array.from({ length: 4097 }, () => ({ record: persisted }))
+                  : [{ record: scenario === 'decode' ? { private: 'private-test-invalid-record' } : persisted }],
+              );
+        });
+        const database = yield* makeWithDefaults({ relations: privacyRelations }).pipe(
+          Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer))),
+        );
+        const read = readCustomerProfileExportFields(
+          database,
+          scenario === 'scope' ? tenantScope : scope,
+          scenario === 'encoding'
+            ? {
+                ...context,
+                applicabilityAuthority: {
+                  ...context.applicabilityAuthority,
+                  scope: { ...context.applicabilityAuthority.scope, facts: [{ dimension: 'CATEGORY', value: '' }] },
+                },
+              }
+            : context,
+          evidence,
+          fixture.evaluatedAt,
+          coverageArguments[4],
+          {
+            listResponsibilities: () =>
+              scenario === 'responsibility' ? Effect.fail(responsibilityFailure) : Effect.succeed([fixture.controller]),
+          },
+        );
+        const on = yield* observeCoverage(read, true);
+        const off = yield* observeCoverage(read, false);
+        expect(on.result).toEqual(off.result);
+        expect(off.logged).toEqual([]);
+        const stages = {
+          allowed: [],
+          bound: ['coverage-activity-row-bound-exceeded'],
+          decode: ['coverage-activity-decoding-unavailable'],
+          encoding: ['coverage-scope-encoding-unavailable'],
+          query: ['coverage-activity-query-unavailable'],
+          responsibility: ['coverage-responsibilities-unavailable'],
+          scope: ['coverage-scope-mismatch'],
+        };
+        expectTrace(on.logged, stages[scenario]);
+        expect(Schema.is(ReadHandlerUnavailable)(on.result)).toBe(scenario !== 'allowed');
+      }
+      expect(
+        statements.every(
+          ({ statement }) =>
+            statement.includes('"privacy"."processing_activities"') &&
+            statement.includes('"current_lifecycle"') &&
+            statement.includes("->'processingScope'->'applicabilityScope'"),
+        ),
+      ).toBe(true);
+      expect(
+        statements.every(
+          ({ params }) =>
+            params[0] === context.tenantId &&
+            params[1] === context.legalEntityId &&
+            params[2] === 'EFFECTIVE' &&
+            params[3] ===
+              Schema.encodeSync(Schema.fromJsonString(PrivacyApplicabilityScopeSchema))(
+                context.applicabilityAuthority.scope,
+              ) &&
+            params[4] === 4097,
+        ),
+      ).toBe(true);
     }),
 );
