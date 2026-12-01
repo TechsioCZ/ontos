@@ -12,10 +12,15 @@ import { commerceStorefrontApiApi } from '../../shared/api.ts';
  * cannot be published, changed or removed without its record.
  */
 
+/** The member names of an object, or of every alternative of a union of objects. */
+const memberNames = (ast: SchemaAST.AST): readonly string[] => {
+  if (SchemaAST.isObjects(ast)) {
+    return ast.propertySignatures.map(({ name }) => String(name));
+  }
+  return SchemaAST.isUnion(ast) ? ast.types.flatMap(memberNames) : [];
+};
 const fieldsOf = (schema: Schema.Top | undefined): readonly string[] =>
-  schema !== undefined && SchemaAST.isObjects(schema.ast)
-    ? schema.ast.propertySignatures.map(({ name }) => String(name))
-    : [];
+  schema === undefined ? [] : memberNames(schema.ast);
 
 const mounted = Object.values(commerceStorefrontApiApi.groups)
   .filter((group) => group.identifier !== 'foundation')
@@ -45,7 +50,9 @@ describe('Commerce Storefront published route inventory', () => {
     expect(entry).toMatchObject({ method: endpoint.method, path: endpoint.path });
     expect(entry?.channels).toStrictEqual(route.channels);
     expect(entry?.ownerOperations).toStrictEqual(route.ownerCalls);
-    expect(entry?.actors).toStrictEqual(route.form === 'publicRead' ? ['guest'] : ['retail']);
+    expect(entry?.actors).toStrictEqual(
+      route.form === 'publicRead' ? ['guest'] : route.channels.map((channel) => (channel === 'B2C' ? 'retail' : 'b2b')),
+    );
     const sends = (name: string) => entry?.requestHeaders.some((header) => header === name);
     expect(sends('ontos-customer-session')).toBe(route.form !== 'publicRead');
     expect(sends('idempotency-key')).toBe(route.form === 'customerAction');

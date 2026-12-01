@@ -2,7 +2,7 @@ import type { RetailCustomerClientRequest } from '@app/commerce-customer-context
 import type { StorefrontCustomerChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { Effect } from 'effect';
 
-/** The one owner of the current-user, Retail profile and address book routes. */
+/** The one owner of the current-user, profile, address book and Counterparty access routes. */
 const OWNER_AUDIENCE = 'commerce-customer-context';
 
 /** The transport of one customer call: a fresh single-use customer credential and the owner's admitted base URL. */

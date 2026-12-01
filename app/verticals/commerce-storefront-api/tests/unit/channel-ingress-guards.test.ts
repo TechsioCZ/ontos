@@ -43,11 +43,12 @@ describe('Commerce Storefront route table', () => {
   it('keeps Retail profile and anonymous Product routes B2C only and Counterparty routes B2B only', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
-      if (routeKey.startsWith('retail-') || routeKey.startsWith('products.') || routeKey === 'me.read') {
+      if (routeKey.startsWith('retail-') || routeKey.startsWith('products.')) {
         expect(channels).toEqual(['B2C']);
-      } else if (routeKey.startsWith('counterparty.')) {
+      } else if (routeKey.startsWith('counterparty')) {
         expect(channels).toEqual(['B2B']);
       } else {
+        // The market context and the signed-in customer's own subjects answer both Channels, and change nothing.
         expect(channels).toEqual(['B2C', 'B2B']);
         expect(form).not.toBe('customerAction');
       }
@@ -126,7 +127,7 @@ describe('Commerce Storefront header admission', () => {
       expect(yield* rejection(admit('retail-profile.read', { 'ontos-channel': 'B2B' }))).toBe(
         'STOREFRONT_CHANNEL_FORBIDDEN',
       );
-      expect(yield* rejection(admit('counterparty.profile.read', { 'ontos-channel': 'B2C' }))).toBe(
+      expect(yield* rejection(admit('counterparty-profile.read', { 'ontos-channel': 'B2C' }))).toBe(
         'STOREFRONT_CHANNEL_FORBIDDEN',
       );
       for (const headers of [{}, { 'ontos-channel': 'b2c' }, { 'ontos-channel': 'B2C, B2B' }]) {

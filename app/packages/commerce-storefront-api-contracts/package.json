@@ -18,7 +18,12 @@
     "./retail-profile": "./src/retail-profile.ts",
     "./retail-address-book": "./src/retail-address-book.ts",
     "./me": "./src/me.ts",
-    "./products": "./src/products.ts"
+    "./products": "./src/products.ts",
+    "./counterparty-profile": "./src/counterparty-profile.ts",
+    "./counterparty-address-book": "./src/counterparty-address-book.ts",
+    "./counterparty-access": "./src/counterparty-access.ts",
+    "./counterparty-access-grant": "./src/counterparty-access-grant.ts",
+    "./counterparty-access-change": "./src/counterparty-access-change.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

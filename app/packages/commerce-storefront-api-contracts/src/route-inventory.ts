@@ -50,8 +50,17 @@ const customerRequestHeaders = [
 const CUSTOMER_CONTEXT = 'commerce.customer-context';
 const CURRENT_APPLICATION = 'commerce.storefront-registry.api.current-storefront-application';
 
-/** One Retail read of the signed-in customer. */
-const retailRead = <const RouteKey extends string, const Path extends StorefrontRouteInventoryEntry['path']>(entry: {
+/** Retail customers act on `B2C` only and Counterparty representatives on `B2B` only. */
+const retail = { actors: ['retail'] as const, channels: ['B2C'] as const };
+const counterparty = { actors: ['b2b'] as const, channels: ['B2B'] as const };
+type CustomerAudience = typeof counterparty | typeof retail;
+
+/** One owner read of the signed-in customer. */
+const customerReadRoute = <
+  const RouteKey extends string,
+  const Path extends StorefrontRouteInventoryEntry['path'],
+>(entry: {
+  readonly audience: CustomerAudience;
   readonly errorCodes: readonly StorefrontProblemCode[];
   readonly path: Path;
   readonly permission: string;
@@ -61,8 +70,7 @@ const retailRead = <const RouteKey extends string, const Path extends Storefront
   readonly responseFields: readonly string[];
   readonly routeKey: RouteKey;
 }) => ({
-  actors: ['retail'] as const,
-  channels: ['B2C'] as const,
+  ...entry.audience,
   errorCodes: [...entry.errorCodes].toSorted(),
   method: 'GET' as const,
   ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.api.${entry.read}`],
@@ -144,12 +152,42 @@ const addressChangeCodes = [
   'SAVED_ADDRESS_RECONCILIATION_REQUIRED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
-/** One saved address change of the signed-in customer, forwarded once with the storefront's idempotency key. */
+/** One change of the signed-in customer, forwarded once with the storefront's idempotency key. */
+const customerChange = <
+  const RouteKey extends string,
+  const Path extends StorefrontRouteInventoryEntry['path'],
+>(entry: {
+  /** The owner's Action key without the module prefix. */
+  readonly action: string;
+  readonly audience: CustomerAudience;
+  readonly errorCodes: readonly StorefrontProblemCode[];
+  readonly method: 'POST' | 'PUT';
+  readonly path: Path;
+  readonly permission: string;
+  readonly purpose: string;
+  readonly requestFields: readonly string[];
+  readonly responseFields: readonly string[];
+  readonly routeKey: RouteKey;
+}) => ({
+  ...entry.audience,
+  errorCodes: [...entry.errorCodes].toSorted(),
+  method: entry.method,
+  ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.${entry.action}`],
+  path: entry.path,
+  permission: entry.permission,
+  purpose: entry.purpose,
+  requestFields: entry.requestFields,
+  requestHeaders: [...customerRequestHeaders, 'idempotency-key'],
+  responseFields: entry.responseFields,
+  routeKey: entry.routeKey,
+});
+
+/** One Retail saved address change of the signed-in customer. */
 const retailAddressChange = <
   const RouteKey extends string,
   const Path extends StorefrontRouteInventoryEntry['path'],
 >(entry: {
-  /** The owner's Action key and declared access key, without the module prefix. */
+  /** The owner's declared access key, without the module prefix. */
   readonly accessKey: string;
   readonly action: string;
   readonly method: 'POST' | 'PUT';
@@ -158,20 +196,55 @@ const retailAddressChange = <
   readonly requestFields: readonly string[];
   readonly responseFields: readonly string[];
   readonly routeKey: RouteKey;
-}) => ({
-  actors: ['retail'] as const,
-  channels: ['B2C'] as const,
-  errorCodes: [...addressChangeCodes].toSorted(),
-  method: entry.method,
-  ownerOperations: [CURRENT_APPLICATION, `${CUSTOMER_CONTEXT}.${entry.action}`],
-  path: entry.path,
-  permission: `${CUSTOMER_CONTEXT}.${entry.accessKey}; Retail grant retail.address_book.manage on the bound profile`,
-  purpose: entry.purpose,
-  requestFields: entry.requestFields,
-  requestHeaders: [...customerRequestHeaders, 'idempotency-key'],
-  responseFields: entry.responseFields,
-  routeKey: entry.routeKey,
-});
+}) =>
+  customerChange({
+    ...entry,
+    audience: retail,
+    errorCodes: addressChangeCodes,
+    permission: `${CUSTOMER_CONTEXT}.${entry.accessKey}; Retail grant retail.address_book.manage on the bound profile`,
+  });
+
+const COUNTERPARTY_PATH = '/storefront/v1/counterparties/:counterpartyId';
+const COUNTERPARTY_PROFILE_PATH = `${COUNTERPARTY_PATH}/profiles/:profileId` as const;
+const counterpartyAddressFields = ['counterpartyId', 'profileId'] as const;
+
+/** One saved address change in a Counterparty's shared address book. */
+const counterpartyAddressChange = <
+  const RouteKey extends string,
+  const Path extends StorefrontRouteInventoryEntry['path'],
+>(entry: {
+  readonly accessKey: string;
+  readonly action: string;
+  readonly method: 'POST' | 'PUT';
+  readonly path: Path;
+  readonly purpose: string;
+  readonly requestFields: readonly string[];
+  readonly responseFields: readonly string[];
+  readonly routeKey: RouteKey;
+}) =>
+  customerChange({
+    ...entry,
+    audience: counterparty,
+    errorCodes: addressChangeCodes,
+    permission: `${CUSTOMER_CONTEXT}.${entry.accessKey}; Counterparty-wide permission counterparty.address_book.manage on the named Counterparty`,
+    requestFields: [...entry.requestFields, ...counterpartyAddressFields].toSorted(),
+  });
+
+/** An access change names no profile or saved address, and its owner may answer a rate limit. */
+const accessChangeCodes = [
+  ...customerBoundaryCodes,
+  'ACTION_ALREADY_COMMITTED',
+  'ACTION_APPROVAL_REQUIRED',
+  'ACTION_AUTHENTICATION_REQUIRED',
+  'ACTION_COMMIT_UNCONFIRMED',
+  'ACTION_IDEMPOTENCY_CONFLICT',
+  'ACTION_IDEMPOTENCY_KEY_REQUIRED',
+  'ACTION_INVALID_INPUT',
+  'ACTION_PERMISSION_DENIED',
+  'ACTION_RATE_LIMITED',
+  'ACTION_REVISION_CONFLICT',
+  'ACTION_SERVICE_UNAVAILABLE',
+] as const satisfies readonly StorefrontProblemCode[];
 
 /**
  * The versioned record of every published route (#1414, AC-01): what it is for, who may call it, what it accepts
@@ -241,18 +314,27 @@ export const storefrontRouteInventory = {
       ],
       routeKey: 'products.detail',
     }),
-    retailRead({
-      errorCodes: [...customerReadCodes, 'PROFILE_RECONCILIATION_REQUIRED'],
+    {
+      actors: ['retail', 'b2b'],
+      channels: ['B2C', 'B2B'],
+      errorCodes: [...customerReadCodes, 'PROFILE_RECONCILIATION_REQUIRED' as const].toSorted(),
+      method: 'GET',
+      ownerOperations: [
+        CURRENT_APPLICATION,
+        `${CUSTOMER_CONTEXT}.api.portal-access-subjects`,
+        `${CUSTOMER_CONTEXT}.api.portal-counterparty-subjects`,
+      ],
       path: '/storefront/v1/me',
-      permission: `${CUSTOMER_CONTEXT}.portal-access-subjects.read; a profile is listed only with the customer’s own Active binding and Retail grant retail.profile.read on it`,
+      permission: `B2C: ${CUSTOMER_CONTEXT}.portal-access-subjects.read; a profile is listed only with the customer’s own Active binding and Retail grant retail.profile.read on it. B2B: ${CUSTOMER_CONTEXT}.portal-counterparty-subjects.read; a Counterparty is listed only with the customer’s own Active Counterparty Commerce Access grant for it, Counterparty-wide or for this storefront`,
       purpose:
-        'The Retail profiles the signed-in customer may currently use in the Selling Legal Entity of the token. An empty list is a customer admitted to the company with no such profile; no Party or binding fact is published.',
-      read: 'portal-access-subjects',
+        'The subjects the signed-in customer may currently use in the Selling Legal Entity of the token: Retail profiles on B2C, Counterparties with the customer’s own permissions on B2B. One owner read per request, chosen by the Channel. An empty list is a customer admitted to the company with no such subject; no Party or binding fact is published.',
       requestFields: [],
-      responseFields: ['retailProfiles'],
+      requestHeaders: customerRequestHeaders,
+      responseFields: ['counterparties', 'retailProfiles'],
       routeKey: 'me.read',
-    }),
-    retailRead({
+    },
+    customerReadRoute({
+      audience: retail,
       errorCodes: [...customerReadCodes, 'PROFILE_RECONCILIATION_REQUIRED'],
       path: '/storefront/v1/retail-profiles/:profileId',
       permission: `${CUSTOMER_CONTEXT}.customer-profile.read; Retail grant retail.profile.read on the bound profile`,
@@ -262,7 +344,8 @@ export const storefrontRouteInventory = {
       responseFields: ['completeness', 'profileId', 'revision', 'state', 'unavailableSections'],
       routeKey: 'retail-profile.read',
     }),
-    retailRead({
+    customerReadRoute({
+      audience: retail,
       errorCodes: customerReadCodes,
       path: '/storefront/v1/retail-profiles/:profileId/addresses',
       permission: `${CUSTOMER_CONTEXT}.saved-address.list and ${CUSTOMER_CONTEXT}.saved-address-list.personal.read; Retail grant retail.address_book.use on the bound profile`,
@@ -272,7 +355,8 @@ export const storefrontRouteInventory = {
       responseFields: ['addresses'],
       routeKey: 'retail-profile.address.list',
     }),
-    retailRead({
+    customerReadRoute({
+      audience: retail,
       errorCodes: customerReadCodes,
       path: '/storefront/v1/retail-profiles/:profileId/addresses/:addressId',
       permission: `${CUSTOMER_CONTEXT}.saved-address.read and ${CUSTOMER_CONTEXT}.saved-address-detail.personal.read; Retail grant retail.address_book.use on the bound profile`,
@@ -282,7 +366,8 @@ export const storefrontRouteInventory = {
       responseFields: ['address'],
       routeKey: 'retail-profile.address.read',
     }),
-    retailRead({
+    customerReadRoute({
+      audience: retail,
       errorCodes: customerReadCodes,
       path: '/storefront/v1/retail-profiles/:profileId/address-defaults',
       permission: `${CUSTOMER_CONTEXT}.saved-address.defaults-read; Retail grant retail.address_book.use on the bound profile`,
@@ -361,6 +446,157 @@ export const storefrontRouteInventory = {
       requestFields: ['expectedDefaultsRevision', 'profileId'],
       responseFields: ['defaults', 'outcome'],
       routeKey: 'retail-address-book.clear-default-delivery',
+    }),
+    customerReadRoute({
+      audience: counterparty,
+      errorCodes: [...customerReadCodes, 'PROFILE_RECONCILIATION_REQUIRED'],
+      path: COUNTERPARTY_PROFILE_PATH,
+      permission: `${CUSTOMER_CONTEXT}.customer-profile.read; Counterparty permission counterparty.profile.read on the named Counterparty`,
+      purpose: 'The state of the Commerce purchasing profile of a Counterparty. No Party fact is published.',
+      read: 'customer-profile-read',
+      requestFields: [...counterpartyAddressFields],
+      responseFields: ['completeness', 'counterpartyId', 'profileId', 'revision', 'state', 'unavailableSections'],
+      routeKey: 'counterparty-profile.read',
+    }),
+    customerReadRoute({
+      audience: counterparty,
+      errorCodes: customerReadCodes,
+      path: `${COUNTERPARTY_PROFILE_PATH}/addresses`,
+      permission: `${CUSTOMER_CONTEXT}.saved-address.list and ${CUSTOMER_CONTEXT}.saved-address-list.personal.read; Counterparty permission counterparty.address_book.use on the named Counterparty`,
+      purpose: 'The shared saved addresses of a Counterparty.',
+      read: 'saved-address-list',
+      requestFields: [...counterpartyAddressFields],
+      responseFields: ['addresses'],
+      routeKey: 'counterparty-profile.address.list',
+    }),
+    customerReadRoute({
+      audience: counterparty,
+      errorCodes: customerReadCodes,
+      path: `${COUNTERPARTY_PROFILE_PATH}/addresses/:addressId`,
+      permission: `${CUSTOMER_CONTEXT}.saved-address.read and ${CUSTOMER_CONTEXT}.saved-address-detail.personal.read; Counterparty permission counterparty.address_book.use on the named Counterparty`,
+      purpose: 'One shared saved address of a Counterparty.',
+      read: 'saved-address-detail',
+      requestFields: ['addressId', ...counterpartyAddressFields],
+      responseFields: ['address'],
+      routeKey: 'counterparty-profile.address.read',
+    }),
+    customerReadRoute({
+      audience: counterparty,
+      errorCodes: customerReadCodes,
+      path: `${COUNTERPARTY_PROFILE_PATH}/address-defaults`,
+      permission: `${CUSTOMER_CONTEXT}.saved-address.defaults-read; Counterparty permission counterparty.address_book.use on the named Counterparty`,
+      purpose: 'The default billing and delivery address of a Counterparty.',
+      read: 'saved-address-defaults',
+      requestFields: [...counterpartyAddressFields],
+      responseFields: ['defaults'],
+      routeKey: 'counterparty-profile.address-defaults.read',
+    }),
+    counterpartyAddressChange({
+      accessKey: 'saved-address.add',
+      action: 'add-saved-address',
+      method: 'POST',
+      path: `${COUNTERPARTY_PROFILE_PATH}/addresses`,
+      purpose: 'Adds a postal address to a Counterparty’s shared saved addresses.',
+      requestFields: ['label', 'postalAddress', 'purposes'],
+      responseFields: ['address', 'outcome'],
+      routeKey: 'counterparty-address-book.add',
+    }),
+    counterpartyAddressChange({
+      accessKey: 'saved-address.update',
+      action: 'update-saved-address',
+      method: 'PUT',
+      path: `${COUNTERPARTY_PROFILE_PATH}/addresses/:addressId`,
+      purpose: 'Changes one shared saved address against the revision the customer read.',
+      requestFields: ['addressId', 'expectedRevision', 'label', 'postalAddress', 'purposes'],
+      responseFields: ['address', 'clearedDefaults', 'outcome'],
+      routeKey: 'counterparty-address-book.update',
+    }),
+    counterpartyAddressChange({
+      accessKey: 'saved-address.remove',
+      action: 'remove-saved-address',
+      method: 'POST',
+      path: `${COUNTERPARTY_PROFILE_PATH}/addresses/:addressId/removal`,
+      purpose: 'Removes one shared saved address; past orders keep their own snapshot.',
+      requestFields: ['addressId', 'expectedRevision'],
+      responseFields: ['address', 'clearedDefaults', 'outcome'],
+      routeKey: 'counterparty-address-book.remove',
+    }),
+    counterpartyAddressChange({
+      accessKey: 'billing-address.set-default',
+      action: 'set-default-billing-address',
+      method: 'PUT',
+      path: `${COUNTERPARTY_PROFILE_PATH}/address-defaults/billing`,
+      purpose: 'Selects the default billing address of a Counterparty.',
+      requestFields: ['addressId', 'expectedDefaultsRevision'],
+      responseFields: ['defaults', 'outcome'],
+      routeKey: 'counterparty-address-book.set-default-billing',
+    }),
+    counterpartyAddressChange({
+      accessKey: 'delivery-destination.set-default',
+      action: 'set-default-delivery-destination',
+      method: 'PUT',
+      path: `${COUNTERPARTY_PROFILE_PATH}/address-defaults/delivery`,
+      purpose: 'Selects the default delivery address of a Counterparty.',
+      requestFields: ['addressId', 'expectedDefaultsRevision'],
+      responseFields: ['defaults', 'outcome'],
+      routeKey: 'counterparty-address-book.set-default-delivery',
+    }),
+    counterpartyAddressChange({
+      accessKey: 'billing-address.clear-default',
+      action: 'clear-default-billing-address',
+      method: 'POST',
+      path: `${COUNTERPARTY_PROFILE_PATH}/address-defaults/billing/removal`,
+      purpose: 'Clears the default billing address of a Counterparty.',
+      requestFields: ['expectedDefaultsRevision'],
+      responseFields: ['defaults', 'outcome'],
+      routeKey: 'counterparty-address-book.clear-default-billing',
+    }),
+    counterpartyAddressChange({
+      accessKey: 'delivery-destination.clear-default',
+      action: 'clear-default-delivery-destination',
+      method: 'POST',
+      path: `${COUNTERPARTY_PROFILE_PATH}/address-defaults/delivery/removal`,
+      purpose: 'Clears the default delivery address of a Counterparty.',
+      requestFields: ['expectedDefaultsRevision'],
+      responseFields: ['defaults', 'outcome'],
+      routeKey: 'counterparty-address-book.clear-default-delivery',
+    }),
+    customerReadRoute({
+      audience: counterparty,
+      errorCodes: customerReadCodes,
+      path: `${COUNTERPARTY_PATH}/access`,
+      permission: `${CUSTOMER_CONTEXT}.counterparty-commerce-access.list; Counterparty permission counterparty.access.read for the Counterparty in this storefront`,
+      purpose:
+        'The access grants of a Counterparty that hold in this storefront: the Counterparty-wide ones and the storefront’s own, active and revoked.',
+      read: 'counterparty-commerce-access-list',
+      requestFields: ['counterpartyId'],
+      responseFields: ['grants'],
+      routeKey: 'counterparty-access.list',
+    }),
+    customerChange({
+      action: 'grant-counterparty-commerce-access',
+      audience: counterparty,
+      errorCodes: accessChangeCodes,
+      method: 'POST',
+      path: `${COUNTERPARTY_PATH}/access`,
+      permission: `${CUSTOMER_CONTEXT}.counterparty-commerce-access.grant; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions`,
+      purpose: 'Grants one permission of the Counterparty to a Principal, Counterparty-wide or for this storefront.',
+      requestFields: ['counterpartyId', 'permission', 'principalId', 'scope'],
+      responseFields: ['grant', 'outcome'],
+      routeKey: 'counterparty-access-change.grant',
+    }),
+    customerChange({
+      action: 'revoke-counterparty-commerce-access',
+      audience: counterparty,
+      errorCodes: accessChangeCodes,
+      method: 'POST',
+      path: `${COUNTERPARTY_PATH}/access/:grantId/removal`,
+      permission: `${CUSTOMER_CONTEXT}.counterparty-commerce-access.revoke; Counterparty permission counterparty.access.manage for the Counterparty in the stated scope; only customer-delegable permissions`,
+      purpose:
+        'Revokes one named grant. The last access administrator of a Counterparty is protected and a mismatched statement revokes nothing; both answer an outcome, not an error.',
+      requestFields: ['counterpartyId', 'grantId', 'permission', 'principalId', 'scope'],
+      responseFields: ['grant', 'outcome'],
+      routeKey: 'counterparty-access-change.revoke',
     }),
   ],
   version: '1',

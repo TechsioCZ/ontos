@@ -9,13 +9,17 @@ import { Schema, Struct } from 'effect';
 interface ChannelRouteDeclaration {
   readonly channels: readonly [StorefrontChannel, ...StorefrontChannel[]];
   readonly form: 'customerAction' | 'customerRead' | 'publicRead';
-  /** The most owner attempts one request makes, where it calls a declared owner more than once. */
+  /**
+   * The most owner attempts one request makes, where it calls a declared owner more than once, or only some of the
+   * declared ones.
+   */
   readonly ownerAttempts?: number;
   readonly ownerCalls: readonly [string, ...string[]];
 }
 
 const currentApplication = 'commerce.storefront-registry.api.current-storefront-application';
 const portalSubjects = 'commerce.customer-context.api.portal-access-subjects';
+const portalCounterpartySubjects = 'commerce.customer-context.api.portal-counterparty-subjects';
 const customerContext = 'commerce.customer-context';
 
 const both = ['B2C', 'B2B'] as const;
@@ -33,15 +37,21 @@ const customerRoute = <
 
 const retailRead = (...capabilities: readonly string[]) => customerRoute(retailOnly, 'customerRead', ...capabilities);
 const retailChange = (slug: string) => customerRoute(retailOnly, 'customerAction', `${customerContext}.${slug}`);
-/** A retail route whose owner checks the profile itself needs no subject read first. */
-const retailProfileRoute = <const Form extends 'customerAction' | 'customerRead'>(form: Form, capability: string) =>
-  ({ channels: retailOnly, form, ownerCalls: [currentApplication, capability] as const }) as const;
-const retailProfileRead = (capability: string) => retailProfileRoute('customerRead', capability);
-const retailAddressChange = (slug: string) => retailProfileRoute('customerAction', `${customerContext}.${slug}`);
-const counterpartyRead = (...capabilities: readonly string[]) =>
-  customerRoute(counterpartyOnly, 'customerRead', ...capabilities);
+/** A route whose owner checks the stated profile or Counterparty itself needs no subject read first. */
+const ownerCheckedRoute = <
+  const Channels extends ChannelRouteDeclaration['channels'],
+  const Form extends 'customerAction' | 'customerRead',
+>(
+  channels: Channels,
+  form: Form,
+  capability: string,
+) => ({ channels, form, ownerCalls: [currentApplication, capability] as const });
+const retailProfileRead = (capability: string) => ownerCheckedRoute(retailOnly, 'customerRead', capability);
+const retailAddressChange = (slug: string) =>
+  ownerCheckedRoute(retailOnly, 'customerAction', `${customerContext}.${slug}`);
+const counterpartyRead = (capability: string) => ownerCheckedRoute(counterpartyOnly, 'customerRead', capability);
 const counterpartyChange = (slug: string) =>
-  customerRoute(counterpartyOnly, 'customerAction', `${customerContext}.${slug}`);
+  ownerCheckedRoute(counterpartyOnly, 'customerAction', `${customerContext}.${slug}`);
 
 const profileRead = `${customerContext}.api.customer-profile-read`;
 const addressList = `${customerContext}.api.saved-address-list`;
@@ -78,23 +88,28 @@ export const channelRoutes = {
     form: 'publicRead',
     ownerCalls: [currentApplication, `${customerContext}.api.market-bootstrap-resolution`],
   },
-  'counterparty.access.grant': counterpartyChange('grant-counterparty-commerce-access'),
-  'counterparty.access.list': counterpartyRead(`${customerContext}.api.counterparty-commerce-access-list`),
-  'counterparty.access.revoke': counterpartyChange('revoke-counterparty-commerce-access'),
-  'counterparty.address-defaults.clear-billing': counterpartyChange('clear-default-billing-address'),
-  'counterparty.address-defaults.clear-delivery': counterpartyChange('clear-default-delivery-destination'),
-  'counterparty.address-defaults.read': counterpartyRead(addressDefaults),
-  'counterparty.address-defaults.set-billing': counterpartyChange('set-default-billing-address'),
-  'counterparty.address-defaults.set-delivery': counterpartyChange('set-default-delivery-destination'),
-  'counterparty.address.add': counterpartyChange('add-saved-address'),
-  'counterparty.address.list': counterpartyRead(addressList),
-  'counterparty.address.read': counterpartyRead(addressDetail),
-  'counterparty.address.remove': counterpartyChange('remove-saved-address'),
-  'counterparty.address.update': counterpartyChange('update-saved-address'),
-  'counterparty.payment-terms.read': counterpartyRead(...paymentTerms),
-  'counterparty.profile.read': counterpartyRead(profileRead),
-  /** Retail only: Counterparty subjects have no owner answer yet (#328). */
-  'me.read': customerRoute(retailOnly, 'customerRead'),
+  'counterparty-access-change.grant': counterpartyChange('grant-counterparty-commerce-access'),
+  'counterparty-access-change.revoke': counterpartyChange('revoke-counterparty-commerce-access'),
+  'counterparty-access.list': counterpartyRead(`${customerContext}.api.counterparty-commerce-access-list`),
+  'counterparty-address-book.add': counterpartyChange('add-saved-address'),
+  'counterparty-address-book.clear-default-billing': counterpartyChange('clear-default-billing-address'),
+  'counterparty-address-book.clear-default-delivery': counterpartyChange('clear-default-delivery-destination'),
+  'counterparty-address-book.remove': counterpartyChange('remove-saved-address'),
+  'counterparty-address-book.set-default-billing': counterpartyChange('set-default-billing-address'),
+  'counterparty-address-book.set-default-delivery': counterpartyChange('set-default-delivery-destination'),
+  'counterparty-address-book.update': counterpartyChange('update-saved-address'),
+  'counterparty-profile.address-defaults.read': counterpartyRead(addressDefaults),
+  'counterparty-profile.address.list': counterpartyRead(addressList),
+  'counterparty-profile.address.read': counterpartyRead(addressDetail),
+  'counterparty-profile.read': counterpartyRead(profileRead),
+  'counterparty.payment-terms.read': customerRoute(counterpartyOnly, 'customerRead', ...paymentTerms),
+  /** The signed-in customer's subjects: Retail profiles for B2C, Counterparties for B2B, one owner read each. */
+  'me.read': {
+    channels: both,
+    form: 'customerRead',
+    ownerAttempts: 2,
+    ownerCalls: [currentApplication, portalSubjects, portalCounterpartySubjects],
+  },
   /** Retail only: anonymous Assortment visibility is decided for B2C (#701). Assortment answers before Catalog. */
   'products.detail': {
     channels: retailOnly,

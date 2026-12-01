@@ -1,0 +1,445 @@
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { Effect, Layer, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import {
+  StorefrontCounterpartyAccessChangeGrantResponseSchema,
+  StorefrontCounterpartyAccessChangeRevokeResponseSchema,
+} from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-access-change.ts';
+import { StorefrontCounterpartyAccessListResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-access.ts';
+import {
+  StorefrontCounterpartyProfileAddressDefaultsReadResponseSchema,
+  StorefrontCounterpartyProfileAddressListResponseSchema,
+  StorefrontCounterpartyProfileReadResponseSchema,
+} from '../../../../packages/commerce-storefront-api-contracts/src/counterparty-profile.ts';
+import { StorefrontMeReadResponseSchema } from '../../../../packages/commerce-storefront-api-contracts/src/me.ts';
+import {
+  StorefrontRetailAddressBookAddResponseSchema,
+  StorefrontRetailAddressBookUpdateResponseSchema,
+} from '../../../../packages/commerce-storefront-api-contracts/src/retail-address-book.ts';
+import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
+import { makeAuthDatabase } from '../../api/auth/db/client.ts';
+import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
+import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
+import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
+import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import {
+  grantCounterpartyPermission,
+  openCounterpartyReconciliation,
+  seedCounterpartyProfile,
+  seedCounterpartyRepresentative,
+  seedPortalIdentity,
+} from '../support/commerce-storefront-customer.ts';
+import {
+  diagnostics,
+  expectProblem,
+  makeWorld,
+  seedStorefront,
+  signIn,
+  uuid,
+} from '../support/commerce-storefront-world.ts';
+import type { Answer, World } from '../support/commerce-storefront-world.ts';
+import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+
+/*
+ * The B2B routes of the composed Commerce Storefront API (#1418-#1423, #1427 rows ID-08, ACT-01, ACT-03): the
+ * Counterparties a signed-in representative may act for, the purchasing profile and shared address book of one, and
+ * access granted and revoked through Customer Context's published Actions while the sessions stay valid.
+ */
+
+const B2B_APP = 'shop-b2b';
+const postalAddress = { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' };
+const newAddress = { label: 'Sklad', postalAddress, purposes: ['BILLING', 'DELIVERY'] };
+
+const expectStatus = Effect.fn(function* expectStatus(world: World, answer: Answer, status: number) {
+  const log = answer.status === status ? '' : yield* diagnostics(world);
+  expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status });
+});
+
+const decoded = Effect.fn(function* decoded<Value, Encoded>(
+  world: World,
+  answer: Answer,
+  schema: Schema.Codec<Value, Encoded>,
+) {
+  yield* expectStatus(world, answer, 200);
+  expect(answer.headers.get('cache-control')).toBe('no-store');
+  return Schema.decodeUnknownSync(Schema.fromJsonString(schema))(answer.text);
+});
+
+interface Request {
+  readonly body?: Schema.JsonObject;
+  readonly idempotencyKey?: string;
+  readonly method?: string;
+}
+
+/** The B2B storefront backend's calls for one signed-in person. */
+const sessionOf = (world: World, bearer: string, cookie: string) => {
+  const call = (path: string, request: Request = {}) =>
+    world.storefrontCall({ bearer, channel: 'B2B', cookie, path, ...request });
+  const change = Effect.fn(function* change(path: string, body: Schema.JsonObject, method = 'POST') {
+    return yield* call(path, { body, idempotencyKey: yield* uuid, method });
+  });
+  return { call, change };
+};
+
+type Session = ReturnType<typeof sessionOf>;
+
+/** The Counterparties of the proof: two the representative holds, and one it holds for another Storefront only. */
+const seedCounterparties = Effect.fn(function* seedCounterparties(world: World) {
+  const { accessCase, companyA, tenantA } = world;
+  const scope = { legalEntityId: companyA, tenantId: tenantA };
+  const representative = yield* seedCounterpartyRepresentative(accessCase, scope);
+  const colleague = yield* seedPortalIdentity(accessCase, scope);
+  const administered = yield* seedCounterpartyProfile(accessCase, scope, representative.principalId);
+  const bought = yield* seedCounterpartyProfile(accessCase, scope, representative.principalId);
+  const elsewhere = yield* seedCounterpartyProfile(accessCase, scope, representative.principalId);
+  const grant = (counterpartyId: string, permissionCode: string, storefrontId?: string) => {
+    const wide = {
+      actorPrincipalId: representative.principalId,
+      counterpartyId,
+      permissionCode,
+      principalId: representative.principalId,
+      ...scope,
+    };
+    return grantCounterpartyPermission(accessCase, storefrontId === undefined ? wide : { ...wide, storefrontId });
+  };
+  for (const permission of [
+    'counterparty.profile.read',
+    'counterparty.address_book.use',
+    'counterparty.address_book.manage',
+    'counterparty.access.read',
+    'counterparty.access.manage',
+  ]) {
+    yield* grant(administered.counterpartyId, permission);
+  }
+  yield* grant(bought.counterpartyId, 'counterparty.address_book.use', B2B_APP);
+  yield* grant(elsewhere.counterpartyId, 'counterparty.profile.read', 'another-storefront');
+  return { administered, bought, colleague, elsewhere, representative, scope };
+});
+
+type Counterparties = Effect.Success<ReturnType<typeof seedCounterparties>>;
+
+const profilePath = ({ counterpartyId, profileId }: { counterpartyId: string; profileId: string }) =>
+  `counterparties/${counterpartyId}/profiles/${profileId}`;
+
+const subjectsOf = Effect.fn(function* subjectsOf(world: World, session: Session) {
+  const subjects = yield* decoded(world, yield* session.call('me'), StorefrontMeReadResponseSchema);
+  return 'counterparties' in subjects ? subjects.counterparties : [];
+});
+
+/** `GET /me` on B2B answers the representative's own Counterparties of this storefront, with its own permissions. */
+const listsOwnCounterparties = Effect.fn(function* listsOwnCounterparties(
+  world: World,
+  session: Session,
+  { administered, bought }: Counterparties,
+) {
+  const subjects = yield* subjectsOf(world, session);
+  expect(new Map(subjects.map((subject) => [subject.counterpartyId, subject]))).toStrictEqual(
+    new Map([
+      [
+        administered.counterpartyId,
+        {
+          counterpartyId: administered.counterpartyId,
+          permissions: [
+            'counterparty.access.manage',
+            'counterparty.access.read',
+            'counterparty.address_book.manage',
+            'counterparty.address_book.use',
+            'counterparty.profile.read',
+          ],
+          profileId: administered.profileId,
+          state: 'ACTIVE',
+        },
+      ],
+      [
+        bought.counterpartyId,
+        {
+          counterpartyId: bought.counterpartyId,
+          permissions: ['counterparty.address_book.use'],
+          profileId: bought.profileId,
+        },
+      ],
+    ]),
+  );
+});
+
+/** Each read needs its exact permission on exactly the Counterparty the path names. */
+const readsOnlyWithTheExactPermission = Effect.fn(function* readsOnlyPermitted(
+  world: World,
+  session: Session,
+  { administered, bought, elsewhere }: Counterparties,
+) {
+  const profile = yield* decoded(
+    world,
+    yield* session.call(profilePath(administered)),
+    StorefrontCounterpartyProfileReadResponseSchema,
+  );
+  expect(profile).toMatchObject({ ...administered, state: 'ACTIVE' });
+  yield* expectProblem(world, yield* session.call(profilePath(bought)), 403, 'PROFILE_ACCESS_DENIED');
+  yield* expectProblem(world, yield* session.call(profilePath(elsewhere)), 403, 'PROFILE_ACCESS_DENIED');
+  yield* expectStatus(world, yield* session.call(`${profilePath(bought)}/addresses`), 200);
+  // A permission on one Counterparty never opens another's profile named beside it.
+  const crossed = { counterpartyId: administered.counterpartyId, profileId: bought.profileId };
+  yield* expectProblem(world, yield* session.call(profilePath(crossed)), 404, 'CUSTOMER_DATA_NOT_FOUND');
+  const foreignBook = yield* session.call(`${profilePath(crossed)}/addresses`);
+  expect(foreignBook.status).not.toBe(200);
+  yield* expectProblem(
+    world,
+    yield* session.call(`counterparties/${bought.counterpartyId}/access`),
+    403,
+    'PROFILE_ACCESS_DENIED',
+  );
+});
+
+/** ACT-01 for the shared address book: the seven owner Actions, once per idempotency key. */
+const maintainsTheSharedAddressBook = Effect.fn(function* maintainsAddressBook(
+  world: World,
+  session: Session,
+  { administered, bought }: Counterparties,
+) {
+  const book = profilePath(administered);
+  const idempotencyKey = yield* uuid;
+  const add = () => session.call(`${book}/addresses`, { body: newAddress, idempotencyKey, method: 'POST' });
+  const added = yield* decoded(world, yield* add(), StorefrontRetailAddressBookAddResponseSchema);
+  expect(added).toMatchObject({ address: { label: 'Sklad', postalAddress }, outcome: 'ADDED' });
+  const repeated = yield* decoded(world, yield* add(), StorefrontRetailAddressBookAddResponseSchema);
+  expect(repeated).toStrictEqual(added);
+  const { addressId, revision } = added.address;
+  const list = yield* decoded(
+    world,
+    yield* session.call(`${book}/addresses`),
+    StorefrontCounterpartyProfileAddressListResponseSchema,
+  );
+  expect(list.addresses.map((address) => address.addressId)).toStrictEqual([addressId]);
+  yield* expectStatus(world, yield* session.call(`${book}/addresses/${addressId}`), 200);
+
+  const defaults = () =>
+    session
+      .call(`${book}/address-defaults`)
+      .pipe(
+        Effect.flatMap((answer) =>
+          decoded(world, answer, StorefrontCounterpartyProfileAddressDefaultsReadResponseSchema),
+        ),
+      );
+  for (const kind of ['billing', 'delivery']) {
+    const before = (yield* defaults()).defaults.revision;
+    yield* expectStatus(
+      world,
+      yield* session.change(`${book}/address-defaults/${kind}`, { addressId, expectedDefaultsRevision: before }, 'PUT'),
+      200,
+    );
+  }
+  expect((yield* defaults()).defaults).toMatchObject({ billingAddressId: addressId, deliveryAddressId: addressId });
+  for (const kind of ['billing', 'delivery']) {
+    const before = (yield* defaults()).defaults.revision;
+    yield* expectStatus(
+      world,
+      yield* session.change(`${book}/address-defaults/${kind}/removal`, { expectedDefaultsRevision: before }),
+      200,
+    );
+  }
+  const updated = yield* decoded(
+    world,
+    yield* session.change(`${book}/addresses/${addressId}`, { expectedRevision: revision, label: 'Centrála' }, 'PUT'),
+    StorefrontRetailAddressBookUpdateResponseSchema,
+  );
+  expect(updated.address.label).toBe('Centrála');
+  yield* expectStatus(
+    world,
+    yield* session.change(`${book}/addresses/${addressId}/removal`, { expectedRevision: updated.address.revision }),
+    200,
+  );
+  // Using a shared address book is not managing it.
+  yield* expectProblem(
+    world,
+    yield* session.change(`${profilePath(bought)}/addresses`, newAddress),
+    403,
+    'ACTION_PERMISSION_DENIED',
+  );
+});
+
+/**
+ * ID-08 and ACT-03: the representative grants one colleague one permission and revokes it again. The colleague's
+ * session stays valid throughout; only the owner's grant decides what it opens.
+ */
+const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
+  world: World,
+  input: { readonly bearer: string; readonly representative: Session },
+  seeded: Counterparties,
+) {
+  const { bearer, representative } = input;
+  const { administered, bought, colleague } = seeded;
+  const access = `counterparties/${administered.counterpartyId}/access`;
+  const colleagueSession = sessionOf(world, bearer, yield* signIn(world, colleague.email));
+  const statement = {
+    permission: 'counterparty.address_book.use',
+    principalId: colleague.principalId,
+    scope: 'COUNTERPARTY',
+  };
+  // Nothing is open to the colleague before the grant.
+  yield* expectProblem(world, yield* colleagueSession.call('me'), 403, 'PROFILE_ACCESS_DENIED');
+
+  const granted = yield* decoded(
+    world,
+    yield* representative.change(access, statement),
+    StorefrontCounterpartyAccessChangeGrantResponseSchema,
+  );
+  expect(granted).toMatchObject({ grant: { ...statement, state: 'ACTIVE' }, outcome: 'APPLIED' });
+  const { grantId } = granted.grant;
+  expect(yield* subjectsOf(world, colleagueSession)).toStrictEqual([
+    {
+      counterpartyId: administered.counterpartyId,
+      permissions: ['counterparty.address_book.use'],
+      profileId: administered.profileId,
+    },
+  ]);
+  yield* expectStatus(world, yield* colleagueSession.call(`${profilePath(administered)}/addresses`), 200);
+  yield* expectProblem(world, yield* colleagueSession.call(access), 403, 'PROFILE_ACCESS_DENIED');
+  yield* expectProblem(world, yield* colleagueSession.change(access, statement), 403, 'ACTION_PERMISSION_DENIED');
+
+  const listed = yield* decoded(
+    world,
+    yield* representative.call(access),
+    StorefrontCounterpartyAccessListResponseSchema,
+  );
+  expect(listed.grants).toContainEqual({ ...statement, grantId, state: 'ACTIVE' });
+  // A storefront grant elsewhere is no grant of this storefront, and other Counterparties are not listed.
+  expect(listed.grants.every((grant) => grant.scope === 'COUNTERPARTY')).toBe(true);
+
+  // Only customer-delegable permissions can be granted, and only within the administrator's own Counterparty.
+  yield* expectProblem(
+    world,
+    yield* representative.change(access, { ...statement, permission: 'counterparty.address_book.manage' }),
+    422,
+    'ACTION_INVALID_INPUT',
+  );
+  yield* expectProblem(
+    world,
+    yield* representative.change(`counterparties/${bought.counterpartyId}/access`, statement),
+    403,
+    'ACTION_PERMISSION_DENIED',
+  );
+
+  const removal = `${access}/${grantId}/removal`;
+  const mismatched = yield* decoded(
+    world,
+    yield* representative.change(removal, { ...statement, permission: 'counterparty.profile.read' }),
+    StorefrontCounterpartyAccessChangeRevokeResponseSchema,
+  );
+  expect(mismatched).toStrictEqual({ outcome: 'SCOPE_MISMATCH' });
+  const revoked = yield* decoded(
+    world,
+    yield* representative.change(removal, statement),
+    StorefrontCounterpartyAccessChangeRevokeResponseSchema,
+  );
+  expect(revoked).toMatchObject({ grant: { grantId, state: 'REVOKED' }, outcome: 'REVOKED' });
+  yield* expectProblem(
+    world,
+    yield* colleagueSession.call(`${profilePath(administered)}/addresses`),
+    403,
+    'PROFILE_ACCESS_DENIED',
+  );
+  yield* expectProblem(world, yield* colleagueSession.call('me'), 403, 'PROFILE_ACCESS_DENIED');
+
+  // The only access administrator keeps its access, and a `STOREFRONT` grant names the calling storefront alone.
+  const own = listed.grants.find((grant) => grant.permission === 'counterparty.access.manage');
+  const kept = yield* decoded(
+    world,
+    yield* representative.change(`${access}/${own?.grantId ?? ''}/removal`, {
+      permission: 'counterparty.access.manage',
+      principalId: seeded.representative.principalId,
+      scope: 'COUNTERPARTY',
+    }),
+    StorefrontCounterpartyAccessChangeRevokeResponseSchema,
+  );
+  expect(kept).toMatchObject({ grant: { state: 'ACTIVE' }, outcome: 'LAST_ADMIN_PROTECTED' });
+  const scoped = yield* decoded(
+    world,
+    yield* representative.change(access, { ...statement, scope: 'STOREFRONT' }),
+    StorefrontCounterpartyAccessChangeGrantResponseSchema,
+  );
+  expect(scoped).toMatchObject({ grant: { scope: 'STOREFRONT' }, outcome: 'APPLIED' });
+});
+
+/** The Channel is part of every route, and a Retail request opens no Counterparty. */
+const keepsChannelsApart = Effect.fn(function* keepsChannelsApart(
+  world: World,
+  input: { readonly bearer: string; readonly cookie: string },
+  { administered }: Counterparties,
+) {
+  const retail = (path: string) => world.storefrontCall({ ...input, path });
+  yield* expectProblem(world, yield* retail(profilePath(administered)), 403, 'STOREFRONT_CHANNEL_FORBIDDEN');
+  yield* expectProblem(world, yield* retail('me'), 403, 'STOREFRONT_CHANNEL_FORBIDDEN');
+});
+
+/** #327: while a Counterparty profile of the person awaits reconciliation, no other is offered in its place. */
+const withholdsSubjectsUnderReconciliation = Effect.fn(function* withholdsSubjects(
+  world: World,
+  session: Session,
+  { administered, elsewhere, representative, scope }: Counterparties,
+) {
+  expect(
+    yield* openCounterpartyReconciliation(
+      world.accessCase,
+      scope,
+      [administered, elsewhere],
+      representative.principalId,
+    ),
+  ).toBe('RECONCILIATION_OPENED');
+  yield* expectProblem(world, yield* session.call('me'), 409, 'PROFILE_RECONCILIATION_REQUIRED');
+  yield* expectProblem(world, yield* session.call(profilePath(administered)), 409, 'PROFILE_RECONCILIATION_REQUIRED');
+});
+
+it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(
+  'Counterparties on the Commerce Storefront API',
+  (suite) => {
+    suite.effect(
+      'lists, reads and changes only what the representative’s own Counterparty Commerce Access opens',
+      () =>
+        withAccessAdminCase((accessCase) =>
+          Effect.scoped(
+            Effect.gen(function* storefrontCounterparties() {
+              const world = yield* makeWorld(
+                accessCase,
+                {
+                  makeAuthDatabase,
+                  makeAuthenticationServiceDouble,
+                  makeCommerceExternalIdentityDeployment,
+                  makeCompositionSnapshot,
+                  makeGatewayIssuerLayer,
+                  makeInstalledModuleCatalogLoader,
+                  makeShellAuthenticationApiRuntime,
+                },
+                {
+                  additionalStorefronts: [
+                    { sellingLegalEntityIds: accessCase.companies.slice(0, 1), storefrontAppId: B2B_APP },
+                  ],
+                  routeDeadlineMillis: 60_000,
+                },
+              );
+              yield* seedStorefront(accessCase, {
+                allowedChannels: '["B2B"]',
+                appId: B2B_APP,
+                tenantId: world.tenantA,
+              });
+              const client = world.additionalStorefronts.at(0);
+              expect(client).toBeDefined();
+              const bearer = yield* world.accessToken(client ?? world.storefront);
+              const seeded = yield* seedCounterparties(world);
+              const cookie = yield* signIn(world, seeded.representative.email);
+              const representative = sessionOf(world, bearer, cookie);
+              yield* listsOwnCounterparties(world, representative, seeded);
+              yield* keepsChannelsApart(world, { bearer, cookie }, seeded);
+              yield* readsOnlyWithTheExactPermission(world, representative, seeded);
+              yield* maintainsTheSharedAddressBook(world, representative, seeded);
+              yield* delegatesAndRevokesAccess(world, { bearer, representative }, seeded);
+              // Last: it leaves the profiles under an open case.
+              yield* withholdsSubjectsUnderReconciliation(world, representative, seeded);
+            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+          ),
+        ),
+      1_200_000,
+    );
+  },
+);

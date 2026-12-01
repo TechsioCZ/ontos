@@ -291,6 +291,7 @@ const changeProblemCategories = {
   InvalidProblem: 'invalid',
   NotFoundProblem: 'not_found',
   PreconditionProblem: 'precondition',
+  RateLimitedProblem: 'rate_limited',
   UnavailableProblem: 'unavailable',
 } as const;
 

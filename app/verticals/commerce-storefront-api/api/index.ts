@@ -25,6 +25,10 @@ import { channelOutboundTransport } from './ingress/channel-gateway.ts';
 // </generated-governed-http-handler-support-imports>
 // <generated-governed-http-handler-imports>
 import { contextChannelIngressLive } from './ingress/context-ingress.ts';
+import { counterpartyAccessChangeChannelIngressLive } from './ingress/counterparty-access-change-ingress.ts';
+import { counterpartyAccessChannelIngressLive } from './ingress/counterparty-access-ingress.ts';
+import { counterpartyAddressBookChannelIngressLive } from './ingress/counterparty-address-book-ingress.ts';
+import { counterpartyProfileChannelIngressLive } from './ingress/counterparty-profile-ingress.ts';
 import { meChannelIngressLive } from './ingress/me-ingress.ts';
 import { productsChannelIngressLive } from './ingress/products-ingress.ts';
 import { retailAddressBookChannelIngressLive } from './ingress/retail-address-book-ingress.ts';
@@ -86,6 +90,10 @@ const apiHandlersLive = Layer.mergeAll(
   commerceStorefrontApiReadinessLayer,
   // <generated-governed-http-handler-layers>
   contextChannelIngressLive,
+  counterpartyAccessChangeChannelIngressLive,
+  counterpartyAccessChannelIngressLive,
+  counterpartyAddressBookChannelIngressLive,
+  counterpartyProfileChannelIngressLive,
   meChannelIngressLive,
   productsChannelIngressLive,
   retailAddressBookChannelIngressLive,

@@ -199,8 +199,11 @@ const customerRequests = (world: World, input: { readonly bearer: string; readon
         ),
       ),
     listed: Effect.gen(function* listedProfiles() {
-      const { retailProfiles } = yield* decoded(world, yield* read('me'), ProfilesSchema);
-      return retailProfiles.map(({ profileId }) => profileId);
+      const subjects = yield* decoded(world, yield* read('me'), ProfilesSchema);
+      // A `B2C` request is answered Retail profiles; the Counterparty answer would fail the comparison.
+      return 'retailProfiles' in subjects
+        ? subjects.retailProfiles.map(({ profileId }) => profileId)
+        : ['counterparties'];
     }),
     me: read('me'),
     profile,
@@ -451,7 +454,11 @@ const keepsSellingCompaniesApart = Effect.fn(function* keepsCompaniesApart(world
   }
   yield* expectProblem(
     world,
-    yield* world.storefrontCall({ bearer: firstSeller, channel: 'B2B', path: 'me' }),
+    yield* world.storefrontCall({
+      bearer: firstSeller,
+      channel: 'B2B',
+      path: `retail-profiles/${world.customer.profileId}`,
+    }),
     403,
     'STOREFRONT_CHANNEL_FORBIDDEN',
   );

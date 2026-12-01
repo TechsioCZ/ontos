@@ -32,6 +32,11 @@ export interface RetailChannelScope {
   readonly tenantId: string;
 }
 
+/** The token facts an address book of either kind is named from. */
+export interface AddressBookScope extends RetailChannelScope {
+  readonly storefrontAppId: string;
+}
+
 const MODULE_ID = 'commerce.customer-context' as const;
 
 const retailProfileRef = ({ tenantId }: RetailChannelScope, profileId: string) => ({

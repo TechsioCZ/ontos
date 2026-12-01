@@ -42,6 +42,27 @@ const RETAIL_ROUTE_CAPABILITIES = [
   'saved-address.update',
 ].map((capability) => `commerce.customer-context.${capability}`);
 
+/** The Counterparty portal role's capabilities behind the published Storefront routes. */
+const COUNTERPARTY_ROUTE_CAPABILITIES = [
+  'billing-address.clear-default',
+  'billing-address.set-default',
+  'counterparty-commerce-access.grant',
+  'counterparty-commerce-access.list',
+  'counterparty-commerce-access.revoke',
+  'customer-profile.read',
+  'delivery-destination.clear-default',
+  'delivery-destination.set-default',
+  'portal-counterparty-subjects.read',
+  'saved-address-detail.personal.read',
+  'saved-address-list.personal.read',
+  'saved-address.add',
+  'saved-address.defaults-read',
+  'saved-address.list',
+  'saved-address.read',
+  'saved-address.remove',
+  'saved-address.update',
+].map((capability) => `commerce.customer-context.${capability}`);
+
 /** One statement of fixture setup on the case database, as its admin. */
 export const sqlOf = (accessCase: AccessAdminCase) => (statement: string) =>
   accessCase.admin.unsafe(statement).pipe(Effect.asVoid, Effect.orDie);
@@ -255,14 +276,10 @@ export const openRetailReconciliation = Effect.fn(function* openRetailReconcilia
   return row?.outcome;
 });
 
-/**
- * One Commerce Portal account with its Principal and Auth Binding in the Tenant and the portal capabilities in the
- * named companies, bound to no profile yet. Sign-in happens later, through the realm's own route.
- */
-export const seedPortalAccount = Effect.fn(function* seedPortalAccount(
+/** One Commerce Portal account with its Principal and Auth Binding in the Tenant, with no access yet. */
+export const seedPortalIdentity = Effect.fn(function* seedPortalIdentity(
   accessCase: AccessAdminCase,
   scope: { readonly legalEntityId: string; readonly tenantId: string },
-  companies: readonly string[] = accessCase.companies,
 ) {
   const sql = sqlOf(accessCase);
   const userId = `customer-${randomUUID()}`;
@@ -289,16 +306,149 @@ export const seedPortalAccount = Effect.fn(function* seedPortalAccount(
      values ('${authBindingId}', '${scope.tenantId}', '${principalId}', '${PORTAL_NAMESPACE}', 'better-auth', 'user',
              '${userId}', 'active')`,
   );
-  const [first = scope.legalEntityId, ...others] = companies;
+  return { authBindingId, email, principalId };
+});
+
+const grantPortalCapabilities = Effect.fn(function* grantPortalCapabilities(
+  accessCase: AccessAdminCase,
+  input: {
+    readonly capabilityKeys: readonly string[];
+    readonly companies: readonly [string, ...string[]];
+    readonly principalId: string;
+    readonly tenantId: string;
+  },
+) {
   yield* grantTestTenantRoleAccess({
     adminConnectionString: Redacted.make(accessCase.databases.admin.connectionString),
     assignmentScope: 'companies',
-    holders: [{ capabilityKeys: RETAIL_ROUTE_CAPABILITIES, principalId }],
-    legalEntityIds: [first, ...others],
+    holders: [{ capabilityKeys: input.capabilityKeys, principalId: input.principalId }],
+    legalEntityIds: input.companies,
     spiceDb: yield* loadSpiceDbConfig().pipe(Effect.orDie),
+    tenantId: input.tenantId,
+  });
+});
+
+/**
+ * One portal account with the Retail portal capabilities in the named companies, bound to no profile yet. Sign-in
+ * happens later, through the realm's own route.
+ */
+export const seedPortalAccount = Effect.fn(function* seedPortalAccount(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+  companies: readonly string[] = accessCase.companies,
+) {
+  const account = yield* seedPortalIdentity(accessCase, scope);
+  const [first = scope.legalEntityId, ...others] = companies;
+  yield* grantPortalCapabilities(accessCase, {
+    capabilityKeys: RETAIL_ROUTE_CAPABILITIES,
+    companies: [first, ...others],
+    principalId: account.principalId,
     tenantId: scope.tenantId,
   });
-  return { authBindingId, email, principalId };
+  return account;
+});
+
+/** One portal account with the Counterparty portal capabilities in the company, holding no Counterparty grant yet. */
+export const seedCounterpartyRepresentative = Effect.fn(function* seedCounterpartyRepresentative(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+) {
+  const account = yield* seedPortalIdentity(accessCase, scope);
+  yield* grantPortalCapabilities(accessCase, {
+    capabilityKeys: COUNTERPARTY_ROUTE_CAPABILITIES,
+    companies: [scope.legalEntityId],
+    principalId: account.principalId,
+    tenantId: scope.tenantId,
+  });
+  return account;
+});
+
+/** A Counterparty purchasing profile of the company, made by the owner's own routine. */
+export const seedCounterpartyProfile = Effect.fn(function* seedCounterpartyProfile(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+  actorPrincipalId: string,
+) {
+  const counterpartyId = randomUUID();
+  const [ensured] = yield* ownerRoutine(
+    accessCase,
+    scope,
+    `ensure_counterparty_profile('${scope.tenantId}', '${scope.legalEntityId}', '${counterpartyId}', '1',
+       '${randomUUID()}', '1', now(), 'AUTHORIZED_ONBOARDING', '${randomUUID()}', '${actorPrincipalId}')`,
+  );
+  const profileId = Schema.decodeUnknownSync(EnsuredSchema)(ensured?.payload).profileRef.resourceId;
+  return { counterpartyId, profileId };
+});
+
+/** One ACTIVE Counterparty Commerce Access grant, written by the owner's own routine. */
+export const grantCounterpartyPermission = Effect.fn(function* grantCounterpartyPermission(
+  accessCase: AccessAdminCase,
+  input: {
+    readonly actorPrincipalId: string;
+    readonly counterpartyId: string;
+    readonly legalEntityId: string;
+    readonly permissionCode: string;
+    readonly principalId: string;
+    /** Omitted for a Counterparty-wide grant. */
+    readonly storefrontId?: string;
+    readonly tenantId: string;
+  },
+) {
+  const storefront = input.storefrontId === undefined ? 'null' : `'${input.storefrontId}'`;
+  yield* accessCase.admin
+    .withTransaction(
+      accessCase.admin
+        .unsafe(
+          `select set_config('ontos.tenant_id', '${input.tenantId}', true),
+                  set_config('ontos.legal_entity_id', '${input.legalEntityId}', true)`,
+        )
+        .pipe(
+          Effect.andThen(
+            accessCase.admin.unsafe(
+              `select operation_outcome from commerce_customer_context.grant_access(
+                 '${input.tenantId}', '${input.legalEntityId}', '${input.counterpartyId}', '${input.principalId}',
+                 '${input.permissionCode}', ${storefront}, '${input.actorPrincipalId}', '${randomUUID()}',
+                 'Composed proof', true)`,
+            ),
+          ),
+        ),
+    )
+    .pipe(Effect.orDie);
+});
+
+/** Opens a reconciliation case over two Counterparty profiles through the owner's own routine (#327). */
+export const openCounterpartyReconciliation = Effect.fn(function* openCounterpartyReconciliation(
+  accessCase: AccessAdminCase,
+  scope: { readonly legalEntityId: string; readonly tenantId: string },
+  profiles: readonly [{ readonly counterpartyId: string; readonly profileId: string }, { readonly profileId: string }],
+  actorPrincipalId: string,
+) {
+  const { legalEntityId, tenantId } = scope;
+  const [first, second] = profiles;
+  const subject = JSON.stringify({
+    counterpartyRef: {
+      moduleId: 'party.registry',
+      resourceId: first.counterpartyId,
+      resourceType: 'party.registry.counterparty',
+      tenantId,
+    },
+    kind: 'COUNTERPARTY',
+  });
+  const evidence = JSON.stringify({
+    decisionRef: 'storefront-composed',
+    evidenceKind: 'AUTHORIZED_OPERATOR_DECISION',
+    observedAt: '2026-11-29T00:00:00.000Z',
+    policyVersion: 'v1',
+  });
+  const [row] = yield* ownerRoutine(
+    accessCase,
+    scope,
+    `open_profile_reconciliation('${tenantId}', '${legalEntityId}',
+       array['${first.profileId}', '${second.profileId}']::uuid[], 'storefront-composed-counterparty',
+       'CREATE_COLLISION', '${subject}'::jsonb, '${evidence}'::jsonb, now(), 'Composed proof', '${randomUUID()}',
+       '${actorPrincipalId}')`,
+  );
+  return row?.outcome;
 });
 
 /** A portal account bound to one Retail profile of the company. */
