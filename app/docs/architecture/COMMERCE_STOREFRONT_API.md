@@ -9,7 +9,9 @@ domain decisions in ADR-0033). Published routes: `GET /storefront/v1/context`, t
 [`GET /storefront/v1/products` and `/products/{productId}`](#anonymous-product-list-and-detail), and
 for a signed-in Retail customer [`GET /storefront/v1/me`](#signed-in-customers-profiles) and the
 profile, saved address reads and the seven saved address changes under
-`/storefront/v1/retail-profiles/{profileId}`. The versioned record of them is
+`/storefront/v1/retail-profiles/{profileId}`, and for a signed-in Counterparty representative
+[the same under `/storefront/v1/counterparties/{counterpartyId}`](#counterparty-routes), with access
+list, grant and revoke. The versioned record of them is
 `packages/commerce-storefront-api-contracts/src/route-inventory.ts`.
 Shell's side of [Storefront Client identity](#storefront-client-identity) is _Implemented_.
 `path:line` references point at the existing mechanism being reused, relative to `app/`, as of
@@ -356,13 +358,13 @@ channel-actor claim would need a new assertion shape and owner admission and is 
 
 ### Signed-in customer's profiles
 
-_Implemented_. `GET /storefront/v1/me` (route `me.read`, `B2C` only) is how a storefront learns the
-`profileId` of its signed-in customer. It takes no selector and answers
+_Implemented_. `GET /storefront/v1/me` (route `me.read`) is how a storefront learns whom its
+signed-in customer may act for. It takes no selector. On `B2B` it answers
+[Counterparties](#counterparty-routes). On `B2C` it answers
 `{ "retailProfiles": [{ "profileId", "state" }] }` from one owner call,
 `commerce.customer-context.api.portal-access-subjects`, which states nothing either: the customer
 Principal, Tenant and Selling Legal Entity of the assertion decide. The edge chooses no default
-among several, caches nothing and completes nothing. Counterparty subjects have no owner answer yet,
-so `B2B` is refused as a Channel the route does not declare.
+among several, caches nothing and completes nothing.
 
 The owner rule ([Retail catalog](../../verticals/commerce-customer-context/shared/domain/profile-contracts.ts)):
 
@@ -387,6 +389,63 @@ The owner rule ([Retail catalog](../../verticals/commerce-customer-context/share
 Shell admits a customer to a company only while the customer holds access there. Revoking the last
 binding through the owner's Action ends that access, so the next answer is the 403, not an empty
 list.
+
+### Counterparty routes
+
+_Implemented_, `B2B` only. They exist for
+[Counterparty Commerce Access](../../verticals/commerce-customer-context/shared/domain/permission-catalog.ts)
+(#328): the customer assertion carries no Counterparty, the path names one, and the owner decides it
+from the customer's own `ACTIVE` grant of the exact Permission, Counterparty-wide or for the token's
+Storefront.
+
+`GET /storefront/v1/me` answers `{ "counterparties": [{ "counterpartyId", "profileId",
+"permissions", "state"? }] }` from `commerce.customer-context.api.portal-counterparty-subjects`:
+
+- the Counterparty portal role must open
+  `commerce.customer-context.portal-counterparty-subjects.read`;
+- a Counterparty is listed with any `ACTIVE` grant of the Principal in that company, Counterparty-wide
+  or for the trusted Storefront, and `permissions` are exactly those. A grant for another Storefront
+  neither lists nor adds;
+- `state` of the purchasing profile is stated only with `counterparty.profile.read`;
+- while any listed Counterparty profile is in an open reconciliation case, the whole answer is
+  `PROFILE_RECONCILIATION_REQUIRED` (409), as for Retail profiles (#327).
+
+Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles/{profileId}`:
+
+| Route                                            | Owner operation                       | Permission                         |
+| ------------------------------------------------ | ------------------------------------- | ---------------------------------- |
+| `GET {p}`                                        | `customer-profile-read`               | `counterparty.profile.read`        |
+| `GET {p}/addresses[/{addressId}]`                | `saved-address-list`, `-detail`       | `counterparty.address_book.use`    |
+| `GET {p}/address-defaults`                       | `saved-address-defaults`              | `counterparty.address_book.use`    |
+| `POST`, `PUT` under `{p}/addresses` and defaults | the seven saved address Actions       | `counterparty.address_book.manage` |
+| `GET access`                                     | `counterparty-commerce-access-list`   | `counterparty.access.read`         |
+| `POST access`                                    | `grant-counterparty-commerce-access`  | `counterparty.access.manage`       |
+| `POST access/{grantId}/removal`                  | `revoke-counterparty-commerce-access` | `counterparty.access.manage`       |
+
+- The owner checks that `{profileId}` is the purchasing profile of `{counterpartyId}`.
+- Address changes keep the rules of the Retail ones: one owner Action, the storefront's
+  `Idempotency-Key`, Commerce-only postal facts and an edge-fixed reason. `address_book.manage` is
+  Counterparty-wide, belongs to no authority group and cannot be delegated by an access
+  administrator.
+- Access answers `{ "grantId", "principalId", "permission", "scope", "state" }`. `scope` is
+  `COUNTERPARTY` or `STOREFRONT`, which is always the token's Storefront; the client names no other.
+  The list is read in that Storefront's scope: Counterparty-wide grants and its own, active and
+  revoked. No author, reason or audit fact is published, and no display name of a Principal exists
+  to publish.
+- Grant and revoke take `{ "principalId", "permission", "scope" }` and an edge-fixed reason. Only
+  customer-delegable permissions pass. `outcome` is the owner's: `ALREADY_ACTIVE`,
+  `ALREADY_REVOKED`, `LAST_ADMIN_PROTECTED` and `SCOPE_MISMATCH` change nothing and are 200.
+  `SCOPE_MISMATCH` answers no grant. An unknown `grantId` is answered as the owner answers it, a
+  retryable 503.
+- `principalId` of a new colleague has no source here: it comes from the access list or from
+  outside. Inviting someone is [not published](#counterparty-invitations).
+
+#### Counterparty invitations
+
+Not published. Create and resend stage proof delivery through `CounterpartyInvitationProofDelivery`,
+which production binds to its unavailable implementation
+(`verticals/commerce-customer-context/api/commerce-customer-context-production-layers.ts`), so both
+always fail (#326, #1405). Revoke, read and claim are left with them, as one lifecycle.
 
 ### Delegating a signed-in customer
 

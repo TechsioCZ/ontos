@@ -293,6 +293,18 @@ adopt the new capabilities into that role
 `commerce.customer-context.retail-consent-binding.read`. Until then `/me` answers
 `PROFILE_ACCESS_DENIED` to that Tenant's customers.
 
+Counterparty representatives (`B2B`) get their portal role in the selling company from their first
+`ACTIVE` Counterparty Commerce Access grant. A Tenant that already has the Counterparty portal role
+adopts `commerce.customer-context.portal-counterparty-subjects.read` the same way, and Customer
+Context needs its `portal-counterparty-subjects` migration before the new build starts. The storefront
+application must be registered for Channel `B2B`.
+
+The route limit keys of these routes begin with `counterparty-profile.`, `counterparty-address-book.`,
+`counterparty-access.` and `counterparty-access-change.`. They replace the earlier unmounted
+`counterparty.access.*`, `counterparty.address*` and `counterparty.profile.read` keys, so every
+existing `ONTOS_STOREFRONT_ROUTE_LIMITS` value, a local `.env` included, needs the new keys **before or
+with** the release.
+
 ## Before the first deployment of this release
 
 Any Principal that holds, or ever held, a `commerce.storefront-client` workload binding becomes

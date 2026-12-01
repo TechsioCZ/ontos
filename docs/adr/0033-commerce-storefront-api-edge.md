@@ -76,6 +76,11 @@ decides.
    whether this residual is acceptable under #1422, or the list needs a different mechanism, such as
    an owner's visibility-filtered page
    ([mechanics](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)).
+4. **Counterparties a customer may act for (implemented, pending confirmation).** The implementer's
+   design: any Current grant lists the Counterparty with the customer's own permissions, because an
+   access administrator holds no `counterparty.profile.read`; the profile state needs that
+   permission; and one profile under reconciliation withholds the whole list, as for Retail
+   ([mechanics](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#counterparty-routes)).
 
 ## Consequences
 
