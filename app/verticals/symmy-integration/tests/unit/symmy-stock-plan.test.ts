@@ -114,6 +114,14 @@ const build = (
     template: selected,
   });
 
+/** Catalog holds no product of the enrolled source. */
+const noHeldProducts = {
+  issuerId: enrolledSource.issuerId,
+  products: [],
+  recordNamespace: enrolledSource.sourceNamespace,
+  routeScope: '66666666-6666-4666-8666-666666666666',
+};
+
 describe('Symmy stock from the public Inventory resolution contract', () => {
   it.effect('keeps Catalog work for mixed SKU, EAN-only and missing-key variants without inventing stock keys', () =>
     Effect.gen(function* test() {
@@ -138,6 +146,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
       });
       const plan = Option.getOrThrow(
         yield* buildSymmyProductPlan({
+          catalog: noHeldProducts,
           digest,
           idempotencyKey: 'mixed-products',
           legalEntityId: Option.getOrUndefined(Option.none<string>()),
@@ -329,6 +338,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
         });
         const plan = Option.getOrThrow(
           yield* buildSymmyProductPlan({
+            catalog: noHeldProducts,
             digest,
             idempotencyKey: 'products-key',
             legalEntityId: Option.getOrUndefined(Option.none<string>()),

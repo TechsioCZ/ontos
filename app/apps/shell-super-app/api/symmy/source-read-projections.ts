@@ -125,7 +125,7 @@ export const acquireSymmyReadAssertion = Effect.fn('SymmyReadProjection.acquire'
   const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, audience);
   return { ...assertion, apiBaseUrl: baseUrl.toString() };
 });
-const routeAllows = (scope: SymmySourceReadScope, moduleId: string, entrypointKey: string): boolean =>
+export const routeAllows = (scope: SymmySourceReadScope, moduleId: string, entrypointKey: string): boolean =>
   scope.allowedOwnerOperations.some(
     (operation) =>
       operation.moduleId === moduleId && operation.entrypointKey === entrypointKey && operation.schemaVersion === '1',

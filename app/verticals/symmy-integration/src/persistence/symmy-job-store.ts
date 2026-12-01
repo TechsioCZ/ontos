@@ -70,7 +70,11 @@ import type { SymmyPriceBatch, SymmyPriceReviseFacts } from '../../shared/domain
 import { SymmyPriceListRowsSchema, SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-batch.ts';
 import type { SymmyPriceListRows } from '../../shared/domain/symmy-price-list-batch.ts';
 import { SymmyProductRowsSchema } from '../../shared/domain/symmy-product-batch.ts';
-import type { SymmyProductPriceGroupFacts, SymmyProductRows } from '../../shared/domain/symmy-product-batch.ts';
+import type {
+  SymmyProductCatalogFacts,
+  SymmyProductPriceGroupFacts,
+  SymmyProductRows,
+} from '../../shared/domain/symmy-product-batch.ts';
 import { SymmyStockRowsSchema } from '../../shared/domain/symmy-stock-batch.ts';
 import type { SymmyStockRows } from '../../shared/domain/symmy-stock-batch.ts';
 import { buildSymmyCustomerPlan, createPartyOperation, enrolledCustomerSource } from './symmy-customer-plan.ts';
@@ -107,6 +111,8 @@ export class SymmyJobStoreError extends Schema.TaggedError<SymmyJobStoreError>()
 }) {}
 
 export interface SymmyJobAdmissionRequest {
+  /** What Catalog holds for the named products, read when the request arrived. */
+  readonly catalogFacts?: SymmyProductCatalogFacts;
   readonly code?: string;
   readonly contractVersion?: 'INTERNAL_C14';
   readonly customerGroups?: SymmyCustomerGroupRows;
@@ -412,7 +418,8 @@ const encodeCallerPayload = Effect.fn('SymmyJobStore.encodeCallerPayload')(funct
     );
   }
   if (input.products !== undefined) {
-    // The price lists the price group codes name are facts read when the request arrived, not caller intent.
+    // The price lists the price group codes name, and what Catalog holds for the named products, are facts read when
+    // the request arrived, not caller intent.
     return yield* Schema.encodeEffect(Schema.fromJsonString(SymmyProductRowsSchema))(input.products).pipe(
       Effect.mapError(unavailable),
       Effect.map(Option.some),
@@ -653,9 +660,10 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
     });
   }
   if (input.products !== undefined) {
-    return input.priceGroupFacts === undefined
+    return input.priceGroupFacts === undefined || input.catalogFacts === undefined
       ? Option.none<SymmyFixtureExecutionPlan>()
       : yield* buildSymmyProductPlan({
+          catalog: input.catalogFacts,
           digest: hash,
           idempotencyKey: input.idempotencyKey,
           legalEntityId: scope.legalEntityId,

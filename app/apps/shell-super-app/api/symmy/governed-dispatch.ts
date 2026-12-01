@@ -35,7 +35,7 @@ import { mapSymmyPriceListPricesBatchRequest } from './price-lists-prices-batch-
 import { mapSymmyProductsBatchRequest } from './products-batch-public-contract.ts';
 import { readSymmyCustomerGroupDefinitionFacts } from './customer-group-batch-facts.ts';
 import { readSymmyPriceBatchFacts } from './price-batch-facts.ts';
-import { readSymmyProductPriceGroupFacts } from './product-batch-facts.ts';
+import { readSymmyProductCatalogFacts, readSymmyProductPriceGroupFacts } from './product-batch-facts.ts';
 import {
   acquireSymmyReadAssertion,
   mapSymmyOwnerReadProblem,
@@ -276,8 +276,9 @@ const syncAdmissionSource = Effect.fn('SymmyGovernedDispatch.syncAdmissionSource
  * here for the tenant of the admitted route. The price lists carry nothing more: the adapter reads the
  * catalog head right before each create. The price batch is authorized here (403 for a list the key may not write to) and carries what the owner holds
  * about each REVISE price, which the owner admission uses on the first admission only. The products carry the price
- * list each price group code names, read the same way. The customers carry nothing more: the route enrollment and
- * the route scope the owner admission reads give it the source and the selling legal entity.
+ * list each price group code names, read the same way, and the Variant ids Catalog holds for each named product. The
+ * customers carry nothing more: the route enrollment and the route scope the owner admission reads give it the source
+ * and the selling legal entity.
  */
 const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* submitSource(
   request: Parameters<SymmyIngressDispatch['submit']>[0]['request'],
@@ -308,13 +309,15 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
       return yield* unavailable();
     }
     const products = yield* mapSymmyProductsBatchRequest({ products: request.products }, selected.route.tenantId);
-    return {
-      priceGroupFacts: yield* readSymmyProductPriceGroupFacts(
-        { admission, products, routeScope: selected.route },
-        newRequestIdentifier,
-      ),
+    const facts = { admission, products, routeScope: selected.route };
+    const source = {
+      priceGroupFacts: yield* readSymmyProductPriceGroupFacts(facts, newRequestIdentifier),
       products,
     };
+    return Option.match(yield* readSymmyProductCatalogFacts(facts, newRequestIdentifier), {
+      onNone: () => source,
+      onSome: (catalogFacts) => ({ ...source, catalogFacts }),
+    });
   }
   if ('priceBatch' in request) {
     if (selected === undefined) {

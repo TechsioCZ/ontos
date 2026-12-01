@@ -1698,9 +1698,22 @@ it.effect('derives async scope from the governed route and obtains a fresh scope
       paths.push(path);
       tokens.push(request.headers.get('authorization') ?? '');
       bodies.push(Schema.decodeUnknownSync(Schema.Json)(await request.json()));
+      if (path.endsWith('/reads/catalog-source-products')) {
+        return Response.json({ items: [], outcome: 'NOT_FOUND' });
+      }
       return Response.json(
         path.endsWith('/reads/symmy-route-context')
-          ? { ...internalRoute, allowedOwnerOperations: [internalProductInput.plan.items[0].effects[0].operation] }
+          ? {
+              ...internalRoute,
+              allowedOwnerOperations: [
+                internalProductInput.plan.items[0].effects[0].operation,
+                {
+                  entrypointKey: 'commerce.catalog.api.catalog-source-products',
+                  moduleId: 'commerce.catalog',
+                  schemaVersion: '1',
+                },
+              ],
+            }
           : { jobId, phase: 'admitted' },
       );
     };
@@ -1711,8 +1724,9 @@ it.effect('derives async scope from the governed route and obtains a fresh scope
             Effect.sync(() => {
               scopes.push(scope);
               return {
-                apiBaseUrl,
-                assertion: Redacted.make('fresh-scoped-job-assertion'),
+                apiBaseUrl:
+                  scope.audience === 'catalog' ? moduleReleaseApiBaseUrl('catalog', 'fixture-build') : apiBaseUrl,
+                assertion: Redacted.make(`fresh-scoped-${scope.audience}-assertion`),
                 compositionRevision: revision,
               };
             }),
@@ -1730,15 +1744,35 @@ it.effect('derives async scope from the governed route and obtains a fresh scope
       }),
     );
     expect(response.status).toBe(202);
-    expect(scopes).toEqual([{ audience: 'symmy-integration', legalEntityId: internalRoute.legalEntityId }]);
+    const sourceKey = {
+      issuerId: internalRoute.issuerId,
+      recordNamespace: internalRoute.sourceNamespace,
+      routeScope: internalRoute.sourceRouteId,
+    };
+    expect(scopes).toEqual([
+      { audience: 'symmy-integration', legalEntityId: internalRoute.legalEntityId },
+      { audience: 'catalog' },
+    ]);
     expect(paths).toEqual([
       `${releasePath}/reads/symmy-route-context`,
+      '/module-api/catalog/fixture-build/catalog-api/reads/catalog-source-products',
       `${releasePath}/symmy-integration/actions/admit-symmy-job`,
     ]);
-    expect(tokens).toEqual(['Bearer synthetic-assertion-1', 'Bearer fresh-scoped-job-assertion']);
+    expect(tokens).toEqual([
+      'Bearer synthetic-assertion-1',
+      'Bearer fresh-scoped-catalog-assertion',
+      'Bearer fresh-scoped-symmy-integration-assertion',
+    ]);
     expect(bodies).toEqual([
       { replayIdempotencyKey: idempotencyKey, routeKey: 'productsBatch' },
-      { idempotencyKey, priceGroupFacts: [], products: publicProductRows, routeKey: 'productsBatch' },
+      { ...sourceKey, entityKind: 'PRODUCT', operation: 'LOOKUP', recordId: 'product:sku:SKU-1' },
+      {
+        catalogFacts: { ...sourceKey, products: [] },
+        idempotencyKey,
+        priceGroupFacts: [],
+        products: publicProductRows,
+        routeKey: 'productsBatch',
+      },
     ]);
   }),
 );

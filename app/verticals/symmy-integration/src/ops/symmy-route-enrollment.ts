@@ -231,8 +231,10 @@ const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => (
  *
  * - productsBatch: the operations `buildSymmyProductPlan` and `priceContextOf` look up by entity kind; the Catalog
  *   source lookup the adapters make before and after a Catalog write (`readCatalogSourceProduct`,
- *   `verifyExistingCatalogTarget`); the association read the Shell makes for a price that names a price group
- *   (`readSymmyProductPriceGroupFacts`).
+ *   `verifyExistingCatalogTarget`) and the Shell makes with the integration principal for the Variant ids Catalog
+ *   holds for a named product before it admits (`readSymmyProductCatalogFacts`); the association read the Shell makes
+ *   for a price that names a price group (`readSymmyProductPriceGroupFacts`). A products route enrolled without the
+ *   Catalog source lookup replays what it admitted and admits no named product until it is enrolled again.
  * - priceListsBatchUpsert: the Price Group create and Price define `buildSymmyPriceListPlan` looks up; the catalog
  *   head read before a create (`readCatalogHead`) and the association read that resolves a created list
  *   (`readCreatedPriceGroup`).
@@ -428,6 +430,7 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
           reads: [catalogSourceProducts, read('commerce.catalog.api.gtin-current')],
         }),
         executor(priceOperation, { entityKind: 'PRICE' }),
+        shellRead(catalogModule, catalogSourceProducts.entrypointKey, true),
         shellRead(priceGroupModule, priceGroupAssociations.entrypointKey),
       ],
     },

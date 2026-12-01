@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import { symmyNamedSourceRecordId } from '@app/shared-contracts/symmy';
+
 import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 import { Cause, DateTime, Effect, Exit, Match, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -16,6 +18,7 @@ import {
   symmyProductPlanSize,
 } from '../../shared/domain/symmy-product-batch.ts';
 import type { SymmyProductPriceGroupFacts } from '../../shared/domain/symmy-product-batch.ts';
+import { uuidFromDigest } from '../../src/persistence/derived-identity.ts';
 import { symmyRequestItemKey } from '../../src/persistence/symmy-job-execution-store.ts';
 import {
   buildSymmyProductPlan,
@@ -94,9 +97,20 @@ const texts = (count: number): readonly Json[] =>
   Array.from({ length: count }, (_, index) => ({ locale: `en-x-l${index}`, name: 'Chair' }));
 
 const digest = (value: string) => Effect.succeed(createHash('sha256').update(value).digest('hex'));
+/** The source the default template writes under, and what Catalog holds for its named products. */
+const catalogSourceKey = {
+  issuerId: 'route-issuer',
+  recordNamespace: 'route-namespace',
+  routeScope: '66666666-6666-4666-8666-666666666666',
+};
+const catalogFacts = (
+  products: Parameters<typeof buildSymmyProductPlan>[0]['catalog']['products'] = [],
+  source: Partial<typeof catalogSourceKey> = {},
+) => ({ ...catalogSourceKey, ...source, products });
 const build = (
   rows: ReturnType<typeof rowsOf>,
   overrides: {
+    readonly catalog?: Parameters<typeof buildSymmyProductPlan>[0]['catalog'];
     readonly groups?: SymmyProductPriceGroupFacts;
     readonly idempotencyKey?: string;
     readonly receivedAt?: DateTime.Utc;
@@ -105,6 +119,7 @@ const build = (
   } = {},
 ) =>
   buildSymmyProductPlan({
+    catalog: overrides.catalog ?? catalogFacts(),
     digest,
     idempotencyKey: overrides.idempotencyKey ?? 'product-key-1',
     legalEntityId: overrides.withoutLegalEntity === true ? undefined : legalEntityId,
@@ -770,6 +785,212 @@ describe('Symmy product plan from the public rows', () => {
       expect(requestTagOf(effectOf(plan, 'product-0', 'product-update'))).toBe('UpdateProduct');
       expect(requestTagOf(effectOf(plan, 'product-0-variant-0', 'variant-facts-0'))).toBe('SetVariantLocalizedFacts');
       expect(requestTagOf(effectOf(plan, 'product-0-variant-0-price-0', 'price-define'))).toBe('DefinePrice');
+    }),
+  );
+});
+
+const named = { identifier: { type: 'erpId', value: 'P-1' } };
+const identified = (value: string, extra: Fields = {}) =>
+  variant({ identifier: { type: 'variantId', value }, ...extra });
+/** A variant without an identifier that says its own text and price. */
+const unidentifiedWithFacts = (text: string) =>
+  variant({ localized: [{ locale: 'en', name: text }], prices: [price({ amount: text.length.toString() })] });
+const initialVariantId = (plan: SymmyFixtureExecutionPlan) =>
+  createPayloadOf(effectOf(plan, 'product-0', 'product-create'))?.variantId;
+const createdVariantId = (plan: SymmyFixtureExecutionPlan, position: number) =>
+  Option.getOrUndefined(
+    Match.value(effectOf(plan, `product-0-variant-${position}`, 'variant-create').intent).pipe(
+      Match.when({ _tag: 'CatalogCreateVariantFromProductEffect' }, ({ payload }) => payload.variantRef.resourceId),
+      Match.option,
+    ),
+  );
+/** A template of the same operations whose records live in another source. */
+const templateOf = (source: Partial<typeof catalogSourceKey>) => {
+  const base = templateInput(priceDefaults);
+  const qualified = { ...catalogSourceKey, ...source };
+  return decodeTemplate({
+    ...base,
+    items: base.items.map((item) => ({
+      ...item,
+      source: { ...item.source, issuerId: qualified.issuerId, sourceNamespace: qualified.recordNamespace },
+    })),
+    sourceRouteId: qualified.routeScope,
+  });
+};
+/** The id a Variant was given before the source qualified it. Plans admitted with it keep it. */
+const unqualifiedVariantId = (productRecord: string, variantRecord: string) => {
+  const hex = createHash('sha256').update(`variant\u0000${tenantId}\u0000${productRecord}\u0000${variantRecord}`);
+  return uuidFromDigest(hex.digest('hex'));
+};
+
+describe('Symmy product Variant identity', () => {
+  const rows = rowsOf(product(named, [identified('V-1'), identified('V-2')]));
+
+  it.effect('gives the same record texts of another issuer, namespace or source route other Variant ids', () =>
+    Effect.gen(function* qualifiedSources() {
+      const ids = yield* Effect.forEach(
+        [
+          {},
+          { issuerId: 'other-issuer' },
+          { recordNamespace: 'other-namespace' },
+          { routeScope: '77777777-7777-4777-8777-777777777777' },
+        ],
+        (source) =>
+          build(rows, { catalog: catalogFacts([], source), template: templateOf(source) }).pipe(
+            Effect.map(Option.getOrThrow),
+            Effect.map((plan) => [initialVariantId(plan), createdVariantId(plan, 1)]),
+          ),
+      );
+      expect(new Set(ids.flat()).size).toBe(8);
+      expect(ids.flat()).not.toContain(unqualifiedVariantId('product:erpId:P-1', 'variant:variantId:V-1'));
+      // The parts are length prefixed, so moving a character between two of them is another source.
+      const shifted = yield* Effect.forEach(
+        [
+          { issuerId: 'ab', recordNamespace: 'c' },
+          { issuerId: 'a', recordNamespace: 'bc' },
+        ],
+        (source) =>
+          build(rows, { catalog: catalogFacts([], source), template: templateOf(source) }).pipe(
+            Effect.map(Option.getOrThrow),
+            Effect.map(initialVariantId),
+          ),
+      );
+      expect(new Set(shifted).size).toBe(2);
+    }),
+  );
+
+  it.effect('keeps each named Variant on its id when the body reorders the further variants', () =>
+    Effect.gen(function* reordered() {
+      const first = Option.getOrThrow(
+        yield* build(rowsOf(product(named, [identified('V-1'), identified('V-2'), identified('V-3')]))),
+      );
+      const second = Option.getOrThrow(
+        yield* build(rowsOf(product(named, [identified('V-1'), identified('V-3'), identified('V-2')])), {
+          idempotencyKey: 'another-key',
+        }),
+      );
+      expect(initialVariantId(second)).toBe(initialVariantId(first));
+      expect(createdVariantId(second, 1)).toBe(createdVariantId(first, 2));
+      expect(createdVariantId(second, 2)).toBe(createdVariantId(first, 1));
+    }),
+  );
+
+  it.effect('reuses the id Catalog holds for a source Variant record, whatever made it', () =>
+    Effect.gen(function* reuses() {
+      const held = [
+        {
+          recordId: 'variant:variantId:V-1',
+          variantId: unqualifiedVariantId('product:erpId:P-1', 'variant:variantId:V-1'),
+        },
+        { recordId: 'variant:variantId:V-2', variantId: '99999999-9999-5999-8999-999999999999' },
+      ];
+      const catalog = catalogFacts([{ recordId: 'product:erpId:P-1', variants: held }]);
+      const plan = Option.getOrThrow(yield* build(rows, { catalog }));
+      expect(initialVariantId(plan)).toBe(held[0]?.variantId);
+      expect(createdVariantId(plan, 1)).toBe(held[1]?.variantId);
+      // A reorder that moves another record first keeps its own id: Catalog then answers the changed create intent.
+      const swapped = Option.getOrThrow(
+        yield* build(rowsOf(product(named, [identified('V-2'), identified('V-1')])), { catalog }),
+      );
+      expect(initialVariantId(swapped)).toBe(held[1]?.variantId);
+      expect(createdVariantId(swapped, 1)).toBe(held[0]?.variantId);
+      // Another product's records are not this product's.
+      const other = Option.getOrThrow(
+        yield* build(rows, { catalog: catalogFacts([{ recordId: 'product:erpId:P-2', variants: held }]) }),
+      );
+      expect(initialVariantId(other)).not.toBe(held[0]?.variantId);
+    }),
+  );
+
+  it.effect('asks the same create of a changed product, never another Product', () =>
+    Effect.gen(function* changed() {
+      const original = Option.getOrThrow(yield* build(rows));
+      const catalog = catalogFacts([
+        {
+          recordId: 'product:erpId:P-1',
+          variants: [{ recordId: 'variant:variantId:V-1', variantId: initialVariantId(original) ?? '' }],
+        },
+      ]);
+      const renamed = Option.getOrThrow(
+        yield* build(rowsOf(product({ ...named, name: 'Renamed chair' }, [identified('V-1'), identified('V-2')])), {
+          catalog,
+          idempotencyKey: 'another-key',
+        }),
+      );
+      expect(createPayloadOf(effectOf(renamed, 'product-0', 'product-create'))).toEqual({
+        ...createPayloadOf(effectOf(original, 'product-0', 'product-create')),
+        name: 'Renamed chair',
+      });
+      expect(renamed.items[0]?.source.sourceRecordId).toBe('product:erpId:P-1');
+    }),
+  );
+
+  it.effect('yields no plan for facts read from another source', () =>
+    Effect.gen(function* foreignFacts() {
+      for (const source of [{ issuerId: 'other' }, { recordNamespace: 'other' }, { routeScope: 'other' }]) {
+        expect(Option.isNone(yield* build(rows, { catalog: catalogFacts([], source) }))).toBe(true);
+      }
+    }),
+  );
+
+  it.effect('reports a further variant of a named product that the body does not identify, and writes none of it', () =>
+    Effect.gen(function* keyless() {
+      const unnamed = variant({ localized: [{ locale: 'en', name: 'Chair' }], prices: [price()] });
+      const first = Option.getOrThrow(
+        yield* build(rowsOf(product(named, [identified('V-1'), unnamed, identified('V-3')]))),
+      );
+      expect(itemKeys(first)).toEqual(['product-0', 'product-0-variant-2']);
+      expect(first.items[0]?.unsupportedBranches).toEqual(
+        ['VariantUpdateHint', 'PriceHint'].map((kind) => ({ branchKey: kind, kind })),
+      );
+      expect(createdVariantId(first, 2)).toBeDefined();
+      // The initial variant is named by its role, not by an identifier of its own.
+      const initialOnly = Option.getOrThrow(yield* build(rowsOf(product(named, [variant({ prices: [price()] })]))));
+      expect(itemKeys(initialOnly)).toEqual(['product-0', 'product-0-variant-0-price-0']);
+      expect(initialOnly.items[0]?.unsupportedBranches).toBeUndefined();
+      // A product the body does not name is new with every request, so its variants are all planned.
+      const anonymous = Option.getOrThrow(yield* build(rowsOf(product({}, [variant(), variant()]))));
+      expect(itemKeys(anonymous)).toEqual(['product-0', 'product-0-variant-1']);
+    }),
+  );
+
+  it.effect('writes nothing the body says about an initial variant that only its place tells apart', () =>
+    Effect.gen(function* ambiguousInitial() {
+      const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
+      const plans = yield* Effect.forEach(
+        [
+          [unidentifiedWithFacts('Red'), unidentifiedWithFacts('Green')],
+          [unidentifiedWithFacts('Green'), unidentifiedWithFacts('Red')],
+        ],
+        (variants) => build(rowsOf(product(named, variants))).pipe(Effect.map(Option.getOrThrow)),
+      );
+      const [first, reordered] = plans;
+      if (first === undefined || reordered === undefined) {
+        return yield* Effect.die('Expected both plans');
+      }
+      // The initial Variant is still created with its Product, and a reorder asks nothing different of any owner.
+      expect(itemKeys(first)).toEqual(['product-0']);
+      expect(encode(reordered)).toEqual(encode(first));
+      expect(itemOf(first, 'product-0').unsupportedBranches).toEqual(
+        ['VariantUpdateHint', 'PriceHint'].map((kind) => ({ branchKey: kind, kind })),
+      );
+      return yield* Effect.void;
+    }),
+  );
+
+  it.effect('keeps the source record ids earlier plans gave', () =>
+    Effect.gen(function* recordIds() {
+      const long = 'x'.repeat(300);
+      expect(yield* symmyNamedSourceRecordId('product', { type: 'sku', value: 'CHAIR' }, digest)).toBe(
+        'product:sku:CHAIR',
+      );
+      const hashed = createHash('sha256').update(`variant:sku:${long}`).digest('hex');
+      expect(yield* symmyNamedSourceRecordId('variant', { type: 'sku', value: long }, digest)).toBe(
+        `symmy-variant:${hashed}`,
+      );
+      expect(yield* symmyNamedSourceRecordId('product', { type: 'erpId', value: 'padded ' }, digest)).toMatch(
+        /^symmy-product:[0-9a-f]{64}$/u,
+      );
     }),
   );
 });
