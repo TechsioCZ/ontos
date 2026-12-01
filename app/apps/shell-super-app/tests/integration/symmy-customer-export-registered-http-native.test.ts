@@ -14,7 +14,7 @@ import {
   CreateCounterpartyPurchasingProfileResultSchema,
 } from '@app/commerce-customer-context/actions/create-counterparty-purchasing-profile';
 import { executeCreateCounterpartyPurchasingProfileWithAuthorization } from '@app/commerce-customer-context/api/create-counterparty-purchasing-profile-action/client';
-import { makeActiveApplicationCompositionService } from '@app/core-runtime';
+import { makeActiveApplicationCompositionService, registerIntegrationWorkloadsAction } from '@app/core-runtime';
 import {
   AccessWorkloadCompanyBindingIdSchema,
   makeAccessWorkloadCompanyBindingDrizzleStore,
@@ -69,7 +69,10 @@ import {
   startProductOwner,
 } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
 import { makeApiKeyGatewayNativeFixture } from '../fixtures/api-key-gateway-native.ts';
-import { RegisterIntegrationWorkloadsResponseSchema } from '../../shared/browser-api.ts';
+import {
+  RegisterIntegrationWorkloadsResponseSchema,
+  ShellTargetForbiddenProblemSchema,
+} from '../../shared/browser-api.ts';
 
 const originalKey = 'integration.symmy-customer-export';
 const receivers = [
@@ -135,7 +138,11 @@ it.live(
           compositionRevision: snapshot.composition.revision,
           databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
           expectedDeployment: privacyContract.deployment,
-          moduleKeys: snapshot.composition.modules.map(({ moduleId }) => moduleId),
+          // The snapshot lists verticals; the protected registration Action belongs to Core itself.
+          moduleKeys: [
+            registerIntegrationWorkloadsAction.descriptor.owningModuleKey,
+            ...snapshot.composition.modules.map(({ moduleId }) => moduleId),
+          ],
           spiceDbEnvironment: { ...spice, SPICEDB_PRESHARED_KEY: Redacted.value(spice.SPICEDB_PRESHARED_KEY) },
         },
         ownedDatabase: isolated,
@@ -263,12 +270,17 @@ it.live(
             headers: { ...humanHeaders, 'idempotency-key': yield* customerFixtureUuid },
           },
         );
-        expect(response.status).toBe(200);
+        const refusal =
+          response.status === 403
+            ? yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(ShellTargetForbiddenProblemSchema)))
+            : undefined;
+        expect(response.status, refusal?.type).toBe(200);
         return yield* response.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(RegisterIntegrationWorkloadsResponseSchema)),
         );
       });
       const registered = yield* registerOriginal;
+      expect(registered.legalEntityId).toBe(companyId);
       expect(registered.workloads.map(({ workloadKey }) => workloadKey)).toEqual([originalKey]);
       const managedPayload = yield* Schema.decodeUnknownEffect(ManageSymmyRoutesPayloadSchema)({
         changes: [
@@ -536,6 +548,7 @@ it.live(
       yield* revokeCompany(originalRegistration.companyBindingId, companyId);
       expect((yield* selectCompany(otherCompanyId)).status).toBe(200);
       const elsewhere = yield* registerOriginal;
+      expect(elsewhere.legalEntityId).toBe(otherCompanyId);
       const elsewhereBinding = yield* Effect.fromNullishOr(elsewhere.workloads.at(0));
       expect(elsewhereBinding.workloadKey).toBe(originalKey);
       expect(elsewhereBinding.companyBindingId).not.toBe(originalRegistration.companyBindingId);
