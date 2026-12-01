@@ -1,6 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { ConstraintError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
@@ -692,7 +693,7 @@ it.layer(NodeCrypto.layer, {
     }),
   );
 
-  suite.effect('corrupt persisted payloads and rows fail in the typed unavailable channel', () =>
+  suite.effect('storage constraints reject invalid titles and admitted corruption fails as typed unavailable', () =>
     Effect.gen(function* verifyCorruptProjectionBoundary() {
       const { admin, context, document, query, scope, store, unit } = yield* fixture();
       yield* store.applyChange(
@@ -753,12 +754,28 @@ it.layer(NodeCrypto.layer, {
       );
       const restored = yield* store.queryCandidates(decodedQuery, scope);
       expect(restored.map(({ ref }) => ref.resourceId)).toEqual(['item-1']);
-      const corruptedRow = yield* admin.unsafe<{ resourceId: string; titleLength: number }>(
-        `update core.search_index_entries set title = $1 where tenant_id = $2 and source_resource_id = $3
-         returning source_resource_id as "resourceId", length(title) as "titleLength"`,
+      // The physical document check rejects oversized live titles before they can be stored.
+      const titleFailure = yield* Effect.flip(
+        admin.unsafe(
+          'update core.search_index_entries set title = $1 where tenant_id = $2 and source_resource_id = $3',
+          ['x'.repeat(301), unit.tenantId, 'item-1'],
+        ),
+      );
+      expect(Schema.is(ConstraintError)(titleFailure.reason)).toBe(true);
+      const constraint = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ code: Schema.String, constraint: Schema.String }),
+      )(titleFailure.reason.cause);
+      expect(constraint).toEqual({ code: '23514', constraint: 'core_search_index_entries_document_ck' });
+      expect(yield* store.queryCandidates(decodedQuery, scope)).toEqual(restored);
+      // PostgreSQL has no source_resource_id length check, but ResourceRef limits it to
+      // 300 characters. This candidate query does not filter by resource ID.
+      const corruptedRow = yield* admin.unsafe<{ resourceIdLength: number; title: string }>(
+        `update core.search_index_entries set source_resource_id = $1
+         where tenant_id = $2 and source_resource_id = $3
+         returning length(source_resource_id) as "resourceIdLength", title`,
         ['x'.repeat(301), unit.tenantId, 'item-1'],
       );
-      expect(corruptedRow).toEqual([{ resourceId: 'item-1', titleLength: 301 }]);
+      expect(corruptedRow).toEqual([{ resourceIdLength: 301, title: 'Visible' }]);
       const rowFailure = yield* Effect.flip(store.queryCandidates(decodedQuery, scope));
       expect(Predicate.isTagged(rowFailure, 'CoreSearchProjectionUnavailable')).toBe(true);
     }),
