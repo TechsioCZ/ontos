@@ -451,8 +451,8 @@ Under `/storefront/v1/counterparties/{counterpartyId}`, with `{p}` for `profiles
 - Grant and revoke take `{ "principalId", "permission", "scope" }` and an edge-fixed reason. Only
   customer-delegable permissions pass. `outcome` is the owner's: `ALREADY_ACTIVE`,
   `ALREADY_REVOKED`, `LAST_ADMIN_PROTECTED` and `SCOPE_MISMATCH` change nothing and are 200.
-  `SCOPE_MISMATCH` answers no grant. An unknown `grantId` is answered as the owner answers it, a
-  retryable 503.
+  `SCOPE_MISMATCH` answers no grant. A `grantId` that names no grant of this Counterparty, unknown
+  or another Counterparty's, is 403 `ACTION_PERMISSION_DENIED`.
 - `principalId` of a new colleague has no source here: it comes from the access list or from
   outside. Inviting someone is [not published](#counterparty-invitations).
 

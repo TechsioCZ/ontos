@@ -328,6 +328,13 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
     StorefrontCounterpartyAccessChangeRevokeResponseSchema,
   );
   expect(mismatched).toStrictEqual({ outcome: 'SCOPE_MISMATCH' });
+  // A grant id that names no grant of this Counterparty is a final refusal, never an answer to retry.
+  yield* expectProblem(
+    world,
+    yield* representative.change(`${access}/${yield* uuid}/removal`, statement),
+    403,
+    'ACTION_PERMISSION_DENIED',
+  );
   const revoked = yield* decoded(
     world,
     yield* representative.change(removal, statement),

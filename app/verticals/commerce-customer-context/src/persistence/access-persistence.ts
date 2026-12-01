@@ -849,6 +849,24 @@ const grantAccess = (
   });
 };
 
+/**
+ * The revoke routine can only fail for a grant that is none of the Counterparty's, which would answer as an
+ * unavailable owner. Grants are never deleted, so such a name is refused for good first, unknown or foreign alike.
+ */
+const requireCounterpartyGrant = Effect.fn('AccessPersistence.requireCounterpartyGrant')(function* requireGrant(
+  dependencies: CounterpartyAccessPersistenceContext,
+  counterpartyRef: CounterpartyRef,
+  grantId: string,
+): Effect.fn.Return<void, CounterpartyAccessDomainError> {
+  const rows = yield* dependencies.transaction
+    .invoke(listAccessGrantsRoutine, [counterpartyRef.resourceId, null])
+    .pipe(Effect.mapError(accessUnavailable));
+  if (!rows.some((row) => row.grant_id === grantId.toLowerCase())) {
+    return yield* violation('counterparty_scope_mismatch', 'The Counterparty access grant is unavailable in scope');
+  }
+  return yield* Effect.void;
+});
+
 const revokeAccess = (
   dependencies: CounterpartyAccessPersistenceContext,
   input: RevokeCounterpartyAccessInput,
@@ -867,6 +885,9 @@ const revokeAccess = (
     );
   }
   return Effect.gen(function* persistAccessRevoke() {
+    if (input.grantRef !== undefined) {
+      yield* requireCounterpartyGrant(dependencies, input.counterpartyRef, input.grantRef.resourceId);
+    }
     const rows = yield* dependencies.transaction
       .invoke(revokeAccessRoutine, [
         input.counterpartyRef.resourceId,

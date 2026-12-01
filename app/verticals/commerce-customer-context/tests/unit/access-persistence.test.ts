@@ -355,6 +355,33 @@ it.effect('revokes a grant in one owner routine without a second permission stor
   }),
 );
 
+it.effect('refuses a revoke naming no grant of the Counterparty instead of calling the owner unavailable', () =>
+  Effect.gen(function* revokeUnknownGrant() {
+    const calls: string[] = [];
+    const port = counterpartyAccessPortForTransaction(
+      dependenciesWith(
+        invokerWith((routineKey) => {
+          calls.push(routineKey);
+          // The revoke routine raises for an unknown grant, so it answers no row.
+          return routineKey === 'counterparty-access.list-grants' ? [grantRow('ACTIVE')] : [];
+        }),
+      ),
+    );
+    const grantRef = {
+      moduleId: 'commerce.customer-context',
+      resourceId: Schema.decodeSync(ResourceIdSchema)('71000000-0000-4000-8000-000000000001'),
+      resourceType: 'commerce.customer-context.counterparty-commerce-access-grant',
+      tenantId,
+    } as const;
+
+    const failure: CounterpartyAccessDomainError = yield* Effect.flip(port.revoke({ ...grantInput, grantRef }));
+
+    expect(Schema.is(CounterpartyAccessContractViolation)(failure)).toBe(true);
+    expect(failure.code).toBe('counterparty_scope_mismatch');
+    expect(calls).toEqual(['counterparty-access.list-grants']);
+  }),
+);
+
 it.effect('denies once the owner grant is revoked', () =>
   Effect.gen(function* denyRevokedGrant() {
     const transaction = invokerWith((routineKey) =>
