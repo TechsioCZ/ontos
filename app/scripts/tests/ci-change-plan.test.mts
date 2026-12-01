@@ -355,6 +355,11 @@ it('runs the Content acceptance when Content or an owner it composes is affected
   expect(selectsContentAcceptance('app/verticals/content/src/integrations/core-media-owner.ts')).toBe(true);
   expect(selectsContentAcceptance('app/packages/core-runtime/src/generated-reads/asset-current.ts')).toBe(true);
   expect(selectsContentAcceptance('app/verticals/privacy/vertical.manifest.ts')).toBe(true);
+  // The composed case of Content's Storefront Registry call runs against that owner.
+  expect(
+    selectsContentAcceptance('app/verticals/storefront-registry/src/api/current-storefront-application.read.ts'),
+  ).toBe(true);
+  expect(selectsContentAcceptance('app/packages/storefront-registry-contracts/src/index.ts')).toBe(true);
   for (const owner of ['commerce-customer-context', 'communications', 'party-registry', 'symmy-integration']) {
     expect(selectsContentAcceptance(`app/verticals/${owner}/vertical.manifest.ts`)).toBe(true);
   }

@@ -1,8 +1,8 @@
 /*
  * The composed world of D23 Content's acceptance (#1462).
  *
- * Real, each as itself: the built Content server (`.output`) and the built Privacy server, each in its own process; the
- * Shell's production runtime in a process of its own (the Core Media proof's fixture), which authenticates the API key
+ * Real, each as itself: the built Content server (`.output`), the built Privacy server and the built Storefront
+ * Registry server, each in its own process; the Shell's production runtime in a process of its own (the Core Media proof's fixture), which authenticates the API key
  * of the person and of the storefront client, issues every assertion, delegates to Content's own module credential and
  * serves Core Media's routes and current-asset read; PostgreSQL (a clone of the migrated schema, with the deployment
  * roles and RLS); SpiceDB; an S3-compatible object store EMULATOR (MinIO, not a real provider); and Core's Outbox
@@ -12,8 +12,9 @@
  * assertion names the selected company, which Tenant-level operations refuse, so it is not the carrier here.
  *
  * Fixtures, not a claim: the Tenants, Principals, sign-in bindings, module credentials, grants and module states are
- * seeded as an installation would; the Application Composition is sealed from the published deployment documents; and the one
- * Outbox consumer is a reference consumer of this suite. Nothing stands in for another owner's answer.
+ * seeded as an installation would; Storefront registrations are written through the Registry's own database routines,
+ * because it serves no Action route; the Application Composition is sealed from the published deployment documents; and
+ * the one Outbox consumer is a reference consumer of this suite. Nothing stands in for another owner's answer.
  */
 import { randomUUID } from 'node:crypto';
 
@@ -64,7 +65,10 @@ import { c14AppRoot, nativePortList } from './symmy-c14-product-runtime.mts';
 
 const contentModule = 'commerce.content';
 const privacyModule = 'privacy.core';
+const storefrontModule = 'commerce.storefront-registry';
 const STOREFRONT_WORKLOAD = 'commerce.storefront-client';
+/** When the Storefront fixtures were written and from when they apply: long before any run. */
+const STOREFRONT_SINCE = '2026-01-01T00:00:00.000Z';
 /** What the one staff person may do: Content, an API key of their own, reserving a file and one Privacy Action. */
 export const EDITOR_CAPABILITIES = [
   ...CONTENT_CAPABILITIES,
@@ -108,6 +112,12 @@ export type Actor = typeof ActorSchema.Type;
 export const ApplicationSchema = Schema.Literals(['content', 'privacy']);
 export type Application = typeof ApplicationSchema.Type;
 
+export interface StorefrontRevision {
+  readonly allowedChannels: readonly ('B2B' | 'B2C')[];
+  readonly effectiveTo?: string;
+  readonly lifecycle: 'ACTIVE' | 'SUSPENDED';
+}
+
 export interface Exchange {
   readonly body: unknown;
   readonly status: number;
@@ -136,12 +146,15 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     ),
   );
   const objectStoreRelay = yield* cuttableRelay(objectStore.port, objectStore.relayPort);
-  const [contentPort, privacyPort] = yield* nativePortList(2);
-  if (contentPort === undefined || privacyPort === undefined) {
+  const [contentPort, privacyPort, registryPort] = yield* nativePortList(3);
+  if (contentPort === undefined || privacyPort === undefined || registryPort === undefined) {
     return yield* new ContentAcceptanceUnavailable({ reason: 'No loopback ports' });
   }
 
   const contract = yield* publishedContract('content');
+  const registryContract = yield* publishedContract('storefront-registry');
+  // Content reaches the Registry only at the address the composition names, so a case can cut that way.
+  const storefrontRelay = yield* cuttableRelay(registryPort);
   const privacyContracts = yield* Effect.forEach(privacyDeployments, publishedContract, { concurrency: 5 });
   const [privacyContract] = privacyContracts;
   if (privacyContract === undefined) {
@@ -160,13 +173,14 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     runtimeDocument,
   );
   const sealed = yield* makePublishedApplicationCompositionSnapshotFixture({
-    contractInputs: [contract, ...privacyContracts, consumerContract],
+    contractInputs: [contract, registryContract, ...privacyContracts, consumerContract],
     publishedShellRuntime: { document: runtimeDocument, receiverDeployment: shellRuntime.deployment },
     validityMs: Duration.toMillis(Duration.minutes(30)),
   });
   const backends = new Map([
     ['content', `http://127.0.0.1:${contentPort}/`],
     ['privacy', `http://127.0.0.1:${privacyPort}/`],
+    ['storefront-registry', `http://127.0.0.1:${storefrontRelay.port}/`],
   ]);
   const composed = {
     ...sealed.composition,
@@ -214,7 +228,14 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
       values(${tenant},${name},${slug},'active','cs')`;
     yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
       values(${company},${tenant},${companyName},'CZ',${registration},'active')`;
-    for (const moduleKey of [contentModule, privacyModule, referenceConsumerModule, 'core.identity', 'core.media']) {
+    for (const moduleKey of [
+      contentModule,
+      privacyModule,
+      referenceConsumerModule,
+      storefrontModule,
+      'core.identity',
+      'core.media',
+    ]) {
       yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state) values(${tenant},${moduleKey},'active')`;
     }
   }
@@ -377,6 +398,16 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
       SPICEDB_ENDPOINT: spiceConfig.SPICEDB_ENDPOINT,
     },
     port: privacyPort,
+  });
+  yield* startCompiledOwner({
+    contract: registryContract,
+    environment: {
+      ...ownerEnvironment,
+      DATABASE_URL: database.connections.runtime.connectionString,
+      ONTOS_SHELL_GATEWAY_BASE_URL: shellApi,
+      SPICEDB_ENDPOINT: spiceConfig.SPICEDB_ENDPOINT,
+    },
+    port: registryPort,
   });
   const losingContent = yield* answerLosingRelay(contentPort);
   const losingPrivacy = yield* answerLosingRelay(privacyPort);
@@ -595,6 +626,67 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     return company;
   });
 
+  /** Appends the revision of a registration through the Registry's own routine, as its revise Action does. */
+  const storefrontPayload = (input: StorefrontRevision) => ({
+    actionInvocationId: randomUUID(),
+    allowedChannels: input.allowedChannels,
+    effectiveInterval:
+      input.effectiveTo === undefined
+        ? { effectiveFrom: STOREFRONT_SINCE }
+        : { effectiveFrom: STOREFRONT_SINCE, effectiveTo: input.effectiveTo },
+    lifecycle: input.lifecycle,
+    principalId: editor.principalId,
+    reason: 'D23 acceptance fixture',
+    recordedAt: STOREFRONT_SINCE,
+  });
+  /** One routine call under the Tenant it is made for, as the Registry's own transaction states it. */
+  const inRegistryTenant = <Result, Failure, Services>(statement: Effect.Effect<Result, Failure, Services>) =>
+    admin.withTransaction(
+      admin`select set_config('ontos.tenant_id', ${tenantId}, true)`.pipe(Effect.andThen(statement)),
+    );
+  const storefronts = {
+    /** Registers one Storefront of the first Tenant and answers the id of its registration. */
+    register: Effect.fn('ContentAcceptance.registerStorefront')(function* register(
+      storefrontAppId: string,
+      revision: StorefrontRevision,
+    ) {
+      const payload = yield* encodeJson({ ...storefrontPayload(revision), storefrontAppId });
+      const [row] = yield* inRegistryTenant(admin<{ id: string; tag: string }>`select
+        payload->>'storefrontApplicationId' as id, payload->>'_tag' as tag
+        from storefront_registry.register_storefront_application(${tenantId}, ${payload}::jsonb)`);
+      if (row?.tag !== 'created') {
+        return yield* new ContentAcceptanceUnavailable({ reason: `Storefront registration answered ${row?.tag}` });
+      }
+      return row.id;
+    }),
+    revise: Effect.fn('ContentAcceptance.reviseStorefront')(function* revise(
+      registrationId: string,
+      expectedRevision: number,
+      revision: StorefrontRevision,
+    ) {
+      const payload = yield* encodeJson({
+        ...storefrontPayload(revision),
+        expectedRevision,
+        storefrontApplicationRef: {
+          moduleId: storefrontModule,
+          resourceId: registrationId,
+          resourceType: 'commerce.storefront-registry.storefront-application',
+          tenantId,
+        },
+      });
+      const [row] = yield* inRegistryTenant(admin<{ tag: string }>`select payload->>'_tag' as tag
+        from storefront_registry.revise_storefront_application(${tenantId}, ${payload}::jsonb)`);
+      if (row?.tag !== 'revised') {
+        return yield* new ContentAcceptanceUnavailable({ reason: `Storefront revision answered ${row?.tag}` });
+      }
+      return yield* Effect.void;
+    }),
+  };
+  /** Whether the Registry's module is usable by the first Tenant, as an operator sets it. */
+  const setStorefrontModule = (state: 'active' | 'suspended') =>
+    admin`update core.tenant_module_states set state = ${state}
+      where tenant_id = ${tenantId} and module_key = ${storefrontModule}`.pipe(Effect.asVoid);
+
   return {
     addCompany,
     admin,
@@ -618,6 +710,9 @@ const seedWorld = Effect.fn('ContentAcceptance.world')(function* seedWorld() {
     record,
     registerStorefrontClient,
     revokeStorefrontClient,
+    setStorefrontModule,
+    storefrontRelay,
+    storefronts,
     tenantId,
   };
 });

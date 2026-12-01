@@ -15,6 +15,7 @@ const EXECUTED_CASES = [
   { caseId: 'C4-01', name: 'C4-01 ' },
   { caseId: 'C4-02', name: 'C4-02 ' },
   { caseId: 'C4-03', name: 'C4-03 ' },
+  { caseId: 'C4-03 (Storefront targets)', name: 'C4-03s ' },
   { caseId: 'C4-04', name: 'C4-04 ' },
   { caseId: 'C4-05', name: 'C4-05 and 1452-R4 ' },
   { caseId: 'C4-06 (D23 bindings)', name: 'C4-06 ' },
@@ -29,11 +30,6 @@ const EXECUTED_CASES = [
 ] as const;
 
 const NOT_EXECUTED_CASES = [
-  {
-    caseId: 'C4-03 (Storefront targets)',
-    reason: 'The Storefront Registry read admits no Content caller yet; the suite shows the refusal only',
-    status: 'BLOCKED_UPSTREAM',
-  },
   { caseId: 'C4-06 (filtered customer result)', reason: 'D24 #1422', status: 'BLOCKED_UPSTREAM' },
   {
     caseId: 'C4-08 (c), against a real object store provider',
@@ -94,7 +90,7 @@ const BuildSchema = Schema.fromJsonString(
 /** The commit each compiled server of the run was built from, as the build itself recorded it. */
 const builtFrom = Effect.gen(function* readBuilds() {
   const fs = yield* FileSystem.FileSystem;
-  return yield* Effect.forEach(['verticals/content', 'verticals/privacy'], (unit) =>
+  return yield* Effect.forEach(['verticals/content', 'verticals/privacy', 'verticals/storefront-registry'], (unit) =>
     fs.readFileString(`${unit}/.output/ultramodern-build.json`).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(BuildSchema)),
       Effect.map(({ deliveryUnit }) => ({ unit, ...deliveryUnit })),
@@ -122,12 +118,12 @@ const cli = Command.make(
         compiledServers,
         environment: {
           fixtures:
-            'Tenants, Principals, bindings, module credentials, grants and module states are seeded; the Application Composition is sealed from the published deployment documents; the one Outbox consumer is the suite’s reference consumer.',
+            'Tenants, Principals, bindings, module credentials, grants and module states are seeded; Storefront registrations are written through the Storefront Registry’s own database routines, which serves no Action route; the Application Composition is sealed from the published deployment documents; the one Outbox consumer is the suite’s reference consumer.',
           node: yield* Config.String('CONTENT_ACCEPTANCE_NODE_VERSION').pipe(Config.withDefault('unrecorded')),
           objectStore: `S3-compatible EMULATOR, not Cloudflare R2 and no real provider: ${yield* Config.String(
             'ONTOS_CI_MINIO_IMAGE',
           ).pipe(Config.withDefault('unrecorded'))}`,
-          real: 'Built Content and Privacy servers; the Shell’s production runtime, bundled into its test fixture process (not the deployed Shell artifact), issuing every assertion, delegating to Content’s module credential and serving Core Media’s upload, download and current-asset routes; PostgreSQL; SpiceDB; Core’s Outbox worker entry.',
+          real: 'Built Content, Privacy and Storefront Registry servers; the Shell’s production runtime, bundled into its test fixture process (not the deployed Shell artifact), issuing every assertion, delegating to Content’s module credential and serving Core Media’s upload, download and current-asset routes; PostgreSQL; SpiceDB; Core’s Outbox worker entry.',
           requiredRun: 'No case skips: one the run cannot execute fails.',
         },
         generatedAt: DateTime.formatIso(yield* DateTime.now),

@@ -12,13 +12,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Effect, Exit, Layer, Schedule, Schema } from 'effect';
+import { DateTime, Effect, Exit, Layer, Option, Schedule, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
 import { ContentChangesResponseSchema } from '../../packages/content-contracts/src/apis/content-changes.ts';
 import { ContentExternalDomainsResponseSchema } from '../../packages/content-contracts/src/apis/content-external-domains.ts';
+import { PublishedContentResponseSchema } from '../../packages/content-contracts/src/apis/published-content.ts';
+import { PublishedContentSetResponseSchema } from '../../packages/content-contracts/src/apis/published-content-set.ts';
 import { ContentMediaCurrentResponseSchema } from '../../packages/content-contracts/src/apis/content-media-current.ts';
 import type { ContentMediaCurrentResponse } from '../../packages/content-contracts/src/apis/content-media-current.ts';
 import { ContentRevisionPreviewResponseSchema } from '../../packages/content-contracts/src/apis/content-revision-preview.ts';
@@ -332,6 +334,186 @@ const announcesEachChange = Effect.fnUntraced(function* announcesEachChange(j: E
 const statuses = (exchanges: readonly { readonly status: number }[]) =>
   exchanges.map(({ status }) => status).toSorted((left, right) => left - right);
 
+const STOREFRONT_USE = 'c403s-banner';
+const SET_READ = 'published-content-set';
+const CHANGES_READ = 'content-changes';
+const STOREFRONT_APP = 'd23-shop-cz';
+const UNKNOWN_APP = 'd23-shop-unknown';
+const OPEN_B2C = { allowedChannels: ['B2C'], lifecycle: 'ACTIVE' } as const;
+const storefrontUse = { useKey: STOREFRONT_USE };
+const storefrontContext = (channel: 'B2B' | 'B2C' = 'B2C', storefrontAppId = STOREFRONT_APP) => ({
+  channel,
+  storefrontAppId,
+});
+const storefrontTarget = (channel: 'B2B' | 'B2C' = 'B2C', storefrontAppId = STOREFRONT_APP) =>
+  ({ channel, kind: 'STOREFRONT', storefrontAppId }) as const;
+type StorefrontContext = ReturnType<typeof storefrontContext>;
+type StorefrontTarget = ReturnType<typeof storefrontTarget>;
+
+/** What a person is answered for the case's use in one context. */
+const askStorefront = Effect.fnUntraced(function* askStorefront(
+  context: StorefrontContext = storefrontContext(),
+  actor: 'editor' | 'outsider' | 'storefront' = 'editor',
+) {
+  const j = yield* journeys;
+  return yield* j.askPublished({ context, language: 'cs', use: storefrontUse }, actor);
+});
+const storefrontAnswer = (context = storefrontContext()) =>
+  askStorefront(context).pipe(Effect.flatMap((response) => accepted(PublishedContentResponseSchema, response)));
+
+/** A selection change for one Storefront target, as the person. */
+const chooseFor = Effect.fnUntraced(function* chooseFor(
+  choice: { readonly choice: 'NONE' | 'UNSET' } | { readonly choice: 'VARIANT'; readonly variantId: string },
+  expectedVersion: number,
+  target: StorefrontTarget = storefrontTarget(),
+  actor: 'editor' | 'outsider' = 'editor',
+) {
+  const j = yield* journeys;
+  return yield* j.action(actor, CHANGE_SELECTION, {
+    ...choice,
+    expectedVersion,
+    language: 'cs',
+    target,
+    use: storefrontUse,
+  });
+});
+
+const refusedWith = (exchange: { readonly body: unknown; readonly status: number; readonly text: string }) => ({
+  code: Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Struct({ code: Schema.String }))(exchange.body))?.code,
+  status: exchange.status,
+});
+
+/** Staff determine a Storefront's own text, and the published reads, the set and the change feed show exactly it. */
+const storefrontSelectionSetAndReadBack = Effect.gen(function* setAndReadBack() {
+  const j = yield* journeys;
+  const registrationId = yield* j.world.storefronts.register(STOREFRONT_APP, OPEN_B2C);
+  const common = yield* j.publishedVariant('PAGE', textPage('Banner', 'Společný text.'));
+  const own = yield* j.newVariant('PAGE', { contentId: common.contentId, scope: storefrontTarget() });
+  const ownRevision = yield* j.save(own, textPage('Banner obchodu', 'Jen pro tento obchod.'));
+  yield* j.publish(own, ownRevision);
+  yield* j.select(common, { useKey: STOREFRONT_USE });
+
+  // The Tenant's determination never answers a Storefront that has none of its own.
+  expect((yield* storefrontAnswer()).outcome).toBe('NO_SELECTION');
+  const chosen = yield* chooseFor({ choice: 'VARIANT', variantId: own.variantId }, 0);
+  expect(chosen.status, chosen.text).toBe(200);
+  const published = {
+    matchedTarget: storefrontTarget(),
+    outcome: 'PUBLISHED',
+    revisionRef: { resourceId: ownRevision },
+    title: 'Banner obchodu',
+    variantRef: j.variantRef(own.variantId),
+  };
+  expect(yield* storefrontAnswer()).toMatchObject(published);
+  // The management list reads the determination back, and the Tenant context keeps the common text.
+  const listed = yield* j.read('editor', 'content-selection-list', { target: storefrontTarget() });
+  expect(listed.status, listed.text).toBe(200);
+  expect(listed.body).toMatchObject({
+    selections: [{ choice: 'VARIANT', target: storefrontTarget(), useKey: STOREFRONT_USE, variantId: own.variantId }],
+  });
+  expect(yield* j.shownText(STOREFRONT_USE)).toMatchObject({ variantRef: j.variantRef(common.variantId) });
+
+  const set = yield* accepted(
+    PublishedContentSetResponseSchema,
+    yield* j.read('editor', SET_READ, { context: storefrontContext() }),
+  );
+  expect(set.entries).toMatchObject([{ outcome: 'PUBLISHED', variantId: own.variantId }]);
+  // The owner states no end of this registration, so the proof of the set states none.
+  expect(set.completeness).toBeDefined();
+  expect(set.completeness).not.toHaveProperty('nextApplicabilityBoundary');
+  const changes = yield* accepted(
+    ContentChangesResponseSchema,
+    yield* j.read('editor', CHANGES_READ, { after: 0, context: storefrontContext(), limit: 500 }),
+  );
+  expect(changes.changes).toContainEqual(
+    expect.objectContaining({ kind: 'SELECTION_CHANGED', target: storefrontTarget() }),
+  );
+  return { common, own, published, registrationId };
+});
+type StorefrontWorld = Effect.Success<typeof storefrontSelectionSetAndReadBack>;
+
+/** A wrong channel, an unknown Storefront, another Tenant, the storefront client and a refused requester. */
+const storefrontRefusals = Effect.fnUntraced(function* storefrontRefusals({ own }: StorefrontWorld) {
+  const j = yield* journeys;
+  const notEligible = { code: 'storefront_not_eligible', status: 422 };
+  const selected = { choice: 'VARIANT', variantId: own.variantId } as const;
+  for (const [channel, storefrontAppId] of [
+    ['B2B', STOREFRONT_APP],
+    ['B2C', UNKNOWN_APP],
+  ] as const) {
+    const target = storefrontTarget(channel, storefrontAppId);
+    expect(refusedWith(yield* chooseFor({ choice: 'NONE' }, 0, target))).toEqual(notEligible);
+    const context = storefrontContext(channel, storefrontAppId);
+    expect((yield* storefrontAnswer(context)).outcome).toBe('NOT_FOUND');
+    expect((yield* j.read('editor', SET_READ, { context })).status).toBe(404);
+    expect((yield* j.read('editor', CHANGES_READ, { after: 0, context })).status).toBe(404);
+  }
+  // Another Tenant has no such Storefront: its person learns nothing of this one and can determine nothing for it.
+  const foreign = yield* accepted(PublishedContentResponseSchema, yield* askStorefront(storefrontContext(), OUTSIDER));
+  expect(foreign.outcome).toBe('NOT_FOUND');
+  expect(refusedWith(yield* chooseFor({ choice: 'NONE' }, 0, storefrontTarget(), OUTSIDER))).toEqual(notEligible);
+  expect(refusedWith(yield* chooseFor(selected, 0, storefrontTarget(), OUTSIDER)).status).toBe(404);
+
+  // The storefront client stays held to the Tenant context although its owner holds this Storefront Current.
+  const context = storefrontContext();
+  expect((yield* askStorefront(context, 'storefront')).status).toBe(403);
+  expect((yield* j.read('storefront', SET_READ, { context })).status).toBe(403);
+  expect((yield* j.read('storefront', CHANGES_READ, { after: 0, context })).status).toBe(403);
+
+  // The owner refuses the requester while its module is not usable by the Tenant: neither an answer nor an absence.
+  const refused = yield* j.world
+    .setStorefrontModule('suspended')
+    .pipe(
+      Effect.andThen(Effect.all([askStorefront(), chooseFor({ choice: 'NONE' }, 1)], { concurrency: 1 })),
+      Effect.ensuring(j.world.setStorefrontModule('active').pipe(Effect.orDie)),
+    );
+  expect(refused.map(({ status }) => status)).toEqual([403, 403]);
+  expect(refusedWith(refused[1]).code).toBe('content_context_forbidden');
+});
+
+/** The owner's stated end bounds the proof; an owner that cannot be reached is not an empty one; an end refuses. */
+const storefrontBoundaryOutageAndEnd = Effect.fnUntraced(function* boundaryOutageAndEnd({
+  own,
+  published,
+  registrationId,
+}: StorefrontWorld) {
+  const j = yield* journeys;
+  const { storefrontRelay, storefronts } = j.world;
+  const context = storefrontContext();
+  const askSet = j.read('editor', SET_READ, { context });
+  const boundary = '2999-01-01T00:00:00.000Z';
+  yield* storefronts.revise(registrationId, 1, { ...OPEN_B2C, effectiveTo: boundary });
+  const bounded = yield* accepted(PublishedContentSetResponseSchema, yield* askSet);
+  expect(bounded.completeness?.nextApplicabilityBoundary).toEqual(DateTime.makeUnsafe(boundary));
+
+  const selected = { choice: 'VARIANT', variantId: own.variantId } as const;
+  const down = yield* storefrontRelay.cut.pipe(
+    Effect.andThen(
+      Effect.all(
+        [
+          askStorefront(),
+          askSet,
+          chooseFor({ choice: 'NONE' }, 1),
+          j.askPublished({ context: {}, language: 'cs', use: storefrontUse }, 'editor'),
+        ],
+        { concurrency: 1 },
+      ),
+    ),
+    Effect.ensuring(storefrontRelay.restore),
+  );
+  expect(down.map(({ status }) => status)).toEqual([503, 503, 503, 200]);
+  expect(refusedWith(down[2]).code).toBe('storefront_context_unavailable');
+  expect(yield* storefrontAnswer()).toMatchObject(published);
+
+  yield* storefronts.revise(registrationId, 2, { allowedChannels: ['B2C'], lifecycle: 'SUSPENDED' });
+  expect((yield* storefrontAnswer()).outcome).toBe('NOT_FOUND');
+  expect((yield* askSet).status).toBe(404);
+  expect(refusedWith(yield* chooseFor(selected, 1))).toEqual({ code: 'storefront_not_eligible', status: 422 });
+  // A determination of a Storefront that is no longer Current can still be removed.
+  const removed = yield* chooseFor({ choice: 'UNSET' }, 1);
+  expect(removed.status, removed.text).toBe(200);
+});
+
 /** Starts the case's request and response artifact. */
 const openCase = (name: string) =>
   Effect.gen(function* openAcceptanceCase() {
@@ -596,18 +778,18 @@ it.layer(world, { excludeTestServices: true, timeout: 600_000 })('D23 Content co
         expect((yield* j.askPublished({ context: { channel: 'B2B' }, language: 'cs', use: { useKey } })).status).toBe(
           403,
         );
-        // A Storefront target needs the Storefront Registry, which admits no Content caller: blocked, not proven.
-        const storefrontTarget = { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: randomUUID() };
-        const blocked = yield* j.action('editor', CHANGE_SELECTION, {
-          choice: 'VARIANT',
-          expectedVersion: 0,
-          language: 'cs',
-          target: storefrontTarget,
-          use: { useKey },
-          variantId: czech.variantId,
-        });
-        expect(blocked.status, blocked.text).toBe(503);
-        expect(blocked.body).toMatchObject({ code: 'storefront_context_unavailable' });
+      }).pipe(Effect.scoped),
+    CASE_TIMEOUT,
+  );
+
+  suite.effect(
+    'C4-03s determines per Storefront only what its owner confirms now, and reads exactly that back',
+    () =>
+      Effect.gen(function* perStorefront() {
+        yield* openCase('C4-03s');
+        const shop = yield* storefrontSelectionSetAndReadBack;
+        yield* storefrontRefusals(shop);
+        yield* storefrontBoundaryOutageAndEnd(shop);
       }).pipe(Effect.scoped),
     CASE_TIMEOUT,
   );

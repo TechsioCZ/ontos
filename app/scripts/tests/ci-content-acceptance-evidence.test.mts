@@ -12,6 +12,7 @@ const CASES = [
   'C4-01 ',
   'C4-02 ',
   'C4-03 ',
+  'C4-03s ',
   'C4-04 ',
   'C4-05 and 1452-R4 ',
   'C4-06 ',
@@ -62,6 +63,11 @@ it('passes only when every executed case of the matrix ran and passed', () => {
     expect.arrayContaining(['C4-08 (c), against a real object store provider', 'C4-08 (d)']),
   );
   expect(evidence.cases).toContainEqual(expect.objectContaining({ caseId: 'C4-08 (b)', status: 'PASS' }));
+  // Per-Storefront selection is executed, not listed as waiting for its owner.
+  expect(evidence.cases).toContainEqual(
+    expect.objectContaining({ caseId: 'C4-03 (Storefront targets)', status: 'PASS' }),
+  );
+  expect(unexecuted.map(({ caseId }) => caseId)).not.toContain('C4-03 (Storefront targets)');
   expect(unexecuted.every(({ status }) => status === 'BLOCKED_UPSTREAM' || status === 'NOT_RUN')).toBe(true);
 });
 

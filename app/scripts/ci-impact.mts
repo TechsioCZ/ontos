@@ -406,8 +406,11 @@ export const planCiChecks = (input: {
           SHELL_DIRECTORY,
           'packages/content-contracts',
           'packages/core-runtime',
+          'packages/storefront-registry-contracts',
           'verticals/content',
           'verticals/privacy',
+          // The suite runs Content's call to its built server.
+          'verticals/storefront-registry',
           // Their published deployment documents are part of the composition the suite seals.
           'verticals/commerce-customer-context',
           'verticals/communications',
