@@ -50,6 +50,8 @@ import type {
   SymmyProductFieldName,
   SymmyRegionFieldName,
   SymmyClientIdempotencyKeySchema,
+  symmyAlreadyCommittedProblem,
+  symmyCommitUnresolvedProblem,
   symmyFixtureIntentConflictProblem,
   symmyFixtureJobNotFoundProblem,
   SymmyFixtureItemResultsSchema,
@@ -231,6 +233,11 @@ type FixtureJobState =
   | { readonly items: readonly SymmyItemOutcome[]; readonly phase: 'blocked' }
   | { readonly items: FixtureItems; readonly phase: 'completed' }
   | { readonly items: FixtureItems; readonly phase: 'indeterminate' };
+type SymmyWriteProblem =
+  | SymmyIngressProblem
+  | typeof symmyAlreadyCommittedProblem
+  | typeof symmyCommitUnresolvedProblem
+  | typeof symmyFixtureIntentConflictProblem;
 type FixtureDispatch<Request extends SymmyIngressRequest, Result, Problem = SymmyIngressProblem> = (
   input: FixtureInput<Request>,
 ) => Effect.Effect<Result, Problem>;
@@ -239,7 +246,7 @@ export interface SymmyIngressDispatch {
   readonly apply: FixtureDispatch<
     FixtureApply,
     FixtureItems,
-    SymmyIngressProblem | typeof symmyIdempotencyRequiredProblem | typeof symmyFixtureIntentConflictProblem
+    SymmyWriteProblem | typeof symmyIdempotencyRequiredProblem
   >;
   readonly poll: FixtureDispatch<
     FixturePoll,
@@ -257,7 +264,7 @@ export interface SymmyIngressDispatch {
   readonly submit: FixtureDispatch<
     FixtureSubmit,
     typeof SymmyFixtureJobIdSchema.Type,
-    SymmyIngressProblem | typeof symmyFixtureIntentConflictProblem | Schema.SchemaError
+    SymmyWriteProblem | Schema.SchemaError
   >;
 }
 

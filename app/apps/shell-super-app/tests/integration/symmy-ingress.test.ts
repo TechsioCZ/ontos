@@ -1545,6 +1545,93 @@ it.effect('admits the public customers through the governed route without a plan
   }),
 );
 
+it.effect('answers an unresolved or already committed write without a retry claim or an owner invocation', () =>
+  Effect.gen(function* writeRecoveryOutcomes() {
+    const invocationId = '99999999-9999-4999-8999-999999999999';
+    // With nothing queued, the reply is lost after the owner received the command.
+    const admissionReplies: Response[] = [];
+    const paths: string[] = [];
+    const ownerFetch: typeof fetch = async (input, init) => {
+      const path = new URL(new Request(input, init).url).pathname;
+      paths.push(path);
+      return path.endsWith('/reads/symmy-route-context')
+        ? Response.json({
+            ...internalRoute,
+            allowedOwnerOperations: [internalProductInput.plan.items[0].effects[0].operation],
+          })
+        : (admissionReplies.shift() ?? (await Promise.reject(new TypeError('reply lost'))));
+    };
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          acquireOwnerAssertion: () =>
+            Effect.succeed({
+              apiBaseUrl,
+              assertion: Redacted.make('fresh-scoped-job-assertion'),
+              compositionRevision: revision,
+            }),
+          dispatch: makeSymmyGovernedDispatch(Effect.succeed('internal-request-correlation')),
+          ownerFetch,
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const post = Effect.fnUntraced(function* postCustomers() {
+      paths.length = 0;
+      const response = yield* Effect.promise(() =>
+        server.request(SYMMY_ROUTES.customersBatch.path, {
+          ...customersJson(),
+          headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey },
+          method: 'POST',
+        }),
+      );
+      return { body: yield* Effect.promise(() => response.text()), status: response.status };
+    });
+    const oneAdmission = [
+      `${releasePath}/reads/symmy-route-context`,
+      `${releasePath}/symmy-integration/actions/admit-symmy-job`,
+    ];
+
+    // The reply is lost before any public job id exists.
+    const lost = yield* post();
+    expect(lost.status).toBe(503);
+    expect(JSON.parse(lost.body)).toMatchObject({
+      resolution: 'RESOLVE_COMMIT',
+      retryCommand: false,
+      type: 'https://ontos.dev/problems/symmy-commit-unresolved',
+    });
+    expect(JSON.parse(lost.body)).not.toHaveProperty('retryable');
+    expect(paths).toEqual(oneAdmission);
+
+    admissionReplies.push(
+      Response.json(
+        {
+          _tag: 'AdmitSymmyJobActionAlreadyCommittedProblem',
+          code: 'action_already_committed',
+          detail: 'This Action is already committed. Refresh governed reads.',
+          invocationId,
+          resolution: 'REFRESH_GOVERNED_READS',
+          retryCommand: false,
+          status: 409,
+          title: 'Action already committed',
+          type: 'https://ontos.dev/problems/action-already-committed',
+        },
+        { headers: { 'content-type': 'application/problem+json' }, status: 409 },
+      ),
+    );
+    const committed = yield* post();
+    expect(committed.status).toBe(409);
+    expect(JSON.parse(committed.body)).toMatchObject({
+      resolution: 'REFRESH_GOVERNED_READS',
+      retryCommand: false,
+      type: 'https://ontos.dev/problems/symmy-already-committed',
+    });
+    expect(committed.body).not.toContain(invocationId);
+    expect(committed.body).not.toContain('invocationId');
+    expect(paths).toEqual(oneAdmission);
+  }),
+);
+
 it.effect('derives async scope from the governed route and obtains a fresh scoped admission assertion', () =>
   Effect.gen(function* governedBusinessAdmission() {
     const scopes: { readonly audience: string; readonly legalEntityId?: string }[] = [];

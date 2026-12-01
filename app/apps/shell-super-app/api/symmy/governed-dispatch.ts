@@ -1,6 +1,7 @@
 import { readSymmyMembershipCustomerFacts } from './membership-customer-facts.ts';
 import { SYMMY_FIXTURE_ROUTES } from '@app/shared-contracts/symmy';
 import { GatewayAuthenticationRequiredProblemSchema, GatewayForbiddenProblemSchema } from '@app/shared-contracts';
+import { AdmitSymmyJobPayloadSchema } from '@app/symmy-integration/api/admit-symmy-job-action';
 import { executeAdmitSymmyJobWithAuthorization } from '@app/symmy-integration/api/admit-symmy-job-action/client';
 import { SYMMY_PRODUCT_PLAN_LIMIT_REASON } from '@app/symmy-integration/symmy-internal-contracts';
 import { executeAdmitSymmySyncWithAuthorization } from '@app/symmy-integration/api/admit-symmy-sync-action/client';
@@ -10,9 +11,12 @@ import { executeSymmyRouteContextWithAuthorization } from '@app/symmy-integratio
 import { Array as EffectArray, Config, Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
+import { unresolvedAdmissionOnDefect } from './http-error-seam.ts';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
 
 import {
+  symmyAlreadyCommittedProblem,
+  symmyCommitUnresolvedProblem,
   symmyFixtureIntentConflictProblem,
   SymmyFixtureJobIdSchema,
   symmyFixtureJobNotFoundProblem,
@@ -122,6 +126,52 @@ const verifySelectedSource = (
 const resolveRelayBase = (path: string) => resolveSymmyOwnerReleaseBase(path, symmyAudience);
 
 const priceGroupModule = 'pricing.price-group-catalog';
+/*
+ * Admission outcomes. A write may be sent again only after an owner answer that says it did not commit. Every
+ * other failure of a sent admission (commit uncertain, an owner failure, a lost, undeclared or unreadable
+ * response) leaves the original request unresolved, so the fallback of both matches is the non-retryable one.
+ */
+const syncAdmissionProblem = ({ _tag }: Effect.Error<ReturnType<typeof executeAdmitSymmySyncWithAuthorization>>) =>
+  Match.value(_tag).pipe(
+    Match.when('AdmitSymmySyncActionAuthenticationProblem', () => authenticationRequired),
+    Match.whenOr('AdmitSymmySyncActionForbiddenProblem', 'AdmitSymmySyncActionIneligibleProblem', () => forbidden),
+    Match.when('AdmitSymmySyncActionConflictProblem', () => symmyFixtureIntentConflictProblem),
+    Match.when('AdmitSymmySyncActionInvalidProblem', () => symmyInvalidProblem),
+    Match.when('AdmitSymmySyncActionAlreadyCommittedProblem', () => symmyAlreadyCommittedProblem),
+    Match.whenOr(
+      'AdmitSymmySyncActionNotFoundProblem',
+      'AdmitSymmySyncActionPreconditionProblem',
+      'AdmitSymmySyncActionUnavailableProblem',
+      () => symmyUnavailableProblem,
+    ),
+    Match.orElse(() => symmyCommitUnresolvedProblem),
+  );
+const jobAdmissionProblem = ({ _tag }: Effect.Error<ReturnType<typeof executeAdmitSymmyJobWithAuthorization>>) =>
+  Match.value(_tag).pipe(
+    Match.when('AdmitSymmyJobActionAuthenticationProblem', () => authenticationRequired),
+    Match.whenOr(
+      'AdmitSymmyJobActionForbiddenProblem',
+      'AdmitSymmyJobActionIneligibleProblem',
+      'AdmitSymmyJobRouteDeniedProblem',
+      () => forbidden,
+    ),
+    Match.when('AdmitSymmyJobIntentConflictProblem', () => symmyFixtureIntentConflictProblem),
+    Match.when('AdmitSymmyJobPlanLimitProblem', () => ({
+      ...symmyInvalidProblem,
+      detail: SYMMY_PRODUCT_PLAN_LIMIT_REASON,
+    })),
+    Match.when('AdmitSymmyJobActionAlreadyCommittedProblem', () => symmyAlreadyCommittedProblem),
+    Match.whenOr(
+      'AdmitSymmyJobActionConflictProblem',
+      'AdmitSymmyJobActionInvalidProblem',
+      'AdmitSymmyJobActionNotFoundProblem',
+      'AdmitSymmyJobActionPreconditionProblem',
+      'AdmitSymmyJobActionUnavailableProblem',
+      'AdmitSymmyJobPersistenceUnavailableProblem',
+      () => symmyUnavailableProblem,
+    ),
+    Match.orElse(() => symmyCommitUnresolvedProblem),
+  );
 const requireReadOperation = (
   route: typeof SymmyRouteContextResponseSchema.Type,
   moduleId: string,
@@ -334,17 +384,7 @@ export const makeSymmyGovernedDispatch = (
         compositionRevision: admission.compositionRevision,
         idempotencyKey: yield* newRequestIdentifier,
       },
-    ).pipe(
-      Effect.mapError((error) =>
-        Match.value(error._tag).pipe(
-          Match.when('AdmitSymmySyncActionAuthenticationProblem', () => authenticationRequired),
-          Match.when('AdmitSymmySyncActionForbiddenProblem', () => forbidden),
-          Match.when('AdmitSymmySyncActionConflictProblem', () => symmyFixtureIntentConflictProblem),
-          Match.when('AdmitSymmySyncActionInvalidProblem', () => symmyInvalidProblem),
-          Match.orElse(() => symmyUnavailableProblem),
-        ),
-      ),
-    );
+    ).pipe(Effect.mapError(syncAdmissionProblem), unresolvedAdmissionOnDefect);
     return response.items;
   }),
   poll: Effect.fn('SymmyGovernedDispatch.poll')(function* poll({
@@ -509,27 +549,18 @@ export const makeSymmyGovernedDispatch = (
     const selectedCode = selected === undefined ? Option.none<string>() : selected.selectedCode;
     const payload =
       'code' in request ? { ...basePayload, code: Option.getOrElse(selectedCode, () => request.code) } : basePayload;
+    // The client encodes before it sends, so a payload it cannot encode is refused here, while nothing is sent.
+    yield* Schema.encodeUnknownEffect(AdmitSymmyJobPayloadSchema)(payload).pipe(
+      Effect.catchTag('SchemaError', unavailable),
+    );
     const { jobId } = yield* executeAdmitSymmyJobWithAuthorization(
       payload,
       `Bearer ${Redacted.value(scopedAdmission.assertion)}`,
       requestIdentifier,
       { baseUrl, compositionRevision: admission.compositionRevision, idempotencyKey: transportKey },
-    ).pipe(
-      Effect.mapError((error) =>
-        Match.value(error._tag).pipe(
-          Match.when('AdmitSymmyJobActionAuthenticationProblem', () => authenticationRequired),
-          Match.whenOr('AdmitSymmyJobActionForbiddenProblem', 'AdmitSymmyJobRouteDeniedProblem', () => forbidden),
-          Match.when('AdmitSymmyJobIntentConflictProblem', () => symmyFixtureIntentConflictProblem),
-          Match.when('AdmitSymmyJobPlanLimitProblem', () => ({
-            ...symmyInvalidProblem,
-            detail: SYMMY_PRODUCT_PLAN_LIMIT_REASON,
-          })),
-          Match.orElse(() => symmyUnavailableProblem),
-        ),
-      ),
-    );
+    ).pipe(Effect.mapError(jobAdmissionProblem), unresolvedAdmissionOnDefect);
     return yield* Schema.decodeUnknownEffect(SymmyFixtureJobIdSchema)(jobId).pipe(
-      Effect.catchTag('SchemaError', unavailable),
+      Effect.catchTag('SchemaError', () => Effect.fail(symmyCommitUnresolvedProblem)),
     );
   }),
 });
