@@ -141,6 +141,11 @@ const checkHumanCandidates = (
     expect(matching).toHaveLength(50);
     expect(matching).toEqual(matching.toSorted());
     expect(ids(yield* candidates.search('', named))).not.toEqual(matching);
+    // The tenant, kind and status filters stay: these ids sort before the seeded ones.
+    expect(matching).toContain(humanId);
+    for (const excluded of [foreignId, inactiveId, serviceId]) {
+      expect(matching).not.toContain(excluded);
+    }
     expect(yield* candidates.find(serviceId)).toBeUndefined();
     expect(yield* candidates.find(inactiveId)).toBeUndefined();
     expect(yield* candidates.find(foreignId)).toBeUndefined();
