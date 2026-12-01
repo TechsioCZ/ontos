@@ -205,11 +205,15 @@ const answersAsCoreMediaStands = Effect.fnUntraced(function* answersAsCoreMediaS
 });
 
 /** The company narrowing, the two outages and who else may not ask. */
-const narrowsAndFailsApart = Effect.fnUntraced(function* narrowsAndFailsApart({ page }: MediaPageWorld) {
+const narrowsAndFailsApart = Effect.fnUntraced(function* narrowsAndFailsApart({ manual, page, photo }: MediaPageWorld) {
   const j = yield* journeys;
-  const { addCompany, gatewayRelay, legalEntityId, objectStoreRelay } = j.world;
+  const { addCompany, admin, gatewayRelay, legalEntityId, objectStoreRelay, tenantId } = j.world;
   const usual = mediaStated('AVAILABLE', 'AVAILABLE', 'ABSENT');
 
+  // An upload through this session records no company, so the fixture gives both files one, as Core's own tests do.
+  yield* admin`update core.media_assets set legal_entity_id = ${legalEntityId}
+    where tenant_id = ${tenantId} and media_asset_id in (${photo.ref.resourceId}, ${manual.ref.resourceId})`;
+  expect(yield* mediaStates(page)).toEqual(usual);
   // The company the person selects narrows the answer: another company's asset is as absent as no asset.
   expect(yield* mediaStates(page, legalEntityId)).toEqual(usual);
   const otherCompany = yield* addCompany([CURRENT_RIGHT, 'commerce.content.media.read']);
