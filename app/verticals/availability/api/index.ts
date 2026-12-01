@@ -1,4 +1,5 @@
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 
@@ -29,7 +30,7 @@ const operationAttributes = (operationContext: OperationContext) => {
 
 /** The native assembly installs handlers; the owner composes actual logging and span services here. */
 const runtimeObservabilityLive = GovernedReadLayer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   GovernedReadLayer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),
 );
