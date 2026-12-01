@@ -591,7 +591,29 @@ it.live(
             const problems = records.flatMap((record) =>
               Option.toArray(Schema.decodeUnknownOption(nativeReadProblem)(record)),
             );
-            yield* Effect.logError({ appId, nativeReadProblems: problems.slice(-6) });
+            yield* Effect.logError({
+              appId,
+              nativeReadProblems: problems.slice(-6).map(({ method, path, problem, status }) => ({
+                method,
+                path,
+                problemCode: problem.code,
+                problemTag: problem._tag,
+                problemType: problem.type,
+                status,
+              })),
+            });
+            if (appId === 'privacy') {
+              const diagnostic = yield* owner.receiver.diagnostic;
+              const privacyStages = [
+                'services-entered',
+                'configuration-unavailable',
+                'repositories-unavailable',
+                'services-ready',
+                'evaluation-entered',
+                'eligibility-unavailable',
+              ].filter((stage) => diagnostic.includes(stage));
+              yield* Effect.logError({ privacyStages });
+            }
           }
         }
         expect(response.status).toBe(200);
