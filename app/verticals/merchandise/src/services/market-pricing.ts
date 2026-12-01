@@ -79,6 +79,9 @@ export const searchVariantOffer = (
   if (variant.minimumQuantity !== undefined) {
     offer = { ...offer, minimumQuantity: variant.minimumQuantity };
   }
+  if (variant.orderQuantityMode !== undefined) {
+    offer = { ...offer, orderQuantityMode: variant.orderQuantityMode };
+  }
   if (variant.packageQuantity !== undefined) {
     offer = { ...offer, packageQuantity: variant.packageQuantity };
   }

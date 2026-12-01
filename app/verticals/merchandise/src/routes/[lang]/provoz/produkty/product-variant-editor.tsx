@@ -394,7 +394,7 @@ const VariantTierRows = ({
 /** The detail editor of one variant; it renders inside the `Item` of the variant's row in the tab's form. */
 export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
   const { t } = useModernI18n();
-  const { disabled, idPrefix } = props;
+  const { disabled, draft, idPrefix } = props;
   return (
     <div className="flex flex-col gap-200 p-200">
       <ParameterRows {...props} />
@@ -409,7 +409,11 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
         </div>
         <variantsFields.rows.minimumQuantityText
           disabled={disabled}
-          helpText="Zároveň násobek, po kterém se varianta objednává. Prázdné = 1."
+          helpText={t(
+            draft.minimumIsStep === true
+              ? 'merchandise.quantity.minimumMultipleHelp'
+              : 'merchandise.quantity.legacyMinimumHelp',
+          )}
           id={`${idPrefix}-minimum`}
           inputMode="decimal"
           label={t('merchandise.ui.minimumOrderQuantity')}

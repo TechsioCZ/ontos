@@ -18,7 +18,12 @@ import {
   matchesProductVariantSearch,
   normalizeCatalogSearchTerm,
 } from "@/lib/product-variant-search";
-import { getMaximumOrderQuantity, normalizeOrderQuantity } from "@/features/cart/cart-state";
+import {
+  getMaximumOrderQuantity,
+  getPackageQuantityConstraints,
+  getPackagePurchaseQuantity,
+  normalizeOrderQuantity,
+} from "@/features/cart/cart-state";
 import type { CatalogPurchaseProduct, CatalogPurchaseVariant } from "@/ontos/catalog-types";
 import {
   compareVariants,
@@ -90,43 +95,48 @@ interface VariantOrderControlProps {
   variant: CatalogPurchaseVariant;
 }
 
-/** Typed quantity in either decimal separator (Czech comma or dot); empty or malformed is NaN. */
-const parseQuantity = (text: string) => {
-  const value = text.replace(/[\s\u00a0\u202f]/gu, "").replace(",", ".");
-  return /^\d*\.?\d+$|^\d+\.$/u.test(value) ? Number(value) : Number.NaN;
-};
-
-/**
- * One row's quantity editor and buy button. Native elements styled by the `sf-variant-table` classes
- * (globals.css applies the kit's numeric input and button utilities once): every row is server-rendered,
- * so the kit's per-element utility strings would make each row about six times larger.
- */
+/** A variant's quantity editor and purchase action, composed from UI-kit controls. */
 function VariantOrderControl({ mode, onAdd, product, variant }: VariantOrderControlProps) {
   const cs = useDictionary();
   const money = useMoney();
-  const id = useId();
+  const inputId = useId();
   const isPackage = mode === "package";
-  const packageQuantity = variant.packageQuantity ?? variant.minimumQuantity;
+  const sourcePackageQuantity = variant.packageQuantity ?? variant.minimumQuantity;
+  const packageQuantity = getPackagePurchaseQuantity(
+    getVariantCartItem(product, variant),
+    sourcePackageQuantity,
+  );
+  const isAdjustedPackage = isPackage && packageQuantity !== sourcePackageQuantity;
+  const countsPackages = isPackage && !isAdjustedPackage;
   const maximumOrderQuantity = getMaximumOrderQuantity(getVariantCartItem(product, variant));
-  // Whole packages, counted without binary-fraction drift (1,5 m packages: 4,5 m is 3 packages).
-  const packages = (quantity: number) => Number((quantity / packageQuantity).toFixed(6));
-  const maximum = isPackage ? Math.floor(packages(maximumOrderQuantity)) : maximumOrderQuantity;
-  const minimum = isPackage
-    ? Math.max(1, Math.ceil(packages(variant.minimumQuantity)))
-    : variant.minimumQuantity;
-  const step = isPackage ? 1 : (variant.quantityStep ?? variant.minimumQuantity);
-  const [draft, setDraft] = useState(String(minimum));
+  const packageConstraints = getPackageQuantityConstraints(
+    getVariantCartItem(product, variant),
+    packageQuantity,
+  );
+  const maximum = isAdjustedPackage
+    ? Math.round(packageConstraints.max * packageQuantity * 1_000_000) / 1_000_000
+    : isPackage
+      ? packageConstraints.max
+      : maximumOrderQuantity;
+  const minimum = isAdjustedPackage
+    ? Math.round(packageConstraints.min * packageQuantity * 1_000_000) / 1_000_000
+    : isPackage
+      ? packageConstraints.min
+      : variant.minimumQuantity;
+  const step = isPackage
+    ? packageConstraints.step * (isAdjustedPackage ? packageQuantity : 1)
+    : (variant.quantityStep ?? variant.minimumQuantity);
+  const [selectedQuantity, setSelectedQuantity] = useState(minimum);
   const [showError, setShowError] = useState(false);
-  const selectedQuantity = parseQuantity(draft);
-  const quantityToAdd = isPackage
-    ? Number((Math.max(selectedQuantity, 1) * packageQuantity).toFixed(6))
+  const quantityToAdd = countsPackages
+    ? Math.round(Math.max(selectedQuantity, 1) * packageQuantity * 1_000_000) / 1_000_000
     : selectedQuantity;
   const label = formatVariantLabel(variant);
   const validQuantity =
     Number.isFinite(selectedQuantity) &&
     selectedQuantity >= minimum &&
     selectedQuantity <= maximum &&
-    (!isPackage || Number.isInteger(selectedQuantity)) &&
+    (!countsPackages || Number.isInteger(selectedQuantity)) &&
     normalizeOrderQuantity(getVariantCartItem(product, variant), quantityToAdd) === quantityToAdd;
   const disabled =
     maximum <= 0 ||
@@ -136,7 +146,7 @@ function VariantOrderControl({ mode, onAdd, product, variant }: VariantOrderCont
     !!variant.availabilityUnknown;
   const error =
     showError && !validQuantity
-      ? isPackage
+      ? countsPackages
         ? cs.product.packageQuantityInvalid
         : orderQuantityError(
             selectedQuantity,
@@ -148,96 +158,69 @@ function VariantOrderControl({ mode, onAdd, product, variant }: VariantOrderCont
             money.locale,
           )
       : undefined;
-  const hint =
-    !isPackage && step !== 1
-      ? cs.product.orderIncrement(step.toLocaleString(money.locale), variant.unit)
-      : undefined;
-  const current = Number.isFinite(selectedQuantity) ? selectedQuantity : minimum;
-  const stepBy = (direction: 1 | -1) => {
-    const next = Number((current + direction * step).toFixed(6));
-    setDraft(String(Math.min(Math.max(next, minimum), Math.max(maximum, minimum))));
-    setShowError(false);
-  };
-  const canDecrement = maximum > 0 && current > minimum;
-  const canIncrement = maximum > 0 && current < maximum;
-  // A typed quantity outside what can be bought snaps back into range at once; an off-step one is flagged.
-  const commitDraft = () => {
-    if (Number.isFinite(selectedQuantity) && maximum >= minimum) {
-      const clamped = Math.min(Math.max(selectedQuantity, minimum), maximum);
-      if (clamped !== selectedQuantity) setDraft(String(clamped));
-    }
-    setShowError(true);
-  };
 
   return (
-    <div className={`sf-variant-table__order sf-variant-table__order--${mode}`} data-part="root">
-      <div
-        className="sf-variant-table__quantity-control"
-        data-invalid={error ? "" : undefined}
-        role="group"
-      >
-        <button
-          aria-label={isPackage ? cs.product.decrementPackages : cs.product.decrementQuantity}
-          disabled={!canDecrement}
-          onClick={() => stepBy(-1)}
-          tabIndex={-1}
-          type="button"
-        >
-          <span aria-hidden="true" className="token-icon-minus" />
-        </button>
-        <input
-          aria-describedby={hint ? `${id}-hint` : undefined}
-          aria-errormessage={error ? `${id}-error` : undefined}
-          aria-invalid={error ? true : undefined}
-          aria-label={isPackage ? cs.product.packagesOf(label) : cs.product.quantityOf(label)}
-          aria-roledescription="numberfield"
-          aria-valuemax={Math.max(maximum, minimum)}
-          aria-valuemin={minimum}
-          aria-valuenow={Number.isFinite(selectedQuantity) ? selectedQuantity : undefined}
-          autoComplete="off"
-          data-invalid={error ? "" : undefined}
-          disabled={maximum <= 0}
-          id={id}
-          inputMode="decimal"
-          onBlur={commitDraft}
-          onChange={(event) => {
-            setDraft(event.currentTarget.value);
-            setShowError(false);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") commitDraft();
-            else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-              event.preventDefault();
-              stepBy(event.key === "ArrowUp" ? 1 : -1);
-            }
-          }}
-          role="spinbutton"
-          spellCheck={false}
-          type="text"
-          value={draft}
+    <NumericInput
+      className={`sf-variant-table__order sf-variant-table__order--${mode} items-start! @max-sf-variant-table/sf-variants:grid-cols-[var(--sf-variant-table-compact-quantity-width)_minmax(0,1fr)]! @max-sf-variant-table/sf-variants:gap-(--dimension-8)! @max-sf-variant-table/sf-variants:border-0! @max-sf-variant-table/sf-variants:px-(--dimension-0)!`}
+      id={inputId}
+      locale={money.locale}
+      disabled={maximum <= 0}
+      max={maximum}
+      min={minimum}
+      onChange={(quantity) => {
+        setSelectedQuantity(quantity);
+        setShowError(false);
+      }}
+      onValueCommit={() => setShowError(true)}
+      clampValueOnBlur
+      invalid={!!error}
+      size="sm"
+      step={step}
+      value={selectedQuantity}
+    >
+      <NumericInput.Control className="sf-variant-table__quantity-control @max-sf-variant-table/sf-variants:grid-cols-[var(--dimension-44)_minmax(0,1fr)_var(--dimension-44)]!">
+        <NumericInput.DecrementTrigger
+          aria-label={countsPackages ? cs.product.decrementPackages : cs.product.decrementQuantity}
+          icon="token-icon-minus"
         />
-        <button
-          aria-label={isPackage ? cs.product.incrementPackages : cs.product.incrementQuantity}
-          disabled={!canIncrement}
-          onClick={() => stepBy(1)}
-          tabIndex={-1}
-          type="button"
-        >
-          <span aria-hidden="true" className="token-icon-plus" />
-        </button>
-      </div>
-      <button
-        aria-label={isPackage ? cs.product.buyPackageOf(label) : cs.product.buyItem(label)}
+        <NumericInput.Input
+          aria-label={countsPackages ? cs.product.packagesOf(label) : cs.product.quantityOf(label)}
+          aria-describedby={
+            error ? `${inputId}-error` : !isPackage && step !== 1 ? `${inputId}-hint` : undefined
+          }
+          aria-errormessage={error ? `${inputId}-error` : undefined}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") setShowError(true);
+          }}
+        />
+        <NumericInput.IncrementTrigger
+          aria-label={countsPackages ? cs.product.incrementPackages : cs.product.incrementQuantity}
+          icon="token-icon-plus"
+        />
+      </NumericInput.Control>
+      <Button
+        aria-label={countsPackages ? cs.product.buyPackageOf(label) : cs.product.buyItem(label)}
+        block={!isPackage}
         className={
           isPackage
-            ? "sf-variant-table__buy-button sf-variant-table__buy-button--package"
-            : "sf-variant-table__buy-button"
+            ? "sf-variant-table__buy-button sf-variant-table__buy-button--package w-(--sf-variant-table-package-button-width) max-w-full justify-self-end"
+            : "sf-variant-table__buy-button @max-sf-variant-table/sf-variants:min-h-(--dimension-44) @max-sf-variant-table/sf-variants:whitespace-normal! @max-sf-variant-table/sf-variants:[&>span]:flex-col! @max-sf-variant-table/sf-variants:[&>span]:items-center! @max-sf-variant-table/sf-variants:[&>span]:leading-(--sf-variant-table-compact-button-line-height)! @max-sf-variant-table/sf-variants:[&_small]:text-xs!"
         }
         disabled={disabled}
         onClick={() => onAdd(variant, quantityToAdd)}
-        type="button"
+        size="sm"
+        uppercase
+        severity={isPackage ? "secondary" : "primary"}
       >
-        {isPackage ? (
+        {isAdjustedPackage ? (
+          <span>
+            {cs.product.buy}
+            <br />
+            <small>
+              {quantityToAdd.toLocaleString(money.locale)} {variant.unit}
+            </small>
+          </span>
+        ) : isPackage ? (
           <span>
             {cs.variants.buyWhole}
             <br />
@@ -251,30 +234,28 @@ function VariantOrderControl({ mode, onAdd, product, variant }: VariantOrderCont
             {cs.product.buy} <small>({variant.unit})</small>
           </span>
         )}
-      </button>
-      {hint && (
-        <div
-          className="sf-variant-order__hint status-text-neutral-prefix"
-          data-status="default"
-          id={`${id}-hint`}
+      </Button>
+      {!isPackage && step !== 1 && (
+        <NumericInput.StatusText
+          id={`${inputId}-hint`}
+          className="col-start-1 justify-center text-center"
+          size="sm"
+          align="center"
         >
-          <span>{hint}</span>
-        </div>
+          {cs.product.orderIncrement(step.toLocaleString(money.locale), variant.unit)}
+        </NumericInput.StatusText>
       )}
       {error && (
-        <div
-          className="sf-variant-order__error"
-          data-status="error"
-          id={`${id}-error`}
-          role="alert"
+        <NumericInput.StatusText
+          id={`${inputId}-error`}
+          className="col-span-full text-start"
+          size="sm"
+          status="error"
         >
-          <span aria-hidden="true" className="sf-variant-order__error-icon">
-            <span className="token-icon-status-text-error" />
-          </span>
-          <span>{error}</span>
-        </div>
+          {error}
+        </NumericInput.StatusText>
       )}
-    </div>
+    </NumericInput>
   );
 }
 
@@ -709,7 +690,13 @@ export function ProductPurchaseForm({
                   const basePriceTier = item.priceTiers[0];
                   // A package of several units is bought only whole, so it gets the one control.
                   const sellsInPackages =
-                    item.packageQuantity !== undefined && item.packageQuantity > 1;
+                    item.orderQuantityMode !== "MINIMUM_MULTIPLE" &&
+                    item.packageQuantity !== undefined &&
+                    item.packageQuantity > 1;
+                  const hasSeparatePackage =
+                    item.orderQuantityMode === "MINIMUM_MULTIPLE" &&
+                    item.packageQuantity !== undefined &&
+                    item.packageQuantity > 0;
                   // Native cells styled once in globals.css: these rows are rendered on the server.
                   return (
                     <tr
@@ -825,9 +812,18 @@ export function ProductPurchaseForm({
                                 product={product}
                                 variant={item}
                               />
-                              <span aria-hidden="true" className="sf-variant-table__no-package">
-                                —
-                              </span>
+                              {hasSeparatePackage ? (
+                                <VariantOrderControl
+                                  mode="package"
+                                  onAdd={addVariant}
+                                  product={product}
+                                  variant={item}
+                                />
+                              ) : (
+                                <span aria-hidden="true" className="sf-variant-table__no-package">
+                                  —
+                                </span>
+                              )}
                             </>
                           )}
                         </div>

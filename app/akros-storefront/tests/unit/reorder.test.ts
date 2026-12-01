@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/ontos/account/reorder/route";
-import { createEmptyCart } from "@/features/cart/cart-state";
+import { addCartItems, createEmptyCart } from "@/features/cart/cart-state";
 import { parseReorderResolution, prepareReorder } from "@/features/account/reorder";
 import { cs } from "@/i18n/cs";
 import { en } from "@/i18n/en";
@@ -59,6 +59,28 @@ const orderLine = (variantId: string, quantity: number): CustomerOrder["lines"][
 });
 
 describe("repeat order resolution", () => {
+  it.each([
+    { mode: "MINIMUM_MULTIPLE", minimum: 10, step: 10, quantities: [20] },
+    { mode: "LEGACY_PACKAGES", minimum: 200, step: 200, quantities: [] },
+  ])(
+    "preserves the current $mode selling rule when repeating a piece order",
+    ({ mode, minimum, step, quantities }) => {
+      const resolution = resolveReorder(
+        { lines: [orderLine("a", 20)] },
+        catalog(
+          variantRecord("a", {
+            minimumQuantity: 10,
+            packageQuantity: 200,
+            orderQuantityMode: mode,
+          }),
+        ),
+      );
+      expect(resolution.items[0]).toMatchObject({ minimumQuantity: minimum, quantityStep: step });
+      const prepared = addCartItems(createEmptyCart(), resolution.items);
+      expect(prepared.cart.lines.map((line) => line.quantity)).toEqual(quantities);
+    },
+  );
+
   it("resolves the exact ordered variants at current OntOS prices and tiers", () => {
     const { items, skipped } = resolveReorder(
       { lines: [orderLine("a", 20), orderLine("b", 200)] },

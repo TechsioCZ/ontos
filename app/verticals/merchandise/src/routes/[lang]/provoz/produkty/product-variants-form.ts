@@ -46,6 +46,7 @@ export interface VariantDetailDraft {
   readonly description: string;
   readonly flags: VariantFlagsDraft;
   readonly imageSrc: string;
+  readonly minimumIsStep?: boolean;
   readonly minimumQuantityText: string;
   readonly originalPriceText: string;
   readonly packageQuantityText: string;
@@ -94,6 +95,7 @@ const VariantRowSchema = Schema.Struct({
   isRecommended: Schema.Boolean,
   isSale: Schema.Boolean,
   key: Schema.String,
+  minimumIsStep: Schema.Boolean,
   minimumQuantityText: Schema.String,
   name: Schema.String,
   originalPriceText: Schema.String,
@@ -124,6 +126,7 @@ const variantsForm = FormReact.make(
         isRecommended: SwitchField,
         isSale: SwitchField,
         key: unrenderedField<string>(),
+        minimumIsStep: unrenderedField<boolean>(),
         minimumQuantityText: TextField,
         name: TextField,
         originalPriceText: TextField,
@@ -154,6 +157,7 @@ export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   isRecommended: draft.flags.isRecommended,
   isSale: draft.flags.isSale,
   key: draft.key,
+  minimumIsStep: draft.minimumIsStep === true,
   minimumQuantityText: draft.minimumQuantityText,
   name: draft.name,
   originalPriceText: draft.originalPriceText,
@@ -175,6 +179,7 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
     flags: { isAction: row.isAction, isNew: row.isNew, isRecommended: row.isRecommended, isSale: row.isSale },
     imageSrc: row.imageSrc,
     key: row.key,
+    minimumIsStep: row.minimumIsStep,
     minimumQuantityText: row.minimumQuantityText,
     name: row.name,
     originalPriceText: row.originalPriceText,

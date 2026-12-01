@@ -26,6 +26,9 @@ import type {
   CatalogSearchVariantOffer,
 } from "@/ontos/catalog-types";
 
+const orderQuantityModeOf = (value: unknown) =>
+  value === "MINIMUM_MULTIPLE" || value === "LEGACY_PACKAGES" ? value : undefined;
+
 /** The market a storefront catalog read was answered for. */
 export interface CatalogMarket {
   marketId: string;
@@ -231,6 +234,7 @@ const searchOfferOf = (
     "unit",
     "sourceUnit",
     "minimumQuantity",
+    "orderQuantityMode",
     "packageQuantity",
     "imageSrc",
     "originalPriceMinor",
@@ -251,6 +255,12 @@ const searchOfferOf = (
     return invalidSearchMatch();
   const stock = searchNumber(raw.stockOnHand);
   const minimum = raw.minimumQuantity === undefined ? 1 : searchNumber(raw.minimumQuantity);
+  if (
+    raw.orderQuantityMode !== undefined &&
+    raw.orderQuantityMode !== "MINIMUM_MULTIPLE" &&
+    raw.orderQuantityMode !== "LEGACY_PACKAGES"
+  )
+    return invalidSearchMatch();
   const rawPackage =
     raw.packageQuantity === undefined ? undefined : searchNumber(raw.packageQuantity);
   // The owner stores 0 for a cleared package: only a positive package is one.
@@ -280,9 +290,16 @@ const searchOfferOf = (
       : belowPackageOf(
           availability,
           stock,
-          firstOrderableQuantity({ minimumQuantity: minimum, packageQuantity }),
+          firstOrderableQuantity({
+            minimumQuantity: minimum,
+            packageQuantity,
+            orderQuantityMode: orderQuantityModeOf(raw.orderQuantityMode),
+          }),
         )),
-    ...purchaseConstraints(minimum, packageQuantity),
+    ...purchaseConstraints(minimum, packageQuantity, raw.orderQuantityMode),
+    ...(raw.orderQuantityMode === "MINIMUM_MULTIPLE"
+      ? { orderQuantityMode: raw.orderQuantityMode }
+      : {}),
     packageQuantity,
     imageSrc: productMediaPath(text(product.id), image ?? "") ?? safeImage(image),
   };
@@ -428,10 +445,17 @@ export function projectProducts(body: Raw): ProductPage {
           : belowPackageOf(
               v.availability,
               v.stockOnHand,
-              firstOrderableQuantity({ minimumQuantity: minimum, packageQuantity }),
+              firstOrderableQuantity({
+                minimumQuantity: minimum,
+                packageQuantity,
+                orderQuantityMode: orderQuantityModeOf(v.orderQuantityMode),
+              }),
             )),
         ...(priceIssue ? { priceUnavailableReason: priceIssue } : {}),
-        ...purchaseConstraints(minimum, packageQuantity),
+        ...purchaseConstraints(minimum, packageQuantity, orderQuantityModeOf(v.orderQuantityMode)),
+        ...(v.orderQuantityMode === "MINIMUM_MULTIPLE"
+          ? { orderQuantityMode: v.orderQuantityMode }
+          : {}),
         packageQuantity,
         priceTiers: priceIssue
           ? []
@@ -565,14 +589,22 @@ export function projectProducts(body: Raw): ProductPage {
           : belowPackageOf(
               p.availability,
               p.stockOnHand,
-              firstOrderableQuantity({ minimumQuantity: minimum, packageQuantity: productPackage }),
+              firstOrderableQuantity({
+                minimumQuantity: minimum,
+                packageQuantity: productPackage,
+                orderQuantityMode: orderQuantityModeOf(p.orderQuantityMode),
+              }),
             )),
       ...(productPriceIssue ? { priceUnavailableReason: productPriceIssue } : {}),
       ...purchaseConstraints(
         first?.minimumQuantity ?? minimum,
         first ? first.packageQuantity : productPackage,
+        orderQuantityModeOf(first ? first.orderQuantityMode : p.orderQuantityMode),
       ),
       packageQuantity: first ? first.packageQuantity : productPackage,
+      ...((first ? first.orderQuantityMode : p.orderQuantityMode) === "MINIMUM_MULTIPLE"
+        ? { orderQuantityMode: "MINIMUM_MULTIPLE" as const }
+        : {}),
       stockCount: productAvailabilityUnknown
         ? 0
         : isGroup

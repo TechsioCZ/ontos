@@ -192,6 +192,10 @@ it('preserves a missing variant minimum and an omitted versus missing storefront
   expect(decoded.firstOrderableQuantity).toEqual(Option.none());
   expect(decoded.minGrossPriceMinor).toEqual(Option.none());
   expect(Schema.encodeSync(VariantSummarySchema)(decoded)).toEqual(summary);
+  const available = { ...summary, firstOrderableQuantity: 4.5 };
+  const availableDecoded = Schema.decodeSync(VariantSummarySchema)(available);
+  expect(availableDecoded.firstOrderableQuantity).toEqual(Option.some(4.5));
+  expect(Schema.encodeSync(VariantSummarySchema)(availableDecoded)).toEqual(available);
   const present = { ...summary, count: 1, firstOrderableQuantity: 4 };
   const decodedPresent = Schema.decodeSync(VariantSummarySchema)(present);
   expect(decodedPresent.firstOrderableQuantity).toEqual(Option.some(4));

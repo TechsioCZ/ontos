@@ -1495,6 +1495,49 @@ it.live("sums the stock held and judges every variant against its own first orde
   );
 });
 
+it.live('counts stock below a physical box for opted-in variants and keeps legacy packages unchanged', () => {
+  const state = decodeState({
+    ...catalogInput,
+    movements: ['pieces', 'legacy'].map((variantId) => ({
+      at: catalogInput.movements[0].at,
+      delta: 200,
+      id: `receipt-${variantId}`,
+      productId: 'p1',
+      reason: 'RECEIPT',
+      variantId,
+    })),
+    products: [
+      {
+        ...catalogInput.products[0],
+        variants: [
+          {
+            ...packageStockVariant('pieces', { minimumQuantity: 50, packageQuantity: 500 }),
+            orderQuantityMode: 'MINIMUM_MULTIPLE',
+          },
+          packageStockVariant('legacy', { minimumQuantity: 50, packageQuantity: 500 }),
+        ],
+      },
+    ],
+  });
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* minimumMultipleStockSummary() {
+      for (const fields of ['card', 'full'] as const) {
+        const page = yield* catalogPage(fixture, { fields, productIds: ['p1'] });
+        expect(page.products[0]?.variantSummary?.stockOnHand).toBe(200);
+      }
+      const searched = yield* catalogPage(fixture, { fields: 'card', q: 'pieces' });
+      expect(searched.products[0]?.searchMatch).toMatchObject({
+        kind: 'single',
+        variant: {
+          minimumQuantity: 50,
+          orderQuantityMode: 'MINIMUM_MULTIPLE',
+          packageQuantity: 500,
+        },
+      });
+    }),
+  );
+});
+
 // ------------------------------------------------------------------------------------------------ markets
 
 const MARKET_ID = Schema.decodeUnknownSync(MarketIdSchema)(randomUUID());

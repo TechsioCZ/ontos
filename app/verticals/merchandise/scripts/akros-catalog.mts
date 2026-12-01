@@ -28,6 +28,6 @@ const readSource = Effect.gen(function* readSource() {
 });
 const source = await Effect.runPromise(readSource.pipe(Effect.provide(NodeFileSystem.layer)));
 // Import every source group; never silently curate the live owner catalog.
-export const buildAkrosEncoded = () => buildAkrosEncodedFrom(source, demoId);
+export const buildAkrosEncoded = () => buildAkrosEncodedFrom(source, demoId, 'MINIMUM_MULTIPLE');
 /** Demo-only, neutral copy; original source and real-AKROS builder stay unchanged. */
 export const buildSroubshopEncoded = () => buildSroubshopEncodedFrom(source, demoId);

@@ -99,9 +99,13 @@ export const PriceTierSchema = Schema.Struct({
   priceExcludingVatMinor: MinorAmountSchema,
   priceMinor: MinorAmountSchema,
 });
+/** Explicit adoption; absence retains the existing minimum/mandatory-package contract. */
+export const OrderQuantityModeSchema = Schema.Literals(['MINIMUM_MULTIPLE', 'LEGACY_PACKAGES']);
+export type OrderQuantityMode = typeof OrderQuantityModeSchema.Type;
 export const CatalogFieldsSchema = Schema.Struct({
   imageSrc: Schema.optionalKey(Schema.String),
   minimumQuantity: Schema.optionalKey(Schema.Finite),
+  orderQuantityMode: Schema.optionalKey(OrderQuantityModeSchema),
   /** Strike-through gross price (VAT included). A patch cannot delete a key, so 0 means none. */
   originalPriceMinor: Schema.optionalKey(MinorAmountSchema),
   packageQuantity: Schema.optionalKey(Schema.Finite),
@@ -386,6 +390,7 @@ export const SearchVariantOfferSchema = Schema.Struct({
   imageSrc: Schema.optionalKey(Schema.String),
   minimumQuantity: Schema.optionalKey(Schema.Finite),
   name: Schema.String,
+  orderQuantityMode: Schema.optionalKey(OrderQuantityModeSchema),
   originalPriceMinor: Schema.optionalKey(MinorAmountSchema),
   packageQuantity: Schema.optionalKey(Schema.Finite),
   /** Market-converted net display amount, not an unconverted seller/base price. */

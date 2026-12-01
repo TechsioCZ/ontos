@@ -134,4 +134,43 @@ describe("local demo cart", () => {
     expect(normalizeOrderQuantity(profile, 20)).toBe(3.5);
     expect(getMaximumOrderQuantity(profile)).toBe(3.5);
   });
+
+  it.each([0.07, 0.29, 0.58, 1.13, 0.000001])(
+    "allows the exact decimal minimum %s when that amount is in stock",
+    (minimumQuantity) => {
+      const item = {
+        ...screw,
+        minimumQuantity,
+        quantityStep: minimumQuantity,
+        stockCount: minimumQuantity,
+      };
+
+      expect(getMaximumOrderQuantity(item)).toBe(minimumQuantity);
+      expect(normalizeOrderQuantity(item, minimumQuantity)).toBe(minimumQuantity);
+      expect(
+        cartReducer(createEmptyCart(), { type: "add", item, quantity: minimumQuantity }).lines,
+      ).toEqual([{ ...item, quantity: minimumQuantity }]);
+    },
+  );
+
+  it("does not round insufficient decimal stock up to the minimum", () => {
+    const item = { ...screw, minimumQuantity: 0.29, quantityStep: 0.29, stockCount: 0.289999 };
+
+    expect(getMaximumOrderQuantity(item)).toBe(0);
+    expect(cartReducer(createEmptyCart(), { type: "add", item, quantity: 0.29 }).lines).toEqual([]);
+  });
+
+  it("returns an exact decimal multiple and keeps quantities within stock", () => {
+    const item = { ...screw, minimumQuantity: 0.29, quantityStep: 0.29, stockCount: 0.87 };
+
+    expect(getMaximumOrderQuantity(item)).toBe(0.87);
+    expect(normalizeOrderQuantity(item, 0.87)).toBe(0.87);
+    expect(getMaximumOrderQuantity({ ...item, stockCount: 0.869999 })).toBe(0.58);
+  });
+
+  it("does not increase a valid decimal minimum when more stock is available", () => {
+    const item = { ...screw, minimumQuantity: 0.07, quantityStep: 0.07, stockCount: 0.14 };
+
+    expect(normalizeOrderQuantity(item, 0.07)).toBe(0.07);
+  });
 });

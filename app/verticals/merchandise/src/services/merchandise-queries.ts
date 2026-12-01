@@ -141,7 +141,8 @@ type VariantSummaryEncoded = typeof VariantSummarySchema.Encoded;
 // checkout reads them (never the product's).
 const variantMinimumSql = sql`coalesce((v.document->>'minimumQuantity')::numeric, 1)`;
 const variantPackageSql = sql`(v.document->>'packageQuantity')::numeric`;
-const variantFirstOrderSql = sql`case when ${variantPackageSql} > 0
+const variantFirstOrderSql = sql`case when v.document->>'orderQuantityMode' = 'MINIMUM_MULTIPLE' then ${variantMinimumSql}
+  when ${variantPackageSql} > 0
   then ceil(${variantMinimumSql} / ${variantPackageSql} - 0.000001) * ${variantPackageSql}
   else ${variantMinimumSql} end`;
 const variantSummarySql = (scope: StoreScope) => sql<VariantSummaryEncoded>`(select json_build_object(
@@ -822,6 +823,7 @@ const selectedSearchRows = Effect.fn('MerchandiseQueries.selectedSearchRows')(fu
       'unit', ${productVariants.document}->'unit', 'sourceUnit', ${productVariants.document}->'sourceUnit',
       'imageSrc', ${productVariants.document}->'imageSrc',
       'minimumQuantity', ${productVariants.document}->'minimumQuantity',
+      'orderQuantityMode', ${productVariants.document}->'orderQuantityMode',
       'originalPriceMinor', ${productVariants.document}->'originalPriceMinor',
       'packageQuantity', ${productVariants.document}->'packageQuantity'))`,
               productId: productVariants.productId,
@@ -894,6 +896,7 @@ const selectedSearchRows = Effect.fn('MerchandiseQueries.selectedSearchRows')(fu
       'grossPriceMinor', legacy.value->'grossPriceMinor', 'id', legacy.value->'id',
       'imageSrc', legacy.value->'imageSrc',
       'minimumQuantity', legacy.value->'minimumQuantity',
+      'orderQuantityMode', legacy.value->'orderQuantityMode',
       'name', legacy.value->'name',
       'originalPriceMinor', legacy.value->'originalPriceMinor',
       'packageQuantity', legacy.value->'packageQuantity',
