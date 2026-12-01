@@ -1021,6 +1021,12 @@ describe('Symmy route runtime prerequisites', () => {
     ]);
     expect(prerequisitesOf('productsBatch')).toEqual(['ONTOS_SYMMY_JOB_RETENTION_POLICIES:operator_copy_only']);
     expect(prerequisitesOf('adminProducts')).toEqual([]);
+    // A missing retention entry reads as unavailable for synchronous and job writes alike, never as a denial.
+    for (const routeKey of ['customerGroupsBatch', 'productsBatch'] as const) {
+      expect(symmyRuntimePrerequisites(request(routeKey)).map(({ whenMissing }) => whenMissing)).toEqual([
+        expect.stringContaining('refused as unavailable, which the Shell answers as 503 SymmyUnavailableProblem'),
+      ]);
+    }
     for (const prerequisite of symmyRuntimePrerequisites(request('adminRegions'))) {
       expect(prerequisite.whenMissing).toContain('projection_not_configured');
     }

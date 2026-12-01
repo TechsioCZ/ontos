@@ -290,6 +290,14 @@ const inputPlanAllowed = (
   });
 };
 
+/** The log names only what is wrong with the runtime retention configuration, never anything it holds. */
+const logRetentionConfiguration = (code: 'retention_policy_invalid' | 'retention_policy_not_configured') =>
+  Effect.logWarning({ boundary: 'symmy-retention-preflight', code });
+
+/**
+ * A route that pins no lifecycle policy is not enrolled to admit private payload and is denied. A pinned policy the
+ * running process cannot match exactly once is its own configuration fault: unavailable, never a denial.
+ */
 const requireLifecyclePolicy = Effect.fn('SymmyJobStore.requireLifecyclePolicy')(function* requirePolicy(
   route: typeof symmyJobRoutes.$inferSelect,
   privatePayload: boolean,
@@ -305,7 +313,10 @@ const requireLifecyclePolicy = Effect.fn('SymmyJobStore.requireLifecyclePolicy')
       Schema.fromJsonString(Schema.Array(SymmyJobRetentionPolicySchema)),
       'ONTOS_SYMMY_JOB_RETENTION_POLICIES',
     ),
-  ).pipe(Effect.mapError(unavailable));
+  ).pipe(
+    Effect.tapError(() => logRetentionConfiguration('retention_policy_invalid')),
+    Effect.mapError(unavailable),
+  );
   const matches = Option.getOrElse(configured, () => []).filter(
     (policy) =>
       policy.tenantId === route.tenantId &&
@@ -316,7 +327,8 @@ const requireLifecyclePolicy = Effect.fn('SymmyJobStore.requireLifecyclePolicy')
       (route.legalEntityId === null || policy.governanceLegalEntityId === route.legalEntityId),
   );
   if (matches.length !== 1) {
-    return yield* routeDenied();
+    yield* logRetentionConfiguration('retention_policy_not_configured');
+    return yield* unavailable();
   }
   return yield* Effect.void;
 });

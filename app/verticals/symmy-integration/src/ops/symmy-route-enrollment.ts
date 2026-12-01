@@ -1213,11 +1213,7 @@ export const symmyRuntimePrerequisites = (
           checked: 'operator_copy_only',
           configuration: 'ONTOS_SYMMY_JOB_RETENTION_POLICIES',
           runtime: 'symmy-integration',
-          whenMissing: `Every write is refused as route denied, which the Shell answers ${
-            symmyRouteInventories.get(request.routeKey)?.admission === 'sync'
-              ? 'as 503 SymmyUnavailableProblem'
-              : 'as 403 gateway forbidden'
-          }, and ${SYMMY_RETENTION_ACTION} cannot erase what the route admitted`,
+          whenMissing: `Every new write is refused as unavailable, which the Shell answers as 503 SymmyUnavailableProblem, and ${SYMMY_RETENTION_ACTION} cannot erase what the route admitted`,
         } as const,
       ]),
 ];
