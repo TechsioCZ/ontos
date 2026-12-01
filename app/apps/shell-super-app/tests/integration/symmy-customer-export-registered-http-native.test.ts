@@ -69,11 +69,24 @@ import {
   startProductOwner,
 } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
 import { makeApiKeyGatewayNativeFixture } from '../fixtures/api-key-gateway-native.ts';
-import {
-  RegisterIntegrationWorkloadsResponseSchema,
-  ShellTargetForbiddenProblemSchema,
-} from '../../shared/browser-api.ts';
+import { RegisterIntegrationWorkloadsResponseSchema } from '../../shared/browser-api.ts';
 
+// Only known public problem URIs enter CI output. Never log the body, even if it is not Problem Details.
+const registrationFailure = Schema.Struct({
+  type: Schema.Literals([
+    'https://ontos.dev/problems/request-schema-invalid',
+    'https://ontos.dev/problems/identity-invalid-request',
+    'https://ontos.dev/problems/shell-authentication-required',
+    'https://ontos.dev/problems/module-target-forbidden',
+    'https://ontos.dev/problems/module-target-not-found',
+    'https://ontos.dev/problems/policy-conflict',
+    'https://ontos.dev/problems/policy-violation',
+    'https://ontos.dev/problems/identity-precondition-required',
+    'https://ontos.dev/problems/identity-rate-limited',
+    'https://ontos.dev/problems/shell-internal',
+    'https://ontos.dev/problems/shell-capability-unavailable',
+  ]),
+});
 const originalKey = 'integration.symmy-customer-export';
 const receivers = [
   ['commerce-customer-context', 'commerce.customer-context.customer-export'],
@@ -271,10 +284,13 @@ it.live(
           },
         );
         const refusal =
-          response.status === 403
-            ? yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(ShellTargetForbiddenProblemSchema)))
-            : undefined;
-        expect(response.status, refusal?.type).toBe(200);
+          response.status === 200
+            ? undefined
+            : yield* response.json.pipe(
+                Effect.flatMap(Schema.decodeUnknownEffect(registrationFailure)),
+                Effect.match({ onFailure: () => 'unrecognized registration response', onSuccess: ({ type }) => type }),
+              );
+        expect(response.status, refusal).toBe(200);
         return yield* response.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(RegisterIntegrationWorkloadsResponseSchema)),
         );

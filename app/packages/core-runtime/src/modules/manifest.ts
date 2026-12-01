@@ -294,6 +294,21 @@ export const OntosSerializedPublicSurfaceSchema = Schema.Struct({
   shellContributions: OntosShellContributionsSchema,
 });
 
+const integrationWorkloadIssue = (
+  owner: string,
+  operations: readonly OntosOperationContract[],
+  reserved: ReadonlySet<string>,
+): string | undefined => {
+  for (const operation of operations) {
+    for (const key of operation.integrationWorkloads ?? []) {
+      if (!workloadKeyBelongsToModule(key, owner) || reserved.has(key)) {
+        return `Integration enrollment cannot publish a foreign, internal or system workload: ${key}`;
+      }
+    }
+  }
+  return undefined;
+};
+
 export const OntosSerializedModuleManifestSchema = Schema.Struct({
   activation: OntosModuleActivationSchema,
   /** Receiver-owned executor selection policy. An absent workload/use remains SYSTEM-only. */
@@ -331,6 +346,11 @@ export const OntosSerializedModuleManifestSchema = Schema.Struct({
     const pageIssue = shellSearchPresentationPageIssue(manifest.publicSurface.shellContributions);
     return (
       pageIssue ??
+      integrationWorkloadIssue(
+        manifest.module.id,
+        manifest.publicSurface.operationContracts ?? [],
+        new Set([...(manifest.systemWorkloads ?? []), ...(manifest.internalWorkloads ?? [])]),
+      ) ??
       executorEnrollmentsIssue(manifest) ??
       installsWithIssue(manifest.module.id, manifest.activation.installsWith) ??
       shellSearchPresentationBindingIssue(manifest.publicSurface.shellContributions, {
@@ -393,6 +413,8 @@ export type OntosManifestActionValue = AnyActionRegistration;
 export interface OntosAuthoredOperationContract {
   /** Local key in the owner's publicSurface.api record, normalized only by the public projection. */
   readonly apiKey: string;
+  /** A workload-only Read may offer a subset of its receiver keys for integration registration. */
+  readonly integrationWorkloads?: readonly string[];
   readonly operationKey: string;
   readonly registration: AnyActionRegistration | AnyReadRegistration;
 }
@@ -446,7 +468,7 @@ export interface OntosModuleManifestInput {
 /** Owner-authored backend declaration consumed by the existing runtime registration, without UI values. */
 export type OntosRuntimeManifestInput = Pick<
   OntosModuleManifestInput,
-  'executorEnrollments' | 'module' | 'requirements'
+  'executorEnrollments' | 'internalWorkloads' | 'module' | 'requirements' | 'systemWorkloads'
 > & {
   readonly publicSurface: Pick<
     OntosAuthoredPublicSurface,
@@ -532,7 +554,11 @@ export const projectOntosModuleOperationContracts = (
 ): readonly OntosOperationContract[] => {
   const actions = new Set(manifest.publicSurface.actions);
   const contracts = (manifest.publicSurface.operationContracts ?? []).map((binding) => {
-    assertExactKeys(binding, ['apiKey', 'operationKey', 'registration'], 'public operation binding');
+    assertExactKeys(
+      binding,
+      ['apiKey', 'integrationWorkloads', 'operationKey', 'registration'],
+      'public operation binding',
+    );
     const { registration } = binding;
     if (!isActionRegistration(registration) && !isReadRegistration(registration)) {
       throw invalidManifest('public operation contracts must reference genuine Action or Read registrations');
@@ -559,6 +585,15 @@ export const projectOntosModuleOperationContracts = (
       readonly schemaVersion: string;
     } = registration.descriptor;
     const { accessActor, accessDeclaration, accessWorkload } = carriers;
+    if (binding.integrationWorkloads !== undefined) {
+      if (!isReadRegistration(registration) || accessDeclaration !== undefined || accessActor !== undefined) {
+        throw invalidManifest('Separate integration enrollment is only for a workload-only Read');
+      }
+      if (binding.integrationWorkloads.some((key) => accessWorkload?.workloads.includes(key) !== true)) {
+        throw invalidManifest('Integration enrollment must name a workload the bound operation itself receives');
+      }
+      Object.assign(contract, { integrationWorkloads: [...binding.integrationWorkloads] });
+    }
     const workloads = [...(accessWorkload?.workloads ?? []), ...(accessActor?.subjectWorkloads ?? [])];
     if (accessDeclaration !== undefined && workloads.length > 0) {
       Object.assign(contract, {
@@ -579,7 +614,12 @@ export const projectOntosModuleOperationContracts = (
   if (manifest.requirements !== undefined) {
     Object.assign(declarations, { requirements: exactDecode(OntosModuleRequirementsSchema, manifest.requirements) });
   }
-  const issue = moduleDependencyDeclarationsIssue(declarations);
+  const issue =
+    integrationWorkloadIssue(
+      manifest.module.id,
+      contracts,
+      new Set([...(manifest.systemWorkloads ?? []).map(({ jobKey }) => jobKey), ...(manifest.internalWorkloads ?? [])]),
+    ) ?? moduleDependencyDeclarationsIssue(declarations);
   if (issue !== undefined) {
     throw invalidManifest(issue);
   }
@@ -783,6 +823,14 @@ const serializedExecutorEnrollments = (declarations: readonly OntosExecutorEnrol
         executorEnrollments: freezePlain(exactDecode(OntosExecutorEnrollmentsSchema, declarations)),
       };
 
+const snapshotOperationBinding = (binding: OntosAuthoredOperationContract): OntosAuthoredOperationContract => {
+  const snapshot = { ...binding };
+  if (binding.integrationWorkloads !== undefined) {
+    snapshot.integrationWorkloads = Object.freeze([...binding.integrationWorkloads]);
+  }
+  return Object.freeze(snapshot);
+};
+
 /**
  * Defines the owner-authored contract. Executable values remain direct references in this
  * in-process value and are never part of the serializable deployment contract.
@@ -955,9 +1003,7 @@ export const defineOntosModuleManifest = <const Input extends OntosModuleManifes
   };
   if (input.publicSurface.operationContracts !== undefined) {
     Object.assign(publicSurface, {
-      operationContracts: Object.freeze(
-        input.publicSurface.operationContracts.map((binding) => Object.freeze({ ...binding })),
-      ),
+      operationContracts: Object.freeze(input.publicSurface.operationContracts.map(snapshotOperationBinding)),
     });
   }
   if (apiCookieTransport !== undefined) {

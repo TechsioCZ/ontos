@@ -1,3 +1,4 @@
+import { projectOntosModuleOperationContracts } from '@app/core-runtime';
 import { Array as EffectArray, Option, Result, Schema, pipe } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -51,6 +52,18 @@ import type {
   SymmyRouteInventory,
 } from '../../src/ops/symmy-route-enrollment.ts';
 import { SymmyJobRetentionPolicySchema } from '../../shared/domain/symmy-job-retention.ts';
+
+it('offers only the external export original for enrollment, without advertising a registered call', () => {
+  const offered = projectOntosModuleOperationContracts(symmyIntegrationManifest).filter(
+    (operation) => operation.integrationWorkloads !== undefined,
+  );
+  expect(offered).toHaveLength(1);
+  expect(offered[0]).toMatchObject({
+    entrypoint: { entrypointKey: 'integration.symmy.api.symmy-route-context' },
+    integrationWorkloads: ['integration.symmy-customer-export'],
+  });
+  expect(offered[0]?.workloadCarrier).toBeUndefined();
+});
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';

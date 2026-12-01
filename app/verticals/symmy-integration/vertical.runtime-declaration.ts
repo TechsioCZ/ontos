@@ -19,6 +19,7 @@ import { symmyJobPrivacyExecutionRead } from './src/api/symmy-job-privacy-execut
 import { SymmyJobStatusApi } from './shared/apis/symmy-job-status.ts';
 import { symmyJobStatusRead } from './src/api/symmy-job-status.read.ts';
 import { SymmyRouteContextApi } from './shared/apis/symmy-route-context.ts';
+import { symmyCustomerExportOriginalWorkload } from './shared/domain/symmy-route-workload-policy.ts';
 import { symmyRouteContextRead } from './src/api/symmy-route-context.read.ts';
 import { SymmySourceOrganizationFactsApi } from './shared/apis/symmy-source-organization-facts.ts';
 import { symmySourceOrganizationFactsRead } from './src/api/symmy-source-organization-facts.read.ts';
@@ -235,7 +236,12 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
         registration: symmyJobPrivacyExecutionRead,
       },
       { apiKey: 'symmy-job-status', operationKey: 'symmyJobStatus.execute', registration: symmyJobStatusRead },
-      { apiKey: 'symmy-route-context', operationKey: 'symmyRouteContext.execute', registration: symmyRouteContextRead },
+      {
+        apiKey: 'symmy-route-context',
+        integrationWorkloads: [symmyCustomerExportOriginalWorkload],
+        operationKey: 'symmyRouteContext.execute',
+        registration: symmyRouteContextRead,
+      },
       {
         apiKey: 'symmy-source-organization-facts',
         operationKey: 'symmySourceOrganizationFacts.execute',
