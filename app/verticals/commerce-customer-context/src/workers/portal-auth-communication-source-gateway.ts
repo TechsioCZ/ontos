@@ -12,7 +12,11 @@ import {
   GatewayHttpUrlSchema,
   PORTAL_AUTH_COMMUNICATION_RELAY_VARIABLES,
 } from '../portal-auth/communications/relay-configuration.ts';
-import { PORTAL_AUTH_SOURCE_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
+import {
+  INVITATION_SOURCE_REQUIREMENT,
+  INVITATION_SOURCE_WORKER_KEY,
+  PORTAL_AUTH_SOURCE_REQUIREMENTS,
+} from '../portal-auth/communications/requirement-keys.ts';
 import { PortalAuthCommunicationRequestAlreadySubmitted } from './portal-auth-communication-request-already-submitted.ts';
 import { PortalAuthCommunicationRequestRefused } from './portal-auth-communication-request-refused.ts';
 import type { PortalAuthCommunicationRefusalCode } from './portal-auth-communication-request-refused.ts';
@@ -27,7 +31,7 @@ const configuration = Config.schema(
 );
 
 /**
- * The last hop of the Portal Auth transport (#1406 D1): the module's own source worker, inside its genuine Core delivery,
+ * The last hop of this module's source transports (#1406 D1, #1405): the module's own source worker, inside its genuine Core delivery,
  * acquires a fresh registered-workload assertion for the public `submit-communication-request` Action and submits the request
  * there. The Shell seals this module as the verified caller of that exact delivery, which is what Communications binds the
  * request's claimed source to. The idempotency key is the request's own replay identity, so a redelivery lands on the stored
@@ -101,17 +105,25 @@ const makeGateway = (
 ): PortalAuthCommunicationSourceGatewayService => ({
   submit: Effect.fn('PortalAuthCommunicationSourceGateway.submit')(function* submit(request, context) {
     const requestCorrelation = context.correlationId ?? context.messageId;
+    // each source worker names the requirement of its own entrypoint
+    const requirement =
+      context.workerKey === INVITATION_SOURCE_WORKER_KEY
+        ? INVITATION_SOURCE_REQUIREMENT
+        : PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST;
+    const subject = {
+      _tag: 'RegisteredWorkload' as const,
+      context,
+      declarationKey: SUBMIT_DECLARATION_KEY,
+      operationRequirementKey: requirement.key,
+    };
+    const { legalEntityId } = request.scope;
     const issued = yield* acquireDelegatedGatewayContext(
       {
         audience: COMMUNICATIONS_AUDIENCE,
         legalEntityScope: 'subject',
         requestCorrelation,
-        subject: {
-          _tag: 'RegisteredWorkload',
-          context,
-          declarationKey: SUBMIT_DECLARATION_KEY,
-          operationRequirementKey: PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST.key,
-        },
+        // a company's request is submitted for that company or not at all: the Shell refuses a company it cannot prove
+        subject: legalEntityId === undefined ? subject : { ...subject, legalEntityId },
       },
       crypto,
     ).pipe(Effect.mapError(unavailable));

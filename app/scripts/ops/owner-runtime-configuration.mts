@@ -189,10 +189,13 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     // worker alike (#1681). A deployment that names the relay key must declare it, or its Portal Auth e-mail is blocked.
     // COMMERCE_INVITATION_PROOF_SEAL_KEY is the seal key of invitation proofs (#1661). Only the API uses it. Set it only
     // after the consumer of the invitation delivery message (#1405) is deployed; see docs/architecture/DEPLOYMENT.md.
+    // ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS is that consumer's `[{ tenantId, apiKey }]` JSON array (#1405). Without
+    // it no invitation reference is relayed and each one waits while its invitation can still be used.
     credentialVariables: [
       'COMMERCE_INVITATION_PROOF_SEAL_KEY',
       'COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY',
       'COMMERCE_PORTAL_AUTH_EMAIL_ROUTE',
+      'ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS',
     ],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(CUSTOMER_CONTEXT_UNIT),

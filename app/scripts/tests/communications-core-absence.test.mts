@@ -553,6 +553,7 @@ const REVIEWED_COMMUNICATIONS_CONSTANTS = {
     'commerce.customer-context.communications-invitation-release',
     'commerce.customer-context.communications-protected-release',
     'commerce.customer-context.communications-source-assessment',
+    'commerce.customer-context.counterparty-invitation-communication-relay',
     'commerce.customer-context.portal-auth-communication-relay',
     'communications.core.handoff-relay',
     'communications.core.messaging-adapter',

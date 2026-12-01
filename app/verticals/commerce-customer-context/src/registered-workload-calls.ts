@@ -5,6 +5,7 @@ const commerceCustomerContextSourceRead = 'commerce.customer-context.source-read
 const commerceCustomerContextSourceWrite = 'commerce.customer-context.source-write';
 const integrationSymmyExecuteSymmyJob = 'integration.symmy.execute-symmy-job';
 const portalAuthSourceWorker = 'commerce.customer-context.submit-portal-auth-communication-request';
+const invitationSourceWorker = 'commerce.customer-context.submit-counterparty-invitation-communication-request';
 const partyRegistry = 'party-registry';
 const partyRegistryApiCounterpartyOrganizationIcoFacts = 'party.registry.api.counterparty-organization-ico-facts';
 const partyRegistryApiSourceCounterpartyAdmission = 'party.registry.api.source-counterparty-admission';
@@ -40,6 +41,18 @@ export const commerceCustomerContextRegisteredWorkloadCalls = [
     legalEntityScope: 'optional',
     schemaVersion: '1',
     workerKey: portalAuthSourceWorker,
+    workloadKey: 'communications.core.request-source',
+  },
+  // #1405: the invitation source worker submits the Communication Request of one committed invitation proof to the same public
+  // Action under the same job, so `communications.core.request-source` keeps one holder
+  {
+    audience: 'communications',
+    declarationKey: 'communications.core.communication-request.submit',
+    entrypointKey: 'communications.core.submit-communication-request',
+    jobKey: portalAuthSourceWorker,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: invitationSourceWorker,
     workloadKey: 'communications.core.request-source',
   },
   // #1406: the same source worker first binds the pre-verification Privacy subject of the relayed issuance through the public

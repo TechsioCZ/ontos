@@ -27,7 +27,11 @@ export interface CounterpartyInvitationMessageFactsService {
       readonly proofReference: string;
     },
   ) => Effect.Effect<Redacted.Redacted, CounterpartyAccessUnavailable>;
-  /** The address the ORIGINAL delivery binding of the invitation stands for. Never a later contact of the invitee. */
+  /**
+   * The address the ORIGINAL delivery binding of the invitation stands for. Never a later contact of the invitee. It MUST
+   * fail for a contact point that was revoked or replaced: the release judges the invitation, not whether the original
+   * address still is the recipient's.
+   */
   readonly originalAddress: (
     binding: InvitationOwnerScope & {
       readonly deliveryMethod: 'VERIFIED_CONTACT_POINT' | 'APPROVED_RECIPIENT_DISCOVERY';

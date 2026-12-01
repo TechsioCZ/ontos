@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./counterparty-invitation": "./src/counterparty-invitation.ts",
+    "./counterparty-invitation-communication": "./src/counterparty-invitation-communication.ts",
     "./counterparty-invitation-assessment": "./src/apis/counterparty-invitation-assessment.ts",
     "./counterparty-invitation-assessment/client": "./src/api/counterparty-invitation-assessment-client.ts",
     "./counterparty-invitation-release": "./src/apis/counterparty-invitation-release.ts",

@@ -35,3 +35,18 @@ export const PORTAL_AUTH_SOURCE_REQUIREMENTS = {
     },
   },
 } as const;
+
+/**
+ * The invitation source worker (#1405) asks the same public Action under the same system workload: a second job would give
+ * `communications.core.request-source` a second holder, which every call would refuse. Its requirement is its own, because
+ * Core binds a requirement to exactly one consuming entrypoint.
+ */
+export const INVITATION_SOURCE_WORKER_KEY =
+  'commerce.customer-context.submit-counterparty-invitation-communication-request';
+
+export const INVITATION_SOURCE_REQUIREMENT = {
+  condition: 'commerce.customer-context.condition.committed-invitation-proof-delivery',
+  evidence: ['commerce.customer-context.evidence.counterparty-invitation.committed-proof-delivery'],
+  key: 'commerce.customer-context.requirement.invitation-submit-communication-request',
+  provider: PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST.provider,
+} as const;

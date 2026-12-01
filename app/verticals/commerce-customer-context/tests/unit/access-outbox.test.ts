@@ -515,6 +515,7 @@ it.effect('publishes a reference-only delivery request with each newly sealed in
       'commerce.customer-context',
       createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
       createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      compositionRevision,
     );
     const created = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
       {
@@ -535,6 +536,7 @@ it.effect('publishes a reference-only delivery request with each newly sealed in
       'commerce.customer-context',
       resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
       resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      compositionRevision,
     );
     const resent = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
       { counterpartyRef, expectedRevision: 1, invitationRef, scope },
@@ -549,8 +551,11 @@ it.effect('publishes a reference-only delivery request with each newly sealed in
     for (const material of [createCollector.snapshot(), resendCollector.snapshot()]) {
       const delivery = material.outboxMessages.find(({ message }) => message.topic === deliveryTopic);
       expect(delivery?.message.payloadJson).toEqual(deliveryReferences);
-      // Core refuses a completion declaration for a topic no worker consumes yet, so none is declared (#1405 adds it).
-      expect(delivery?.completion).toBeUndefined();
+      // this module's own worker is the declared consumer that takes the reference to Communications (#1405)
+      expect(delivery?.completion).toEqual({
+        consumerModuleKey: 'commerce.customer-context',
+        originalRevision: compositionRevision,
+      });
       expect(delivery?.domainEventIndex).toBe(0);
       expect(material.outboxMessages).toHaveLength(2);
     }

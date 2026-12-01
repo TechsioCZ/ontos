@@ -105,6 +105,7 @@ import { reactivateCustomerProfileAction } from './src/actions/reactivate-custom
 import { reconcilePartyMergeWorker } from './src/workers/reconcile-party-merge.worker.ts';
 import { recordPortalEnrollmentOutcomeAction } from './src/actions/record-portal-enrollment-outcome.action.ts';
 import { recoverRetailPortalProfileBindingAction } from './src/actions/recover-retail-portal-profile-binding.action.ts';
+import { relayCounterpartyInvitationCommunicationAction } from './src/actions/relay-counterparty-invitation-communication.action.ts';
 import { relayPortalAuthCommunicationRequestAction } from './src/actions/relay-portal-auth-communication-request.action.ts';
 import { removeCounterpartyPriceGroupAction } from './src/actions/remove-counterparty-price-group.action.ts';
 import { removeCustomerGroupAction } from './src/actions/remove-customer-group.action.ts';
@@ -114,6 +115,7 @@ import { removeSavedAddressAction } from './src/actions/remove-saved-address.act
 import { repeatCounterpartyOrderAction } from './src/actions/repeat-counterparty-order.action.ts';
 import { repeatOrderPreparationRead } from './src/api/repeat-order-preparation.read.ts';
 import { repeatRetailOrderAction } from './src/actions/repeat-retail-order.action.ts';
+import { requestCounterpartyInvitationCommunicationWorker } from './src/workers/request-counterparty-invitation-communication.worker.ts';
 import { reroutePurchaseApprovalRequestAction } from './src/actions/reroute-purchase-approval-request.action.ts';
 import { resendCounterpartyAccessInvitationAction } from './src/actions/resend-counterparty-access-invitation.action.ts';
 import { reserveMarketRetirementAction } from './src/actions/reserve-market-retirement.action.ts';
@@ -138,6 +140,7 @@ import { setDefaultBillingAddressAction } from './src/actions/set-default-billin
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
+import { submitCounterpartyInvitationCommunicationRequestWorker } from './src/workers/submit-counterparty-invitation-communication-request.worker.ts';
 import { submitPortalAuthCommunicationRequestWorker } from './src/workers/submit-portal-auth-communication-request.worker.ts';
 import { submitPurchaseApprovalRequestAction } from './src/actions/submit-purchase-approval-request.action.ts';
 import { suspendCustomerProfileAction } from './src/actions/suspend-customer-profile.action.ts';
@@ -203,6 +206,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     reactivateCustomerProfileAction,
     recordPortalEnrollmentOutcomeAction,
     recoverRetailPortalProfileBindingAction,
+    relayCounterpartyInvitationCommunicationAction,
     relayPortalAuthCommunicationRequestAction,
     removeCounterpartyPriceGroupAction,
     removeCustomerGroupAction,
@@ -351,6 +355,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     executePrivacyMeasureWorker,
     // <generated-module-registration-workers>
     reconcilePartyMergeWorker,
+    requestCounterpartyInvitationCommunicationWorker,
+    submitCounterpartyInvitationCommunicationRequestWorker,
     submitPortalAuthCommunicationRequestWorker,
     // </generated-module-registration-workers>
   ],

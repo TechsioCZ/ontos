@@ -309,7 +309,7 @@ Local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]` (`pnpm env:local:ensur
 | --------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   |                                                                                                                                                           |
 | `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                           |
-| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_INVITATION_PROOF_SEAL_KEY` (secret, see below)                                                                                                  |
+| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_INVITATION_PROOF_SEAL_KEY`, `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secrets, see below)                                                  |
 | `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                           |
 | `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                           |
 | `communications`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMUNICATIONS`            | `ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS`, `ONTOS_COMMUNICATIONS_PROVIDER_SENDERS`, `ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY` (secrets, see below)       |
@@ -1077,7 +1077,23 @@ creates it.
 **Set it only after the consumer of the invitation delivery message (#1405) is deployed.** Creating or
 resending an invitation publishes `commerce.customer-context.counterparty-invitation-delivery-requested.v1`
 in the same transaction, and Core does not backfill a message published before a consumer subscribed, so
-such an invitation would never be delivered. No consumer exists yet.
+such an invitation would never be delivered. The consumer is the Customer Context Outbox Worker
+`commerce.customer-context.request-counterparty-invitation-communication` (#1405): deploy it first.
+
+The consumer needs `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` (secret):
+`[{ "tenantId": "<tenant uuid>", "apiKey": "<managed API key>" }]`, one entry per tenant, read at every
+delivery, with `ONTOS_SHELL_GATEWAY_BASE_URL` and `ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL`. The key
+belongs to an `integration` principal of the tenant bound to
+`commerce.customer-context.counterparty-invitation-communication-relay`, `communications.core.request-source`
+and `commerce.customer-context.communications-invitation-assessment`. Without it the reference waits with
+Core while the invitation can still be used, then ends `dead`. The tenant's `ENROLL` of
+(`commerce.customer-context`, `commerce.customer-context.submit-portal-auth-communication-request`) covers the
+invitation source worker too; it must not get a second system principal.
+
+**No production invitation message is possible yet.** An integration API key cannot select a Legal Entity, so
+the Shell refuses the source worker's company-scoped submission and the handoff's company-scoped owner calls
+(open owner decision OD-5), and no supported production writer binds the workloads above to an integration
+principal (OD-6). Both stop before any message; nothing is submitted without the company.
 
 Until the secret is set, both Actions answer unavailable and create nothing, as production did before:
 it composed no proof delivery. A value shorter than 32 characters, and a reference that nothing resolved

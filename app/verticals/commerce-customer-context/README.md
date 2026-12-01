@@ -169,6 +169,14 @@ realm's). The sealed proof, its staging state and the reference-only message
 the invitation. Without a usable secret the Action answers unavailable and nothing is created. Deployments
 declare it as described in [the deployment playbook](../../docs/architecture/DEPLOYMENT.md#counterparty-invitation-proof-seal-key).
 
+The module's own consumer of that message takes it to Communications (#1405):
+`request-counterparty-invitation-communication` hands the reference to the `relay-counterparty-invitation-communication`
+Action under the `ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS` key of the Tenant, and
+`submit-counterparty-invitation-communication-request` builds one Communication Request per proof from it
+(`src/invitation-communications/`) and submits it for the invitation's company. Both keep unfinished work with Core while
+the invitation can still be used. The owner keeps no record of message outcomes: the closed intake decision is logged, and
+later stops and delivery results are read from Communications' outcome feed.
+
 No proof, delivery address, delivery reference or Permission is in the message. A staged proof authorizes
 no submission. The proof is opened only by the owner's release judgement
 (`src/services/counterparty-invitation-release.service.ts`), asked anew each time: the issuing operation is
@@ -192,8 +200,9 @@ invitation and its Permissions), and no other module calls the staging or releas
 
 The original address, the approved company name and the claim link have no supplier yet
 (`CounterpartyInvitationMessageFacts`), so a production deployment answers both Reads unavailable for every
-releasable proof. The Shell also issues no company-scoped call for this chain yet, so nothing calls them in
-production.
+releasable proof. An original-address supplier MUST fail for a revoked or replaced contact point: the release judges the
+invitation, not whether the original address is still the recipient's. The Shell also issues no company-scoped call for
+this chain yet, so nothing calls the Reads in production.
 
 ## Commerce source routes
 

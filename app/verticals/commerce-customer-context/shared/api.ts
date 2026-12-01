@@ -118,6 +118,7 @@ import { ReactivateCustomerGroupActionApi } from './apis/reactivate-customer-gro
 import { ReactivateCustomerProfileActionApi } from './apis/reactivate-customer-profile-action.ts';
 import { RecordPortalEnrollmentOutcomeActionApi } from './apis/record-portal-enrollment-outcome-action.ts';
 import { RecoverRetailPortalProfileBindingActionApi } from './apis/recover-retail-portal-profile-binding-action.ts';
+import { RelayCounterpartyInvitationCommunicationActionApi } from './apis/relay-counterparty-invitation-communication-action.ts';
 import { RelayPortalAuthCommunicationRequestActionApi } from './apis/relay-portal-auth-communication-request-action.ts';
 import { RemoveCounterpartyPriceGroupActionApi } from './apis/remove-counterparty-price-group-action.ts';
 import { RemoveCustomerGroupActionApi } from './apis/remove-customer-group-action.ts';
@@ -305,6 +306,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof ReactivateCustomerProfileActionApi
   | typeof RecordPortalEnrollmentOutcomeActionApi
   | typeof RecoverRetailPortalProfileBindingActionApi
+  | typeof RelayCounterpartyInvitationCommunicationActionApi
   | typeof RelayPortalAuthCommunicationRequestActionApi
   | typeof RemoveCounterpartyPriceGroupActionApi
   | typeof RemoveCustomerGroupActionApi
@@ -461,6 +463,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(ReactivateCustomerProfileActionApi)
   .addHttpApi(RecordPortalEnrollmentOutcomeActionApi)
   .addHttpApi(RecoverRetailPortalProfileBindingActionApi)
+  .addHttpApi(RelayCounterpartyInvitationCommunicationActionApi)
   .addHttpApi(RelayPortalAuthCommunicationRequestActionApi)
   .addHttpApi(RemoveCounterpartyPriceGroupActionApi)
   .addHttpApi(RemoveCustomerGroupActionApi)

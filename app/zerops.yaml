@@ -255,6 +255,7 @@ zerops:
         NODE_ENV: production
         ONTOS_COMMERCE_CART_API_BASE_URL: 'http://commercecart:4115/commerce-cart-api'
         ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://commercecustomercontext:4101/commerce-customer-context-api'
+        ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS: ${migrator_ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS}
         ONTOS_COMMERCE_ORDER_API_BASE_URL: 'http://commerceorder:4116/commerce-order-api'
         ONTOS_COMMUNICATIONS_API_BASE_URL: 'http://communications:4120/communications-api'
         ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT}
@@ -1382,6 +1383,7 @@ zerops:
         NODE_ENV: production
         ONTOS_COMMERCE_CART_API_BASE_URL: 'http://commercecart:4115/commerce-cart-api'
         ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://commercecustomercontext:4101/commerce-customer-context-api'
+        ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS: ${migrator_ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS}
         ONTOS_COMMERCE_ORDER_API_BASE_URL: 'http://commerceorder:4116/commerce-order-api'
         ONTOS_COMMUNICATIONS_API_BASE_URL: 'http://communications:4120/communications-api'
         ONTOS_GATEWAY_MODULE_API_KEY: ${migrator_ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT}
@@ -1753,6 +1755,7 @@ zerops:
         NODE_ENV: production
         ONTOS_COMMERCE_CART_API_BASE_URL: 'http://commercecart:4115/commerce-cart-api'
         ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: 'http://commercecustomercontext:4101/commerce-customer-context-api'
+        ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS: ${migrator_ONTOS_COMMERCE_INVITATION_RELAY_CREDENTIALS}
         ONTOS_COMMERCE_ORDER_API_BASE_URL: 'http://commerceorder:4116/commerce-order-api'
         ONTOS_COMMUNICATIONS_API_BASE_URL: 'http://communications:4120/communications-api'
         ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY: ${migrator_ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY}

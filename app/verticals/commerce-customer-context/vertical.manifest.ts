@@ -181,6 +181,7 @@ import { reactivateCustomerGroupAction } from './src/actions/reactivate-customer
 import { reactivateCustomerProfileAction } from './src/actions/reactivate-customer-profile.action.ts';
 import { recordPortalEnrollmentOutcomeAction } from './src/actions/record-portal-enrollment-outcome.action.ts';
 import { recoverRetailPortalProfileBindingAction } from './src/actions/recover-retail-portal-profile-binding.action.ts';
+import { relayCounterpartyInvitationCommunicationAction } from './src/actions/relay-counterparty-invitation-communication.action.ts';
 import { relayPortalAuthCommunicationRequestAction } from './src/actions/relay-portal-auth-communication-request.action.ts';
 import { removeCounterpartyPriceGroupAction } from './src/actions/remove-counterparty-price-group.action.ts';
 import { removeCustomerGroupAction } from './src/actions/remove-customer-group.action.ts';
@@ -232,6 +233,8 @@ import { verifyEffectiveCustomerGroupMembershipSetV1Read } from './src/api/verif
 import { VerifyRetailPurchasingSubjectCurrentV1Api } from './shared/apis/verify-retail-purchasing-subject-current-v1.ts';
 // </generated-module-manifest-imports>
 import {
+  INVITATION_SOURCE_REQUIREMENT,
+  INVITATION_SOURCE_WORKER_KEY,
   PORTAL_AUTH_SOURCE_REQUIREMENTS,
   PORTAL_AUTH_SOURCE_WORKER_KEY,
   portalAuthSourceWorkload,
@@ -304,6 +307,8 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
   originatorActions: [
     // The Portal Auth source worker's bind and submit act for the relay invocation that queued the request (#1618).
     relayPortalAuthCommunicationRequestAction.descriptor.actionKey,
+    // The invitation source worker's submit acts for the relay invocation that queued the proof reference (#1405).
+    relayCounterpartyInvitationCommunicationAction.descriptor.actionKey,
     // Owner calls of a Retail enrollment act for the invocation that started its Attempt.
     startPortalEnrollmentAction.descriptor.actionKey,
     // The owner's outbox delivery of a privacy measure acts for the invocation that dispatched it.
@@ -361,6 +366,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       reactivateCustomerProfileAction,
       recordPortalEnrollmentOutcomeAction,
       recoverRetailPortalProfileBindingAction,
+      relayCounterpartyInvitationCommunicationAction,
       relayPortalAuthCommunicationRequestAction,
       removeCounterpartyPriceGroupAction,
       removeCustomerGroupAction,
@@ -796,6 +802,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         ...requirement,
         entrypointKey: PORTAL_AUTH_SOURCE_WORKER_KEY,
       })),
+      { ...INVITATION_SOURCE_REQUIREMENT, entrypointKey: INVITATION_SOURCE_WORKER_KEY },
       {
         condition: currentSourceProcessingCondition,
         entrypointKey: createCounterpartyProfileEntrypoint,

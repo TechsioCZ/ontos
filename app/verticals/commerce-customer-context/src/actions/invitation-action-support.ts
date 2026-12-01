@@ -33,6 +33,9 @@ export const validateInvitationIntent = (
   return Effect.void;
 };
 
+/** This module's own worker takes the delivery reference to Communications (#1405). */
+export const INVITATION_DELIVERY_COMPLETION = { consumerModuleKey: 'commerce.customer-context' } as const;
+
 /** The reference-only content of the owner's delivery message: nothing of the proof, address or Permissions. */
 export const invitationDeliveryRequestedPayload = (input: {
   readonly deliveryRequest: CounterpartyInvitationDeliveryRequest;

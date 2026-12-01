@@ -22,7 +22,11 @@ import {
   requireAccessLegalEntity,
   requireAccessScope,
 } from './access-action-support.ts';
-import { invitationDeliveryRequestedPayload, validateInvitationIntent } from './invitation-action-support.ts';
+import {
+  INVITATION_DELIVERY_COMPLETION,
+  invitationDeliveryRequestedPayload,
+  validateInvitationIntent,
+} from './invitation-action-support.ts';
 import {
   CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationCreatedV1OutboxPayloadSchema as AccessInvitationCreatedEventSchema,
   createCreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationCreatedV1OutboxMessage as createInvitationCreatedOutboxMessage,
@@ -118,6 +122,7 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
             legalEntityId,
           }),
         ),
+        INVITATION_DELIVERY_COMPLETION,
       );
     }
   }

@@ -25,7 +25,7 @@ import {
   recordAccessRead,
   requireAccessLegalEntity,
 } from './access-action-support.ts';
-import { invitationDeliveryRequestedPayload } from './invitation-action-support.ts';
+import { INVITATION_DELIVERY_COMPLETION, invitationDeliveryRequestedPayload } from './invitation-action-support.ts';
 import {
   ResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationResentV1OutboxPayloadSchema as AccessInvitationResentEventSchema,
   createResendCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationResentV1OutboxMessage as createInvitationResentOutboxMessage,
@@ -111,6 +111,7 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
             legalEntityId,
           }),
         ),
+        INVITATION_DELIVERY_COMPLETION,
       );
     }
   }
