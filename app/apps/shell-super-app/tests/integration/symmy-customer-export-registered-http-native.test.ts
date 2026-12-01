@@ -49,7 +49,7 @@ import {
 } from '@app/symmy-integration/actions/manage-symmy-routes';
 import { ManageSymmyRoutesActionIneligibleProblemSchema } from '@app/symmy-integration/api/manage-symmy-routes-action';
 import { PgClient } from '@effect/sql-pg';
-import { Config, DateTime, Effect, Option, Queue, Redacted, Ref, Schema, Stream } from 'effect';
+import { Config, DateTime, Effect, Redacted, Ref, Schema, Stream } from 'effect';
 import { Cookies, HttpBody, HttpClient } from 'effect/http';
 import { ChildProcess } from 'effect/process';
 import { expect, it } from 'effect-rstest';
@@ -88,27 +88,6 @@ const registrationFailure = Schema.Struct({
     'https://ontos.dev/problems/shell-capability-unavailable',
   ]),
 });
-// Project only fixed Read paths and public problem identifiers from the existing owner trace channel.
-// Never put a response body, detail, title, credential, entity identifier or raw owner log in CI output.
-const nativeReadProblem = Schema.fromJsonString(
-  Schema.Struct({
-    method: Schema.Literal('POST'),
-    path: Schema.Literals([
-      '/symmy-integration-api/reads/symmy-route-context',
-      '/commerce-customer-context-api/reads/customer-profile-export-page',
-      '/party-registry-api/reads/customer-profile-export',
-      '/commerce-customer-context-api/reads/customer-profile-read',
-      '/privacy-api/reads/source-processing-eligibility',
-    ]),
-    problem: Schema.Struct({
-      _tag: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9]{0,100}$/u))),
-      code: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_.-]{0,100}$/u))),
-      type: Schema.String.check(Schema.isPattern(/^https:\/\/ontos\.dev\/problems\/[a-z][a-z0-9-]*$/u)),
-    }),
-    status: Schema.Int.check(Schema.isBetween({ maximum: 599, minimum: 400 })),
-    type: Schema.Literal('owner-http-problem'),
-  }),
-);
 const originalKey = 'integration.symmy-customer-export';
 const receivers = [
   ['commerce-customer-context', 'commerce.customer-context.customer-export'],
@@ -250,7 +229,6 @@ it.live(
         DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
         DATABASE_URL: isolated.connections.runtime.connectionString,
         ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: shell.compositionSourceUrl,
-        ONTOS_C14_TRACE_PROBLEMS: 'true',
         ONTOS_GATEWAY_ISSUER: shell.issuer,
         ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
         ONTOS_PARTY_CLIENT_SOURCE_BINDINGS: '[]',
@@ -580,138 +558,6 @@ it.live(
       yield* restartWithContexts(seeded.encodedContexts, '[]');
       const assertNativePerson = Effect.gen(function* assertRealGovernedNameRelease() {
         const response = yield* publicGet;
-        if (response.status !== 200) {
-          yield* Effect.logError({
-            nativeIssuer: yield* shell.issuerDiagnostics(),
-            nativeRelease: yield* shell.releaseDiagnostics(),
-            nativeRequestPhases: yield* shell.requestDiagnostics(),
-          });
-          for (const [appId, owner] of owners) {
-            const records = yield* Queue.takeAll(owner.receiver.output);
-            const problems = records.flatMap((record) =>
-              Option.toArray(Schema.decodeUnknownOption(nativeReadProblem)(record)),
-            );
-            yield* Effect.logError({
-              appId,
-              nativeReadProblems: problems.slice(-6).map(({ method, path, problem, status }) => ({
-                method,
-                path,
-                problemCode: problem.code,
-                problemTag: problem._tag,
-                problemType: problem.type,
-                status,
-              })),
-            });
-            if (appId === 'privacy') {
-              const diagnostic = yield* owner.receiver.diagnostic;
-              const privacyStages = [
-                'services-entered',
-                'configuration-unavailable',
-                'repositories-unavailable',
-                'services-ready',
-                'evaluation-entered',
-                'eligibility-unavailable',
-                'publication-unavailable',
-                'source-sync-unavailable',
-                'native-organization-unavailable',
-                'configured-contexts-empty',
-                'tenant-contexts-missing',
-                'company-contexts-missing',
-                'caller-contexts-missing',
-                'request-contexts-missing',
-                'not-evaluated:NO_CONTEXT',
-                'not-evaluated:MULTIPLE_CONTEXTS',
-                'not-evaluated:CONTEXT_NOT_CURRENT',
-                'not-evaluated:PURPOSE_NOT_CURRENT',
-                'not-evaluated:APPLICABILITY_NOT_CURRENT',
-                'not-evaluated:SUBJECT_NOT_FOUND',
-                'applicability-history-unavailable',
-                'applicability-policies-unavailable',
-                'purpose-read-unavailable',
-                'protections-read-unavailable',
-                'applicability-selection-not-current',
-                'applicability-reevaluation-not-current',
-                'subject-read-unavailable',
-                'eligibility-inputs-unavailable',
-                'eligibility-indeterminate',
-                'profile-coverage-missing',
-                'profile-coverage-unavailable',
-                'profile-coverage-invalid',
-                'coverage-scope-mismatch',
-                'coverage-scope-encoding-unavailable',
-                'coverage-activity-query-unavailable',
-                'coverage-activity-row-bound-exceeded',
-                'coverage-activity-decoding-unavailable',
-                'coverage-responsibilities-unavailable',
-                'coverage-context-decision-time',
-                'coverage-context-effective-from',
-                'coverage-context-valid-until',
-                'coverage-context-authority-status',
-                'coverage-context-authority-valid-until',
-                'coverage-use-outcome',
-                'coverage-use-operation',
-                'coverage-use-intended-scope',
-                'coverage-use-processing-scope',
-                'coverage-use-recipients-empty',
-                'coverage-use-request',
-                'coverage-use-authority-company',
-                'coverage-use-controller',
-                'coverage-use-purpose',
-                'coverage-use-purpose-version',
-                'coverage-activities-absent',
-                'coverage-activities-no-match',
-                'coverage-activities-ambiguous',
-                'coverage-basis-reference-cardinality',
-                'coverage-basis-condition-cardinality',
-                'coverage-basis-currentness',
-                'coverage-basis-authoritative',
-                'coverage-basis-source-binding',
-                'coverage-basis-observed-at',
-                'coverage-basis-valid-until',
-                'coverage-basis-activity-binding',
-                'coverage-activity-tenant',
-                'coverage-activity-company',
-                'coverage-activity-current-lifecycle',
-                'coverage-activity-effective-lifecycle',
-                'coverage-activity-updated-at',
-                'coverage-activity-purpose',
-                'coverage-activity-purpose-version',
-                'coverage-activity-scope',
-                'coverage-activity-recipients',
-                'coverage-activity-recipient-tenant',
-                'coverage-decision-outcome',
-                'coverage-decision-authority',
-                'coverage-decision-scope',
-                'coverage-decision-time',
-                'coverage-decision-activity-approval',
-                'coverage-controller-absent',
-                'coverage-controller-no-match',
-                'coverage-controller-ambiguous',
-                'coverage-controller-role',
-                'coverage-controller-tenant',
-                'coverage-controller-scope',
-                'coverage-controller-holder',
-                'coverage-controller-recorded-at',
-                'coverage-controller-effective-from',
-                'coverage-controller-effective-to',
-                'coverage-controller-decision-approval',
-                'coverage-controller-activity-approval',
-                'coverage-fields-empty',
-                'coverage-mapping-absent',
-                'coverage-mapping-owner',
-                'coverage-mapping-content-scope',
-                'coverage-mapping-category-tenant',
-                'coverage-mapping-system-tenant',
-                'coverage-mapping-system-binding',
-                'coverage-mapping-intended-category',
-                'coverage-mapping-activity-category',
-                'coverage-mapping-recipient-transfer',
-                'coverage-deadline-expired',
-              ].filter((stage) => diagnostic.includes(stage));
-              yield* Effect.logError({ privacyStages });
-            }
-          }
-        }
         expect(response.status).toBe(200);
         const page = yield* response.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(SymmyCustomerExportResponseSchema, { onExcessProperty: 'error' })),

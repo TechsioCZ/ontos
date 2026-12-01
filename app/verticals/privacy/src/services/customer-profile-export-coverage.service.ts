@@ -11,7 +11,7 @@ import type {
 import { IntendedProcessingScopeSchema } from '@app/privacy-contracts/domain/privacy-eligibility-evidence';
 import type { PrivacyEligibilityEvidence } from '@app/privacy-contracts/domain/privacy-eligibility-evidence';
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
-import { Config, DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { AntiResurrectionProtectionSchema } from '../../shared/domain/anti-resurrection.ts';
 import { ProcessingActivitySchema } from '../../shared/domain/processing-activity.ts';
 import type { ProcessingActivity } from '../../shared/domain/processing-activity.ts';
@@ -46,102 +46,6 @@ const unavailable = (cause?: unknown) =>
     'cause',
     { value: cause },
   );
-const CoverageTraceStageSchema = Schema.Literals([
-  'coverage-scope-mismatch',
-  'coverage-scope-encoding-unavailable',
-  'coverage-activity-query-unavailable',
-  'coverage-activity-row-bound-exceeded',
-  'coverage-activity-decoding-unavailable',
-  'coverage-responsibilities-unavailable',
-  'coverage-context-decision-time',
-  'coverage-context-effective-from',
-  'coverage-context-valid-until',
-  'coverage-context-authority-status',
-  'coverage-context-authority-valid-until',
-  'coverage-use-outcome',
-  'coverage-use-operation',
-  'coverage-use-intended-scope',
-  'coverage-use-processing-scope',
-  'coverage-use-recipients-empty',
-  'coverage-use-request',
-  'coverage-use-authority-company',
-  'coverage-use-controller',
-  'coverage-use-purpose',
-  'coverage-use-purpose-version',
-  'coverage-activities-absent',
-  'coverage-activities-no-match',
-  'coverage-activities-ambiguous',
-  'coverage-basis-reference-cardinality',
-  'coverage-basis-condition-cardinality',
-  'coverage-basis-currentness',
-  'coverage-basis-authoritative',
-  'coverage-basis-source-binding',
-  'coverage-basis-observed-at',
-  'coverage-basis-valid-until',
-  'coverage-basis-activity-binding',
-  'coverage-activity-tenant',
-  'coverage-activity-company',
-  'coverage-activity-current-lifecycle',
-  'coverage-activity-effective-lifecycle',
-  'coverage-activity-updated-at',
-  'coverage-activity-purpose',
-  'coverage-activity-purpose-version',
-  'coverage-activity-scope',
-  'coverage-activity-recipients',
-  'coverage-activity-recipient-tenant',
-  'coverage-decision-outcome',
-  'coverage-decision-authority',
-  'coverage-decision-scope',
-  'coverage-decision-time',
-  'coverage-decision-activity-approval',
-  'coverage-controller-absent',
-  'coverage-controller-no-match',
-  'coverage-controller-ambiguous',
-  'coverage-controller-role',
-  'coverage-controller-tenant',
-  'coverage-controller-scope',
-  'coverage-controller-holder',
-  'coverage-controller-recorded-at',
-  'coverage-controller-effective-from',
-  'coverage-controller-effective-to',
-  'coverage-controller-decision-approval',
-  'coverage-controller-activity-approval',
-  'coverage-fields-empty',
-  'coverage-mapping-absent',
-  'coverage-mapping-owner',
-  'coverage-mapping-content-scope',
-  'coverage-mapping-category-tenant',
-  'coverage-mapping-system-tenant',
-  'coverage-mapping-system-binding',
-  'coverage-mapping-intended-category',
-  'coverage-mapping-activity-category',
-  'coverage-mapping-recipient-transfer',
-  'coverage-deadline-expired',
-]);
-type CoverageTraceStage = typeof CoverageTraceStageSchema.Type;
-const profileExportOperation = 'PROFILE_EXPORT';
-const profileExportOwnerModuleId = 'party.registry';
-
-type CoverageChecks = readonly (readonly [CoverageTraceStage, boolean])[];
-const failedChecks = (checks: CoverageChecks): CoverageTraceStage[] =>
-  checks.flatMap(([stage, passed]) => (passed ? [] : [stage]));
-const traceCoverageStages = (stages: () => readonly CoverageTraceStage[]) =>
-  Config.Boolean('ONTOS_C14_TRACE_PROBLEMS').pipe(
-    Config.withDefault(false),
-    Effect.orElseSucceed(() => false),
-    Effect.flatMap((enabled) =>
-      enabled
-        ? Effect.forEach(
-            [...new Set(stages())],
-            (stage) => Effect.logWarning({ boundary: 'privacy-source-processing', stage }),
-            { concurrency: 1, discard: true },
-          )
-        : Effect.void,
-    ),
-  );
-const failCoverage = (stages: () => readonly CoverageTraceStage[]) =>
-  traceCoverageStages(stages).pipe(Effect.andThen(Effect.fail(unavailable())));
-
 const sameSet = (left: readonly string[], right: readonly string[]) => {
   const members = new Set(right);
   return (
@@ -165,13 +69,13 @@ const authorityMatchesUse = (context: SourceProcessingContext, evidence: Privacy
   const { authority, scope } = context.applicabilityAuthority;
   return (
     evidence.outcome === 'ALLOWED' &&
-    intended.operation === profileExportOperation &&
+    intended.operation === 'PROFILE_EXPORT' &&
     intendedEquivalent(intended, context.intendedScope) &&
     intended.processingScopeRef.scopeType === scope.processingScopeRef.scopeType &&
     intended.processingScopeRef.scopeId === scope.processingScopeRef.scopeId &&
     intended.recipientRefs.length > 0 &&
-    context.request.consumerModuleId === profileExportOwnerModuleId &&
-    context.request.operation === profileExportOperation &&
+    context.request.consumerModuleId === 'party.registry' &&
+    context.request.operation === 'PROFILE_EXPORT' &&
     context.request.source === null &&
     context.request.target?.kind === 'PARTY' &&
     authority.tenantId === context.tenantId &&
@@ -202,7 +106,9 @@ const activityMatchesCurrentAssignment = (
     condition !== undefined &&
     condition.state === 'CURRENT' &&
     condition.authoritative &&
-    condition.sourceRef === assignment.reference &&
+    // The owner records the assignment ID as currentness revision; the reference revision is its basis version.
+    condition.revision === assignment.reference &&
+    condition.sourceRef === 'privacy.core.legal-basis-assignments' &&
     instantMillis(condition.observedAt) <= instantMillis(asOf) &&
     (condition.validUntil === undefined || instantMillis(condition.validUntil) > instantMillis(asOf)) &&
     activity.legalBasisAssignmentRefs.some(
@@ -312,7 +218,7 @@ const categoryTransferred = (
 const fieldCovered = (field: ProfileExportField, activity: ProcessingActivity, context: SourceProcessingContext) =>
   activity.dataCoverage.some(
     (coverage) =>
-      coverage.ownerModuleId === profileExportOwnerModuleId &&
+      coverage.ownerModuleId === 'party.registry' &&
       coverage.ownerCapability === 'party.registry.customer-profile-export.read' &&
       coverage.recordContentScope === ProfileExportContentScopes[field] &&
       coverage.dataCategoryRef.tenantId === context.tenantId &&
@@ -367,248 +273,6 @@ const disclosureDeadline = (
   return earliest;
 };
 
-// Diagnostic-only mirrors: evaluate every failed predicate in one enabled CI pass, without changing
-// the short-circuiting authorization checks above or putting any evidence values into the trace.
-const contextFailureStages = (context: SourceProcessingContext, evidence: PrivacyEligibilityEvidence, asOf: string) => {
-  const current = instantMillis(asOf);
-  const { applicabilityAuthority: authority } = context;
-  const { evaluatedScope: intended } = evidence;
-  return failedChecks([
-    ['coverage-context-decision-time', instantMillis(evidence.trustedDecisionTime) === current],
-    ['coverage-context-effective-from', instantMillis(context.effectiveFrom) <= current],
-    ['coverage-context-valid-until', instantMillis(context.validUntil) > current],
-    ['coverage-context-authority-status', authority.status === 'CURRENT'],
-    [
-      'coverage-context-authority-valid-until',
-      authority.validUntil !== undefined && instantMillis(authority.validUntil) > current,
-    ],
-    ['coverage-use-outcome', evidence.outcome === 'ALLOWED'],
-    ['coverage-use-operation', intended.operation === profileExportOperation],
-    ['coverage-use-intended-scope', intendedEquivalent(intended, context.intendedScope)],
-    [
-      'coverage-use-processing-scope',
-      intended.processingScopeRef.scopeType === authority.scope.processingScopeRef.scopeType &&
-        intended.processingScopeRef.scopeId === authority.scope.processingScopeRef.scopeId,
-    ],
-    ['coverage-use-recipients-empty', intended.recipientRefs.length > 0],
-    [
-      'coverage-use-request',
-      context.request.consumerModuleId === profileExportOwnerModuleId &&
-        context.request.operation === profileExportOperation &&
-        context.request.source === null &&
-        context.request.target?.kind === 'PARTY',
-    ],
-    [
-      'coverage-use-authority-company',
-      authority.authority.tenantId === context.tenantId && authority.authority.legalEntityId === context.legalEntityId,
-    ],
-    [
-      'coverage-use-controller',
-      authority.authority.controllerRef.tenantId === context.tenantId &&
-        authority.authority.controllerRef.resourceId === intended.controllerRef,
-    ],
-    ['coverage-use-purpose', authority.authority.purposeRef.resourceId === intended.purposeRef],
-    ['coverage-use-purpose-version', authority.authority.purposeVersionRef.resourceId === intended.purposeVersionId],
-  ]);
-};
-
-const basisFailureStages = (
-  activity: ProcessingActivity,
-  context: SourceProcessingContext,
-  evidence: PrivacyEligibilityEvidence,
-  asOf: string,
-) => {
-  const assignments = evidence.authoritativeReferences.filter(
-    (reference) => reference.kind === 'PRIVACY_LEGAL_BASIS_ASSIGNMENT',
-  );
-  const conditions = evidence.currentnessConditions.filter((condition) => condition.input === 'legalBasis');
-  const [assignment] = assignments;
-  const [condition] = conditions;
-  return failedChecks([
-    ['coverage-basis-reference-cardinality', assignments.length === 1 && assignment !== undefined],
-    ['coverage-basis-condition-cardinality', conditions.length === 1 && condition !== undefined],
-    ['coverage-basis-currentness', condition?.state === 'CURRENT'],
-    ['coverage-basis-authoritative', condition?.authoritative === true],
-    [
-      'coverage-basis-source-binding',
-      condition !== undefined && assignment !== undefined && condition.sourceRef === assignment.reference,
-    ],
-    [
-      'coverage-basis-observed-at',
-      condition !== undefined && instantMillis(condition.observedAt) <= instantMillis(asOf),
-    ],
-    [
-      'coverage-basis-valid-until',
-      condition !== undefined &&
-        (condition.validUntil === undefined || instantMillis(condition.validUntil) > instantMillis(asOf)),
-    ],
-    [
-      'coverage-basis-activity-binding',
-      assignment !== undefined &&
-        activity.legalBasisAssignmentRefs.some(
-          (ref) =>
-            ref.moduleId === 'privacy.core' &&
-            ref.resourceType === 'privacy.core.legal-basis-assignment' &&
-            ref.tenantId === context.tenantId &&
-            ref.resourceId === assignment.reference,
-        ),
-    ],
-  ]);
-};
-
-const activityFailureStages = (
-  activity: ProcessingActivity,
-  context: SourceProcessingContext,
-  evidence: PrivacyEligibilityEvidence,
-  asOf: string,
-  decision: PrivacyApplicabilityDecision,
-) => {
-  const { evaluatedScope: intended } = evidence;
-  const events = activity.lifecycle
-    .filter((event) => instantMillis(event.effectiveAt) <= instantMillis(asOf))
-    .toReversed()
-    .toSorted(
-      (left, right) =>
-        instantMillis(right.effectiveAt) - instantMillis(left.effectiveAt) ||
-        instantMillis(right.recordedAt) - instantMillis(left.recordedAt),
-    );
-  return [
-    ...basisFailureStages(activity, context, evidence, asOf),
-    ...failedChecks([
-      ['coverage-activity-tenant', activity.activityRef.tenantId === context.tenantId],
-      ['coverage-activity-company', activity.legalEntityId === context.legalEntityId],
-      ['coverage-activity-current-lifecycle', activity.currentLifecycle === 'EFFECTIVE'],
-      ['coverage-activity-effective-lifecycle', events[0]?.to === 'EFFECTIVE'],
-      ['coverage-activity-updated-at', instantMillis(activity.updatedAt) <= instantMillis(asOf)],
-      ['coverage-activity-purpose', activity.processingScope.purposeRef.resourceId === intended.purposeRef],
-      ['coverage-activity-purpose-version', activity.processingScope.purposeVersionId === intended.purposeVersionId],
-      [
-        'coverage-activity-scope',
-        scopeEquivalent(activity.processingScope.applicabilityScope, context.applicabilityAuthority.scope),
-      ],
-      [
-        'coverage-activity-recipients',
-        sameSet(
-          activity.recipientRefs.map((ref) => ref.resourceId),
-          intended.recipientRefs,
-        ),
-      ],
-      ['coverage-activity-recipient-tenant', activity.recipientRefs.every((ref) => ref.tenantId === context.tenantId)],
-      ['coverage-decision-outcome', decision.outcome === 'APPLICABLE'],
-      [
-        'coverage-decision-authority',
-        decision.authority !== undefined &&
-          authorityEquivalent(decision.authority, context.applicabilityAuthority.authority),
-      ],
-      ['coverage-decision-scope', scopeEquivalent(decision.evaluatedScope, context.applicabilityAuthority.scope)],
-      ['coverage-decision-time', decision.evaluatedAt === context.applicabilityAuthority.decisionEvaluatedAt],
-      [
-        'coverage-decision-activity-approval',
-        activity.applicabilityDecisions.some((approved) =>
-          privacyApplicabilityDecisionsAreEquivalent(approved, decision),
-        ),
-      ],
-    ]),
-  ];
-};
-
-const controllerFailureStages = (
-  responsibilities: readonly Responsibility[],
-  decision: PrivacyApplicabilityDecision,
-  activity: ProcessingActivity,
-  context: SourceProcessingContext,
-  asOf: string,
-): CoverageTraceStage[] => {
-  const { controllerRef } = context.applicabilityAuthority.authority;
-  const { processingScopeRef } = context.intendedScope;
-  const current = instantMillis(asOf);
-  const candidates = responsibilities.map((assignment) => ({
-    assignment,
-    failures: failedChecks([
-      ['coverage-controller-role', assignment.role === 'CONTROLLER'],
-      ['coverage-controller-tenant', assignment.assignmentRef.tenantId === context.tenantId],
-      [
-        'coverage-controller-scope',
-        assignment.scopeRef.scopeId === processingScopeRef.scopeId &&
-          assignment.scopeRef.scopeType === processingScopeRef.scopeType,
-      ],
-      [
-        'coverage-controller-holder',
-        assignment.holder.holder.moduleId === controllerRef.moduleId &&
-          assignment.holder.holder.resourceType === controllerRef.resourceType &&
-          assignment.holder.holder.resourceId === controllerRef.resourceId &&
-          assignment.holder.holder.tenantId === controllerRef.tenantId,
-      ],
-      ['coverage-controller-recorded-at', instantMillis(assignment.provenance.recordedAt) <= current],
-      ['coverage-controller-effective-from', instantMillis(assignment.effectiveFrom) <= current],
-      [
-        'coverage-controller-effective-to',
-        Option.isNone(assignment.effectiveTo) || instantMillis(assignment.effectiveTo.value) > current,
-      ],
-    ]),
-  }));
-  const controllers = candidates.filter(({ failures }) => failures.length === 0);
-  const [controller] = controllers;
-  if (responsibilities.length === 0) {
-    return ['coverage-controller-absent'];
-  }
-  if (controllers.length !== 1 || controller === undefined) {
-    return [
-      controllers.length === 0 ? 'coverage-controller-no-match' : 'coverage-controller-ambiguous',
-      ...candidates.flatMap(({ failures }) => failures),
-    ];
-  }
-  return failedChecks([
-    [
-      'coverage-controller-decision-approval',
-      decision.responsibilityAssignmentRefs.some((ref) =>
-        assignmentEquivalent(ref, controller.assignment.assignmentRef),
-      ),
-    ],
-    [
-      'coverage-controller-activity-approval',
-      activity.processingScope.responsibilityAssignmentRefs.some((ref) =>
-        assignmentEquivalent(ref, controller.assignment.assignmentRef),
-      ),
-    ],
-  ]);
-};
-
-const fieldFailureStages = (activity: ProcessingActivity, context: SourceProcessingContext): CoverageTraceStage[] => [
-  'coverage-fields-empty',
-  ...failedChecks([['coverage-mapping-absent', activity.dataCoverage.length > 0]]),
-  ...activity.dataCoverage.flatMap((coverage) =>
-    failedChecks([
-      [
-        'coverage-mapping-owner',
-        coverage.ownerModuleId === profileExportOwnerModuleId &&
-          coverage.ownerCapability === 'party.registry.customer-profile-export.read',
-      ],
-      [
-        'coverage-mapping-content-scope',
-        ProfileExportFieldSchema.literals.some(
-          (field) => coverage.recordContentScope === ProfileExportContentScopes[field],
-        ),
-      ],
-      ['coverage-mapping-category-tenant', coverage.dataCategoryRef.tenantId === context.tenantId],
-      ['coverage-mapping-system-tenant', coverage.systemOfRecordRef.tenantId === context.tenantId],
-      [
-        'coverage-mapping-system-binding',
-        activity.systemOfRecordRefs.some((ref) => refEquivalent(ref, coverage.systemOfRecordRef)),
-      ],
-      [
-        'coverage-mapping-intended-category',
-        context.intendedScope.dataCategoryRefs.includes(coverage.dataCategoryRef.resourceId),
-      ],
-      [
-        'coverage-mapping-activity-category',
-        activity.dataCategoryRefs.some((ref) => refEquivalent(ref, coverage.dataCategoryRef)),
-      ],
-      ['coverage-mapping-recipient-transfer', categoryTransferred(activity, context, coverage.dataCategoryRef)],
-    ]),
-  ),
-];
-
 /** Maps real category references through current owner capability/content-scope coverage, never category labels. */
 export const resolveCustomerProfileExportFields = (
   activities: readonly ProcessingActivity[],
@@ -619,28 +283,18 @@ export const resolveCustomerProfileExportFields = (
   responsibilities: readonly Responsibility[],
 ): Effect.Effect<PersonalProfileExportCoverage, ReadHandlerUnavailable> => {
   if (!contextCurrentAt(context, evidence, asOf) || !authorityMatchesUse(context, evidence)) {
-    return failCoverage(() => contextFailureStages(context, evidence, asOf));
+    return Effect.fail(unavailable());
   }
   const matching = activities.filter((activity) =>
     activityMatchesUse(activity, context, evidence, asOf, approval.decision),
   );
   const [activity] = matching;
   if (matching.length !== 1 || activity === undefined) {
-    return failCoverage(() => {
-      if (activities.length === 0) {
-        return ['coverage-activities-absent'];
-      }
-      return [
-        matching.length === 0 ? 'coverage-activities-no-match' : 'coverage-activities-ambiguous',
-        ...activities.flatMap((candidate) =>
-          activityFailureStages(candidate, context, evidence, asOf, approval.decision),
-        ),
-      ];
-    });
+    return Effect.fail(unavailable());
   }
   const controller = currentApprovedController(responsibilities, approval.decision, activity, context, asOf);
   if (Option.isNone(controller)) {
-    return failCoverage(() => controllerFailureStages(responsibilities, approval.decision, activity, context, asOf));
+    return Effect.fail(unavailable());
   }
   const profileExportFields = ProfileExportFieldSchema.literals.filter((field) =>
     fieldCovered(field, activity, context),
@@ -648,10 +302,7 @@ export const resolveCustomerProfileExportFields = (
   const profileExportValidUntil = disclosureDeadline(context, evidence, approval, activity, controller.value, asOf);
   return profileExportFields.length > 0 && instantMillis(profileExportValidUntil) > instantMillis(asOf)
     ? Effect.succeed({ profileExportFields, profileExportValidUntil })
-    : failCoverage(() => [
-        ...(profileExportFields.length === 0 ? fieldFailureStages(activity, context) : []),
-        ...failedChecks([['coverage-deadline-expired', instantMillis(profileExportValidUntil) > instantMillis(asOf)]]),
-      ]);
+    : Effect.fail(unavailable());
 };
 
 /** Retained protections are looked up by actual local owner resources and real linked subjects, not a fake org person. */
@@ -712,12 +363,9 @@ export const readCustomerProfileExportFields = Effect.fn('CustomerProfileExportC
     context.tenantId !== scope.tenantId ||
     context.legalEntityId !== scope.legalEntityId
   ) {
-    return yield* failCoverage(() => ['coverage-scope-mismatch']);
+    return yield* unavailable();
   }
-  const encodedScope = yield* encodeScope(context.applicabilityAuthority.scope).pipe(
-    Effect.mapError(unavailable),
-    Effect.tapError(() => traceCoverageStages(() => ['coverage-scope-encoding-unavailable'])),
-  );
+  const encodedScope = yield* encodeScope(context.applicabilityAuthority.scope).pipe(Effect.mapError(unavailable));
   const rows = yield* transaction
     .select({ record: processingActivities.activityRecord })
     .from(processingActivities)
@@ -730,22 +378,15 @@ export const readCustomerProfileExportFields = Effect.fn('CustomerProfileExportC
       ),
     )
     .limit(4097)
-    .pipe(
-      Effect.mapError(unavailable),
-      Effect.tapError(() => traceCoverageStages(() => ['coverage-activity-query-unavailable'])),
-    );
+    .pipe(Effect.mapError(unavailable));
   if (rows.length > 4096) {
-    return yield* failCoverage(() => ['coverage-activity-row-bound-exceeded']);
+    return yield* unavailable();
   }
   const activities = yield* Schema.decodeUnknownEffect(Schema.Array(ProcessingActivitySchema))(
     rows.map(({ record }) => record),
-  ).pipe(
-    Effect.mapError(unavailable),
-    Effect.tapError(() => traceCoverageStages(() => ['coverage-activity-decoding-unavailable'])),
-  );
-  const responsibilities = yield* repository.listResponsibilities(scope.tenantId, scope.legalEntityId).pipe(
-    Effect.mapError(unavailable),
-    Effect.tapError(() => traceCoverageStages(() => ['coverage-responsibilities-unavailable'])),
-  );
+  ).pipe(Effect.mapError(unavailable));
+  const responsibilities = yield* repository
+    .listResponsibilities(scope.tenantId, scope.legalEntityId)
+    .pipe(Effect.mapError(unavailable));
   return yield* resolveCustomerProfileExportFields(activities, context, evidence, asOf, approval, responsibilities);
 });
