@@ -4,7 +4,7 @@ import { preserveSystemPrincipalContextTrust } from '../auth/system-principal-co
 import { CoreDatabase } from '../db/client.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
 import { decodeActionPayload } from './definition.ts';
-import { ActionInvocationPersistenceError } from './errors.ts';
+import { ActionCommitIndeterminate, ActionInvocationPersistenceError } from './errors.ts';
 import type {
   ActionAlreadyCommitted,
   ActionInvocationNotFound,
@@ -46,14 +46,15 @@ export interface ResolveActionCommitByKeyInput {
 export interface ActionCommitLookupService {
   /**
    * The commit state of one change of the same Tenant, Principal and Action, found by its Idempotency-Key. A key whose
-   * recorded request differs in content, target or company is not found. It waits for the change's transaction, never
-   * runs the Action and needs no permission of its own.
+   * recorded request differs in content or company is not found. It waits for the change's transaction, never runs the
+   * Action and needs no permission of its own. A change parked for approval is indeterminate: it may still commit.
    */
   readonly resolveByKey: (
     input: ResolveActionCommitByKeyInput,
   ) => Effect.Effect<
     ActionCommitOpen,
     | ActionAlreadyCommitted
+    | ActionCommitIndeterminate
     | ActionInvocationNotFound
     | ActionInvocationPersistenceError
     | ActionInvocationStateError
@@ -133,6 +134,14 @@ export const actionCommitLookup = Effect.gen(function* makeActionCommitLookup() 
         return yield* invocationNotFound();
       }
       const invocationId = yield* validateInvocationId(invocation.actionInvocationId);
+      // An approval runs the parked command under another invocation, so this one never proves a refusal.
+      if (invocation.status === 'proposed') {
+        return yield* new ActionCommitIndeterminate({
+          code: 'action_commit_indeterminate',
+          invocationId,
+          reason: 'This change is parked for approval and may still be committed',
+        });
+      }
       return yield* commitStateOf(invocation, invocationId);
     },
   );
@@ -152,6 +161,7 @@ export const resolveActionChangeCommit = (
   input: ResolveActionCommitByKeyInput,
 ): Effect.Effect<
   ActionChangeCommit,
+  | ActionCommitIndeterminate
   | ActionInvocationNotFound
   | ActionInvocationPersistenceError
   | ActionPayloadValidationError

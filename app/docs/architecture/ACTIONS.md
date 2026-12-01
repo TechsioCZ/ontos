@@ -128,6 +128,7 @@ A caller that never learned the invocation identifier asks through `ActionCommit
 payload and `Idempotency-Key`. Core finds the invocation by its idempotency identity (Tenant,
 Action, Principal, key), takes the same row lock, and answers only when the canonical request hash of
 the stated payload equals the recorded one; the hash covers the company. Anything else is not found.
+A change parked for approval answers `ActionCommitIndeterminate`: it may still commit.
 The owner pins the Action; there is no generic lookup route, and the lookup needs no permission and
 runs nothing.
 

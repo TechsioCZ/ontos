@@ -93,6 +93,7 @@ const resolve = Effect.fn('CustomerChangeCommitServer.resolve')(function* resolv
   }).pipe(
     Effect.provideService(ActionCommitLookup, lookupService.value),
     Effect.catchTags({
+      ActionCommitIndeterminate: () => Effect.fail(unavailable()),
       ActionInvocationNotFound: () => Effect.fail(notFound()),
       ActionInvocationPersistenceError: () => Effect.fail(unavailable()),
       ActionPayloadValidationError: () => Effect.fail(invalid()),

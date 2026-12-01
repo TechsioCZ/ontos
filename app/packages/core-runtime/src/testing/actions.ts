@@ -626,6 +626,14 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
     return Object.freeze({
       commitLookup,
       layer: Layer.succeed(ActionRuntime, runtime),
+      /** Like a parked proposal: the invocation ends `proposed`. The proposal itself is not modelled. */
+      parkAsProposed: Effect.fn('ActionTestHarness.parkAsProposed')(function* parkTestInvocation(
+        actionInvocationId: string,
+      ) {
+        const invocation = yield* find(actionInvocationId);
+        const completedAt = yield* DateTime.nowAsDate;
+        invocations.set(actionInvocationId, { ...invocation, completedAt, status: 'proposed' });
+      }),
       runtime,
       snapshot: (): ActionTestSnapshot =>
         Object.freeze({

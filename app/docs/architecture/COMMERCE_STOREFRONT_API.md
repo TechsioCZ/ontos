@@ -1084,7 +1084,9 @@ change. No permission, delegation pair or schema change is added.
 | 503 `CUSTOMER_DATA_UNAVAILABLE` or 504 | Unknown. Ask again later.                                                       |
 
 A resolution waits for the change's own transaction. `OPEN` may still be overtaken by that change
-before the repeat arrives; Core then runs the handler once, whichever request gets there.
+before the repeat arrives; Core then runs the handler once, whichever request gets there. A change
+parked for approval, which only a direct owner request can propose, answers 503, not `REJECTED`: it
+may still be approved.
 
 ## Caching
 

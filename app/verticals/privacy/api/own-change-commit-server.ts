@@ -95,6 +95,7 @@ const resolve = Effect.fn('OwnChangeCommitServer.resolve')(function* resolveOwnC
   }).pipe(
     Effect.provideService(ActionCommitLookup, lookupService.value),
     Effect.catchTags({
+      ActionCommitIndeterminate: () => Effect.fail(unavailable()),
       ActionInvocationNotFound: () => Effect.fail(notFound()),
       ActionInvocationPersistenceError: () => Effect.fail(unavailable()),
       ActionPayloadValidationError: () => Effect.fail(invalid()),

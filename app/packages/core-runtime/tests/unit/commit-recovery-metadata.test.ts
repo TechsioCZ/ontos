@@ -287,6 +287,14 @@ it.effect('a lookup by Idempotency-Key finds only the same change of the same pr
     yield* notFound({ ...lookup, principal: { ...principal, principalId: '20000000-0000-4000-8000-000000000002' } });
     yield* notFound({ ...lookup, principal: { ...principal, legalEntityId: '50000000-0000-4000-8000-000000000001' } });
 
+    // A change parked for approval may still commit, so it is neither open nor rejected.
+    fail = true;
+    const parkedRequest = { ...request, transport: { ...request.transport, idempotencyKey: 'lookup-parked' } };
+    yield* harness.runtime.runAction(parkedRequest).pipe(Effect.flip);
+    yield* harness.parkAsProposed(harness.snapshot().invocations[1]?.actionInvocationId ?? '');
+    const parked = yield* find({ ...lookup, idempotencyKey: 'lookup-parked' }).pipe(Effect.flip);
+    expect(Predicate.isTagged(parked, 'ActionCommitIndeterminate')).toBe(true);
+
     fail = false;
     yield* harness.runtime.runAction(request);
     const committed = yield* find(lookup).pipe(Effect.flip);
