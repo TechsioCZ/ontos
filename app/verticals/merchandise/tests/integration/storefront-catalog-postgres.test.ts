@@ -1495,7 +1495,7 @@ it.live("sums the stock held and judges every variant against its own first orde
   );
 });
 
-it.live('counts stock below a physical box for opted-in variants and keeps legacy packages unchanged', () => {
+it.live('preserves held stock while applying minimum multiples only to opted-in variants', () => {
   const state = decodeState({
     ...catalogInput,
     movements: ['pieces', 'legacy'].map((variantId) => ({
@@ -1523,15 +1523,52 @@ it.live('counts stock below a physical box for opted-in variants and keeps legac
     Effect.gen(function* minimumMultipleStockSummary() {
       for (const fields of ['card', 'full'] as const) {
         const page = yield* catalogPage(fixture, { fields, productIds: ['p1'] });
-        expect(page.products[0]?.variantSummary?.stockOnHand).toBe(200);
+        // Held stock includes both variants; orderability is evaluated separately for each.
+        expect(page.products[0]?.variantSummary).toMatchObject({
+          count: 2,
+          firstOrderableQuantity: Option.some(50),
+          stockOnHand: 400,
+        });
+        expect(page.products[0]?.availability).toBe('IN_STOCK');
+        if (fields === 'full') {
+          expect(page.products[0]?.variantRecords).toMatchObject([
+            {
+              availability: 'IN_STOCK',
+              id: 'pieces',
+              minimumQuantity: 50,
+              orderQuantityMode: 'MINIMUM_MULTIPLE',
+              packageQuantity: 500,
+              stockOnHand: 200,
+            },
+            {
+              availability: 'OUT_OF_STOCK',
+              id: 'legacy',
+              minimumQuantity: 50,
+              packageQuantity: 500,
+              stockOnHand: 200,
+            },
+          ]);
+        }
       }
       const searched = yield* catalogPage(fixture, { fields: 'card', q: 'pieces' });
       expect(searched.products[0]?.searchMatch).toMatchObject({
         kind: 'single',
         variant: {
+          availability: 'IN_STOCK',
           minimumQuantity: 50,
           orderQuantityMode: 'MINIMUM_MULTIPLE',
           packageQuantity: 500,
+          stockOnHand: 200,
+        },
+      });
+      const legacy = yield* catalogPage(fixture, { fields: 'card', q: 'legacy' });
+      expect(legacy.products[0]?.searchMatch).toMatchObject({
+        kind: 'single',
+        variant: {
+          availability: 'OUT_OF_STOCK',
+          minimumQuantity: 50,
+          packageQuantity: 500,
+          stockOnHand: 200,
         },
       });
     }),
