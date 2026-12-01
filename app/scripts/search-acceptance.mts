@@ -29,6 +29,7 @@ export const searchAcceptanceSuites: readonly SearchSuite[] = [
     packageName: '@app/core-runtime',
     project: 'unit',
     requiredFiles: [
+      'search-generations.test.ts',
       'search-planning.test.ts',
       'search-retrieval.test.ts',
       'search-lexical.test.ts',
@@ -55,7 +56,7 @@ export const searchAcceptanceSuites: readonly SearchSuite[] = [
     id: 'core-search-integration',
     packageName: '@app/core-runtime',
     project: 'integration',
-    requiredFiles: ['search-persistence.test.ts', 'search-worker-snapshot.test.ts'],
+    requiredFiles: ['search-generations.test.ts', 'search-persistence.test.ts', 'search-worker-snapshot.test.ts'],
   },
   {
     directory: 'verticals/commerce-search',

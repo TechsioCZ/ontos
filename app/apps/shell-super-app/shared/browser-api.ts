@@ -586,7 +586,7 @@ const ShellSearchResultSchema = Schema.Union([
 export const ShellSearchPayloadSchema = Schema.Struct({
   compositionRevision: Schema.String.check(Schema.isPattern(/^[\da-f]{64}$/u)),
   includeArchived: Schema.optionalKey(Schema.Boolean),
-  query: Schema.String.check(Schema.isMaxLength(300)),
+  query: Schema.String.check(Schema.isMaxLength(200)),
   role: Schema.optionalKey(PartyRoleSchema),
 });
 

@@ -105,6 +105,7 @@ import {
   Redacted,
   References,
   Schema,
+  Struct,
   Tracer,
 } from 'effect';
 import { FetchHttpClient, HttpServerRequest } from 'effect/http';
@@ -3470,35 +3471,7 @@ export const makeShellAuthenticationApiRuntime = (
             .issue({
               audience: appId,
               compositionRevision,
-              principal: withOptionalProperty(
-                withOptionalProperty(
-                  withOptionalProperty(
-                    withOptionalProperty(
-                      {
-                        authMethod: context.authMethod,
-                        principalId: context.principalId,
-                        tenantId: context.tenantId,
-                      },
-                      context.legalEntityId !== undefined,
-                      'legalEntityId',
-                      context.legalEntityId,
-                      {},
-                    ),
-                    context.authBindingId !== undefined,
-                    'authBindingId',
-                    context.authBindingId,
-                    {},
-                  ),
-                  context.authContextRef !== undefined,
-                  'authContextRef',
-                  context.authContextRef,
-                  {},
-                ),
-                context.impersonatedByPrincipalId !== undefined,
-                'impersonatedByPrincipalId',
-                context.impersonatedByPrincipalId,
-                {},
-              ),
+              principal: Struct.omit(context, ['audience', 'correlationId', 'traceId']),
             })
             .pipe(
               Effect.map(({ token }) => `Bearer ${token}`),

@@ -5,6 +5,7 @@ import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
 import { makeOntosSearch } from '../../api/ontos-search/service.ts';
+import { ShellSearchPayloadSchema } from '../../shared/browser-api.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
 import {
@@ -33,6 +34,14 @@ const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
 const principalId = '30000000-0000-4000-8000-000000000001';
 const context = shellTestScope({ legalEntityId, principalId, tenantId });
+
+it('rejects oversized search input before it becomes a provider outage', () => {
+  const accepts = Schema.is(ShellSearchPayloadSchema);
+  const payload = { compositionRevision: 'a'.repeat(64), query: 'a'.repeat(200) };
+  expect(accepts(payload)).toBe(true);
+  expect(accepts({ ...payload, query: 'a'.repeat(201) })).toBe(false);
+  expect(accepts({ ...payload, query: '' })).toBe(true);
+});
 const tenantContext = shellTestScope({ principalId, tenantId });
 const ref = Schema.decodeUnknownSync(ResourceRefSchema)({
   moduleId,
