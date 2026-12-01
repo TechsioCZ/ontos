@@ -137,6 +137,33 @@ it.live('leaves a malformed JSON body to the edge admission', () =>
   }),
 );
 
+/** The platform would buffer a whole JSON body before routing or authentication. */
+it.live('refuses an unauthenticated change without reading its JSON body', () =>
+  Effect.gen(function* unreadBody() {
+    const send = yield* startRuntime({ ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimits });
+    let pulls = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        // Only a read pulls; the body then ends, so a reader fails the count below instead of waiting.
+        pull: (controller) => {
+          pulls += 1;
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const init: RequestInit & { readonly duplex: 'half' } = {
+      body,
+      duplex: 'half',
+      headers: { 'content-type': 'application/json', 'ontos-channel': 'B2C' },
+      method: 'POST',
+    };
+    const response = yield* send('/storefront/v1/retail-profiles/11111111-1111-4111-8111-111111111111/addresses', init);
+    expect(response.status).toBe(401);
+    expect(pulls).toBe(0);
+  }),
+);
+
 /** The framework's batch alias would dispatch up to 16 route calls under the one outer Authorization. */
 it.live('serves no batch endpoint', () =>
   Effect.gen(function* refusesBatch() {
