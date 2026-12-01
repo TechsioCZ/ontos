@@ -36,6 +36,8 @@ export const verifiedPromotionApplicationSet = Effect.fn('PromotionApplicationSe
       applications: merchandise.applications,
       basisEvidenceRef: merchandise.basis.evidenceRef,
       basisMode: merchandise.basis.mode,
+      basisSource: merchandise.basis.source,
+      cartRanking: proof.monetaryRanking,
       completeness: merchandise.completeness,
       currencyCode: merchandise.basis.currencyCode,
       lines: merchandise.lines.map(({ exactRemainingAmount, inputAmount, occurrence }) => ({

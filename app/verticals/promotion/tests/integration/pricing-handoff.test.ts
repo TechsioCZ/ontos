@@ -21,12 +21,13 @@ import { describe, expect, it } from 'effect-rstest';
 import { makePromotionApiRuntime } from '../../api/index.ts';
 import { PromotionEvaluationRequestSchema } from '../../shared/apis/preview-promotions.ts';
 import type { PromotionEvaluationRequest } from '../../shared/apis/preview-promotions.ts';
-import { CreatePromotionDraftPayloadSchema } from '../../shared/resources/promotion.ts';
+import { CreatePromotionDraftPayloadSchema, SetBasisPolicyPayloadSchema } from '../../shared/resources/promotion.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { executeCreatePromotionDraftWithAuthorization } from '../../src/api/create-promotion-draft-action-client.ts';
 import { executeIssuePromotionProofWithAuthorization } from '../../src/api/issue-promotion-proof-action-client.ts';
 import { executeProvisionVoucherWithAuthorization } from '../../src/api/provision-voucher-action-client.ts';
 import { executePublishPromotionWithAuthorization } from '../../src/api/publish-promotion-action-client.ts';
+import { executeSetBasisPolicyWithAuthorization } from '../../src/api/set-basis-policy-action-client.ts';
 import { executeSetCartRankingWithAuthorization } from '../../src/api/set-cart-ranking-action-client.ts';
 import { executeVerifyPromotionProofWithAuthorization } from '../../src/api/verify-promotion-proof-client.ts';
 import { PromotionEvaluationFailure, promotionSubjectBinding } from '../../src/services/evaluation.service.ts';
@@ -50,6 +51,7 @@ const CAPABILITIES = [
   'commerce.promotion.promotion-draft.create',
   'commerce.promotion.promotion.publish',
   'commerce.promotion.cart-ranking.set',
+  'commerce.promotion.basis-policy.set',
   'commerce.promotion.voucher.provision',
   'commerce.promotion.promotion-proof.issue',
   'commerce.promotion.verify-promotion-proof.read',
@@ -76,37 +78,47 @@ const serveComposition = Effect.fnUntraced(function* serveComposition(compositio
 
 interface AgreementControls {
   available: boolean;
+  buyerVatStatus: 'REGISTERED' | 'UNKNOWN';
   evidenceRef: string;
   mode: PromotionMonetaryBasisMode;
+  /** Whether a specific agreement applies; without one the tenant basis rules decide. */
+  specificAgreement: boolean;
+  validForMinutes: number;
 }
 
 /** Substitutes only the facts without an owner: a specific B2B agreement for this purchase. */
 const agreementSource = () => {
   const controls: AgreementControls = {
     available: true,
+    buyerVatStatus: 'UNKNOWN',
     evidenceRef: 'test-agreement-set:1',
     mode: 'NET_TAX_EXCLUSIVE',
+    specificAgreement: true,
+    validForMinutes: 60,
   };
   const port: PromotionBasisPartyFactPort = {
     load: (purchase, at) =>
       controls.available
         ? promotionSubjectBinding(purchase).pipe(
             Effect.map((subjectRef) => ({
-              agreements: [
-                {
-                  agreementId: 'test-agreement',
-                  effectivePeriod: { from: DateTime.subtract(at, { days: 1 }) },
-                  mode: controls.mode,
-                  revision: '1',
-                  subjectRef,
-                },
-              ],
+              agreements: controls.specificAgreement
+                ? [
+                    {
+                      agreementId: 'test-agreement',
+                      // An agreement keeps its own fixed term; only the observation window rolls.
+                      effectivePeriod: { from: DateTime.makeUnsafe('2026-01-01T00:00:00Z') },
+                      mode: controls.mode,
+                      revision: '1',
+                      subjectRef,
+                    },
+                  ]
+                : [],
               agreementsComplete: true,
-              buyerVatStatus: 'UNKNOWN' as const,
+              buyerVatStatus: controls.buyerVatStatus,
               evidenceRef: controls.evidenceRef,
-              observedAt: DateTime.subtract(at, { minutes: 1 }),
-              sellerVatStatus: 'UNKNOWN' as const,
-              validUntil: DateTime.add(at, { hours: 1 }),
+              observedAt: DateTime.subtract(at, { minutes: 90 }),
+              sellerVatStatus: controls.specificAgreement ? ('UNKNOWN' as const) : ('REGISTERED' as const),
+              validUntil: DateTime.add(at, { minutes: controls.validForMinutes }),
             })),
           )
         : Effect.fail(
@@ -116,33 +128,52 @@ const agreementSource = () => {
   return { controls, port };
 };
 
+interface CredentialOptions {
+  readonly caller?: 'pricing' | 'promotion';
+  readonly legalEntityId?: string;
+  readonly tenant?: Setup['fixture'];
+  readonly tenantScope?: boolean;
+}
+
 const setup = Effect.fnUntraced(function* setup() {
   const composition = yield* loadPromotionTestComposition();
   const { revision } = composition.snapshot.composition;
   const document = yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
     composition.snapshot,
   );
-  const fixture = yield* makeLiveOperationFixture({
-    access: 'allowed',
-    authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-    compositionRevision: revision,
-    runtimeConnectionString: Redacted.make(composition.connections.runtime.connectionString),
+  /** One Tenant with two Selling Legal Entities, an active module and a manager holding the capabilities. */
+  const newTenant = Effect.fnUntraced(function* newTenant() {
+    const created = yield* makeLiveOperationFixture({
+      access: 'allowed',
+      additionalLegalEntity: 'same-tenant',
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      compositionRevision: revision,
+      runtimeConnectionString: Redacted.make(composition.connections.runtime.connectionString),
+    });
+    yield* Effect.addFinalizer(() => created.close().pipe(Effect.orDie));
+    const secondary = yield* Effect.fromOption(Option.fromUndefinedOr(created.secondaryLegalEntity));
+    yield* composition.admin
+      .execute(
+        sql`insert into core.tenant_module_states (tenant_id, module_key, state)
+            values (${created.tenantId}::uuid, 'commerce.promotion', 'active')
+            on conflict (tenant_id, module_key) do update set state = excluded.state`,
+        'objects',
+      )
+      .pipe(Effect.orDie);
+    yield* grantTestTenantRoleAccess({
+      ...(yield* environmentTestAccessTarget),
+      holders: [{ capabilityKeys: CAPABILITIES, principalId: created.manager.principalId }],
+      legalEntityIds: [created.legalEntityId, secondary.legalEntityId],
+      tenantId: created.tenantId,
+    });
+    return {
+      legalEntityId: created.legalEntityId,
+      manager: created.manager,
+      secondaryLegalEntityId: secondary.legalEntityId,
+      tenantId: created.tenantId,
+    };
   });
-  yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
-  yield* composition.admin
-    .execute(
-      sql`insert into core.tenant_module_states (tenant_id, module_key, state)
-          values (${fixture.tenantId}::uuid, 'commerce.promotion', 'active')
-          on conflict (tenant_id, module_key) do update set state = excluded.state`,
-      'objects',
-    )
-    .pipe(Effect.orDie);
-  yield* grantTestTenantRoleAccess({
-    ...(yield* environmentTestAccessTarget),
-    holders: [{ capabilityKeys: CAPABILITIES, principalId: fixture.manager.principalId }],
-    legalEntityIds: [fixture.legalEntityId],
-    tenantId: fixture.tenantId,
-  });
+  const fixture = yield* newTenant();
 
   const keys = generateKeyPairSync('ed25519');
   const spiceDb = yield* loadSpiceDbConfig({ envPath: '/dev/null' });
@@ -168,20 +199,22 @@ const setup = Effect.fnUntraced(function* setup() {
       }),
     );
 
-  const { manager } = fixture;
   // Each scenario finishes well inside one assertion lifetime.
   const now = Math.floor((yield* DateTime.nowAsDate).getTime() / 1000);
   // The Shell binds one stable module principal per calling module; idempotency is scoped to it.
   const modulePrincipalId = randomUUID();
   /** A fresh Shell-shaped assertion; `caller` makes it the delegated form of that composed module. */
-  const credential = (options: { readonly caller?: 'pricing' | 'promotion'; readonly tenantScope?: boolean } = {}) => {
+  const credential = (options: CredentialOptions = {}) => {
+    const tenant = options.tenant ?? fixture;
+    const { manager } = tenant;
+    const legalEntityId = options.legalEntityId ?? tenant.legalEntityId;
     const principal = {
       authBindingId: manager.authBindingId,
       authContextRef: manager.authContextRef,
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
       authMethod: manager.authMethod,
       principalId: manager.principalId,
-      tenantId: fixture.tenantId,
+      tenantId: tenant.tenantId,
     };
     const external = {
       aud: 'promotion',
@@ -190,7 +223,7 @@ const setup = Effect.fnUntraced(function* setup() {
       iat: now,
       iss: ISSUER,
       jti: randomUUID(),
-      principal: options.tenantScope === true ? principal : { ...principal, legalEntityId: fixture.legalEntityId },
+      principal: options.tenantScope === true ? principal : { ...principal, legalEntityId },
       sub: manager.principalId,
       targetBuildMarker: ultramodernApiMarker.buildMarker,
       ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
@@ -222,7 +255,7 @@ const setup = Effect.fnUntraced(function* setup() {
       Effect.orDie,
     );
   const options = () => ({ baseUrl: ORIGIN, compositionRevision: revision, idempotencyKey: randomUUID() });
-  return { credential, fixture, mount, options, proofCount, revision };
+  return { credential, fixture, mount, newTenant, options, proofCount, revision };
 });
 
 type Setup = Effect.Success<ReturnType<typeof setup>>;
@@ -481,6 +514,7 @@ describe('Promotion proof issue and verify for Pricing, through the production a
           const verify = (input: {
             readonly basis?: PricingPromotionSourceBasis;
             readonly caller?: 'pricing' | 'promotion';
+            readonly credential?: string;
             readonly proofId?: string;
             readonly request?: PromotionEvaluationRequest;
           }) => {
@@ -491,7 +525,7 @@ describe('Promotion proof issue and verify for Pricing, through the production a
             return call(
               executeVerifyPromotionProofWithAuthorization(
                 input.basis === undefined ? payload : { ...payload, pricingBasis: input.basis },
-                world.credential(input.caller === undefined ? {} : { caller: input.caller }),
+                input.credential ?? world.credential(input.caller === undefined ? {} : { caller: input.caller }),
                 randomUUID(),
                 world.options(),
               ),
@@ -502,6 +536,12 @@ describe('Promotion proof issue and verify for Pricing, through the production a
           const set = verified.applicationSet;
           expect(verified.proofId).toBe(handle.proofId);
           expect(set.basisMode).toBe('NET_TAX_EXCLUSIVE');
+          // Why NET, and why this cart offer won.
+          expect(set.basisSource).toEqual({ kind: 'SPECIFIC_AGREEMENT', reference: 'test-agreement', revision: '1' });
+          expect(set.cartRanking).toEqual({
+            orderedPromotionIds: [offers.winner, offers.runnerUp],
+            policyRevision: 1,
+          });
           expect(set.completeness).toBe('COMPLETE_MERCHANDISE_MONETARY');
           expect(set.shipping).toBe('UNRESOLVED');
           expect(set.applications.map(({ layer }) => layer)).toEqual(['PRODUCT', 'PRODUCT', 'CART']);
@@ -569,6 +609,46 @@ describe('Promotion proof issue and verify for Pricing, through the production a
           });
           facts.controls.available = true;
 
+          // The same evidence reference does not vouch for changed or expired party facts.
+          facts.controls.mode = 'GROSS_TAX_INCLUSIVE';
+          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
+          facts.controls.mode = 'NET_TAX_EXCLUSIVE';
+          facts.controls.buyerVatStatus = 'REGISTERED';
+          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
+          facts.controls.buyerVatStatus = 'UNKNOWN';
+          facts.controls.validForMinutes = 5;
+          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
+          facts.controls.validForMinutes = -1;
+          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject({
+            reasonCode: 'UNVERIFIABLE',
+            status: 503,
+          });
+          facts.controls.validForMinutes = 60;
+          expect((yield* verify({ basis: unchangedLater, caller: 'pricing' })).proofId).toBe(handle.proofId);
+
+          // A person holding the capability cannot re-verify: they may not state Pricing's basis.
+          expect(yield* problemOf(verify({}))).toMatchObject({ reasonCode: 'UNAVAILABLE', status: 503 });
+
+          const mismatch = { reasonCode: 'MISMATCH', status: 422 };
+          const otherLegalEntity = world.credential({
+            caller: 'pricing',
+            legalEntityId: world.fixture.secondaryLegalEntityId,
+          });
+          expect(yield* problemOf(verify({ basis, credential: otherLegalEntity }))).toMatchObject(mismatch);
+          // Another Tenant's caller, even naming its own Selling Legal Entity in the foreign purchase.
+          const foreign = yield* world.newTenant();
+          const foreignScope = {
+            ...request,
+            purchase: {
+              ...request.purchase,
+              commercialScope: { ...request.purchase.commercialScope, sellingLegalEntityId: foreign.legalEntityId },
+            },
+          };
+          const foreignCredential = () => world.credential({ caller: 'pricing', tenant: foreign });
+          expect(
+            yield* problemOf(verify({ basis, credential: foreignCredential(), request: foreignScope })),
+          ).toMatchObject(mismatch);
+
           // A GROSS agreement has no basis publisher, and Shipping has no Delivery owner.
           facts.controls.mode = 'GROSS_TAX_INCLUSIVE';
           expect(yield* problemOf(issue(basis, 'pricing'))).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
@@ -611,9 +691,34 @@ describe('Promotion proof issue and verify for Pricing, through the production a
       Effect.scoped(
         Effect.gen(function* provenAbsence() {
           const world = yield* setup();
-          const fetcher = yield* world.mount(agreementSource().port);
+          const facts = agreementSource();
+          facts.controls.specificAgreement = false;
+          facts.controls.buyerVatStatus = 'REGISTERED';
+          const fetcher = yield* world.mount(facts.port);
           const call = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
             effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetcher));
+          const rules = yield* Schema.decodeUnknownEffect(SetBasisPolicyPayloadSchema)({
+            expectedVersion: 0,
+            reason: 'Handoff tenant basis rule',
+            rules: [
+              {
+                buyerVatStatus: 'REGISTERED',
+                effectivePeriod: { from: DateTime.formatIso(DateTime.subtract(yield* wallClock, { minutes: 5 })) },
+                mode: 'NET_TAX_EXCLUSIVE',
+                revision: 'r1',
+                ruleId: 'handoff-rule',
+                sellerVatStatus: 'REGISTERED',
+              },
+            ],
+          });
+          yield* call(
+            executeSetBasisPolicyWithAuthorization(
+              rules,
+              world.credential({ tenantScope: true }),
+              randomUUID(),
+              world.options(),
+            ),
+          );
           const request = yield* purchaseFor(world, 'B2B', { product: [] }, [randomUUID()]);
           const pricingBasis = yield* basisFor(request, ['100']);
           const handle = yield* call(
@@ -638,7 +743,12 @@ describe('Promotion proof issue and verify for Pricing, through the production a
               ),
             );
           const verified = yield* verify();
-          expect(verified.applicationSet).toMatchObject({ applications: [], outcome: 'PROVEN_NONE' });
+          expect(verified.applicationSet).toMatchObject({
+            applications: [],
+            basisSource: { kind: 'TENANT_RULE', reference: 'handoff-rule', revision: 'r1' },
+            cartRanking: { orderedPromotionIds: [], policyRevision: 0 },
+            outcome: 'PROVEN_NONE',
+          });
           yield* publishOffers(world, fetcher);
           expect(yield* problemOf(verify())).toMatchObject({ reasonCode: 'STALE', status: 409 });
           return yield* Effect.void;

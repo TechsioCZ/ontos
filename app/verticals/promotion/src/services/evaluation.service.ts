@@ -32,8 +32,12 @@ import {
   PromotionOccurrenceSchema,
 } from '../../shared/resources/promotion.ts';
 import type { PromotionDeliveryMethodRef } from '../../shared/resources/promotion.ts';
-import { PromotionBasisAuthoritySchema, resolvePromotionMonetaryBasis } from './monetary.service.ts';
-import type { PromotionBasisAuthority, PromotionBasisRule } from './monetary.service.ts';
+import {
+  PromotionBasisAuthoritySchema,
+  PromotionMaterialPartyFactsSchema,
+  resolvePromotionMonetaryBasis,
+} from './monetary.service.ts';
+import type { PromotionBasisAuthority, PromotionBasisRule, PromotionMaterialPartyFacts } from './monetary.service.ts';
 import { selectMerchandisePromotions, selectShippingPromotion } from './selection.service.ts';
 import type { PromotionCandidate, PromotionProductCandidate } from './selection.service.ts';
 import { promotionPersistenceFactory } from './persistence.service.ts';
@@ -112,6 +116,14 @@ export class PromotionExternalFactSource extends Context.Service<
   PromotionExternalFactPort
 >()('@app/promotion/services/evaluation.service/PromotionExternalFactSource') {}
 const samePurchase = Schema.toEquivalence(PromotionPurchaseSchema);
+const sha256Hex = Effect.fn('PromotionEvaluation.sha256')(function* hash(encoded: string, unavailableReason: string) {
+  const host = yield* WebCrypto.WebCrypto;
+  return Hex.encode(
+    yield* sha256Bytes(host, new TextEncoder().encode(encoded), '5 seconds').pipe(
+      Effect.catchTag('PlatformError', () => Effect.fail(failure('UNAVAILABLE', unavailableReason))),
+    ),
+  );
+});
 const jsonSubject = Schema.fromJsonString(PricingPurchasingContextSchema.fields.subject);
 export const promotionSubjectBinding = Effect.fn('PromotionEvaluation.subjectBinding')(function* subjectKey(
   purchase: PromotionPurchase,
@@ -122,17 +134,27 @@ export const promotionSubjectBinding = Effect.fn('PromotionEvaluation.subjectBin
         new PromotionEvaluationFailure({ cause, code: 'INVALID_CONTEXT', reason: 'Purchasing Subject is not valid' }),
     ),
   );
-  const host = yield* WebCrypto.WebCrypto;
-  return Hex.encode(
-    yield* sha256Bytes(host, new TextEncoder().encode(encoded), '5 seconds').pipe(
-      Effect.catchTag('PlatformError', () =>
-        Effect.fail(failure('UNAVAILABLE', 'Purchasing Subject binding is unavailable')),
-      ),
+  return yield* sha256Hex(encoded, 'Purchasing Subject binding is unavailable');
+});
+/** One revision over every material party fact, so the same evidence reference cannot hide a changed answer. */
+export const promotionPartyFactsRevision = Effect.fn('PromotionEvaluation.partyFactsRevision')(function* revision(
+  facts: PromotionMaterialPartyFacts,
+) {
+  const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(PromotionMaterialPartyFactsSchema))({
+    ...facts,
+    agreements: facts.agreements.toSorted((left, right) => left.agreementId.localeCompare(right.agreementId)),
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new PromotionEvaluationFailure({ cause, code: 'UNVERIFIABLE', reason: 'Basis party facts cannot be bound' }),
     ),
   );
+  return yield* sha256Hex(encoded, 'Basis party facts revision is unavailable');
 });
-const fresh = (facts: { readonly observedAt: DateTime.Utc; readonly validUntil: DateTime.Utc }, at: DateTime.Utc) =>
-  DateTime.isLessThanOrEqualTo(facts.observedAt, at) && DateTime.isLessThan(at, facts.validUntil);
+export const fresh = (
+  facts: { readonly observedAt: DateTime.Utc; readonly validUntil: DateTime.Utc },
+  at: DateTime.Utc,
+) => DateTime.isLessThanOrEqualTo(facts.observedAt, at) && DateTime.isLessThan(at, facts.validUntil);
 
 const addDraftPreviewCandidate = Effect.fn('PromotionEvaluation.draftPreview')(function* draftPreview(
   promotions: readonly PromotionLifecycleRecord[],
@@ -432,7 +454,6 @@ export const makePromotionEvaluation = ({
       options === undefined ? selectionRequest : { ...selectionRequest, evaluationMode: 'MANAGEMENT_PREVIEW' },
     );
     const crypto = yield* SecureRandom.SecureRandom;
-    const host = yield* WebCrypto.WebCrypto;
     const applications = yield* Effect.forEach(
       [...selected.productApplications, ...Option.toArray(selected.cartApplication)],
       (application) => crypto.uuidV4().pipe(Effect.map((applicationId) => ({ ...application, applicationId }))),
@@ -467,19 +488,13 @@ export const makePromotionEvaluation = ({
           new PromotionEvaluationFailure({ cause, code: 'UNVERIFIABLE', reason: 'Basis authority cannot be bound' }),
       ),
     );
-    const authorityFingerprint = Hex.encode(
-      yield* sha256Bytes(host, new TextEncoder().encode(encodedAuthority), '5 seconds').pipe(
-        Effect.catchTag('PlatformError', () =>
-          Effect.fail(failure('UNAVAILABLE', 'Basis authority fingerprint is unavailable')),
-        ),
-      ),
-    );
+    const authorityFingerprint = yield* sha256Hex(encodedAuthority, 'Basis authority fingerprint is unavailable');
     const basisDecision = {
       authorityFingerprint,
       basis,
       evidenceRef: authority.evidenceRef,
       observedAt: authority.observedAt,
-      ownerRevision: authorityFingerprint,
+      ownerRevision: yield* promotionPartyFactsRevision(authority),
       purchase,
       purchaseRef: purchase.purchaseRef,
       tenantId: scope.tenantId,

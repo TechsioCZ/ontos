@@ -26,6 +26,13 @@ const distinct = (values: readonly string[]): boolean => new Set(values).size ==
 export const PromotionMonetaryBasisModeSchema = Schema.Literals(['GROSS_TAX_INCLUSIVE', 'NET_TAX_EXCLUSIVE']);
 export type PromotionMonetaryBasisMode = typeof PromotionMonetaryBasisModeSchema.Type;
 
+/** What decided the purchase's GROSS/NET basis (#1169): the Launch rule, a specific agreement or a tenant rule. */
+export const PromotionBasisSourceSchema = Schema.Struct({
+  kind: Schema.Literals(['B2C_LAUNCH', 'SPECIFIC_AGREEMENT', 'TENANT_RULE']),
+  reference,
+  revision: Schema.optionalKey(reference),
+});
+
 /**
  * Pricing's own pre-Promotion line values, which Promotion accepts only from the Pricing module.
  * Pricing publishes NET only, so no GROSS value can be expressed here and none may be derived.
@@ -167,6 +174,14 @@ const allocationsConserve = ({ applications, lines }: ApplicationSetMembers): bo
   );
 };
 
+/** The cart-priority policy the winner was chosen under; it is evidence and Pricing never re-ranks with it. */
+const cartRankingSchema = Schema.Struct({
+  orderedPromotionIds: Schema.Array(uuid).check(
+    Schema.makeFilter((ids) => (distinct(ids) ? undefined : 'Ranking identities must be distinct')),
+  ),
+  policyRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+
 /**
  * The complete merchandise monetary part only (#1170 Merchandise Monetary Proof): usable for Pricing
  * composition before any Delivery Offer exists, and never a Shipping or payable completeness claim.
@@ -175,6 +190,8 @@ export const PromotionMerchandiseApplicationSetSchema = Schema.Struct({
   applications: Schema.Array(PromotionSetApplicationSchema),
   basisEvidenceRef: reference,
   basisMode: PromotionMonetaryBasisModeSchema,
+  basisSource: PromotionBasisSourceSchema,
+  cartRanking: cartRankingSchema,
   completeness: Schema.Literal('COMPLETE_MERCHANDISE_MONETARY'),
   currencyCode,
   lines: Schema.Array(setLine).check(
@@ -196,6 +213,14 @@ export const PromotionMerchandiseApplicationSetSchema = Schema.Struct({
   Schema.makeFilter((set) =>
     allocationsConserve(set) ? undefined : 'Allocations must conserve every applied benefit and original line',
   ),
+  Schema.makeFilter(({ applications, cartRanking }) => {
+    const ranked = new Set(cartRanking.orderedPromotionIds);
+    return applications.every(
+      (application) => application.layer !== 'CART' || ranked.has(application.promotionRef.resourceId),
+    )
+      ? undefined
+      : 'The applied cart offer must have its explicit priority';
+  }),
   Schema.makeFilter(({ applications, notApplicable, tenantId }) =>
     [...applications, ...notApplicable].every((entry) => entry.promotionRef.tenantId === tenantId) &&
     applications.every((application) => (application.voucherRef?.tenantId ?? tenantId) === tenantId)

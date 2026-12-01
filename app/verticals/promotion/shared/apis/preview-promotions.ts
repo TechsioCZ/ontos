@@ -13,7 +13,10 @@ import {
   PricingExactDecimalSchema,
   PricingExactNonNegativeDecimalSchema,
 } from '@app/pricing-contracts/domain/exact-decimal';
-import { PromotionMonetaryBasisModeSchema } from '@app/pricing-contracts/domain/promotion-application-set';
+import {
+  PromotionBasisSourceSchema,
+  PromotionMonetaryBasisModeSchema,
+} from '@app/pricing-contracts/domain/promotion-application-set';
 import {
   PromotionRecordSchema,
   PromotionInstantSchema,
@@ -79,11 +82,7 @@ export const PromotionResolvedBasisSchema = Schema.Struct({
   evidenceRef: nonEmptyText,
   mode: PromotionMonetaryBasisModeSchema,
   purchaseRef,
-  source: Schema.Struct({
-    kind: Schema.Literals(['B2C_LAUNCH', 'SPECIFIC_AGREEMENT', 'TENANT_RULE']),
-    reference: nonEmptyText,
-    revision: Schema.optionalKey(nonEmptyText),
-  }),
+  source: PromotionBasisSourceSchema,
 });
 const allocation = Schema.Struct({
   amount: PricingExactNonNegativeDecimalSchema,

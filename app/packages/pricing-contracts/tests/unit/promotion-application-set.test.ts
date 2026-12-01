@@ -43,6 +43,8 @@ const set = {
   applications: [product, cart],
   basisEvidenceRef: 'basis:1',
   basisMode: 'NET_TAX_EXCLUSIVE',
+  basisSource: { kind: 'TENANT_RULE', reference: 'rule:1', revision: '1' },
+  cartRanking: { orderedPromotionIds: [promotionRef.resourceId], policyRevision: 1 },
   completeness: 'COMPLETE_MERCHANDISE_MONETARY',
   currencyCode: 'CZK',
   lines: [
@@ -79,6 +81,21 @@ describe('Promotion application set consumed by Pricing', () => {
     expect(decodes({ ...set, applications: [{ ...product, occurrenceId: 'b' }, cart] })).toBe(false);
     expect(decodes({ ...set, tenantId: voucherRef.resourceId })).toBe(false);
     expect(decodes({ ...set, outcome: 'PROVEN_NONE' })).toBe(false);
+  });
+
+  it('requires the basis source and a ranking that explains the cart winner', () => {
+    const { basisSource, cartRanking, ...unexplained } = set;
+    expect(decodes({ ...unexplained, cartRanking })).toBe(false);
+    expect(decodes({ ...unexplained, basisSource })).toBe(false);
+    expect(decodes({ ...set, cartRanking: { ...cartRanking, orderedPromotionIds: [] } })).toBe(false);
+    expect(
+      decodes({
+        ...set,
+        cartRanking: { ...cartRanking, orderedPromotionIds: [promotionRef.resourceId, promotionRef.resourceId] },
+      }),
+    ).toBe(false);
+    // A launch-rule basis carries no rule revision.
+    expect(decodes({ ...set, basisSource: { kind: 'B2C_LAUNCH', reference: 'basis:1' } })).toBe(true);
   });
 
   it('cannot express a GROSS Pricing basis or repeat an occurrence', () => {

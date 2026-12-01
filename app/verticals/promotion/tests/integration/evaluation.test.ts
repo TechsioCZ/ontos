@@ -8,6 +8,7 @@ import type {
   PreviewPromotionsRequestSchema,
 } from '../../shared/apis/preview-promotions.ts';
 import { previewPromotionsRead } from '../../src/api/preview-promotions.read.ts';
+import { verifyPromotionProofRead } from '../../src/api/verify-promotion-proof.read.ts';
 import { createPromotionDraftAction } from '../../src/actions/create-promotion-draft.action.ts';
 import { issuePromotionProofAction } from '../../src/actions/issue-promotion-proof.action.ts';
 import { provisionVoucherAction } from '../../src/actions/provision-voucher.action.ts';
@@ -618,6 +619,23 @@ describe('Promotion evaluator through native Core Actions and PostgreSQL', () =>
             expect(joined.shipping.application?.minimumOutcome).toBe('MET');
             expect(joined.shipping.merchandiseProofId).toBe(original.proofId);
             expect(joined.shipping.shippingAmount).toBe('OWNED_BY_DELIVERY');
+          }
+          const verifyRead = Effect.fn('EvaluationNativeTest.verifyRead')(function* verifyRead(
+            handle: typeof shipping,
+          ) {
+            return yield* fixture.runtime.runRead({
+              input: { handle, request },
+              principal,
+              registration: verifyPromotionProofRead,
+              transport: { correlationId: yield* nextId },
+            });
+          });
+          // The published read answers the merchandise proof and refuses the Shipping one it was joined to.
+          expect((yield* verifyRead(merchandise)).proofId).toBe(merchandise.proofId);
+          const shippingThroughRead = yield* Effect.flip(verifyRead(shipping));
+          expect(Schema.is(PromotionProofFailure)(shippingThroughRead)).toBe(true);
+          if (Schema.is(PromotionProofFailure)(shippingThroughRead)) {
+            expect(shippingThroughRead.code).toBe('INCOMPLETE');
           }
           yield* runAction({
             audience: 'promotion',

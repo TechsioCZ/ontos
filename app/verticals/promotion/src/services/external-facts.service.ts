@@ -9,8 +9,10 @@ import type {
   PromotionPurchase,
 } from '../../shared/apis/preview-promotions.ts';
 import {
+  fresh,
   PromotionEvaluationFailure,
   PromotionExternalFactSource,
+  promotionPartyFactsRevision,
   promotionSubjectBinding,
 } from './evaluation.service.ts';
 import type { PromotionEvaluationError, PromotionExternalFactPort } from './evaluation.service.ts';
@@ -80,8 +82,7 @@ const pricingMerchandiseSource = Effect.fn('PromotionExternalFacts.pricingSource
     basis.currencyCode !== purchase.currencyCode ||
     basis.lines.length !== purchase.occurrences.length ||
     lines.length !== purchase.occurrences.length ||
-    !DateTime.isLessThanOrEqualTo(basis.observedAt, at) ||
-    !DateTime.isLessThan(at, basis.validUntil)
+    !fresh(basis, at)
   ) {
     return yield* failure('UNVERIFIABLE', 'Pricing basis does not bind this exact Current purchase');
   }
@@ -147,6 +148,7 @@ const loadMerchandise = (party: PromotionBasisPartyFactPort): PromotionExternalF
 /**
  * Promotion cannot call back to Pricing, so currentness compares the basis Pricing presents again with the
  * recorded one. Only material meaning is compared: a later presentation has its own observation window.
+ * The party facts must still be inside their window and hold the same material answer.
  */
 const verifyExternalFacts = (party: PromotionBasisPartyFactPort): PromotionExternalFactPort['verifyExternalFacts'] =>
   Effect.fn('PromotionExternalFacts.verify')(function* verify(
@@ -165,13 +167,22 @@ const verifyExternalFacts = (party: PromotionBasisPartyFactPort): PromotionExter
       [party.load(recorded.purchase, at), pricingMerchandiseSource(recorded.purchase, at, pricingBasis)],
       { concurrency: 1 },
     );
+    if (!fresh(facts, at)) {
+      return yield* failure('UNVERIFIABLE', 'The B2B basis facts are not Current at the verification time');
+    }
     const unchanged =
       presented.evidenceRef === recorded.evidenceRef &&
       presented.ownerRevision === recorded.ownerRevision &&
       sameLines(presented.lines, recorded.lines);
     return {
       ...expected,
-      basisDecision: { ...expected.basisDecision, evidenceRef: facts.evidenceRef },
+      basisDecision: {
+        ...expected.basisDecision,
+        evidenceRef: facts.evidenceRef,
+        ownerRevision: yield* promotionPartyFactsRevision(facts),
+        // A window shortened since issue is a change; a later one never extends the proof.
+        validUntil: DateTime.min(expected.basisDecision.validUntil, facts.validUntil),
+      },
       merchandiseSource: unchanged ? recorded : presented,
     };
   });

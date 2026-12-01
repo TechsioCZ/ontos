@@ -60,6 +60,17 @@ export const PromotionBasisAuthoritySchema = Schema.Union([
 ]);
 export type PromotionBasisAuthority = typeof PromotionBasisAuthoritySchema.Type;
 
+const currentAuthorityFields = PromotionBasisAuthoritySchema.members[2].fields;
+/** The party facts that can change a basis decision; observation times and tenant rules are tracked separately. */
+export const PromotionMaterialPartyFactsSchema = Schema.Struct({
+  agreements: currentAuthorityFields.agreements,
+  agreementsComplete: currentAuthorityFields.agreementsComplete,
+  buyerVatStatus: currentAuthorityFields.buyerVatStatus,
+  evidenceRef: currentAuthorityFields.evidenceRef,
+  sellerVatStatus: currentAuthorityFields.sellerVatStatus,
+});
+export type PromotionMaterialPartyFacts = typeof PromotionMaterialPartyFactsSchema.Type;
+
 export const PromotionBasisResolutionRequestSchema = Schema.Struct({
   at: PromotionInstantSchema,
   authority: PromotionBasisAuthoritySchema,
