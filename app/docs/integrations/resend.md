@@ -77,9 +77,10 @@ reconciliation, so **no conflict of Resend evidence is ever settled**.
 
 The history Reads show it for as long as it is true, from the stored facts:
 
-- `EFFECT_UNKNOWN_RECONCILIATION_REQUIRED` among the headline reasons and
-  `responsibleCapability: MESSAGING_ADAPTER`, for an unknown, unanswered, contradicted or disputed
-  effect;
+- `EFFECT_UNKNOWN_RECONCILIATION_REQUIRED` among the headline reasons,
+  `responsibleCapability: MESSAGING_ADAPTER` and `permittedNextStep: RECORD_QUALIFIED_EVIDENCE`, for an
+  unknown, unanswered, contradicted or disputed effect. A disputed non-acceptance reads as
+  `INDETERMINATE`, never as `FAILED`;
 - on the detail, under `communications.core.message-history-provider-correlation.read`: per attempt the
   original provider, account, environment, safe provider reference and last observation. No role holds
   this permission until its owner adopts it.

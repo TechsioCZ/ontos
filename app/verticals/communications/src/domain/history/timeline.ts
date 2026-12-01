@@ -14,7 +14,7 @@ import type { AttemptState, FailureClass, ObservationKind, TechnicalEvidence } f
  * adds an entry and may change the HEADLINE status, never an earlier entry. The headline never says more than the proof:
  * it is DELIVERED only with a delivery observation, FAILED only with a proven failure (a TRANSIENT bounce is only
  * DELIVERY_DEFERRED), HELD_UNPROVEN when a stop proves nothing against the message, and INDETERMINATE whenever the external
- * effect is unknown or the evidence contradicts itself.
+ * effect is unknown, the evidence contradicts itself or the only proof that nothing was accepted is disputed.
  *
  * ORDER RULE. The provider's clock is a claim, never an order: `observedAt` is informational and a skewed one can neither
  * flip the headline nor hide a fact. The LATEST conclusive delivery fact is decided by this owner's own order: the attempt
@@ -173,7 +173,10 @@ export interface IntentHistorySummary {
   readonly contradictory: boolean;
   /** A delivery observation exists and is the latest delivery-class fact. */
   readonly deliveryProven: boolean;
-  /** Provider evidence of this intent disagrees with itself and no reconciliation settled it: the headline stays. */
+  /**
+   * Provider evidence of this intent disagrees with itself and no reconciliation settled it. A proven acceptance or delivery
+   * result stays the headline; a failure never does while nothing proves an acceptance, because its effect is then unknown.
+   */
   readonly needsReconciliation: boolean;
   /** At least one attempt is, after all its observations, known to have been accepted by the provider. */
   readonly providerAccepted: boolean;
@@ -420,11 +423,12 @@ export const summarizeIntent = (facts: IntentTimelineFacts): IntentHistorySummar
   const providerAccepted = resolved.some(({ effect }) => effect === 'PRESENT');
   const latestDelivery = latestConclusiveDelivery(facts);
   const deliveryProven = latestDelivery?.kind === 'DELIVERY_PROVEN' && !contradictory;
+  const needsReconciliation = facts.conflicts.some(({ resolvedAt }) => resolvedAt === undefined);
   const latestAttempt = EffectArray.sort(facts.attempts, byAttemptNumber).at(-1);
   const withStatus = (status: HistoryStatus, stopReason?: string): IntentHistorySummary => ({
     contradictory,
     deliveryProven,
-    needsReconciliation: facts.conflicts.some(({ resolvedAt }) => resolvedAt === undefined),
+    needsReconciliation,
     providerAccepted,
     recovery: latestRecoveryOf(facts, latestAttempt),
     status,
@@ -470,6 +474,10 @@ export const summarizeIntent = (facts: IntentTimelineFacts): IntentHistorySummar
     return withStatus(
       unknown.every(({ attempt }) => attempt.state === 'PREPARED') ? 'PROVIDER_SUBMITTED' : 'INDETERMINATE',
     );
+  }
+  // nothing proves an acceptance here, so an unresolved conflict disputes a non-acceptance and the effect is open (#1660)
+  if (needsReconciliation) {
+    return withStatus('INDETERMINATE');
   }
   return withStatus(resolved.some(({ proven }) => proven) ? 'FAILED' : 'PREPARED');
 };

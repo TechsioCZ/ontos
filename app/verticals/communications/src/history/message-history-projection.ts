@@ -10,6 +10,7 @@ import {
   MessageHistoryTimelineEntrySchema,
   RECONCILIATION_CAPABILITY,
   TEMPLATE_PREVIEW_MARKER,
+  UNRESOLVED_PERMITTED_NEXT_STEP,
 } from '../../shared/message-history-read.ts';
 import type {
   MessageHistoryItem,
@@ -104,6 +105,7 @@ interface HeadlineDraft {
   readonly contradictory: boolean;
   readonly deliveryProven: boolean;
   readonly needsReconciliation: boolean;
+  permittedNextStep?: string;
   readonly providerAccepted: boolean;
   readonly reasonCodes: readonly string[];
   responsibleCapability?: string;
@@ -400,6 +402,7 @@ export const projectMessageHistoryItem = Effect.fn('Communications.projectMessag
   }
   if (isEffectUnresolved(intent.facts)) {
     item.headline.responsibleCapability = RECONCILIATION_CAPABILITY;
+    item.headline.permittedNextStep = UNRESOLVED_PERMITTED_NEXT_STEP;
   }
   return yield* decodeItem(item);
 });

@@ -42,6 +42,11 @@ export const MESSAGE_HISTORY_MAX_PAGE_SIZE = 50;
 export const EFFECT_UNKNOWN_REASON_CODE = 'EFFECT_UNKNOWN_RECONCILIATION_REQUIRED';
 export const RECONCILIATION_CAPABILITY = 'MESSAGING_ADAPTER';
 const ResponsibleCapabilitySchema = Schema.Literal(RECONCILIATION_CAPABILITY);
+/**
+ * The ONE next step permitted on such a message (#1660 AC2): that capability records further qualified evidence about the
+ * original attempt. The value is closed and grants nothing: no send, no resend and no manual outcome can be named by it.
+ */
+export const UNRESOLVED_PERMITTED_NEXT_STEP = 'RECORD_QUALIFIED_EVIDENCE';
 
 /** Closed marker every returned template pin carries: the revision is a preview, not proof of the sent text. */
 export const TEMPLATE_PREVIEW_MARKER = 'TEMPLATE_PREVIEW_NOT_EXACT_SENT_EMAIL';
@@ -148,6 +153,8 @@ export const MessageHistoryHeadlineSchema = Schema.Struct({
   contradictory: Schema.Boolean,
   deliveryProven: Schema.Boolean,
   needsReconciliation: Schema.Boolean,
+  /** Present exactly while the effect is unresolved. */
+  permittedNextStep: Schema.optionalKey(Schema.Literal(UNRESOLVED_PERMITTED_NEXT_STEP)),
   providerAccepted: Schema.Boolean,
   /** Closed reasons of a suppression or of a held or stopped handoff, in the order they were recorded. */
   reasonCodes: Schema.Array(ClosedCodeSchema),

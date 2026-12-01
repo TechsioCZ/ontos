@@ -451,6 +451,7 @@ const reasonsAndCapability = (facts: ReturnType<typeof factsOf>) =>
   project(withMask, intentRecord({ facts })).pipe(
     Effect.map(({ headline }) => ({
       capability: headline.responsibleCapability ?? null,
+      nextStep: headline.permittedNextStep ?? null,
       unresolved: headline.reasonCodes.includes(UNRESOLVED),
     })),
   );
@@ -472,7 +473,11 @@ describe('An unresolved external effect stays visible with the capability that h
           observations: [observation('NON_ACCEPTANCE_PROVEN', { observed: 3 })],
         }),
       ]) {
-        expect(yield* reasonsAndCapability(facts)).toEqual({ capability: 'MESSAGING_ADAPTER', unresolved: true });
+        expect(yield* reasonsAndCapability(facts)).toEqual({
+          capability: 'MESSAGING_ADAPTER',
+          nextStep: 'RECORD_QUALIFIED_EVIDENCE',
+          unresolved: true,
+        });
       }
     }),
   );
@@ -500,7 +505,56 @@ describe('An unresolved external effect stays visible with the capability that h
           observations: [observation('DELIVERY_PROVEN', { observed: 3 })],
         }),
       ]) {
-        expect(yield* reasonsAndCapability(facts)).toEqual({ capability: null, unresolved: false });
+        expect(yield* reasonsAndCapability(facts)).toEqual({ capability: null, nextStep: null, unresolved: false });
+      }
+    }),
+  );
+
+  it.effect('[AC2] the permitted next step is a closed value: no send, resend or manual outcome can be named', () =>
+    Effect.gen(function* closedStep() {
+      const shown = encodeItem(
+        yield* project(
+          withMask,
+          intentRecord({ facts: factsOf({ attempts: [attempt('INDETERMINATE', { reason: 'timeout' })] }) }),
+        ),
+      );
+      expect(shown.headline.permittedNextStep).toBe('RECORD_QUALIFIED_EVIDENCE');
+      for (const permittedNextStep of ['RESEND', 'RETRY_SEND', 'MARK_NOT_ACCEPTED']) {
+        expect(() => decodeItem({ ...shown, headline: { ...shown.headline, permittedNextStep } })).toThrow();
+      }
+    }),
+  );
+
+  it.effect('never calls a message failed while a disputed non-acceptance leaves its effect unknown', () =>
+    Effect.gen(function* disputedNonAcceptance() {
+      for (const answer of [
+        attempt('INDETERMINATE', { reason: 'timeout' }),
+        attempt('REJECTED', { reason: 'rate_limited' }),
+      ]) {
+        const proof = observation('NON_ACCEPTANCE_PROVEN', { observed: 3 });
+        const disputed = { observationId: proof.observationId, observed: 4 };
+        const open = factsOf({
+          attempts: [answer],
+          conflicts: [conflict('NON_ACCEPTANCE_PROVEN', disputed)],
+          observations: [proof],
+        });
+        const { headline } = yield* project(withMask, intentRecord({ facts: open }));
+        expect(headline).toMatchObject({
+          attention: 'NEEDS_RECONCILIATION',
+          needsReconciliation: true,
+          permittedNextStep: 'RECORD_QUALIFIED_EVIDENCE',
+          status: 'INDETERMINATE',
+        });
+        // once a reconciliation settled the dispute, the proven non-acceptance is a failure again
+        const settled = factsOf({
+          attempts: [answer],
+          conflicts: [conflict('NON_ACCEPTANCE_PROVEN', { ...disputed, resolved: 6 })],
+          observations: [proof],
+        });
+        expect((yield* project(withMask, intentRecord({ facts: settled }))).headline).toMatchObject({
+          attention: 'FAILURE',
+          status: 'FAILED',
+        });
       }
     }),
   );
