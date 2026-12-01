@@ -992,12 +992,21 @@ Core leaves the invocation of a refused or failed change open
 ([Actions](./ACTIONS.md)), so the owner's log is where its outcome is found. Under the request's
 correlation and trace identifiers it holds `An Action request did not succeed`, with the invocation
 and the failure tags and codes, and `An owner routine invocation failed`, with the routine key,
-SQLSTATE and constraint. Neither holds a payload, argument, row, statement or reason text. A Read has
-no such request record; what runs inside it, a failed routine included, logs under the correlation
-identifier. Core's data access events have no field for it.
+SQLSTATE and constraint. Neither holds a payload, argument, row, statement or reason text.
+
+Core's data access events have no correlation field, so for each owner Read that reaches Core its
+HTTP seam logs `A governed Read was served` or `A governed Read did not succeed` under the
+correlation identifier, with the read key and, for the latter, the failure tags and codes
+([Data access](./DATA_ACCESS.md#governed-read-lifecycle)). What runs inside a Read, a failed routine
+included, logs under the same identifier.
+
+A successful answer that states a notice or an unavailable section is recorded `PARTIAL`, with its
+notice codes, not `SUCCESS`.
 
 Never record or echo the client secret, access or gateway token, module key, session credential,
 cookie, invitation proof, request or response body, address, or query values. Register
 `authorization`, `x-api-key`, `ontos-customer-session`, `cookie` and `set-cookie` as redacted
-headers. Unexpected defects log reason classes only, as the Symmy ingress does
-(`apps/shell-super-app/api/index.ts`, `SymmyIngressDefectLive`). A correlation ID grants no lookup.
+headers. Unexpected edge defects log reason classes only, as the Symmy ingress does
+(`apps/shell-super-app/api/index.ts`, `SymmyIngressDefectLive`). Owners, Core and Shell log the cause
+of an unexpected failure ([Errors](./ERRORS.md)); Core keeps the values bound to a failed database
+query out of it. A correlation ID grants no lookup.
