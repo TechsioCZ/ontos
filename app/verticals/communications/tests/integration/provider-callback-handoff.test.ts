@@ -36,7 +36,13 @@ import { intakeWorld } from '../support/intake-world.ts';
 import { messagingAdapterOperator } from '../support/messaging-adapter-enrolment.spec.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { activateCommunications, publishComposition } from '../support/production-composition.fixture.ts';
-import { attemptsOf, conflictsOf, observationsOf, recoverableType } from '../support/recovery-world.ts';
+import {
+  attemptsOf,
+  conflictsOf,
+  observationsOf,
+  recoverableType,
+  runnerFailingAt,
+} from '../support/recovery-world.ts';
 import { providerAnswering, resendAdapter, senderOf, sentText, variablesOf } from '../support/resend-adapter-world.ts';
 import type { ProviderSide } from '../support/resend-adapter-world.ts';
 import {
@@ -146,10 +152,17 @@ const harness = Effect.fnUntraced(function* harness() {
       ? Effect.die(new Error('FICTIONAL-defect-detail delivered@resend.dev'))
       : values.load(path),
   );
-  const assembled = makeCommunicationsApiRuntime(configuration);
-  const runtime = yield* Effect.acquireRelease(
-    Effect.sync(() => assembled.createHandler()),
-    (handler) => Effect.promise(() => handler.dispose()).pipe(Effect.orDie),
+  const assemble = () => makeCommunicationsApiRuntime(configuration).createHandler();
+  // one assembly serves at a time; `restart` ends it and builds the next from the same configuration
+  let runtime = assemble();
+  const stop = Effect.suspend(() => Effect.promise(() => runtime.dispose())).pipe(Effect.orDie);
+  yield* Effect.addFinalizer(() => stop);
+  const restart = stop.pipe(
+    Effect.andThen(
+      Effect.sync(() => {
+        runtime = assemble();
+      }),
+    ),
   );
   const origin = yield* listening(
     HttpServerRequest.HttpServerRequest.use((request) =>
@@ -185,6 +198,17 @@ const harness = Effect.fnUntraced(function* harness() {
     tenantId: tenant.tenantId,
     types: [recoverableType()],
   });
+  /** The self-outbox messages the ingest Action queued for this Tenant's own reconciliation worker. */
+  const reconciliations = core
+    .transaction((transaction) =>
+      transaction.execute(
+        sql`select outbox_message_id from core.outbox_messages
+             where tenant_id = ${tenant.tenantId}::uuid
+               and topic = 'communications.core.provider-observation-recorded.v1'`,
+        'objects',
+      ),
+    )
+    .pipe(Effect.map((rows) => rows.length));
   /** The Core invocations of the ingest Action in this Tenant: none while nothing was ever admitted. */
   const invocations = core
     .transaction((transaction) =>
@@ -213,6 +237,8 @@ const harness = Effect.fnUntraced(function* harness() {
     moduleState,
     operator,
     otherAccount,
+    reconciliations,
+    restart,
     route,
     sandbox,
     tenantId: tenant.tenantId,
@@ -541,6 +567,86 @@ describe('a signed callback over HTTP reaches the history through the protected 
 
           expect(answers).toStrictEqual([200]);
           expect(yield* kindsOf(context, intentId)).toStrictEqual([['ACCEPTANCE_PROVEN', ACCOUNT]]);
+          expect(adapter.requests).toHaveLength(1);
+        }),
+      ),
+    240_000,
+  );
+
+  it.live(
+    'a lost answer is settled by the callback a restarted process receives: one fact for that attempt, no new send (#1654)',
+    () =>
+      scenario(
+        Effect.gen(function* lostAnswer() {
+          const context = yield* enrolled();
+          const { tenantId, world } = context;
+          const adapter = resendAdapter((request) =>
+            Effect.fail(
+              new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({ cause: 'connection reset', request }),
+              }),
+            ),
+          );
+          const deployed = () => adapter.deployed(variablesOf(senderOf(tenantId)));
+          const { intentId } = yield* decideOne(world, 'customer-1', 'occurrence-1');
+          yield* stepOver(world, deployed(), intentId);
+          expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['INDETERMINATE']);
+
+          yield* context.restart;
+          const accepted = callbackOf(adapter.requests[0], randomUUID(), { type: 'email.sent' });
+          expect(yield* context.deliver(yield* deliveryTo(context.route, accepted))).toBe(200);
+          expect(yield* kindsOf(context, intentId)).toStrictEqual([['ACCEPTANCE_PROVEN', ACCOUNT]]);
+          expect(yield* context.reconciliations).toBe(1);
+
+          // the provider repeats it to yet another process, and the handoff delivery comes again: still one of each
+          yield* context.restart;
+          expect(yield* context.deliver(yield* deliveryTo(context.route, accepted))).toBe(200);
+          yield* stepOver(world, deployed(), intentId);
+          expect(yield* kindsOf(context, intentId)).toStrictEqual([['ACCEPTANCE_PROVEN', ACCOUNT]]);
+          expect(yield* context.reconciliations).toBe(1);
+          expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+          expect(adapter.requests).toHaveLength(1);
+        }),
+      ),
+    240_000,
+  );
+
+  it.live(
+    'evidence not taken over is not acknowledged: after a restart the redelivery reaches the attempt a crash left open',
+    () =>
+      scenario(
+        Effect.gen(function* afterCrash() {
+          const context = yield* enrolled();
+          const { tenantId, world } = context;
+          const emailId = randomUUID();
+          const adapter = resendAdapter(providerAnswering(200, { id: emailId }));
+          const { intentId } = yield* decideOne(world, 'customer-1', 'occurrence-1');
+          // the worker dies after the provider call and before its answer is saved (#1654)
+          const crashed = yield* processIntentHandoff({ intentId, tenantId }, runnerFailingAt(world, 4)).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                world.portsFor(world.types),
+                adapter.deployed(variablesOf(senderOf(tenantId))),
+                NodeCrypto.layer,
+              ),
+            ),
+            Effect.exit,
+          );
+          expect(Exit.isFailure(crashed)).toBe(true);
+          expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['PREPARED']);
+          const delivered = callbackOf(adapter.requests[0], emailId, { type: 'email.delivered' });
+
+          // the owner cannot take it now: nothing is stored and the provider is asked to deliver it again
+          yield* context.moduleState('suspended');
+          expect(yield* context.deliver(yield* deliveryTo(context.route, delivered))).toBe(503);
+          expect(yield* observationsOf(world, intentId)).toStrictEqual([]);
+          yield* context.moduleState('active');
+
+          yield* context.restart;
+          expect(yield* context.deliver(yield* deliveryTo(context.route, delivered))).toBe(200);
+          expect(yield* kindsOf(context, intentId)).toStrictEqual([['DELIVERY_PROVEN', ACCOUNT]]);
+          yield* stepOver(world, adapter.deployed(variablesOf(senderOf(tenantId))), intentId);
+          expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
           expect(adapter.requests).toHaveLength(1);
         }),
       ),

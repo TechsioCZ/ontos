@@ -626,7 +626,9 @@ invocation committed before) or the verified event is deliberately no evidence. 
 `PROVIDER_MISMATCH`, `NOT_SUBMITTED` and `CONFLICT` are logged as `PROVIDER_EVIDENCE_NOT_RECORDED`.
 Every failure answers non-2xx. Pending evidence is only Resend's own
 [retry and replay](https://resend.com/docs/webhooks/retries-and-replays); there is no D22 store, and
-evidence is lost if Resend gives up before the owner takes it.
+evidence is lost if Resend gives up before the owner takes it. A callback for an answer that was lost,
+or for an attempt a crashed worker left open, is bound by the identities in its tags, so it needs no
+stored receipt; it is taken over by whichever process serves it.
 
 - A Tenant with no enrolled principal, or with two, is answered 503 before Core is asked
   (`PROVIDER_EVIDENCE_NOT_TAKEN_OVER`, step `PRINCIPAL`). Core records nothing, so enrolling later and
