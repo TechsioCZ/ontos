@@ -322,8 +322,9 @@ and the email transport, and has no database, owner call, queue, ledger or retry
 `verticals/communications/src/integrations/resend/resend-submission.service.ts` builds
 `resendMessageHandoffLayerFrom()` from the variables and the host's `HttpClient`. It reads the
 environment itself and keeps empty values, which Effect's default provider would take for unset ones.
-The worker host composes it (`composition/owner-ports.ts`), and the deployment declares the sender and
-digest key variables on the Communications services.
+The worker host composes it (`composition/owner-ports.ts`), and the deployment declares the sender,
+digest key and webhook route variables on the Communications services
+([what that requires](./DEPLOYMENT.md#module-credentials-and-bindings)).
 
 ### Configuration (#1638)
 
