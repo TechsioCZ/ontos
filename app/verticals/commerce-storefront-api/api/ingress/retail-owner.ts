@@ -6,10 +6,11 @@ import { Effect } from 'effect';
 const OWNER_AUDIENCE = 'commerce-customer-context';
 
 /** The transport of one customer call: a fresh single-use customer credential and the owner's admitted base URL. */
-export const retailOwnerRequest = Effect.fn('RetailOwner.request')(function* retailRequest(
+export const customerOwnerRequest = Effect.fn('RetailOwner.request')(function* ownerRequest(
   channel: StorefrontCustomerChannelContext,
+  audience: string,
 ) {
-  const delegation = yield* channel.customer.delegate(OWNER_AUDIENCE);
+  const delegation = yield* channel.customer.delegate(audience);
   return {
     baseUrl: delegation.apiBaseUrl,
     compositionRevision: delegation.compositionRevision,
@@ -17,3 +18,6 @@ export const retailOwnerRequest = Effect.fn('RetailOwner.request')(function* ret
     requestCorrelation: channel.correlationId,
   } satisfies RetailCustomerClientRequest;
 });
+
+export const retailOwnerRequest = (channel: StorefrontCustomerChannelContext) =>
+  customerOwnerRequest(channel, OWNER_AUDIENCE);

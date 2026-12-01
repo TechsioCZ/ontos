@@ -27,7 +27,10 @@
     "./counterparty-access-change": "./src/counterparty-access-change.ts",
     "./retail-payment-terms": "./src/retail-payment-terms.ts",
     "./retail-payment-term-preference": "./src/retail-payment-term-preference.ts",
-    "./counterparty-payment-terms": "./src/counterparty-payment-terms.ts"
+    "./counterparty-payment-terms": "./src/counterparty-payment-terms.ts",
+    "./retail-consents": "./src/retail-consents.ts",
+    "./retail-consent-view": "./src/retail-consent-view.ts",
+    "./retail-consent": "./src/retail-consent.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",

@@ -7,6 +7,7 @@ import {
   channelRouteKeys,
   channelRouteOwnerAttempts,
 } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
+import type { ChannelRouteKey } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
 const assignmentPattern = /^(?<key>[A-Z][A-Z0-9_]*)=(?<value>.*)$/u;
 
@@ -68,12 +69,18 @@ export const localModuleValues = (lines: readonly string[]): Readonly<Record<str
 const LOCAL_STOREFRONT_TOKEN_LIMITS =
   '{"failedAttemptsPerSource":10,"forwardedForHops":1,"maxBodyBytes":4096,"requestsPerSource":120,"requestsTotal":600,"windowSeconds":60}';
 
+/**
+ * The withdrawal of a Consent makes Privacy relay the customer to the profile and Party owners twice each, one after
+ * another, inside its Action: it needs longer than a route with one owner call.
+ */
+const localRouteDeadlineMillis = new Map<ChannelRouteKey, number>([['retail-consent.withdraw', 30_000]]);
+
 /** Local deadlines and budgets of every declared edge route; a deployment sets its own measured values. */
 const localStorefrontRouteLimits = () =>
   `{${channelRouteKeys
     .map(
       (routeKey) =>
-        `"${routeKey}":{"deadlineMillis":10000,"maxBodyBytes":16384,"maxOwnerAttempts":${channelRouteOwnerAttempts(routeKey)}}`,
+        `"${routeKey}":{"deadlineMillis":${localRouteDeadlineMillis.get(routeKey) ?? 10_000},"maxBodyBytes":16384,"maxOwnerAttempts":${channelRouteOwnerAttempts(routeKey)}}`,
     )
     .join(',')}}`;
 

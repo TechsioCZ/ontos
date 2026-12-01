@@ -288,6 +288,25 @@ const paymentTermsRead = <
   return { ...owned, ownerOperations: [...owned.ownerOperations, 'payment.term-catalog.api.current-payment-terms'] };
 };
 
+/** The withdrawal names no saved record: one refusal covers every scope that cannot be withdrawn. */
+const consentWithdrawalCodes = [
+  ...customerBoundaryCodes,
+  'ACTION_ALREADY_COMMITTED',
+  'ACTION_APPROVAL_REQUIRED',
+  'ACTION_AUTHENTICATION_REQUIRED',
+  'ACTION_COMMIT_UNCONFIRMED',
+  'ACTION_IDEMPOTENCY_CONFLICT',
+  'ACTION_IDEMPOTENCY_KEY_REQUIRED',
+  'ACTION_INVALID_INPUT',
+  'ACTION_PERMISSION_DENIED',
+  'ACTION_REVISION_CONFLICT',
+  'ACTION_SERVICE_UNAVAILABLE',
+  'CONSENT_UPDATE_REJECTED',
+] as const satisfies readonly StorefrontProblemCode[];
+
+const ownConsentPermission = (capability: string) =>
+  `privacy.core.own-consent.${capability}; Privacy then asks Customer Context for the customer’s own Active binding with Retail grant retail.consent.manage on the profile, and Party Registry whether its Party is a current person`;
+
 /**
  * The versioned record of every published route (#1414, AC-01): what it is for, who may call it, what it accepts
  * and answers, which owner operations decide it and with which permission, and its public refusals. A route is
@@ -685,6 +704,34 @@ export const storefrontRouteInventory = {
       responseFields: ['changed', 'revision'],
       routeKey: 'retail-payment-term-preference.clear',
     }),
+    {
+      ...retail,
+      errorCodes: [...customerReadCodes].toSorted(),
+      method: 'GET',
+      ownerOperations: [CURRENT_APPLICATION, 'privacy.core.api.own-consents'],
+      path: '/storefront/v1/retail-profiles/:profileId/consents',
+      permission: ownConsentPermission('read'),
+      purpose:
+        'The Current Consent of the signed-in customer behind their own Retail profile. A requested scope that is not theirs is left out like an unknown one. No Subject, Party or evidence is published.',
+      requestFields: ['profileId', 'scopeRef'],
+      requestHeaders: customerRequestHeaders,
+      responseFields: ['consents'],
+      routeKey: 'retail-consents.list',
+    },
+    {
+      ...retail,
+      errorCodes: [...consentWithdrawalCodes].toSorted(),
+      method: 'POST',
+      ownerOperations: [CURRENT_APPLICATION, 'privacy.core.own-consent-withdraw'],
+      path: '/storefront/v1/retail-profiles/:profileId/consents/withdrawal',
+      permission: ownConsentPermission('withdraw'),
+      purpose:
+        'Withdraws exactly one granted Consent scope of the signed-in customer, named with the decision they saw. A foreign, unknown, changed or not withdrawable scope answers one refusal. It grants nothing.',
+      requestFields: ['expectedDecisionId', 'profileId', 'scopeRef'],
+      requestHeaders: [...customerRequestHeaders, 'idempotency-key'],
+      responseFields: ['consent', 'outcome'],
+      routeKey: 'retail-consent.withdraw',
+    },
   ],
   version: '1',
 } as const satisfies { readonly routes: readonly StorefrontRouteInventoryEntry[]; readonly version: string };

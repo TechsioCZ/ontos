@@ -47,6 +47,8 @@ const addressDetail = `${customerContext}.api.saved-address-detail`;
 const addressDefaults = `${customerContext}.api.saved-address-defaults`;
 const paymentTermEntitlements = `${customerContext}.api.customer-payment-term-entitlement-read`;
 const currentPaymentTerms = 'payment.term-catalog.api.current-payment-terms';
+const ownConsents = 'privacy.core.api.own-consents';
+const ownConsentWithdrawal = 'privacy.core.own-consent-withdraw';
 
 /**
  * The signed-in customer's current payment terms: Customer Context answers which terms the stated profile holds, as the
@@ -129,6 +131,9 @@ export const channelRoutes = {
   'retail-address-book.set-default-billing': retailChange('set-default-billing-address'),
   'retail-address-book.set-default-delivery': retailChange('set-default-delivery-destination'),
   'retail-address-book.update': retailChange('update-saved-address'),
+  /** Privacy itself asks the profile and Party owners for the customer; the edge calls Privacy once. */
+  'retail-consent.withdraw': ownerCheckedRoute(retailOnly, 'customerAction', ownConsentWithdrawal),
+  'retail-consents.list': retailProfileRead(ownConsents),
   'retail-payment-term-preference.clear': retailChange('change-retail-payment-term-preference'),
   'retail-payment-term-preference.set': retailChange('change-retail-payment-term-preference'),
   'retail-payment-terms.read': paymentTermsRead(retailOnly),

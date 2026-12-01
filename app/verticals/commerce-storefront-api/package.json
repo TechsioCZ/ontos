@@ -26,6 +26,7 @@
     "@app/gateway-principal-verifier": "workspace:*",
     "@app/payment-term-catalog-contracts": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
+    "@app/privacy-contracts": "workspace:*",
     "@app/shared-contracts": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",
     "@effect/opentelemetry": "https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/effect-opentelemetry-4.1.4.tgz",
