@@ -40,7 +40,7 @@ import type { Crypto } from 'effect';
 import { SymmyExecutorWorkloadChangeSchema } from '../../shared/actions/manage-symmy-routes.ts';
 import type { SymmyExecutorWorkloadChange } from '../../shared/actions/manage-symmy-routes.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
-import { symmyCustomerExportHops } from '../../shared/domain/symmy-route-original-workloads.ts';
+import { symmyCustomerExportHops } from '../../shared/domain/symmy-route-workload-policy.ts';
 import { SymmyJobLifecyclePolicyRefSchema } from '../../shared/domain/symmy-job-notification.ts';
 import type { SymmyJobRetentionPolicy } from '../../shared/domain/symmy-job-retention.ts';
 import {

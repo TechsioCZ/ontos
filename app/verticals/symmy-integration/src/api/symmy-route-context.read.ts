@@ -13,7 +13,7 @@ import {
   SymmyRouteContextResponseSchema,
 } from '../../shared/apis/symmy-route-context.ts';
 import type { SymmyRouteContextRequest } from '../../shared/apis/symmy-route-context.ts';
-import { symmyCustomerExportOriginalWorkload } from '../../shared/domain/symmy-route-original-workloads.ts';
+import { symmyCustomerExportOriginalWorkload } from '../../shared/domain/symmy-route-workload-policy.ts';
 
 type Services = Effect.Success<ReturnType<typeof symmyJobOperationFactory>>;
 

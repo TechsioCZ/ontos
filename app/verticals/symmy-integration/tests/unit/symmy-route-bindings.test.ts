@@ -2,7 +2,7 @@ import type { WorkloadBindingHolder } from '@app/core-runtime/access/enforcement
 import { Array as EffectArray, Option, Order } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { symmyCustomerExportHops } from '../../shared/domain/symmy-route-original-workloads.ts';
+import { symmyCustomerExportHops } from '../../shared/domain/symmy-route-workload-policy.ts';
 import { symmyIntegrationRegisteredWorkloadCalls } from '../../src/registered-workload-calls.ts';
 import {
   SYMMY_JOB_KEY,

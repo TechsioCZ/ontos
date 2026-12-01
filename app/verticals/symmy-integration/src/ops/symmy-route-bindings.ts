@@ -47,8 +47,8 @@ import { symmyIntegrationRegisteredWorkloadCalls } from '../registered-workload-
 import {
   symmyCustomerExportHops,
   symmyCustomerExportOriginalWorkload,
-  symmyRouteContextWorkloads,
-} from '../../shared/domain/symmy-route-original-workloads.ts';
+} from '../../shared/domain/symmy-route-workload-policy.ts';
+import { symmyRouteContextWorkloads } from '../../shared/domain/symmy-route-original-workloads.ts';
 import type { SymmyRouteEnrollmentRefusal } from './symmy-route-enrollment-refused.ts';
 import { SymmyRouteCallerSchema, symmyOperationName } from './symmy-route-enrollment.ts';
 import type {

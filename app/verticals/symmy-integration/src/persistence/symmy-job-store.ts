@@ -15,7 +15,7 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { SQLWrapper } from 'drizzle-orm';
 import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
-import { symmyCustomerExportOriginalWorkload } from '../../shared/domain/symmy-route-original-workloads.ts';
+import { symmyCustomerExportOriginalWorkload } from '../../shared/domain/symmy-route-workload-policy.ts';
 import {
   SymmyFixtureExecutionPlanSchema,
   SymmyJobExecutionProjectionSchema,

@@ -1,10 +1,12 @@
 import {
   SymmyRouteContextRequestSchema,
   SymmyRouteContextResponseSchema,
+} from '@app/symmy-integration/api/symmy-route-context';
+import {
   symmyCustomerExportHops,
   symmyCustomerExportOriginalWorkload,
-  symmyRouteOriginalWorkloads,
-} from '@app/symmy-integration/api/symmy-route-context';
+  symmyRouteWorkloadPolicy,
+} from '@app/symmy-integration/symmy-route-original-workloads';
 import { symmySourceNameOwnership } from '@app/symmy-integration/symmy-source-name-ownership';
 import { executeSymmyRouteContextWithAuthorization } from '@app/symmy-integration/api/symmy-route-context/client';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
@@ -163,9 +165,12 @@ export const decodeSymmyOwnerRoute = (json: string) =>
   );
 
 const sourceEndpointRoutes: ReadonlyMap<string, string> = new Map(Object.entries(demoEndpointRoutes));
+const originalWorkloads: ReadonlyMap<string, readonly [string, ...string[]]> = new Map(
+  Object.entries(symmyRouteWorkloadPolicy).map(([routeKey, policy]) => [routeKey, policy.source]),
+);
 /** Resolve only a known route's exact original workload; there is no export admission/poll fallback. */
 export const symmyRouteSourceWorkloads = (purpose: WorkloadPurpose, routeKey: string) => {
-  const workloads = symmyRouteOriginalWorkloads(sourceEndpointRoutes.get(routeKey) ?? routeKey);
+  const workloads = originalWorkloads.get(sourceEndpointRoutes.get(routeKey) ?? routeKey);
   if (workloads === undefined || routePurposes.get(routeKey) !== purpose) {
     return Effect.fail(delegationForbidden('symmy_route_not_admitted')());
   }
