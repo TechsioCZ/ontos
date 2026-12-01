@@ -15,7 +15,7 @@ This page describes what is implemented. What is not is under [Known gaps](#know
 | Outbox payload schemas                                      | `@app/content/outbox/commerce-content-*-v1`                                                                                  |
 | Storage                                                     | PostgreSQL schema `content`, journal `drizzle.__drizzle_migrations_content`, runtime role `ontos_runtime`, forced Tenant RLS |
 
-Content is Tenant level: every Action and read forbids a Legal Entity scope. It publishes Outbox messages and consumes none, so it has no worker. It depends on Core, the shared contracts, the Catalog identity schemas and the Storefront Registry contracts, and calls no other owner.
+Content is Tenant level: its records carry no company, and every Action and read but [`content-media-current`](#media-availability) forbids a Legal Entity scope. It publishes Outbox messages and consumes none, so it has no worker. It depends on Core, the shared contracts, the Catalog identity schemas and the Storefront Registry contracts. Its one call to another owner is Core Media's current-asset read.
 
 ## Model
 
@@ -27,7 +27,7 @@ Content is Tenant level: every Action and read forbids a Legal Entity scope. It 
 
 ## Operations
 
-Actions are `POST /content-api/content/actions/<name>`, reads `POST /content-api/reads/<name>`, each under a Shell-issued gateway assertion for audience `content`. Content operations accept no company: the assertion must name none. A person obtains such an assertion with their own API key; a browser session's assertion names the selected company and is refused (see [Known gaps](#known-gaps)).
+Actions are `POST /content-api/content/actions/<name>`, reads `POST /content-api/reads/<name>`, each under a Shell-issued gateway assertion for audience `content`. Content operations accept no company: the assertion must name none, except for `content-media-current`, where it may name one. A person obtains such an assertion with their own API key; a browser session's assertion names the selected company and is refused (see [Known gaps](#known-gaps)).
 
 Every Action requires an `Idempotency-Key`. A repeat of a committed key and payload answers the recorded result to a caller who may still run the Action, and otherwise only `409 action_already_committed`, without the result.
 
@@ -42,18 +42,19 @@ Every Action requires an `Idempotency-Key`. A repeat of a committed key and payl
 | `change-selection`       | `selection.change`               | sensitive | use, language and target | `expectedVersion`, 0 for a new one |
 | `change-external-domain` | `external-domain.change`         | sensitive | canonical host           | `expectedVersion`, 0 for a new one |
 
-| Read                        | Capability (`commerce.content.`) | Who                      | Answers                                                          |
-| --------------------------- | -------------------------------- | ------------------------ | ---------------------------------------------------------------- |
-| `content-management-list`   | `content.list`                   | staff                    | keyset list, at most 100                                         |
-| `content-management-detail` | `content.read`                   | staff                    | variants, publication states, versions and their selections      |
-| `content-history`           | `history.read`                   | staff                    | publication and selection events with Principal, time, position  |
-| `content-revision-preview`  | `revision.preview`               | staff                    | one exact revision marked `PREVIEW`, with its note               |
-| `content-selection-list`    | `selection.read`                 | staff                    | determinations, versions and events                              |
-| `content-external-domains`  | `external-domain.read`           | staff                    | host decisions, versions and events                              |
-| `published-content`         | `published.read`                 | staff, storefront client | one use in one language: the published text or why there is none |
-| `published-content-set`     | `published-set.read`             | staff, storefront client | every determination at a target, for a start from nothing        |
-| `content-changes`           | `published-changes.read`         | staff, storefront client | changes after a position, at most 500                            |
-| `published-wording`         | `wording.read`                   | staff                    | the exact plain-text wording of a published revision             |
+| Read                        | Capability (`commerce.content.`) | Who                      | Answers                                                                |
+| --------------------------- | -------------------------------- | ------------------------ | ---------------------------------------------------------------------- |
+| `content-management-list`   | `content.list`                   | staff                    | keyset list, at most 100                                               |
+| `content-management-detail` | `content.read`                   | staff                    | variants, publication states, versions and their selections            |
+| `content-history`           | `history.read`                   | staff                    | publication and selection events with Principal, time, position        |
+| `content-revision-preview`  | `revision.preview`               | staff                    | one exact revision marked `PREVIEW`, with its note                     |
+| `content-selection-list`    | `selection.read`                 | staff                    | determinations, versions and events                                    |
+| `content-external-domains`  | `external-domain.read`           | staff                    | host decisions, versions and events                                    |
+| `published-content`         | `published.read`                 | staff, storefront client | one use in one language: the published text or why there is none       |
+| `published-content-set`     | `published-set.read`             | staff, storefront client | every determination at a target, for a start from nothing              |
+| `content-changes`           | `published-changes.read`         | staff, storefront client | changes after a position, at most 500                                  |
+| `published-wording`         | `wording.read`                   | staff                    | the exact plain-text wording of a published revision                   |
+| `content-media-current`     | `media.read`                     | a person                 | per placed asset of what a variant publishes now: its Core Media state |
 
 ### Calling Content
 
@@ -62,7 +63,7 @@ A consumer calls the client functions that take an explicit authorization:
 - Actions: `execute<Action>WithAuthorization` from `@app/content/api/client`, for example `executePublishRevisionWithAuthorization`.
 - Reads: `execute<Read>WithAuthorization` from `@app/content-contracts/<read>/client`, for example `executePublishedContentWithAuthorization` from `@app/content-contracts/published-content/client`.
 
-Each takes the payload, the authorization header value (`Bearer <assertion>`), a request correlation id and the options `baseUrl` and `compositionRevision`; an Action's options also carry `idempotencyKey`. The caller obtains an assertion for audience `content` that names no company with its own API key, for example with `issueApiKeyGatewayContext` from `@app/shared-contracts/server/gateway-context-api-key`. The variants without `WithAuthorization` use the browser session's assertion by default, which Content refuses.
+Each takes the payload, the authorization header value (`Bearer <assertion>`), a request correlation id and the options `baseUrl` and `compositionRevision`; an Action's options also carry `idempotencyKey`. The caller obtains an assertion for audience `content` with its own API key, naming no company (the media read may name one), for example with `issueApiKeyGatewayContext` from `@app/shared-contracts/server/gateway-context-api-key`. The variants without `WithAuthorization` use the browser session's assertion by default, which Content refuses.
 
 No read is public. The storefront client is the `commerce.storefront-client` workload; it needs the workload binding and no grant, and is answered for the Tenant context only. Action results and signals carry ids, versions and positions, never text.
 
@@ -88,14 +89,14 @@ No other variant, language, target or older revision ever stands in. A placed na
 
 Actions state a `code` in the problem body. Reads state only the problem type and status. The reason of a refused read is neither sent nor recorded: whatever evidence Core keeps of it carries only a generic code.
 
-| Status | Action codes                                                                                                                                                                                                                                                 | A read answers it when (no code is sent)                                                                                                                       |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | malformed input                                                                                                                                                                                                                                              | the input is malformed                                                                                                                                         |
-| 403    | permission, module state or context refusal; the same for existing and missing targets                                                                                                                                                                       | the same                                                                                                                                                       |
-| 404    | `content_record_not_found`, for authorised callers                                                                                                                                                                                                           | a record asked for by id is missing; the set or change feed of a Storefront context whose owner no longer confirms it                                          |
-| 409    | `stale_revision`, `stale_version`, `variant_already_exists`, `publication_state_conflict`, idempotency conflicts                                                                                                                                             | there is no complete published wording for what was asked; the change feed is asked after a position no change reaches                                         |
-| 422    | `foreign_tenant_reference`, `subject_required_for_kind`, `subject_not_allowed_for_kind`, `block_not_allowed_for_kind`, `legal_not_allowed_for_kind`, `content_link_not_usable`, `named_block_not_usable`, `variant_limit_reached`, `storefront_not_eligible` | a reference names another Tenant; a set cursor belongs to another context or filter; a published text is too large to answer; a wording cannot be stated whole |
-| 503    | `content_persistence_unavailable`, `storefront_context_unavailable`; retryable                                                                                                                                                                               | Content, or the owner of a Storefront context, cannot answer now; retryable                                                                                    |
+| Status | Action codes                                                                                                                                                                                                                                                 | A read answers it when (no code is sent)                                                                                                                                                                                |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | malformed input                                                                                                                                                                                                                                              | the input is malformed                                                                                                                                                                                                  |
+| 403    | permission, module state or context refusal; the same for existing and missing targets                                                                                                                                                                       | the same                                                                                                                                                                                                                |
+| 404    | `content_record_not_found`, for authorised callers                                                                                                                                                                                                           | a record asked for by id is missing; the set or change feed of a Storefront context whose owner no longer confirms it                                                                                                   |
+| 409    | `stale_revision`, `stale_version`, `variant_already_exists`, `publication_state_conflict`, idempotency conflicts                                                                                                                                             | there is no complete published wording for what was asked; the change feed is asked after a position no change reaches; the media read of a variant that publishes nothing now                                          |
+| 422    | `foreign_tenant_reference`, `subject_required_for_kind`, `subject_not_allowed_for_kind`, `block_not_allowed_for_kind`, `legal_not_allowed_for_kind`, `content_link_not_usable`, `named_block_not_usable`, `variant_limit_reached`, `storefront_not_eligible` | a reference names another Tenant; a set cursor belongs to another context or filter; a published text is too large to answer; a wording cannot be stated whole; the media read of a variant written for another context |
+| 503    | `content_persistence_unavailable`, `storefront_context_unavailable`; retryable                                                                                                                                                                               | Content, or the owner of a Storefront context, cannot answer now; Core Media gives no answer to the media read, or what is published changed while it answered; retryable                                               |
 
 A consumer treats 503 or no answer as unknown, never as an empty selection, and serves no held text it has not confirmed since.
 
@@ -114,10 +115,27 @@ Every published fact has a per-Tenant change position, assigned in the writing t
 
 An answer is read at one position: if the position moved, the read retries once and otherwise answers 503. A published answer is bounded (4 MiB of stored text and of encoded answer); a read of a page above the bound is refused with 422, and publishing does not check it.
 
+## Media availability
+
+`content-media-current` answers, for what one variant publishes now, each media placement of the page and of the named blocks it places, in page order, with the asset reference, the block, the revision and variant that hold it and one state:
+
+| State               | Meaning                                                                                       |
+| ------------------- | --------------------------------------------------------------------------------------------- |
+| `AVAILABLE`         | Core Media confirms the asset's Current now; it is no download right                          |
+| `UNVERIFIED`        | the asset exists, but Core Media does not confirm it as usable                                |
+| `ABSENT`            | no such asset for the requester, also one of another company than the one the requester named |
+| `UNAVAILABLE`       | the object store cannot answer now                                                            |
+| `FORBIDDEN`         | the requester may not ask Core Media; nothing is known about any placement                    |
+| `INVALID_REFERENCE` | the stored reference cannot be asked, or the answer was about another asset                   |
+
+It is for a person only, who needs `commerce.content.media.read` for the variant and, for any answer but `FORBIDDEN`, `core.media.asset-current.read` of their own. Content relays the requester through the SDK `call` (`commerce.content.requirement.core-media-current`) to the Current read the Shell hosts, with the company the requester selected, which narrows Core Media's answer; Content keeps no object store credential and reads no Core table. No transaction is open during the call, and the read afterwards proves that the page and its blocks still publish the revisions asked about, otherwise it answers `503`. A missing, rejected or unanswered call, and a missing or surplus entry, answer `503` too: no failure is an empty or available answer. A published page that places nothing is answered with no placement without any call. The binding is `verticals/content/src/integrations/core-media-owner.ts`.
+
+Nothing of this reaches a published read: those state the reference and its words, never a state, an address or a file fact, whatever the storage can answer.
+
 ## Boundaries with other owners
 
 - **Catalog.** Product, Variant and Product Category references are stored identities, answered as `NOT_VERIFIED_BY_CONTENT`. Content never calls Catalog and states no price, stock, visibility or offer. A collection is an ordered editorial list; a consumer filters it under its own authority.
-- **Core Media.** A media placement keeps the exact asset reference and its words (alternative text or decorative flag, caption, summary, transcript). Content never asks Core Media: nothing says that the file exists, is usable or may be downloaded, and no address is made.
+- **Core Media.** A media placement keeps the exact asset reference and its words (alternative text or decorative flag, caption, summary, transcript). Content stores no byte and makes no address. Its only call is the [media read](#media-availability); upload, download and their permissions stay Core Media's, and another file is another asset placed by a new revision.
 - **External links.** Only canonical `https` addresses are stored. A link is usable in a published answer only while the Tenant allows its exact host; otherwise its target carries neither the address nor the host.
 - **Content links** are usable only while their target use resolves to that Content for the same context.
 - **Privacy.** `published-wording` answers the exact plain text of a published revision with its language, publication identity, change position and SHA-256, and flags text longer than a Notice Version holds. It is a staff read of the stored text: the external-host allow list is not applied to it, so a consumer must not turn its addresses into live links. Creating the Notice Version is the consumer's own second step in Privacy; Content calls nothing there and records nothing about it. A published page is not a Notice Provision, an acceptance or a consent.
@@ -129,13 +147,13 @@ An answer is read at one position: if the position moved, the read retries once 
 - `mise exec -- pnpm db:migrate` applies the schema; `db:verify` checks grants, RLS and append-only protection.
 - Capabilities reach a Tenant through the published authorization release, as for every module (see [Known gaps](#known-gaps)).
 - A storefront client needs a Principal with an active `commerce.storefront-client` workload binding and its own API key.
-- The server needs only the standard database, SpiceDB, gateway verification and composition configuration: no object store, module credential or worker.
+- The server needs the standard database, SpiceDB, gateway verification and composition configuration, and for the media read its module credential and the Shell gateway base URL ([Deployment](DEPLOYMENT.md#module-credentials-and-bindings)). It needs no object store and no worker. While the credential or the Shell's binding is missing, only the media read of a page that places media answers `503`.
 
 ## Acceptance run
 
-`scripts/integration/content-acceptance.test.mts` runs the composed cases: the built Content and Privacy servers; the Shell's production runtime, hosted by its test fixture, issuing every assertion from the API key of a person and of the storefront client; PostgreSQL; SpiceDB; and Core's Outbox worker entry delivering to a reference consumer that the suite declares. Identities, grants, module states and the composition are fixtures, no downstream consumer exists, and no file byte is stored.
+`scripts/integration/content-acceptance.test.mts` runs the composed cases: the built Content and Privacy servers; the Shell's production runtime, hosted by its test fixture, issuing every assertion from the API key of a person and of the storefront client, delegating to Content's module credential and serving Core Media's upload, download and current-asset routes; PostgreSQL; SpiceDB; an S3-compatible object store emulator (MinIO, **not** a real provider); and Core's Outbox worker entry delivering to a reference consumer that the suite declares. Identities, module credentials, grants, module states and the composition are fixtures, and no downstream consumer exists.
 
-CI runs it as `whole:content-acceptance` (`scripts/ci/run-content-acceptance.sh`) when Content, its contracts, Privacy, the Shell or Core runtime is affected, and uploads `content-acceptance-evidence-<attempt>`: the commit, the source revision of each compiled server, every case with its result, the cases the suite cannot execute with their reason, and the request and response of each step without credentials. A failed, skipped or unreported case fails the job. Locally, build the deployments from a clean commit as CI does, start the integration services and run the script from `app/` with `CONTENT_ACCEPTANCE_EVIDENCE_DIR` set.
+CI runs it as `whole:content-acceptance` (`scripts/ci/run-content-acceptance.sh`) when Content, its contracts, Privacy, the Shell or Core runtime is affected, and uploads `content-acceptance-evidence-<attempt>`: the commit, the source revision of each compiled server, every case with its result, the cases the suite cannot execute with their reason, and the request and response of each step without credentials. A failed, skipped or unreported case fails the job. Locally, build the deployments from a clean commit as CI does, start the integration services and the emulator (`scripts/ci/start-core-media-object-store.sh`) and run the script from `app/` with `CONTENT_ACCEPTANCE_EVIDENCE_DIR` and the `ONTOS_CI_MINIO_*` and relay port settings of the workflow.
 
 ## Recorded decisions
 
@@ -144,13 +162,14 @@ CI runs it as `whole:content-acceptance` (`scripts/ci/run-content-acceptance.sh`
 - Public reads are protected; none is anonymous.
 - A text is refused rather than answered in part or with omissions.
 - A link that cannot be used is answered without its address.
+- Media availability is a staff read of the Current publication, asked as the requesting person; no published read and no machine caller gets it.
 
 ## Known gaps
 
 - **A browser session cannot operate Content.** The Shell's session assertion carries the person's selected company, and Core refuses that for every Tenant-level operation, here `403 operation_context_invalid`. An administration UI needs a Shell or Core answer to this first.
 - **No consumer exists.** Storefront aggregation, rendering, search and publication feeds are separate owners' work; the suite's reference consumer is not one of them. Content has no URL, so withdrawal is not URL retirement or cache invalidation.
 - **Storefront targets and contexts are unavailable** until a Storefront Registry verifier is wired, and a Storefront context never gets a completeness proof.
-- **No media currentness.** Content asks Core Media nothing, so placements say nothing about the file, and no public image delivery exists.
+- **No public media delivery.** A storefront client learns nothing about a placed file, and no public image address or delivery exists. The media read has run against a storage emulator only.
 - **Catalog references are not verified**, and a mistyped reference can be published. A marketing copy's subject cannot be changed.
 - **Existing environments do not receive new capabilities**, because the published authorization release is pinned and no code publishes a later one; a fresh database does.
 - **Privacy** accepts a narrower set of language tags than Content, takes wording up to 100,000 characters (longer needs an Evidence Artifact, which Content does not make), and its notice presentation is not available.
