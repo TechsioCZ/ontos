@@ -20,6 +20,7 @@ import { AccessDecisionLive } from '../../src/access/enforcement/service.ts';
 import { LegalEntityIdSchema, PrincipalIdSchema, TenantIdSchema } from '../../src/access/ids.ts';
 import type { LegalEntityId, PrincipalId, TenantId } from '../../src/access/ids.ts';
 import { AccessCatalogSnapshotWriterLive } from '../../src/access/intent/catalog-snapshot-writer.ts';
+import { AccessPeopleStore, AccessPeopleStoreLive } from '../../src/access/intent/people-store.ts';
 import { AccessMembershipStoreLive } from '../../src/access/intent/memberships.ts';
 import { AccessProjectionCompiler } from '../../src/access/intent/projection-compiler.ts';
 import { AccessProjectionWriterLive } from '../../src/access/intent/projection-writer.ts';
@@ -127,6 +128,7 @@ const storefront = PrincipalIdSchema.make(uid(4));
 const stranger = PrincipalIdSchema.make(uid(5));
 const company = LegalEntityIdSchema.make(uid(6));
 const unscopedCompany = LegalEntityIdSchema.make(uid(7));
+const worker = PrincipalIdSchema.make(uid(9));
 
 /** The tenant as the product creates it: identity rows and one installed module, never any access. */
 const seedTenant = (admin: PgClient.PgClient, tenantId: TenantId) =>
@@ -140,7 +142,8 @@ const seedTenant = (admin: PgClient.PgClient, tenantId: TenantId) =>
       `insert into core.principals (tenant_id, principal_id, kind, display_name, status) values
          ('${tenantId}', '${owner}', 'human', 'Vlastník', 'active'),
          ('${tenantId}', '${customer}', 'human', 'Zákazník', 'active'),
-         ('${tenantId}', '${storefront}', 'service', 'Storefront', 'active')`,
+         ('${tenantId}', '${storefront}', 'service', 'Storefront', 'active'),
+         ('${tenantId}', '${worker}', 'system', 'Worker', 'active')`,
       `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state) values
          ('${uid(8)}', '${tenantId}', '${MODULE}', 'active')`,
     ],
@@ -170,6 +173,7 @@ interface Tenant {
   readonly admissions: (typeof AccessPortalAdmissions)['Service'];
   readonly executor: CoreDatabaseExecutor;
   readonly gate: (typeof AccessDecisionGate)['Service'];
+  readonly peopleStore: (typeof AccessPeopleStore)['Service'];
   readonly projection: (typeof AccessPortalProjection)['Service'];
   readonly tenantId: TenantId;
 }
@@ -232,6 +236,7 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
         AccessDecisionLive.pipe(Layer.provide(AccessEnforcementPortsLive), Layer.provide(base)),
         AccessPortalProjectionLive.pipe(Layer.provide(base)),
         AccessPortalAdmissionsLive.pipe(Layer.provide(platforms)),
+        AccessPeopleStoreLive.pipe(Layer.provide(platforms)),
       ),
     );
     // The owner's bootstrap is the only access the tenant starts with: the release, the scopes and its role.
@@ -246,6 +251,7 @@ const withTenant = <Value, Failure>(run: (tenant: Tenant) => Effect.Effect<Value
       admissions: Context.get(context, AccessPortalAdmissions),
       executor,
       gate: Context.get(context, AccessDecisionGate),
+      peopleStore: Context.get(context, AccessPeopleStore),
       projection: Context.get(context, AccessPortalProjection),
       tenantId,
     });
@@ -263,22 +269,76 @@ const decide = (
     tenant.gate.decide({ carrier, legalEntityScope: 'required', now: decisionAt, scope }),
   );
 
-/** The portal writes of one owner transaction, run under the acting principal's scope as an owner Action runs. */
+/** The portal writes of one owner transaction under one trusted request scope, as an owner Action runs them. */
+const inScopedTransaction = <Value>(
+  tenant: Tenant,
+  scope: OperationalScope,
+  write: (writes: AccessPortalWrites) => Effect.Effect<Value, AccessPortalError>,
+) =>
+  tenant.executor
+    .transaction((transaction) =>
+      installOperationalScope(transaction, scope).pipe(
+        Effect.orDie,
+        Effect.flatMap((scoped) => write(accessPortalWritesForTransaction(scoped, scope))),
+      ),
+    )
+    .pipe(Effect.catchTag('SqlError', Effect.die));
+
 const inOwnerTransaction = <Value>(
   tenant: Tenant,
   actor: PrincipalId,
   write: (writes: AccessPortalWrites) => Effect.Effect<Value, AccessPortalError>,
-) =>
-  Effect.flatMap(scopeFor(tenant.tenantId, actor, company), (scope) =>
-    tenant.executor
-      .transaction((transaction) =>
-        installOperationalScope(transaction, scope).pipe(
-          Effect.orDie,
-          Effect.flatMap((scoped) => write(accessPortalWritesForTransaction(scoped, scope))),
-        ),
-      )
-      .pipe(Effect.catchTag('SqlError', Effect.die)),
+) => Effect.flatMap(scopeFor(tenant.tenantId, actor, company), (scope) => inScopedTransaction(tenant, scope, write));
+
+/** A background job's own scope: a system principal, named by its job run and never by a session. */
+const jobScope = (tenantId: TenantId) =>
+  Schema.decodeEffect(TrustedPrincipalContextSchema)({
+    authContextRef: 'job:portal-enrollment:run:1',
+    authMethod: 'system',
+    principalId: worker,
+    tenantId,
+  }).pipe(
+    Effect.map((context) => ({ ...context, correlationId: 'access-portal-job' }) satisfies OperationalScope),
+    Effect.orDie,
   );
+
+interface ProvenanceRow extends Record<string, unknown> {
+  readonly change: string;
+  readonly correlation_id: string;
+  readonly executor: string;
+  readonly impersonator: string | null;
+  readonly kind: string;
+  readonly method: string;
+  readonly record_kind: string;
+  readonly source_module_key: string;
+  readonly source_ref: string;
+  readonly subject: string;
+}
+
+const provenanceOf = (tenant: Tenant) =>
+  tenant.admin
+    .unsafe<ProvenanceRow>(
+      `select record_kind, change, executor_principal_id::text as executor, executor_kind as kind,
+              executor_auth_method as method, impersonator_principal_id::text as impersonator,
+              subject_principal_id::text as subject, source_module_key, source_ref, correlation_id
+         from core.access_write_provenance where tenant_id = '${tenant.tenantId}'
+        order by change, record_kind, record_id`,
+    )
+    .pipe(Effect.orDie);
+const writtenRecords = (rows: readonly ProvenanceRow[]) => rows.map((row) => `${row.change} ${row.record_kind}`);
+
+/** One statement as the shared runtime role under one tenant's session setting, answered as its exit. */
+const asRuntime = (tenant: Tenant, scopedTenantId: string, statement: string) =>
+  tenant.admin
+    .withTransaction(
+      tenant.admin
+        .unsafe(`set local role ontos_runtime`)
+        .pipe(
+          Effect.andThen(tenant.admin.unsafe(`select set_config('ontos.tenant_id', '${scopedTenantId}', true)`)),
+          Effect.andThen(tenant.admin.unsafe(statement)),
+        ),
+    )
+    .pipe(Effect.exit);
 
 /** One grant the owner makes, answered as its exit so a refusal can be read as data. */
 const grantExit = (tenant: Tenant, input: AccessPortalGrantInput) =>
@@ -337,6 +397,26 @@ const portalRefusalCode = <Value>(exit: Exit.Exit<Value, AccessPortalError>) =>
   Exit.isFailure(exit) ? exit.cause.reasons.flatMap((reason) => ('error' in reason ? [reason.error.code] : [])) : [];
 
 const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+/** How many provenance rows the runtime role sees under one tenant, or -1 when it may not read at all. */
+const visibleProvenance = (tenant: Tenant, scopedTenantId: string) =>
+  asRuntime(tenant, scopedTenantId, 'select 1 from core.access_write_provenance').pipe(
+    Effect.map((exit) => (Exit.isSuccess(exit) ? exit.value.length : -1)),
+  );
+
+/** Whether the runtime role, scoped to one tenant, may append one provenance row of the suite's tenant. */
+const appendProvenanceAs = (tenant: Tenant, scopedTenantId: string) =>
+  asRuntime(
+    tenant,
+    scopedTenantId,
+    `insert into core.access_write_provenance
+       (tenant_id, record_kind, record_id, change, executor_principal_id, executor_kind, executor_auth_method,
+        subject_principal_id, source_module_key, source_ref, correlation_id, recorded_at)
+     values ('${tenant.tenantId}', 'role', '${uid(901)}', 'created', '${owner}', 'human', 'session',
+             '${customer}', '${MODULE}', 'forged', 'forged', now())`,
+  ).pipe(Effect.map(Exit.isSuccess));
+
+const revokeMachineGrant = (writes: AccessPortalWrites) => writes.revoke(grantOf('binding:7:1'));
 
 it.layer(nativeServices)('portal access written by Core', (suite) => {
   suite.effect('gives a granted customer its portal role, ends it with the grant, and grants it afresh later', () =>
@@ -517,6 +597,165 @@ it.layer(nativeServices)('portal access written by Core', (suite) => {
         // Nothing of a refused grant was written.
         expect(yield* membershipsOf(tenant, customer)).toEqual([]);
         expect(yield* assignmentsOf(tenant, customer)).toEqual([]);
+      }),
+    ),
+  );
+
+  suite.effect('records the job that wrote and ended access, apart from the person it is attributed to', () =>
+    withTenant((tenant) =>
+      Effect.gen(function* recordsMachineExecutor() {
+        const scope = yield* jobScope(tenant.tenantId);
+        const granted = yield* inScopedTransaction(tenant, scope, (writes) => writes.grant(grantOf('binding:7:1')));
+
+        // The legacy columns stay "attributed to": a person, never evidence that this person acted.
+        expect((yield* assignmentsOf(tenant, customer)).map(({ by }) => by)).toEqual([customer]);
+        const created = yield* provenanceOf(tenant);
+        expect(writtenRecords(created)).toEqual([
+          'created assignment',
+          'created membership',
+          'created membership',
+          'created role',
+          'created role_revision',
+        ]);
+        for (const row of created) {
+          expect(row).toMatchObject({
+            correlation_id: 'access-portal-job',
+            executor: worker,
+            impersonator: null,
+            kind: 'system',
+            method: 'system',
+            source_module_key: MODULE,
+            source_ref: 'binding:7:1',
+            subject: customer,
+          });
+        }
+
+        // A lost response: the same source is asked again and no second executor claims the write.
+        yield* inScopedTransaction(tenant, scope, (writes) => writes.grant(grantOf('binding:7:1')));
+        yield* inOwnerTransaction(tenant, owner, (writes) => writes.grant(grantOf('binding:7:1')));
+        expect(yield* provenanceOf(tenant)).toEqual(created);
+
+        yield* inScopedTransaction(tenant, scope, revokeMachineGrant);
+        const ended = (yield* provenanceOf(tenant)).filter((row) => row.change === 'ended');
+        expect(writtenRecords(ended)).toEqual(['ended assignment', 'ended membership', 'ended membership']);
+        expect(ended.map((row) => row.executor)).toEqual([worker, worker, worker]);
+        yield* inScopedTransaction(tenant, scope, revokeMachineGrant);
+        expect(yield* provenanceOf(tenant)).toHaveLength(8);
+
+        // Readback names the executor of each change of the record it is asked about.
+        const ownerScope = yield* scopeFor(tenant.tenantId, owner);
+        const read = yield* tenant.peopleStore.loadWriteProvenance(ownerScope, [granted.assignmentIncarnationId ?? '']);
+        expect(
+          read.map(({ change, executorKind, executorPrincipalId, recordKind, sourceModuleKey }) => ({
+            change,
+            executorKind,
+            executorPrincipalId,
+            recordKind,
+            sourceModuleKey,
+          })),
+        ).toEqual(
+          ['created', 'ended'].map((change) => ({
+            change,
+            executorKind: 'system',
+            executorPrincipalId: worker,
+            recordKind: 'assignment',
+            sourceModuleKey: MODULE,
+          })),
+        );
+
+        // The machine approved nothing and consented to nothing: no human decision row was minted.
+        const [decisions] = yield* tenant.admin
+          .unsafe<{ readonly count: number }>(
+            `select ((select count(*) from core.access_mandates where tenant_id = '${tenant.tenantId}')
+                   + (select count(*) from core.access_change_decisions where tenant_id = '${tenant.tenantId}'
+                       and decided_by = '${customer}')
+                   + (select count(*) from core.access_consent_snapshots where tenant_id = '${tenant.tenantId}'))::int
+                 as count`,
+          )
+          .pipe(Effect.orDie);
+        expect(decisions?.count).toBe(0);
+      }),
+    ),
+  );
+
+  suite.effect('records a person as the executor of their own write, and an unknown actor as unknown', () =>
+    withTenant((tenant) =>
+      Effect.gen(function* recordsHumanAndUnknown() {
+        yield* inOwnerTransaction(tenant, owner, (writes) => writes.grant(grantOf('grant:human')));
+        expect((yield* assignmentsOf(tenant, customer)).map(({ by }) => by)).toEqual([owner]);
+        expect(
+          new Set((yield* provenanceOf(tenant)).map(({ executor, kind, method }) => `${executor} ${kind} ${method}`)),
+        ).toEqual(new Set([`${owner} human session`]));
+
+        // Support acting as the owner: the person behind the effective principal is kept beside it.
+        const supported = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+          authBindingId: uid(300),
+          authContextRef: 'session:support:1',
+          authMethod: 'support_impersonation',
+          impersonatedByPrincipalId: worker,
+          principalId: owner,
+          tenantId: tenant.tenantId,
+        }).pipe(Effect.orDie);
+        yield* inScopedTransaction(tenant, { ...supported, correlationId: 'support' }, (writes) =>
+          writes.revoke(grantOf('grant:human')),
+        );
+        expect(
+          new Set(
+            (yield* provenanceOf(tenant))
+              .filter(({ change }) => change === 'ended')
+              .map(({ executor, impersonator, method }) => `${executor} ${impersonator} ${method}`),
+          ),
+        ).toEqual(new Set([`${owner} ${worker} support_impersonation`]));
+
+        yield* inOwnerTransaction(tenant, stranger, (writes) => writes.grant(grantOf('grant:unknown')));
+        const unknown = (yield* provenanceOf(tenant)).filter(({ source_ref }) => source_ref === 'grant:unknown');
+        expect(writtenRecords(unknown)).toEqual(['created assignment', 'created membership', 'created membership']);
+        expect(new Set(unknown.map(({ executor, kind }) => `${executor} ${kind}`))).toEqual(
+          new Set([`${stranger} unknown`]),
+        );
+      }),
+    ),
+  );
+
+  suite.effect('keeps provenance inside its tenant, append-only and part of the owner transaction', () =>
+    withTenant((tenant) =>
+      Effect.gen(function* guardsProvenance() {
+        // The owner's transaction fails after the portal write: neither the access nor its provenance stays.
+        const rolledBack = yield* inOwnerTransaction(tenant, storefront, (writes) =>
+          writes
+            .grant(grantOf('binding:rollback'))
+            .pipe(Effect.andThen(writes.grant(grantOf('binding:rollback-2', { role: unreleasedRole })))),
+        ).pipe(Effect.exit);
+        expect(portalRefusalCode(rolledBack)).toEqual(['access_portal_role_unreleased']);
+        expect(yield* assignmentsOf(tenant, customer)).toEqual([]);
+        expect(yield* provenanceOf(tenant)).toEqual([]);
+
+        const granted = yield* inOwnerTransaction(tenant, storefront, (writes) => writes.grant(grantOf('binding:9:1')));
+        const written = yield* provenanceOf(tenant);
+
+        // Another tenant reads nothing of it, through the store or as the runtime role, and writes nothing into it.
+        const foreignTenant = TenantIdSchema.make(uid(900));
+        expect(
+          yield* tenant.peopleStore.loadWriteProvenance(yield* scopeFor(foreignTenant, owner), [
+            granted.assignmentIncarnationId ?? '',
+          ]),
+        ).toEqual([]);
+        expect(yield* visibleProvenance(tenant, foreignTenant)).toBe(0);
+        expect(yield* visibleProvenance(tenant, tenant.tenantId)).toBe(written.length);
+        expect(yield* appendProvenanceAs(tenant, foreignTenant)).toBe(false);
+        expect(yield* provenanceOf(tenant)).toEqual(written);
+        // The control: the very same row is accepted under its own tenant, so the refusal was row security.
+        expect(yield* appendProvenanceAs(tenant, tenant.tenantId)).toBe(true);
+        const appended = yield* provenanceOf(tenant);
+
+        for (const statement of [
+          `update core.access_write_provenance set executor_kind = 'human' where tenant_id = '${tenant.tenantId}'`,
+          `delete from core.access_write_provenance where tenant_id = '${tenant.tenantId}'`,
+          'truncate core.access_write_provenance',
+        ]) {
+          expect(Exit.isFailure(yield* tenant.admin.unsafe(statement).pipe(Effect.exit))).toBe(true);
+        }
+        expect(yield* provenanceOf(tenant)).toEqual(appended);
       }),
     ),
   );

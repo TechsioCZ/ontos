@@ -30,6 +30,7 @@
     "./access/intent/people-directory": "./src/access/intent/people-directory.ts",
     "./access/intent/people-store": "./src/access/intent/people-store.ts",
     "./access/intent/teams": "./src/access/intent/teams.ts",
+    "./access/intent/write-provenance": "./src/access/intent/write-provenance.ts",
     "./access/intent/tenant-intent-loader": "./src/access/intent/tenant-intent-loader.ts",
     "./access/lifecycle/people-commands": "./src/access/lifecycle/people-commands.ts",
     "./access/lifecycle/people-service": "./src/access/lifecycle/people-service.ts",

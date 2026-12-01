@@ -19,6 +19,8 @@ export const AccessChangeItemIdSchema = uuid.pipe(Schema.brand('AccessChangeItem
 export const AccessChangeDecisionIdSchema = uuid.pipe(Schema.brand('AccessChangeDecisionId'));
 export const AccessProposalIdSchema = uuid.pipe(Schema.brand('AccessProposalId'));
 export const AccessHumanIdSchema = uuid.pipe(Schema.brand('AccessHumanPrincipalId'));
+/** Any principal that ran a write: a person or a workload. */
+const AccessActorIdSchema = uuid.pipe(Schema.brand('AccessActorPrincipalId'));
 export const AccessCompanyIdSchema = uuid.pipe(Schema.brand('AccessLegalEntityId'));
 /** Explicit null selects tenant authority; a company id selects only that company's roles. */
 export const AccessCompanyTargetSchema = Schema.Union([Schema.Null, AccessCompanyIdSchema]);
@@ -290,8 +292,32 @@ export const AccessTeamIdSchema = uuid.pipe(Schema.brand('AccessTeamId'));
 export const AccessPeopleRevisionSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)).pipe(
   Schema.brand('AccessPeopleRevision'),
 );
+const AccessChangeExecutorSchema = Schema.Union([
+  /** Core recorded nothing for this change, so who made it is not known. */
+  Schema.Struct({ state: Schema.Literal('unknown') }),
+  Schema.Struct({
+    authMethod: Schema.Literals(['session', 'api_key', 'system', 'support_impersonation']),
+    /** `unknown` is an acting principal id that is not a principal of the tenant. */
+    executorKind: Schema.Literals(['human', 'service', 'integration', 'agent', 'system', 'unknown']),
+    executorPrincipalId: AccessActorIdSchema,
+    impersonatorPrincipalId: Schema.optionalKey(AccessActorIdSchema),
+    recordedAt: date,
+    sourceModuleKey: AccessModuleKeySchema,
+    state: Schema.Literal('recorded'),
+  }),
+]);
+/**
+ * Who a row is attributed to and who really changed it: separate facts, and neither is an approval or a
+ * consent. Present only for a reader holding the authority-metadata capability in the row's scope.
+ */
+export const AccessProvenanceSchema = Schema.Struct({
+  attributedToPrincipalId: AccessHumanIdSchema,
+  created: AccessChangeExecutorSchema,
+  ended: Schema.optionalKey(AccessChangeExecutorSchema),
+});
 export const AccessMembershipSchema = Schema.Struct({
   kind: Schema.Literals(['member', 'owner', 'access_admin']),
+  provenance: Schema.optionalKey(AccessProvenanceSchema),
   scope: AccessScopeTargetSchema,
   status: Schema.Literals(['active', 'suspended', 'revoked']),
   validFrom: date,
@@ -307,6 +333,7 @@ export const AccessAssignmentSchema = Schema.Struct({
   delegated: Schema.optionalKey(AccessDelegatedLimitsSchema),
   incarnationId: AccessAssignmentIdSchema,
   principalId: AccessHumanIdSchema,
+  provenance: Schema.optionalKey(AccessProvenanceSchema),
   roleId: AccessRoleIdSchema,
   roleName: text,
   scope: AccessScopeTargetSchema,
@@ -799,6 +826,7 @@ export const ExplainAccessResponseSchema = Schema.Struct({
       capabilityKey: AccessCapabilityKeySchema,
       deadline: Schema.optionalKey(date),
       mode: accessMode,
+      provenance: Schema.optionalKey(AccessProvenanceSchema),
       roleId: AccessRoleIdSchema,
       roleName: Schema.optionalKey(text),
       selector: Schema.Literals(['all', 'assigned', 'entrusted', 'team', 'targets']),

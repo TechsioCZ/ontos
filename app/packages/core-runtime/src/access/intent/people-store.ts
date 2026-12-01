@@ -12,6 +12,7 @@ import {
   accessRoles,
   accessScopes,
   accessTeamMembers,
+  accessWriteProvenance,
 } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import type { OperationalScope } from '../../operations/context.ts';
@@ -42,6 +43,7 @@ import type { AccessMembership } from './memberships.ts';
 import type { AccessIntentDatabase } from './persistence.ts';
 import { actorIssue, asDate, decodeStored, durable, holderColumns, runScoped, scopeIssue } from './persistence.ts';
 import type { AccessTeamMember } from './teams.ts';
+import type { AccessWriteProvenance } from './write-provenance.ts';
 
 /*
  * The one writer of the rows a people change consists of: memberships, role assignments, delegations
@@ -114,6 +116,20 @@ const delegationColumns = {
   tenantId: accessDelegations.tenantId,
   until: accessDelegations.until,
   validFrom: accessDelegations.validFrom,
+} as const;
+
+const provenanceColumns = {
+  change: accessWriteProvenance.change,
+  executorAuthMethod: accessWriteProvenance.executorAuthMethod,
+  executorKind: accessWriteProvenance.executorKind,
+  executorPrincipalId: accessWriteProvenance.executorPrincipalId,
+  impersonatorPrincipalId: accessWriteProvenance.impersonatorPrincipalId,
+  recordedAt: accessWriteProvenance.recordedAt,
+  recordId: accessWriteProvenance.recordId,
+  recordKind: accessWriteProvenance.recordKind,
+  sourceModuleKey: accessWriteProvenance.sourceModuleKey,
+  sourceRef: accessWriteProvenance.sourceRef,
+  subjectPrincipalId: accessWriteProvenance.subjectPrincipalId,
 } as const;
 
 const scopeColumns = {
@@ -730,6 +746,14 @@ export interface AccessPeopleStoreService {
   ) => Effect.Effect<Option.Option<CatalogSnapshot>, AccessIntentError>;
   /** The tenant's assignments, delegations and roles with the revision each role carries now. */
   readonly loadTenantPeople: (scope: OperationalScope) => Effect.Effect<AccessPeopleIntent, AccessIntentError>;
+  /**
+   * Who really changed the named access rows, oldest first. A row Core recorded no provenance for answers
+   * with none: its executor is unknown.
+   */
+  readonly loadWriteProvenance: (
+    scope: OperationalScope,
+    recordIds: readonly string[],
+  ) => Effect.Effect<readonly AccessWriteProvenance[], AccessIntentError>;
 }
 
 const makeAccessPeopleDrizzleStore = (database: AccessIntentDatabase): AccessPeopleStoreService => {
@@ -794,6 +818,30 @@ const makeAccessPeopleDrizzleStore = (database: AccessIntentDatabase): AccessPeo
     };
   });
 
+  const loadWriteProvenance: AccessPeopleStoreService['loadWriteProvenance'] = Effect.fn(
+    'AccessPeopleStore.loadWriteProvenance',
+  )(function* loadWriteProvenanceEffect(scope: OperationalScope, recordIds: readonly string[]) {
+    if (recordIds.length === 0) {
+      return [];
+    }
+    const rows = yield* runScoped(database, scope, PEOPLE_UNIQUE_CONSTRAINTS, (transaction) =>
+      transaction
+        .select(provenanceColumns)
+        .from(accessWriteProvenance)
+        .where(
+          and(
+            eq(accessWriteProvenance.tenantId, scope.tenantId),
+            inArray(accessWriteProvenance.recordId, [...recordIds]),
+          ),
+        )
+        .orderBy(accessWriteProvenance.recordedAt, accessWriteProvenance.change),
+    );
+    return rows.map(({ impersonatorPrincipalId, recordedAt, ...row }): AccessWriteProvenance => {
+      const read = { ...row, recordedAt: asDate(recordedAt) };
+      return impersonatorPrincipalId === null ? read : { ...read, impersonatorPrincipalId };
+    });
+  });
+
   const loadCatalogSnapshot: AccessPeopleStoreService['loadCatalogSnapshot'] = Effect.fn(
     'AccessPeopleStore.loadCatalogSnapshot',
   )(function* loadCatalogSnapshotEffect(scope: OperationalScope, catalogSnapshotId?: CatalogSnapshotId) {
@@ -845,7 +893,7 @@ const makeAccessPeopleDrizzleStore = (database: AccessIntentDatabase): AccessPeo
         );
   });
 
-  return Object.freeze({ applyPeopleChange, loadCatalogSnapshot, loadTenantPeople });
+  return Object.freeze({ applyPeopleChange, loadCatalogSnapshot, loadTenantPeople, loadWriteProvenance });
 };
 
 export class AccessPeopleStore extends Context.Service<AccessPeopleStore, AccessPeopleStoreService>()(

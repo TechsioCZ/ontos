@@ -16,6 +16,7 @@ import {
   TenantIdSchema,
 } from '@app/core-runtime/access/ids';
 import { AccessMembershipSchema } from '@app/core-runtime/access/intent/memberships';
+import type { AccessWriteProvenance } from '@app/core-runtime/access/intent/write-provenance';
 import type { AccessMembership } from '@app/core-runtime/access/intent/memberships';
 import { AccessPeopleDirectory } from '@app/core-runtime/access/intent/people-directory';
 import type { AccessPeopleDirectoryService } from '@app/core-runtime/access/intent/people-directory';
@@ -43,6 +44,7 @@ import {
   SetAccessTeamMembershipPayloadSchema,
 } from '../../shared/access-admin-api.ts';
 import { AccessAdminClock } from '../../api/access-admin/clock.ts';
+import { accessExplainDeclarations } from '../../api/access-admin/explain.ts';
 import type { AccessPeopleBffService } from '../../api/access-admin/people.ts';
 import { AccessPeopleBff, AccessPeopleBffLive, accessPeopleDeclarations } from '../../api/access-admin/people.ts';
 import { AccessAdminSession } from '../../api/access-admin/session.ts';
@@ -76,6 +78,7 @@ const BOB_ASSIGNMENT = uuid(31);
 const BOB_DELEGATION = uuid(32);
 const TEAM_A = uuid(33);
 const CATALOG = uuid(34);
+const WORKER = uuid(35);
 const CAPABILITY = 'test.party.read';
 
 class FixtureInvalid extends Schema.TaggedError<FixtureInvalid>()('FixtureInvalid', { reason: Schema.String }) {}
@@ -210,6 +213,22 @@ const view: AccessPeopleView = {
   tenantScopeId: AccessScopeIdSchema.make(TENANT_SCOPE),
 };
 
+/** A job wrote Alice's assignment for the owner it is attributed to; every other row predates provenance. */
+const PROVENANCE: readonly AccessWriteProvenance[] = [
+  {
+    change: 'created',
+    executorAuthMethod: 'system',
+    executorKind: 'system',
+    executorPrincipalId: WORKER,
+    recordedAt: instant(2),
+    recordId: ALICE_ASSIGNMENT,
+    recordKind: 'assignment',
+    sourceModuleKey: 'test',
+    sourceRef: 'test.grant:1',
+    subjectPrincipalId: ALICE,
+  },
+];
+
 const NAMES = new Map<string, string>([
   [ALICE, 'Alice Nováková'],
   [BOB, 'Bob Dvořák'],
@@ -263,6 +282,8 @@ type PeopleCommand = Parameters<
 
 interface Recorded {
   readonly calls: { readonly command: PeopleCommand; readonly operation: string }[];
+  /** The access rows whose provenance each read asked Core for. */
+  readonly provenanceReads: (readonly string[])[];
   /** How many times the projection was reconciled outside a write. */
   reconciles: number;
 }
@@ -289,6 +310,11 @@ const commandsFor = (recorded: Recorded, failure?: PeopleCommandFailure): Access
           selectors: ['all'],
         }),
       ]),
+    readProvenance: (_scope, recordIds) =>
+      Effect.sync(() => {
+        recorded.provenanceReads.push(recordIds);
+        return PROVENANCE.filter((record) => recordIds.includes(record.recordId));
+      }),
     reconcile: () =>
       Effect.sync(() => {
         recorded.reconciles += 1;
@@ -300,14 +326,34 @@ const commandsFor = (recorded: Recorded, failure?: PeopleCommandFailure): Access
   };
 };
 
+/** The gate of a person who administers access but holds the authority-metadata capability nowhere or partly. */
+const withAuthorityMetadata = (
+  base: AccessDecisionService,
+  holds: (input: GateInput) => boolean,
+): AccessDecisionService => ({
+  ...base,
+  decide: (input) =>
+    input.carrier.accessDeclaration?.key === accessExplainDeclarations.readAuthority.key && !holds(input)
+      ? Effect.succeed<AccessDecision>({
+          evidence: [],
+          outcome: 'DENIED',
+          reasons: [{ code: 'deny.insufficient_grant' }],
+          selectors: [],
+        })
+      : base.decide(input),
+});
+
 const harness = (input: {
+  readonly authorityMetadata?: (question: GateInput) => boolean;
   readonly failure?: PeopleCommandFailure;
   readonly persona: Persona;
   readonly writes?: boolean;
 }) => {
-  const recorded: Recorded = { calls: [], reconciles: 0 };
+  const recorded: Recorded = { calls: [], provenanceReads: [], reconciles: 0 };
   const actor = input.persona === 'companyAdmin' ? COMPANY_ADMIN : OWNER;
-  const gate = gateFor(input.persona);
+  const { authorityMetadata } = input;
+  const decisions = gateFor(input.persona);
+  const gate = authorityMetadata === undefined ? decisions : withAuthorityMetadata(decisions, authorityMetadata);
   const layer = AccessPeopleBffLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -374,6 +420,52 @@ it.effect('lists every person, assignment, delegation and team of the tenant to 
     const owner = page.items.find(({ principalId }) => principalId === OWNER);
     expect(owner?.ownership.soleAdministratorScopes).toEqual([{ kind: 'tenant' }]);
     expect(page.revision).not.toBe(view.revision);
+  }),
+);
+
+it.effect('says who really changed each row, apart from the person it is attributed to', () =>
+  Effect.gen(function* listedProvenance() {
+    const { run } = harness({ persona: 'owner' });
+    const page = yield* run((bff) => bff.list(headers, { limit: 50 }));
+    const alice = page.items.find(({ principalId }) => principalId === ALICE);
+    expect(alice?.assignments[0]?.provenance).toMatchObject({
+      attributedToPrincipalId: OWNER,
+      created: { executorKind: 'system', executorPrincipalId: WORKER, state: 'recorded' },
+    });
+    // A row Core recorded nothing for has an unknown executor, never the attributed person.
+    const unknown = { attributedToPrincipalId: OWNER, created: { state: 'unknown' } };
+    expect(alice?.memberships.map(({ provenance }) => provenance)).toEqual([unknown, unknown]);
+    const bob = page.items.find(({ principalId }) => principalId === BOB);
+    expect(bob?.assignments[0]?.provenance).toEqual(unknown);
+    const held = yield* run((bff) =>
+      bff.assignments(headers, decode(ListAccessAssignmentsPayloadSchema, { limit: 50, principalId: ALICE })),
+    );
+    expect(held.items[0]?.provenance).toEqual(alice?.assignments[0]?.provenance);
+  }),
+);
+
+it.effect('shows provenance only where the reader holds the authority-metadata capability', () =>
+  Effect.gen(function* withheldProvenance() {
+    const nowhere = harness({ authorityMetadata: () => false, persona: 'owner' });
+    const hidden = yield* nowhere.run((bff) => bff.list(headers, { limit: 50 }));
+    expect(
+      hidden.items.flatMap((person) =>
+        [...person.assignments, ...person.memberships].filter((row) => row.provenance !== undefined),
+      ),
+    ).toEqual([]);
+    expect(nowhere.recorded.provenanceReads).toEqual([]);
+
+    // Held in the tenant context and company A only: company B's rows keep their provenance to themselves.
+    const partly = harness({
+      authorityMetadata: ({ scope }) => scope.legalEntityId !== COMPANY_B,
+      persona: 'owner',
+    });
+    const page = yield* partly.run((bff) => bff.list(headers, { limit: 50 }));
+    const bob = page.items.find(({ principalId }) => principalId === BOB);
+    expect(bob?.assignments[0]?.provenance).toBeUndefined();
+    const alice = page.items.find(({ principalId }) => principalId === ALICE);
+    expect(alice?.assignments[0]?.provenance?.created.state).toBe('recorded');
+    expect(partly.recorded.provenanceReads.flat()).not.toContain(BOB_ASSIGNMENT);
   }),
 );
 
