@@ -21,6 +21,9 @@ const describeReason = <Failure>(reason: Cause.Reason<Failure>) => {
   return code === undefined ? { tag } : { code, tag };
 };
 
+/** The tags and codes of what an operation failed with: no reason, cause, value or free text. */
+export const describeFailures = <Failure>(cause: Cause.Cause<Failure>) => cause.reasons.map(describeReason);
+
 /**
  * The operational record of an Action request that did not succeed: its invocation, once there is one, and the tags and
  * codes of what it failed with. Core leaves such an invocation open for a retry, so this is where a refusal or a failed
@@ -30,7 +33,7 @@ export const recordFailedActionRequest = <Failure>(
   cause: Cause.Cause<Failure>,
   invocationId: string | undefined,
 ): Effect.Effect<void> => {
-  const failures = cause.reasons.map(describeReason);
+  const failures = describeFailures(cause);
   return Effect.logWarning(
     'An Action request did not succeed',
     invocationId === undefined ? { failures } : { failures, invocationId },

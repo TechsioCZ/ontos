@@ -5,6 +5,7 @@ import type { HttpServerRequest } from 'effect/http';
 
 import type { OperationalScopeRequest } from '../operations/context.ts';
 import type { TrustedPrincipalContext } from '../actions/context.ts';
+import { describeFailures } from '../actions/request-record.ts';
 import { transportIdentifier } from '../actions/string-schemas.ts';
 import type { ReadRegistration } from '../reads/definition.ts';
 import type { ReadCoreError } from '../reads/errors.ts';
@@ -517,6 +518,7 @@ export function makeGovernedReadHttpHandler<
       if (options.audience !== undefined) {
         receivingAudience = { audience: options.audience };
       }
+      const { readKey } = options.registration.descriptor;
       return yield* runtime
         .runRead({
           ...receivingAudience,
@@ -526,6 +528,12 @@ export function makeGovernedReadHttpHandler<
           transport: { correlationId },
         })
         .pipe(
+          // Read evidence carries no correlation identifier, so this record is where a Read is found again. It is
+          // operational and proves nothing about the evidence.
+          Effect.tap(() => Effect.logInfo('A governed Read was served', { readKey })),
+          Effect.tapCause((cause) =>
+            Effect.logWarning('A governed Read did not succeed', { failures: describeFailures(cause), readKey }),
+          ),
           // The owner's handler and routines log under the request they serve.
           Effect.annotateLogs('correlationId', correlationId),
           Effect.catch(
