@@ -1,7 +1,7 @@
 import { NodeServices } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
 import type { PgClient } from '@effect/sql-pg';
-import { Deferred, Effect, Fiber, Option, Layer } from 'effect';
+import { Deferred, Effect, Exit, Fiber, Option, Layer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -13,6 +13,7 @@ import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts
 import type {
   CoreSearchSnapshotReadExecutor,
   CoreSearchWorkerSnapshotService,
+  CoreSearchWorkerSnapshotView,
 } from '../../src/search/worker-snapshot.ts';
 import {
   makeCoreSearchWorkerSnapshot,
@@ -245,6 +246,65 @@ const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
     });
     expect(initialVersions.toSorted()).toEqual(['1', '2']);
     expect(initialReads).toBe(3);
+
+    // Interrupting an individual owner read must restore the same live PostgreSQL
+    // transaction before the owner can perform another trusted sequential read.
+    const pauseInstalledOwnerScope = Effect.fn(function* pauseOwnerScope(
+      scopedExecutor: CoreSearchSnapshotReadExecutor,
+      readStarted: Deferred.Deferred<null>,
+    ) {
+      const settings = yield* readEventSettings(scopedExecutor);
+      expect(settings).toEqual([
+        {
+          isolation: 'repeatable read',
+          legalEntity: legalEntityId,
+          readOnly: 'on',
+          tenant: tenantId,
+        },
+      ]);
+      yield* Deferred.succeed(readStarted, null);
+      return yield* Effect.never;
+    });
+    const ownerReadStarted = yield* Deferred.make<null>();
+    yield* source.read(
+      context,
+      Effect.fn(function* restoreInterruptedOwnerScope(snapshot: CoreSearchWorkerSnapshotView) {
+        const owner = yield* snapshot
+          .forLegalEntity(legalEntityId, (scopedExecutor) => pauseInstalledOwnerScope(scopedExecutor, ownerReadStarted))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(ownerReadStarted);
+        yield* Fiber.interrupt(owner);
+        expect(Exit.hasInterrupts(yield* Fiber.await(owner))).toBe(true);
+        expect(yield* snapshot.tenant(readEventSettings)).toEqual([
+          {
+            isolation: 'repeatable read',
+            legalEntity: '',
+            readOnly: 'on',
+            tenant: tenantId,
+          },
+        ]);
+        const restoredOwner = yield* snapshot.forLegalEntity(legalEntityId, readEventSettings);
+        expect(restoredOwner[0]?.legalEntity).toBe(legalEntityId);
+      }),
+    );
+
+    // Interrupting the whole coherent snapshot must roll it back, not claim a
+    // generation for a result that the worker never received.
+    const beforeInterruption = yield* readSnapshotPosition(source, context);
+    const snapshotReadStarted = yield* Deferred.make<null>();
+    const interruptedSnapshot = yield* source
+      .read(context, (snapshot) =>
+        snapshot.forLegalEntity(legalEntityId, (scopedExecutor) =>
+          pauseInstalledOwnerScope(scopedExecutor, snapshotReadStarted),
+        ),
+      )
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(snapshotReadStarted);
+    yield* Fiber.interrupt(interruptedSnapshot);
+    expect(Exit.hasInterrupts(yield* Fiber.await(interruptedSnapshot))).toBe(true);
+    const afterInterruption = yield* readSnapshotPosition(source, context);
+    expect(afterInterruption.generation).toBe((BigInt(beforeInterruption.generation) + 1n).toString());
+    expect(afterInterruption.eventWatermark).toBe(beforeInterruption.eventWatermark);
   });
   yield* exercise;
 });
