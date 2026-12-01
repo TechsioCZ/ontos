@@ -521,12 +521,13 @@ a second inbound endpoint by copying it.
   400 that echoes nothing, and its batch endpoint (`/_data/batch`) carries `GET` only, so it cannot
   deliver a callback.
 
-**Ingress protection that is still missing.** The route has no rate, concurrency or time limit, and
-none was invented for it. The BFF framework also reads the whole body of every JSON request into
-memory **before** routing, so the 64 KiB cap limits what is verified and decoded, not what is
-buffered. That holds for every endpoint of the deployment. Before the endpoint is registered, the
-ingress in front of it has to bound request size, header size, request rate, concurrent requests and
-slow bodies; nothing in this repository configures or proves that. Each anonymous request costs a read
+**Ingress protection that is still missing.** The route has no rate or concurrency limit, and none
+was invented for it. Header size and header and request time are bounded only by Node's HTTP server
+defaults. The BFF framework also reads the whole body of every JSON request into memory **before**
+routing, so the 64 KiB cap limits what is verified and decoded, not what is buffered. That holds for
+every endpoint of the deployment. Before the endpoint is registered, the ingress in front of it has to
+bound body size, request rate and concurrent requests; nothing in this repository configures or proves
+that. Each anonymous request costs a read
 of the route list and, for a known route key, one HMAC; each refusal is logged, so anonymous callers
 can also fill logs.
 
