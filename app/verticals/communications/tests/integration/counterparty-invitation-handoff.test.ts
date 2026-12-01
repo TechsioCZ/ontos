@@ -12,6 +12,7 @@ import {
   invitationOwnerDouble,
   INVITATION_PRIVACY_REFERENCES,
 } from '../support/counterparty-invitation-owner-double.ts';
+import type { InvitationOwnerState } from '../support/counterparty-invitation-owner-double.ts';
 import { leaksIn } from '../support/diagnostics.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import { decided } from '../support/intake-world.ts';
@@ -19,7 +20,7 @@ import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixt
 import { makeSourceOwnerWorld } from '../support/source-owner-world.ts';
 
 /**
- * [#1405, #1664] The invitation message through the REAL intake and pre-handoff step on native PostgreSQL as the
+ * [#1405, #1664, #1665] The invitation message through the REAL intake and pre-handoff step on native PostgreSQL as the
  * runtime role, over the PRODUCTION owner ports. LABELLED DOUBLES: the invitation owner's two published Reads, Privacy and
  * its references (production publishes none for an invitee) and the Messaging Adapter, which records every call, so "no
  * provider submission" is a measured fact. Every value is FICTIONAL.
@@ -119,6 +120,56 @@ describe('The invitation message from the committed request to one provider call
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
+  const INVALIDATIONS = [
+    ['11', 'EXPIRED', 'SOURCE_EXPIRED'],
+    ['12', 'REVOKED', 'SOURCE_REVOKED'],
+    ['13', 'CLAIMED', 'SOURCE_CONSUMED'],
+    ['14', 'SUPERSEDED', 'SOURCE_SUPERSEDED'],
+    ['15', 'AUTHORITY_LOST', 'SOURCE_NO_LONGER_VALID'],
+    ['16', 'COMPANY_NAME_MISSING', 'SOURCE_CONTENT_NOT_APPROVED'],
+  ] as const satisfies readonly (readonly [string, InvitationOwnerState, string])[];
+
+  it.live('#1665: a proof invalidated while its message waits is never released or submitted, and stays stopped', () =>
+    Effect.gen(function* invalidated() {
+      const { intake, owner, queued, world } = yield* invitationWorld();
+      const adapter = handoffDouble();
+      for (const [suffix, state, cause] of INVALIDATIONS) {
+        const { intentId } = yield* queued(proof(suffix));
+        owner.state = state;
+        const result = yield* intake.step(adapter, intentId);
+        expect(result).toMatchObject({ kind: 'STOPPED' });
+        expect(result.kind === 'STOPPED' ? result.reasons[0] : undefined).toEqual({
+          category: 'SOURCE_STALE',
+          cause,
+          proven: true,
+        });
+        // an earlier confirmation is never reused, and a later answer does not revive a proven stop
+        owner.state = 'CURRENT';
+        yield* requireRedeliveryWhenRetryDue(result);
+        expect(yield* intake.step(adapter, intentId)).toMatchObject({ kind: 'SKIPPED' });
+      }
+      expect(adapter.calls).toEqual([]);
+      expect(owner.released).toEqual([]);
+      expect(yield* world.attemptRows).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('#1665: a proof revoked between the gates and the release stops with the owner reason and no attempt', () =>
+    Effect.gen(function* lateRevocation() {
+      const { intake, owner, queued, world } = yield* invitationWorld();
+      const adapter = handoffDouble();
+      const { intentId } = yield* queued(proof('21'));
+      owner.releaseState = 'REVOKED';
+      expect(yield* intake.step(adapter, intentId)).toMatchObject({
+        kind: 'STOPPED',
+        reasons: [{ category: 'SOURCE_STALE', cause: 'SOURCE_REVOKED', proven: true }],
+      });
+      expect(owner.released).toHaveLength(1);
+      expect(adapter.calls).toEqual([]);
+      expect(yield* world.attemptRows).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
   it.live(
     '#1664: an operation the owner cannot yet confirm, or an owner that is down, submits nothing and is evaluated again',
     () =>
@@ -148,6 +199,22 @@ describe('The invitation message from the committed request to one provider call
         expect(adapter.calls).toHaveLength(1);
         expect(new Set(owner.released.map(({ proofReference }) => proofReference))).toEqual(new Set([proof('31')]));
       }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live('#1665: a revocation after the provider accepted rewrites nothing and sends nothing again', () =>
+    Effect.gen(function* historic() {
+      const { intake, owner, queued, world } = yield* invitationWorld();
+      const adapter = handoffDouble();
+      const { intentId, requestId } = yield* queued(proof('41'));
+      yield* intake.step(adapter, intentId);
+      const accepted = yield* world.historyOfRequest(requestId);
+      owner.state = 'REVOKED';
+      expect(yield* intake.step(adapter, intentId)).toMatchObject({ kind: 'SKIPPED' });
+      expect(yield* world.historyOfRequest(requestId)).toEqual(accepted);
+      expect((yield* world.attemptRows).map(({ state }) => state)).toEqual(['ACCEPTED']);
+      expect(adapter.calls).toHaveLength(1);
+      expect(owner.released).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live('AC-07: a Privacy prohibition and an undecided Privacy stop the message with different causes', () =>

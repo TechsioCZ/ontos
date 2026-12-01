@@ -310,6 +310,18 @@ describe('the invitation owner release', () => {
                 where tenant_id = ${realm.tenantId}::uuid and principal_id = ${realm.inviterPrincipalId}::uuid`,
           );
           expect(yield* release(replacement.subject)).toEqual(refusedAs('AUTHORITY_LOST'));
+          // #1665: judging a refused proof creates no grant and no claim; the one grant is the inviter's own
+          const written = yield* fixture.admin
+            .execute<{ readonly claims: number; readonly grants: number }>(
+              sql`select
+                    (select count(*)::int from commerce_customer_context.counterparty_invitation_claim_attempts
+                     where tenant_id = ${realm.tenantId}::uuid) as claims,
+                    (select count(*)::int from commerce_customer_context.counterparty_commerce_access_grants
+                     where tenant_id = ${realm.tenantId}::uuid) as grants`,
+              'objects',
+            )
+            .pipe(Effect.orDie);
+          expect(written).toEqual([{ claims: 0, grants: 1 }]);
           yield* asDatabaseOwner(
             sql`update commerce_customer_context.counterparty_commerce_access_grants set permission_code = 'counterparty.access.manage'
                 where tenant_id = ${realm.tenantId}::uuid and principal_id = ${realm.inviterPrincipalId}::uuid`,
