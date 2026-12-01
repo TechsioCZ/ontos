@@ -20,6 +20,7 @@ import { executeCustomerProfileSourceWithAuthorization } from '@app/commerce-cus
 import { and, eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Config, Crypto, DateTime, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import type { Context } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 
@@ -822,6 +823,36 @@ export type NativeProfileExportSetupConfiguration = Pick<NativeActionFixtureConf
     >
   >;
 
+type NativeActionFixture = Effect.Success<ReturnType<typeof makeLiveOperationFixture>>;
+export interface NativeProfileExportSetupFixture {
+  readonly actionContext: Context.Context<Layer.Success<NativeActionFixture['layer']>>;
+  readonly actionFixture: NativeActionFixture;
+  readonly connections: OwnedNativeDatabaseFixture['connections'];
+  readonly governancePrincipal: NativeActionFixture['manager'] & {
+    readonly legalEntityId: NativeActionFixture['legalEntityId'];
+  };
+  readonly legalEntityId: NativeActionFixture['legalEntityId'];
+  readonly ownedDatabase: OwnedNativeDatabaseFixture;
+  readonly planBase: Pick<
+    typeof NativeProfileExportSeedPlanSchema.Type,
+    | 'authMethod'
+    | 'configuredRecipientRef'
+    | 'contractEvidenceRef'
+    | 'dataCategoryRef'
+    | 'exportMode'
+    | 'fixturePurpose'
+    | 'kind'
+    | 'legalEntityId'
+    | 'processingScopeId'
+    | 'systemOfRecordRef'
+    | 'tenantId'
+  >;
+  readonly retentionRuleRef: string;
+  readonly secondaryLegalEntity: NonNullable<NativeActionFixture['secondaryLegalEntity']>;
+  readonly subjectRefForParty: typeof privacySubjectRefForParty;
+  readonly tenantId: NativeActionFixture['tenantId'];
+}
+
 /** First phase: one normal Action creator on the SAME owned database. The HTTP consumer adopts
  * its tenancy before registering the original integration. The manager intentionally has its own
  * provider subject, never the browser operator's subject. Only named Privacy setup Actions get a gate.
@@ -920,7 +951,7 @@ export const makeNativeProfileExportSetupFixture = Effect.fn('PrivacyNativeFixtu
       systemOfRecordRef: yield* nativeRef(PARTY_MODULE_ID, 'party.registry.system-of-record'),
       tenantId: actionFixture.tenantId,
     } satisfies Partial<NativeProfileExportSeedPlan>;
-    return {
+    const setup: NativeProfileExportSetupFixture = {
       actionContext,
       actionFixture,
       connections,
@@ -933,9 +964,9 @@ export const makeNativeProfileExportSetupFixture = Effect.fn('PrivacyNativeFixtu
       subjectRefForParty: privacySubjectRefForParty,
       tenantId: actionFixture.tenantId,
     };
+    return setup;
   },
 );
-export type NativeProfileExportSetupFixture = Effect.Success<ReturnType<typeof makeNativeProfileExportSetupFixture>>;
 const hasCreatorRuntime = (setup: NativeProfileExportSetupFixture) => {
   const { target } = setup.actionFixture.runtimeHandoff;
   const { runtime } = setup.connections;

@@ -454,31 +454,32 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                     eq(partyFactAssertions.assertionId, futureAssertionId),
                   ),
                 );
-              // Fault injection in this isolated ledger only: two different receipt kinds cite one accepted invocation.
-              yield* transaction.insert(partyCreateSourceReceipts).values({
-                tenantId,
-                principalId,
-                legalEntityId,
-                actionInvocationId: updateInvocation,
-                matchDecisionId: created.decisionRef.resourceId,
-              });
-              const ambiguousLineage = yield* resolveOrganizationSourceName(
-                transaction,
-                tenantId,
-                created.partyRef.resourceId,
-                { source, recordId: assertion.recordId },
-                false,
-              );
-              assert.isOk(Option.isSome(ambiguousLineage));
-              expect(ambiguousLineage.value.owned).toBe(false);
-              yield* transaction
-                .delete(partyCreateSourceReceipts)
-                .where(
-                  and(
-                    eq(partyCreateSourceReceipts.tenantId, tenantId),
-                    eq(partyCreateSourceReceipts.actionInvocationId, updateInvocation),
-                  ),
-                );
+              // Receipts are append-only. Roll back the injected collision, not a row in the owner ledger.
+              const injected = yield* transaction
+                .transaction((savepoint) =>
+                  Effect.gen(function* ambiguousReceiptLineage() {
+                    yield* savepoint.insert(partyCreateSourceReceipts).values({
+                      tenantId,
+                      principalId,
+                      legalEntityId,
+                      actionInvocationId: updateInvocation,
+                      matchDecisionId: created.decisionRef.resourceId,
+                    });
+                    const ambiguousLineage = yield* resolveOrganizationSourceName(
+                      savepoint,
+                      tenantId,
+                      created.partyRef.resourceId,
+                      { source, recordId: assertion.recordId },
+                      false,
+                    );
+                    assert.isOk(Option.isSome(ambiguousLineage));
+                    expect(ambiguousLineage.value.owned).toBe(false);
+                    return yield* Effect.fail('ambiguous_receipt_fixture_rollback');
+                  }),
+                )
+                .pipe(Effect.result);
+              assert.isOk(Result.isFailure(injected));
+              expect(injected.failure).toBe('ambiguous_receipt_fixture_rollback');
               const stale = yield* command({
                 name: 'Must not use old assertion',
                 occurrenceId: 'stale-old-assertion',

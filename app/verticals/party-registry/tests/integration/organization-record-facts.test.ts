@@ -5,6 +5,7 @@ import { ConfigProvider, Crypto, DateTime, Effect, Schema, Result } from 'effect
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { OrganizationBusinessSourceStatement } from '../../shared/apis/organization-record-facts.ts';
+import type { OrganizationRecordFactsRequest } from '../../shared/apis/organization-record-facts.ts';
 import { PartyCandidateSchema } from '../../shared/domain/identity-contracts.ts';
 import {
   counterparties,
@@ -19,6 +20,7 @@ import {
   createOrMatchParty,
   matchParty,
   recordSourceCreateReceipt,
+  resolveDuplicateCandidateMatch,
 } from '../../src/services/party-matching-persistence.service.ts';
 import { readOrganizationRecordFacts } from '../../src/services/organization-record-facts.service.ts';
 import {
@@ -206,24 +208,49 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
                 ],
               });
               const matchActionId = yield* crypto.randomUUIDv4();
-              const matchedStaff = yield* matchParty(transaction, {
+              const proposed = yield* matchParty(transaction, {
                 tenantId,
                 legalEntityId,
                 sourceScope: scope,
                 actionInvocationId: matchActionId,
                 candidate: matchCandidate,
               });
-              assert.isOk(matchedStaff.outcome === 'MATCHED');
-              expect(matchedStaff.candidateParties).toEqual([staffCreated.partyRef]);
-              yield* recordSourceCreateReceipt(transaction, scope, matchActionId, matchedStaff.decisionRef.resourceId);
-              const staffFacts = yield* readOrganizationRecordFacts(transaction, scope, {
-                target: 'PARTY',
+              assert.isOk(proposed.outcome === 'AMBIGUOUS' && proposed.caseRef !== null);
+              expect(proposed.candidateParties).toEqual([staffCreated.partyRef]);
+              yield* recordSourceCreateReceipt(transaction, scope, matchActionId, proposed.decisionRef.resourceId);
+              const staffRequest = {
+                ...nativeRequest,
                 partyRef: staffCreated.partyRef,
                 sourceRecord: matchRecord,
                 includeSourceNameOwnership: true,
+              } satisfies OrganizationRecordFactsRequest;
+              expect(yield* readOrganizationRecordFacts(transaction, scope, staffRequest)).toEqual({
+                outcome: 'NOT_CURRENT_ORGANIZATION',
               });
+              // An exact name and ICO nominate the staff Party; only the review establishes this source link.
+              const reviewActionId = yield* crypto.randomUUIDv4();
+              const reviewed = yield* resolveDuplicateCandidateMatch(transaction, {
+                tenantId,
+                legalEntityId,
+                actionInvocationId: reviewActionId,
+                principalId: reviewerScope.principalId,
+                sourceScope: reviewerScope,
+                candidateCaseId: proposed.caseRef.resourceId,
+                expectedRevision: 1,
+                selectedPartyId: staffCreated.partyRef.resourceId,
+                selectedPartyTenantId: staffCreated.partyRef.tenantId,
+                reason: 'Reviewed the source record against the staff organization fixture',
+              });
+              expect(reviewed.outcome).toBe('MATCH_EXISTING');
+              expect(reviewed.partyRef).toEqual(staffCreated.partyRef);
+              assert.isOk(reviewed.decisionRef !== null);
+              const staffFacts = yield* readOrganizationRecordFacts(transaction, scope, staffRequest);
               assert.isOk(staffFacts.outcome === 'CURRENT_ORGANIZATION');
-              expect(staffFacts.sourceCitation?.sourceActionInvocationId).toBe(matchActionId);
+              expect(staffFacts.sourceCitation).toEqual({
+                sourceDecisionRef: reviewed.decisionRef,
+                sourceActionInvocationId: reviewActionId,
+                originalOccurrenceId: 'match-only-owner-citation',
+              });
               assert.isOk(staffFacts.sourceNameOwnership?.outcome === 'NOT_SOURCE_OWNED');
               expect(staffFacts.sourceNameOwnership.currentAssertion).not.toBeNull();
               expect(yield* readOrganizationRecordFacts(transaction, reviewerScope, request)).toEqual(current);

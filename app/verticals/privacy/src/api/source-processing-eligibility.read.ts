@@ -1158,7 +1158,7 @@ export const runSourceProcessingEligibility = Effect.fn('Privacy.runSourceProces
         sourceProcessingCaller(context.scope) !== consumerAppIds[input.consumerModuleId])
     ) {
       if (readVerifiedGatewayRouteScope(context.scope)?.routeKey === 'adminCustomerExport') {
-        return yield* Effect.fail(unavailable());
+        return yield* unavailable();
       }
       return {
         evidence: { resultCount: 1 },
