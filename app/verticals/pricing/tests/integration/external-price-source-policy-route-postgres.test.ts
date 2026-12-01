@@ -564,5 +564,18 @@ it.live('orders a policy END against a delayed source revision at commit, throug
     });
     expect(endFirst.first).toMatchObject({ outcome: 'ENDED' });
     expect(endFirst.second).toMatchObject({ status: 422 });
+
+    // The policy resolver answers only for its own Action, and an unknown policy reads as nothing.
+    const { invocations } = yield* route.fixture.evidence(route.coreAdmin);
+    const revision = invocations.find((invocation) => invocation.actionKey === revisePriceAction.descriptor.actionKey);
+    if (revision === undefined) {
+      return yield* Effect.die('expected a revision invocation');
+    }
+    expect(yield* route.resolve(revision.actionInvocationId).pipe(Effect.flip)).toMatchObject({
+      code: 'action_invocation_not_found',
+      status: 404,
+    });
+    expect(yield* readPolicies(yield* nextId)).toMatchObject({ count: 0, policies: [] });
+    return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
 );
