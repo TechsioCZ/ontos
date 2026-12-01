@@ -339,6 +339,9 @@ const SET_READ = 'published-content-set';
 const CHANGES_READ = 'content-changes';
 const STOREFRONT_APP = 'd23-shop-cz';
 const UNKNOWN_APP = 'd23-shop-unknown';
+const SECOND_APP = 'd23-shop-sk';
+/** The version of the first Storefront's determination once it was switched to its own text. */
+const SWITCHED = 2;
 const OPEN_B2C = { allowedChannels: ['B2C'], lifecycle: 'ACTIVE' } as const;
 const storefrontUse = { useKey: STOREFRONT_USE };
 const storefrontContext = (channel: 'B2B' | 'B2C' = 'B2C', storefrontAppId = STOREFRONT_APP) => ({
@@ -383,10 +386,16 @@ const refusedWith = (exchange: { readonly body: unknown; readonly status: number
   status: exchange.status,
 });
 
-/** Staff determine a Storefront's own text, and the published reads, the set and the change feed show exactly it. */
+const secondShopAnswer = () => storefrontAnswer(storefrontContext('B2C', SECOND_APP));
+
+/**
+ * Staff choose the common text for two Storefronts and then the first one's own text; the published reads, the set and
+ * the change feed show exactly what each determined.
+ */
 const storefrontSelectionSetAndReadBack = Effect.gen(function* setAndReadBack() {
   const j = yield* journeys;
   const registrationId = yield* j.world.storefronts.register(STOREFRONT_APP, OPEN_B2C);
+  yield* j.world.storefronts.register(SECOND_APP, OPEN_B2C);
   const common = yield* j.publishedVariant('PAGE', textPage('Banner', 'Společný text.'));
   const own = yield* j.newVariant('PAGE', { contentId: common.contentId, scope: storefrontTarget() });
   const ownRevision = yield* j.save(own, textPage('Banner obchodu', 'Jen pro tento obchod.'));
@@ -395,7 +404,15 @@ const storefrontSelectionSetAndReadBack = Effect.gen(function* setAndReadBack() 
 
   // The Tenant's determination never answers a Storefront that has none of its own.
   expect((yield* storefrontAnswer()).outcome).toBe('NO_SELECTION');
-  const chosen = yield* chooseFor({ choice: 'VARIANT', variantId: own.variantId }, 0);
+  const commonText = { outcome: 'PUBLISHED', variantRef: j.variantRef(common.variantId) };
+  const chooseCommon = { choice: 'VARIANT', variantId: common.variantId } as const;
+  for (const target of [storefrontTarget(), storefrontTarget('B2C', SECOND_APP)]) {
+    const both = yield* chooseFor(chooseCommon, 0, target);
+    expect(both.status, both.text).toBe(200);
+  }
+  expect(yield* storefrontAnswer()).toMatchObject(commonText);
+  expect(yield* secondShopAnswer()).toMatchObject(commonText);
+  const chosen = yield* chooseFor({ choice: 'VARIANT', variantId: own.variantId }, 1);
   expect(chosen.status, chosen.text).toBe(200);
   const published = {
     matchedTarget: storefrontTarget(),
@@ -405,6 +422,8 @@ const storefrontSelectionSetAndReadBack = Effect.gen(function* setAndReadBack() 
     variantRef: j.variantRef(own.variantId),
   };
   expect(yield* storefrontAnswer()).toMatchObject(published);
+  // Switching one Storefront leaves the other with what it determined.
+  expect(yield* secondShopAnswer()).toMatchObject(commonText);
   // The management list reads the determination back, and the Tenant context keeps the common text.
   const listed = yield* j.read('editor', 'content-selection-list', { target: storefrontTarget() });
   expect(listed.status, listed.text).toBe(200);
@@ -464,7 +483,7 @@ const storefrontRefusals = Effect.fnUntraced(function* storefrontRefusals({ own 
   const refused = yield* j.world
     .setStorefrontModule('suspended')
     .pipe(
-      Effect.andThen(Effect.all([askStorefront(), chooseFor({ choice: 'NONE' }, 1)], { concurrency: 1 })),
+      Effect.andThen(Effect.all([askStorefront(), chooseFor({ choice: 'NONE' }, SWITCHED)], { concurrency: 1 })),
       Effect.ensuring(j.world.setStorefrontModule('active').pipe(Effect.orDie)),
     );
   expect(refused.map(({ status }) => status)).toEqual([403, 403]);
@@ -493,7 +512,7 @@ const storefrontBoundaryOutageAndEnd = Effect.fnUntraced(function* boundaryOutag
         [
           askStorefront(),
           askSet,
-          chooseFor({ choice: 'NONE' }, 1),
+          chooseFor({ choice: 'NONE' }, SWITCHED),
           j.askPublished({ context: {}, language: 'cs', use: storefrontUse }, 'editor'),
         ],
         { concurrency: 1 },
@@ -508,10 +527,12 @@ const storefrontBoundaryOutageAndEnd = Effect.fnUntraced(function* boundaryOutag
   yield* storefronts.revise(registrationId, 2, { allowedChannels: ['B2C'], lifecycle: 'SUSPENDED' });
   expect((yield* storefrontAnswer()).outcome).toBe('NOT_FOUND');
   expect((yield* askSet).status).toBe(404);
-  expect(refusedWith(yield* chooseFor(selected, 1))).toEqual({ code: 'storefront_not_eligible', status: 422 });
+  expect(refusedWith(yield* chooseFor(selected, SWITCHED))).toEqual({ code: 'storefront_not_eligible', status: 422 });
   // A determination of a Storefront that is no longer Current can still be removed.
-  const removed = yield* chooseFor({ choice: 'UNSET' }, 1);
+  const removed = yield* chooseFor({ choice: 'UNSET' }, SWITCHED);
   expect(removed.status, removed.text).toBe(200);
+  // Ending the first Storefront changed nothing of the second.
+  expect((yield* secondShopAnswer()).outcome).toBe('PUBLISHED');
 });
 
 /** Starts the case's request and response artifact. */
