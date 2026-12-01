@@ -19,6 +19,7 @@ export class InventorySourceAssertionRejected extends Schema.TaggedError<Invento
       'INVALID_ASSERTION',
       'POSITION_NOT_FOUND',
       'POSITION_SCOPE_MISMATCH',
+      'STOCK_ITEM_RETIRED',
     ]),
   },
 ) {}

@@ -313,6 +313,17 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
     }),
   );
 
+  it.effect('a retired Stock Item is a nonretryable row refusal, not a pending dependency', () =>
+    Effect.gen(function* test() {
+      const h = harness({ response: { _tag: 'UNRESOLVED', reason: 'STOCK_ITEM_RETIRED' } });
+      const failure = yield* h.apply().pipe(Effect.flip);
+      expect(Schema.is(SymmyStockInputProblemSchema)(failure)).toBe(true);
+      expect(failure).toMatchObject({ itemKey: 'new-A', reason: 'STOCK_ITEM_RETIRED', status: 422 });
+      expect(failure).not.toHaveProperty('retryable');
+      expect(h.requests.every((request) => request.url.includes('/reads/'))).toBe(true);
+    }),
+  );
+
   it.effect('one unready row after a ready one admits no part of the batch', () =>
     Effect.gen(function* test() {
       const h = harness({ unprovisionedItemKey: 'new-B' });

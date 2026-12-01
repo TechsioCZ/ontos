@@ -36,7 +36,7 @@ const stockRowProblemFields = {
 };
 export const SymmyStockInputProblemSchema = makeProblemDetailsSchema('SymmyStockInputProblem', 422, {
   ...stockRowProblemFields,
-  reason: Schema.Literals(['LOCATION_NOT_ENROLLED', 'UNIT_NOT_ENROLLED']),
+  reason: Schema.Literals(['LOCATION_NOT_ENROLLED', 'STOCK_ITEM_RETIRED', 'UNIT_NOT_ENROLLED']),
 });
 export const SymmyStockDependencyNotReadyProblemSchema = makeRetryableProblemDetailsSchema(
   'SymmyStockDependencyNotReadyProblem',
