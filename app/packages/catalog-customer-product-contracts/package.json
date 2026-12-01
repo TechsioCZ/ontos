@@ -9,7 +9,9 @@
     "./customer-product-detail": "./src/apis/customer-product-detail.ts",
     "./customer-product-detail/client": "./src/api/customer-product-detail-client.ts",
     "./customer-product-page": "./src/apis/customer-product-page.ts",
-    "./customer-product-page/client": "./src/api/customer-product-page-client.ts"
+    "./customer-product-page/client": "./src/api/customer-product-page-client.ts",
+    "./quantity-preparation": "./src/quantity-preparation.ts",
+    "./quantity-preparation/client": "./src/quantity-preparation-client.ts"
   },
   "scripts": {
     "test:unit": "rstest --project unit",
