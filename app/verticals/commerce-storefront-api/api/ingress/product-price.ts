@@ -18,7 +18,7 @@ import { CurrentPricingDecisionRequestSchema } from '@app/pricing-contracts/curr
 import type { CurrentPricingDecisionResponse } from '@app/pricing-contracts/current-pricing-decision';
 import { executeCurrentPricingDecisionWithAuthorization } from '@app/pricing-contracts/current-pricing-decision/client';
 import { PricingCatalogQuantityHandoffSchema } from '@app/pricing-contracts/pricing-decision';
-import { BigDecimal, Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
+import { BigDecimal, Clock, Duration, Effect, Option, Redacted, Schema, Struct } from 'effect';
 
 import { channelOutboundTransport } from './channel-gateway.ts';
 import { mapPricingOutcome } from './owner-outcome-mapping.ts';
@@ -38,7 +38,6 @@ export interface IssuedPriceContext {
   readonly channelId: 'B2B' | 'B2C';
   readonly currencyCode: string;
   readonly marketId: string;
-  readonly operationTime: string;
   readonly purchasingContext: IssuedPurchasingContextView;
 }
 
@@ -62,15 +61,7 @@ const priceNotices = {
   PRICE_TEMPORARILY_UNAVAILABLE: storefrontNotice('PRICE_TEMPORARILY_UNAVAILABLE'),
 } as const satisfies Partial<Record<StorefrontNoticeCode, StorefrontNotice>>;
 type PriceNoticeCode = keyof typeof priceNotices;
-const isPriceNoticeCode = Schema.is(
-  Schema.Literals([
-    'PRICE_CONFIGURATION_ERROR',
-    'PRICE_CONTEXT_CONFLICT',
-    'PRICE_NOT_APPLICABLE',
-    'PRICE_STALE',
-    'PRICE_TEMPORARILY_UNAVAILABLE',
-  ]),
-);
+const isPriceNoticeCode = Schema.is(Schema.Literals(Struct.keys(priceNotices)));
 
 const withoutAmount = (
   purchase: ExactPurchase,
@@ -183,6 +174,8 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
   if (Option.isNone(handoff)) {
     return withoutAmount(purchase, 'PRICE_CONTEXT_CONFLICT');
   }
+  // Pricing prices only at the instant Catalog assessed the quantity; the context, issued before, covers it.
+  const operationTime = handoff.value.evidence.assessedAt;
   const request = yield* Schema.decodeUnknownEffect(CurrentPricingDecisionRequestSchema)({
     decision: {
       commercialScope: {
@@ -199,7 +192,7 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
         },
       ],
       monetaryBoundary: 'PRE_TAX',
-      operationTime: context.operationTime,
+      operationTime,
       purchasingContext: context.purchasingContext,
       tenantId: channel.tenantId,
     },
@@ -212,7 +205,7 @@ const askPrice = Effect.fn('StorefrontPrice.ask')(function* ask<PricingError>(
     channel.correlationId,
     ownerOptions(delegation),
   ).pipe(Effect.provideContext(channelOutboundTransport));
-  return projectDecision(purchase, context.operationTime, decision);
+  return projectDecision(purchase, operationTime, decision);
 });
 
 /**

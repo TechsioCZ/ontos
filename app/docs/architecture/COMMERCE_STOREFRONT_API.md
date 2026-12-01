@@ -982,6 +982,11 @@ customer is therefore never priced for a Product the storefront shows nobody
 }
 ```
 
+The decision is asked for the instant Catalog assessed the quantity, within the context's validity, and
+`evaluatedAt` is that instant. Pricing compares it with the instants its owners observe their facts, so
+it answers `INDETERMINATE` while the clocks of the services and their databases disagree by more than
+the time between those observations: keep them synchronised.
+
 `amount` is the total of the asked quantity before Tax. Without `PRICED` there is no amount, currency
 or time, never zero, an estimate or another subject's price.
 
