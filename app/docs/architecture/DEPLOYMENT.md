@@ -309,7 +309,7 @@ Local development sets `ONTOS_GATEWAY_MODULE_BINDINGS=[]` (`pnpm env:local:ensur
 | --------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `catalog`                   | `ONTOS_GATEWAY_MODULE_API_KEY_CATALOG`                   |                                                                                                                                                           |
 | `commerce-cart`             | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CART`             |                                                                                                                                                           |
-| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` |                                                                                                                                                           |
+| `commerce-customer-context` | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_CUSTOMER_CONTEXT` | `COMMERCE_INVITATION_PROOF_SEAL_KEY` (secret, see below)                                                                                                  |
 | `commerce-market-catalog`   | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_MARKET_CATALOG`   |                                                                                                                                                           |
 | `commerce-order`            | `ONTOS_GATEWAY_MODULE_API_KEY_COMMERCE_ORDER`            |                                                                                                                                                           |
 | `party-registry`            | `ONTOS_GATEWAY_MODULE_API_KEY_PARTY_REGISTRY`            |                                                                                                                                                           |
@@ -1033,6 +1033,27 @@ worker on either declared route only drains it.
 Proof, in process and without Communications or a provider:
 `verticals/commerce-customer-context/tests/integration/portal-auth-route-pinning.test.ts` and
 `tests/unit/portal-auth-email-route.test.ts`. No deployment was switched.
+
+## Counterparty invitation proof seal key
+
+`COMMERCE_INVITATION_PROOF_SEAL_KEY` seals the one-time proof of a Counterparty Access Invitation
+(#1661). It is a secret of at least 32 characters and its own: never reuse the Portal Auth realm's or
+another seal's. On Zerops it is a sensitive `migrator` service secret that `commerce-customer-context`,
+`commerce-customer-context-worker` and `outbox-worker-host` reference as
+`${migrator_COMMERCE_INVITATION_PROOF_SEAL_KEY}`. Only the API uses it; the two worker setups receive
+it because the repository gives a module's credentials to all of them. A human operator, never an agent,
+creates it.
+
+**Set it only after the consumer of the invitation delivery message (#1405) is deployed.** Creating or
+resending an invitation publishes `commerce.customer-context.counterparty-invitation-delivery-requested.v1`
+in the same transaction, and Core does not backfill a message published before a consumer subscribed, so
+such an invitation would never be delivered. No consumer exists yet.
+
+Until the secret is set, both Actions answer unavailable and create nothing, as production did before:
+it composed no proof delivery. A value shorter than 32 characters, and a reference that nothing resolved
+(`${...}`), count as not set. A value sealed under a replaced secret can no longer be opened, so it is
+never released. No deployment was changed. See the
+[Customer Context README](../../verticals/commerce-customer-context/README.md#counterparty-invitation-proof-delivery--commerce_invitation_proof_seal_key).
 
 ## Dead Outbox deliveries during a composition drain
 

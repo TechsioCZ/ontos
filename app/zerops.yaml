@@ -248,6 +248,7 @@ zerops:
           protocol: tcp
           httpSupport: true
       envVariables:
+        COMMERCE_INVITATION_PROOF_SEAL_KEY: ${migrator_COMMERCE_INVITATION_PROOF_SEAL_KEY}
         COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY: ${migrator_COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY}
         COMMERCE_PORTAL_AUTH_EMAIL_ROUTE: ${migrator_COMMERCE_PORTAL_AUTH_EMAIL_ROUTE}
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
@@ -1370,6 +1371,7 @@ zerops:
           protocol: tcp
           httpSupport: true
       envVariables:
+        COMMERCE_INVITATION_PROOF_SEAL_KEY: ${migrator_COMMERCE_INVITATION_PROOF_SEAL_KEY}
         COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY: ${migrator_COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY}
         COMMERCE_PORTAL_AUTH_EMAIL_ROUTE: ${migrator_COMMERCE_PORTAL_AUTH_EMAIL_ROUTE}
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}
@@ -1736,6 +1738,7 @@ zerops:
           protocol: tcp
           httpSupport: true
       envVariables:
+        COMMERCE_INVITATION_PROOF_SEAL_KEY: ${migrator_COMMERCE_INVITATION_PROOF_SEAL_KEY}
         COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY: ${migrator_COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY}
         COMMERCE_PORTAL_AUTH_EMAIL_ROUTE: ${migrator_COMMERCE_PORTAL_AUTH_EMAIL_ROUTE}
         DATABASE_URL: postgresql://ontos_runtime:${db18_password}@${db18_hostname}:${db18_port}/${db18_dbName}

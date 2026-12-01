@@ -166,7 +166,8 @@ Creating or resending a Counterparty Access Invitation seals its one-time proof 
 `COMMERCE_INVITATION_PROOF_SEAL_KEY` (at least 32 characters; it is its own secret, never the Portal Auth
 realm's). The sealed proof, its staging state and the reference-only message
 `commerce.customer-context.counterparty-invitation-delivery-requested.v1` commit in the same transaction as
-the invitation. Without a usable secret the Action answers unavailable and nothing is created.
+the invitation. Without a usable secret the Action answers unavailable and nothing is created. Deployments
+declare it as described in [the deployment playbook](../../docs/architecture/DEPLOYMENT.md#counterparty-invitation-proof-seal-key).
 
 No proof, delivery address, delivery reference or Permission is in the message. A staged proof authorizes
 no submission. The proof is opened only by the owner's release judgement
