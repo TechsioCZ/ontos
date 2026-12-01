@@ -1226,10 +1226,27 @@ it.effect(
         ),
       ).toBe(false);
 
-      const tokens = [crypto.randomUUID(), crypto.randomUUID()];
+      const competingRuntime = yield* openDatabase(connections.runtime.connectionString);
+      const claimants = [
+        { database: runtime, token: crypto.randomUUID() },
+        { database: competingRuntime, token: crypto.randomUUID() },
+      ];
+      const sessionIds = yield* Effect.all(
+        claimants.map(({ database }) =>
+          database.execute(sql`select pg_backend_pid() as "sessionId"`, 'objects').pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ sessionId: Schema.Int })]))),
+            Effect.map(([row]) => row.sessionId),
+          ),
+        ),
+        { concurrency: 2 },
+      );
+      expect(new Set(sessionIds).size).toBe(2);
+      const tokens = claimants.map(({ token }) => token);
       const claims = yield* Effect.all(
-        tokens.map((token) =>
-          scoped((_admission, execution) => execution.claim(job.jobId, uncertain.ref.effectId, token)),
+        claimants.map(({ database, token }) =>
+          withScopedStores(database, scope, (_admission, execution) =>
+            execution.claim(job.jobId, uncertain.ref.effectId, token),
+          ),
         ),
         { concurrency: 2 },
       );
