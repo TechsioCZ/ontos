@@ -95,6 +95,10 @@ const read = <S extends Schema.Top & { readonly DecodingServices: never }>(
     Effect.option,
   );
 
+/** The one name of a provider account in an environment, used for a submission and for what a later callback proves. */
+export const providerKeyOf = (accountRef: string, environment: string) =>
+  ProviderKeySchema.make(`resend:${accountRef}:${environment}`);
+
 const tenantOf = ({ tenantId }: { readonly tenantId: string }) => tenantId.toLowerCase();
 
 /** The Tenants of every group of entries that share a key and may not share an account. */
@@ -169,7 +173,7 @@ const senderOf = Effect.fnUntraced(function* sender(
     delivery: delivery.value,
     digestKey,
     environment,
-    providerKey: ProviderKeySchema.make(`resend:${accountRef}:${environment}`),
+    providerKey: providerKeyOf(accountRef, environment),
   };
   return [[tenantOf(entry), providerSender] as const];
 });
