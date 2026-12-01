@@ -56,6 +56,7 @@ or format (#1415).
 | Retail Consent                                          | List and withdrawal published; no granting, no `B2B`         |
 | Payment terms                                           | Read published for `B2C` and `B2B`                           |
 | Counterparty profile, address book and access           | Published, including access grant and revocation             |
+| What happened to an unconfirmed change                  | Published for every published change                         |
 | Counterparty invitations: create, resend, revoke, claim | Not published; blocked on delivery (#326, #1405)             |
 | Cart, Checkout, Order, Approval, history, Search        | Not part of this API version; later roadmap steps            |
 
@@ -93,22 +94,28 @@ the meaning from the status alone. `recovery` is stated by the
 [catalogue](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts) per code, not by
 the response:
 
-| `recovery`                       | Next step of the storefront backend                                                 |
-| -------------------------------- | ----------------------------------------------------------------------------------- |
-| `CORRECT_REQUEST`                | Fix the request.                                                                    |
-| `REDUCE_REQUEST`                 | Send a smaller request.                                                             |
-| `REFRESH_APPLICATION_CREDENTIAL` | Get a new access token. Do not ask the customer to sign in.                         |
-| `SIGN_IN`                        | Have the customer sign in again.                                                    |
-| `SELECT_CONTEXT`                 | Select another Market.                                                              |
-| `RETRY_READ`                     | Repeat the same request; a change keeps its `Idempotency-Key`.                      |
-| `RETRY_AFTER_DELAY`              | Wait (`Retry-After` where answered); repeat only when the answer says `retryable`.  |
-| `FOLLOW_OWNER_RECOVERY`          | Repeat only with `retryable: true`, with the same `Idempotency-Key`.                |
-| `REFRESH_GOVERNED_READS`         | Read the Current state before any new change.                                       |
-| `RESOLVE_COMMIT`                 | The commit is unknown. Read the Current state; never send it again as a new intent. |
-| `OWNER_RECONCILIATION`           | An operator or owner must resolve it; show the message.                             |
-| `NONE`                           | Do not repeat.                                                                      |
+| `recovery`                       | Next step of the storefront backend                                                |
+| -------------------------------- | ---------------------------------------------------------------------------------- |
+| `CORRECT_REQUEST`                | Fix the request.                                                                   |
+| `REDUCE_REQUEST`                 | Send a smaller request.                                                            |
+| `REFRESH_APPLICATION_CREDENTIAL` | Get a new access token. Do not ask the customer to sign in.                        |
+| `SIGN_IN`                        | Have the customer sign in again.                                                   |
+| `SELECT_CONTEXT`                 | Select another Market.                                                             |
+| `RETRY_READ`                     | Repeat the same request; a change keeps its `Idempotency-Key`.                     |
+| `RETRY_AFTER_DELAY`              | Wait (`Retry-After` where answered); repeat only when the answer says `retryable`. |
+| `FOLLOW_OWNER_RECOVERY`          | Repeat only with `retryable: true`, with the same `Idempotency-Key`.               |
+| `REFRESH_GOVERNED_READS`         | Read the Current state before any new change.                                      |
+| `RESOLVE_COMMIT`                 | The commit is unknown. Resolve the change; never send it again as a new intent.    |
+| `OWNER_RECONCILIATION`           | An operator or owner must resolve it; show the message.                            |
+| `NONE`                           | Do not repeat.                                                                     |
 
-There is no public commit-resolution operation. A partial notice accompanies a successful answer
+To resolve a change, `POST` the same change with its `Idempotency-Key` to the profile's or
+Counterparty's `change-resolutions`
+([resolving an uncertain change](./COMMERCE_STOREFRONT_API.md#resolving-an-uncertain-change)). Send it
+again only after `OPEN`, unchanged and with the same key. After `COMMITTED`, `REJECTED` or 404, read
+the Current state instead; 404 does not prove that nothing happened.
+
+A partial notice accompanies a successful answer
 only; the ones published routes answer are `PRODUCT_TRANSLATION_MISSING`, for a requested
 [availability](./COMMERCE_STOREFRONT_API.md#availability-on-product-detail)
 `AVAILABILITY_INDETERMINATE` and `PRODUCT_NOT_AVAILABLE`, and for a requested

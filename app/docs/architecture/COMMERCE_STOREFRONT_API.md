@@ -1045,11 +1045,46 @@ and error codes is committed in the edge contracts package or `app/docs`, and ch
 Actions require `Idempotency-Key` (428 without it) and are forwarded once, never retried by the
 edge. The owner payload is a pure function of the public request and the verified context, with no
 clock or random value, so the owner's request hash stays stable. Owner `invocationId`,
-`resolution` and `retryCommand` pass through unchanged. No public commit-resolution operation
-exists, so `RESOLVE_COMMIT` tells the storefront to read Current state before doing anything else.
+`resolution` and `retryCommand` pass through unchanged. `RESOLVE_COMMIT` is answered by
+[resolving the change](#resolving-an-uncertain-change).
 
 _Implemented_ for the saved address changes. A repeated key whose commit the owner stored answers
 that original reply again; `ACTION_ALREADY_COMMITTED` is the owner's answer when it cannot.
+
+## Resolving an uncertain change
+
+_Implemented_ (#1423) for every published change. The storefront states the change again, with the
+`Idempotency-Key` it sent it under, in a `POST` that changes nothing:
+
+| Route (`POST /storefront/v1/...`)                                                 | `change.operation`                                            |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `retail-profiles/{profileId}/change-resolutions` (`B2C`)                          | the seven address operations, `withdraw-consent`              |
+| `counterparties/{counterpartyId}/profiles/{profileId}/change-resolutions` (`B2B`) | `add`, `update`, `remove`, `set-default-*`, `clear-default-*` |
+| `counterparties/{counterpartyId}/access/change-resolutions` (`B2B`)               | `grant`, `revoke`                                             |
+
+The body is `{ "idempotencyKey", "change": { "operation", "request", "addressId"?, "grantId"? } }`,
+where `request` is the body the change was sent with. The address operations are `add`, `update`,
+`remove`, `set-default-billing`, `set-default-delivery`, `clear-default-billing` and
+`clear-default-delivery`; `update` and `remove` also name `addressId`, `revoke` names `grantId`.
+
+The edge builds the owner payload with the same function as the change and asks the change's owner as
+the customer (`commerce-customer-context/customer-change-commits/resolve`,
+`privacy/own-change-commits/resolve`). Each owner admits only the customer's own assertion, pins the
+published Actions and reads Core's record
+([commit resolution](./ACTIONS.md#reconciliation)). The scope is Core's idempotency identity: Tenant,
+company, customer Principal, Action and content. It is not limited to the storefront that sent the
+change. No permission, delegation pair or schema change is added.
+
+| Answer                                 | Meaning                                                                         |
+| -------------------------------------- | ------------------------------------------------------------------------------- |
+| 200 `COMMITTED`, `retryCommand: false` | It happened. Read the Current state; send nothing.                              |
+| 200 `OPEN`, `retryCommand: true`       | Nothing is committed. Only now may the same request go again with the same key. |
+| 200 `REJECTED`, `retryCommand: false`  | Core refused it and changed nothing. No invocation id is stated.                |
+| 404 `CUSTOMER_DATA_NOT_FOUND`          | No such change for this customer and content. It proves nothing about a commit. |
+| 503 `CUSTOMER_DATA_UNAVAILABLE` or 504 | Unknown. Ask again later.                                                       |
+
+A resolution waits for the change's own transaction. `OPEN` may still be overtaken by that change
+before the repeat arrives; Core then runs the handler once, whichever request gets there.
 
 ## Caching
 

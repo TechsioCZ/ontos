@@ -124,6 +124,13 @@ The database did not acknowledge whether the business transaction committed. Thi
 
 This increment resolves uncertain commits through an explicit server-side commit-resolution operation. It accepts the invocation identifier and trusted principal context, waits for any transaction lock to clear, and reports `succeeded` as already committed or an unlocked `received`, `running`, or `indeterminate` invocation as open. Database unavailability remains `ActionCommitIndeterminate`. General scanning, alerting, permanent failure finalization, and retention of open invocations remain deferred. Never roll back an already committed business transaction.
 
+A caller that never learned the invocation identifier asks through `ActionCommitLookup` with the same
+payload and `Idempotency-Key`. Core finds the invocation by its idempotency identity (Tenant,
+Action, Principal, key), takes the same row lock, and answers only when the canonical request hash of
+the stated payload equals the recorded one; the hash covers the company. Anything else is not found.
+The owner pins the Action; there is no generic lookup route, and the lookup needs no permission and
+runs nothing.
+
 ## Owner post-attempt completion
 
 `defineAction` may retain an optional owner-authored post-attempt hook in its existing opaque registration, after the handler, service factory and optional in-transaction decoded-success hook. It is the fifth overall argument. It is not a caller-supplied `runAction` callback, public operation claim or durable continuation registry. The hook's requirements are retained together with the handler/service requirements.
