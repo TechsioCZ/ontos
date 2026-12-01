@@ -5,17 +5,21 @@ import {
   readVerifiedGatewayWorkload,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { RouteAnswerSchema } from '@app/core-runtime/execution/module-call-route';
+import { ModuleCallRoute, RouteAnswerSchema } from '@app/core-runtime/execution/module-call-route';
 import type { CallRouteRequest, RouteAnswer, SelectedCaller } from '@app/core-runtime/execution/module-call-route';
-import { moduleOperation } from '@app/core-runtime/sdk';
+import { callOkSchema, declaredCall, moduleOperation } from '@app/core-runtime/sdk';
 import type { RequestExecution } from '@app/core-runtime/sdk';
 import { SHELL_HOST_APP_ID, coreOperations } from '@app/core-runtime/sdk/core';
-import { Effect, Fiber, Match, Option, Predicate, Redacted, Schema } from 'effect';
+import { Effect, Fiber, Layer, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import { KernelCallsLive } from '../../../core-runtime/src/execution/call.ts';
+import { CallRequirements } from '../../../core-runtime/src/execution/call-requirements.ts';
+import { CoreCallRoute } from '../../../core-runtime/src/execution/core-call-route.ts';
+import { KernelCalls } from '../../../core-runtime/src/execution/kernel-calls.ts';
 import { GatewayDelegationSourceError } from '../../src/gateway-context-server.ts';
 import type { GatewayDelegationRequest } from '../../src/gateway-context-server.ts';
 import { makeModuleCallRoute, operationUrl } from '../../src/sdk-module-call-route.ts';
@@ -393,6 +397,111 @@ it.effect('keeps verified native Read custody and hashes exactly the encoded out
     expect(failing.sent).toHaveLength(0);
   }),
 );
+
+const nativeKernelDelegations: GatewayDelegationRequest[] = [];
+const nativeKernelSent: Sent[] = [];
+const nativeKernelOperation = moduleOperation({
+  kind: 'read',
+  path: '/reads/customer-profile-export',
+  provider,
+  request: Schema.Struct({ count: Schema.NumberFromString }),
+  response: Schema.Struct({
+    entries: Schema.Array(Schema.Struct({ customer: Schema.String, total: Schema.NumberFromString })),
+  }),
+});
+const nativeKernelRequirement = {
+  ...nativeRequest.requirement,
+  callers: [
+    {
+      declarationKey: 'party.registry.customer-profile-export.read',
+      kind: 'registered',
+      legalEntityScope: 'subject',
+      pinPrincipal: false,
+    },
+  ],
+  requirementKey: 'commerce.customer-context.requirement.customer-profile-export-party',
+} as const;
+
+// Only the external gateway and HTTP exchange are scripted: real KernelCalls must select the caller.
+it.layer(
+  KernelCallsLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(CallRequirements, { resolve: () => Effect.succeed(nativeKernelRequirement) }),
+        Layer.succeed(CoreCallRoute, { send: () => Effect.die('A native module Read must not use the Core route') }),
+        Layer.effect(
+          ModuleCallRoute,
+          makeModuleCallRoute({
+            acquire: (input) => {
+              nativeKernelDelegations.push(input);
+              return Effect.succeed(delegated);
+            },
+          }),
+        ).pipe(
+          Layer.provide(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((outgoing, url) => {
+                nativeKernelSent.push({
+                  body: bodyTextOf(outgoing),
+                  headers: outgoing.headers,
+                  method: outgoing.method,
+                  url: url.toString(),
+                });
+                return Effect.succeed(
+                  HttpClientResponse.fromWeb(outgoing, Response.json({ entries: [{ customer: 'C-1', total: '7' }] })),
+                );
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
+  ),
+)('native Read kernel to governed transport', (suite) => {
+  suite.effect('selects the registered caller and preserves native custody through a nonempty provider answer', () =>
+    Effect.gen(function* nativeKernelCall() {
+      const kernel = yield* KernelCalls;
+      expect(readVerifiedGatewayWorkload(nativePrincipal)).toBeUndefined();
+      const input = { count: 3 };
+      const result = yield* kernel.execute({
+        declared: declaredCall(nativeKernelOperation, nativeKernelRequirement.requirementKey),
+        execution: nativeRequest.execution,
+        input,
+        name: 'customerProfileExport',
+        placement: 'before',
+        sequence: 1,
+      });
+      expect(Schema.is(callOkSchema(Schema.Unknown))(result.outcome)).toBe(true);
+      expect(result.outcome).toMatchObject({ value: { entries: [{ customer: 'C-1', total: 7 }] } });
+      expect(result.record).toMatchObject({
+        callerKind: 'registered',
+        outcome: 'Ok',
+        requirementKey: nativeKernelRequirement.requirementKey,
+      });
+      expect(nativeKernelDelegations).toHaveLength(1);
+      expect(nativeKernelSent).toHaveLength(1);
+      const encodedInput = { count: '3' };
+      yield* Match.value(nativeKernelDelegations[0]?.subject).pipe(
+        Match.tag('NativeRouteRead', ({ operationRequirementKey, requestHash, scope }) =>
+          Effect.sync(() => {
+            expect(scope).toBe(nativePrincipal);
+            expect(operationRequirementKey).toBe(nativeKernelRequirement.requirementKey);
+            expect(requestHash).toBe(computeCanonicalValueHash(encodedInput));
+            expect(requestHash).not.toBe(computeCanonicalValueHash(input));
+            expect(requestHash).not.toBe(nativeRouteScope.nativeReadReceiver?.requestHash);
+          }),
+        ),
+        Match.orElse(() => Effect.die('The real kernel did not delegate a NativeRouteRead')),
+      );
+      expect(JSON.parse(nativeKernelSent[0]?.body ?? '')).toEqual(encodedInput);
+      expect(nativeKernelSent[0]?.headers).toMatchObject({
+        authorization: 'Bearer delegated-token',
+        'x-ontos-composition-revision': revision,
+      });
+    }),
+  );
+});
 
 it.effect('does not accept a raw native route shape or a copy without verified custody as a native subject', () =>
   Effect.gen(function* forgedNativeRead() {

@@ -271,6 +271,8 @@ export const pageEligibleCustomers = Effect.fn('CustomerProfileExportPage.eligib
         hasMore: results.length >= needed,
         limit: input.limit,
         offset: input.offset,
+        profileExportValidUntil:
+          validUntil === null ? Option.none() : Option.some(DateTime.formatIso(DateTime.makeUnsafe(validUntil))),
       };
       if (validUntil !== null && DateTime.toEpochMillis(yield* DateTime.now) >= validUntil) {
         return yield* customerExportPageUnavailable();

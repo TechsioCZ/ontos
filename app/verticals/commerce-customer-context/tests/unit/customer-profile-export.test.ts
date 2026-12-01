@@ -12,6 +12,10 @@ import type {
   CustomerProfileExportRowRequest,
   CustomerProfileExportRowResponse,
 } from '@app/party-registry/api/customer-profile-export';
+import {
+  CustomerProfileExportPageRequestSchema,
+  CustomerProfileExportPageResponseSchema,
+} from '../../shared/apis/customer-profile-export-page.ts';
 import type { CustomerProfileExportPageRequest } from '../../shared/apis/customer-profile-export-page.ts';
 import {
   CustomerExportCandidateSchema,
@@ -522,26 +526,38 @@ describe('canonical company customer export', () => {
     'revocation during a later owner call invalidates earlier offset and lookahead and refills from the cursor',
     () =>
       Effect.gen(function* laterRevocation() {
-        let rows = ['a', 'b', 'c', 'd', 'e', 'f'].map(candidate);
-        const calls: string[] = [];
-        const page = yield* pageEligibleCustomers(
-          { limit: 1, offset: 1 },
-          scope,
-          rows,
-          (request) => {
-            const id = request.profileRef.resourceId;
-            calls.push(id);
-            // First window provisionally matched a,b; c is denied. During d, a loses its CCC binding.
-            if (id === 'profile-d') {
-              rows = rows.filter(({ profileRef }) => profileRef.resourceId !== 'profile-a');
-            }
-            return inspectRequest(['c'])(request);
-          },
-          { currentRows: () => rows },
-        );
-        expect(calls).toEqual(['profile-a', 'profile-b', 'profile-c', 'profile-d', 'profile-e']);
-        expect(page.customers.map(({ party }) => party.lastName)).toEqual(['d']);
-        expect(page.hasMore).toBe(true);
+        const deadline = '2026-11-25T10:00:01.000Z';
+        for (const minimumId of ['a', 'e']) {
+          let rows = ['a', 'b', 'c', 'd', 'e', 'f'].map(candidate);
+          const calls: string[] = [];
+          const page = yield* pageEligibleCustomers(
+            { limit: 1, offset: 1 },
+            scope,
+            rows,
+            (request) => {
+              const id = request.profileRef.resourceId;
+              calls.push(id);
+              // First window provisionally matched a,b; c is denied. During d, a loses its CCC binding.
+              if (id === 'profile-d') {
+                rows = rows.filter(({ profileRef }) => profileRef.resourceId !== 'profile-a');
+              }
+              return inspectRequest(['c'])(request).pipe(
+                Effect.map((result) =>
+                  result.outcome === 'AVAILABLE' && id === `profile-${minimumId}`
+                    ? { ...result, profileExportValidUntil: deadline }
+                    : result,
+                ),
+              );
+            },
+            { currentRows: () => rows },
+          );
+          expect(calls).toEqual(['profile-a', 'profile-b', 'profile-c', 'profile-d', 'profile-e']);
+          expect(page.customers.map(({ party }) => party.lastName)).toEqual(['d']);
+          expect(page.hasMore).toBe(true);
+          // Retain a removed disclosure's minimum, or lower it for the refill's lookahead.
+          expect(page.profileExportValidUntil).toEqual(Option.some(deadline));
+          expect(page.customers[0]?.party.profileExportValidUntil).toBe('2100-01-01T00:00:00.000Z');
+        }
       }),
   );
   it('requires a finite private permission deadline for both person and organization exports', () => {
@@ -566,6 +582,72 @@ describe('canonical company customer export', () => {
       }
     }
   });
+  it.effect('requires a finite-or-null private page deadline without changing the public field codecs', () =>
+    Effect.gen(function* privatePageCodec() {
+      const page = { customers: [], hasMore: false, limit: 1, offset: 0 };
+      expect(CustomerProfileExportPageResponseSchema.fields.limit).toBe(
+        CustomerProfileExportPageRequestSchema.fields.limit,
+      );
+      expect(CustomerProfileExportPageResponseSchema.fields.offset).toBe(
+        CustomerProfileExportPageRequestSchema.fields.offset,
+      );
+      expect(Option.isNone(Schema.decodeUnknownOption(CustomerProfileExportPageResponseSchema)(page))).toBe(true);
+      for (const profileExportValidUntil of [null, '2026-11-25T10:00:01.000Z']) {
+        const privatePage = { ...page, profileExportValidUntil };
+        const decoded = yield* Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema)(privatePage);
+        expect(decoded).toEqual({
+          ...privatePage,
+          profileExportValidUntil:
+            profileExportValidUntil === null ? Option.none() : Option.some(profileExportValidUntil),
+        });
+        expect(yield* Schema.encodeEffect(CustomerProfileExportPageResponseSchema)(decoded)).toEqual(privatePage);
+      }
+      for (const profileExportValidUntil of [undefined, '', 'unbounded', 'not-a-timestamp', Infinity, Number.NaN]) {
+        expect(
+          Option.isNone(
+            Schema.decodeUnknownOption(CustomerProfileExportPageResponseSchema)({ ...page, profileExportValidUntil }),
+          ),
+        ).toBe(true);
+      }
+    }),
+  );
+  it.effect('distinguishes no AVAILABLE disclosure from empty search or offset pages using the real minimum', () =>
+    Effect.gen(function* emptyPageDeadline() {
+      const deadline = '2026-11-25T10:00:01.000Z';
+      for (const { denied, ids, profileExportValidUntil, query } of [
+        { denied: [], ids: [], profileExportValidUntil: null, query: { limit: 1, offset: 0 } },
+        { denied: ['a', 'b'], ids: ['a', 'b'], profileExportValidUntil: null, query: { limit: 1, offset: 0 } },
+        {
+          denied: [],
+          ids: ['a', 'b'],
+          profileExportValidUntil: deadline,
+          query: { limit: 1, offset: 0, q: 'no matching customer' },
+        },
+        { denied: [], ids: ['a', 'b'], profileExportValidUntil: deadline, query: { limit: 1, offset: 9 } },
+      ]) {
+        const page = yield* pageEligibleCustomers(query, scope, ids.map(candidate), (request) =>
+          inspectRequest(denied)(request).pipe(
+            Effect.map((result) =>
+              result.outcome === 'AVAILABLE' && result.partyRef.resourceId === 'b'
+                ? { ...result, profileExportValidUntil: deadline }
+                : result,
+            ),
+          ),
+        );
+        const expected = {
+          customers: [],
+          hasMore: false,
+          limit: query.limit,
+          offset: query.offset,
+          profileExportValidUntil:
+            profileExportValidUntil === null ? Option.none() : Option.some(profileExportValidUntil),
+        };
+        expect(page).toEqual(expected);
+        const encoded = yield* Schema.encodeEffect(CustomerProfileExportPageResponseSchema)(page);
+        expect(yield* Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema)(encoded)).toEqual(expected);
+      }
+    }),
+  );
   for (const scenario of [
     { expectedId: 'a', expiredId: 'a', name: 'returned winner', query: { limit: 1, offset: 0 } },
     { expectedId: 'b', expiredId: 'a', name: 'skipped offset', query: { limit: 1, offset: 1 } },
@@ -616,6 +698,14 @@ describe('canonical company customer export', () => {
                 const page = yield* read;
                 expect(page.customers.map(({ party }) => party.partyRef.resourceId)).toEqual([scenario.expectedId]);
                 expect(page.hasMore).toBe(true);
+                expect(page.profileExportValidUntil).toEqual(Option.some(deadline));
+                const encoded = yield* Schema.encodeEffect(CustomerProfileExportPageResponseSchema)(page);
+                expect(yield* Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema)(encoded)).toEqual(
+                  page,
+                );
+                expect(page.customers[0]?.party.profileExportValidUntil).toBe(
+                  scenario.expectedId === scenario.expiredId ? deadline : '2100-01-01T00:00:00.000Z',
+                );
               }
               expect(calls.slice(0, 2)).toEqual(['a', 'b']);
             }

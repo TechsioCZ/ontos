@@ -179,9 +179,19 @@ export const projectSymmyCustomerExport = Effect.fn('SymmyCustomerExport.project
     Effect.flatMap((client) => client.customerProfileExportPage.execute({ payload: input })),
     Effect.mapError(mapSymmyOwnerReadProblem),
   );
-  const result = yield* Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema)(raw).pipe(
+  const result = yield* Schema.decodeUnknownEffect(Schema.toType(CustomerProfileExportPageResponseSchema))(raw).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)),
   );
+  const disclosureDeadline = result.profileExportValidUntil.pipe(
+    Option.map((deadline) => DateTime.toEpochMillis(DateTime.makeUnsafe(deadline))),
+  );
+  const hasConsistentDisclosureDeadline = Option.match(disclosureDeadline, {
+    onNone: () => result.customers.length === 0 && !result.hasMore,
+    onSome: (deadline) =>
+      result.customers.every(
+        ({ party }) => DateTime.toEpochMillis(DateTime.makeUnsafe(party.profileExportValidUntil)) >= deadline,
+      ),
+  });
   const ids = new Set(result.customers.map(({ exportRef }) => exportRef.partyRef.resourceId));
   if (
     result.limit !== input.limit ||
@@ -189,6 +199,7 @@ export const projectSymmyCustomerExport = Effect.fn('SymmyCustomerExport.project
     result.customers.length > input.limit ||
     (result.hasMore && result.customers.length !== input.limit) ||
     ids.size !== result.customers.length ||
+    !hasConsistentDisclosureDeadline ||
     result.customers.some(
       ({ exportRef, party, profileRef, sourceCorrelation }) =>
         exportRef.sellingLegalEntityRef.tenantId !== scope.tenantId ||
@@ -203,9 +214,12 @@ export const projectSymmyCustomerExport = Effect.fn('SymmyCustomerExport.project
     return yield* Effect.fail(symmyUnavailableProblem);
   }
   const page = yield* enrichCustomerExportAssociations(result, scope, admission, requestIdentifier);
-  // Association reads and route restoration can outlive an otherwise valid owner's disclosure.
+  // Offset, nonmatches and lookahead also contribute disclosure authority, even for an empty page.
+  // Check only after association reads and their uninterruptible route restoration have finished.
   const now = DateTime.toEpochMillis(yield* DateTime.now);
   if (
+    (Option.isSome(page.profileExportValidUntil) &&
+      DateTime.toEpochMillis(DateTime.makeUnsafe(page.profileExportValidUntil.value)) <= now) ||
     page.customers.some(
       ({ party }) => DateTime.toEpochMillis(DateTime.makeUnsafe(party.profileExportValidUntil)) <= now,
     )

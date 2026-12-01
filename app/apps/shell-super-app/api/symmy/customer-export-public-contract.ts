@@ -42,9 +42,11 @@ export const SymmyCustomerExportResponseSchema = Schema.Struct({
 export const mapSymmyCustomerExportProjection = (
   page: typeof CustomerProfileExportPageResponseSchema.Type,
 ): typeof SymmyCustomerExportResponseSchema.Type => ({
-  ...page,
   customers: page.customers.map((customer) => ({
     ...customer,
     party: Struct.omit(customer.party, ['profileExportValidUntil']),
   })),
+  hasMore: page.hasMore,
+  limit: page.limit,
+  offset: page.offset,
 });

@@ -41,6 +41,10 @@ export const CustomerProfileExportPageResponseSchema = Schema.Struct({
   hasMore: Schema.Boolean,
   limit: CustomerProfileExportPageRequestSchema.fields.limit,
   offset: CustomerProfileExportPageRequestSchema.fields.offset,
+  /** Private exclusive minimum of all AVAILABLE disclosures inspected, including search/offset/lookahead/refill.
+   * Wire null encodes None only when no AVAILABLE disclosure was inspected, not when returned customers are empty.
+   */
+  profileExportValidUntil: Schema.OptionFromNullOr(CustomerProfileExportAvailableSchema.fields.profileExportValidUntil),
 });
 export type CustomerProfileExportPageResponse = typeof CustomerProfileExportPageResponseSchema.Type;
 

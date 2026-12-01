@@ -3,7 +3,7 @@
  * A normal creator owns the same isolated database; real owner actions create a PERSON/profile,
  * and the separate native Privacy fixture governs NAME_ONLY release. No source identity is invented.
  */
-import { CustomerProfileExportPageResponseSchema } from '@app/commerce-customer-context/api/customer-profile-export-page';
+import { SymmyCustomerExportResponseSchema } from '../../api/symmy/customer-export-public-contract.ts';
 import {
   EnsureRetailCustomerProfilePayloadSchema,
   EnsureRetailCustomerProfileResultSchema,
@@ -400,7 +400,9 @@ it.live(
       const baseline = yield* publicGet;
       expect(baseline.status).toBe(200);
       expect(
-        yield* baseline.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema))),
+        yield* baseline.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(SymmyCustomerExportResponseSchema, { onExcessProperty: 'error' })),
+        ),
       ).toEqual({ customers: [], hasMore: false, limit: 2, offset: 0 });
       const partyBaseUrl = `http://127.0.0.1:${ports.get('party-registry')}/party-registry-api`;
       const partyAuthorization = Effect.gen(function* freshNormalPartyOperator() {
@@ -535,7 +537,7 @@ it.live(
         const response = yield* publicGet;
         expect(response.status).toBe(200);
         const page = yield* response.json.pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema)),
+          Effect.flatMap(Schema.decodeUnknownEffect(SymmyCustomerExportResponseSchema, { onExcessProperty: 'error' })),
         );
         expect(page.customers).toHaveLength(1);
         expect(page).toMatchObject({ hasMore: false, limit: 2, offset: 0 });
@@ -681,7 +683,9 @@ it.live(
           const response = yield* publicGet;
           expect(response.status).toBe(200);
           const page = yield* response.json.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema)),
+            Effect.flatMap(
+              Schema.decodeUnknownEffect(SymmyCustomerExportResponseSchema, { onExcessProperty: 'error' }),
+            ),
           );
           expect(page.customers).toHaveLength(2);
           expect(page.hasMore).toBe(false);
@@ -705,7 +709,9 @@ it.live(
         expect([200, 403, 503]).toContain(response.status);
         if (response.status === 200) {
           const page = yield* response.json.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema)),
+            Effect.flatMap(
+              Schema.decodeUnknownEffect(SymmyCustomerExportResponseSchema, { onExcessProperty: 'error' }),
+            ),
           );
           expect(
             page.customers.some(({ exportRef }) => exportRef.partyRef.resourceId === organization.partyRef.resourceId),

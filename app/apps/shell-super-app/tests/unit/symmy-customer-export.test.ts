@@ -195,17 +195,19 @@ it.effect(
   'calls the canonical company owner API, not source inspection, with a fresh company assertion per request',
   () =>
     Effect.gen(function* canonicalRoute() {
-      const ownerPage = Schema.decodeUnknownSync(CustomerProfileExportPageResponseSchema)({
+      const ownerWirePage = {
         customers: [item],
         hasMore: false,
         limit: 50,
         offset: 0,
-      });
+        profileExportValidUntil: item.party.profileExportValidUntil,
+      };
+      const ownerPage = yield* Schema.decodeUnknownEffect(CustomerProfileExportPageResponseSchema)(ownerWirePage);
       const expected = {
-        ...ownerPage,
+        ...Struct.omit(ownerPage, ['profileExportValidUntil']),
         customers: [{ ...item, party: Struct.omit(item.party, ['profileExportValidUntil']) }],
       };
-      const current = fixture(ownerPage);
+      const current = fixture(ownerWirePage);
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const result = yield* projectSymmyCustomerExport(
           scope,
@@ -215,7 +217,7 @@ it.effect(
         ).pipe(Effect.provideService(FetchHttpClient.Fetch, current.fetch));
         expect(result).toEqual(expected);
         expect(result).not.toHaveProperty('count');
-        expect(result.customers[0]?.party).not.toHaveProperty('profileExportValidUntil');
+        expect(JSON.stringify(result)).not.toContain('profileExportValidUntil');
         expect(Schema.is(SymmyCustomerExportResponseSchema)(result)).toBe(true);
         expect(symmyCustomerExportReadOptions.success).toBe(SymmyCustomerExportResponseSchema);
         expect(result.customers[0]?.sourceCorrelation).toBeUndefined();
@@ -244,7 +246,13 @@ it.effect(
   'uses independent old-source realm/reader proof to retain the exact upstream key and restores export scope',
   () =>
     Effect.gen(function* independentSourceProof() {
-      const page = { customers: [item], hasMore: false, limit: 50, offset: 0 };
+      const page = {
+        customers: [item],
+        hasMore: false,
+        limit: 50,
+        offset: 0,
+        profileExportValidUntil: item.party.profileExportValidUntil,
+      };
       const sourceCorrelation = {
         issuer: oldSourceContext.issuerId,
         namespace: oldSourceContext.sourceNamespace,
@@ -261,10 +269,10 @@ it.effect(
       expect(result.customers[0]?.sourceCorrelation).toEqual(sourceCorrelation);
       expect(result.customers[0]?.exportRef).toEqual(item.exportRef);
       expect(result).toEqual({
-        ...page,
+        ...Struct.omit(page, ['profileExportValidUntil']),
         customers: [{ ...item, party: Struct.omit(item.party, ['profileExportValidUntil']), sourceCorrelation }],
       });
-      expect(result.customers[0]?.party).not.toHaveProperty('profileExportValidUntil');
+      expect(JSON.stringify(result)).not.toContain('profileExportValidUntil');
       const request = current.requests.find((entry) =>
         new URL(entry.url).pathname.endsWith('/reads/customer-profile-source-page'),
       );
@@ -288,7 +296,13 @@ it.effect(
   'source dependency failure, ambiguous metadata and wrong Party fail closed AFTER restoring the original export scope',
   () =>
     Effect.gen(function* restoredFailures() {
-      const page = { customers: [item], hasMore: false, limit: 50, offset: 0 };
+      const page = {
+        customers: [item],
+        hasMore: false,
+        limit: 50,
+        offset: 0,
+        profileExportValidUntil: item.party.profileExportValidUntil,
+      };
       const fixtures = [
         fixture(page, 'unavailable'),
         fixture(page, 'available', { count: 2, items: [sourceItem, sourceItem] }),
@@ -314,7 +328,16 @@ it.effect(
   'a malformed source error cannot become an empty or successful canonical export and still restores scope',
   () =>
     Effect.gen(function* malformedSourceError() {
-      const current = fixture({ customers: [item], hasMore: false, limit: 50, offset: 0 }, 'malformed');
+      const current = fixture(
+        {
+          customers: [item],
+          hasMore: false,
+          limit: 50,
+          offset: 0,
+          profileExportValidUntil: item.party.profileExportValidUntil,
+        },
+        'malformed',
+      );
       const failure = yield* Effect.flip(
         projectSymmyCustomerExport(scope, {}, current.admission, Effect.succeed('synthetic-malformed-source')).pipe(
           Effect.provideService(FetchHttpClient.Fetch, current.fetch),
@@ -327,7 +350,16 @@ it.effect(
 );
 it.effect('interruption while old-source assertion is pending restores the export scope before completing', () =>
   Effect.gen(function* interruptedSourceScope() {
-    const current = fixture({ customers: [item], hasMore: false, limit: 50, offset: 0 }, 'available');
+    const current = fixture(
+      {
+        customers: [item],
+        hasMore: false,
+        limit: 50,
+        offset: 0,
+        profileExportValidUntil: item.party.profileExportValidUntil,
+      },
+      'available',
+    );
     const entered = yield* Deferred.make<boolean>();
     const pending = yield* Deferred.make<never>();
     const acquireOwner = current.admission.acquireOwnerAssertion;
@@ -358,10 +390,17 @@ it.effect('rechecks exclusive expiry after asynchronous source enrichment and ex
   Effect.gen(function* disclosureDeadline() {
     for (const remainingMillis of [1, 0]) {
       yield* TestClock.setTime(0);
-      const current = fixture({ customers: [item], hasMore: false, limit: 50, offset: 0 }, 'available', {
-        count: 1,
-        items: [sourceItem],
-      });
+      const current = fixture(
+        {
+          customers: [item],
+          hasMore: false,
+          limit: 50,
+          offset: 0,
+          profileExportValidUntil: item.party.profileExportValidUntil,
+        },
+        'available',
+        { count: 1, items: [sourceItem] },
+      );
       const entered = yield* Deferred.make<boolean>();
       const release = yield* Deferred.make<boolean>();
       const acquireOwner = current.admission.acquireOwnerAssertion;
@@ -397,11 +436,91 @@ it.effect('rechecks exclusive expiry after asynchronous source enrichment and ex
         const result = yield* Fiber.join(fiber);
         expect(result.customers[0]?.sourceCorrelation?.recordId).toBe('ORIGINAL-ABRA-KEY');
         expect(result.customers[0]?.party).toEqual(Struct.omit(item.party, ['profileExportValidUntil']));
-        expect(result.customers[0]?.party).not.toHaveProperty('profileExportValidUntil');
+        expect(JSON.stringify(result)).not.toContain('profileExportValidUntil');
       }
       expect(current.requests).toHaveLength(2);
       expect(current.routes).toEqual(['adminCustomers', 'adminCustomerExport']);
       expect(current.selected()).toBe('adminCustomerExport');
+    }
+    return yield* Effect.void;
+  }),
+);
+it.effect('keeps the earlier inspected lookahead deadline through source reads and uninterruptible restoration', () =>
+  Effect.gen(function* aggregateDisclosureDeadline() {
+    const inspectedLookaheadParty = {
+      ...item.party,
+      partyRef: { ...partyRef, resourceId: 'synthetic-inspected-lookahead' },
+      profileExportValidUntil: '1970-01-01T00:00:10.000Z',
+    };
+    for (const delayAt of ['source', 'restoration']) {
+      for (const remainingMillis of [1, 0]) {
+        yield* TestClock.setTime(0);
+        const current = fixture(
+          {
+            customers: [item],
+            hasMore: true,
+            limit: 1,
+            offset: 0,
+            profileExportValidUntil: inspectedLookaheadParty.profileExportValidUntil,
+          },
+          'available',
+          { count: 1, items: [sourceItem] },
+        );
+        const entered = yield* Deferred.make<boolean>();
+        const release = yield* Deferred.make<boolean>();
+        const acquireOwner = current.admission.acquireOwnerAssertion;
+        const acquireRoute = current.admission.acquireRouteAssertion;
+        if (acquireOwner === undefined || acquireRoute === undefined) {
+          return yield* Effect.die('The transport fixture must provide owner and route assertion acquisition');
+        }
+        const admission: SymmyIngressAdmission = {
+          ...current.admission,
+          acquireOwnerAssertion: (input) =>
+            Effect.gen(function* delayedSourceRead() {
+              if (delayAt === 'source' && current.selected() === 'adminCustomers') {
+                yield* Deferred.succeed(entered, true);
+                yield* Deferred.await(release);
+              }
+              return yield* acquireOwner(input);
+            }),
+          acquireRouteAssertion: (input) =>
+            Effect.gen(function* delayedRestoration() {
+              if (delayAt === 'restoration' && input.routeKey === 'adminCustomerExport') {
+                yield* Deferred.succeed(entered, true);
+                yield* Deferred.await(release);
+              }
+              return yield* acquireRoute(input);
+            }),
+        };
+        const fiber = yield* projectSymmyCustomerExport(
+          scope,
+          { limit: 1 },
+          admission,
+          Effect.succeed('synthetic-lookahead-deadline'),
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, current.fetch), Effect.forkChild);
+        yield* Deferred.await(entered);
+        yield* TestClock.setTime(Date.parse(inspectedLookaheadParty.profileExportValidUntil) - remainingMillis);
+        yield* Deferred.succeed(release, true);
+        if (remainingMillis === 0) {
+          const failure = yield* Effect.flip(Fiber.join(fiber));
+          expect(Schema.is(SymmyUnavailableProblemSchema)(failure)).toBe(true);
+          expect(JSON.stringify(failure)).not.toContain('local@example.test');
+          expect(JSON.stringify(failure)).not.toContain('ORIGINAL-ABRA-KEY');
+        } else {
+          const result = yield* Fiber.join(fiber);
+          expect(result.hasMore).toBe(true);
+          expect(result.customers[0]?.sourceCorrelation?.recordId).toBe('ORIGINAL-ABRA-KEY');
+          expect(JSON.stringify(result)).not.toContain('profileExportValidUntil');
+          expect(
+            Option.isSome(
+              Schema.decodeUnknownOption(SymmyCustomerExportResponseSchema, { onExcessProperty: 'error' })(result),
+            ),
+          ).toBe(true);
+        }
+        expect(current.requests).toHaveLength(2);
+        expect(current.routes).toEqual(['adminCustomers', 'adminCustomerExport']);
+        expect(current.selected()).toBe('adminCustomerExport');
+      }
     }
     return yield* Effect.void;
   }),
@@ -412,7 +531,13 @@ it.effect('missing or invalid private disclosure deadlines fail closed before so
       Struct.omit(item.party, ['profileExportValidUntil']),
       { ...item.party, profileExportValidUntil: 'not-a-timestamp' },
     ]) {
-      const current = fixture({ customers: [{ ...item, party }], hasMore: false, limit: 50, offset: 0 });
+      const current = fixture({
+        customers: [{ ...item, party }],
+        hasMore: false,
+        limit: 50,
+        offset: 0,
+        profileExportValidUntil: item.party.profileExportValidUntil,
+      });
       const failure = yield* Effect.flip(
         projectSymmyCustomerExport(scope, {}, current.admission, Effect.succeed('synthetic-invalid-deadline')).pipe(
           Effect.provideService(FetchHttpClient.Fetch, current.fetch),
@@ -422,6 +547,102 @@ it.effect('missing or invalid private disclosure deadlines fail closed before so
       expect(current.routes).toEqual([]);
       expect(JSON.stringify(failure)).not.toContain('local@example.test');
     }
+  }),
+);
+it.effect('missing, malformed or contradictory aggregate deadlines fail closed before source enrichment', () =>
+  Effect.gen(function* invalidAggregateDeadline() {
+    const page = {
+      customers: [item],
+      hasMore: false,
+      limit: 50,
+      offset: 0,
+      profileExportValidUntil: item.party.profileExportValidUntil,
+    };
+    for (const invalidPage of [
+      Struct.omit(page, ['profileExportValidUntil']),
+      { ...page, profileExportValidUntil: 'not-a-timestamp' },
+      { ...page, profileExportValidUntil: '1970-01-01T00:01:00+00:00' },
+      { ...page, profileExportValidUntil: null },
+      { ...page, customers: [], hasMore: true, profileExportValidUntil: null },
+      { ...page, profileExportValidUntil: '1970-01-01T00:01:00.001Z' },
+    ]) {
+      const current = fixture(invalidPage);
+      const failure = yield* Effect.flip(
+        projectSymmyCustomerExport(scope, {}, current.admission, Effect.succeed('synthetic-invalid-aggregate')).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, current.fetch),
+        ),
+      );
+      expect(Schema.is(SymmyUnavailableProblemSchema)(failure)).toBe(true);
+      expect(current.routes).toEqual([]);
+      expect(current.requests).toHaveLength(1);
+      expect(JSON.stringify(failure)).not.toContain('local@example.test');
+    }
+  }),
+);
+it.effect(
+  'checks inspected disclosure expiry for empty search and past-end pages after the asynchronous owner read',
+  () =>
+    Effect.gen(function* emptyInspectedPage() {
+      const inspectedNonmatchingParty = {
+        ...item.party,
+        profileExportValidUntil: '1970-01-01T00:00:10.000Z',
+      };
+      for (const query of [{ offset: 0, q: 'no matching customer' }, { offset: 100 }]) {
+        for (const remainingMillis of [1, 0]) {
+          yield* TestClock.setTime(0);
+          const current = fixture({
+            customers: [],
+            hasMore: false,
+            limit: 50,
+            offset: query.offset,
+            profileExportValidUntil: inspectedNonmatchingParty.profileExportValidUntil,
+          });
+          const entered = Promise.withResolvers<null>();
+          const release = Promise.withResolvers<null>();
+          const delayedFetch: typeof globalThis.fetch = (input, init) => {
+            const response = current.fetch(input, init);
+            entered.resolve(null);
+            return release.promise.then(() => response);
+          };
+          const fiber = yield* projectSymmyCustomerExport(
+            scope,
+            query,
+            current.admission,
+            Effect.succeed('synthetic-empty-owner-delay'),
+          ).pipe(Effect.provideService(FetchHttpClient.Fetch, delayedFetch), Effect.forkChild);
+          yield* Effect.promise(() => entered.promise);
+          yield* TestClock.setTime(Date.parse(inspectedNonmatchingParty.profileExportValidUntil) - remainingMillis);
+          release.resolve(null);
+          if (remainingMillis === 0) {
+            const failure = yield* Effect.flip(Fiber.join(fiber));
+            expect(Schema.is(SymmyUnavailableProblemSchema)(failure)).toBe(true);
+            expect(JSON.stringify(failure)).not.toContain('local@example.test');
+          } else {
+            const result = yield* Fiber.join(fiber);
+            expect(result).toEqual({ customers: [], hasMore: false, limit: 50, offset: query.offset });
+            expect(JSON.stringify(result)).not.toContain('profileExportValidUntil');
+          }
+          expect(current.requests).toHaveLength(1);
+          expect(current.routes).toEqual([]);
+        }
+      }
+      return yield* Effect.void;
+    }),
+);
+it.effect('allows a genuinely unobserved empty private page only with an explicit null aggregate deadline', () =>
+  Effect.gen(function* noInspectedDisclosures() {
+    const current = fixture({ customers: [], hasMore: false, limit: 50, offset: 0, profileExportValidUntil: null });
+    yield* TestClock.setTime(1_000_000);
+    const result = yield* projectSymmyCustomerExport(
+      scope,
+      {},
+      current.admission,
+      Effect.succeed('synthetic-no-observations'),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, current.fetch));
+    expect(result).toEqual({ customers: [], hasMore: false, limit: 50, offset: 0 });
+    expect(JSON.stringify(result)).not.toContain('profileExportValidUntil');
+    expect(current.requests).toHaveLength(1);
+    expect(current.routes).toEqual([]);
   }),
 );
 it.effect('the public export codec retains Party name and contact constraints without private authority', () =>
@@ -441,6 +662,9 @@ it.effect('the public export codec retains Party name and contact constraints wi
       onExcessProperty: 'error',
     });
     expect(Option.isNone(validatePublicWire({ ...page, customers: [item] }))).toBe(true);
+    expect(
+      Option.isNone(validatePublicWire({ ...page, profileExportValidUntil: item.party.profileExportValidUntil })),
+    ).toBe(true);
   }),
 );
 it.effect('rejects cross-company, duplicate or wrong-source owner responses instead of disclosing them', () =>
@@ -471,7 +695,13 @@ it.effect('rejects cross-company, duplicate or wrong-source owner responses inst
         },
       ],
     ]) {
-      const current = fixture({ customers, hasMore: false, limit: 50, offset: 0 });
+      const current = fixture({
+        customers,
+        hasMore: false,
+        limit: 50,
+        offset: 0,
+        profileExportValidUntil: item.party.profileExportValidUntil,
+      });
       const refused = yield* Effect.flip(
         projectSymmyCustomerExport(scope, {}, current.admission, Effect.succeed('synthetic-refusal')).pipe(
           Effect.provideService(FetchHttpClient.Fetch, current.fetch),
