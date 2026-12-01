@@ -19286,9 +19286,13 @@
           "actor": {
             "callers": [
               "commerce-customer-context",
-              "commerce-order"
+              "commerce-order",
+              "commerce-storefront-api"
             ],
-            "subject": "identity"
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
           }
         },
         {

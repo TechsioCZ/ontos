@@ -34,6 +34,10 @@ import { loadStorefrontClientBindings } from './storefront-client/bindings.ts';
 /** The only owner pairs a customer may be relayed over. Reviewed code, never deployment configuration. */
 const CUSTOMER_DELEGATION_PAIRS = [
   {
+    destination: { appId: 'payment-term-catalog', moduleId: 'payment.term-catalog' },
+    source: { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' },
+  },
+  {
     destination: { appId: 'commerce-customer-context', moduleId: 'commerce.customer-context' },
     source: { appId: 'privacy', moduleId: 'privacy.core' },
   },

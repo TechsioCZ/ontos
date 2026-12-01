@@ -129,6 +129,12 @@ const storefrontGrant = workloadGrant('gateway-context', storefrontPrincipalId, 
 const revalidationGrants = [
   workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext),
   workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry'),
+  workloadGrant('delegation-revalidate', verifierPrincipalId, 'payment-term-catalog'),
+];
+/** What a customer who first reached Customer Context needs: the storefront's grant for that audience. */
+const customerContextGrants: readonly Grant[] = [
+  workloadGrant('gateway-context', storefrontPrincipalId, customerContext),
+  ...revalidationGrants,
 ];
 const operatorGrants: readonly Grant[] = [storefrontGrant, ...revalidationGrants];
 
@@ -141,7 +147,7 @@ interface CustomerCase {
   readonly audience?: string;
   readonly authorityAbsent?: boolean;
   /** The calling module: the one whose module key presents the request and whose audience the assertion carries. */
-  readonly caller?: 'catalog' | 'privacy';
+  readonly caller?: 'catalog' | 'commerce-customer-context' | 'privacy';
   /** What the Commerce owner answers about the session. */
   readonly commerce?: 'mismatch' | 'rejected' | 'transport' | 'unavailable';
   readonly customerBinding?: 'revoked' | 'unavailable';
@@ -194,7 +200,7 @@ const principalResolver = (input: CustomerCase, subjectReads: string[]): Princip
   makePrincipalResolverDouble({
     authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
     resolveBetterAuthApiKey: (keyId) => {
-      if (keyId === 'privacy-module-key' || keyId === 'catalog-module-key') {
+      if (['privacy-module-key', 'commerce-customer-context-module-key', 'catalog-module-key'].includes(keyId)) {
         return Effect.succeed(identity(modulePrincipalId, '10000000-0000-4000-8000-000000000009'));
       }
       if (input.verifier?.keyUnreadable === true) {
@@ -319,6 +325,7 @@ const modules = [
   ['privacy', 'privacy.core'],
   [customerContext, 'commerce.customer-context'],
   ['party-registry', 'party.registry'],
+  ['payment-term-catalog', 'payment.term-catalog'],
   ['catalog', 'commerce.catalog'],
 ] as const;
 
@@ -431,6 +438,7 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
     ONTOS_GATEWAY_MODULE_BINDINGS: JSON.stringify(
       [
         ['privacy-module-key', 'privacy'],
+        ['commerce-customer-context-module-key', customerContext],
         ['catalog-module-key', 'catalog'],
         ...(input.verifier?.moduleCredential === true ? [['revalidation-key', 'catalog']] : []),
       ].map(([providerKeyId, appId]) => ({
@@ -469,7 +477,7 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
     }),
   );
   const staffRegistry = makeAuthenticationNamespaceRegistry([
-    yield* staffAuthenticationNamespaceRegistration(['privacy', 'catalog']),
+    yield* staffAuthenticationNamespaceRegistration(['privacy', 'catalog', customerContext]),
   ]);
   const moduleStates = modules.map(([, moduleId]) =>
     Schema.decodeUnknownSync(TenantModuleStateRecordSchema)({
@@ -571,8 +579,13 @@ const expectRefusals = Effect.fn(function* expectRefusals(
 
 it.effect('relays a signed-in shop customer once, over each allowlisted owner pair, unchanged', () =>
   Effect.gen(function* relaysCustomer() {
-    for (const audience of [customerContext, 'party-registry']) {
-      const outcome = yield* customerCase({ audience });
+    const pairs = [
+      { audience: customerContext, caller: 'privacy', grants: operatorGrants },
+      { audience: 'party-registry', caller: 'privacy', grants: operatorGrants },
+      { audience: 'payment-term-catalog', caller: customerContext, grants: customerContextGrants },
+    ] as const;
+    for (const { audience, caller, grants } of pairs) {
+      const outcome = yield* customerCase({ audience, caller, grants });
       expect(failureCode(outcome)).toBe('issued');
       if (!Exit.isSuccess(outcome.result)) {
         return;
@@ -589,8 +602,8 @@ it.effect('relays a signed-in shop customer once, over each allowlisted owner pa
       expect(verified.payload['ver']).toBe(3);
       expect(verified.payload['principal']).toStrictEqual(customer);
       expect(verified.payload['act']).toStrictEqual({
-        appId: 'privacy',
-        buildMarker: 'privacy-build',
+        appId: caller,
+        buildMarker: `${caller}-build`,
         principalId: modulePrincipalId,
       });
       expect(verified.payload.iat).toBe(delegationUnitNow - 20);
@@ -705,10 +718,21 @@ it.effect('relays nothing but a single-hop customer session over an allowlisted 
         'a support impersonation of the customer': {
           principal: { authMethod: 'support_impersonation', impersonatedByPrincipalId: modulePrincipalId },
         },
+        'Customer Context to a destination of another pair': {
+          audience: 'party-registry',
+          caller: customerContext,
+          grants: customerContextGrants,
+        },
+        'Customer Context to itself': {
+          audience: customerContext,
+          caller: customerContext,
+          grants: customerContextGrants,
+        },
         'no company': { principal: { legalEntityId: null, trustedStorefrontId: null } },
         'no trusted storefront': { principal: { trustedStorefrontId: null } },
         'the calling module itself': { audience: 'privacy', grants: alsoGranting('privacy') },
         'the Commerce namespace with a staff session reference': { principal: { authContextRef: staffRef } },
+        'the Payment Term Catalog from another module than Customer Context': { audience: 'payment-term-catalog' },
         'the Shell as the audience': { audience: 'shell-super-app', grants: alsoGranting('shell-super-app') },
         'the staff namespace with a Commerce session reference': {
           principal: { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },

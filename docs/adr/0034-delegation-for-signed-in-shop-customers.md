@@ -5,8 +5,8 @@ status: accepted
 # ADR-0034: Shell may delegate a signed-in shop customer once, over reviewed owner pairs
 
 Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412): the user chose to build
-customer consent viewing and withdrawal on this rule. An independent security review of the rule has
-not happened yet. Refines [ADR-0033](0033-commerce-storefront-api-edge.md) and
+customer consent viewing and withdrawal on this rule, and later approved the same rule for the Retail
+payment-term preference. An independent security review of the rule has not happened yet. Refines [ADR-0033](0033-commerce-storefront-api-edge.md) and
 [ADR-0014](0014-authenticated-principal-session.md); it replaces neither. Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#delegating-a-signed-in-customer).
 
@@ -26,8 +26,9 @@ storefront's client with Core and Shell's own configuration.**
 
 - **Dormant.** Nothing is relayed until the operator adds a `delegation-revalidate` grant for one
   Tenant and one destination.
-- **Reviewed pairs in code:** `privacy` to `commerce-customer-context`, and `privacy` to
-  `party-registry`. Configuration cannot add a pair.
+- **Reviewed pairs in code:** `privacy` to `commerce-customer-context`, `privacy` to
+  `party-registry`, and `commerce-customer-context` to `payment-term-catalog`. Configuration cannot
+  add a pair.
 - **Single hop.** Only the customer's own `Assertion` is relayed, with its company and trusted
   Storefront. A delegated assertion, a tenant-only scope, asynchronous work (`Originator`) and
   registered workload evidence are refused.
@@ -46,6 +47,19 @@ storefront's client with Core and Shell's own configuration.**
 ## Consequences and residual risk
 
 - A customer's authority can now travel between modules without the session credential.
+- **Customer Context to Payment Term Catalog** exists so that choosing a preferred payment term can
+  check the term with its owner. Only the Current catalog read admits a Customer Context call; every
+  other operation of the catalog declares no `accessActor` and therefore refuses any delegated call.
+  That read admits `identity`: it asks no Permission of the customer and answers the Tenant's Payment
+  Term definitions, which hold no customer fact. Besides the references asked about it can answer up
+  to 200 Current definitions of the Tenant, including their administrative provenance, to the calling
+  module; Customer Context reads only the answers about its references and passes none of the rest to
+  a customer. The Storefront API edge asks the same read as the storefront workload, not through this
+  rule.
+- The rule is per module: with the grant, any Customer Context operation that a customer is already
+  permitted to run and that asks the catalog can do so, for example the Payment Terms resolution, not
+  only the preference change the edge publishes. Each still checks the customer's own Permission, and
+  reaches the one catalog read above. Clearing a preference asks nothing and needs no grant.
 - Shell signs an assertion for the revalidation Principal without that Principal presenting its key.
   Shell already signs every assertion; what is new is a code path that does so for a request
   authenticated as another party. The path is reachable only from delegation, asks one question and
