@@ -1,0 +1,124 @@
+import { Schema } from 'effect';
+
+/** Search-only folding. Never use this for Catalog identifiers or displayed owner values. */
+export const normalizeLexicalText = (value: string): string =>
+  value
+    .normalize('NFKD')
+    .replaceAll(/\p{M}+/gu, '')
+    .toLocaleLowerCase('und')
+    .normalize('NFC');
+
+export const LexicalTokenSchema = Schema.Struct({
+  end: Schema.Int,
+  expandable: Schema.Boolean,
+  normalized: Schema.String,
+  start: Schema.Int,
+  surface: Schema.String,
+});
+export type LexicalToken = typeof LexicalTokenSchema.Type;
+
+/** Find a scheme once per whitespace chunk, avoiding unanchored regex backtracking. */
+const schemeStart = (chunk: string): number | undefined => {
+  const separator = chunk.indexOf('://');
+  if (separator === -1) {
+    return undefined;
+  }
+  let start = separator;
+  while (start > 0 && /^[a-z0-9+.-]$/iu.test(chunk.charAt(start - 1))) {
+    start -= 1;
+  }
+  return /^[a-z]$/iu.test(chunk.charAt(start)) ? start : undefined;
+};
+
+const chunkTokens = (chunk: string, offset: number): readonly LexicalToken[] => {
+  const words = [...chunk.matchAll(/[\p{L}\p{N}\p{M}]+/gu)];
+  const urlStart = schemeStart(chunk);
+  const tokens: LexicalToken[] = [];
+  let index = 0;
+  let word = words[index];
+  while (word !== undefined) {
+    index += 1;
+    const { index: start } = word;
+    let end = start + word[0].length;
+    const url = start === urlStart || (word[0].toLocaleLowerCase('und') === 'www' && chunk.charAt(end) === '.');
+    if (url) {
+      end = chunk.length;
+    } else {
+      let next = words[index];
+      while (next !== undefined && /^[-_@./:]$/u.test(chunk.slice(end, next.index))) {
+        end = next.index + next[0].length;
+        index += 1;
+        next = words[index];
+      }
+    }
+    const surface = chunk.slice(start, end);
+    const normalized = normalizeLexicalText(surface);
+    if (normalized.length > 0) {
+      tokens.push({
+        end: offset + end,
+        expandable: /^[\p{L}\p{M}]+$/u.test(surface),
+        normalized,
+        start: offset + start,
+        surface,
+      });
+    }
+    if (url) {
+      break;
+    }
+    word = words[index];
+  }
+  return tokens;
+};
+
+/** Connector-bearing code/URL-like terms remain atomic and cannot receive language expansion. */
+export const tokenizeLexicalText = (text: string): readonly LexicalToken[] => {
+  const tokens: LexicalToken[] = [];
+  for (const chunk of text.matchAll(/\S+/gu)) {
+    tokens.push(...chunkTokens(chunk[0], chunk.index));
+  }
+  return tokens;
+};
+
+/**
+ * Bounded optimal-string-alignment distance: insertion, deletion, substitution and adjacent
+ * transposition. It compares code points and returns undefined outside the requested budget.
+ */
+export const boundedLexicalEditDistance = (left: string, right: string, maximum: 0 | 1 | 2): number | undefined => {
+  const a = left.match(/./gsu) ?? [];
+  const b = right.match(/./gsu) ?? [];
+  if (Math.abs(a.length - b.length) > maximum) {
+    return undefined;
+  }
+  if (left === right) {
+    return 0;
+  }
+  if (maximum === 0) {
+    return undefined;
+  }
+  const outside = maximum + 1;
+  let previousPrevious: readonly number[] = [];
+  let previous: readonly number[] = Array.from({ length: b.length + 1 }, (_, index) =>
+    index <= maximum ? index : outside,
+  );
+  for (let row = 1; row <= a.length; row += 1) {
+    const current: number[] = Array.from({ length: b.length + 1 }, () => outside);
+    current[0] = row <= maximum ? row : outside;
+    const from = Math.max(1, row - maximum);
+    const to = Math.min(b.length, row + maximum);
+    for (let column = from; column <= to; column += 1) {
+      let distance = Math.min(
+        (previous[column] ?? outside) + 1,
+        (current[column - 1] ?? outside) + 1,
+        (previous[column - 1] ?? outside) + (a[row - 1] === b[column - 1] ? 0 : 1),
+      );
+      if (row > 1 && column > 1 && a[row - 1] === b[column - 2] && a[row - 2] === b[column - 1]) {
+        distance = Math.min(distance, (previousPrevious[column - 2] ?? outside) + 1);
+      }
+      current[column] = Math.min(distance, outside);
+    }
+    previousPrevious = previous;
+    previous = current;
+  }
+  const distance = previous[b.length] ?? outside;
+  return distance <= maximum ? distance : undefined;
+};
