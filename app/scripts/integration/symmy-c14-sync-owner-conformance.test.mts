@@ -1636,8 +1636,14 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
     purpose: fixturePurpose,
     tenantId,
   });
-  yield* retryTransport.activate(fixedNativeHeader);
-  const cancelledReplay = yield* postStockRaw(stockBody([stockRevision2]), stockRevision2Key);
+  const beforeCancelledReplay = yield* retryTransport.bodyFingerprints;
+  const cancelledReplay = yield* Effect.acquireUseRelease(
+    retryTransport.activate(fixedNativeHeader),
+    () => postStockRaw(stockBody([stockRevision2]), stockRevision2Key),
+    () => retryTransport.deactivate,
+  );
+  const afterCancelledReplay = yield* retryTransport.bodyFingerprints;
+  expect(afterCancelledReplay).toEqual([...beforeCancelledReplay, exactRetryFingerprints[0]]);
   expect(cancelledReplay.status).toBe(503);
   yield* cancelledReplay.json.pipe(
     Effect.flatMap((body) =>
@@ -1716,6 +1722,7 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
     sourceReference: combinedStockKey,
   });
   const combinedAccepted = yield* submitStock(combinedStockKey, [combinedStock]);
+  expect(yield* retryTransport.bodyFingerprints).toEqual(afterCancelledReplay);
   expect(combinedAccepted.items[0]).toMatchObject({ itemKey: internalSyncCategoryFreeKey, outcome: 'accepted' });
   expect(combinedAccepted.items[0].effects[0]).toMatchObject({ owner: inventoryOwner, status: 'accepted_change' });
   // Observe the latest accepted source figure and its native binding, not the unchanged UNKNOWN base Position.

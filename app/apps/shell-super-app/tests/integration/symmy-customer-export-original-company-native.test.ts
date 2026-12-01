@@ -15,7 +15,7 @@ import { makeModuleContractFixture } from '@app/core-runtime/testing/module-cont
 import { bindGatewayPrincipalVerifier } from '@app/gateway-principal-verifier/server';
 import { NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Context, Crypto, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
+import { Clock, Context, Crypto, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
@@ -26,7 +26,8 @@ import { symmyRouteSourceWorkloads } from '../../api/symmy/native-evidence-polic
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
 
 // CI-only native fixture. No application data, original credentials or running services are used.
-it.effect('revoking the original customer-export company fences mint, onward selection and native owner receipt', () =>
+// PostgreSQL checks the composition expiry against clock_timestamp() when it publishes the snapshot.
+it.live('revoking the original customer-export company fences mint, onward selection and native owner receipt', () =>
   Effect.scoped(
     Effect.gen(function* customerExportOriginalCompanyNative() {
       const crypto = yield* Crypto.Crypto;
@@ -133,7 +134,7 @@ it.effect('revoking the original customer-export company fences mint, onward sel
       });
       const { privateKey, publicKey } = yield* Effect.promise(() => generateKeyPair('EdDSA', { extractable: true }));
       const publicJwk = yield* Effect.promise(() => exportJWK(publicKey));
-      const now = 1_700_000_000;
+      const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
       const sign = (claims: ConstructorParameters<typeof SignJWT>[0]) =>
         Effect.promise(() =>
           new SignJWT(claims)
@@ -149,7 +150,6 @@ it.effect('revoking the original customer-export company fences mint, onward sel
       const verify = (token: string) =>
         bindGatewayPrincipalVerifier(deployment.appId, deployment)
           .verifyAndRedeem(Redacted.make(`Bearer ${token}`), {
-            currentTimeSeconds: Effect.succeed(now),
             environment: {
               ONTOS_GATEWAY_ISSUER: 'https://export-company.test',
               ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({

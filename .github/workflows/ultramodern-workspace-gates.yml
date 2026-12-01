@@ -310,6 +310,8 @@ jobs:
       # declaration pass, and writes no JavaScript source maps, which no gate reads (shared-contracts modern-config.ts).
       # With maps a unit was about 54 MB against 18 MB on main, and every artifact consumer downloads every unit.
       ONTOS_CI_TYPECHECK_SEPARATE: '1'
+      # Match stage's Node Shell route table for native owner fixtures; only the Shell's cache key includes this flag.
+      ONTOS_INTERNAL_SYMMY_INGRESS: '1'
       ULTRAMODERN_SOURCE_REVISION: ${{ github.sha }}
       # The app host serves the Shell and every released module from the unit's dist/zerops-entry.mjs, which
       # owner-entry writes after the build, as the stage build does; the native hosted-owner fixtures start them so too.

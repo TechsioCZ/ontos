@@ -13,7 +13,10 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-
 import { installOperationalScope, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { OrganizationBusinessSourceStatement } from '@app/party-registry/apis/organization-record-facts';
-import { SymmyPartyCommerceOwnerReceiptSchema } from '../../shared/domain/symmy-party-commerce-intents.ts';
+import {
+  SymmyPartyCommerceIntentSchema,
+  SymmyPartyCommerceOwnerReceiptSchema,
+} from '../../shared/domain/symmy-party-commerce-intents.ts';
 import { ProvisionSourceStockItemPayloadSchema } from '@app/inventory/source-provisioning';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -677,6 +680,23 @@ const organizationNameFixture = (
       fromPartyEffect: parentReference,
       payload: admittedPayload,
     };
+    const malformedPending = [
+      'unknown-pending',
+      'preselected-target',
+      'preselected-revision',
+      'preselected-selector',
+      'extra-personal-field',
+    ].includes(mode);
+    expect(
+      Result.isFailure(
+        Schema.decodeUnknownResult(SymmyPartyCommerceIntentSchema, { onExcessProperty: 'error' })(dependent),
+      ),
+    ).toBe(malformedPending);
+    // Admit the actual owner contract. Invalid pending commands belong to the separate stored-data SQL probe below,
+    // not to a fixture-plan decode (which rejects unknown tags and forbidden selector/personal fields first).
+    const pendingIntent = yield* Schema.decodeUnknownEffect(SymmyPartyCommerceIntentSchema, {
+      onExcessProperty: 'error',
+    })({ _tag: 'UpdateOrganizationNameFromParty', fromPartyEffect: parentReference, payload });
     const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
       items: [
         {
@@ -714,7 +734,7 @@ const organizationNameFixture = (
             {
               dependsOn: mode === 'undeclared' ? [] : [parentReference],
               effectKey: 'organization-name-update',
-              intent: dependent,
+              intent: pendingIntent,
               operation: partyNameOperation(mode === 'wrong-operation' ? 'correct-party-fact' : 'update-party'),
             },
           ],
@@ -729,7 +749,7 @@ const organizationNameFixture = (
         },
       ],
     });
-    return { fixturePlan, nameSource, parentReference, payload };
+    return { dependent, fixturePlan, malformedPending, nameSource, parentReference, payload };
   });
 
 const organizationNameParentReceipt = (
@@ -822,10 +842,8 @@ it.live('pins only the exact source-company name transition on its acknowledged 
       'owner-already-pinned',
     ]) {
       const positive = mode === 'created' || mode === 'matched' || mode === 'match-action';
-      const { fixturePlan, nameSource, parentReference, payload } = yield* organizationNameFixture(mode, routeId, {
-        partyRef,
-        selector,
-      });
+      const { dependent, fixturePlan, malformedPending, nameSource, parentReference, payload } =
+        yield* organizationNameFixture(mode, routeId, { partyRef, selector });
       const fixtureId = `native-name-${mode}`;
       yield* admin
         .insert(symmyJobRoutes)
@@ -917,6 +935,17 @@ it.live('pins only the exact source-company name transition on its acknowledged 
       ).toBe(true);
       const token = crypto.randomUUID();
       const claim = yield* scoped((_admission, execution) => execution.claim(job.jobId, child.ref.effectId, token));
+      if (malformedPending) {
+        // Negative-only storage corruption: admission and the normal worker claim above remain genuine. Change only
+        // the pending intent, never the claim, executor, invocation or receipt authority, to reach the SQL defense.
+        yield* admin.execute(
+          sql`update symmy_integration.job_effects
+            set effect = jsonb_set(effect, '{intent}', ${JSON.stringify(dependent)}::jsonb)
+            where tenant_id = ${tenantId}::uuid and job_id = ${job.jobId}::uuid
+              and effect_id = ${child.ref.effectId}::uuid`,
+          'objects',
+        );
+      }
       const native = {
         _tag: 'PartyUpdate',
         payload: { ...payload, expectedRevision: 7, expectedSourceNameAssertion: selector, partyRef },

@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Schema } from 'effect';
+import { ConfigProvider, Effect, FileSystem, Schema } from 'effect';
 import { ChildProcess } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
@@ -137,6 +137,21 @@ it.effect(
         reasons: [{ reason: `${APP_ID}: input digest mismatch (target, origins, toolchain or sources)`, unit: APP_ID }],
       });
       expect(yield* context.fs.exists(path.join(context.unitRoot, KEEP_PROOF))).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  60_000,
+);
+
+it.effect(
+  'rejects a cached Shell built without the Symmy mount when the Node build enables it',
+  () =>
+    Effect.gen(function* ingressChange() {
+      const context = yield* fixture;
+      yield* context.keptBuild.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))));
+      const plan = yield* context
+        .plan()
+        .pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_INTERNAL_SYMMY_INGRESS: '1' }))));
+      expect(plan.build).toEqual([APP_ID]);
+      expect(plan.reasons[0]?.reason).toContain('input digest mismatch');
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   60_000,
 );
