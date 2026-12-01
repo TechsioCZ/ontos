@@ -227,6 +227,12 @@ export const PARTY_REGISTRY_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
 export const PARTY_REGISTRY_WORKER_DATABASE_GRANTS: DatabaseRoleGrants = {
   schemas: ['party', 'core', 'public'],
   tables: [
+    {
+      table: 'core.search_projection_invalidations',
+      privileges: ['select', 'insert'],
+      reason:
+        'Append-only Search invalidation receipts prevent delayed Party projection work from clearing newer fences',
+    },
     ...PARTY_REGISTRY_WORKER_PARTY_TABLES.map((table) => ({
       table,
       privileges: ['select'] as const,

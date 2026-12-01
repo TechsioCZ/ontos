@@ -20,6 +20,7 @@ const context = {
   attemptNumber: 1,
   claimId: 'claim-1',
   compositionRevision: 'a'.repeat(64),
+  consumerModuleKey: 'party.registry',
   correlationId: 'correlation-1',
   deliveryId: 'delivery-1',
   domainEventId: 'event-1',
@@ -79,7 +80,9 @@ it.effect('worker snapshot rejects caller-created and unregistered contexts befo
         }),
       ],
       (candidate) => Effect.flip(snapshot.read(candidate, () => Effect.succeed('unreachable'))),
-      { concurrency: 'unbounded' },
+      {
+        concurrency: 'unbounded',
+      },
     );
     expect(failures.length).toBe(3);
     for (const failure of failures) {
@@ -224,7 +227,9 @@ it.effect('snapshot generation retries serialization conflicts only and bounds r
       return attempts < 3
         ? Effect.fail(
             new SnapshotRetryFailure({
-              cause: { code: '40001' },
+              cause: {
+                code: '40001',
+              },
               message: 'wrapped serialization',
             }),
           )
@@ -237,7 +242,12 @@ it.effect('snapshot generation retries serialization conflicts only and bounds r
     const contention = yield* Effect.flip(
       Effect.suspend(() => {
         attempts += 1;
-        return Effect.fail(new SnapshotRetryFailure({ code: '40001', message: 'contention' }));
+        return Effect.fail(
+          new SnapshotRetryFailure({
+            code: '40001',
+            message: 'contention',
+          }),
+        );
       }).pipe(retryCoreSearchSnapshot),
     );
     expect(contention.message).toMatch(/contention/u);
@@ -247,7 +257,11 @@ it.effect('snapshot generation retries serialization conflicts only and bounds r
     const nonSerialization = yield* Effect.flip(
       Effect.suspend(() => {
         attempts += 1;
-        return Effect.fail(new SnapshotRetryFailure({ message: 'not serialization' }));
+        return Effect.fail(
+          new SnapshotRetryFailure({
+            message: 'not serialization',
+          }),
+        );
       }).pipe(retryCoreSearchSnapshot),
     );
     expect(nonSerialization.message).toMatch(/not serialization/u);

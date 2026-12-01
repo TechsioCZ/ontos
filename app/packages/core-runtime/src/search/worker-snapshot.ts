@@ -12,6 +12,7 @@ import { lockApplicationCompositionAuthority } from '../modules/application-comp
 import type { OutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import { isVerifiedOutboxWorkerHandlerContext } from '../outbox/definition.ts';
 import { CORE_SEARCH_INGESTION_REGISTRATIONS } from './ingestion.ts';
+import type { CoreSearchIngestionRegistration } from './ingestion.ts';
 import type { CoreSearchProjectionUnavailableError } from './projection.ts';
 import { CoreSearchProjectionInvalid, CoreSearchProjectionUnavailable } from './projection.ts';
 
@@ -133,7 +134,10 @@ const viewForSnapshot = (
   };
 };
 
-export const makeCoreSearchWorkerSnapshot = (backend: CoreSearchSnapshotBackend): CoreSearchWorkerSnapshotService => ({
+export const makeCoreSearchWorkerSnapshot = (
+  backend: CoreSearchSnapshotBackend,
+  registrations: readonly CoreSearchIngestionRegistration[] = CORE_SEARCH_INGESTION_REGISTRATIONS,
+): CoreSearchWorkerSnapshotService => ({
   read: <Value, Error>(
     context: OutboxWorkerHandlerContext,
     read: (snapshot: CoreSearchWorkerSnapshotView) => Effect.Effect<Value, Error>,
@@ -141,9 +145,10 @@ export const makeCoreSearchWorkerSnapshot = (backend: CoreSearchSnapshotBackend)
     if (
       !isVerifiedOutboxWorkerHandlerContext(context) ||
       !/^[a-f0-9]{64}$/u.test(context.compositionRevision) ||
-      !CORE_SEARCH_INGESTION_REGISTRATIONS.some(
+      !registrations.some(
         (registration) =>
           registration.producerModuleKey === context.producerModuleKey &&
+          registration.consumerModuleKey === context.consumerModuleKey &&
           registration.topic === context.topic &&
           registration.workerKey === context.workerKey,
       )

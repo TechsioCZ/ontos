@@ -35,6 +35,7 @@ import {
   principals,
   searchIndexEntries,
   searchProjectionGenerations,
+  searchProjectionInvalidations,
   searchProjectionRebuilds,
   tenantModuleStateChanges,
   tenantModuleStates,
@@ -234,6 +235,19 @@ const EXPECTED_CORE_POLICIES: ReadonlyMap<string, readonly ExpectedPolicy[]> = n
       ...sharedSearchPolicies('search_projection_generations', ['select', 'insert', 'update']),
       ...workerSearchPolicies('search_projection_generations'),
     ],
+    search_projection_invalidations: [
+      ...sharedSearchPolicies('search_projection_invalidations', ['select', 'insert']),
+      {
+        command: 'SELECT',
+        name: 'core_search_invalidations_party_registry_worker_select',
+        roles: [WORKER_ROLE],
+      },
+      {
+        command: 'INSERT',
+        name: 'core_search_invalidations_party_registry_worker_insert',
+        roles: [WORKER_ROLE],
+      },
+    ],
     search_projection_rebuilds: [
       ...sharedSearchPolicies('search_projection_rebuilds', ['select', 'insert', 'update']),
       ...workerSearchPolicies('search_projection_rebuilds'),
@@ -318,7 +332,12 @@ const verifyRuntimeRole = Effect.gen(function* verifyRuntimeRoleEffect() {
 
 const verifySearchIsolation = Effect.gen(function* verifySearchIsolationEffect() {
   const database = yield* CoreDatabase;
-  for (const tableName of ['search_index_entries', 'search_projection_generations', 'search_projection_rebuilds']) {
+  for (const tableName of [
+    'search_index_entries',
+    'search_projection_generations',
+    'search_projection_invalidations',
+    'search_projection_rebuilds',
+  ]) {
     const searchIsolation = yield* database.executor
       .execute<{
         policy_names: string[];
@@ -1065,6 +1084,7 @@ const verifyDatabase = Effect.gen(function* verifyDatabaseEffect() {
     evidenceReferences,
     searchIndexEntries,
     searchProjectionGenerations,
+    searchProjectionInvalidations,
     searchProjectionRebuilds,
     workerCheckpoints,
   ].map((table) => verifyTypedQuery(getTableName(table), () => database.executor.select().from(table).limit(0)));

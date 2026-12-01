@@ -1,7 +1,12 @@
 import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { expect, it } from 'effect-rstest';
 
-import { searchIndexEntries, searchProjectionGenerations, searchProjectionRebuilds } from '../../src/db/schema.ts';
+import {
+  searchIndexEntries,
+  searchProjectionGenerations,
+  searchProjectionRebuilds,
+  searchProjectionInvalidations,
+} from '../../src/db/schema.ts';
 
 const config = getTableConfig(searchIndexEntries);
 
@@ -12,6 +17,9 @@ it('Core Search rebuild floors are tenant/resource-scoped and cannot be deleted 
     'tenant_id',
     'source_module_key',
     'source_resource_type',
+    'writer_module_key',
+    'projection_key',
+    'slice_key',
   ]);
   expect(rebuilds.policies.map(({ for: operation, name, to }) => ({ name, operation, to }))).toEqual([
     { name: 'core_search_projection_rebuilds_tenant_select', operation: 'select', to: 'ontos_runtime' },
@@ -84,6 +92,10 @@ it('Core Search physical projection has versioned tenant-qualified lookup keys',
     'source_module_key',
     'source_resource_type',
     'source_resource_id',
+    'writer_module_key',
+    'projection_key',
+    'slice_key',
+    'generation_key',
   ]);
   const query = config.indexes.find(({ config: index }) => index.name === 'core_search_index_entries_query_idx');
   expect(query).toBeDefined();
@@ -93,6 +105,10 @@ it('Core Search physical projection has versioned tenant-qualified lookup keys',
     'source_resource_type',
     'legal_entity_id',
     'deleted',
+    'writer_module_key',
+    'projection_key',
+    'slice_key',
+    'generation_key',
   ]);
 });
 
@@ -138,5 +154,22 @@ it('Core Search projection declares complete tenant RLS and bounded document che
   expect(checks.find(({ name }) => name === 'core_search_index_entries_document_ck')?.sql ?? '').toMatch(/body_text/u);
   expect(checks.find(({ name }) => name === 'core_search_index_entries_version_ck')?.sql ?? '').toMatch(
     /projection_version/u,
+  );
+});
+
+it('Core Search known invalidations are durable append-only scoped identities', () => {
+  const invalidations = getTableConfig(searchProjectionInvalidations);
+  expect(invalidations.enableRLS).toBe(true);
+  expect(invalidations.primaryKeys[0]?.columns.map(({ name }) => name)).toEqual([
+    'tenant_id',
+    'source_module_key',
+    'source_resource_type',
+    'writer_module_key',
+    'projection_key',
+    'slice_key',
+    'change_key',
+  ]);
+  expect(invalidations.policies.every(({ for: operation }) => operation === 'select' || operation === 'insert')).toBe(
+    true,
   );
 });

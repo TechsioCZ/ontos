@@ -62,14 +62,18 @@ const insertPendingEvent = (
 const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
   const crypto = yield* SecureRandom.SecureRandom;
   // Party search generations are visible only to the Party worker login, never the shared runtime.
-  const connections = yield* loadDatabaseConnectionPair({ identity: PARTY_REGISTRY_WORKER_IDENTITY });
+  const connections = yield* loadDatabaseConnectionPair({
+    identity: PARTY_REGISTRY_WORKER_IDENTITY,
+  });
   yield* installSearchTestAuthority();
   const [tenantId, legalEntityId, eventId] = yield* Effect.all([crypto.uuidV4(), crypto.uuidV4(), crypto.uuidV4()], {
     concurrency: 'unbounded',
   });
   const admin = yield* makeTestPgClient(connections.admin.connectionString);
   const applicationName = `core-search-snapshot-${tenantId}`;
-  const runtime = yield* makeTestPgClient(connections.runtime.connectionString, { applicationName });
+  const runtime = yield* makeTestPgClient(connections.runtime.connectionString, {
+    applicationName,
+  });
   const source = makeCoreSearchWorkerSnapshot(
     makePostgresCoreSearchSnapshotBackend({
       executor: yield* makeTestDatabaseFromClient(runtime, coreRelations),
@@ -78,7 +82,9 @@ const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
   const insertEvent = (id: string) =>
     Effect.gen(function* insertDomainEvent() {
       const subjectId = yield* crypto.uuidV4();
-      const rows = yield* admin.unsafe<{ tenant_sequence_no: string }>(
+      const rows = yield* admin.unsafe<{
+        tenant_sequence_no: string;
+      }>(
         `insert into core.domain_events (domain_event_id, tenant_id, producer_module_key, event_type, subject_module_key, subject_resource_type, subject_resource_id) values ($1, $2, 'party.registry', 'party.registry.party-updated.v1', 'party.registry', 'party.registry.party', $3) returning tenant_sequence_no::text`,
         [id, tenantId, subjectId],
       );
@@ -111,6 +117,7 @@ const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
       attemptNumber: 1,
       claimId,
       compositionRevision: 'a'.repeat(64),
+      consumerModuleKey: 'party.registry',
       deliveryId,
       domainEventId: eventId,
       messageId,
@@ -131,7 +138,10 @@ const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
         const newerEventId = yield* crypto.uuidV4();
         newerVersion = yield* insertEvent(newerEventId);
         const rows = yield* snapshot.tenant(readMaxTenantVersion);
-        return { settings, version: rows[0]?.version };
+        return {
+          settings,
+          version: rows[0]?.version,
+        };
       }),
     );
     expect(result.settings).toEqual([
@@ -162,7 +172,10 @@ const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
           firstReads += 1;
           yield* Deferred.succeed(started, null);
           yield* Deferred.await(release);
-          return { eventWatermark: snapshot.eventWatermark, generation: snapshot.projectionVersion };
+          return {
+            eventWatermark: snapshot.eventWatermark,
+            generation: snapshot.projectionVersion,
+          };
         }),
       )
       .pipe(Effect.forkChild);
@@ -172,15 +185,23 @@ const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
     const secondResult = yield* readSnapshotPosition(source, context);
     yield* Deferred.succeed(release, null);
     const firstResult = yield* Fiber.join(first);
-    expect(secondResult).toEqual({ eventWatermark: latestEvent, generation: '4' });
-    expect(firstResult).toEqual({ eventWatermark: latestEvent, generation: '5' });
+    expect(secondResult).toEqual({
+      eventWatermark: latestEvent,
+      generation: '4',
+    });
+    expect(firstResult).toEqual({
+      eventWatermark: latestEvent,
+      generation: '5',
+    });
     expect(firstReads).toBe(2);
 
     // Business transactions may commit event allocation sequences out of order.
     // Both snapshots below have the same event max but must get new generations.
     const [pendingEventId, pendingSubjectId, higherEventId] = yield* Effect.all(
       [crypto.uuidV4(), crypto.uuidV4(), crypto.uuidV4()],
-      { concurrency: 'unbounded' },
+      {
+        concurrency: 'unbounded',
+      },
     );
     const lateCommitSnapshot = (pending: PgClient.PgClient) =>
       Effect.gen(function* lateCommitSnapshotEffect() {
@@ -219,7 +240,9 @@ const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
         return snapshot.projectionVersion;
       }),
     );
-    const initialVersions = yield* Effect.all([initialClaim, initialClaim], { concurrency: 2 });
+    const initialVersions = yield* Effect.all([initialClaim, initialClaim], {
+      concurrency: 2,
+    });
     expect(initialVersions.toSorted()).toEqual(['1', '2']);
     expect(initialReads).toBe(3);
   });
@@ -228,7 +251,9 @@ const workerSnapshotProgram = Effect.gen(function* workerSnapshotIntegration() {
 
 const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto);
 
-it.layer(nativeServices, { excludeTestServices: true })('worker snapshots', (suite) => {
+it.layer(nativeServices, {
+  excludeTestServices: true,
+})('worker snapshots', (suite) => {
   suite.effect(
     'worker projection uses independent generations and one repeatable snapshot across tenant and Legal Entity scopes',
     () => workerSnapshotProgram,

@@ -5,6 +5,11 @@ const promotionImmutableEvidenceReason = 'Promotion immutable publication, attri
 
 export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
   {
+    privileges: ['select', 'insert'],
+    reason: 'Append-only Search invalidation receipts fence delayed projection work',
+    table: 'core.search_projection_invalidations',
+  },
+  {
     privileges: [],
     reason: 'Only hardened trust routines may access source execution fence state',
     table: 'core.source_execution_fences',

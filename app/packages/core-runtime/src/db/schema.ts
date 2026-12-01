@@ -1214,8 +1214,16 @@ export const evidenceReferences = coreSchema.table(
 const partyRegistryWorkerSearchPolicies = (
   prefix: string,
   table: { readonly sourceModuleKey: AnyPgColumn; readonly tenantId: AnyPgColumn },
+  writerModuleKey?: AnyPgColumn,
 ) => {
-  const predicate = sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`;
+  const writer =
+    writerModuleKey === undefined
+      ? table.sourceModuleKey
+      : sql`coalesce(nullif(${writerModuleKey}, ''), ${table.sourceModuleKey})`;
+  const predicate =
+    writerModuleKey === undefined
+      ? sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`
+      : sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${writer} = ${PARTY_REGISTRY_MODULE_KEY} and ${table.sourceModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`;
   return [
     pgPolicy(`${prefix}_party_registry_worker_select`, {
       for: 'select',
@@ -1246,6 +1254,10 @@ export const searchIndexEntries = enableCoreGovernedRls(
       sourceModuleKey: text('source_module_key').notNull(),
       sourceResourceType: text('source_resource_type').notNull(),
       sourceResourceId: text('source_resource_id').notNull(),
+      writerModuleKey: text('writer_module_key').default('').notNull(),
+      projectionKey: text('projection_key').default('owner').notNull(),
+      sliceKey: text('slice_key').default('default').notNull(),
+      generationKey: text('generation_key').default('live').notNull(),
       title: text('title').notNull(),
       bodyText: text('body_text').notNull(),
       deleted: boolean('deleted').default(false).notNull(),
@@ -1264,6 +1276,10 @@ export const searchIndexEntries = enableCoreGovernedRls(
         table.sourceModuleKey,
         table.sourceResourceType,
         table.sourceResourceId,
+        table.writerModuleKey,
+        table.projectionKey,
+        table.sliceKey,
+        table.generationKey,
       ),
       index('core_search_index_entries_query_idx').on(
         table.tenantId,
@@ -1271,6 +1287,10 @@ export const searchIndexEntries = enableCoreGovernedRls(
         table.sourceResourceType,
         table.legalEntityId,
         table.deleted,
+        table.writerModuleKey,
+        table.projectionKey,
+        table.sliceKey,
+        table.generationKey,
       ),
       foreignKey({
         columns: [table.tenantId, table.legalEntityId],
@@ -1285,30 +1305,30 @@ export const searchIndexEntries = enableCoreGovernedRls(
       pgPolicy('core_search_index_entries_tenant_select', {
         for: 'select',
         to: 'ontos_runtime',
-        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) <> ${PARTY_REGISTRY_MODULE_KEY}`,
       }),
       pgPolicy('core_search_index_entries_tenant_insert', {
         for: 'insert',
         to: 'ontos_runtime',
-        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) <> ${PARTY_REGISTRY_MODULE_KEY}`,
       }),
       pgPolicy('core_search_index_entries_tenant_update', {
         for: 'update',
         to: 'ontos_runtime',
-        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
-        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) <> ${PARTY_REGISTRY_MODULE_KEY}`,
+        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) <> ${PARTY_REGISTRY_MODULE_KEY}`,
       }),
       pgPolicy('core_search_index_entries_tenant_delete', {
         for: 'delete',
         to: 'ontos_runtime',
-        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) <> ${PARTY_REGISTRY_MODULE_KEY}`,
       }),
       pgPolicy('core_search_index_entries_party_registry_request_select', {
         for: 'select',
         to: PARTY_REGISTRY_REQUEST_ROLE,
-        using: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and ${table.sourceModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`,
+        using: sql`${trustedTenantLegalEntityPredicate(table.tenantId, table.legalEntityId)} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) = ${PARTY_REGISTRY_MODULE_KEY} and ${table.sourceModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`,
       }),
-      ...partyRegistryWorkerSearchPolicies('core_search_index_entries', table),
+      ...partyRegistryWorkerSearchPolicies('core_search_index_entries', table, table.writerModuleKey),
     ],
   ),
 );
@@ -1359,6 +1379,24 @@ export const searchProjectionRebuilds = enableCoreGovernedRls(
       tenantId: tenantId(),
       sourceModuleKey: text('source_module_key').notNull(),
       sourceResourceType: text('source_resource_type').notNull(),
+      writerModuleKey: text('writer_module_key').default('').notNull(),
+      projectionKey: text('projection_key').default('owner').notNull(),
+      sliceKey: text('slice_key').default('default').notNull(),
+      activeGenerationKey: text('active_generation_key').default('live').notNull(),
+      coverageVerified: boolean('coverage_verified').default(false).notNull(),
+      latestProjectionVersion: bigint('latest_projection_version', { mode: 'bigint' })
+        .default(sql`0`)
+        .notNull(),
+      activeRevision: bigint('active_revision', { mode: 'bigint' })
+        .default(sql`0`)
+        .notNull(),
+      invalidationRevision: bigint('invalidation_revision', { mode: 'bigint' })
+        .default(sql`0`)
+        .notNull(),
+      coveredInvalidationRevision: bigint('covered_invalidation_revision', { mode: 'bigint' })
+        .default(sql`0`)
+        .notNull(),
+      stagingJson: jsonb('staging_json'),
       rebuildVersion: bigint('rebuild_version', { mode: 'bigint' }).notNull(),
       fingerprint: text('fingerprint').notNull(),
       updatedAt: updatedAt(),
@@ -1366,27 +1404,90 @@ export const searchProjectionRebuilds = enableCoreGovernedRls(
     (table) => [
       primaryKey({
         name: 'core_search_projection_rebuilds_pk',
-        columns: [table.tenantId, table.sourceModuleKey, table.sourceResourceType],
+        columns: [
+          table.tenantId,
+          table.sourceModuleKey,
+          table.sourceResourceType,
+          table.writerModuleKey,
+          table.projectionKey,
+          table.sliceKey,
+        ],
       }),
-      check('core_search_projection_rebuilds_version_ck', sql`${table.rebuildVersion} > 0`),
+      check(
+        'core_search_projection_rebuilds_version_ck',
+        sql`${table.rebuildVersion} >= 0 and ${table.activeRevision} >= 0 and ${table.invalidationRevision} >= ${table.coveredInvalidationRevision} and ${table.coveredInvalidationRevision} >= 0`,
+      ),
       check('core_search_projection_rebuilds_fingerprint_ck', sql`${table.fingerprint} ~ '^[a-f0-9]{64}$'`),
       pgPolicy('core_search_projection_rebuilds_tenant_select', {
         for: 'select',
         to: 'ontos_runtime',
-        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) <> ${PARTY_REGISTRY_MODULE_KEY}`,
       }),
       pgPolicy('core_search_projection_rebuilds_tenant_insert', {
         for: 'insert',
         to: 'ontos_runtime',
-        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) <> ${PARTY_REGISTRY_MODULE_KEY}`,
       }),
       pgPolicy('core_search_projection_rebuilds_tenant_update', {
         for: 'update',
         to: 'ontos_runtime',
-        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
-        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.sourceModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) <> ${PARTY_REGISTRY_MODULE_KEY}`,
+        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and coalesce(nullif(${table.writerModuleKey}, ''), ${table.sourceModuleKey}) <> ${PARTY_REGISTRY_MODULE_KEY}`,
       }),
-      ...partyRegistryWorkerSearchPolicies('core_search_projection_rebuilds', table),
+      ...partyRegistryWorkerSearchPolicies('core_search_projection_rebuilds', table, table.writerModuleKey),
+    ],
+  ),
+);
+
+/** Durable deduplication of known invalidations; a failed projection write cannot erase this fence. */
+export const searchProjectionInvalidations = enableCoreGovernedRls(
+  coreSchema.table(
+    'search_projection_invalidations',
+    {
+      tenantId: tenantId(),
+      sourceModuleKey: text('source_module_key').notNull(),
+      sourceResourceType: text('source_resource_type').notNull(),
+      writerModuleKey: text('writer_module_key').notNull(),
+      projectionKey: text('projection_key').notNull(),
+      sliceKey: text('slice_key').notNull(),
+      changeKey: text('change_key').notNull(),
+      revision: bigint('revision', { mode: 'bigint' }).notNull(),
+      createdAt: createdAt(),
+    },
+    (table) => [
+      primaryKey({
+        name: 'core_search_projection_invalidations_pk',
+        columns: [
+          table.tenantId,
+          table.sourceModuleKey,
+          table.sourceResourceType,
+          table.writerModuleKey,
+          table.projectionKey,
+          table.sliceKey,
+          table.changeKey,
+        ],
+      }),
+      check('core_search_projection_invalidations_revision_ck', sql`${table.revision} > 0`),
+      pgPolicy('core_search_projection_invalidations_tenant_select', {
+        for: 'select',
+        to: SHARED_RUNTIME_ROLE,
+        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.writerModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+      }),
+      pgPolicy('core_search_projection_invalidations_tenant_insert', {
+        for: 'insert',
+        to: SHARED_RUNTIME_ROLE,
+        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.writerModuleKey} <> ${PARTY_REGISTRY_MODULE_KEY}`,
+      }),
+      pgPolicy('core_search_invalidations_party_registry_worker_select', {
+        for: 'select',
+        to: PARTY_REGISTRY_WORKER_ROLE,
+        using: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.writerModuleKey} = ${PARTY_REGISTRY_MODULE_KEY} and ${table.sourceModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`,
+      }),
+      pgPolicy('core_search_invalidations_party_registry_worker_insert', {
+        for: 'insert',
+        to: PARTY_REGISTRY_WORKER_ROLE,
+        withCheck: sql`${table.tenantId} = ${SESSION_TENANT_ID} and ${table.writerModuleKey} = ${PARTY_REGISTRY_MODULE_KEY} and ${table.sourceModuleKey} = ${PARTY_REGISTRY_MODULE_KEY}`,
+      }),
     ],
   ),
 );
@@ -1473,6 +1574,7 @@ export const CORE_TABLE_INVENTORY = [
   'search_index_entries',
   'search_projection_generations',
   'search_projection_rebuilds',
+  'search_projection_invalidations',
   'worker_checkpoints',
   'source_execution_gates',
   'source_execution_gate_actions',
@@ -1501,6 +1603,7 @@ export const coreDatabaseSchema = {
   searchIndexEntries,
   searchProjectionGenerations,
   searchProjectionRebuilds,
+  searchProjectionInvalidations,
   tenantModuleStateChanges,
   tenantModuleStates,
   tenantThemeAttachments,
@@ -1537,6 +1640,7 @@ export const CORE_TABLES = [
   searchIndexEntries,
   searchProjectionGenerations,
   searchProjectionRebuilds,
+  searchProjectionInvalidations,
   workerCheckpoints,
   sourceExecutionGates,
   sourceExecutionGateActions,

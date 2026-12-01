@@ -1,0 +1,596 @@
+import { NodeCrypto } from '@effect/platform-node';
+import { Effect, Predicate, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { expect, it } from 'effect-rstest';
+
+import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { coreRelations } from '../../src/db/schema.ts';
+import type { OperationalScope } from '../../src/operations/context.ts';
+import { attestOutboxWorkerHandlerContext } from '../../src/outbox/definition.ts';
+import { makeCoreSearchIngestion } from '../../src/search/ingestion.ts';
+import { makePostgresCoreSearchProjectionStore } from '../../src/search/persistence.ts';
+import {
+  CoreSearchProjectionInvalid,
+  CoreSearchProjectionStore,
+  createCoreSearchQueryRuntime,
+  makeInMemoryCoreSearchProjectionStore,
+} from '../../src/search/projection.ts';
+import type { CoreSearchProjectionRegistration, CoreSearchTextField } from '../../src/search/projection.ts';
+import { makeTestDatabaseFromClient, testDatabaseClients } from '../support/database.ts';
+import { installSearchTestAuthority } from '../support/search-authority.ts';
+
+const projection = {
+  projectionKey: 'test.items',
+  sliceKey: 'store-one/cs',
+  writerModuleKey: 'test.discovery',
+};
+const moduleId = 'test.catalog';
+const resourceType = 'test.catalog.item';
+const generationKey = '20000000-0000-4000-8000-000000000001';
+const CoverageSchema = Schema.Struct({
+  basis: Schema.Literal('owner-current'),
+  digest: Schema.String,
+  documentCount: Schema.Number,
+});
+const registration: CoreSearchProjectionRegistration = {
+  ...projection,
+  sources: [
+    {
+      moduleId,
+      resourceType,
+    },
+  ],
+  validateCoverage: (input) =>
+    Schema.decodeUnknownEffect(CoverageSchema)(input.coverage).pipe(
+      Effect.mapError(
+        () =>
+          new CoreSearchProjectionInvalid({
+            code: 'core_search_projection_invalid',
+            reason: 'Missing test-owner evidence',
+          }),
+      ),
+      Effect.flatMap((proof) =>
+        proof.digest === input.expectedDigest && proof.documentCount === input.documentCount
+          ? Effect.void
+          : Effect.fail(
+              new CoreSearchProjectionInvalid({
+                code: 'core_search_projection_invalid',
+                reason: 'Mismatched test-owner evidence',
+              }),
+            ),
+      ),
+    ),
+  workers: [
+    {
+      producerModuleKey: moduleId,
+      topic: 'test.catalog.changed.v1',
+      workerKey: 'test.discovery.project-items',
+    },
+  ],
+};
+
+const fixture = Effect.fn('SearchGenerationsTest.fixture')(function* makeGenerationFixture() {
+  const { admin, runtime } = yield* testDatabaseClients;
+  yield* installSearchTestAuthority();
+  const tenantId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* cleanGenerationFixture() {
+      yield* admin.unsafe('delete from core.search_projection_invalidations where tenant_id = $1', [tenantId]);
+      yield* admin.unsafe('delete from core.search_index_entries where tenant_id = $1', [tenantId]);
+      yield* admin.unsafe('delete from core.search_projection_rebuilds where tenant_id = $1', [tenantId]);
+      yield* admin.unsafe('delete from core.tenants where tenant_id = $1', [tenantId]);
+    }).pipe(Effect.orDie),
+  );
+  yield* admin.unsafe(
+    "insert into core.tenants (tenant_id, slug, name, status, default_locale) values ($1, $2, 'Registered search test', 'active', 'cs')",
+    [tenantId, `registered-search-${tenantId}`],
+  );
+  const executor = yield* makeTestDatabaseFromClient(runtime, coreRelations);
+  const store = makePostgresCoreSearchProjectionStore(
+    {
+      executor,
+    },
+    [registration],
+  );
+  const context = attestOutboxWorkerHandlerContext({
+    attemptNumber: 1,
+    claimId: 'claim-1',
+    compositionRevision: 'a'.repeat(64),
+    consumerModuleKey: projection.writerModuleKey,
+    deliveryId: 'delivery-1',
+    domainEventId: 'event-1',
+    legalEntityScope: 'forbidden',
+    messageId: 'message-1',
+    producerModuleKey: moduleId,
+    tenantId,
+    tenantSequenceNo: 1n,
+    topic: 'test.catalog.changed.v1',
+    workerKey: 'test.discovery.project-items',
+  });
+  const scope: OperationalScope = {
+    ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authBindingId: '40000000-0000-4000-8000-000000000009',
+      authContextRef: 'better-auth-session:registered-search-test',
+      authMethod: 'session',
+      principalId: '40000000-0000-4000-8000-000000000008',
+      tenantId,
+    })),
+    correlationId: 'registered-search-test',
+  };
+  const unit = {
+    moduleId,
+    projection,
+    resourceType,
+    tenantId,
+  };
+  const document = (id: string, title: string) => ({
+    aliases: [
+      {
+        kind: 'resource',
+        ref: {
+          moduleId,
+          resourceId: `${id}-alias`,
+          resourceType,
+          tenantId,
+        },
+        searchableText: ['Alias token'],
+        temporalSearchableText: [
+          {
+            validFrom: '2026-01-01T00:00:00Z',
+            validTo: '2026-03-01T00:00:00Z',
+            value: 'Current alias token',
+          },
+        ],
+      },
+    ],
+    archived: false,
+    facets: [
+      {
+        key: 'test.colour',
+        values: ['blue'],
+      },
+    ],
+    metadata: [],
+    projectionVersion: '1',
+    ref: {
+      moduleId,
+      resourceId: id,
+      resourceType,
+      tenantId,
+    },
+    searchableText: ['ＦＯＯ', 'Cafe\u0301', 'ΟΣ', 'SKU-ONLY-15000'],
+    temporalFacets: [
+      {
+        key: 'test.colour',
+        validFrom: '2026-01-01T00:00:00Z',
+        validTo: '2027-01-01T00:00:00Z',
+        value: 'red',
+      },
+    ],
+    temporalSearchableText: [
+      {
+        validFrom: '2026-01-01T00:00:00Z',
+        validTo: '2026-03-01T00:00:00Z',
+        value: 'Current canonical token',
+      },
+    ],
+    title,
+  });
+  const query = {
+    ...unit,
+    effectiveAt: '2026-02-01T00:00:00Z',
+    includeArchived: false,
+    query: 'foo',
+  };
+  return {
+    admin,
+    context,
+    document,
+    executor,
+    query,
+    scope,
+    store,
+    unit,
+  };
+});
+
+it.layer(NodeCrypto.layer, {
+  excludeTestServices: true,
+})('registered Core Search production relation', (suite) => {
+  suite.effect('SQL matching/count/keyset preserve normalized, temporal, facet AND and hidden-field semantics', () =>
+    Effect.gen(function* verifySearchGenerationScenario1() {
+      const { context, document, query, scope, store, unit } = yield* fixture();
+      const memory = makeInMemoryCoreSearchProjectionStore([registration]);
+      const documents = [
+        document('item-a', 'Z private title'),
+        {
+          ...document('item-b', 'A private title'),
+          searchableText: ['Different safe text'],
+        },
+      ];
+      for (const target of [store, memory]) {
+        yield* target.rebuildGeneration(
+          {
+            ...unit,
+            expectedActiveRevision: '0',
+            expectedInvalidationRevision: '0',
+            generationKey,
+            kind: 'begin',
+            rebuildVersion: '10',
+          },
+          context,
+        );
+        const progress = yield* target.rebuildGeneration(
+          {
+            ...unit,
+            documents,
+            generationKey,
+            kind: 'stage',
+            page: 0,
+          },
+          context,
+        );
+        yield* target.rebuildGeneration(
+          {
+            ...unit,
+            coverage: {
+              basis: 'owner-current',
+              digest: progress.digest,
+              documentCount: 2,
+            },
+            expectedActiveRevision: '0',
+            expectedDigest: progress.digest,
+            expectedDocumentCount: 2,
+            expectedInvalidationRevision: '0',
+            generationKey,
+            kind: 'activate',
+          },
+          context,
+        );
+      }
+      const postgresRuntime = yield* createCoreSearchQueryRuntime.pipe(
+        Effect.provideService(CoreSearchProjectionStore, store),
+      );
+      const memoryRuntime = yield* createCoreSearchQueryRuntime.pipe(
+        Effect.provideService(CoreSearchProjectionStore, memory),
+      );
+      for (const text of ['foo', 'Café', 'ΟΣ', 'alias token', 'Current canonical token', 'private title']) {
+        const hiddenSets: readonly (readonly CoreSearchTextField[])[] = [
+          [],
+          ['title'],
+          ['title', 'searchableText'],
+          ['title', 'searchableText', 'temporalSearchableText'],
+        ];
+        for (const hidden of hiddenSets) {
+          const input = {
+            pageSize: 1,
+            query: {
+              ...query,
+              facets: [
+                {
+                  key: 'test.colour',
+                  values: ['blue', 'red'],
+                },
+              ],
+              query: text,
+            },
+          };
+          const db = yield* postgresRuntime.searchPage(input, scope, {
+            hiddenTextFields: hidden,
+          });
+          const expected = yield* memoryRuntime.searchPage(input, scope, {
+            hiddenTextFields: hidden,
+          });
+          expect(db.hits).toEqual(expected.hits);
+          expect(db.total).toBe(expected.total);
+          if (db.next !== undefined) {
+            const next = yield* postgresRuntime.searchPage(
+              {
+                ...input,
+                after: db.next,
+              },
+              scope,
+              {
+                hiddenTextFields: hidden,
+              },
+            );
+            expect(next.hits).toHaveLength(db.total - 1);
+            expect(next.hits[0]?.ref.resourceId).not.toBe(db.hits[0]?.ref.resourceId);
+          }
+        }
+      }
+      // ValidTo is exclusive in both SQL and the pre-existing runtime.
+      const expired = yield* postgresRuntime.searchPage(
+        {
+          pageSize: 2,
+          query: {
+            ...query,
+            effectiveAt: '2026-03-01T00:00:00Z',
+            query: 'Current canonical token',
+          },
+        },
+        scope,
+      );
+      expect(expired.total).toBe(0);
+    }),
+  );
+
+  suite.effect(
+    'exact lookup reaches beyond a broad 15000-row scope; failed mutations keep known invalidations across store restart',
+    () =>
+      Effect.gen(function* verifySearchGenerationScenario2() {
+        const { admin, context, document, executor, query, scope, store, unit } = yield* fixture();
+        yield* store.rebuildGeneration(
+          {
+            ...unit,
+            expectedActiveRevision: '0',
+            expectedInvalidationRevision: '0',
+            generationKey,
+            kind: 'begin',
+            rebuildVersion: '10',
+          },
+          context,
+        );
+        const progress = yield* store.rebuildGeneration(
+          {
+            ...unit,
+            documents: [document('last-match', 'ZZZ exact match')],
+            generationKey,
+            kind: 'stage',
+            page: 0,
+          },
+          context,
+        );
+        yield* store.rebuildGeneration(
+          {
+            ...unit,
+            coverage: {
+              basis: 'owner-current',
+              digest: progress.digest,
+              documentCount: 1,
+            },
+            expectedActiveRevision: '0',
+            expectedDigest: progress.digest,
+            expectedDocumentCount: 1,
+            expectedInvalidationRevision: '0',
+            generationKey,
+            kind: 'activate',
+          },
+          context,
+        );
+        // Capacity fixture only: these rows do not claim owner coverage or benchmark a rebuild.
+        // The real runtime still performs matching/count/keyset over all 15_001 authorized rows.
+        yield* admin.unsafe(
+          `insert into core.search_index_entries
+      (tenant_id, source_module_key, source_resource_type, source_resource_id, writer_module_key, projection_key, slice_key, generation_key,
+       title, body_text, facets_json, projection_version)
+      select $1, $2, $3, 'noise-' || n::text, $4, $5, $6, $7, 'AAA unrelated', 'unrelated',
+        '{"schemaVersion":"1","archived":false,"facets":[],"metadata":[],"sourceSearchableText":["unrelated"],"normalizedText":{"title":"aaa unrelated","searchableText":["unrelated"],"temporalSearchableText":[],"aliases":[]}}'::jsonb, 1
+      from generate_series(1,15000) as n`,
+          [
+            unit.tenantId,
+            moduleId,
+            resourceType,
+            projection.writerModuleKey,
+            projection.projectionKey,
+            projection.sliceKey,
+            generationKey,
+          ],
+        );
+        const runtime = yield* createCoreSearchQueryRuntime.pipe(
+          Effect.provideService(CoreSearchProjectionStore, store),
+        );
+        const exact = yield* runtime.searchPage(
+          {
+            pageSize: 1,
+            query: {
+              ...query,
+              query: 'SKU-ONLY-15000',
+            },
+          },
+          scope,
+        );
+        expect(exact.total).toBe(1);
+        expect(exact.hits[0]?.ref.resourceId).toBe('last-match');
+        const browse = yield* runtime.searchPage(
+          {
+            pageSize: 2,
+            query: {
+              ...query,
+              mode: 'browse',
+              query: '',
+            },
+          },
+          scope,
+        );
+        expect(browse.total).toBe(15_001);
+        const bad = {
+          ...document('last-match', 'x'.repeat(301)),
+          facets: [
+            {
+              key: 'test.colour',
+              values: ['blue'],
+            },
+            {
+              key: 'test.colour',
+              values: ['red'],
+            },
+          ],
+          projectionVersion: '11',
+        };
+        const failed = yield* Effect.flip(
+          store.applyChange(
+            {
+              changeKey: 'known-change-1',
+              mutation: {
+                document: bad,
+                kind: 'upsert',
+                projection,
+              },
+            },
+            context,
+          ),
+        );
+        expect(Predicate.isTagged(failed, 'CoreSearchProjectionInvalid')).toBe(true);
+        const restarted = makePostgresCoreSearchProjectionStore(
+          {
+            executor,
+          },
+          [registration],
+        );
+        const restartedRuntime = yield* createCoreSearchQueryRuntime.pipe(
+          Effect.provideService(CoreSearchProjectionStore, restarted),
+        );
+        expect(
+          Predicate.isTagged(
+            yield* Effect.flip(
+              restartedRuntime.searchPage(
+                {
+                  pageSize: 2,
+                  query,
+                },
+                scope,
+              ),
+            ),
+            'CoreSearchProjectionUnavailable',
+          ),
+        ).toBe(true);
+        const before = yield* restarted.readGeneration(unit, scope);
+        expect(before.invalidationRevision).toBe('1');
+        yield* restarted.invalidate(
+          {
+            ...unit,
+            changeKey: 'known-change-2',
+          },
+          context,
+        );
+        const late = yield* Effect.flip(
+          restarted.checkpoint(
+            {
+              ...unit,
+              coverage: {
+                basis: 'owner-current',
+                digest: progress.digest,
+                documentCount: 15_001,
+              },
+              expectedActiveRevision: before.activeRevision,
+              expectedInvalidationRevision: '1',
+            },
+            context,
+          ),
+        );
+        expect(Predicate.isTagged(late, 'CoreSearchProjectionInvalid')).toBe(true);
+        expect((yield* restarted.readGeneration(unit, scope)).coveredInvalidationRevision).toBe('0');
+      }),
+  );
+  suite.effect('registered ingestion commits the identity fence before rejecting a 301-character title', () =>
+    Effect.gen(function* verifyIngestionMalformedBodyFence() {
+      const { context, document, executor, query, scope, store, unit } = yield* fixture();
+      yield* store.rebuildGeneration(
+        {
+          ...unit,
+          expectedActiveRevision: '0',
+          expectedInvalidationRevision: '0',
+          generationKey,
+          kind: 'begin',
+          rebuildVersion: '10',
+        },
+        context,
+      );
+      const progress = yield* store.rebuildGeneration(
+        {
+          ...unit,
+          documents: [document('item-1', 'Covered old document')],
+          generationKey,
+          kind: 'stage',
+          page: 0,
+        },
+        context,
+      );
+      yield* store.rebuildGeneration(
+        {
+          ...unit,
+          coverage: {
+            basis: 'owner-current',
+            digest: progress.digest,
+            documentCount: 1,
+          },
+          expectedActiveRevision: '0',
+          expectedDigest: progress.digest,
+          expectedDocumentCount: 1,
+          expectedInvalidationRevision: '0',
+          generationKey,
+          kind: 'activate',
+        },
+        context,
+      );
+      const runtime = yield* createCoreSearchQueryRuntime.pipe(Effect.provideService(CoreSearchProjectionStore, store));
+      expect(
+        (yield* runtime.searchPage(
+          {
+            pageSize: 1,
+            query,
+          },
+          scope,
+        )).total,
+      ).toBe(1);
+      const ingestion = makeCoreSearchIngestion(store, [
+        {
+          consumerModuleKey: projection.writerModuleKey,
+          producerModuleKey: moduleId,
+          topic: 'test.catalog.changed.v1',
+          workerKey: 'test.discovery.project-items',
+        },
+      ]);
+      const failure = yield* Effect.flip(
+        ingestion.ingest(
+          {
+            consumerModuleKey: projection.writerModuleKey,
+            mutation: {
+              document: {
+                ...document('item-1', 'x'.repeat(301)),
+                projectionVersion: '11',
+              },
+              kind: 'upsert',
+              projection,
+            },
+            producerModuleKey: moduleId,
+            projectionVersion: '11',
+            tenantId: unit.tenantId,
+            topic: 'test.catalog.changed.v1',
+            workerKey: 'test.discovery.project-items',
+          },
+          context,
+        ),
+      );
+      expect(Predicate.isTagged(failure, 'CoreSearchProjectionInvalid')).toBe(true);
+      const restarted = makePostgresCoreSearchProjectionStore(
+        {
+          executor,
+        },
+        [registration],
+      );
+      const state = yield* restarted.readGeneration(unit, scope);
+      expect(state.invalidationRevision).toBe('1');
+      expect(state.coveredInvalidationRevision).toBe('0');
+      expect(state.latestProjectionVersion).toBe('10');
+      const restartedRuntime = yield* createCoreSearchQueryRuntime.pipe(
+        Effect.provideService(CoreSearchProjectionStore, restarted),
+      );
+      expect(
+        Predicate.isTagged(
+          yield* Effect.flip(
+            restartedRuntime.searchPage(
+              {
+                pageSize: 1,
+                query,
+              },
+              scope,
+            ),
+          ),
+          'CoreSearchProjectionUnavailable',
+        ),
+      ).toBe(true);
+    }),
+  );
+});

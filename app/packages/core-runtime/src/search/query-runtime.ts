@@ -6,6 +6,7 @@ import type { CoreSearchAuthorization } from './visibility.ts';
 
 import type {
   CoreSearchProjectionHit,
+  CoreSearchPage,
   CoreSearchProjectionInvalid,
   CoreSearchProjectionUnavailable,
 } from './projection.ts';
@@ -25,6 +26,15 @@ export interface CoreSearchQueryRuntimeService {
     authorization?: CoreSearchAuthorization,
   ) => Effect.Effect<
     readonly CoreSearchProjectionHit[],
+    CoreSearchProjectionInvalid | InstanceType<typeof CoreSearchProjectionUnavailable>
+  >;
+  /** Full authorized matching/count relation, bounded output and generation-bound keyset continuation. */
+  readonly searchPage: (
+    input: UnparsedCoreSearchInput,
+    scope: OperationalScope,
+    authorization?: CoreSearchAuthorization,
+  ) => Effect.Effect<
+    CoreSearchPage,
     CoreSearchProjectionInvalid | InstanceType<typeof CoreSearchProjectionUnavailable>
   >;
 }

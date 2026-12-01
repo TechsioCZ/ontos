@@ -585,8 +585,13 @@ export {
 } from './reads/errors.ts';
 export type { ReadCoreError } from './reads/errors.ts';
 export {
+  CoreSearchApplyChangeSchema,
+  CoreSearchCheckpointSchema,
   CoreSearchFacetSchema,
+  CoreSearchGenerationCommandSchema,
+  CoreSearchGenerationProgressSchema,
   CoreSearchMetadataFieldSchema,
+  CoreSearchPageRequestSchema,
   CoreSearchProjectionDocumentSchema,
   CoreSearchProjectionHitSchema,
   CoreSearchProjectionInvalid,
@@ -594,6 +599,7 @@ export {
   CoreSearchProjectionReplacementSchema,
   CoreSearchProjectionStore,
   CoreSearchProjectionUnavailable,
+  CoreSearchProjectionUnitSchema,
   CoreSearchQueryRuntime,
   CoreSearchQuerySchema,
   CoreSearchResourceRefSchema,
@@ -605,11 +611,20 @@ export {
 } from './search/projection.ts';
 export type {
   CoreSearchAuthorization,
+  CoreSearchCheckpoint,
+  CoreSearchCoverageValidation,
   CoreSearchFacet,
+  CoreSearchGenerationCommand,
+  CoreSearchGenerationProgress,
+  CoreSearchGenerationState,
   CoreSearchMetadataField,
+  CoreSearchPage,
+  CoreSearchPageRequest,
   CoreSearchProjectionDocument,
   CoreSearchProjectionHit,
   CoreSearchProjectionStoreService,
+  CoreSearchProjectionRegistration,
+  CoreSearchProjectionUnit,
   CoreSearchQuery,
   CoreSearchQueryRuntimeService,
   CoreSearchResourceRef,

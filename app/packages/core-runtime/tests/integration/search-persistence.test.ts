@@ -548,14 +548,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('search persistence', 
         assignedId,
         sameAssigneeOtherRecordId,
       ]);
-      // The unrestricted path still reports its existing candidate-bound failure; this is the
-      // negative control proving the restricted path did not first scan other people's rows.
-      expect(
-        Predicate.isTagged(
-          yield* Effect.flip(search.search(visibilityQuery, scope, { listAccess: unrestricted })),
-          'CoreSearchProjectionUnavailable',
-        ),
-      ).toBe(true);
+      // No prematching candidate cap: the complete authorized relation remains searchable.
+      const unrestrictedHits = yield* search.search(visibilityQuery, scope, { listAccess: unrestricted });
+      expect(unrestrictedHits.length).toBeGreaterThan(10_000);
 
       // A denied personal name is not matchable, not countable and not visible in result metadata.
       const scopedToHiddenName = recordsOf(hiddenNameId);
