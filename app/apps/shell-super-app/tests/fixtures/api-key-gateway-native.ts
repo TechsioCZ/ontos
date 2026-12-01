@@ -143,6 +143,42 @@ export const ShellNativeStartupStageSchema = Schema.Literals([
   'defect',
 ]);
 export const ShellNativeStartupEventSchema = Schema.Struct({ stage: ShellNativeStartupStageSchema });
+const customerPageSpanCount = Schema.Int.check(Schema.isBetween({ maximum: 100_000, minimum: 0 }));
+const customerPageSpanMillis = Schema.Number.check(Schema.isBetween({ maximum: 3_600_000, minimum: 0 }));
+export const ShellNativeCustomerPageSpanMetricSchema = Schema.Struct({
+  failure: customerPageSpanCount,
+  interrupted: customerPageSpanCount,
+  maxMillis: customerPageSpanMillis,
+  started: customerPageSpanCount,
+  success: customerPageSpanCount,
+  totalMillis: customerPageSpanMillis,
+});
+export const ShellNativeCustomerPageSpanNameSchema = Schema.Literals([
+  'SymmyReadProjection.customers',
+  'SymmyReadProjection.customerParty',
+  'SymmyReadProjection.acquire',
+  'SymmyRouteScope.acquire',
+  'GatewayIssuer.issue',
+  'ModuleApi.dispatchRequest',
+]);
+export const ShellNativeCustomerPageSpansEventSchema = Schema.TaggedStruct('customer-page-spans', {
+  capture: Schema.Literal('shell-process-descendants'),
+  durationKind: Schema.Literal('inclusive'),
+  metrics: Schema.Struct({
+    'GatewayIssuer.issue': ShellNativeCustomerPageSpanMetricSchema,
+    'ModuleApi.dispatchRequest': ShellNativeCustomerPageSpanMetricSchema,
+    'SymmyReadProjection.acquire': ShellNativeCustomerPageSpanMetricSchema,
+    'SymmyReadProjection.customerParty': ShellNativeCustomerPageSpanMetricSchema,
+    'SymmyReadProjection.customers': ShellNativeCustomerPageSpanMetricSchema,
+    'SymmyRouteScope.acquire': ShellNativeCustomerPageSpanMetricSchema,
+  }),
+  outcome: Schema.Literals(['success', 'failure', 'interrupted']),
+  ownerInternalsCaptured: Schema.Literal(false),
+});
+const shellNativeStderrEventSchema = Schema.Union([
+  ShellNativeStartupEventSchema,
+  ShellNativeCustomerPageSpansEventSchema,
+]);
 export const ShellNativeIssueCommandSchema = Schema.TaggedStruct('issue', {
   issuerPrincipalId: Schema.optionalKey(PrincipalIdSchema),
   principalId: PrincipalIdSchema,
@@ -886,14 +922,17 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
         Stream.decodeText(),
         Stream.splitLines,
         Stream.runForEach((line) =>
-          Schema.decodeUnknownEffect(Schema.fromJsonString(ShellNativeStartupEventSchema), {
+          Schema.decodeUnknownEffect(Schema.fromJsonString(shellNativeStderrEventSchema), {
             onExcessProperty: 'error',
-          })(line.slice(0, 2048)).pipe(
-            Effect.flatMap(({ stage }) =>
-              Ref.set(latestStage, stage).pipe(
-                Effect.andThen(Effect.logInfo('Shell native fixture startup', { stage })),
-              ),
-            ),
+          })(line.length <= 4096 ? line : '').pipe(
+            Effect.flatMap((event) => {
+              if (Schema.is(ShellNativeCustomerPageSpansEventSchema)(event)) {
+                return Effect.logInfo('Shell native customer page spans', event);
+              }
+              return Ref.set(latestStage, event.stage).pipe(
+                Effect.andThen(Effect.logInfo('Shell native fixture startup', { stage: event.stage })),
+              );
+            }),
             Effect.catch(() => {
               const classification = [
                 'ERR_MODULE_NOT_FOUND',

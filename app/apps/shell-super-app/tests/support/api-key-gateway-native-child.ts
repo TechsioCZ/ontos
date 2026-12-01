@@ -31,18 +31,23 @@ import { NodeHttpServer, NodeRuntime, NodeServices, NodeCrypto, NodeSocket } fro
 import {
   Config,
   ConfigProvider,
+  Clock,
   Context,
   FileSystem,
   Path,
   Duration,
   Effect,
+  Exit,
   Layer,
   Logger,
+  Match,
   Option,
   Redacted,
   Ref,
+  Result,
   Schema,
   Stream,
+  Tracer,
 } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Socket } from 'effect/socket';
@@ -80,6 +85,8 @@ import {
   observeShellNativeRequestDispatch,
   describeShellNativeIssuerFailure,
   ShellNativeStartupEventSchema,
+  ShellNativeCustomerPageSpanNameSchema,
+  ShellNativeCustomerPageSpansEventSchema,
   ShellNativeSetupKeyIssueCommandSchema,
   ShellNativeSetupKeyBoundCommandSchema,
   ShellNativeTenantSetupGatewayCommandSchema,
@@ -93,6 +100,7 @@ import type {
   ShellNativeRequestDiagnosticSchema,
   ShellNativeReleaseDiagnosticSchema,
   ShellNativeStartupStageSchema,
+  ShellNativeCustomerPageSpanMetricSchema,
 } from '../fixtures/api-key-gateway-native.ts';
 import { nativeShellAccessGateLive } from './native-shell-access-gate.ts';
 
@@ -111,6 +119,130 @@ const startupStage = (stage: typeof ShellNativeStartupStageSchema.Type) =>
     Effect.flatMap((line) => Effect.sync(() => process.stderr.write(`${line}\n`))),
     Effect.asVoid,
   );
+
+const makeCustomerPageSpanMetric = () =>
+  ({
+    failure: 0,
+    interrupted: 0,
+    maxMillis: 0,
+    started: 0,
+    success: 0,
+    totalMillis: 0,
+  }) satisfies typeof ShellNativeCustomerPageSpanMetricSchema.Type;
+const makeCustomerPageSpanObservation = () => ({
+  closed: false,
+  metrics: {
+    'GatewayIssuer.issue': makeCustomerPageSpanMetric(),
+    'ModuleApi.dispatchRequest': makeCustomerPageSpanMetric(),
+    'SymmyReadProjection.acquire': makeCustomerPageSpanMetric(),
+    'SymmyReadProjection.customerParty': makeCustomerPageSpanMetric(),
+    'SymmyReadProjection.customers': makeCustomerPageSpanMetric(),
+    'SymmyRouteScope.acquire': makeCustomerPageSpanMetric(),
+  },
+});
+type CustomerPageSpanObservation = ReturnType<typeof makeCustomerPageSpanObservation>;
+
+// Weak keys do not retain spans; concurrent pages never share an observation.
+const parentCustomerPageObservation = (
+  observations: WeakMap<Tracer.AnySpan, CustomerPageSpanObservation>,
+  parent: Option.Option<Tracer.AnySpan>,
+) => {
+  let ancestor = parent;
+  while (Option.isSome(ancestor)) {
+    const observation = observations.get(ancestor.value);
+    if (observation !== undefined) {
+      return Option.some(observation);
+    }
+    ancestor = Match.value(ancestor.value).pipe(
+      Match.tagsExhaustive({ ExternalSpan: () => Option.none<Tracer.AnySpan>(), Span: (span) => span.parent }),
+    );
+  }
+  return Option.none<CustomerPageSpanObservation>();
+};
+
+const customerPageMetric = (
+  observation: CustomerPageSpanObservation,
+  name: typeof ShellNativeCustomerPageSpanNameSchema.Type,
+) =>
+  Match.value(name).pipe(
+    Match.when('GatewayIssuer.issue', () => observation.metrics['GatewayIssuer.issue']),
+    Match.when('ModuleApi.dispatchRequest', () => observation.metrics['ModuleApi.dispatchRequest']),
+    Match.when('SymmyReadProjection.acquire', () => observation.metrics['SymmyReadProjection.acquire']),
+    Match.when('SymmyReadProjection.customerParty', () => observation.metrics['SymmyReadProjection.customerParty']),
+    Match.when('SymmyReadProjection.customers', () => observation.metrics['SymmyReadProjection.customers']),
+    Match.when('SymmyRouteScope.acquire', () => observation.metrics['SymmyRouteScope.acquire']),
+    Match.exhaustive,
+  );
+
+const recordCustomerPageSpanOutcome = (
+  metric: ReturnType<typeof makeCustomerPageSpanMetric>,
+  exit: Exit.Exit<unknown, unknown>,
+): typeof ShellNativeCustomerPageSpansEventSchema.Type.outcome => {
+  if (Exit.isSuccess(exit)) {
+    metric.success += 1;
+    return 'success';
+  }
+  if (Exit.hasInterrupts(exit)) {
+    metric.interrupted += 1;
+    return 'interrupted';
+  }
+  metric.failure += 1;
+  return 'failure';
+};
+
+const makeCustomerPageSpanTracer = (clock: Clock.Clock) => {
+  const observations = new WeakMap<Tracer.AnySpan, CustomerPageSpanObservation>();
+  return Tracer.make({
+    span(options) {
+      if (!Schema.is(ShellNativeCustomerPageSpanNameSchema)(options.name)) {
+        return new Tracer.NativeSpan(options);
+      }
+      const parent = parentCustomerPageObservation(observations, options.parent);
+      const pageRoot = options.name === 'SymmyReadProjection.customers' && Option.isNone(parent);
+      const observation = pageRoot ? Option.some(makeCustomerPageSpanObservation()) : parent;
+      if (Option.isNone(observation) || observation.value.closed) {
+        return new Tracer.NativeSpan(options);
+      }
+      const page = observation.value;
+      const metric = customerPageMetric(page, options.name);
+      const span = new Tracer.NativeSpan(options);
+      observations.set(span, page);
+      const started = clock.monotonicTimeNanosUnsafe();
+      metric.started += 1;
+      const end = span.end.bind(span);
+      span.end = (endTime, exit) => {
+        if (Match.value(span.status).pipe(Match.tagsExhaustive({ Ended: () => true, Started: () => false }))) {
+          return;
+        }
+        end(endTime, exit);
+        if (page.closed) {
+          return;
+        }
+        const elapsedMillis = Number(clock.monotonicTimeNanosUnsafe() - started) / 1e6;
+        const outcome = recordCustomerPageSpanOutcome(metric, exit);
+        metric.totalMillis += elapsedMillis;
+        metric.maxMillis = Math.max(metric.maxMillis, elapsedMillis);
+        if (pageRoot) {
+          page.closed = true;
+          // Inclusive spans overlap; only descendants in this Shell process are observed, not owner internals.
+          const event = {
+            _tag: 'customer-page-spans',
+            capture: 'shell-process-descendants',
+            durationKind: 'inclusive',
+            metrics: page.metrics,
+            outcome,
+            ownerInternalsCaptured: false,
+          } satisfies typeof ShellNativeCustomerPageSpansEventSchema.Type;
+          const encoded = Schema.encodeResult(Schema.fromJsonString(ShellNativeCustomerPageSpansEventSchema))(event);
+          if (Result.isSuccess(encoded)) {
+            process.stderr.write(`${encoded.success}\n`);
+          }
+        }
+      };
+      return span;
+    },
+  });
+};
 
 const appendIssuerOutcome = (
   outcomes: Ref.Ref<readonly (typeof ShellNativeIssuerDiagnosticSchema.Type)[]>,
@@ -309,6 +441,7 @@ const serve = Effect.scoped(
     );
     const [productionAuthentication, productionIssuer, ...productionArguments] = shellProductionRuntimeArguments;
     const observedProductionIssuer = observeProductionIssuer(issuerOutcomes).pipe(Layer.provide(productionIssuer));
+    const customerPageSpanTracer = makeCustomerPageSpanTracer(yield* Clock.Clock);
     const runtime = productionGate
       ? makeShellAuthenticationApiRuntime(productionAuthentication, observedProductionIssuer, ...productionArguments)
       : makeShellAuthenticationApiRuntime(
@@ -334,6 +467,7 @@ const serve = Effect.scoped(
                 ),
               ),
             ),
+            Layer.provideMerge(Layer.succeed(Tracer.Tracer, customerPageSpanTracer)),
           ),
         }
       : runtime;
