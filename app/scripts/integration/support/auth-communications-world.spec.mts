@@ -194,9 +194,14 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
       (bindingRef) => privacy.withdraw(callAs('privacy'), { bindingRef, evidenceRef: 'fictional-dsr-case' }),
       { discard: true },
     );
+  /** The status the eligibility Read fails with while set: Privacy unavailable (503) or refusing its caller (403). */
+  const privacyOutage = { current: Option.none<number>() };
   // Communications' PRODUCTION Privacy gate asks Privacy's eligibility Read body as the verified calling module `communications`
   const privacyOwner: PrivacyOwnerTransport = (question) => {
     privacyAsked.push(question.request);
+    if (Option.isSome(privacyOutage.current)) {
+      return Effect.fail({ status: privacyOutage.current.value });
+    }
     return Option.match(reconfigured.current, {
       onNone: () => Deferred.await(privacySeam),
       onSome: Effect.succeed,
@@ -411,6 +416,7 @@ export const authWorld = Effect.fn('AuthCommunicationsWorld.make')(function* mak
     privacy,
     privacyAsked,
     privacyBindings,
+    privacyOutage,
     /** The eligibility questions Privacy was asked (decision and last stoppable handoff), as Communications built them. */
     get privacyQueries() {
       return privacyAsked.filter((request) => Predicate.hasProperty(request, 'bindingRef'));

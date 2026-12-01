@@ -1043,9 +1043,10 @@ that adds `email_route` before the new API starts.
 prove `privacy.core.pre-verification-subject-source` for the Portal Auth relay's integration principal,
 and `privacy.core.communications-pre-verification-check` for that principal, for the handoff relay's and
 for the system principal Communications enrolled (its enrollment's `pending` list must be empty: one run
-while `privacy.core` was inactive lacks the key). A Privacy question that fails at intake is not
-retried: the message is stored as suppressed and Auth erases its link or code, so repairing the key
-later sends nothing.
+while `privacy.core` was inactive lacks the key). While the Privacy question fails at intake nothing is
+decided or erased and Auth's relay asks again: repairing the key before the issuance expires sends the
+message. After the expiry the link or code is gone, so an unrepaired key still loses every message of
+that time.
 
 **Turning Communications on.** Confirm that Communications, Privacy and the relay's four bases and
 credential are configured for the flows you mean to send. Set `COMMUNICATIONS` on the worker host,

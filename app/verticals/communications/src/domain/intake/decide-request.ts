@@ -164,6 +164,11 @@ interface AskedRecipient {
 /**
  * Ask Privacy about ONE recipient's declared scope. A scope that no producer declared, or one for a purpose the approved
  * type does not name, is never sent to Privacy as if it were the type's: it is an unresolved Privacy context.
+ *
+ * A question that FAILED (the owner unavailable or silent past its deadline, or the caller refused for want of authority)
+ * is no answer: nothing is decided or stored and the source asks again until its request expires, as for a source owner
+ * that cannot be asked, so a brief outage or a missing binding never loses a message (D22, review G1). Whatever Privacy
+ * answers, and a context that names no question, is decided.
  */
 const askPrivacy = Effect.fn('Communications.assessPrivacyForRecipient')(function* assessOne(
   input: IntakeInput,
@@ -201,6 +206,9 @@ const askPrivacy = Effect.fn('Communications.assessPrivacyForRecipient')(functio
         typeId: type.typeId,
       }),
   });
+  if (PrivacyAssessment.$is('Unavailable')(privacy) && privacy.reason !== 'CONTEXT_AMBIGUOUS') {
+    return yield* unavailable('The Privacy owner could not be asked now');
+  }
   return { evaluated, privacy, scope } satisfies AskedRecipient;
 });
 
@@ -351,8 +359,8 @@ const eligibleCandidatesOf = (candidates: readonly MessageIntentCandidate[]) =>
 
 /**
  * Decide one request. Fails only with `CommunicationDecisionUnavailable` (a fact that cannot be established now, or a
- * store failure surfaced as the same retryable fact); an unreachable recipient or Privacy owner is NOT such a failure
- * but a recorded, reasoned stop of the one concrete message it concerns.
+ * store failure surfaced as the same retryable fact, a source owner or a Privacy question that failed among them); an
+ * unreachable recipient owner is NOT such a failure but a recorded, reasoned stop of the one concrete message it concerns.
  */
 export const decideRequest = Effect.fn('Communications.decideRequest')(function* decideRequestOf(
   request: CommunicationRequest,

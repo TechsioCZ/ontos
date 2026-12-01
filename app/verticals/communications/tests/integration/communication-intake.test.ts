@@ -17,7 +17,12 @@ import {
   FIXTURE_APPROVER_ROLE,
 } from '../unit/support/catalog-fixtures.ts';
 import { binding, unavailable, unusable, usable } from '../unit/support/recipient-fixtures.ts';
-import { privacyIndeterminate, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
+import {
+  privacyAllowed,
+  privacyIndeterminate,
+  privacyNotAllowed,
+  privacyUnavailable,
+} from '../unit/support/privacy-fixtures.ts';
 import { communicationRequest, originalRecipient } from '../support/intake-fixtures.ts';
 import { intakeRunnerOver } from '../support/intake-runner.ts';
 import { baseIdentity, seedLanguages } from '../support/language-fixtures.ts';
@@ -320,6 +325,25 @@ describe('Communication Request intake: one stored decision per source identity 
       );
       expect(revised.replayed).toBe(false);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+
+  it.live(
+    '[D22 G1] a Privacy question that fails decides NOTHING (retryable, nothing stored); once Privacy answers, the same request is decided normally',
+    () =>
+      Effect.gen(function* failedPrivacy() {
+        const t = yield* setup();
+        for (const reason of ['OWNER_UNAVAILABLE', 'AUTHORIZATION_DENIED'] as const) {
+          t.privacy.answers.set('customer-1', privacyUnavailable(reason));
+          const failure = yield* Effect.flip(t.runner.submit(t.tenantId, requestFor(t.tenantId)));
+          expect(failure).toMatchObject({ code: 'communication_decision_unavailable' });
+          expect(yield* t.read((tx) => tx.select().from(communicationRequests))).toEqual([]);
+          expect(yield* t.read((tx) => tx.select().from(messageIntents))).toEqual([]);
+        }
+        t.privacy.answers.set('customer-1', privacyAllowed);
+        const recovered = decided(yield* t.runner.submit(t.tenantId, requestFor(t.tenantId)));
+        expect(recovered.replayed).toBe(false);
+        expect(recovered.decision).toMatchObject({ intents: [{ status: 'PENDING_HANDOFF' }], kind: 'MESSAGE_INTENTS' });
+      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 
   it.live(

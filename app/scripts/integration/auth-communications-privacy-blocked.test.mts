@@ -4,6 +4,7 @@ import {
   EnrollmentActionInvocationIdSchema,
   EnrollmentAttemptIdSchema,
   EnrollmentTenantIdSchema,
+  PortalAuthIssuanceRefSchema,
 } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import type { PortalAuthEmailFlow } from '@app/commerce-customer-context/testing/portal-auth-communications';
 import { Effect, Option, Predicate, Redacted, Schema } from 'effect';
@@ -176,6 +177,40 @@ describe('#1406 D.8 positive end-to-end against the REAL Privacy owner contract 
       expect(asked.filter((request) => Predicate.hasProperty(request, 'bindingRef')).length).toBeGreaterThanOrEqual(2);
       expectNothingSecretAskedOf(asked, [realm.email, realm.issued[0] ?? '']);
     }).pipe(Effect.scoped, Effect.provide(services)),
+  );
+
+  it.live.each([
+    ['is unavailable', 503],
+    ['refuses its caller for want of a workload binding', 403],
+  ] as const)(
+    'a Privacy owner that %s at intake costs no message: nothing is stored or erased, and the same request is sent once Privacy answers (D22 G1)',
+    ([_case, status]) =>
+      Effect.gen(function* failedAtIntake() {
+        const { world } = yield* realPrivacyWorld(true);
+        const realm = yield* makePostgresRealm(world, 'reset');
+        yield* signUp(realm);
+        yield* world.relay;
+        const decidedBefore = world.submissions.length;
+        const intentsBefore = (yield* world.intentRows).length;
+
+        world.privacyOutage.current = Option.some(status);
+        yield* requestReset(realm);
+        yield* world.relay;
+        // nothing is decided or stored by Communications, and Auth still owes the request and keeps its link
+        expect(world.submissions).toHaveLength(decidedBefore);
+        expect(yield* world.intentRows).toHaveLength(intentsBefore);
+        const owed = (yield* world.outboxRows).filter(({ state }) => state === 'PENDING');
+        expect(owed.map(({ lastFailure }) => lastFailure)).toEqual(['INTAKE_UNAVAILABLE']);
+        const issuanceRef = PortalAuthIssuanceRefSchema.make(owed[0]?.issuanceRef ?? '');
+        expect(yield* world.handoff.currentness(issuanceRef)).toBe('CURRENT');
+
+        world.privacyOutage.current = Option.none();
+        yield* world.relay;
+        expect((yield* handoffOf(world, yield* onlyIntentOf(world, RESET))).kind).toBe('HANDED_OFF');
+        // the original link goes out: its protected value was never erased and nothing was reissued
+        expect(realm.issued.reset).toHaveLength(1);
+        expect(textOf(world.mailbox.find(({ flow }) => flow === RESET))).toContain(realm.issued.reset[0] ?? 'no-token');
+      }).pipe(Effect.scoped, Effect.provide(services)),
   );
 
   it.live(
