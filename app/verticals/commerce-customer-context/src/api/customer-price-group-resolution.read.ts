@@ -44,6 +44,7 @@ import {
 } from '../persistence/price-group-persistence.ts';
 import type { PriceGroupRoutineInvoker } from '../persistence/price-group-persistence.ts';
 import {
+  COUNTERPARTY_PRICE_PERMISSION,
   isRelayedShopCustomer,
   purchasingContextRightsForTransaction,
 } from '../services/storefront-purchasing-context.service.ts';
@@ -180,14 +181,16 @@ const ownProfileIds = (rights: PurchasingContextRightsServices, kind: 'COUNTERPA
         .pipe(
           Effect.map((subjects): readonly string[] =>
             subjects._tag === 'COUNTERPARTY_SUBJECTS_AVAILABLE'
-              ? subjects.counterparties.map(({ profileRef }) => profileRef.resourceId)
+              ? subjects.counterparties.flatMap(({ permissions, profileRef }) =>
+                  permissions.includes(COUNTERPARTY_PRICE_PERMISSION) ? [profileRef.resourceId] : [],
+                )
               : [],
           ),
         );
 
 /**
  * The Read asks no Permission of a delegated requester, so a shop customer relayed by Pricing (ADR-0034) is answered
- * about their own profile alone.
+ * about their own profile alone, and about a company only with the Permission a direct caller of this Read needs.
  */
 const requireOwnProfile = (
   { profile }: CustomerPriceGroupResolutionRequest,

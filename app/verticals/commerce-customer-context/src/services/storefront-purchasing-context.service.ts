@@ -38,7 +38,7 @@ import type {
 } from './pricing-purchase-context-owner-authority.ts';
 
 /** The Counterparty Permission a representative needs to see what the company is charged. */
-const COUNTERPARTY_PRICE_PERMISSION = 'counterparty.profile.read';
+export const COUNTERPARTY_PRICE_PERMISSION = 'counterparty.profile.read';
 
 const instantOf = (epochMillis: number): string => DateTime.formatIso(DateTime.makeUnsafe(epochMillis));
 

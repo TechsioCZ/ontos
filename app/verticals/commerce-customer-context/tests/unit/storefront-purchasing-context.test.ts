@@ -6,6 +6,7 @@ import { TestClock } from 'effect/testing';
 import { Base64 } from 'effect/encoding';
 import { describe, expect, it } from 'effect-rstest';
 
+import { CustomerPriceGroupResolutionRequestSchema } from '../../shared/apis/customer-price-group-resolution.ts';
 import { CommerceCustomerProfileTargetSchema } from '../../shared/domain/price-group-contracts.ts';
 import { resolveCustomerPriceGroup } from '../../src/api/customer-price-group-resolution.read.ts';
 import { PortalAccessSubjectsResponseSchema } from '../../shared/apis/portal-access-subjects.ts';
@@ -225,6 +226,60 @@ describe('storefront purchasing context (ADR-0035)', () => {
             ),
         },
       ).pipe(Effect.flip);
+      expect(failure).toMatchObject({ code: 'read_handler_not_found' });
+      expect(asked).toEqual([]);
+    }),
+  );
+
+  it.effect("answers a relayed representative about a company's Price Group only with its profile Permission", () =>
+    Effect.gen(function* companyNeedsPermission() {
+      const counterpartyRef = {
+        moduleId: 'party.registry',
+        resourceId: legalEntityId,
+        resourceType: 'party.registry.counterparty',
+        tenantId,
+      };
+      const profileRef = {
+        moduleId: 'commerce.customer-context',
+        resourceId: marketId,
+        resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
+        tenantId,
+      };
+      const profile = yield* Schema.decodeUnknownEffect(CommerceCustomerProfileTargetSchema)({
+        ...profileRef,
+        kind: 'COUNTERPARTY',
+      });
+      const subjects = yield* Schema.decodeUnknownEffect(PortalCounterpartySubjectsResponseSchema)({
+        _tag: 'COUNTERPARTY_SUBJECTS_AVAILABLE',
+        counterparties: [{ counterpartyRef, permissions: ['counterparty.history.read_own'], profileRef }],
+      });
+      const asked: string[] = [];
+      const unasked = Effect.sync(() => asked.push('asked')).pipe(Effect.andThen(Effect.die('not reached')));
+      const operationAt = yield* DateTime.now;
+      const input = yield* Schema.decodeUnknownEffect(CustomerPriceGroupResolutionRequestSchema)({
+        authorizationSubject: { counterpartyRef, kind: 'COUNTERPARTY' },
+        effectiveAt: '2026-12-01T10:00:00.000Z',
+        profile,
+      });
+      const failure = yield* resolveCustomerPriceGroup(input, tenantId, {
+        catalog: { resolveCurrent: () => unasked },
+        transaction: (body) =>
+          body(
+            {
+              now: unasked,
+              profileValidation: { inspect: () => unasked },
+              relayedCustomerRights: { ...rights(), counterparty: { readSubjects: () => Effect.succeed(subjects) } },
+              store: {
+                assign: () => unasked,
+                list: () => unasked,
+                migrate: () => unasked,
+                remove: () => unasked,
+                resolve: () => unasked,
+              },
+            },
+            { operationAt, sequence: 1 },
+          ),
+      }).pipe(Effect.flip);
       expect(failure).toMatchObject({ code: 'read_handler_not_found' });
       expect(asked).toEqual([]);
     }),
