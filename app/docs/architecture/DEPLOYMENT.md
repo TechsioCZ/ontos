@@ -456,7 +456,7 @@ Use expand/deploy/contract. During a rolling overlap, both previous and candidat
 
 ### Commerce applications
 
-Follow [Commerce Application Boundaries](./COMMERCE_APPLICATIONS.md). Storefront Applications and their local BFF/proxies deploy independently from OntOS. Promotion must verify each tenant-bound Storefront Client, the separate Portal Account realm, native Commerce Storefront API contracts, and any declared Medusa compatibility subset. Commerce Operations deploys as a purpose-built staff consumer of public module contracts, not as Shell/Core business behavior.
+Follow [Commerce Application Boundaries](./COMMERCE_APPLICATIONS.md). Storefront Applications and their local BFF/proxies deploy independently from OntOS. Promotion must verify each tenant-bound Storefront Client, the separate Portal Account realm, and the native Commerce Storefront API contracts. Commerce Operations deploys as a purpose-built staff consumer of public module contracts, not as Shell/Core business behavior.
 
 ### Module Federation and CSS
 
@@ -849,7 +849,7 @@ Provider readiness alone is insufficient. The post-deploy release gate exercises
 - isolation of staff and Commerce Portal BetterAuth cookies/sessions;
 - one Storefront Client plus anonymous, B2C, and B2B customer-context checks when Commerce is affected;
 - contract/build-skew rejection and, once supported, explicit implementation-selection rejection;
-- native Commerce Storefront API and declared Medusa compatibility-route checks when present;
+- native Commerce Storefront API checks when present;
 - basic responsive layout/CSS geometry;
 - absence of unexpected browser errors and HTTP 5xx responses.
 

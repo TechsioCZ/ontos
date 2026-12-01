@@ -8,7 +8,8 @@ Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
 [roadmap #253, step 24](https://github.com/TechsioCZ/ontos/issues/253#issuecomment-5661414584):
 the user directed implementation of this design. Acceptance does not settle the
 [open domain decisions](#open-domain-decisions).
-Refines [ADR-0017](0017-commerce-application-boundaries.md) and does not replace it. Mechanics:
+Refines [ADR-0017](0017-commerce-application-boundaries.md) and supersedes only its Medusa Store
+Compatibility Facade. Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md).
 
 ## Context
@@ -26,8 +27,10 @@ of deployment or generator for an external channel.
   Core database connection only for the module-state server gate that Module Entrypoints requires;
   no rule is excepted. A dedicated channel-ingress generator is the only way to add a public route;
   there is no generic operation or Action proxy.
-- **Native contracts only.** The public surface is versioned OntOS REST/JSON. The Medusa Store
-  Compatibility Facade permitted by ADR-0017 is not part of this edge. Owner and edge contracts are
+- **Native contracts only.** The public surface is versioned OntOS REST/JSON. The product owner
+  excluded MedusaJS, Medusa Store compatibility routes and a compatibility facade
+  ([#1415](https://github.com/TechsioCZ/ontos/issues/1415)), so the facade ADR-0017 permitted is
+  superseded: neither this edge nor another OntOS surface offers it. Owner and edge contracts are
   consumed from `packages/*-contracts`; the edge adds no module-to-module dependency.
 - **Shell issues the storefront token.** OAuth 2.0 Client Credentials is a protocol face on the
   existing managed API key and service Principal lifecycle. The access token is an audience-bound
