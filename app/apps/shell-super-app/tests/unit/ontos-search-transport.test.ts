@@ -351,16 +351,13 @@ it.effect('maps owner failures, redirects, malformed bodies and undeclared respo
   }),
 );
 
-it.effect('bounds the whole owner response body and cancels it even when a late chunk arrives', () =>
+it.effect('bounds the whole owner response body and aborts its request even when a late chunk arrives', () =>
   Effect.gen(function* boundsOwnerResponseBody() {
     const input = yield* fixture();
     const entered = yield* Deferred.make<true>();
     const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
-    let cancelled = false;
+    let aborted = false;
     const body = new ReadableStream<Uint8Array>({
-      cancel() {
-        cancelled = true;
-      },
       start(controller) {
         controllers.push(controller);
       },
@@ -372,7 +369,19 @@ it.effect('bounds the whole owner response body and cancels it even when a late 
         OntosSearchGatewayLive.pipe(
           Layer.provide(
             Layer.succeed(OntosSearchReleaseFetch, {
-              fetch: () => Deferred.succeed(entered, true).pipe(Effect.as(response)),
+              fetch: (request) =>
+                Effect.sync(() => {
+                  // Fetch owns network cancellation. A raw mocked Response has no connection
+                  // to its Request signal, so model that transport contract explicitly.
+                  request.signal.addEventListener(
+                    'abort',
+                    () => {
+                      aborted = true;
+                      controller.error(request.signal.reason);
+                    },
+                    { once: true },
+                  );
+                }).pipe(Effect.andThen(Deferred.succeed(entered, true)), Effect.as(response)),
             }),
           ),
         ),
@@ -385,11 +394,11 @@ it.effect('bounds the whole owner response body and cancels it even when a late 
     );
     yield* Deferred.await(entered);
     yield* TestClock.adjust('29 seconds');
-    expect(cancelled).toBe(false);
+    expect(aborted).toBe(false);
     controller.enqueue(new TextEncoder().encode('[]'));
     yield* TestClock.adjust('1 second');
     const error = yield* Fiber.join(fiber).pipe(Effect.flip);
     expect(Schema.is(ShellProviderUnavailableError)(error)).toBe(true);
-    expect(cancelled).toBe(true);
+    expect(aborted).toBe(true);
   }),
 );

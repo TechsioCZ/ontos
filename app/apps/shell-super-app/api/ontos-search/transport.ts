@@ -6,7 +6,7 @@ import {
   loadCounterpartiesClientWithAuthorization,
   loadPartiesClientWithAuthorization,
 } from '@app/party-registry/api/client';
-import { Context, Duration, Effect, Layer, Redacted, Schema, Stream } from 'effect';
+import { Context, Duration, Effect, Layer, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
 import { ShellProviderUnavailableError } from './provider-contracts.ts';
@@ -68,8 +68,9 @@ const validateReleaseBinding = Effect.fn('OntosSearchTransport.validateReleaseBi
   },
 );
 
-/** Buffer and validate the real external body before the generated client decodes it again. */
-const bufferOwnerResponse = Effect.fn('OntosSearchTransport.bufferOwnerResponse')(function* bufferOwnerResponse(
+/** Populate Effect's native body cache; generated decoding reuses the same bytes and response. */
+const readOwnerResponse = Effect.fn('OntosSearchTransport.readOwnerResponse')(function* readOwnerResponse(
+  request: HttpClientRequest.HttpClientRequest,
   response: Response,
 ) {
   const responseBody = response.body;
@@ -93,12 +94,9 @@ const bufferOwnerResponse = Effect.fn('OntosSearchTransport.bufferOwnerResponse'
   if (responseBody === null) {
     return yield* unavailable();
   }
-  const text = yield* Stream.fromReadableStream({
-    evaluate: () => responseBody,
-    onError: unavailable,
-  }).pipe(
-    Stream.decodeText(),
-    Stream.mkString,
+  const nativeResponse = HttpClientResponse.fromWeb(request, response);
+  const text = yield* nativeResponse.text.pipe(
+    Effect.mapError(unavailable),
     Effect.timeoutOrElse({
       duration: Duration.seconds(30),
       orElse: () => Effect.fail(unavailable()),
@@ -108,7 +106,7 @@ const bufferOwnerResponse = Effect.fn('OntosSearchTransport.bufferOwnerResponse'
   yield* Schema.decodeUnknownEffect(responseJson, { onExcessProperty: 'error' })(text).pipe(
     Effect.mapError(unavailable),
   );
-  return new Response(text, { headers: response.headers, status: response.status, statusText: response.statusText });
+  return nativeResponse;
 });
 
 export const OntosSearchGatewayLive = Layer.effect(
@@ -120,7 +118,10 @@ export const OntosSearchGatewayLive = Layer.effect(
       request: HttpClientRequest.HttpClientRequest,
       signal: AbortSignal,
     ) {
-      const webRequest = yield* HttpClientRequest.toWeb(request, { signal });
+      const bodyAbort = new AbortController();
+      const webRequest = yield* HttpClientRequest.toWeb(request, {
+        signal: AbortSignal.any([signal, bodyAbort.signal]),
+      });
       const url = new URL(webRequest.url);
       const prefix = shellAuthenticationApiContract.apiPrefix;
       if (!url.pathname.startsWith(`${prefix}/module-api/`)) {
@@ -132,8 +133,11 @@ export const OntosSearchGatewayLive = Layer.effect(
         return yield* unavailable();
       }
       const response = yield* transport.fetch(target.forwardedRequest, target.module);
-      const buffered = yield* bufferOwnerResponse(response);
-      return HttpClientResponse.fromWeb(request, buffered);
+      return yield* readOwnerResponse(request, response).pipe(
+        // A body deadline is a typed failure, not an interrupted HttpClient dispatch. Abort the
+        // actual owner request too: cancelling a locked Web body directly cannot stop its reader.
+        Effect.onError(() => Effect.sync(() => bodyAbort.abort())),
+      );
     });
     const nativeClientForCatalog = (catalog: ShellInstalledCatalog) =>
       HttpClient.make((request, _url, signal) =>
