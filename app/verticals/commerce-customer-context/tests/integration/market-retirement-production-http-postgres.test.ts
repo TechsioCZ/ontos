@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import {
+  ActionRuntime,
   ActiveApplicationCompositionSnapshotSchema,
   buildApplicationCompositionCatalog,
   closeApplicationCompositionDurableAdmission,
@@ -11,6 +12,7 @@ import {
   GatewayAssertionReplayError,
   loadDatabaseConnectionPair,
   lockApplicationCompositionPublication,
+  makeActiveApplicationCompositionService,
   publishApplicationCompositionAuthority,
 } from '@app/core-runtime';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
@@ -29,9 +31,9 @@ import type {
 } from '@app/customer-market-retirement-contracts';
 import { eq, sql } from 'drizzle-orm';
 import { NodeServices } from '@effect/platform-node';
-import { Array as EffectArray, ConfigProvider, Effect, Layer, Order, Redacted, Schema } from 'effect';
+import { Array as EffectArray, ConfigProvider, Context, Effect, Layer, Order, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 import { SignJWT } from 'jose';
 
 import {
@@ -52,9 +54,13 @@ import {
 } from '../../api/index.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 import { commercePortalAuthRealmUnavailableLive } from '../../api/portal-auth/realm-unavailable.ts';
+import { MarketBootstrapPolicyAdministrationPayloadSchema } from '../../shared/domain/customer-commerce-policy-administration.ts';
+import { administerMarketBootstrapPolicyAction } from '../../src/actions/administer-market-bootstrap-policy.action.ts';
 import { commerceCustomerContextRelations } from '../../src/database/schema.ts';
+import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { commerceCustomerContextRegistration } from '../../vertical.registration.ts';
 import { makeAcceptanceGatewayIssuer } from '../support/enrollment-acceptance-identity-gateway-assertion.ts';
 import type { AcceptanceGatewayIssuer } from '../support/enrollment-acceptance-identity-gateway-assertion.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
@@ -808,4 +814,212 @@ it.live(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, commercePortalAuthPlatformCryptoLive))),
   30_000,
+);
+
+// Known defect, recorded for #1806: the bootstrap policy owner rewrites its whole retained history on every
+// change, and the retirement guard also fires for the unchanged rows. The block marked "Known defect" pins
+// today's refusal and must become a success once a Customer Context migration corrects the routine or guard.
+it.live(
+  'closes a live default through the registered Action before retirement, then records the frozen history defect',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* referenceCleanupBeforeRetirement() {
+        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const { admin: adminClient } = yield* testDatabaseClients;
+        const database = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
+        const coreDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+        const clock = yield* readAcceptanceClock(database);
+        const snapshot = yield* compositionSnapshot(clock);
+        yield* coreDatabase.transaction((transaction) =>
+          Effect.gen(function* publishMarketComposition() {
+            yield* lockApplicationCompositionPublication(transaction);
+            const [predecessor] = yield* transaction
+              .select({ revision: applicationCompositionAuthority.revision })
+              .from(applicationCompositionAuthority)
+              .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+            if (predecessor !== undefined && predecessor.revision !== snapshot.composition.revision) {
+              yield* closeApplicationCompositionDurableAdmission(transaction, predecessor.revision);
+              yield* drainApplicationCompositionAuthority(transaction, predecessor.revision);
+            }
+            yield* publishApplicationCompositionAuthority(transaction, snapshot);
+          }),
+        );
+        const fixture = yield* makeLiveOperationFixture({
+          access: 'allowed',
+          actionKeys: [ACTION_KEY, administerMarketBootstrapPolicyAction.descriptor.actionKey],
+          applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+          authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+          compositionRevision: snapshot.composition.revision,
+          expectedDeployment: ultramodernApiMarker,
+          moduleKeys: ['commerce.customer-context'],
+          ownerRegistration: commerceCustomerContextRegistration,
+          runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+        });
+        yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+        yield* Effect.addFinalizer(() =>
+          coreDatabase.delete(outboxMessages).where(eq(outboxMessages.tenantId, fixture.tenantId)).pipe(Effect.orDie),
+        );
+        const cleanup = cleanupOwnerRows(database, fixture.tenantId);
+        yield* Effect.addFinalizer(() => cleanup().pipe(Effect.orDie));
+        yield* activateCustomerContext(database, fixture.tenantId);
+        const spiceDb = yield* installAssessmentPermission({
+          legalEntityId: fixture.legalEntityId,
+          principalId: fixture.manager.principalId,
+          tenantId: fixture.tenantId,
+        });
+        const context = yield* Layer.build(
+          fixture.layer.pipe(Layer.provideMerge(commerceCustomerContextOwnerAuthorizationOverlayLive)),
+        );
+        const actions = Context.get(context, ActionRuntime);
+        const principal = {
+          authBindingId: fixture.manager.authBindingId,
+          legalEntityId: fixture.legalEntityId,
+          principalId: fixture.manager.principalId,
+          tenantId: fixture.tenantId,
+        };
+        const administer = (change: typeof MarketBootstrapPolicyAdministrationPayloadSchema.Encoded) =>
+          Schema.decodeEffect(MarketBootstrapPolicyAdministrationPayloadSchema)(change).pipe(
+            Effect.flatMap((payload) =>
+              actions.runAction({
+                payload,
+                principal: { ...fixture.manager, legalEntityId: fixture.legalEntityId },
+                registration: administerMarketBootstrapPolicyAction,
+                transport: {
+                  correlationId: randomUUID(),
+                  idempotencyKey: randomUUID(),
+                  targetModuleKey: 'commerce.customer-context',
+                },
+              }),
+            ),
+            Effect.provideContext(context),
+          );
+        const [startsAt, endsAt] = yield* database
+          .execute<{ readonly ends_at: string; readonly starts_at: string }>(
+            sql`select
+                  to_char((${clock.evaluated_at}::timestamptz - interval '2 days') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as starts_at,
+                  to_char((${clock.evaluated_at}::timestamptz - interval '1 day') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as ends_at`,
+            'objects',
+          )
+          .pipe(Effect.map((rows) => [one(rows, 'start').starts_at, one(rows, 'end').ends_at] as const));
+        const retiringMarketId = randomUUID();
+        const otherMarketId = randomUUID();
+        const retiringRevisionId = randomUUID();
+        const otherRevisionId = randomUUID();
+        const defaultFor = (revisionId: string, marketId: string, channelId?: string) => ({
+          effectiveFrom: startsAt,
+          effectiveTo: null,
+          field: 'MARKET_BOOTSTRAP' as const,
+          idempotencyKey: `market-retirement-cleanup-${revisionId}`,
+          lifecycle: 'ACTIVE' as const,
+          reason: 'Reference an exact Market as the default.',
+          revisionId,
+          scope:
+            channelId === undefined
+              ? { kind: 'SELLER' as const, sellingLegalEntityId: fixture.legalEntityId }
+              : { channelId, kind: 'CHANNEL_SELLER' as const, sellingLegalEntityId: fixture.legalEntityId },
+          value: {
+            defaultChannelId: channelId ?? 'web',
+            defaultCommerceMarketId: marketId,
+            defaultSellingLegalEntityId: fixture.legalEntityId,
+            kind: 'DEFAULT_MARKET_TUPLE' as const,
+          },
+        });
+        const retire = (revisionId: string, expectedGeneration: number) =>
+          administer({
+            _tag: 'RETIRE_REVISION',
+            effectiveAt: endsAt,
+            expectedGeneration,
+            idempotencyKey: `market-retirement-cleanup-end-${revisionId}`,
+            reason: 'End the default so the Market can retire.',
+            revisionId,
+          });
+        yield* administer({
+          _tag: 'CREATE_REVISION',
+          expectedGeneration: 0,
+          revision: defaultFor(retiringRevisionId, retiringMarketId),
+        });
+        yield* administer({
+          _tag: 'CREATE_REVISION',
+          expectedGeneration: 1,
+          revision: defaultFor(otherRevisionId, otherMarketId, 'mobile'),
+        });
+
+        const gateway = yield* makeAcceptanceGatewayIssuer(ISSUER, `${KEY_ID}-cleanup`);
+        const runtime = yield* configuredRuntime(
+          gateway,
+          {
+            DATABASE_URL: connections.runtime.connectionString,
+            SPICEDB_CA_CERT: spiceDb.caCertificate,
+            SPICEDB_ENDPOINT: spiceDb.endpoint,
+            SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
+          },
+          yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(snapshot),
+        );
+        const marketRefFor = (resourceId: string) =>
+          ({
+            moduleId: 'commerce.market-catalog',
+            resourceId,
+            resourceType: 'commerce.market-catalog.market',
+            tenantId: fixture.tenantId,
+          }) as const;
+        yield* fixture.grantResourceAccess(marketRefFor(retiringMarketId), fixture.manager.principalId, 'reader');
+        yield* fixture.grantResourceAccess(marketRefFor(otherMarketId), fixture.manager.principalId, 'reader');
+        const post = (path: string, payload: MarketAffectedUseAssessmentRequest | ReserveMarketRetirementPayload) =>
+          authorizedRequest(
+            database,
+            gateway,
+            snapshot.composition.revision,
+            principal,
+            path,
+            payload,
+            path.startsWith('/reads/') ? undefined : randomUUID(),
+          ).pipe(Effect.flatMap((request) => send(runtime, request)));
+        const assess = Effect.fnUntraced(function* assess(marketId: string) {
+          const response = yield* post('/reads/market-affected-use-assessment', {
+            evaluatedAt: clock.evaluated_at,
+            marketRef: marketRefFor(marketId),
+            marketRevision: 1,
+            tenantId: fixture.tenantId,
+          });
+          expect(response.status).toBe(200);
+          const assessment = yield* jsonBody(response).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(MarketAffectedUseAssessmentResponseSchema)),
+          );
+          return yield* assessment.outcome === 'VERIFIED'
+            ? Effect.succeed(assessment)
+            : Effect.die(`Expected VERIFIED assessment, received ${assessment.outcome}`);
+        });
+        const reservationPath = '/commerce-customer-context/actions/reserve-market-retirement';
+
+        const live = yield* assess(retiringMarketId);
+        expect(live.liveBlockingReferences.bootstrapDefaults).toHaveLength(1);
+        expect((yield* post(reservationPath, reservePayload(live))).status).toBe(409);
+
+        // The owner's own Action ends the default; it asks nothing about the Market's lifecycle.
+        expect(yield* retire(retiringRevisionId, 2)).toMatchObject({ changed: true, generation: 3 });
+        const closed = yield* assess(retiringMarketId);
+        expect(closed.liveBlockingReferences).toEqual({ bootstrapDefaults: [], currentProposals: [] });
+        expect(closed.retainedHistoryReferences).toHaveLength(1);
+        const reserved = yield* post(reservationPath, reservePayload(closed));
+        expect(reserved.status).toBe(200);
+        const reservation = yield* jsonBody(reserved).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(ReserveMarketRetirementResultSchema)),
+        );
+        expect((yield* post(reservationPath, commitPayload(reservation))).status).toBe(200);
+
+        // Known defect: a default for another Market can no longer be ended in this Legal Entity.
+        const frozen = yield* Effect.result(retire(otherRevisionId, 3));
+        assert(Result.isFailure(frozen));
+        expect(frozen.failure).toMatchObject({
+          code: 'PERSISTENCE_UNAVAILABLE',
+          reason:
+            'Customer Commerce Policy routine failed (customer-commerce-policy.persist-market-bootstrap-policy-state)',
+        });
+        expect((yield* assess(otherMarketId)).liveBlockingReferences.bootstrapDefaults).toHaveLength(1);
+        // Control: the first Market's reservation is the only cause. Without it the same change is accepted.
+        yield* cleanup();
+        expect(yield* retire(otherRevisionId, 3)).toMatchObject({ changed: true, generation: 4 });
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, commercePortalAuthPlatformCryptoLive))),
+  60_000,
 );

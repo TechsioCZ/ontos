@@ -1,6 +1,6 @@
 import { DateTime, Effect, Layer, Option, Redacted, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import { executeActivateMarketWithAuthorization } from '../../src/api/activate-market-action-client.ts';
 import { executeAssociateStorefrontWithAuthorization } from '../../src/api/associate-storefront-action-client.ts';
@@ -20,7 +20,89 @@ import { marketRevisionNativeServices } from '../fixtures/market-revision-native
 
 const nativeOwnerServices = MarketRevisionNativeBundleLive.pipe(Layer.provideMerge(marketRevisionNativeServices));
 
-// Each test starts its own owner child, but the child bundle is identical for all three: the
+const nativeRetirementOwner = Effect.fn('NativeRetirementRecovery.owner')(function* nativeRetirementOwner(
+  prefix: string,
+) {
+  const owner = yield* makeMarketRevisionNativeOwner();
+  const admit = Effect.fn('NativeRetirementRecovery.admit')(function* admit(attempt: string, command = attempt) {
+    const requestCorrelation = `${prefix}-${attempt}`;
+    const admitted = yield* owner.issue({
+      audience: 'commerce-market-catalog',
+      compositionRevision: owner.compositionRevision,
+      legalEntityId: owner.legalEntityId,
+      requestCorrelation,
+    });
+    return {
+      authorization: Redacted.value(admitted.credential),
+      options: {
+        baseUrl: admitted.baseUrl,
+        compositionRevision: owner.compositionRevision,
+        idempotencyKey: `${prefix}-${command}`,
+      },
+      requestCorrelation,
+    };
+  });
+  const creation = yield* admit('create');
+  const created = yield* executeCreateMarketWithAuthorization(
+    {
+      channels: ['B2C'],
+      effectivePeriod: { startsAt: DateTime.makeUnsafe(DateTime.toEpochMillis(owner.now) - 3_600_000) },
+      jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+      lifecycle: 'ACTIVE',
+      marketCode: 'NATIVE_RECOVERY',
+      marketId: owner.marketRef.resourceId,
+      purpose: 'Recover the original retirement effect',
+      reason: 'Create the real owner Market',
+      sellingLegalEntityRef: owner.sellerRef,
+      supportedLocales: ['cs-CZ'],
+    },
+    creation.authorization,
+    creation.requestCorrelation,
+    creation.options,
+  );
+  const effectiveAt = DateTime.makeUnsafe(DateTime.toEpochMillis(owner.now) + 1);
+  /** `command` is the idempotency identity: resending it recovers, another one is a new command. */
+  const retire = Effect.fn('NativeRetirementRecovery.retire')(function* retire(
+    attempt: string,
+    command: string,
+    expectedRevision: number = created.revision,
+  ) {
+    const admitted = yield* admit(attempt, command);
+    return yield* executeRetireMarketWithAuthorization(
+      {
+        effectiveAt,
+        expectedCurrentDefinitionRevisionRef: created.definitionRevisionRef,
+        expectedRevision,
+        marketRef: owner.marketRef,
+        reason: 'Retire with injected Customer Context transport faults',
+      },
+      admitted.authorization,
+      admitted.requestCorrelation,
+      admitted.options,
+    ).pipe(Effect.result);
+  });
+  const currentLifecycle = Effect.fn('NativeRetirementRecovery.lifecycle')(function* currentLifecycle(attempt: string) {
+    const admitted = yield* admit(attempt);
+    const current = yield* executeCurrentMarketCatalogWithAuthorization(
+      { at: DateTime.makeUnsafe(DateTime.toEpochMillis(effectiveAt) + 1) },
+      admitted.authorization,
+      admitted.requestCorrelation,
+      admitted.options,
+    );
+    return current.markets.find((value) => value.marketRef.resourceId === owner.marketRef.resourceId)?.lifecycle;
+  });
+  const succeeded = Effect.fn('NativeRetirementRecovery.succeeded')(function* succeeded(actionKey: string) {
+    const { invocations } = yield* owner.evidence();
+    return invocations.filter((value) => value.actionKey === actionKey && value.status === 'succeeded').length;
+  });
+  return { created, currentLifecycle, effectiveAt, owner, retire, succeeded };
+});
+
+const abortedRetirement = (code: string, pendingCleanup: boolean) => ({
+  failure: { code, retirementSettlement: { pendingCleanup, retryCommand: false, state: 'ABORTED' }, status: 409 },
+});
+
+// Each test starts its own owner child, but the child bundle is identical for all of them: the
 // retirement-management executor is chosen by the spawned process's environment. The suite builds it
 // once, which no longer fits the 10 s default hook timeout.
 it.layer(nativeOwnerServices, { excludeTestServices: true, timeout: '120 seconds' })((suite) => {
@@ -610,5 +692,144 @@ it.layer(nativeOwnerServices, { excludeTestServices: true, timeout: '120 seconds
       );
       expect(historyAfter).toEqual(historyBefore);
     }).pipe(Effect.scoped),
+  );
+
+  suite.effect(
+    'keeps a committed retirement pending while settlement is unreachable and settles the original reservation',
+    () =>
+      Effect.gen(function* settlementOutage() {
+        const market = yield* nativeRetirementOwner('native-settlement-outage');
+        const { owner, retire } = market;
+        const settlementPending = {
+          failure: {
+            code: 'market_retirement_settlement_unavailable',
+            committedResult: { lifecycle: 'RETIRED', revision: market.created.revision + 1 },
+            pendingSettlement: true,
+            retryCommand: false,
+            status: 503,
+          },
+        };
+        yield* owner.setCustomerContextFault(Option.some({ mode: 'OUTAGE', operation: 'COMMIT' }));
+        expect(yield* retire('first', 'original')).toMatchObject(settlementPending);
+        expect(yield* retire('resent-during-outage', 'original')).toMatchObject(settlementPending);
+
+        const pending = yield* owner.evidence();
+        expect(pending.injectedFaults).toBe(1);
+        expect(pending.admissions).toEqual([{ status: 'COMMITTED' }]);
+        expect(pending.reservations).toMatchObject([
+          {
+            evaluatedAt: market.effectiveAt,
+            lifecycle: 'RESERVED',
+            marketResourceId: owner.marketRef.resourceId,
+            marketRevision: market.created.revision,
+            reservationVersion: 1,
+          },
+        ]);
+        expect(yield* market.currentLifecycle('pending-current')).toBe('RETIRED');
+
+        // A different command is not a recovery: it neither releases nor replaces the held reservation.
+        yield* owner.setCustomerContextFault(Option.none());
+        expect(Result.isFailure(yield* retire('other-command', 'other'))).toBe(true);
+        expect((yield* owner.evidence()).reservations).toEqual(pending.reservations);
+
+        const recovered = yield* retire('recovered', 'original');
+        assert(Result.isSuccess(recovered));
+        expect(recovered.success).toMatchObject({ lifecycle: 'RETIRED', revision: market.created.revision + 1 });
+        const settled = yield* owner.evidence();
+        const [reservation] = pending.reservations;
+        expect(settled.reservations).toEqual([{ ...reservation, lifecycle: 'COMMITTED', reservationVersion: 2 }]);
+        expect(settled.outboxCount).toBe(pending.outboxCount);
+
+        const repeated = yield* retire('repeated', 'original');
+        assert(Result.isSuccess(repeated));
+        expect(repeated.success).toEqual(recovered.success);
+        const afterRepeat = yield* owner.evidence();
+        expect(afterRepeat.reservations).toEqual(settled.reservations);
+        expect(afterRepeat.outboxCount).toBe(pending.outboxCount);
+        const [original, ...others] = afterRepeat.invocations.filter(
+          (value) => value.actionKey === 'commerce.market-catalog.retire-market' && value.status === 'succeeded',
+        );
+        assert(original !== undefined);
+        expect(others).toEqual([]);
+        expect(reservation?.sourceActionInvocationId).toEqual(Option.some(original.actionInvocationId));
+        // One RESERVE and one COMMIT: recovery and repetition never write a second effect.
+        expect(yield* market.succeeded('commerce.customer-context.reserve-market-retirement')).toBe(2);
+      }).pipe(Effect.scoped),
+    120_000,
+  );
+
+  suite.effect(
+    'releases an aborted reservation and settles lost acknowledgements from the original evidence',
+    () =>
+      Effect.gen(function* abortReleaseAndLostAcknowledgements() {
+        const market = yield* nativeRetirementOwner('native-abort-release');
+        const { owner, retire } = market;
+        const staleRevision = market.created.revision + 1;
+        // The owner rejects the command after Customer Context reserved, and the RELEASE cannot be delivered.
+        yield* owner.setCustomerContextFault(Option.some({ mode: 'OUTAGE', operation: 'RELEASE' }));
+        expect(yield* retire('stale', 'stale', staleRevision)).toMatchObject(
+          abortedRetirement('revision_conflict', true),
+        );
+        const held = yield* owner.evidence();
+        expect(held.injectedFaults).toBe(1);
+        expect(held.admissions).toEqual([{ status: 'ABORTED' }]);
+        expect(held.reservations).toMatchObject([{ lifecycle: 'RESERVED', reservationVersion: 1 }]);
+        expect(yield* market.currentLifecycle('after-abort')).toBe('ACTIVE');
+
+        yield* owner.setCustomerContextFault(Option.none());
+        expect(Result.isFailure(yield* retire('blocked', 'blocked'))).toBe(true);
+        expect((yield* owner.evidence()).reservations).toEqual(held.reservations);
+
+        // Resending the aborted command delivers its own RELEASE; it never reopens the retirement.
+        expect(yield* retire('cleanup', 'stale', staleRevision)).toMatchObject(
+          abortedRetirement('invalid_lifecycle_transition', false),
+        );
+        const [first] = held.reservations;
+        const released = { ...first, lifecycle: 'RELEASED' as const, reservationVersion: 2 };
+        expect((yield* owner.evidence()).reservations).toEqual([released]);
+
+        yield* owner.setCustomerContextFault(Option.some({ mode: 'LOST_ACK', operation: 'RELEASE' }));
+        expect(yield* retire('lost-release', 'lost-release', staleRevision)).toMatchObject(
+          abortedRetirement('revision_conflict', false),
+        );
+        const afterLostRelease = yield* owner.evidence();
+        expect(afterLostRelease.injectedFaults).toBe(2);
+        expect(afterLostRelease.reservations).toMatchObject([
+          released,
+          { lifecycle: 'RELEASED', reservationVersion: 2 },
+        ]);
+
+        // The reservation is applied but unconfirmed: nothing is retired and nothing is aborted.
+        yield* owner.setCustomerContextFault(Option.some({ mode: 'LOST_ACK_THEN_OUTAGE', operation: 'RESERVE' }));
+        expect(yield* retire('lost-reserve', 'final')).toMatchObject({
+          failure: { code: 'market_retirement_impact_assessment_unavailable', status: 503 },
+        });
+        const unconfirmed = yield* owner.evidence();
+        expect(unconfirmed.injectedFaults).toBe(3);
+        expect(unconfirmed.reservations).toHaveLength(3);
+        expect(unconfirmed.reservations[2]).toMatchObject({ lifecycle: 'RESERVED', reservationVersion: 1 });
+        expect(unconfirmed.admissions.filter(({ status }) => status === 'PENDING')).toHaveLength(1);
+        expect(yield* market.currentLifecycle('after-lost-reserve')).toBe('ACTIVE');
+
+        // The same command adopts that reservation; the COMMIT acknowledgement is then lost too.
+        yield* owner.setCustomerContextFault(Option.some({ mode: 'LOST_ACK', operation: 'COMMIT' }));
+        const retired = yield* retire('lost-commit', 'final');
+        assert(Result.isSuccess(retired));
+        const settled = yield* owner.evidence();
+        expect(settled.injectedFaults).toBe(4);
+        expect(settled.reservations).toEqual([
+          ...afterLostRelease.reservations,
+          { ...unconfirmed.reservations[2], lifecycle: 'COMMITTED', reservationVersion: 2 },
+        ]);
+        expect(settled.admissions.filter(({ status }) => status === 'COMMITTED')).toHaveLength(1);
+
+        const repeated = yield* retire('repeated', 'final');
+        assert(Result.isSuccess(repeated));
+        expect(repeated.success).toEqual(retired.success);
+        expect((yield* owner.evidence()).reservations).toEqual(settled.reservations);
+        expect(yield* market.currentLifecycle('retired')).toBe('RETIRED');
+        expect(yield* market.succeeded('commerce.market-catalog.retire-market')).toBe(1);
+      }).pipe(Effect.scoped),
+    120_000,
   );
 });
