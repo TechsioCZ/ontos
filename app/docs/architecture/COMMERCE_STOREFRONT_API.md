@@ -511,7 +511,8 @@ A Counterparty preference change is not published: the only owner Action that se
 ### Delegating a signed-in customer
 
 _Implemented in Shell, dormant_ ([ADR-0034](../../../docs/adr/0034-delegation-for-signed-in-shop-customers.md)).
-No deployment grants it.
+No deployment grants it. Its users are [own Consent](#own-consent) and the
+[payment-term preference](#payment-terms-and-preference).
 
 An owner that calls another owner while serving a customer relays the customer assertion through
 `POST /auth/delegated/gateway-context`. For a Commerce-namespace session subject, `Assertion` only,
@@ -543,6 +544,59 @@ that is not in the list. Delegation is addressed to a module, not an operation: 
 per operation through `accessActor`, and each destination pins the operations admitting its calling
 module in a test. In Payment Term Catalog only the Current catalog read admits Customer Context, and the
 catalog accepts the Commerce portal namespace for it.
+
+### Own Consent
+
+_Implemented in the owners; the edge publishes no Consent route yet._ A storefront customer views and
+withdraws their own Consent. There is no grant path, no B2B Consent and no Consent for a customer who
+did not sign in through a storefront. The wider `privacy.core.consent-self-service` Action stays
+without an authority in production.
+
+| Privacy operation                          | Run-mode capability                 | Request                                             | Answer                              |
+| ------------------------------------------ | ----------------------------------- | --------------------------------------------------- | ----------------------------------- |
+| Read `privacy.core.api.own-consents`       | `privacy.core.own-consent.read`     | `{ retailProfileId, scopeRefs? }`                   | `{ consents: [...] }`               |
+| Action `privacy.core.own-consent-withdraw` | `privacy.core.own-consent.withdraw` | `{ retailProfileId, scopeRef, expectedDecisionId }` | `{ outcome: "WITHDRAWN", consent }` |
+
+A Consent is `{ scopeRef, state, decisionId, effectiveAt, purposeMeaning, materialDimensions }` with
+`state` `GRANTED`, `REFUSED` or `WITHDRAWN`, or `{ scopeRef, state: "UNRESOLVED" }` where the history
+has no single Current decision. A caller imports both contracts and clients from
+`@app/privacy-contracts/own-consent` and `@app/privacy-contracts/own-consent/client`, with the
+customer's own assertion for audience `privacy`.
+
+**Whose Consent.** Privacy asks Customer Context for the requester's `ACTIVE` binding to that profile
+holding `retail.consent.manage`, which also answers the Party of the profile
+(`retail-consent-binding`, delegated, `rights`). Only then does it ask Party Registry whether that
+Party is a current person (`person-party-evidence`, delegated, `identity`). The customer's Consent is
+every Consent scope, in the token's company, of the Data Subjects of that Party. The customer states no
+Party, Subject, scope content, notice evidence or decision kind.
+
+**Read.** One observation of each owner, binding first. `scopeRefs` (at most 100) narrows the answer:
+a reference that is not the customer's own is left out exactly as an unknown one is. An owner that
+cannot answer is 503, never an empty list.
+
+**Withdrawal.** Only a Current `GRANTED` decision equal to `expectedDecisionId` can be withdrawn.
+Privacy observes the binding, the Party and the retained decision, then the Party, the decision and
+last the binding again, and records `WITHDRAWN` for exactly that scope, reusing the grant's notice
+evidence. That is four relays inside the Action's transaction. No atomic snapshot across owners is
+claimed. A decision effective in the future is not withdrawable.
+
+| Privacy answer                                  | Meaning                                                                                   |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| 403 (`privacy_own_consent_denied` on a change)  | No such profile of this customer, no Permission, ended session, or not a storefront login |
+| 422 `privacy_action_rejected`                   | Foreign, unknown, changed or not withdrawable scope: one answer for all of them           |
+| 503 `privacy_own_consent_unavailable` on change | An authority or the store could not be read or written; nothing was committed             |
+| Core Action problems                            | As for every Action, including idempotency and an uncertain commit                        |
+
+A relay that Shell refuses, which includes a missing `delegation-revalidate` grant, reads as 403.
+
+**Portal role.** Privacy declares `privacy.core.consent-subject`
+(`@app/privacy-contracts/portal-roles`). Customer Context assigns it with the Retail customer role
+when a binding is activated and ends it with the activation. The Core portal-role rule is unchanged,
+since the role holds only Privacy's own capabilities; that the module owning the binding assigns another
+module's role has no architect sign-off yet. Where no published release carries
+Privacy's capabilities, the customer is bound without it. Bindings activated earlier need the operator
+backfill, `commerce.customer-context.assign-consent-portal-roles`
+([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md#own-consent-privacy-to-customer-context-and-party-registry)).
 
 ## Guest
 

@@ -473,9 +473,9 @@ For a leaked secret, revoke the key first, then rotate.
 
 ## Delegating a signed-in customer between owners
 
-Off by default ([ADR-0034](../adr/0034-delegation-for-signed-in-shop-customers.md)). **Do not
-configure it yet:** no customer operation uses it, and one destination operation still has to be
-settled. When it is, each Tenant needs all of the following; each missing part fails closed.
+Off by default ([ADR-0034](../adr/0034-delegation-for-signed-in-shop-customers.md)). The ADR records
+that no independent security review of the rule has happened; settle that with the security owner
+before configuring it. Each Tenant then needs all of the following; each missing part fails closed.
 
 1. **A revalidation Principal:** a new service Principal with one managed API key. It exists only for
    this: give it no workload binding, role or other grant, and never enrol its key as a module
@@ -501,6 +501,36 @@ settled. When it is, each Tenant needs all of the following; each missing part f
 4. The storefront keeps its `gateway-context` grant with `targetAudience: "privacy"`.
 
 Removing a `delegation-revalidate` grant (a deployment change) turns the delegation off.
+
+### Own Consent: Privacy to Customer Context and Party Registry
+
+Needed for a customer to view and withdraw their own Consent. Beside steps 1 to 4:
+
+- both `delegation-revalidate` entries of step 2, `commerce-customer-context` and `party-registry`;
+- Privacy's module credential (`ONTOS_GATEWAY_MODULE_API_KEY`) and Shell gateway URL, which it already
+  uses for Party reads, and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`, updated every release;
+- `privacy.core`, `commerce.customer-context` and `party.registry` active for the Tenant;
+- a Retail customer role that holds `commerce.customer-context.retail-consent-binding.read`. A Tenant
+  that already has that role adopts the capability, as above;
+- a published release that carries `privacy.core.own-consent.read` and
+  `privacy.core.own-consent.withdraw`. A customer bound before it existed has no Consent Subject role
+  and needs the backfill.
+
+**Backfill the Consent Subject role** once for each company with bindings activated before this
+release, and again after Privacy is first released. A person holding
+`commerce.customer-context.consent-portal-roles.assign` in the company (an administrator adopts the new
+capability into their role first) calls
+`POST /commerce-customer-context-api/commerce-customer-context/actions/assign-consent-portal-roles`
+with a new `Idempotency-Key` for each page:
+
+```json
+{ "limit": 100 }
+```
+
+While the answer carries `nextAfterBindingId`, send it as `afterBindingId` of the next call.
+`assigned` counts new assignments; running a page again assigns nothing. `CONSENT_ROLE_UNRELEASED`
+means no release carries Privacy's capabilities and nothing was written; `PERSISTENCE_UNAVAILABLE` is
+retryable.
 
 ### Payment term preference: Customer Context to Payment Term Catalog
 

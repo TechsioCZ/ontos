@@ -66,9 +66,17 @@ storefront's client with Core and Shell's own configuration.**
   sends the assertion only to the authentication owner.
 - Delegation is addressed to a module, not an operation. The calling module can ask every operation of
   the destination that admits it, and an operation admitting `identity` asks none of the customer's own
-  Permission. The reviewed list is pinned by a test in each destination module. Customer Context has
-  one `identity` entry that has not been accepted for a customer subject, so **no grant may be
-  configured until Customer Context settles it**.
+  Permission. The reviewed list is pinned by a test in each destination module, and each `identity`
+  entry reachable by `privacy` decides for itself whom it answers:
+  - Customer Context `source-profile-subject` takes no requester, so it refuses every one but staff
+    authentication and system jobs. A relayed customer is refused before anything is read.
+  - Party Registry `person-party-evidence` answers only a storefront-signed-in person of an external
+    namespace, and only whether the one Party named is a current person. It carries no name, contact
+    data or fact value and never names a merge survivor. Party Registry cannot tell which Party is the
+    customer's own: that is Privacy's duty, so a compromised Privacy module could ask it about another
+    Party whose random identifier it already holds.
+- The same compromise could run, for a customer it is serving, that customer's own `retail-consent-binding`
+  Read in Customer Context, which now also answers the Party of the customer's own profile.
 - A delegated assertion is not revoked by a later sign-out. It is single use, addressed to one owner
   and ends with the source assertion's window (at most 300 seconds); receivers trust Shell and do not
   ask the session owner again.
