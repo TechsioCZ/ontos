@@ -382,9 +382,11 @@ silently broadens authority, or rewrites a proven committed fact.
 **SpiceDB Authorization Graph** — Relationship-based authorization system used for Permission
 decisions. It is distinct from business relationships and Business Policy conditions.
 
-**OntOS Core Search** — Core-owned rebuildable search projection and query capability. Owning
-modules publish safe searchable descriptors and lifecycle facts; Core Search does not own business
-facts, decide Party Matching, or bypass the standard authorization gate.
+**OntOS Core Search** — Core-owned, business-neutral search foundations shared by the separate
+**OntOS Search** and **Commerce Search** Modules, including rebuildable projections and governed
+query mechanisms; the shared Search Engine is this infrastructure, not an internal consumer Module.
+Owning Modules retain canonical facts, source identity, relationship meaning and disclosure rules;
+Core Search does not decide Party Matching or bypass **Permission**.
 
 **Neo4j Projection** — Optional rebuildable read model for selected business relationships. It is
 never canonical operational storage or an authorization dependency.
@@ -398,6 +400,66 @@ payload archive, trace store, or financial ledger.
 
 **Storage-level WORM / Object Lock** — Provider-enforced immutability of stored artifact bytes.
 Database rules may protect application behavior but cannot claim provider-enforced WORM.
+
+## Shared Search and internal Search
+
+These are accepted product meanings for the scoped Search target. They do not assert an existing
+runtime implementation or amend the V0 commitment in [ADR-0007](../../adr/0007-no-product-ai-in-v0.md).
+Commerce-specific membership, result groups and configuration belong to the
+[Commerce context](../commerce/CONTEXT.md#commerce-search).
+
+**OntOS Search** — The separate consumer Module owning authorized internal Search semantics and
+configuration for supported operational contexts, distinct from both **OntOS Core Search** and
+**Commerce Search**. It consumes owner-governed facts and relationships without acquiring their
+canonical ownership or treating staff status as **Permission**.
+_Avoid_: Core Search used as the name of the internal consumer Module.
+
+**Search Source** — An owner-published Resource and its explicitly usable material for one Search
+purpose, with exact **ResourceRef**, source basis, scope and provenance. Registration or storage
+access alone does not grant **Permission** to retrieve, process or disclose its content.
+
+**Search Representation** — Material derived from a **Search Source** for retrieval or interpretation,
+with provenance identifying the actual source basis and kind of derivation. Original content, human
+metadata, extracted text or values, generated descriptions and embeddings remain distinguishable;
+none becomes an owner-confirmed fact merely by being generated or ready for use.
+
+**Search Evidence** — Verifiable provenance explaining a match or relationship through its actual
+owner source, revision and applicable location, such as a page, region, cell or fragment. Evidence
+does not grant **Permission**, fabricate a location, or make an internal explanation disclosable.
+
+**Typed Search Plan** — A bounded, read-only interpretation specifying supported sources, operations,
+mandatory predicates, preferences, ordering and result meaning within application-established trusted
+scope. A model proposal becomes executable only after both structural and semantic validation;
+it cannot extend **Permission**, change Tenant or Legal Entity, or introduce an unregistered operation.
+
+**Mandatory Search Predicate** — A required, typed condition with an owner-defined meaning that every
+eligible result must satisfy. A semantic score, a preference or a convenient fallback cannot replace
+or silently remove it, and an ambiguous required condition needs clarification.
+
+**Search Preference** — A requested soft relevance influence, distinct from a **Mandatory Search
+Predicate**. It may affect the order of eligible results without creating identity, authorization,
+eligibility or a claim that a required condition is satisfied.
+
+**Search Candidate** — A possible match identified through one or more retrieval mechanisms with its
+actual source identity and match provenance. Candidate membership alone proves neither permission
+to disclose the result, satisfaction of every mandatory predicate, nor completeness of a result set.
+
+**Extracted Document Value** — A verifiable statement in document content retaining the value's source
+role, type, currency or unit, uncertainty and exact location. It may support a typed predicate about
+what that document states, but is not a **Current** domain-owner fact or an instruction to write one.
+
+**Complete Domain Read** — An owner-governed read whose declared predicate, authorized scope and time
+meaning are covered by **Owner-Verifiable Set Completeness Evidence**. Relevant top-k candidates,
+the last transport page, a row count or individually Current rows do not establish this completeness.
+
+**Partial Domain Read** — Verified results from an unfinished owner-governed read, explicitly identified
+as incomplete for an authorized internal consumer. A continuation preserves the declared meaning
+and rechecks **Current** authorization; this is not authority to disclose hidden omissions in Commerce.
+
+**Owner-Defined Relationship Path** — A sequence of owner-confirmed business relationships with exact
+endpoint **ResourceRefs**, direction, meaning, validity and provenance, whose use requires authorized
+starting nodes, intermediate resources, edges and targets. Model suggestions, similarity, a **Media
+Link** or the **SpiceDB Authorization Graph** do not themselves establish such a business path.
 
 ## Granular authorization
 
