@@ -11,8 +11,10 @@ for a signed-in Retail customer [`GET /storefront/v1/me`](#signed-in-customers-p
 profile, saved address reads and the seven saved address changes under
 `/storefront/v1/retail-profiles/{profileId}`, and for a signed-in Counterparty representative
 [the same under `/storefront/v1/counterparties/{counterpartyId}`](#counterparty-routes), with access
-list, grant and revoke. The versioned record of them is
-`packages/commerce-storefront-api-contracts/src/route-inventory.ts`.
+list, grant and revoke, besides [payment terms and the Retail preference](#payment-terms-and-preference)
+and a Retail customer's [own Consent](#own-consent). The versioned record of them is
+`packages/commerce-storefront-api-contracts/src/route-inventory.ts`; what a storefront backend needs
+is in [Commerce Storefront API for storefront backends](./COMMERCE_STOREFRONT_API_CONSUMER.md).
 Shell's side of [Storefront Client identity](#storefront-client-identity) is _Implemented_.
 `path:line` references point at the existing mechanism being reused, relative to `app/`, as of
 revision `666edb33f7`.

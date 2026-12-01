@@ -1,0 +1,162 @@
+# Commerce Storefront API for storefront backends
+
+What a storefront backend (D25) needs to call the edge. Mechanics and their limits are owned by
+[Commerce Storefront API](./COMMERCE_STOREFRONT_API.md); this page does not repeat them.
+
+## Contract
+
+| Part                                                                          | Source in `packages/commerce-storefront-api-contracts`                                                        |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Routes: purpose, actor, Channel, permission, owner operations, fields, errors | [`src/route-inventory.ts`](../../packages/commerce-storefront-api-contracts/src/route-inventory.ts)           |
+| Request and response schemas                                                  | one HttpApi module per route group in `src/`                                                                  |
+| Error and notice codes, `messageKey`, cs-CZ text, status, recovery            | [`src/error-catalogue.ts`](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts)           |
+| Request, success and refusal examples of every route, and the token exchange  | [`examples/storefront-v1.json`](../../packages/commerce-storefront-api-contracts/examples/storefront-v1.json) |
+
+The route inventory is the authorization matrix: `actors`, `channels`, `permission`,
+`ownerOperations` and `responseFields` (the safe fields) of each route. Unit tests compare the
+inventory with the mounted routes and the examples with the schemas, the inventory and the catalogue.
+The examples are fictional and are not evidence that a route works in a deployment.
+
+## Calling
+
+1. Call from the storefront backend only. A browser never receives the client secret or an access
+   token.
+2. Get an access token from Shell ([token endpoint](./COMMERCE_STOREFRONT_API.md#token-endpoint)).
+   It names one Selling Legal Entity and lasts 300 s.
+3. Call `/commerce-storefront-api-api/storefront/v1/...` with `Authorization: Bearer <token>` and
+   `Ontos-Channel`. Customer routes also need `Ontos-Customer-Session`
+   ([session handoff](./COMMERCE_STOREFRONT_API.md#session-handoff)); public routes refuse it.
+4. A change also needs `Idempotency-Key`, a JSON body and `Content-Length`. Keep the key for the same
+   intent.
+5. `x-correlation-id` and `traceparent` are optional. Quote the answered `x-correlation-id` when
+   reporting a request.
+
+## Versions and compatibility
+
+The path carries the major version (`/storefront/v1`). The route inventory has `version` and the
+error catalogue `STOREFRONT_ERROR_CATALOGUE_VERSION`. A change to a published route changes its
+inventory entry in the same change. A change must not break the meaning a client already relies on;
+an incompatible change needs a new path version, decided on its own (#1413). Catalogue entries marked
+`proposed` still await product-owner approval of their wording. There is no Medusa-compatible route
+or format (#1415).
+
+## What is published
+
+| Customer function                                       | State                                                           |
+| ------------------------------------------------------- | --------------------------------------------------------------- |
+| Business context (Seller, Channel, Market)              | Published                                                       |
+| Product list and detail                                 | Published for anonymous `B2C` visitors only                     |
+| Product browsing of a signed-in customer                | Not published; visibility for it is undecided                   |
+| Current price, Guest Quotation                          | Not published; blocked on Pricing adoption (#895)               |
+| Availability                                            | Not published; blocked on the owner Read (#874)                 |
+| Content and media                                       | Not published; no owner contract is consumed (#1460, #1462)     |
+| The signed-in customer's subjects (`/me`)               | Published                                                       |
+| Retail profile and saved addresses                      | Published, including the seven address changes                  |
+| Retail Consent                                          | List and withdrawal published; no granting, no `B2B`            |
+| Payment terms                                           | Read published for `B2C` and `B2B`                              |
+| Retail payment term preference                          | Published but no Tenant can complete it (#332); no `B2B` change |
+| Counterparty profile, address book and access           | Published, including access grant and revocation                |
+| Counterparty invitations: create, resend, revoke, claim | Not published; blocked on delivery (#326, #1405)                |
+| Cart, Checkout, Order, Approval, history, Search        | Not part of this API version; later roadmap steps               |
+
+Published does not mean released: production exposure of the customer routes waits for their owner
+acceptance (#325, #327, #328, #332).
+
+## Context of each route
+
+Tenant, Storefront Application and Selling Legal Entity always come from the access token, and the
+Channel from `Ontos-Channel`; Storefront Registry confirms the application and Channel on every
+request. Every owner decides from its Current facts at the time of the request. A client identifier
+is a selector the owner checks, never proof.
+
+| Routes                                                   | Acting person      | Subject and Market selectors                | Deciding owners                                 |
+| -------------------------------------------------------- | ------------------ | ------------------------------------------- | ----------------------------------------------- |
+| `context.read`                                           | None (Guest)       | optional `marketId`, `sellingLegalEntityId` | Customer Context, Market Catalog                |
+| `products.list`, `products.detail`                       | None (Guest)       | optional `marketId`; `locale`; `productId`  | Assortment (with Market Catalog), Catalog       |
+| `me.read`                                                | Customer Principal | none                                        | Customer Context                                |
+| `retail-profile.*`, `retail-address-book.*`              | Customer Principal | `profileId`, `addressId`                    | Customer Context                                |
+| `counterparty-*` except payment terms                    | Customer Principal | `counterpartyId`, `profileId` or `grantId`  | Customer Context                                |
+| `retail-payment-terms.*`, `counterparty-payment-terms.*` | Customer Principal | `profileId`, `counterpartyId`               | Customer Context, then Payment Term Catalog     |
+| `retail-payment-term-preference.*`                       | Customer Principal | `profileId`, `paymentTermId`                | Customer Context (with Payment Term Catalog)    |
+| `retail-consents.*`, `retail-consent.*`                  | Customer Principal | `profileId`, `scopeRef`                     | Privacy (with Customer Context, Party Registry) |
+
+A Market is chosen only on the context and Product routes. No route takes a Cart, Order or Guest
+session reference.
+
+## Errors and recovery
+
+A refusal is RFC 9457 Problem Details with `code`, `messageKey`, `correlationId`, `severity` and,
+only when the same request may be repeated, `retryable: true`. Localize by `messageKey`. Never derive
+the meaning from the status alone. `recovery` is stated by the
+[catalogue](../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts) per code, not by
+the response:
+
+| `recovery`                       | Next step of the storefront backend                                                 |
+| -------------------------------- | ----------------------------------------------------------------------------------- |
+| `CORRECT_REQUEST`                | Fix the request.                                                                    |
+| `REDUCE_REQUEST`                 | Send a smaller request.                                                             |
+| `REFRESH_APPLICATION_CREDENTIAL` | Get a new access token. Do not ask the customer to sign in.                         |
+| `SIGN_IN`                        | Have the customer sign in again.                                                    |
+| `SELECT_CONTEXT`                 | Select another Market.                                                              |
+| `RETRY_READ`                     | Repeat the same request; a change keeps its `Idempotency-Key`.                      |
+| `RETRY_AFTER_DELAY`              | Wait (`Retry-After` where answered); repeat only when the answer says `retryable`.  |
+| `FOLLOW_OWNER_RECOVERY`          | Repeat only with `retryable: true`, with the same `Idempotency-Key`.                |
+| `REFRESH_GOVERNED_READS`         | Read the Current state before any new change.                                       |
+| `RESOLVE_COMMIT`                 | The commit is unknown. Read the Current state; never send it again as a new intent. |
+| `OWNER_RECONCILIATION`           | An operator or owner must resolve it; show the message.                             |
+| `NONE`                           | Do not repeat.                                                                      |
+
+There is no public commit-resolution operation. A partial notice accompanies a successful answer
+only; the one a published route answers today is `PRODUCT_TRANSLATION_MISSING`. Price, availability,
+content and invitation codes are in the catalogue for operations that are not published.
+
+## Caching
+
+The edge shares no cache and offers none: every answer of a published route is
+`Cache-Control: no-store`. Browser and CDN caching are not offered.
+
+| Data                                                                                          | Kept by the edge                                                                                      | Ends                                                         |
+| --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Token, session, Permission and module-state decisions; Product, customer and other owner data | Not kept; asked on every request, outbound calls use `no-store`                                       | with the request                                             |
+| Active Application Composition snapshot                                                       | One value per instance, to check the token's release                                                  | 30 s at most, never past its validity; failures are not kept |
+| Public token verification keys                                                                | Imported once per instance from deployment configuration                                              | with the instance                                            |
+| Product list cursor                                                                           | Not kept: the client holds it, sealed to its exact request context, with a position and a Market only | 30 minutes                                                   |
+
+A withdrawn grant, suspended application or revoked credential therefore applies to the next request.
+One exception comes from idempotency, not from a cache: repeating the key of an already committed
+change can still answer its original reply, and changes nothing. Owners' own caching is theirs. A storefront that keeps an answer holds an observation, not a
+Permission, a visibility decision or a price.
+
+## Diagnostic records
+
+| Record                                                                                                          | Written by         | Holds                                                                                                                                                                                            |
+| --------------------------------------------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Log `Commerce storefront request`                                                                               | Edge, per request  | route key, Tenant, Storefront Application, client Principal, Channel, actor kind, outcome code and class, status, latency, owner capability, Composition revision, correlation id, invocation id |
+| Logs `Commerce storefront client limit reached`, `Unexpected Commerce storefront defect`                        | Edge               | correlation and trace identifiers; for a defect the route key and reason classes                                                                                                                 |
+| Logs of a refused or failed change ([design](./COMMERCE_STOREFRONT_API.md#correlation-and-redaction))           | Core and the owner | identifiers, failure tags and codes                                                                                                                                                              |
+| Data Access Events, Action Invocations, Audit Events ([Data access](./DATA_ACCESS.md), [Actions](./ACTIONS.md)) | Core               | governed evidence of owner Reads and Actions under each owner's evidence policy                                                                                                                  |
+| Assortment Decision Evidence of a Product detail                                                                | Assortment         | the visibility decision facts                                                                                                                                                                    |
+| Audit Event of `pnpm storefront:client`                                                                         | Core               | operator, reason, database login, binding identifiers                                                                                                                                            |
+
+**Access.** No Storefront or edge route returns any of these, and knowing a correlation or invocation
+identifier grants no lookup. Logs are reached through the deployment's log access, database evidence
+through its database and owner controls.
+
+**Retention.** This API defines and enforces no retention period and deletes nothing. No Retention
+Rule in this repository covers these records, and none is inferred
+([Privacy language](../../../docs/contexts/privacy/CONTEXT.md#retention-and-disposition)). Retention,
+legal hold and disposition remain Privacy's (#509) and have to be decided before production use.
+
+## Limits
+
+Body size, deadline and owner attempts per route, requests in flight per client and the token
+endpoint limits are deployment configuration
+([runbook](../../../docs/runbooks/commerce-storefront-client-credentials.md)). Their meaning is in
+[Limits](./COMMERCE_STOREFRONT_API.md#limits). Product pages hold at most 50 Products and one Consent
+list request names at most 20 scopes. The edge limits no request rate.
+
+## Not covered by this API
+
+Guest Checkout without registration or Commerce Portal login remains a Launch requirement for later
+steps (#341). The edge creates, accepts and forwards no Guest session or evidence today. Browser
+sessions, cookies and customer screens belong to the storefront (D25).
