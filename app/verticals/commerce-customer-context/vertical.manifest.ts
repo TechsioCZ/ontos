@@ -1697,6 +1697,8 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         },
       },
       {
+        // The requester is relayed as itself with a tenant-only credential: the Read forbids a company.
+        callers: [{ kind: 'person', legalEntityScope: 'tenant' }],
         condition: 'commerce.customer-context.condition.storefront-purchasing-context-currency-support',
         entrypointKey: storefrontPurchasingContextRead.descriptor.entrypoint.entrypointKey,
         evidence: ['commerce.customer-context.evidence.currency.support-current'],

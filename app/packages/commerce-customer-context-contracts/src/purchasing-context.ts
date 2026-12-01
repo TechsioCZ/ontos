@@ -153,3 +153,76 @@ export const CustomerPurchasingContextViewApi = HttpApi.make('CustomerPurchasing
     }),
   ),
 );
+
+const principalSubjectRef = Schema.Struct({
+  actorPrincipalId: principalId,
+  kind: Schema.Literal('PROFILE'),
+  partyAuthorityRef: reference,
+  partyAuthorityRevisionRef: reference,
+  subject: profileSubject,
+  subjectAuthorityRef: reference,
+  subjectAuthorityRevisionRef: reference,
+});
+
+const guestSubjectAuthority = Schema.Struct({
+  guestEvidenceAuthorityRef: reference,
+  guestSessionAuthorityRef: reference,
+  kind: Schema.Literal('GUEST'),
+  subject: guestSubject,
+  subjectAuthorityRevisionRef: reference,
+});
+
+/**
+ * `commerce.customer-context.api.purchasing-context-resolution`: asks the owner about one context it issued, by
+ * reference alone. `operationTime` is the instant the caller evaluates for; absent, the owner's own now.
+ */
+export const PurchasingContextResolutionViewRequestSchema = Schema.Struct({
+  contextRef: reference,
+  operationTime: Schema.optionalKey(instant),
+});
+
+/**
+ * The verified answer states the Purchase Context verification the owner would give for that context: the request it
+ * holds for and the owner's evidence. Anything else, expired or revoked included, is one answer without a reason.
+ */
+export const PurchasingContextResolutionViewSchema = Schema.Union([
+  Schema.Struct({
+    evidence: Schema.Struct({
+      currentness: Schema.Struct({
+        evaluatedAt: instant,
+        observedAt: instant,
+        validFrom: instant,
+        validTo: Schema.Union([instant, Schema.Null]),
+      }),
+      ownerRef: reference,
+      ownerRevisionRef: reference,
+      subjectAuthority: Schema.Union([principalSubjectRef, guestSubjectAuthority]),
+      verificationRef: reference,
+      verifiedScope: Schema.Struct({
+        channelId: channel,
+        legalEntityId,
+        marketId,
+        tenantId,
+      }),
+    }),
+    outcome: Schema.Literal('PURCHASE_CONTEXT_VERIFIED'),
+    request: Schema.Struct({
+      actor: Schema.Union([
+        Schema.Struct({ kind: Schema.Literal('AUTHENTICATED_CUSTOMER'), principalId }),
+        Schema.Struct({ kind: Schema.Literal('GUEST') }),
+      ]),
+      operationTime: instant,
+      purchasingContext: Schema.Struct({
+        channelId: channel,
+        contextRef: reference,
+        contextRevision: reference,
+        marketId,
+        sellingLegalEntityId: legalEntityId,
+      }),
+      subject: Schema.Union([guestSubject, profileSubject]),
+      tenantId,
+    }),
+  }),
+  Schema.Struct({ outcome: Schema.Literal('PURCHASE_CONTEXT_NOT_CURRENT') }),
+]);
+export type PurchasingContextResolutionView = typeof PurchasingContextResolutionViewSchema.Type;

@@ -51,7 +51,7 @@ const refused = (outcome: Refusal) => ({ evidence: { resultCount: 0 }, result: {
  * The Market and currency were decided there; this Read decides only, from this owner's facts, whether the verified
  * Principal may be priced as the profile. It calls no other owner, so it needs no customer relay.
  */
-const load = Effect.fn('CustomerPurchasingContextRead.load')(function* issue(
+const loadCustomerPurchasingContext = Effect.fn('CustomerPurchasingContextRead.load')(function* issue(
   input: CustomerPurchasingContextRequest,
   context: ReadLoadContext<PurchasingContextRightsServices>,
 ) {
@@ -158,6 +158,6 @@ export const customerPurchasingContextRead = defineRead(
     resultSchema: CustomerPurchasingContextResponseSchema,
     schemaVersion: '1',
   },
-  { load },
+  { load: loadCustomerPurchasingContext },
   (transaction, scope) => Effect.succeed(purchasingContextRightsForTransaction(transaction, scope)),
 );
