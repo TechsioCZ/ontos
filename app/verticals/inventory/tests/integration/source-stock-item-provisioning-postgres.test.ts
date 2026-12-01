@@ -520,7 +520,11 @@ it.live('provisions one ERP item once, adopts it on every repeat, and resolves i
             .from(inventoryStockItems)
             .where(eq(inventoryStockItems.tenantId, tenantId)),
           positions: transaction
-            .select({ location: inventoryStockPositions.stockLocationId })
+            .select({
+              amount: inventoryStockPositions.onHandAmount,
+              location: inventoryStockPositions.stockLocationId,
+              state: inventoryStockPositions.onHandState,
+            })
             .from(inventoryStockPositions)
             .where(eq(inventoryStockPositions.tenantId, tenantId)),
         }),
@@ -540,6 +544,11 @@ it.live('provisions one ERP item once, adopts it on every repeat, and resolves i
         Order.String,
       ),
     ).toEqual(EffectArray.sort([warehouse.ref.resourceId, outlet.ref.resourceId], Order.String));
+    // A new Position holds no quantity yet, which is not the same as zero.
+    expect(stored.positions.map(({ amount, state }) => ({ amount, state }))).toEqual([
+      { amount: null, state: 'UNKNOWN' },
+      { amount: null, state: 'UNKNOWN' },
+    ]);
 
     const observe = () =>
       fixture

@@ -112,6 +112,8 @@ const harness = (
     readonly ownerStatus?: 403 | 503;
     readonly response?: SourceStockPositionResolutionResponse;
     readonly route?: typeof route;
+    /** The one item key Inventory has not provisioned; every other key resolves. */
+    readonly unprovisionedItemKey?: string;
   } = {},
 ) => {
   const requests: Request[] = [];
@@ -147,9 +149,11 @@ const harness = (
       const payload = await Schema.decodeUnknownPromise(SourceStockPositionResolutionRequestSchema)(
         await request.clone().json(),
       );
-      return Response.json(
-        Schema.encodeSync(SourceStockPositionResolutionResponseSchema)(options.response ?? resolved(payload.itemKey)),
-      );
+      const answer =
+        payload.itemKey === options.unprovisionedItemKey
+          ? ({ _tag: 'UNRESOLVED', reason: 'ITEM_NOT_PROVISIONED' } as const)
+          : (options.response ?? resolved(payload.itemKey));
+      return Response.json(Schema.encodeSync(SourceStockPositionResolutionResponseSchema)(answer));
     }
     if (options.admissionConflict === true) {
       return Response.json(
@@ -306,6 +310,18 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
       expect(Schema.is(SymmyStockDependencyNotReadyProblemSchema)(failure)).toBe(true);
       expect(failure).toMatchObject({ reason: 'ITEM_NOT_PROVISIONED', retryable: true, status: 503 });
       expect(h.requests.every((request) => request.url.includes('/reads/'))).toBe(true);
+    }),
+  );
+
+  it.effect('one unready row after a ready one admits no part of the batch', () =>
+    Effect.gen(function* test() {
+      const h = harness({ unprovisionedItemKey: 'new-B' });
+      const failure = yield* h.apply().pipe(Effect.flip);
+      expect(failure).toMatchObject({ itemKey: 'new-B', reason: 'ITEM_NOT_PROVISIONED', retryable: true });
+      expect(h.requests.map((request) => new URL(request.url).pathname.split('/').at(-1))).toEqual([
+        'source-stock-position-resolution',
+        'source-stock-position-resolution',
+      ]);
     }),
   );
 
