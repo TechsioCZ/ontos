@@ -71,6 +71,6 @@ Production acceptance must prove Tenant/Storefront Client isolation, separate ap
 
 ## Superseded guidance
 
-This ADR supersedes statements that Customer Configuration cannot select an explicit customer-specific implementation, that Application Composition `version` is a customer-controlled release choice, that Storefront placement is topology-neutral. It does not weaken the bans on Core forks, invisible module forks, private cross-module imports, shared business transactions, or a third-party commerce-engine runtime/derived source.
+This ADR supersedes statements that Customer Configuration cannot select an explicit customer-specific implementation, that Application Composition `version` is a customer-controlled release choice, or that Storefront placement is topology-neutral. It does not weaken the bans on Core forks, invisible module forks, private cross-module imports, shared business transactions, or a third-party commerce-engine runtime/derived source.
 
 Product decision: [TSNheathen/wayrepo — Commerce application boundaries](https://github.com/TSNheathen/wayrepo/blob/main/docs/product/commerce-application-boundaries.md).
