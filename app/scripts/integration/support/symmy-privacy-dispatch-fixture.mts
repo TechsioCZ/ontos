@@ -102,10 +102,12 @@ const bindKey = (
   admin`insert into core.principal_auth_bindings(principal_auth_binding_id,tenant_id,principal_id,authentication_namespace_id,provider,subject_type,provider_subject_id,status)
     values(${randomUUID()},${principal.tenantId},${principal.principalId},${STAFF_AUTHENTICATION_NAMESPACE_ID},'better_auth','api_key',${keyId},'active')`;
 
-export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative.fixture')(function* fixture() {
+export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative.fixture')(function* fixture(
+  omittedOwners?: Parameters<typeof productComposition>[2],
+) {
   const ports = yield* nativePorts(['catalog', symmyApp, 'privacy', marketApp]);
   const backends = Object.fromEntries([...ports].map(([appId, port]) => [appId, `http://127.0.0.1:${port}/`]));
-  const { contracts, snapshot } = yield* productComposition(backends);
+  const { contracts, snapshot } = yield* productComposition(backends, [], omittedOwners);
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
     mode: 'schema-only',
@@ -314,6 +316,7 @@ export const makePrivacyDispatchNativeFixture = Effect.fn('PrivacyDispatchNative
     admin,
     client,
     companyOnlyAssignments,
+    contracts,
     diagnostics,
     environment,
     grantHuman,

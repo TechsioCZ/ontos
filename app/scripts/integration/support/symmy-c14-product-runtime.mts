@@ -152,21 +152,24 @@ export const symmyOwnerProviderContractProof = (contracts: readonly OntosModuleD
 export const productComposition = Effect.fn('SymmyC14ProductFixture.composition')(function* productComposition(
   backends: Readonly<Record<string, string>>,
   fixtureOwners: readonly C14PolicyFixtureOwner[] = [],
+  omittedOwners: readonly ('commerce-customer-context' | 'party-registry')[] = [],
 ) {
+  const owners = [
+    'symmy-integration',
+    'catalog',
+    'pricing',
+    'price-group-catalog',
+    'inventory',
+    'party-registry',
+    'commerce-customer-context',
+    'privacy',
+    'commerce-market-catalog',
+    ...(fixtureOwners.includes('assortment') ? ['storefront-registry'] : []),
+    ...fixtureOwners,
+  ];
+  const omitted = new Set<string>(omittedOwners);
   const contracts = yield* Effect.forEach(
-    [
-      'symmy-integration',
-      'catalog',
-      'pricing',
-      'price-group-catalog',
-      'inventory',
-      'party-registry',
-      'commerce-customer-context',
-      'privacy',
-      'commerce-market-catalog',
-      ...(fixtureOwners.includes('assortment') ? ['storefront-registry'] : []),
-      ...fixtureOwners,
-    ],
+    owners.filter((owner) => !omitted.has(owner)),
     derivePublishedContract,
     { concurrency: 3 },
   );
@@ -472,10 +475,13 @@ export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker'
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const directory = `${c14AppRoot}/verticals/symmy-integration`;
+  // The child imports the Symmy host name; the alias below binds it to the contract owner's own host.
+  const directory = `${c14AppRoot}/verticals/${contract.deployment.appId}`;
   const cache = `${directory}/node_modules/.cache/INTERNAL_C14_PRODUCT`;
   yield* fs.makeDirectory(cache, { recursive: true });
-  const workerHost = createRequire(`${c14AppRoot}/package.json`).resolve('@app/symmy-integration/outbox-worker-host');
+  const workerHost = createRequire(`${c14AppRoot}/package.json`).resolve(
+    `@app/${contract.deployment.appId}/outbox-worker-host`,
+  );
   const identity = createHash('sha256')
     .update(yield* fs.readFileString(workerChild))
     .update(contract.deployment.buildMarker)
