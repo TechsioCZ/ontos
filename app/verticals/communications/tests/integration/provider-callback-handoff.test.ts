@@ -407,6 +407,32 @@ describe('a callback of a real submission reaches the history through the protec
     ).pipe(Effect.provide(services), Effect.provide(nativeServices)),
   );
 
+  it.live('the same account in another environment cannot speak of this attempt (#1679)', () =>
+    Effect.scoped(
+      Effect.gen(function* otherEnvironment() {
+        const context = yield* harness();
+        const sent = yield* submitted(context);
+        // the same Tenant, account and ingest principal, and a validly signed callback of the sandbox route
+        const sandbox = routeOf(context.tenantId, {
+          environment: 'sandbox',
+          ingestApiKey: context.route.ingestApiKey,
+          routeKey: 'route-x-sandbox',
+        });
+        const delivered = sent.event({ type: 'email.delivered' });
+        const routes = [context.route, sandbox];
+
+        expect(yield* context.deliver(routes, yield* deliveryTo(sandbox, delivered))).toBe('PROVIDER_MISMATCH');
+        expect(yield* observationsOf(context.world, sent.intentId)).toStrictEqual([]);
+        expect(yield* conflictsOf(context.world, sent.intentId)).toStrictEqual([]);
+
+        // control: the same event through the route of the environment that was called
+        expect(yield* context.deliver(routes, yield* sent.request(delivered))).toBe('RECORDED');
+        expect(yield* kindsOf(context, sent.intentId)).toStrictEqual([['DELIVERY_PROVEN', ACCOUNT]]);
+        expect(sent.adapter.requests).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(services), Effect.provide(nativeServices)),
+  );
+
   it.live('each committed refusal of the owner is told apart, and no history but the named attempt changes', () =>
     Effect.scoped(
       Effect.gen(function* refusals() {

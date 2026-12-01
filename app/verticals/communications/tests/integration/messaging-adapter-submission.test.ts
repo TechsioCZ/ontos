@@ -1,7 +1,7 @@
 import { PROVIDER_SENDERS_VARIABLE } from '@app/messaging-adapter/configuration';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
-import { DateTime, Effect, Exit, Layer, Option, Result, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 
@@ -14,7 +14,7 @@ import {
   requireRedeliveryWhenRetryDue,
 } from '../../src/handoff/process-intent-handoff.ts';
 import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
-import { ANSWER, diesBefore } from '../support/call-boundary-world.spec.ts';
+import { ANSWER, around, BEGIN, deliveryAfter, diesBefore } from '../support/call-boundary-world.spec.ts';
 import { diagnostics, leaksIn } from '../support/diagnostics.ts';
 import { decideOne, ingest, intentHistoryOf, scopedIn, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
@@ -380,25 +380,57 @@ describe('without a usable configuration no request is made (#1638 AC3)', () => 
 });
 
 describe('two workers of one intent over the real adapter (#1679)', () => {
-  it.live('one request reaches the provider for each intent, whichever worker wins', () =>
-    Effect.gen(function* twoWorkers() {
+  const WORKERS = 3;
+
+  it.live('all read it before any begins, and the others begin while the one call is in flight', () =>
+    Effect.gen(function* overlapping() {
       const world = yield* setup();
-      const adapter = resendAdapter(providerAnswering(200, { id: 'provider-message-1' }));
+      const { intentId } = yield* decideOne(world);
+      const allRead = yield* Deferred.make<null>();
+      const inFlight = yield* Deferred.make<null>();
+      const answer = yield* Deferred.make<null>();
+      let read = 0;
+      // the provider has the request and holds its answer until the test lets it go
+      const adapter = resendAdapter(() =>
+        Deferred.succeed(inFlight, null).pipe(
+          Effect.andThen(Deferred.await(answer)),
+          Effect.as(Response.json({ id: 'provider-message-1' })),
+        ),
+      );
       const variables = variablesOf(senderOf(world.tenantId));
-      for (let occurrence = 1; occurrence <= 4; occurrence += 1) {
-        const { intentId } = yield* decideOne(world, 'customer-1', `occurrence-${String(occurrence)}`);
-        // each worker builds its own adapter over the one deployment
-        yield* Effect.forEach(
-          [adapter.deployed(variables), adapter.deployed(variables), adapter.deployed(variables)],
-          (handoff) => Effect.exit(stepOver(world, handoff, intentId)),
-          { concurrency: 'unbounded' },
-        );
-        expect(adapter.requests).toHaveLength(occurrence);
-        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['ACCEPTED']);
-        expect(yield* bindingsOf(world, intentId)).toHaveLength(1);
-        expect(yield* permitsOf(world, intentId)).toHaveLength(1);
-      }
-      expect(new Set(adapter.requests.map((request) => request.headers['idempotency-key'])).size).toBe(4);
+      /** One worker with its own adapter. Its begin waits until every worker has read, then for `turn`. */
+      const worker = (turn: Effect.Effect<null>) =>
+        stepOver(
+          world,
+          adapter.deployed(variables),
+          intentId,
+          around(world, BEGIN, (transaction) =>
+            Effect.suspend(() => {
+              read += 1;
+              return read === WORKERS ? Deferred.succeed(allRead, null) : Effect.succeed(false);
+            }).pipe(Effect.andThen(Deferred.await(allRead)), Effect.andThen(turn), Effect.andThen(transaction)),
+          ),
+        ).pipe(Effect.exit);
+      const first = yield* Effect.forkChild(worker(Effect.succeed(null)));
+      const others = yield* Effect.forEach(
+        Array.from({ length: WORKERS - 1 }),
+        () => Effect.forkChild(worker(Deferred.await(inFlight))),
+        { concurrency: 1 },
+      );
+
+      // the others end although the provider has not answered the first, and they did not call it
+      const otherExits = yield* Effect.forEach(others, (fiber) => Fiber.join(fiber), { concurrency: 1 });
+      expect([read, adapter.requests.length]).toStrictEqual([WORKERS, 1]);
+      expect(otherExits.filter((exit) => Exit.isSuccess(exit) && exit.value.kind === 'HANDED_OFF')).toStrictEqual([]);
+      expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['PREPARED']);
+      yield* Deferred.succeed(answer, null);
+
+      const firstExit = yield* Fiber.join(first);
+      expect(Exit.isSuccess(firstExit) && firstExit.value.kind).toBe('HANDED_OFF');
+      expect(adapter.requests).toHaveLength(1);
+      expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['ACCEPTED']);
+      expect(yield* bindingsOf(world, intentId)).toHaveLength(1);
+      expect(yield* permitsOf(world, intentId)).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
@@ -451,7 +483,11 @@ describe('an invalid or revoked credential (#1679)', () => {
       Effect.gen(function* refusedKey() {
         const { adapter, intentId, requestId, world } = yield* decidedWith(providerAnswering(status, { name }));
         const sink = diagnostics();
-        yield* sink.capture(stepOver(world, adapter.deployed(variablesOf(senderOf(world.tenantId))), intentId));
+        const refused = yield* sink.capture(
+          stepOver(world, adapter.deployed(variablesOf(senderOf(world.tenantId))), intentId),
+        );
+        // Core is told the delivery is done, so there is nothing a redrive could take up
+        expect(yield* deliveryAfter(refused)).toBe('done');
         const replaced = adapter.deployed(variablesOf(senderOf(world.tenantId, { apiKey: 're_fictional_x_replaced' })));
         yield* sink.capture(stepOver(world, replaced, intentId));
 
