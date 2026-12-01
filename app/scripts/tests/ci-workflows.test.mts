@@ -1629,6 +1629,7 @@ const integrationFiles = (directory: string, suffix: string): readonly string[] 
     .map((entry) => path.relative(fileURLToPath(APP_ROOT_URL), path.join(entry.parentPath, entry.name)));
 /** Whole-owner files excluded from their family's shards, which run alone as whole tasks. */
 const WHOLE_FILES = {
+  './apps/shell-super-app': ['apps/shell-super-app/tests/integration/agent-entities-replay.test.ts'],
   './packages/core-runtime': [
     'packages/core-runtime/tests/integration/action-authority-v2-migration.test.ts',
     'packages/core-runtime/tests/integration/application-composition-authority-migration.test.ts',
@@ -1691,7 +1692,12 @@ const MIGRATION_PROOFS = [
   'whole:customer-context-migrations',
   'whole:party-migrations',
 ];
-const WHOLE_PROOFS = [...NATIVE_TOPOLOGY_PROOFS, ...MIGRATION_PROOFS, 'whole:party-worker'];
+const WHOLE_PROOFS = [
+  ...NATIVE_TOPOLOGY_PROOFS,
+  ...MIGRATION_PROOFS,
+  'whole:party-worker',
+  'whole:shell-agent-entities-replay',
+];
 /** Each sharded family's `k/n` shards, keyed by `root` or the package selector. */
 const shardFamilies = (tasks: readonly string[]) => {
   const families = new Map<string, string[]>();

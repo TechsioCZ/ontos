@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { Result } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { taskDirectory } from '../ci/ci-matrices-rules.mts';
+import { knownTask, taskDirectory } from '../ci/ci-matrices-rules.mts';
 import { parseCiMatrices } from '../ci/ci-matrices.mts';
 import type { CiWorkspacePackage } from '../plan-ci-checks.mts';
 import { planCiChecks } from '../plan-ci-checks.mts';
@@ -270,6 +270,54 @@ it('widens nothing from a storefront while still following the edge into it', ()
   expect(surface.unit.map(({ commands }) => commands).join('\n')).toContain(`--filter ./${N1} run test:unit`);
   // A vertical N1 does not consume never selects it.
   expect(plan(`app/${FINANCE_DIRECTORY}/src/worker-host/entry.ts`).affectedPackages).not.toContain(N1);
+});
+
+it('selects the whole Shell replay exactly once whenever Shell is affected, and rejects unknown whole tasks', () => {
+  const task = 'whole:shell-agent-entities-replay';
+  expect(knownTask(task)).toBe(true);
+  expect(knownTask(`${task}-unknown`)).toBe(false);
+  expect(knownTask('whole:unknown')).toBe(false);
+  for (const changedPath of [
+    'app/apps/shell-super-app/tests/integration/agent-entities-replay.test.ts',
+    'app/apps/shell-super-app/src/internal.ts',
+    `app/${FINANCE_DIRECTORY}/src/worker-host/entry.ts`,
+  ]) {
+    const selected = plan(changedPath);
+    expect(selected.mode, changedPath).toBe('affected');
+    expect(selected.affectedPackages, changedPath).toContain(SHELL);
+    expect(
+      ownerTasks(selected.integration).filter((candidate) => candidate === task),
+      changedPath,
+    ).toEqual([task]);
+    expect(
+      ownerTasks(selected.integration).filter((candidate) => candidate.startsWith('./apps/shell-super-app#')),
+    ).toHaveLength(24);
+  }
+  expect(ownerTasks(plan(`app/${FINANCE_DIRECTORY}/src/internal.ts`).integration)).not.toContain(task);
+  const full = planCiChecks({
+    applyAffected: true,
+    changedPaths: [`app/${FINANCE_DIRECTORY}/src/internal.ts`],
+    forceFull: true,
+    packages,
+    templates,
+  });
+  expect(full.mode).toBe('full');
+  expect(ownerTasks(full.integration).filter((candidate) => candidate === task)).toEqual([task]);
+  expect(
+    planCiChecks({
+      applyAffected: true,
+      changedPaths: ['app/apps/shell-super-app/tests/integration/agent-entities-replay.test.ts'],
+      packages,
+      templates: {
+        ...templates,
+        integration: templates.integration.map((entry) =>
+          entry.tasks === undefined
+            ? entry
+            : { ...entry, tasks: entry.tasks.map((candidate) => (candidate === task ? 'whole:unknown' : candidate)) },
+        ),
+      },
+    }).mode,
+  ).toBe('full');
 });
 
 it('selects the root suites for a change confined to app/scripts and keeps the rest of the root unowned', () => {

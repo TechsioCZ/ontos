@@ -367,6 +367,7 @@
         "./verticals/party-registry#4/4",
         "./apps/shell-super-app#2/24",
         "./apps/shell-super-app#15/24",
+        "whole:shell-agent-entities-replay",
         "./verticals/commerce-customer-context#6/56",
         "./verticals/commerce-customer-context#4/56",
         "./verticals/payment#1/4",

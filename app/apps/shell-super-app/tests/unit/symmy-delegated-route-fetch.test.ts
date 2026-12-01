@@ -5,7 +5,7 @@ import { makeActiveApplicationCompositionLayer } from '@app/core-runtime';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher } from '@effect/platform-node/Undici';
 import { executeSymmyRouteContextWithAuthorization } from '@app/symmy-integration/api/symmy-route-context/client';
-import { Effect, Layer } from 'effect';
+import { Effect, Layer, Option } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it, rs } from 'effect-rstest';
 
@@ -127,7 +127,7 @@ it.effect('relays only the public customer export page, never its private owner 
         method: 'POST',
         path: '/commerce-customer-context-api/reads/customer-profile-export-page',
       })
-      .reply(200, page, { headers: { 'content-type': 'application/json' } });
+      .reply(200, { ...page, profileExportValidUntil: null }, { headers: { 'content-type': 'application/json' } });
     setGlobalDispatcher(mock);
     try {
       const authority = makeActiveApplicationCompositionLayer(Effect.succeed(snapshot));
@@ -142,7 +142,7 @@ it.effect('relays only the public customer export page, never its private owner 
           compositionRevision: snapshot.composition.revision,
         },
       ).pipe(Effect.provide(symmyOwnerReleaseFetchLive.pipe(Layer.provide(authority))));
-      expect(result).toEqual(page);
+      expect(result).toEqual({ ...page, profileExportValidUntil: Option.none() });
       for (const [app, operation] of [
         ['commerce-customer-context', 'customer-profile-read'],
         ['party-registry', 'customer-profile-export'],

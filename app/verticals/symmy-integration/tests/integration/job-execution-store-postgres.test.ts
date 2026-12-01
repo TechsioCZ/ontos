@@ -98,6 +98,7 @@ const pinnedWith = (effect: SymmyPinnedEffect, intent: Schema.Json, originalTarg
   return Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({ ...encoded, intent, ref });
 };
 
+type DatabaseClient = Effect.Success<ReturnType<typeof openDatabase>>;
 type ExecutionStore = ReturnType<typeof symmyJobExecutionStore>;
 type AdmissionStore = Effect.Success<ReturnType<typeof symmyJobStoreFactory>>;
 
@@ -200,7 +201,7 @@ const gtinCatalogOperation = (key: string, version = '1') => ({
 
 const encodeGtinSqlJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 const recordGtinResolutionSql = (input: {
-  readonly connectionString: string;
+  readonly database: DatabaseClient;
   readonly effectId: string;
   readonly jobId: string;
   readonly resolutionJson: string;
@@ -208,43 +209,35 @@ const recordGtinResolutionSql = (input: {
   readonly token: string;
   readonly version: number | null;
 }) =>
-  Effect.scoped(
-    Effect.gen(function* nativeSqlGuard() {
-      const database = yield* openDatabase(input.connectionString);
-      const rows = yield* database.transaction((transaction) =>
-        Effect.gen(function* scopedSqlGuard() {
-          yield* installOperationalScope(transaction, input.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-          return yield* transaction.execute(
-            sql`select * from symmy_integration.record_symmy_resolved_effect(
+  Effect.gen(function* nativeSqlGuard() {
+    const rows = yield* input.database.transaction((transaction) =>
+      Effect.gen(function* scopedSqlGuard() {
+        yield* installOperationalScope(transaction, input.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+        return yield* transaction.execute(
+          sql`select * from symmy_integration.record_symmy_resolved_effect(
       ${input.scope.tenantId}::uuid, ${input.jobId}::uuid, ${input.effectId}::uuid, ${input.token}::uuid,
       ${input.version}::integer, ${input.resolutionJson}::jsonb)`,
-            'objects',
-          );
-        }),
-      );
-      const [result] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ applied: Schema.Boolean })]))(
-        rows,
-      );
-      return result.applied;
-    }),
-  );
+          'objects',
+        );
+      }),
+    );
+    const [result] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ applied: Schema.Boolean })]))(
+      rows,
+    );
+    return result.applied;
+  });
 
 const withScopedStores = <A, E>(
-  connectionString: string,
+  database: DatabaseClient,
   caller: OperationalScope,
   run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>,
 ) =>
-  openDatabase(connectionString).pipe(
-    Effect.flatMap((database) =>
-      database.transaction((transaction) =>
-        Effect.gen(function* transactionStores() {
-          const executor = yield* installOperationalScope(transaction, caller, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-          const admission = yield* symmyJobStoreFactory(executor, caller);
-          return yield* run(admission, symmyJobExecutionStore(executor));
-        }),
-      ),
-    ),
-    Effect.scoped,
+  database.transaction((transaction) =>
+    Effect.gen(function* transactionStores() {
+      const executor = yield* installOperationalScope(transaction, caller, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+      const admission = yield* symmyJobStoreFactory(executor, caller);
+      return yield* run(admission, symmyJobExecutionStore(executor));
+    }),
   );
 
 it.live('persists only the exact admitted GTIN on its declared settled Product and Variant receipts', () =>
@@ -290,7 +283,7 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
     });
     const runtime = yield* openDatabase(connections.runtime.connectionString);
     const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-      withScopedStores(connections.runtime.connectionString, scope, run);
+      withScopedStores(runtime, scope, run);
     const candidateJson = yield* encodeSymmyGtinCandidate('4006381333931');
     const productRef = {
       moduleId: 'commerce.catalog',
@@ -514,7 +507,7 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
       const originalEncoded = Schema.encodeSync(SymmyPinnedEffectSchema)(gtin);
       const recordNativeSql = (resolutionJson: string, version: number | null) =>
         recordGtinResolutionSql({
-          connectionString: connections.runtime.connectionString,
+          database: runtime,
           effectId: gtin.ref.effectId,
           jobId: job.jobId,
           resolutionJson,
@@ -808,7 +801,7 @@ it.live('pins only the exact source-company name transition on its acknowledged 
     });
     const runtime = yield* openDatabase(connections.runtime.connectionString);
     const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-      withScopedStores(connections.runtime.connectionString, scope, run);
+      withScopedStores(runtime, scope, run);
     yield* Effect.addFinalizer(() =>
       admin
         .delete(symmyJobEffects)
@@ -954,7 +947,7 @@ it.live('pins only the exact source-company name transition on its acknowledged 
       const resolvedJson = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPinnedEffectSchema))(resolved);
       const rawRecord = (json: string, version: number | null = claim.version, claimToken = token) =>
         recordGtinResolutionSql({
-          connectionString: connections.runtime.connectionString,
+          database: runtime,
           effectId: child.ref.effectId,
           jobId: job.jobId,
           resolutionJson: json,
@@ -1089,6 +1082,7 @@ it.effect(
     Effect.gen(function* verifyLedger() {
       const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
       const admin = yield* openDatabase(connections.admin.connectionString);
+      const runtime = yield* openDatabase(connections.runtime.connectionString);
       const tenantId = crypto.randomUUID();
       const scope = makeScope(tenantId, crypto.randomUUID());
       const routeId = crypto.randomUUID();
@@ -1143,7 +1137,7 @@ it.effect(
       const scoped = <A, E>(
         run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>,
         caller = scope,
-      ) => withScopedStores(connections.runtime.connectionString, caller, run);
+      ) => withScopedStores(runtime, caller, run);
       const request = {
         fixtureId: 'internal-ledger',
         idempotencyKey: 'internal-ledger-key',
@@ -1459,6 +1453,7 @@ it.effect('polls items[n] as request item n when a customer plans a contact item
   Effect.gen(function* verifyRequestOrder() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const admin = yield* openDatabase(connections.admin.connectionString);
+    const runtime = yield* openDatabase(connections.runtime.connectionString);
     const tenantId = crypto.randomUUID();
     const scope = makeScope(tenantId, crypto.randomUUID());
     const routeId = crypto.randomUUID();
@@ -1517,7 +1512,7 @@ it.effect('polls items[n] as request item n when a customer plans a contact item
       tenantId,
     });
     const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-      withScopedStores(connections.runtime.connectionString, scope, run);
+      withScopedStores(runtime, scope, run);
     const admitted = yield* scoped((admission) =>
       admission.admit({ fixtureId: 'internal-order', idempotencyKey: 'internal-order-key', routeKey: 'productsBatch' }),
     );
@@ -1571,6 +1566,7 @@ it.effect('records the company ICO resolved onto the profile of its own item, an
   Effect.gen(function* verifyIcoResolution() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const admin = yield* openDatabase(connections.admin.connectionString);
+    const runtime = yield* openDatabase(connections.runtime.connectionString);
     const tenantId = crypto.randomUUID();
     const scope = makeScope(tenantId, crypto.randomUUID());
     yield* Effect.addFinalizer(() =>
@@ -1652,7 +1648,7 @@ it.effect('records the company ICO resolved onto the profile of its own item, an
       tenantId,
     });
     const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-      withScopedStores(connections.runtime.connectionString, scope, run);
+      withScopedStores(runtime, scope, run);
     const admitted = yield* scoped((admission) =>
       admission.admit({ fixtureId: 'internal-ico', idempotencyKey: 'internal-ico-key', routeKey: 'productsBatch' }),
     );
@@ -1772,6 +1768,7 @@ it.effect(
     Effect.gen(function* provisionResolution() {
       const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
       const admin = yield* openDatabase(connections.admin.connectionString);
+      const runtime = yield* openDatabase(connections.runtime.connectionString);
       const tenantId = crypto.randomUUID();
       const scope = makeScope(tenantId, crypto.randomUUID());
       const inventoryRef = inventoryRefFor(tenantId);
@@ -1854,7 +1851,7 @@ it.effect(
         tenantId,
       });
       const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-        withScopedStores(connections.runtime.connectionString, scope, run);
+        withScopedStores(runtime, scope, run);
       const admitted = yield* scoped((admission) =>
         admission.admit({
           fixtureId: 'provisioning-resolution',
@@ -1992,6 +1989,7 @@ it.effect(
     Effect.gen(function* stockReplayContext() {
       const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
       const admin = yield* openDatabase(connections.admin.connectionString);
+      const runtime = yield* openDatabase(connections.runtime.connectionString);
       const tenantId = crypto.randomUUID();
       const scope = makeScope(tenantId, crypto.randomUUID());
       const routeId = crypto.randomUUID();
@@ -2081,7 +2079,7 @@ it.effect(
         tenantId,
       });
       const context = (replayIdempotencyKey: string, caller = scope) =>
-        withScopedStores(connections.runtime.connectionString, caller, (store) =>
+        withScopedStores(runtime, caller, (store) =>
           store.routeContext({ replayIdempotencyKey, routeKey: 'inventoryStockBatch' }),
         );
       // The actual producer supplies Shell's no-owner-read marker while the route is still configured.
@@ -2101,7 +2099,7 @@ it.effect(
         },
       ]);
       // Existing-key conflict is decided before fresh stockFacts, lifecycle setup or any Inventory lookup.
-      const conflict = yield* withScopedStores(connections.runtime.connectionString, scope, (store) =>
+      const conflict = yield* withScopedStores(runtime, scope, (store) =>
         store.admitSync(
           {
             idempotencyKey: key,
@@ -2136,7 +2134,7 @@ it.effect(
         routeRevision: 'receiving-route-v2',
       });
       const replacedConflict = () =>
-        withScopedStores(connections.runtime.connectionString, scope, (store) =>
+        withScopedStores(runtime, scope, (store) =>
           store.admitSync(
             { idempotencyKey: key, routeKey: 'inventoryStockBatch', stock: divergentRows },
             crypto.randomUUID(),
@@ -2393,8 +2391,9 @@ it.live(
           yield* admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId));
         }).pipe(Effect.orDie),
       );
+      const runtime = yield* openDatabase(connections.runtime.connectionString);
       const context = (replayIdempotencyKey: string, scope = caller) =>
-        withScopedStores(connections.runtime.connectionString, scope, (store) =>
+        withScopedStores(runtime, scope, (store) =>
           store.routeContext({ replayIdempotencyKey, routeKey: 'inventoryStockBatch' }),
         );
       const consume = (payload: typeof AdmitSymmySyncPayloadSchema.Type) =>
@@ -2452,9 +2451,9 @@ it.live(
       ]) {
         expect(yield* context(key, foreign).pipe(Effect.flip)).toMatchObject({ code: 'route_denied' });
         expect(
-          yield* withScopedStores(connections.runtime.connectionString, foreign, (store) =>
-            store.admitSync(input, crypto.randomUUID()),
-          ).pipe(Effect.flip),
+          yield* withScopedStores(runtime, foreign, (store) => store.admitSync(input, crypto.randomUUID())).pipe(
+            Effect.flip,
+          ),
         ).toMatchObject({ code: 'route_denied' });
       }
       // A logical key cannot select between two historical enrollments, even if their payload digests match.

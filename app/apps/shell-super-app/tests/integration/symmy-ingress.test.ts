@@ -2581,7 +2581,9 @@ it.effect(
       const ownerFetch: typeof fetch = async (input, init) => {
         const path = new URL(new Request(input, init).url).pathname;
         paths.push(path);
-        return Response.json(path.endsWith('/reads/symmy-route-context') ? route : exported);
+        return Response.json(
+          path.endsWith('/reads/symmy-route-context') ? route : { ...exported, profileExportValidUntil: null },
+        );
       };
       const server = yield* Effect.acquireRelease(
         Effect.sync(() =>

@@ -118,6 +118,10 @@ if [[ "${1:-}" == --execute ]]; then
       exec mise exec -- pnpm --filter ./verticals/privacy run test:integration \
         tests/integration/privacy-composition-drain.test.ts --pool.maxWorkers 1 \
         -t '^Privacy message-bound completion recovery' ;;
+    whole:shell-agent-entities-replay)
+      exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
+        mise exec -- pnpm --filter ./apps/shell-super-app run test:integration \
+        tests/integration/agent-entities-replay.test.ts --pool.maxWorkers 1 ;;
     whole:pricing)
       exec mise exec -- pnpm --filter ./verticals/pricing run test:integration \
         tests/integration/market-revision-whole-current-pricing-postgres.test.ts --pool.maxWorkers 1 ;;
@@ -155,7 +159,8 @@ if [[ "${1:-}" == --execute ]]; then
   fi
   if [[ "$task" == ./apps/shell-super-app#* ]]; then
     exec timeout --foreground --kill-after=20s 12m bash "${BASH_SOURCE[0]}" --shell-shard "$task" \
-      mise exec -- pnpm --filter "${task%#*}" run test:integration --pool.maxWorkers 1 --shard "${task##*#}"
+      mise exec -- pnpm --filter "${task%#*}" run test:integration --pool.maxWorkers 1 --shard "${task##*#}" \
+      --exclude tests/integration/agent-entities-replay.test.ts
   fi
   if [[ "$task" == *#* ]]; then
     if [[ "${task%#*}" == ./verticals/privacy ]]; then

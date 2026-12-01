@@ -373,6 +373,7 @@ const packageWholeTasks = new Map([
   ['whole:pricing', 'verticals/pricing'],
   ['whole:privacy', 'verticals/privacy'],
   ['whole:privacy-recovery', 'verticals/privacy'],
+  ['whole:shell-agent-entities-replay', 'apps/shell-super-app'],
 ]);
 
 export const planCiChecks = (input: PlanInput) => {

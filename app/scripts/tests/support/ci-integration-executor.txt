@@ -84,6 +84,8 @@ whole:privacy)
 @@EXEC@@ ;;
 whole:privacy-recovery)
 @@EXEC@@ ;;
+whole:shell-agent-entities-replay)
+@@EXEC@@ ;;
 whole:pricing)
 @@EXEC@@ ;;
 whole:preproposal-basis)

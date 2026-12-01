@@ -120,6 +120,7 @@ import { customerProfileIcoRead } from './src/api/customer-profile-ico.read.ts';
 import { CustomerProfileOrganizationIcoFactsApi } from './shared/apis/customer-profile-organization-ico-facts.ts';
 import { customerProfileOrganizationIcoFactsRead } from './src/api/customer-profile-organization-ico-facts.read.ts';
 import { CustomerProfileReadApi } from './shared/apis/customer-profile-read.ts';
+import { customerProfileReadRead } from './src/api/customer-profile-read.read.ts';
 import { CustomerProfileSourceApi } from './shared/apis/customer-profile-source.ts';
 import { CustomerProfileSourcePageApi } from './shared/apis/customer-profile-source-page.ts';
 import { customerProfileSourcePageRead } from './src/api/customer-profile-source-page.read.ts';
@@ -644,6 +645,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'customer-profile-organization-ico-facts',
         operationKey: 'customerProfileOrganizationIcoFacts.execute',
         registration: customerProfileOrganizationIcoFactsRead,
+      },
+      {
+        apiKey: 'customer-profile-read',
+        operationKey: 'customerProfileRead.execute',
+        registration: customerProfileReadRead,
       },
       {
         apiKey: 'customer-profile-source-page',
