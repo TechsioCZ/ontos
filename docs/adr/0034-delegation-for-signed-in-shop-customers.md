@@ -25,7 +25,8 @@ it rechecks the Current session with the authentication owner, and the customer'
 storefront's client with Core and Shell's own configuration.**
 
 - **Dormant.** Nothing is relayed until the operator adds a `delegation-revalidate` grant for one
-  Tenant and one destination.
+  Tenant and one destination. Pricing's relay needs a grant that also names it as the source
+  ([ADR-0035](0035-display-price-before-a-cart.md)).
 - **Reviewed pairs in code:** `privacy` to `commerce-customer-context`, `privacy` to
   `party-registry`, `commerce-customer-context` to `payment-term-catalog`, and, for a display price
   ([ADR-0035](0035-display-price-before-a-cart.md)), `pricing` to `commerce-customer-context`, `catalog`

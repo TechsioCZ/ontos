@@ -568,3 +568,24 @@ While the answer carries `nextAfterBindingId`, send it as `afterBindingId` of th
 `assigned` counts new assignments; running a page again assigns nothing. `CONSENT_ROLE_UNRELEASED`
 means no release carries Privacy's capabilities and nothing was written; `PERSISTENCE_UNAVAILABLE` is
 retryable.
+
+### Display price: Pricing to Customer Context, Catalog and Market Catalog
+
+Off until an operator switches it on by name
+([ADR-0035](../adr/0035-display-price-before-a-cart.md)), **after** a security review of the relay. A
+`delegation-revalidate` entry without `sourceAudience`, including one already granted for
+`commerce-customer-context`, never admits Pricing. Beside steps 1 and 3 of
+[the list above](#delegating-a-signed-in-customer-between-owners):
+
+- **Shell,** three further `delegation-revalidate` entries, one for each destination
+  (`commerce-customer-context`, `catalog`, `commerce-market-catalog`), each with
+  `"sourceAudience": "pricing"` added to the shape of step 2;
+- the storefront's own `gateway-context` entry with `"targetAudience": "pricing"`;
+- Pricing's module credential (`ONTOS_GATEWAY_MODULE_API_KEY`), Shell gateway URL and its entry in
+  `ONTOS_GATEWAY_MODULE_BINDINGS`, updated every release;
+- a published release that carries `commerce.pricing.decision.read`. A customer bound before it did
+  has no Pricing customer role: the backfill above assigns it to active Retail bindings.
+
+Removing an entry with `"sourceAudience": "pricing"` switches that relay off again and leaves the
+other entries as they are. An older Shell does not know `sourceAudience` and does not start with it.
+

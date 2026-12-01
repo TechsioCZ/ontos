@@ -33,7 +33,8 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
   Context.
 - **Pricing may relay a signed-in customer** under ADR-0034, over exactly `pricing` to `commerce-customer-context`,
   `catalog` and `commerce-market-catalog`. Each is dormant until the Tenant's `delegation-revalidate` grant for that
-  destination.
+  destination that names Pricing (`sourceAudience: "pricing"`). A grant that names no source never admits Pricing, and
+  Pricing's grant admits no other source: the user approved this relay only if it stays off until reviewed.
 - **A customer asks Pricing under Pricing's own portal role**, holding `commerce.pricing.decision.read` and nothing
   else, assigned with the Retail Portal binding or the Counterparty Access grant.
 
@@ -42,8 +43,8 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
 - **Revocation.** Revoking a binding or grant ends a customer's context at its next use. An anonymous context cannot be
   withdrawn by itself: it ends with its five minutes, with the storefront's credential, or with rotation of the key,
   which ends every context. It grants nothing beyond what anonymous browsing may see.
-- **The opt-in is per destination, not per source.** A Tenant that already granted `delegation-revalidate` for
-  Customer Context (for Privacy) thereby also admits Pricing's relay to it.
+- **Only Pricing's opt-in names its source.** The other pairs of ADR-0034 stay opted in per destination: such a grant
+  admits every reviewed source of that destination except Pricing.
 - **What a relayed customer can reach.** Delegation is addressed to a module, so besides the price decision's own reads
   a compromised Pricing could ask, for a customer it is serving: in Catalog the selection evidence and Variant snapshot
   reads; in Market Catalog the current catalog read; in Customer Context the proposal basis operations, which bind every

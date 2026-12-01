@@ -511,10 +511,13 @@ Shell (`api/auth/gateway-delegation-external-session.ts`) requires, in this orde
 1. The caller's own version 2 assertion with no `act`, `authMethod: session`, a Commerce session
    reference, no impersonator, `legalEntityId` and `trustedStorefrontId`, and `legalEntityScope:
    "subject"`.
-2. A reviewed pair: `privacy` to `commerce-customer-context` or to `party-registry`, or
-   `commerce-customer-context` to `payment-term-catalog`, in the admitted release.
+2. A reviewed pair: `privacy` to `commerce-customer-context` or to `party-registry`,
+   `commerce-customer-context` to `payment-term-catalog`, or, for a [display price](#price), `pricing` to
+   `commerce-customer-context`, `catalog` or `commerce-market-catalog`, in the admitted release.
 3. Exactly one `delegation-revalidate` grant for that Tenant with `targetAudience` equal to the
-   destination.
+   destination. For `pricing` it must also name `sourceAudience: "pricing"`; every other source uses a
+   grant that names none, so neither admits the other
+   ([operator step](../../../docs/runbooks/commerce-storefront-client-credentials.md#display-price-pricing-to-customer-context-catalog-and-market-catalog)).
 4. The trusted Storefront still Current for the company: client binding, workload binding, company,
    edge module, an active key binding of its Principal, and its `gateway-context` grant for the
    calling module.

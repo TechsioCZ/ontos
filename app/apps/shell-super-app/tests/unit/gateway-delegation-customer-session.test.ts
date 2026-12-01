@@ -123,7 +123,7 @@ const workloadGrant = (
   workloadAuthenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
   workloadPrincipalId,
 });
-type Grant = ReturnType<typeof workloadGrant>;
+type Grant = ReturnType<typeof workloadGrant> & { readonly sourceAudience?: string };
 
 const storefrontGrant = workloadGrant('gateway-context', storefrontPrincipalId, 'privacy');
 const revalidationGrants = [
@@ -137,12 +137,17 @@ const customerContextGrants: readonly Grant[] = [
   ...revalidationGrants,
 ];
 const operatorGrants: readonly Grant[] = [storefrontGrant, ...revalidationGrants];
+/** Pricing's own opt-in names it as the source; the opt-in of a destination alone never admits it. */
+const pricingRevalidation = (destination: string): Grant => ({
+  ...workloadGrant('delegation-revalidate', verifierPrincipalId, destination),
+  sourceAudience: 'pricing',
+});
 /** What a customer who first reached Pricing needs: the storefront's grant there and the three destinations. */
 const pricingGrants: readonly Grant[] = [
   workloadGrant('gateway-context', storefrontPrincipalId, 'pricing'),
-  workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext),
-  workloadGrant('delegation-revalidate', verifierPrincipalId, 'catalog'),
-  workloadGrant('delegation-revalidate', verifierPrincipalId, 'commerce-market-catalog'),
+  pricingRevalidation(customerContext),
+  pricingRevalidation('catalog'),
+  pricingRevalidation('commerce-market-catalog'),
 ];
 
 const alsoGranting = (destination: string) => [
@@ -680,6 +685,45 @@ it.effect('stays dormant until an operator grants the destination in the custome
   }),
 );
 
+it.effect('keeps Pricing’s relay off until an opt-in names it, whatever the Tenant granted before', () =>
+  Effect.gen(function* pricingOwnOptIn() {
+    const storefront = workloadGrant('gateway-context', storefrontPrincipalId, 'pricing');
+    // Every destination granted as an operator grants it for the other sources.
+    const unnamed = [
+      storefront,
+      ...[customerContext, 'catalog', 'commerce-market-catalog'].map((destination) =>
+        workloadGrant('delegation-revalidate', verifierPrincipalId, destination),
+      ),
+    ];
+    const namedForAnother = [
+      storefront,
+      { ...workloadGrant('delegation-revalidate', verifierPrincipalId, customerContext), sourceAudience: 'privacy' },
+    ];
+    yield* expectRefusals(
+      {
+        'an opt-in naming another source': { audience: customerContext, caller: 'pricing', grants: namedForAnother },
+        'opt-ins that name no source': { audience: customerContext, caller: 'pricing', grants: unnamed },
+        'the Catalog opt-in names no source': { audience: 'catalog', caller: 'pricing', grants: unnamed },
+        'the Market Catalog opt-in names no source': {
+          audience: 'commerce-market-catalog',
+          caller: 'pricing',
+          grants: unnamed,
+        },
+        // The other way round: switching Pricing on switches nothing else on.
+        'Pricing’s opt-in alone admits no relay of Privacy': {
+          grants: [storefrontGrant, pricingRevalidation(customerContext)],
+        },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
+    const both = [...pricingGrants, ...unnamed.slice(1)];
+    expect(failureCode(yield* customerCase({ audience: customerContext, caller: 'pricing', grants: both }))).toBe(
+      'issued',
+    );
+  }),
+);
+
 it.effect('signs verification only as a Principal dedicated to it, never as another workload', () =>
   Effect.gen(function* dedicatedVerifier() {
     yield* expectRefusals(
@@ -752,7 +796,7 @@ it.effect('relays nothing but a single-hop customer session over an allowlisted 
         'Pricing to a destination of another pair': {
           audience: 'party-registry',
           caller: 'pricing',
-          grants: [...pricingGrants, workloadGrant('delegation-revalidate', verifierPrincipalId, 'party-registry')],
+          grants: [...pricingGrants, pricingRevalidation('party-registry')],
         },
         'the calling module itself': { audience: 'privacy', grants: alsoGranting('privacy') },
         'the Commerce namespace with a staff session reference': { principal: { authContextRef: staffRef } },

@@ -124,19 +124,25 @@ const grantsOf = (
       grant.receivingAudience === configuration.providerEndpointAudience,
   );
 
-/** The operator's opt-in for one Tenant and destination: it names exactly one revalidation Principal. */
+/**
+ * The operator's opt-in for one Tenant and destination: it names exactly one revalidation Principal. Pricing's relay is
+ * switched on by itself (ADR-0035): only a grant that names it in `sourceAudience` admits it, and that grant admits no
+ * other source.
+ */
 const requireOptIn = Effect.fn('GatewayDelegation.requireCustomerOptIn')(function* requireOptIn(input: {
   readonly audience: string;
+  readonly sourceAppId: string;
   readonly tenantId: string;
 }) {
   const configuration = yield* Effect.serviceOption(ExternalIdentityHttpConfigurationService);
   if (Option.isNone(configuration)) {
     return yield* delegationForbidden();
   }
+  const namedSource = input.sourceAppId === PRICING.appId ? PRICING.appId : undefined;
   const [grant, ...others] = grantsOf(configuration.value, 'delegation-revalidate', {
     targetAudience: input.audience,
     tenantId: input.tenantId,
-  });
+  }).filter(({ sourceAudience }) => sourceAudience === namedSource);
   if (grant === undefined || others.length > 0) {
     return yield* delegationForbidden();
   }
@@ -289,7 +295,11 @@ export const admitExternalSessionDelegation = (request: {
     }
     const customer = relayable.value;
     // The opt-in comes first: without a grant a customer is refused exactly as any session Shell does not own.
-    const { configuration, grant } = yield* requireOptIn({ audience, tenantId: customer.tenantId });
+    const { configuration, grant } = yield* requireOptIn({
+      audience,
+      sourceAppId: binding.sourceAppId,
+      tenantId: customer.tenantId,
+    });
     if (installed.composition.revision !== request.compositionRevision) {
       return yield* new GatewayDelegationError({ code: 'reload_required' });
     }
