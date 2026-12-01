@@ -67,6 +67,7 @@ import { pricingRegistration } from '../../vertical.registration.ts';
 import { deletePriceSourceRows } from '../support/price-source-rows.ts';
 import {
   policyTerms,
+  priceGroupRef,
   priceKey,
   sourceAssertionFor,
   unitRefFor,
@@ -98,6 +99,7 @@ const endPayload = (policyId: string, effectiveTo = policyEndsAt): ManageExterna
   reason: 'The ERP stops being the source.',
   verificationRef: 'source-policy-route-end',
 });
+const firstPage = { limit: 20, offset: 0 } as const;
 const InvocationReferenceSchema = Schema.Struct({ invocationId: Schema.toEncoded(ActionInvocationIdSchema) });
 const PolicyReferenceSchema = Schema.Struct({ policyId: ExternalPriceSourcePolicyIdSchema });
 
@@ -257,8 +259,11 @@ const makeRouteHarness = Effect.fn('SourcePolicyRoute.harness')(function* harnes
       transport,
     ).pipe(Effect.provideService(FetchHttpClient.Fetch, nativeFetch));
   });
-  const readPolicies = Effect.fn('SourcePolicyRoute.read')(function* read(policyId?: string, actor: Actor = operator) {
-    const page = { limit: 20, offset: 0 };
+  const readPolicies = Effect.fn('SourcePolicyRoute.read')(function* read(
+    policyId?: string,
+    actor: Actor = operator,
+    page: { readonly limit: number; readonly offset: number } = firstPage,
+  ) {
     return yield* executeExternalPriceSourcePolicyWithAuthorization(
       policyId === undefined ? page : { ...page, policyId },
       yield* authorization(actor),
@@ -330,27 +335,88 @@ const makeRouteHarness = Effect.fn('SourcePolicyRoute.harness')(function* harnes
     if (schedule.outcome !== 'PRICE_SCHEDULE_CURRENT') {
       return yield* Effect.die('expected the seeded schedule');
     }
-    const laterAssertionId = yield* nextId;
-    // A delayed source row: imported long ago, asserting an effect after the policy end.
-    return yield* Schema.decodeUnknownEffect(RevisePricePayloadSchema)({
-      effectivePeriod: { effectiveFrom: afterPolicyEnd, effectiveTo: null },
-      expectedScheduleRevision: schedule.schedule.scheduleRevision,
-      intent: 'SCHEDULE_REVISION',
-      monetaryAmount: { amount: '209.90', currencyCode: 'CZK' },
-      priceRef,
-      reason: 'Schedule the source Price.',
-      sourceAssertion: yield* Schema.decodeUnknownEffect(PriceSourceAssertionInputSchema)({
-        ...sourceAssertion,
-        lineage: { kind: 'SUPERSESSION', reason: 'Later source row.', supersededSourceAssertionId: sourceAssertionId },
-        originalAssertion: {
-          ...sourceAssertion.originalAssertion,
-          monetaryAmount: { amount: '209.90', currencyCode: 'CZK' },
-        },
-        sourceAssertionId: laterAssertionId,
-        sourceRecord: { ...sourceAssertion.sourceRecord, sourceRecordVersion: '2' },
-        timing: { ...sourceAssertion.timing, ownerBusinessEffectiveAt: afterPolicyEnd },
-      }),
+    return { current: schedule.schedule, priceRef, sourceAssertion, sourceAssertionId };
+  });
+  type SeededPrice = Effect.Success<ReturnType<typeof seedPrice>>;
+  /** The next source row for a seeded Price: imported now, dated by the source at `statedAt`. */
+  const laterRow = Effect.fn('SourcePolicyRoute.laterRow')(function* laterRow(seed: SeededPrice, statedAt: string) {
+    const { sourceAssertion, sourceAssertionId } = seed;
+    return yield* Schema.decodeUnknownEffect(PriceSourceAssertionInputSchema)({
+      ...sourceAssertion,
+      lineage: { kind: 'SUPERSESSION', reason: 'Later source row.', supersededSourceAssertionId: sourceAssertionId },
+      originalAssertion: {
+        ...sourceAssertion.originalAssertion,
+        monetaryAmount: { amount: '209.90', currencyCode: 'CZK' },
+      },
+      sourceAssertionId: yield* nextId,
+      sourceRecord: { ...sourceAssertion.sourceRecord, sourceRecordVersion: '2' },
+      timing: {
+        importedAt: DateTime.formatIso(DateTime.makeUnsafe(yield* clock.currentTimeMillis)),
+        ownerBusinessEffectiveAt: statedAt,
+        sourceEffectiveAt: statedAt,
+      },
     });
+  });
+  const revisionTarget = (seed: SeededPrice) => ({
+    monetaryAmount: { amount: '209.90', currencyCode: 'CZK' },
+    priceRef: seed.priceRef,
+    reason: 'Apply the later source row.',
+  });
+  /** A delayed source row asserting an effect after the policy end. */
+  const scheduledRevision = Effect.fn('SourcePolicyRoute.scheduledRevision')(function* scheduled(seed: SeededPrice) {
+    return yield* Schema.decodeUnknownEffect(RevisePricePayloadSchema)({
+      ...revisionTarget(seed),
+      effectivePeriod: { effectiveFrom: afterPolicyEnd, effectiveTo: null },
+      expectedScheduleRevision: seed.current.scheduleRevision,
+      intent: 'SCHEDULE_REVISION',
+      sourceAssertion: yield* laterRow(seed, afterPolicyEnd),
+    });
+  });
+  /** A new Current value that takes effect at the instant the source states. */
+  const currentValueRevision = Effect.fn('SourcePolicyRoute.currentValueRevision')(function* currentValue(
+    seed: SeededPrice,
+    statedAt: string,
+  ) {
+    const { current, scheduleRevision } = seed.current;
+    if (current === undefined) {
+      return yield* Effect.die('expected a Current revision');
+    }
+    return yield* Schema.decodeUnknownEffect(RevisePricePayloadSchema)({
+      ...revisionTarget(seed),
+      effectiveFrom: statedAt,
+      expectedCurrent: {
+        effectivePeriod: current.effectivePeriod,
+        priceRef: seed.priceRef,
+        revision: current.definition.revision.revision,
+        revisionId: current.definition.revision.revisionId,
+        scheduleRevision,
+      },
+      intent: 'VALUE_ONLY_CURRENT',
+      sourceAssertion: yield* laterRow(seed, statedAt),
+    });
+  });
+  /** An instant a few seconds ahead of the database clock, and a wait until both clocks have passed it. */
+  const soon = Effect.fn('SourcePolicyRoute.soon')(function* soonInstant() {
+    const [row] = yield* admin.execute<{ readonly at: string }>(
+      sql`select to_char((clock_timestamp() + interval '5 seconds') at time zone 'UTC',
+            'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`,
+      'objects',
+    );
+    return row?.at ?? (yield* Effect.die('expected the database clock'));
+  });
+  const passed = Effect.fn('SourcePolicyRoute.passed')(function* waitPast(instant: string) {
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      const [row] = yield* admin.execute<{ readonly passed: boolean }>(
+        sql`select clock_timestamp() > ${instant}::timestamptz + interval '250 milliseconds' as passed`,
+        'objects',
+      );
+      const local = yield* clock.currentTimeMillis;
+      if (row?.passed === true && local > DateTime.toEpochMillis(DateTime.makeUnsafe(instant)) + 250) {
+        return yield* Effect.void;
+      }
+      yield* clock.sleep(Duration.millis(100));
+    }
+    return yield* Effect.die('the instant never passed');
   });
   const revise = Effect.fn('SourcePolicyRoute.revise')(function* revise(payload: typeof RevisePricePayloadSchema.Type) {
     return yield* executeRevisePriceWithAuthorization(payload, yield* authorization(operator), yield* nextId, {
@@ -410,17 +476,22 @@ const makeRouteHarness = Effect.fn('SourcePolicyRoute.harness')(function* harnes
 
   return {
     coreAdmin,
+    currentValueRevision,
     establish,
     fixture,
     manage,
     operator,
     ordered,
     otherTenant,
+    passed,
     readPolicies,
     resolve,
     revise,
     revoked,
+    scheduledRevision,
     seedPrice,
+    soon,
+    world,
   };
 });
 
@@ -510,8 +581,12 @@ it.live('resolves an unknown policy commit to the original invocation and reads 
       { currentness: 'CURRENT', end: { effectiveTo: policyEndsAt, verificationRef: 'source-policy-route-end' } },
     ]);
 
-    // Revocation applies before any new effect: the open command may be asked about but not run or reread.
+    // Revocation applies before any new effect: the open command may be asked about but not run.
     revoked.add(manageExternalPriceSourcePolicyAction.descriptor.accessDeclaration?.key ?? '');
+    expect(yield* resolve(open.actionInvocationId)).toMatchObject({
+      invocationId: open.actionInvocationId,
+      retryCommand: true,
+    });
     expect(yield* manage(establish, openKey).pipe(Effect.flip)).toMatchObject({ status: 403 });
     expect((yield* readPolicies(policyId, operator)).count).toBe(1);
     expect((yield* readPolicies()).count).toBe(1);
@@ -524,11 +599,12 @@ it.live('resolves an unknown policy commit to the original invocation and reads 
 it.live('orders a policy END against a delayed source revision at commit, through both public Actions', () =>
   Effect.gen(function* orderEndAndRevision() {
     const route = yield* makeRouteHarness();
-    const { establish, manage, ordered, readPolicies, revise, seedPrice } = route;
+    const { establish, manage, ordered, readPolicies, revise, scheduledRevision, seedPrice } = route;
     const established = yield* Schema.decodeUnknownEffect(PolicyReferenceSchema)(
       yield* manage(establish, yield* nextId),
     );
-    const [inFlight, later] = [yield* seedPrice(), yield* seedPrice()];
+    const inFlight = yield* scheduledRevision(yield* seedPrice());
+    const later = yield* scheduledRevision(yield* seedPrice());
 
     // The revision is past its authority check when END is requested: END queues until it commits.
     const revisionFirst = yield* ordered({
@@ -543,7 +619,7 @@ it.live('orders a policy END against a delayed source revision at commit, throug
       { end: { effectiveTo: policyEndsAt }, policy: { effectivePeriod: { effectiveTo: policyEndsAt } } },
     ]);
     // The accepted revision stays; the same new effect is now refused.
-    expect(yield* revise(later).pipe(Effect.flip)).toMatchObject({ status: 422 });
+    expect(yield* revise(later).pipe(Effect.flip)).toMatchObject({ code: 'revise_price_source_held', status: 422 });
 
     // END is still uncommitted when the revision is requested: the revision queues and is judged against it.
     const successor = yield* Schema.decodeUnknownEffect(PolicyReferenceSchema)(
@@ -563,7 +639,7 @@ it.live('orders a policy END against a delayed source revision at commit, throug
       second: revise(later).pipe(Effect.flip),
     });
     expect(endFirst.first).toMatchObject({ outcome: 'ENDED' });
-    expect(endFirst.second).toMatchObject({ status: 422 });
+    expect(endFirst.second).toMatchObject({ code: 'revise_price_source_held', status: 422 });
 
     // The policy resolver answers only for its own Action, and an unknown policy reads as nothing.
     const { invocations } = yield* route.fixture.evidence(route.coreAdmin);
@@ -576,6 +652,65 @@ it.live('orders a policy END against a delayed source revision at commit, throug
       status: 404,
     });
     expect(yield* readPolicies(yield* nextId)).toMatchObject({ count: 0, policies: [] });
+    return yield* Effect.void;
+  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+);
+
+it.live('judges a late source row on the date the source states, even after the policy has ended', () =>
+  Effect.gen(function* lateRowAfterEnd() {
+    const route = yield* makeRouteHarness();
+    const { currentValueRevision, establish, manage, passed, readPolicies, revise, seedPrice, soon, world } = route;
+    const established = yield* Schema.decodeUnknownEffect(PolicyReferenceSchema)(
+      yield* manage(establish, yield* nextId),
+    );
+    const group = priceGroupRef(world.tenantId, 'f3000000-0000-4000-8000-000000000021');
+    const scheduled = yield* Schema.decodeUnknownEffect(PolicyReferenceSchema)(
+      yield* manage(
+        {
+          ...establish,
+          policy: policyTerms(world, {
+            effectivePeriod: { effectiveFrom: afterPolicyEnd },
+            priceGroupCoverage: { kind: 'PRICE_GROUP', priceGroupRef: group },
+          }),
+          verificationRef: 'source-policy-route-group',
+        },
+        yield* nextId,
+      ),
+    );
+    const [datedBefore, datedAtEnd] = [yield* seedPrice(), yield* seedPrice()];
+
+    const endsAt = yield* soon();
+    expect(yield* manage(endPayload(established.policyId, endsAt), yield* nextId)).toMatchObject({ outcome: 'ENDED' });
+    yield* passed(endsAt);
+
+    // The readback reports both states, the group coverage and a later page.
+    const page = (offset: number) => readPolicies(undefined, route.operator, { limit: 1, offset });
+    expect(yield* page(0)).toMatchObject({
+      count: 2,
+      policies: [{ currentness: 'ENDED', end: { effectiveTo: endsAt }, policy: { policyId: established.policyId } }],
+    });
+    expect(yield* page(1)).toMatchObject({
+      count: 2,
+      limit: 1,
+      offset: 1,
+      policies: [
+        {
+          currentness: 'SCHEDULED',
+          policy: { policyId: scheduled.policyId, priceGroupCoverage: { kind: 'PRICE_GROUP', priceGroupRef: group } },
+        },
+      ],
+    });
+    expect(yield* page(2)).toMatchObject({ count: 2, policies: [] });
+
+    // Product-owner confirmation pending: a row arriving after the end, dated before it, still creates a revision.
+    expect(yield* revise(yield* currentValueRevision(datedBefore, '2026-11-12T00:00:00.000Z'))).toMatchObject({
+      outcome: 'PRICE_REVISION_CREATED',
+    });
+    // The same arrival dated at the end instant is outside the half-open period.
+    expect(yield* revise(yield* currentValueRevision(datedAtEnd, endsAt)).pipe(Effect.flip)).toMatchObject({
+      code: 'revise_price_source_held',
+      status: 422,
+    });
     return yield* Effect.void;
   }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
 );

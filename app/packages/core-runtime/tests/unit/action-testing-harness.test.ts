@@ -121,6 +121,30 @@ it.effect(
 );
 
 it.effect(
+  'pins a legal-entity-scoped resolution to the selected Legal Entity, like the repository',
+  Effect.fn(function* pinnedResolution() {
+    const harness = yield* makeActionTestHarness({
+      actionPermission: 'allowed',
+      ownerRegistration: fixtureOwner(lifecycleAction),
+      tenantPermission: 'allowed',
+    });
+    const selected = { ...principal, legalEntityId: '40000000-0000-4000-8000-000000000001' };
+    const other = { ...principal, legalEntityId: '40000000-0000-4000-8000-000000000002' };
+    yield* harness.runtime.runAction({ ...request, principal: selected });
+    const invocationId = harness.snapshot().invocations[0]?.actionInvocationId;
+    const resolve = (who: typeof principal, scope: { readonly legalEntityScope?: 'required' } = {}) =>
+      harness.runtime.resolveActionCommit({ ...scope, invocationId, principal: who }).pipe(Effect.flip);
+    const pinned = { legalEntityScope: 'required' } as const;
+
+    expect(Predicate.isTagged(yield* resolve(selected, pinned), 'ActionAlreadyCommitted')).toBe(true);
+    expect(Predicate.isTagged(yield* resolve(other, pinned), 'ActionInvocationNotFound')).toBe(true);
+    expect(Predicate.isTagged(yield* resolve(principal, pinned), 'ActionInvocationNotFound')).toBe(true);
+    // Without the pin the resolver keeps its earlier Principal and Tenant binding.
+    expect(Predicate.isTagged(yield* resolve(other), 'ActionAlreadyCommitted')).toBe(true);
+  }),
+);
+
+it.effect(
   'defaults authorization closed and never starts a transaction for a denial',
   Effect.fn(function* testProgram2() {
     const harness = yield* makeActionTestHarness({ ownerRegistration: fixtureOwner(lifecycleAction) });

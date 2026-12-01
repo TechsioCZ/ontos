@@ -196,6 +196,7 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
     const crypto = yield* SecureRandom.SecureRandom;
     const transactionTime = options.transactionTime ?? completionTime;
     const invocations = new Map<string, ActionTestInvocation>();
+    const invocationLegalEntities = new Map<string, string | undefined>();
     const idempotency = new Map<string, string>();
     const committed: FlushActionSuccessInput[] = [];
     const committedReplies = new Map<string, FlushActionSuccessInput['committedReply']>();
@@ -240,6 +241,7 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
         tenantId: input.principal.tenantId,
       };
       invocations.set(invocation.actionInvocationId, invocation);
+      invocationLegalEntities.set(invocation.actionInvocationId, input.principal.legalEntityId);
       if (key !== undefined) {
         idempotency.set(key, invocation.actionInvocationId);
       }
@@ -311,7 +313,13 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       resolveInvocation: (_executor, input) =>
         Effect.suspend(() => {
           const invocation = invocations.get(input.invocationId);
-          return invocation?.tenantId === input.principal.tenantId &&
+          const { legalEntityId } = input.principal;
+          // Like the repository: a pinned resolution matches only the selected Legal Entity's invocation.
+          const inLegalEntity =
+            input.legalEntityScope !== 'required' ||
+            (legalEntityId !== undefined && invocationLegalEntities.get(input.invocationId) === legalEntityId);
+          return inLegalEntity &&
+            invocation?.tenantId === input.principal.tenantId &&
             invocation.principalId === input.principal.principalId
             ? Effect.succeed(invocation)
             : Effect.fail(
