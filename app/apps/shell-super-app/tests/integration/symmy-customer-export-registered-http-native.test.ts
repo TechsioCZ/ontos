@@ -39,6 +39,7 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import {
   grantTestTenantOwnerAccess,
+  grantTestTenantRoleAccess,
   liveFixtureSpiceDb,
   writeTestTenantScopes,
 } from '@app/core-runtime/testing/tenant-access';
@@ -182,6 +183,28 @@ it.live(
         memberPrincipalIds: [integration.issuerPrincipalId],
         owner: setup.actionFixture.manager,
         spiceDb: yield* liveFixtureSpiceDb(spice),
+        writerConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+      });
+      // The browser operator is only a company owner above. Optional-scope Party operations
+      // authorize in the tenant context even when their session names a company; grant only
+      // the canonical fixture writes and live owner-proof reads there, not the owner's full role.
+      yield* grantTestTenantRoleAccess({
+        holders: [
+          {
+            capabilityKeys: [
+              'party.registry.party.create',
+              'party.registry.party.update',
+              'party.registry.party-fact.correct',
+              'party.registry.party.read',
+              'party.registry.party-identity.read',
+              'party.registry.organization-record-facts.read',
+            ],
+            principalId: integration.issuerPrincipalId,
+          },
+        ],
+        legalEntityIds: [companyId, otherCompanyId],
+        spiceDb: yield* liveFixtureSpiceDb(spice),
+        tenantId,
         writerConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
       });
       const key = yield* shell.issueFixtureProviderKey(integration);

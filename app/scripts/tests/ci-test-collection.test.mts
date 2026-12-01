@@ -1477,6 +1477,18 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
 it('separates the unchanged Shell replay file into one bounded whole task, outside every ordinary shard', () => {
   const task = 'whole:shell-agent-entities-replay';
   const file = 'tests/integration/agent-entities-replay.test.ts';
+  const operatorFile = 'tests/integration/person-invitation-runtime.test.ts';
+  const projects = configProjects('apps/shell-super-app/rstest.config.ts');
+  const selects = (name: string, candidate: string) =>
+    projects.some(
+      (project) => project.name === name && matches(candidate, project.include) && !matches(candidate, project.exclude),
+    );
+  expect(selects('integration', file)).toBe(false);
+  expect(selects('integration', operatorFile)).toBe(false);
+  expect(selects('integration-replay', file)).toBe(true);
+  expect(selects('integration-replay', operatorFile)).toBe(false);
+  expect(selects('operator', operatorFile)).toBe(true);
+  expect(selects('operator', file)).toBe(false);
   const executor = read(integrationExecutorFile);
   const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile)));
   expect(matrices.integration).toHaveLength(15);
@@ -1495,10 +1507,10 @@ it('separates the unchanged Shell replay file into one bounded whole task, outsi
       '--filter',
       './apps/shell-super-app',
       'run',
-      'test:integration',
+      candidate === task ? 'test:integration:replay' : 'test:integration',
       ...(candidate === task
         ? [file, poolMaxWorkersOption, '1']
-        : [poolMaxWorkersOption, '1', '--shard', candidate.split('#')[1] ?? '', '--exclude', file]),
+        : [poolMaxWorkersOption, '1', '--shard', candidate.split('#')[1] ?? '']),
     ]);
   }
 });
