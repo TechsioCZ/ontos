@@ -425,14 +425,19 @@ Communications asks each input of its public owner. The Shell issues a call only
 the module's manifest declares (`src/registered-workload-calls.ts`), and each owner checks the caller
 itself.
 
-| Input                                    | Owner                     | Asked                                | Refusal                        | Owner unavailable                |
-| ---------------------------------------- | ------------------------- | ------------------------------------ | ------------------------------ | -------------------------------- |
-| Pinned revision and language             | Communications            | own store, at preparation            | proven stop                    | delivery redelivered             |
-| Source state and original recipient mask | Portal Auth assessment    | intake and pre-handoff               | proven stop with Auth's reason | unproven stop, redelivered       |
-| Original address and owner slot          | Portal Auth release       | pre-handoff worker only, per attempt | proven stop with Auth's reason | `PROTECTED_RELEASE_UNAVAILABLE`  |
-| Processing eligibility                   | Privacy pre-verification  | intake and pre-handoff               | stop with Privacy's outcome    | unproven stop, redelivered       |
-| Document link                            | document owner (none yet) | pre-handoff                          | proven stop                    | unproven stop, redelivered       |
-| Provider submission                      | Messaging Adapter         | after the attempt's one call permit  | provider evidence              | `NOT_ATTEMPTED` or `UNAVAILABLE` |
+| Input                                    | Owner                     | Asked                                | Refusal                        | Owner unavailable                                                            |
+| ---------------------------------------- | ------------------------- | ------------------------------------ | ------------------------------ | ---------------------------------------------------------------------------- |
+| Pinned revision and language             | Communications            | own store, at preparation            | proven stop                    | delivery redelivered                                                         |
+| Source state and original recipient mask | Portal Auth assessment    | intake and pre-handoff               | proven stop with Auth's reason | unproven stop, redelivered                                                   |
+| Original address and owner slot          | Portal Auth release       | pre-handoff worker only, per attempt | proven stop with Auth's reason | `PROTECTED_RELEASE_UNAVAILABLE`                                              |
+| Processing eligibility                   | Privacy pre-verification  | intake and pre-handoff               | stop with Privacy's outcome    | intake: suppressed, not redelivered; pre-handoff: unproven stop, redelivered |
+| Document link                            | document owner (none yet) | pre-handoff                          | proven stop                    | unproven stop, redelivered                                                   |
+| Provider submission                      | Messaging Adapter         | after the attempt's one call permit  | provider evidence              | `NOT_ATTEMPTED` or `UNAVAILABLE`                                             |
+
+A Privacy question that fails at intake, refused, timed out or never admitted, is a Privacy fact and not
+a failed delivery: the message is stored as suppressed, Portal Auth erases its link or code, and nothing
+asks again. Whether intake should retry instead is an open owner decision (review G1);
+[prove every Privacy key first](./DEPLOYMENT.md#portal-auth-e-mail-route).
 
 **The handoff relay.** The Shell issues no owner call from a system-run invocation, and the intake
 Action runs as the source worker's system principal. So `message-intent-prepared` is consumed by

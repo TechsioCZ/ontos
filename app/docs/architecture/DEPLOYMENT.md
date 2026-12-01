@@ -1038,6 +1038,14 @@ for a reference to a variable that does not exist, and any value other than blan
 `COMMUNICATIONS` blocks Portal Auth e-mail and enrollment account creation. Apply the Auth migration
 that adds `email_route` before the new API starts.
 
+**Prove every Privacy key before the Portal Auth relay is switched on.** With `privacy.core` active,
+prove `privacy.core.pre-verification-subject-source` for the Portal Auth relay's integration principal,
+and `privacy.core.communications-pre-verification-check` for that principal, for the handoff relay's and
+for the system principal Communications enrolled (its enrollment's `pending` list must be empty: one run
+while `privacy.core` was inactive lacks the key). A Privacy question that fails at intake is not
+retried: the message is stored as suppressed and Auth erases its link or code, so repairing the key
+later sends nothing.
+
 **Turning Communications on.** Confirm that Communications, Privacy and the relay's four bases and
 credential are configured for the flows you mean to send. Set `COMMUNICATIONS` on the worker host,
 then on the API. Nothing historical is sent: no account, earlier issuance or source event is
