@@ -7,7 +7,9 @@ domain terms are in [the Communications context](../../../docs/contexts/communic
 
 **No production Communications message reaches a provider today.** The email transport and the
 [Messaging Adapter](#the-messaging-adapter-1638-1641-1643-1649-1650) exist, and the production worker
-composes neither (#1619). Nothing here is evidence of provider delivery.
+composes neither (#1619). **No provider callback can reach OntOS today:** the program that receives one
+exists and [no route calls it](#provider-callbacks-1651-1652-1653-1655). Nothing here is evidence of
+provider delivery.
 
 ## The shared transport (#1613)
 
@@ -309,8 +311,8 @@ bounds no release, source or document call itself; each owner adapter has to.
 
 ## The Messaging Adapter (#1638, #1641, #1643, #1649, #1650)
 
-`@app/messaging-adapter` (`packages/messaging-adapter`) is the submission half of the adapter, a library
-that only the Communications deployment composes. It depends on the published Communications contracts
+`@app/messaging-adapter` (`packages/messaging-adapter`) is the adapter's library, which only the
+Communications deployment composes. It depends on the published Communications contracts
 and the email transport, and has no database, owner call, queue, ledger or retry.
 
 | Public entry           | Content                                                                               |
@@ -318,6 +320,7 @@ and the email transport, and has no database, owner call, queue, ledger or retry
 | `./configuration`      | The three variable names and `resolveProviderConfiguration`, which never fails        |
 | `./transport`          | `makeMessagingTransport`: the `MessageTransport` (`bind`, then the handle's `submit`) |
 | `./provider-reference` | `providerReferenceOf`, the one mapping of a provider's id to a safe reference         |
+| `./resend-callback`    | `verifyResendCallback`, then `readResendCallback`: what a signed webhook proves       |
 
 `verticals/communications/src/integrations/resend/resend-submission.service.ts` builds
 `resendMessageHandoffLayerFrom()` from the variables and the host's `HttpClient`. It reads the
@@ -415,6 +418,117 @@ Proof, with fictional configuration and doubles for the provider's HTTP side (no
 Resend): `packages/messaging-adapter/tests/unit`, and on native PostgreSQL
 `verticals/communications/tests/integration/messaging-adapter-submission.test.ts` and
 `protected-evidence-canary.test.ts`.
+
+## Provider callbacks (#1651, #1652, #1653, #1655)
+
+`receiveResendCallback`
+(`verticals/communications/src/integrations/resend/resend-webhook.service.ts`) is everything behind an
+inbound Resend webhook: route, verify, read, hand over, answer. **No `HttpApi` declares it and no
+deployment mounts it.** `app/AGENTS.md` requires an approved boundary for a public endpoint and none
+exists for an inbound one (D22 OD-2, not approved).
+
+### Route configuration
+
+`ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` is a JSON list of `{routeKey, accountRef, environment,
+tenantId, signingSecrets, ingestApiKey}`. One entry is one webhook endpoint of one account for one
+Tenant, and the only source of a callback's account, environment and Tenant. Keep the entry of a former
+account while its callbacks can still arrive. To rotate a secret, list the old and the new one, then
+remove the old one. The variable is read for every callback.
+
+| State                                              | Effect         | Log code                         |
+| -------------------------------------------------- | -------------- | -------------------------------- |
+| Variable unset                                     | no route       | none                             |
+| Variable not a JSON list                           | no route       | `PROVIDER_WEBHOOKS_UNREADABLE`   |
+| Entry malformed, unknown field or no usable secret | not that entry | `PROVIDER_WEBHOOK_UNUSABLE`      |
+| One secret listed for two accounts or environments | not those      | `PROVIDER_WEBHOOK_SECRET_SHARED` |
+| One `routeKey` twice                               | not those      | `PROVIDER_WEBHOOK_AMBIGUOUS`     |
+
+The sender cross-check of [#1638](#configuration-1638) reads the same variable and refuses every sender
+when any entry lacks a readable account, environment or Tenant.
+
+### Verification (#1651)
+
+The [Svix scheme](https://docs.svix.com/receiving/verifying-payloads/how-manual) Resend uses:
+HMAC-SHA256 over `svix-id.svix-timestamp.rawBody` with the base64 part of a `whsec_` secret, compared
+in constant time with every `v1` entry. The signed time may differ from the server's by five minutes
+either way, the Svix libraries' tolerance; the age of the event itself is not judged. A body above
+64 KiB, the limit of the Payment provider ingress, is refused. A refusal carries a closed reason only.
+
+### Correlation (#1652)
+
+| Identity                  | Authority and source                                       | Unique within, and never used as                  |
+| ------------------------- | ---------------------------------------------------------- | ------------------------------------------------- |
+| Tenant                    | The route entry; Core verifies it again on the ingest      | The tag is only a claim that has to agree         |
+| Account and environment   | The route entry, as `providerKey` `resend:<account>:<env>` | Must equal the binding stored before the call     |
+| Message Intent, Attempt   | Communications; sent as tags, echoed by the callback       | The Tenant; never the latest or a guessed attempt |
+| `providerRef`             | Resend `email_id`, through `providerReferenceOf`           | The account; not an event identity                |
+| Observation key           | `svix-id`, the same on every delivery of one event         | Attempt, provider key and kind; not `email_id`    |
+| Idempotency key of a send | `ontos-attempt-<attemptId>` (#1643)                        | One account; not a message or event identity      |
+
+The tags are opaque UUIDs the server wrote, so no secret or personal value travels in them. Resend
+documents that a webhook payload carries the e-mail's [tags](https://resend.com/docs/webhooks/emails/sent);
+that has not been run against Resend. Missing or unreadable tags, or a tag naming another Tenant than
+the route's, are acknowledged and ignored. Nothing is correlated by address, subject or time, and there
+is no pending store: the attempt and its binding are committed before the call (#1656), so a callback
+that arrives before the receipt is already assignable. `observedAt` is the payload's `created_at`. A
+correlation that fails proves no non-acceptance and permits no send.
+
+### What an event proves (#1653)
+
+| Event                                       | Observation                              | It does not prove                       |
+| ------------------------------------------- | ---------------------------------------- | --------------------------------------- |
+| `email.sent`                                | `ACCEPTANCE_PROVEN`                      | Delivery                                |
+| `email.delivered`                           | `DELIVERY_PROVEN`                        | Inbox placement, reading, any Auth step |
+| `email.bounced`, `Permanent` and `General`  | `DELIVERY_FAILED`, `BOUNCED_PERMANENT`   | Non-acceptance of the submission        |
+| `email.bounced`, `Permanent` otherwise      | `DELIVERY_FAILED`, `DROPPED_BY_PROVIDER` | Anything about the address elsewhere    |
+| `email.bounced`, `Transient` or `Temporary` | `DELIVERY_FAILED`, `BOUNCED_TRANSIENT`   | A final failure                         |
+| `email.suppressed`                          | `DELIVERY_FAILED`, `DROPPED_BY_PROVIDER` | A recipient ban or a Privacy verdict    |
+| Any other bounce type and every other event | none                                     |                                         |
+
+The basis is always `PROVIDER_EVENT`. No Resend event proves a non-acceptance. `delivery_delayed`,
+`failed` and the account-level `suppression.*` events have no published observation kind that would be
+true of them; that gap belongs to Communications' contract (#1402, #1396), not to the adapter.
+
+### Handover and answer (#1655)
+
+The API key of the route is turned into a Shell assertion and the protected
+`ingest-provider-observation` Action runs under it (`resend-evidence-ingest.ts`, with
+`ONTOS_SHELL_GATEWAY_BASE_URL` and `ONTOS_COMMUNICATIONS_API_BASE_URL`). The Action idempotency key is
+derived from the whole observation: equal content is one invocation, and the same event identity with
+other content reaches the owner, which records a `CONFLICT`.
+
+A route may acknowledge only a success: the Action committed (any of its six outcomes) or the verified
+event is deliberately no evidence. `UNBOUND`, `PROVIDER_MISMATCH`, `NOT_SUBMITTED` and `CONFLICT` are
+logged as `PROVIDER_EVIDENCE_NOT_RECORDED`. Every failure must answer non-2xx. Pending evidence is only
+Resend's own [retry and replay](https://resend.com/docs/webhooks/retries-and-replays); there is no D22
+store, and evidence is lost if Resend gives up before the owner takes it.
+
+Core keeps a refused invocation. When the owner refuses the Action for permission (an unbound
+integration principal), that content stays refused for that principal even after it is bound; bind the
+workload before the endpoint is registered. Evidence refused that way is taken over only under another
+integration principal.
+
+### Provider block of an endpoint (#1655)
+
+Only a `BOUNCED_PERMANENT` observation blocks a later message, and a later `DELIVERY_PROVEN` lifts it.
+It applies to the same channel, contact reference and original contact evidence (kind with snapshot
+reference or revision), across accounts, because it is the recipient server's statement about the
+address. `DROPPED_BY_PROVIDER`, an account's own suppression included, blocks nothing.
+
+### Left before a route can be mounted
+
+1. Approval of the boundary (OD-2).
+2. A hand-written `HttpApi` outside the governed API, with the exact bytes as a stream capped at
+   `RESEND_CALLBACK_MAXIMUM_BYTES`, provided with `ProviderEvidenceIngestLive`.
+3. Its outer HTTP seam: success to 200; `ResendWebhookRouteUnknown` to 404; a `ResendCallbackRejected`
+   and `ProviderEvidenceNotTakenOver` to non-2xx; a defect to a retryable status without its cause.
+4. Deployment variables, an integration principal with its API key for each Tenant, its workload
+   binding, and the endpoint registered at Resend.
+
+Proof, with fictional secrets and signed test payloads (none of it is evidence of Resend):
+`packages/messaging-adapter/tests/unit/resend-callback.test.ts`, and in Communications
+`tests/unit/resend-webhook.test.ts`, `tests/integration/provider-callback-handoff.test.ts` and
+`handoff-provider-suppression.test.ts`.
 
 ## What the demo dispatcher keeps to itself (#1615)
 
@@ -699,14 +813,14 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 | Production composes the unavailable handoff: the adapter is not wired and the deployment declares none of its variables                                                                                                                                      | #1619                         |
 | The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                                                                                                     | Product owner decision, #1605 |
 | Communications declares no registered workload call for the Auth release or the Privacy eligibility Read, so production releases, prepares and decides nothing                                                                                               | #1618                         |
-| No process calls the observation ingest as the adapter workload, and no credential is set for it                                                                                                                                                             | #1622                         |
+| No deployment calls the observation ingest as the adapter workload: no integration principal, API key or workload binding is set                                                                                                                             | #1622                         |
 | Privacy has no confirmed controller, purpose, activity or legal basis value for any message type                                                                                                                                                             | Privacy owner                 |
 | Privacy gets no provider, account or environment fact about actual or possible copies                                                                                                                                                                        | #1670                         |
 | A hashed provider reference cannot be used to look a message up, and Resend offers no lookup by key or tag                                                                                                                                                   | #1657                         |
 | Resend documents no scope of an idempotency key                                                                                                                                                                                                              | Provider evidence, not run    |
 | For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                            | none                          |
 | For a direct caller of the shared transport, a key or API key outside Latin-1 passes its checks: on Node no request is made and the outcome reads as unknown; on Workers the request is sent (the adapter refuses such a credential and builds an ASCII key) | none                          |
-| No provider callbacks, signature checks or event correlation                                                                                                                                                                                                 | #1651 to #1655                |
-| Nothing obtains evidence about an unknown outcome (no provider lookup or callback), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                                                  | #1622, #1651                  |
+| The provider callback route is not mounted: its public boundary is not approved                                                                                                                                                                              | OD-2, #1651, #1655            |
+| Nothing obtains evidence about an unknown outcome (no provider lookup, and no mounted callback route), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                               | #1622, #1651                  |
 | The neutral message has no attachment field                                                                                                                                                                                                                  | #1668 (later)                 |
 | No end-to-end proof of the composed path, and no live provider evidence                                                                                                                                                                                      | #1678 to #1682                |
