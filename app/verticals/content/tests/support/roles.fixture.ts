@@ -22,6 +22,7 @@ export const CONTENT_CAPABILITIES = [
   'commerce.content.external-domain.change',
   'commerce.content.external-domain.read',
   'commerce.content.history.read',
+  'commerce.content.media.read',
   'commerce.content.publication.publish',
   'commerce.content.publication.withdraw',
   'commerce.content.published-changes.read',

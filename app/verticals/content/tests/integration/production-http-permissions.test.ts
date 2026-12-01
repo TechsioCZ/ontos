@@ -117,6 +117,7 @@ describe('Content permissions over the production HTTP assembly', () => {
             'commerce.content.content.read',
             'commerce.content.content.rename',
             'commerce.content.history.read',
+            'commerce.content.media.read',
             'commerce.content.publication.publish',
             'commerce.content.publication.withdraw',
             'commerce.content.revision.preview',
@@ -153,6 +154,7 @@ describe('Content permissions over the production HTTP assembly', () => {
           expectedPublicationVersion: 1,
           variantId,
         });
+        const mediaOf = ({ contentId, variantId }: typeof own) => ({ contentId, context: {}, variantId });
         const selection = {
           choice: 'VARIANT',
           expectedVersion: 0,
@@ -176,6 +178,7 @@ describe('Content permissions over the production HTTP assembly', () => {
             read(reader, 'content-management-detail', { contentId: other.contentId }),
             read(reader, 'content-history', { contentId: other.contentId }),
             read(reader, 'content-revision-preview', revisionOf(other)),
+            read(reader, 'content-media-current', mediaOf(other)),
           ],
           { concurrency: 1 },
         );
@@ -188,6 +191,11 @@ describe('Content permissions over the production HTTP assembly', () => {
         const refusedOnSibling = yield* Effect.all(
           [
             read(reader, 'content-revision-preview', onSibling),
+            read(reader, 'content-media-current', {
+              contentId: own.contentId,
+              context: {},
+              variantId: sibling.variantId,
+            }),
             post(reader, 'publish-revision', { ...onSibling, expectedPublicationVersion: 0 }),
             post(reader, 'withdraw-publication', {
               contentId: own.contentId,
@@ -197,7 +205,7 @@ describe('Content permissions over the production HTTP assembly', () => {
           ],
           { concurrency: 1 },
         );
-        expect(refusedOnSibling.map(statusOf)).toEqual([403, 403, 403]);
+        expect(refusedOnSibling.map(statusOf)).toEqual([403, 403, 403, 403]);
 
         // The granted record never reaches another one's child: each answers exactly like a missing record.
         const missing = yield* read(reader, 'content-revision-preview', {
@@ -212,6 +220,11 @@ describe('Content permissions over the production HTTP assembly', () => {
           { concurrency: 1 },
         );
         expect([missing, ...crossed].map(statusOf)).toEqual([404, 404, 404]);
+        const crossedMedia = yield* read(reader, 'content-media-current', {
+          ...mediaOf(own),
+          contentId: other.contentId,
+        });
+        expect(crossedMedia.status, crossedMedia.text).toBe(404);
         expect(crossed.map(({ text }) => text.includes(other.title))).toEqual([false, false]);
         const crossedWrites = yield* Effect.all(
           [

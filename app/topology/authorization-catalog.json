@@ -6609,6 +6609,34 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.content.media.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "media",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.content.api.content-media-current",
+            "moduleKey": "commerce.content",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.content.publication.publish",
             "kind": "action",
             "modes": [

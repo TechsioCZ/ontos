@@ -106,10 +106,11 @@ describe('Content owner dependency guard', () => {
   });
 
   /*
-   * Content may not call Core Media: its operation admits the Catalog caller only, and adding Content is a product-owner
-   * decision that has not been given. So nothing here declares, imports or imitates such a read.
+   * Content asks Core Media one thing, whether the placed assets are Current, through the one operation Core admits a
+   * Content caller to. So exactly one requirement is declared, exactly these files name that operation, and nothing
+   * else of Core Media is declared, imported or imitated.
    */
-  it('declares, registers and spells no Core Media call', () => {
+  it('declares and makes exactly one Core Media call, the current-asset read', () => {
     const { provider, route } = coreOperations.assetCurrent;
     const spellings = [
       '@app/core-runtime/sdk/core',
@@ -122,18 +123,36 @@ describe('Content owner dependency guard', () => {
     // Were Core to rename the operation, these spellings would no longer be its own and the guard would see nothing.
     expect(route).toMatchObject({ path: '/core/operations/asset-current' });
     expect(provider.entrypointKey).toBe('core.media.api.asset-current');
-    expect(spelled({ source: "import { coreOperations } from '@app/core-runtime/sdk/core';" })).not.toEqual([]);
 
-    expect(deliveredSources.filter((source) => spelled(source).length > 0).map(({ file }) => file)).toEqual([]);
-    // The only thing Content takes from Core Media is the identity of an asset.
-    expect(new Set(importedPackages.filter((specifier) => /media|asset-current/u.test(specifier)))).toEqual(
+    expect(
+      deliveredSources
+        .filter((source) => spelled(source).length > 0)
+        .map(({ file }) => path.relative(ownerRoot, file))
+        .toSorted(),
+    ).toEqual([
+      'src/api/content-media-current.read.ts',
+      'src/integrations/core-media-owner.ts',
+      'vertical.manifest.ts',
+    ]);
+    // The route is Core's: no source of Content spells an address of Core Media itself.
+    expect(deliveredSources.filter(({ source }) => source.includes('/core/')).map(({ file }) => file)).toEqual([]);
+    // Beside that call, the only thing Content takes from Core Media is the identity of an asset.
+    expect(new Set(importedPackages.filter((specifier) => /media-asset|asset-current/u.test(specifier)))).toEqual(
       new Set(['@app/core-runtime/resources/media-asset']),
     );
-    expect(contentManifest.requirements).toMatchObject({ coreCapabilities: [], operations: [] });
+    expect(
+      contentManifest.requirements?.operations.map(({ callers, key, provider: asked }) => ({ asked, callers, key })),
+    ).toEqual([
+      {
+        asked: { ...provider },
+        callers: [{ kind: 'person', legalEntityScope: 'subject' }],
+        key: 'commerce.content.requirement.core-media-current',
+      },
+    ]);
     expect(contentManifest.publicSurface.shellContributions.mediaAttachments).toEqual([]);
-    const served = Object.keys(contentManifest.publicSurface.api);
-    expect(served.length).toBeGreaterThan(0);
-    expect(served.filter((name) => name.includes('media'))).toEqual([]);
+    expect(Object.keys(contentManifest.publicSurface.api).filter((name) => name.includes('media'))).toEqual([
+      'content-media-current',
+    ]);
   });
 
   it('declares no module requirement on those owners', () => {

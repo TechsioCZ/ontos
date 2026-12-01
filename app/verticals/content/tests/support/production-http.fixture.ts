@@ -36,6 +36,8 @@ export interface Principal {
   readonly authBindingId: string;
   readonly authContextRef: string;
   readonly authMethod: string;
+  /** The company the assertion selects; absent for none, as every Content operation but the media read requires. */
+  readonly legalEntityId?: string;
   readonly principalId: string;
   readonly tenantId: string;
 }
@@ -112,7 +114,15 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
     idempotencyKey: string | null,
   ) {
     const issuedAt = Math.floor((yield* DateTime.nowAsDate).getTime() / 1000);
-    const { authBindingId, authContextRef, authMethod, principalId, tenantId } = principal;
+    const { authBindingId, authContextRef, authMethod, legalEntityId, principalId, tenantId } = principal;
+    const asserted = {
+      authBindingId,
+      authContextRef,
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      authMethod,
+      principalId,
+      tenantId,
+    };
     const signed = [
       { alg: 'EdDSA', kid: KEY_ID, typ: 'JWT' },
       {
@@ -122,14 +132,7 @@ const mount = Effect.fnUntraced(function* mount(makeRuntime: typeof makeContentA
         iat: issuedAt,
         iss: ISSUER,
         jti: randomUUID(),
-        principal: {
-          authBindingId,
-          authContextRef,
-          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-          authMethod,
-          principalId,
-          tenantId,
-        },
+        principal: legalEntityId === undefined ? asserted : { ...asserted, legalEntityId },
         sub: principalId,
         targetBuildMarker: ultramodernApiMarker.buildMarker,
         ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,

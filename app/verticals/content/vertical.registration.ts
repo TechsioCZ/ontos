@@ -11,6 +11,7 @@ import { contentExternalDomainsRead } from './src/api/content-external-domains.r
 import { contentHistoryRead } from './src/api/content-history.read.ts';
 import { contentManagementDetailRead } from './src/api/content-management-detail.read.ts';
 import { contentManagementListRead } from './src/api/content-management-list.read.ts';
+import { contentMediaCurrentRead } from './src/api/content-media-current.read.ts';
 import { contentRevisionPreviewRead } from './src/api/content-revision-preview.read.ts';
 import { contentSelectionListRead } from './src/api/content-selection-list.read.ts';
 import { createContentAction } from './src/actions/create-content.action.ts';
@@ -45,6 +46,7 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
       'content-history': () => import('@app/content-contracts/content-history/client'),
       'content-management-detail': () => import('@app/content-contracts/content-management-detail/client'),
       'content-management-list': () => import('@app/content-contracts/content-management-list/client'),
+      'content-media-current': () => import('@app/content-contracts/content-media-current/client'),
       'content-revision-preview': () => import('@app/content-contracts/content-revision-preview/client'),
       'content-selection-list': () => import('@app/content-contracts/content-selection-list/client'),
       'published-content': () => import('@app/content-contracts/published-content/client'),
@@ -81,6 +83,7 @@ export const contentRegistration = defineVerticalRuntimeRegistration({
     contentHistoryRead,
     contentManagementDetailRead,
     contentManagementListRead,
+    contentMediaCurrentRead,
     contentRevisionPreviewRead,
     contentSelectionListRead,
     publishedContentRead,

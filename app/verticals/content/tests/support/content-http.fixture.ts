@@ -116,6 +116,8 @@ export const staffOperations = (
     query('commerce.content.selection.read', 'content-selection-list', {}),
     query('commerce.content.external-domain.read', 'content-external-domains', {}),
     query('commerce.content.wording.read', 'published-wording', { contentId, variantId }),
+    // The page places no media, so Core Media is not asked.
+    query('commerce.content.media.read', 'content-media-current', { contentId, context: {}, variantId }),
     ...publishedReads.map(({ body, capability, name }) => ({
       ...query(capability, name, body),
       machine: true as const,

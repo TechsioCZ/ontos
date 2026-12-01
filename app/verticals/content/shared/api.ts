@@ -15,6 +15,7 @@ import { ContentExternalDomainsApi } from '@app/content-contracts/content-extern
 import { ContentHistoryApi } from '@app/content-contracts/content-history';
 import { ContentManagementDetailApi } from '@app/content-contracts/content-management-detail';
 import { ContentManagementListApi } from '@app/content-contracts/content-management-list';
+import { ContentMediaCurrentApi } from '@app/content-contracts/content-media-current';
 import { ContentRevisionPreviewApi } from '@app/content-contracts/content-revision-preview';
 import { ContentSelectionListApi } from '@app/content-contracts/content-selection-list';
 import { CreateContentActionApi } from './apis/create-content-action.ts';
@@ -58,6 +59,7 @@ export const contentApi = HttpApi.make('ContentApi')
   .addHttpApi(ContentHistoryApi)
   .addHttpApi(ContentManagementDetailApi)
   .addHttpApi(ContentManagementListApi)
+  .addHttpApi(ContentMediaCurrentApi)
   .addHttpApi(ContentRevisionPreviewApi)
   .addHttpApi(ContentSelectionListApi)
   .addHttpApi(CreateContentActionApi)

@@ -34,7 +34,7 @@ const readableDocument = (
 
 /** The documents of the named revisions by revision id, all read together. */
 export const documentsByRevision = Effect.fnUntraced(function* documentsByRevision(
-  services: PublishedContentQueries,
+  services: Pick<PublishedContentQueries, 'documents'>,
   revisionIds: readonly string[],
 ) {
   if (revisionIds.length === 0) {
@@ -56,7 +56,7 @@ export const documentsByRevision = Effect.fnUntraced(function* documentsByRevisi
  */
 export const readPublishedDocuments = Effect.fnUntraced(function* readDocuments(
   page: { readonly bytes: number; readonly document: Schema.Json; readonly formatVersion: number },
-  services: PublishedContentQueries,
+  services: Pick<PublishedContentQueries, 'blockVariants' | 'documents'>,
 ) {
   const document = yield* readableDocument(page.formatVersion, page.document);
   const placedIds = referencedBlockVariantIds(document);

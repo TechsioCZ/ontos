@@ -14,11 +14,11 @@ import { answerableOrUnavailable, contentReadUnavailable, contentRecordNotFound 
 export const publicReadRefused = (policyReasonCode: string, httpStatus: 409 | 422, reason: string) =>
   new ReadPolicyDenied({ code: 'read_policy_denied', httpStatus, policyReasonCode, reason });
 
-/** What the published reads need of their own run: one transaction at a time, and the trusted Tenant. */
+/** What admitting a context needs of a read's own run: one transaction at a time, and the trusted Tenant. */
 export interface PublicReadRun {
   readonly scope: OperationalScope;
   readonly transaction: <Value, Failure, Requirements>(
-    body: (services: PublishedContentQueries) => Effect.Effect<Value, Failure, Requirements>,
+    body: (services: Pick<PublishedContentQueries, 'storefrontClient'>) => Effect.Effect<Value, Failure, Requirements>,
   ) => Effect.Effect<Value, Failure | TransactionAborted, Requirements>;
 }
 

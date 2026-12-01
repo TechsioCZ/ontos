@@ -239,6 +239,31 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
         .orderBy(asc(contentChanges.position))
         .limit(limit);
     }, withContentPersistenceFailure),
+    /** What the variant of exactly this Content publishes now, and the scope it is written for. */
+    mediaVariant: Effect.fn('PublishedContent.mediaVariant')(function* mediaVariant(
+      contentId: string,
+      variantId: string,
+    ) {
+      const [row] = yield* transaction
+        .select({
+          ...variantScopeColumns,
+          publicationState: contentVariants.publicationState,
+          publishedRevisionId: contentVariants.publishedRevisionId,
+        })
+        .from(contentVariants)
+        .where(
+          and(
+            eq(contentVariants.tenantId, tenantId),
+            eq(contentVariants.contentId, contentId),
+            eq(contentVariants.id, variantId),
+          ),
+        );
+      if (row === undefined) {
+        return Option.none();
+      }
+      const publication = yield* publicationOf(row.publicationState, row.publishedRevisionId);
+      return Option.some({ publication, scope: yield* scopeOfColumns(row) });
+    }, withContentPersistenceFailure),
     /** The determinations of the named uses at the exact target. */
     determinations: Effect.fn('PublishedContent.determinations')(function* determinations({
       language,

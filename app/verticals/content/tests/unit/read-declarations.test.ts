@@ -14,6 +14,7 @@ import { contentExternalDomainsRead } from '../../src/api/content-external-domai
 import { contentHistoryRead } from '../../src/api/content-history.read.ts';
 import { contentManagementDetailRead } from '../../src/api/content-management-detail.read.ts';
 import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
+import { contentMediaCurrentRead } from '../../src/api/content-media-current.read.ts';
 import { contentRevisionPreviewRead } from '../../src/api/content-revision-preview.read.ts';
 import { contentSelectionListRead } from '../../src/api/content-selection-list.read.ts';
 import { publishedContentSetRead } from '../../src/api/published-content-set.read.ts';
@@ -92,6 +93,7 @@ describe('Content staff read declarations', () => {
       ...ACTIONS.map(({ descriptor }) => descriptor),
       ...READS.map(([{ descriptor }]) => descriptor),
       ...PUBLIC_READS.map(([{ descriptor }]) => descriptor),
+      contentMediaCurrentRead.descriptor,
     ];
     for (const keys of [
       entrypoints.map(({ accessDeclaration }) => accessDeclaration?.key),
@@ -119,6 +121,33 @@ describe('Content staff read declarations', () => {
     expect(contentManagementListRead.descriptor.accessTarget).toBeUndefined();
     expect(contentSelectionListRead.descriptor.accessTarget).toBeUndefined();
     expect(contentExternalDomainsRead.descriptor.accessTarget).toBeUndefined();
+  });
+});
+
+describe('Content media read declaration', () => {
+  it('admits a person only, on the named variant, with the company the person selected for Core to narrow by', () => {
+    const { descriptor } = contentMediaCurrentRead;
+    const { key, risk, selectors } = descriptor.accessDeclaration ?? {};
+    expect({
+      // No storefront or other workload and no relaying module may learn anything about a placed file.
+      admitsMachine: descriptor.accessWorkload !== undefined || descriptor.accessActor !== undefined,
+      authorization: descriptor.entrypoint.authorization.kind,
+      key,
+      legalEntityScope: descriptor.legalEntityScope,
+      risk,
+      selectors,
+    }).toEqual({
+      admitsMachine: false,
+      authorization: 'protected',
+      key: 'commerce.content.media.read',
+      legalEntityScope: 'optional',
+      risk: 'sensitive',
+      selectors: ['all'],
+    });
+    expect(descriptor.accessTarget?.({ contentId, context: {}, variantId }, scope)).toEqual({
+      moduleKey: 'commerce.content',
+      recordKey: variantId,
+    });
   });
 });
 

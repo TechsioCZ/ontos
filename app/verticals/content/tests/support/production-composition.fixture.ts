@@ -8,6 +8,7 @@ import {
   lockApplicationCompositionPublication,
   OntosModuleDeploymentContractSchema,
   publishApplicationCompositionAuthority,
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import type { ApplicationComposition } from '@app/core-runtime';
@@ -65,7 +66,9 @@ const publishOnce = Effect.fnUntraced(function* publishOnce() {
     requiredShellAbi: base.composition.shell.contributionAbi,
     sharedSingletons: [],
   } satisfies ApplicationComposition['modules'][number];
-  const input = { ...base.composition, modules: [...base.composition.modules, content] };
+  // Content declares a dependency contract, which only a Shell that enforces them may compose, as the real Shell states.
+  const shell = { ...base.composition.shell, coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY] };
+  const input = { ...base.composition, modules: [...base.composition.modules, content], shell };
   const snapshot = yield* validateActiveApplicationCompositionSnapshot({
     composition: { ...input, revision: yield* applicationCompositionContentRevision(input) },
     observedAt: base.observedAt,
