@@ -282,8 +282,9 @@ const STOP_CASES: readonly StopCase[] = [
 ];
 
 describe('every document stop reason is truthful, closed and visible to the source (#1409)', () => {
-  it('lists the vocabulary: a policy mismatch is proven, a media or owner that could not answer is not', () => {
+  it('lists the vocabulary: a policy mismatch is proven; an omitted link slot or a silent media or owner is not', () => {
     expect(DocumentStopReasonSchema.literals.filter((reason) => !stopIsProven(reason)).toSorted()).toEqual([
+      'DOCUMENT_LINK_SLOT_OMITTED',
       'DOCUMENT_MEDIA_UNAVAILABLE',
       'DOCUMENT_OWNER_UNAVAILABLE',
     ]);
