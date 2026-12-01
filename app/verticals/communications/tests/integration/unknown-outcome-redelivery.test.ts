@@ -1,18 +1,22 @@
 import type { MessageTransport } from '@app/communications-contracts/prepared-submission';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Layer } from 'effect';
+import { PgClient } from '@effect/sql-pg';
+import { sql } from 'drizzle-orm';
+import { DateTime, Effect, Layer, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { MessageHandoff, unavailableMessageHandoffLayer } from '../../src/domain/handoff/message-handoff.ts';
 import { recoveryPolicyOf } from '../../src/domain/catalog/message-type.ts';
 import { coreDeliveryServices, makeCoreDeliveryWorld, MAX_DELIVERIES } from '../support/core-delivery-world.spec.ts';
-import { handoffDouble } from '../support/intake-fixtures.ts';
+import { accessReads, visibilityDouble } from '../support/access-reads.ts';
+import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld, requestFor } from '../support/intake-world.ts';
 import { historyOf, intentIdAt } from '../support/history-world.ts';
-import { fixtureType } from '../unit/support/catalog-fixtures.ts';
-import { attemptsOf, recoverableType, retryLinksOf } from '../support/recovery-world.ts';
+import { fixtureRecovery, fixtureType } from '../unit/support/catalog-fixtures.ts';
+import { attemptsOf, recoverableType, resendableType, resendLinksOf, retryLinksOf } from '../support/recovery-world.ts';
 import { CommunicationRequestIdSchema } from '../../shared/communication-intake.ts';
+import { UNRESOLVED_PERMITTED_NEXT_STEP } from '../../shared/message-history-read.ts';
 
 /**
  * [#1616] Neither Core redelivering a message nor an operator redriving a dead delivery turns an unknown outcome into a
@@ -56,9 +60,12 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
       delivery,
       handoff,
       history: historyOf(world, requestId).pipe(Effect.map(({ feed }) => feed.messages)),
+      intentId,
       redrive,
       releases: world.release.requests,
       retryLinks: retryLinksOf(world, intentId),
+      tenantId,
+      world,
     };
   });
 
@@ -73,7 +80,7 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
     expect(yield* one.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
   });
 
-  return { deadThenRedriven, tenant };
+  return { core, deadThenRedriven, tenant };
 });
 
 const accepted = () =>
@@ -188,6 +195,87 @@ describe('Core redelivery and operator redrive after an unknown submission outco
         yield* refused.deliver();
         expect(refused.handoff.calls).toHaveLength(2);
         expect(yield* refused.retryLinks).toMatchObject([{ basisKind: 'PRIOR_REJECTED' }]);
+      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
+    { timeout: 120_000 },
+  );
+});
+
+/**
+ * [#1679, #1660 AC1] "Reconciliation exhausted without qualified evidence". Communications acquires no evidence and Resend
+ * offers no lookup that proves non-acceptance, so what exhaustion looks like is: nothing qualified ever arrives, the
+ * provider's 24 hour idempotency window is long past and the delivery was given up. The effect stays unresolved, is shown
+ * as such with the one permitted next step, and nothing sends the message again.
+ */
+describe('an unknown outcome for which no evidence ever comes (#1679)', () => {
+  it.live(
+    'past the 24 hour window, dead and redriven: no further call, unresolved in the history Read, Explicit Resend refused',
+    () =>
+      Effect.gen(function* exhausted() {
+        const harness = yield* makeHarness();
+        // the type approves BOTH an automatic recovery and a source's Explicit Resend: only the unknown effect holds it
+        const one = yield* harness.tenant(
+          providerUnavailable,
+          undefined,
+          resendableType({ recovery: fixtureRecovery(MAX_DELIVERIES) }),
+        );
+        yield* one.deliver('ANSWER_NOT_STORED');
+        // TEST-ONLY owner-role rewrite of the isolated clone: the one attempt is now 25 hours old
+        yield* harness.core.admin.executor.execute(
+          sql`update communications.delivery_attempts set prepared_at = prepared_at - interval '25 hours'
+              where tenant_id = ${one.tenantId}::uuid`,
+          'objects',
+        );
+        const [aged] = yield* attemptsOf(one.world, one.intentId);
+        const ageMs = DateTime.toEpochMillis(yield* DateTime.now) - (aged?.preparedAt.getTime() ?? 0);
+        expect(ageMs).toBeGreaterThan(24 * 60 * 60 * 1000);
+        for (let delivery = 2; delivery <= MAX_DELIVERIES; delivery += 1) {
+          expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
+        }
+        expect(yield* one.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
+        expect(yield* one.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
+        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
+        expect(one.handoff.calls).toHaveLength(1);
+        expect(yield* one.attempts).toMatchObject([{ attemptNumber: 1, state: 'PREPARED' }]);
+        expect(yield* one.retryLinks).toEqual([]);
+
+        const client = yield* PgClient.makeClient({
+          url: Redacted.make(harness.core.connections.runtime.connectionString),
+        });
+        const reads = yield* accessReads(client, {
+          access: {
+            'communications.core.message-history-provider-correlation.read': 'allowed',
+            'communications.core.message-history-recipient-mask.read': 'allowed',
+            'communications.core.message-history.read': 'allowed',
+          },
+          tenantId: one.tenantId,
+        });
+        const visibility = visibilityDouble(() => 'VISIBLE');
+        const { message } = yield* reads.detail({ intentId: one.intentId }).pipe(Effect.provide(visibility.layer));
+        expect(message.headline).toMatchObject({
+          permittedNextStep: UNRESOLVED_PERMITTED_NEXT_STEP,
+          reasonCodes: ['EFFECT_UNKNOWN_RECONCILIATION_REQUIRED'],
+          responsibleCapability: 'MESSAGING_ADAPTER',
+        });
+        expect(message.providerCorrelation).toMatchObject([
+          { attemptNumber: 1, unresolvedReason: 'EFFECT_UNKNOWN_RECONCILIATION_REQUIRED' },
+        ]);
+
+        const resend = yield* one.world.runner.submit(
+          one.tenantId,
+          communicationRequest({
+            bindings: [originalRecipient('customer-1')],
+            occurrenceId: 'fixture-occurrence-resend',
+            resendOf: { originalIntentId: one.intentId, reason: 'RECIPIENT_NOT_RECEIVED' },
+            tenantId: one.tenantId,
+          }),
+          '00000000-0000-4000-8000-0000000000ac',
+        );
+        expect(decided(resend).decision).toMatchObject({
+          kind: 'NO_MESSAGE',
+          reason: 'RESEND_ORIGINAL_EFFECT_UNKNOWN',
+        });
+        expect(yield* resendLinksOf(one.world)).toEqual([]);
+        expect(one.handoff.calls).toHaveLength(1);
       }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
     { timeout: 120_000 },
   );

@@ -240,5 +240,5 @@ export const makeCoreDeliveryWorld = Effect.fn('CoreDeliveryWorld.make')(functio
       }),
     );
 
-  return { admin, cycle, database, delivery, newTenant, publish, redrive };
+  return { admin, connections: isolated.connections, cycle, database, delivery, newTenant, publish, redrive };
 });
