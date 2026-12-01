@@ -139,16 +139,18 @@ const composedWorld = Effect.fn('InvitationTransportTest.world')(function* compo
    * The public intake as the source worker reaches it, in process. `privacy` adds the FICTIONAL Privacy references the
    * product cannot state yet; without them the request goes in exactly as the source worker built it.
    */
-  const submit = (references: 'AS_PUBLISHED' | 'FICTIONAL_PRIVACY') => (encoded: CommunicationRequestEncoded) =>
-    Effect.gen(function* submitRequest() {
-      const stated =
-        references === 'AS_PUBLISHED'
-          ? encoded
-          : { ...encoded, originalRecipients: encoded.originalRecipients.map(withPrivacyReferences) };
-      const published = yield* decodeRequest(stated);
-      const { result } = yield* intake.submit(published, SOURCE);
-      return submissionOf(result);
-    });
+  const submit =
+    (references: 'AS_PUBLISHED' | 'FICTIONAL_PRIVACY', through: Pick<typeof intake, 'submit'> = intake) =>
+    (encoded: CommunicationRequestEncoded) =>
+      Effect.gen(function* submitRequest() {
+        const stated =
+          references === 'AS_PUBLISHED'
+            ? encoded
+            : { ...encoded, originalRecipients: encoded.originalRecipients.map(withPrivacyReferences) };
+        const published = yield* decodeRequest(stated);
+        const { result } = yield* through.submit(published, SOURCE);
+        return submissionOf(result);
+      });
 
   /** The source worker over one committed delivery message; what Communications answered, for the case to read. */
   const publish = Effect.fn('InvitationTransportTest.publish')(function* publishReference(
@@ -190,6 +192,23 @@ const composedWorld = Effect.fn('InvitationTransportTest.world')(function* compo
 
   const releasesAsked = () => owner.reads.filter(({ read }) => read === 'release').map(({ answer }) => answer);
 
+  /** The same Communications as a deployment would be before it onboarded the invitation message. */
+  const withoutOnboarding = Effect.fn('InvitationTransportTest.withoutOnboarding')(function* notOnboarded() {
+    const world = yield* makeSourceOwnerWorld(database, {
+      languages: [],
+      privacyOwner: privacy.transport,
+      revisionOf: () => Option.none(),
+      tenantId: owner.tenantId,
+      types: approvedMessageTypes.filter(({ typeId }) => typeId !== TYPE_ID),
+    });
+    return world.intakeOnProduction({
+      invitation: owner.transports.assessment,
+      invitationRelease: owner.transports.release,
+      portalAuth: noPortalAuth,
+      portalAuthRelease: noPortalAuth,
+    });
+  });
+
   return {
     adapterOver,
     attemptsOf,
@@ -201,6 +220,7 @@ const composedWorld = Effect.fn('InvitationTransportTest.world')(function* compo
     queued,
     releasesAsked,
     submit,
+    withoutOnboarding,
   };
 });
 
@@ -593,6 +613,25 @@ describe('The real invitation owner and Communications, composed to the provider
           expect((yield* attemptsOf(next.intentId)).map(({ state }) => state)).toEqual(['ACCEPTED']);
           expect((yield* attemptsOf(intentId)).map(({ state }) => state)).toEqual(['INDETERMINATE']);
         }),
+    );
+
+    it.effect('[#1663] without an onboarded invitation message nothing is queued, released or submitted', () =>
+      Effect.gen(function* notOnboarded() {
+        const { communications, owner, releasesAsked, submit, withoutOnboarding } = yield* Composed;
+        const invitation = yield* owner.create();
+        const notYet = yield* withoutOnboarding();
+        const known = (yield* communications.intentRows).length;
+        const asked = releasesAsked().length;
+        const answers: InvitationSubmission[] = [];
+        const record = (answer: InvitationSubmission) => Effect.sync(() => answers.push(answer));
+        const submitted = submit('FICTIONAL_PRIVACY', notYet);
+        yield* owner
+          .publish(invitation.delivery, (request) => submitted(request).pipe(Effect.tap(record)))
+          .pipe(Effect.exit);
+        expect(answers).toMatchObject([{ decision: { kind: 'NO_MESSAGE', reason: 'UNKNOWN_PURPOSE' } }]);
+        expect(yield* communications.intentRows).toHaveLength(known);
+        expect(releasesAsked()).toHaveLength(asked);
+      }),
     );
 
     const FOREIGN = [
