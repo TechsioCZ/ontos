@@ -197,6 +197,10 @@ it.effect('is unavailable, releasing nothing, when any owner part is missing, do
 );
 
 const leaky = () => Effect.die(new Error(`${ADDRESS} ${LINK}`));
+// a port that throws before it returns its program, as a URL constructor over the proof would
+const throwing = (): never => {
+  throw new Error(`${ADDRESS} ${LINK}`);
+};
 
 const spanExit = (span: Tracer.NativeSpan) =>
   Match.value(span.status).pipe(
@@ -219,6 +223,8 @@ it.effect('ends a defect of an owner port before any span closes, keeping nothin
       { facts: facts(noCalls(), { approvedCompanyName: leaky }) },
       { facts: facts(noCalls(), { claimLink: leaky }) },
       { release: leaky },
+      { facts: facts(noCalls(), { claimLink: throwing }) },
+      { release: throwing },
     ];
     for (const overrides of defective) {
       const answer = yield* counterpartyInvitationReleaseAnswer(request, services(noCalls(), overrides)).pipe(

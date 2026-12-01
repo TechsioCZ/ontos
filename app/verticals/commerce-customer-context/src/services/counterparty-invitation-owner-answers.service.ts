@@ -53,8 +53,9 @@ export const admitCounterpartyInvitationReader = (
  * A failure or defect of an owner port or of the seal ends here, before any span of the Read closes: it may carry the
  * address, the link or the proof, so nothing of it is kept. An interrupted call stays interrupted.
  */
-const contained = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-  effect.pipe(
+const contained = <Value, Failure, Requirements>(call: () => Effect.Effect<Value, Failure, Requirements>) =>
+  // suspended, so a port that throws before it returns its program ends here too
+  Effect.suspend(call).pipe(
     Effect.exit,
     Effect.flatMap((exit) => {
       if (Exit.isSuccess(exit)) {
@@ -130,7 +131,9 @@ const originalAddress = Effect.fn('CounterpartyInvitationOwnerAnswers.originalAd
   },
 ) {
   const facts = yield* messageFacts(services);
-  const resolved = yield* contained(facts.originalAddress({ ...ownerScopeOf(input, services.owner), ...binding }));
+  const resolved = yield* contained(() =>
+    facts.originalAddress({ ...ownerScopeOf(input, services.owner), ...binding }),
+  );
   yield* releasedText(Redacted.value(resolved));
   return resolved;
 });
@@ -140,7 +143,7 @@ const approvedCompanyName = Effect.fn('CounterpartyInvitationOwnerAnswers.approv
   input: CounterpartyInvitationAssessmentRequest,
 ) {
   const facts = yield* messageFacts(services);
-  const approved = yield* contained(facts.approvedCompanyName(ownerScopeOf(input, services.owner)));
+  const approved = yield* contained(() => facts.approvedCompanyName(ownerScopeOf(input, services.owner)));
   return Option.isNone(approved) ? approved : Option.some(yield* releasedText(approved.value));
 });
 
@@ -153,7 +156,7 @@ export const counterpartyInvitationAssessmentAnswer = Effect.fn('CounterpartyInv
     if (input.contactProofReference !== input.proofReference) {
       return refused('BINDING_MISMATCH');
     }
-    const decision = yield* contained(services.decide(subjectOf(input)));
+    const decision = yield* contained(() => services.decide(subjectOf(input)));
     if (decision.kind === 'UNCONFIRMED') {
       return { kind: 'UNCONFIRMED' };
     }
@@ -191,7 +194,7 @@ export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvita
     if (input.contactProofReference !== input.proofReference) {
       return refused('BINDING_MISMATCH');
     }
-    const released = yield* contained(services.release(subjectOf(input)));
+    const released = yield* contained(() => services.release(subjectOf(input)));
     if (released.kind === 'UNCONFIRMED') {
       return { kind: 'UNCONFIRMED' };
     }
@@ -206,7 +209,7 @@ export const counterpartyInvitationReleaseAnswer = Effect.fn('CounterpartyInvita
       return yield* unavailable();
     }
     const facts = yield* messageFacts(services);
-    const claimLink = yield* contained(
+    const claimLink = yield* contained(() =>
       facts.claimLink({
         ...ownerScopeOf(input, services.owner),
         invitationId: input.invitationId,
