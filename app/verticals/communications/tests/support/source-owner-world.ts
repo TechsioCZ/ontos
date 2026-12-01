@@ -107,6 +107,8 @@ export interface SourceOwnerWorldOptions {
   readonly retiredLanguages?: readonly ('cs' | 'en')[];
   /** The FICTIONAL revision of a type in a language, or none when the suite seeds no copy for that type. */
   readonly revisionOf: (type: TransactionalMessageType, language: 'cs' | 'en') => Option.Option<FictionalRevision>;
+  /** The Tenant of a source owner that already holds one over the same database; a fresh one by default. */
+  readonly tenantId?: string;
   /** The approved types the catalog of the world serves. */
   readonly types: readonly TransactionalMessageType[];
 }
@@ -156,7 +158,7 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
   database: RuntimeDatabase,
   options: SourceOwnerWorldOptions,
 ) {
-  const tenantId = yield* nextId;
+  const tenantId = options.tenantId ?? (yield* nextId);
 
   yield* database.withPorts(tenantId, (templates, policies) =>
     Effect.gen(function* seed() {
