@@ -517,9 +517,10 @@ describe('Promotion proof issue and verify for Pricing, through the production a
             readonly credential?: string;
             readonly proofId?: string;
             readonly request?: PromotionEvaluationRequest;
+            readonly tenantId?: string;
           }) => {
             const payload = {
-              handle: { proofId: input.proofId ?? handle.proofId, tenantId: world.fixture.tenantId },
+              handle: { proofId: input.proofId ?? handle.proofId, tenantId: input.tenantId ?? world.fixture.tenantId },
               request: input.request ?? request,
             };
             return call(
@@ -648,6 +649,27 @@ describe('Promotion proof issue and verify for Pricing, through the production a
           expect(
             yield* problemOf(verify({ basis, credential: foreignCredential(), request: foreignScope })),
           ).toMatchObject(mismatch);
+          // A self-consistent foreign request learns nothing: the victim's proof answers like no proof at all.
+          const foreignRequest = yield* purchaseFor(
+            { ...world, fixture: foreign },
+            'B2B',
+            { product: [] },
+            occurrenceIds,
+          );
+          const foreignBasis = yield* basisFor(foreignRequest, amounts);
+          const asForeignTenant = (proofId: string) =>
+            problemOf(
+              verify({
+                basis: foreignBasis,
+                credential: foreignCredential(),
+                proofId,
+                request: foreignRequest,
+                tenantId: foreign.tenantId,
+              }),
+            );
+          const unknownProof = yield* asForeignTenant(randomUUID());
+          expect(unknownProof).toMatchObject({ reasonCode: 'FORGED', status: 422 });
+          expect(yield* asForeignTenant(handle.proofId)).toEqual(unknownProof);
 
           // A GROSS agreement has no basis publisher, and Shipping has no Delivery owner.
           facts.controls.mode = 'GROSS_TAX_INCLUSIVE';

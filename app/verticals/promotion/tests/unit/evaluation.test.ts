@@ -14,6 +14,7 @@ import {
   makePromotionProofPort,
   makePromotionShippingEvaluation,
   PromotionEvaluationFailure,
+  promotionPartyFactsRevision,
   promotionSubjectBinding,
 } from '../../src/services/evaluation.service.ts';
 import type { PromotionEvaluationContext, PromotionExternalFactPort } from '../../src/services/evaluation.service.ts';
@@ -749,5 +750,45 @@ describe('Real Promotion evaluator composition', () => {
       });
       expect(replay.proof.merchandise.notApplicable).toEqual(calculation.result.notApplicable);
     }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+});
+
+const firstAgreement: PromotionBasisAgreement = {
+  agreementId: 'agreement-1',
+  effectivePeriod: {
+    from: DateTime.makeUnsafe('2026-01-01T00:00:00Z'),
+    to: DateTime.makeUnsafe('2026-06-01T00:00:00Z'),
+  },
+  mode: 'NET_TAX_EXCLUSIVE',
+  revision: '1',
+  subjectRef: 'subject-1',
+};
+const partyFactsRevisionOf = (agreements: readonly PromotionBasisAgreement[]) =>
+  promotionPartyFactsRevision({
+    agreements,
+    agreementsComplete: true,
+    buyerVatStatus: 'UNKNOWN',
+    evidenceRef: 'agreement-set:1',
+    sellerVatStatus: 'UNKNOWN',
+  });
+
+describe('party facts revision', () => {
+  it.effect('does not depend on the order unchanged agreements are returned in', () =>
+    Effect.gen(function* stableRevision() {
+      // The identity alone does not order these: they differ by period, revision or subject.
+      const agreements: readonly PromotionBasisAgreement[] = [
+        firstAgreement,
+        { ...firstAgreement, effectivePeriod: { from: DateTime.makeUnsafe('2026-06-01T00:00:00Z') } },
+        { ...firstAgreement, effectivePeriod: { from: firstAgreement.effectivePeriod.from } },
+        { ...firstAgreement, revision: '2' },
+        { ...firstAgreement, subjectRef: 'subject-2' },
+      ];
+      const revision = yield* partyFactsRevisionOf(agreements);
+      expect(yield* partyFactsRevisionOf(agreements.toReversed())).toBe(revision);
+      expect(yield* partyFactsRevisionOf([...agreements.slice(2), ...agreements.slice(0, 2)])).toBe(revision);
+      expect(
+        yield* partyFactsRevisionOf([...agreements.slice(1), { ...firstAgreement, mode: 'GROSS_TAX_INCLUSIVE' }]),
+      ).not.toBe(revision);
+    }),
   );
 });

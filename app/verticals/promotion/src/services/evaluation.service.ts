@@ -4,7 +4,7 @@ import { readVerifiedGatewayActor } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import type { PricingPromotionSourceBasis } from '@app/pricing-contracts/domain/promotion-application-set';
 import { PricingPurchasingContextSchema } from '@app/pricing-contracts/pricing-decision';
-import { Context, DateTime, Effect, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Option, Order, Schema } from 'effect';
 import { SecureRandom, WebCrypto } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 import {
@@ -37,7 +37,12 @@ import {
   PromotionMaterialPartyFactsSchema,
   resolvePromotionMonetaryBasis,
 } from './monetary.service.ts';
-import type { PromotionBasisAuthority, PromotionBasisRule, PromotionMaterialPartyFacts } from './monetary.service.ts';
+import type {
+  PromotionBasisAgreement,
+  PromotionBasisAuthority,
+  PromotionBasisRule,
+  PromotionMaterialPartyFacts,
+} from './monetary.service.ts';
 import { selectMerchandisePromotions, selectShippingPromotion } from './selection.service.ts';
 import type { PromotionCandidate, PromotionProductCandidate } from './selection.service.ts';
 import { promotionPersistenceFactory } from './persistence.service.ts';
@@ -136,13 +141,24 @@ export const promotionSubjectBinding = Effect.fn('PromotionEvaluation.subjectBin
   );
   return yield* sha256Hex(encoded, 'Purchasing Subject binding is unavailable');
 });
+/** The agreement identity repeats across revisions and periods, so only the whole entry gives a stable order. */
+const agreementOrder = Order.combineAll<PromotionBasisAgreement>([
+  Order.mapInput(Order.String, (agreement) => agreement.agreementId),
+  Order.mapInput(Order.String, (agreement) => agreement.revision),
+  Order.mapInput(Order.String, (agreement) => agreement.subjectRef),
+  Order.mapInput(Order.Number, ({ effectivePeriod }) => DateTime.toEpochMillis(effectivePeriod.from)),
+  Order.mapInput(Order.Number, ({ effectivePeriod }) =>
+    effectivePeriod.to === undefined ? Number.POSITIVE_INFINITY : DateTime.toEpochMillis(effectivePeriod.to),
+  ),
+  Order.mapInput(Order.String, (agreement) => agreement.mode),
+]);
 /** One revision over every material party fact, so the same evidence reference cannot hide a changed answer. */
 export const promotionPartyFactsRevision = Effect.fn('PromotionEvaluation.partyFactsRevision')(function* revision(
   facts: PromotionMaterialPartyFacts,
 ) {
   const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(PromotionMaterialPartyFactsSchema))({
     ...facts,
-    agreements: facts.agreements.toSorted((left, right) => left.agreementId.localeCompare(right.agreementId)),
+    agreements: facts.agreements.toSorted(agreementOrder),
   }).pipe(
     Effect.mapError(
       (cause) =>
