@@ -7,6 +7,8 @@ import {
 import type { MicroVerticalOperationContext } from '@modern-js/bff-effect/microvertical-api';
 import { identity } from 'effect';
 
+import { ProviderWebhookApi } from './provider-webhook-api.ts';
+
 // <generated-governed-http-api-imports>
 import { ActivateTemplateRevisionActionApi } from './apis/activate-template-revision-action.ts';
 import { BuiltInTemplateDefaultsApi } from './apis/built-in-template-defaults.ts';
@@ -49,6 +51,8 @@ export const communicationsFoundationApi = HttpApi.make('CommunicationsApiFounda
 );
 export const communicationsApi = HttpApi.make('CommunicationsApi')
   .addHttpApi(communicationsFoundationApi)
+  // the approved public provider webhook: hand-written, outside the governed API
+  .addHttpApi(ProviderWebhookApi)
   // <generated-governed-http-api-additions>
   .addHttpApi(ActivateTemplateRevisionActionApi)
   .addHttpApi(BuiltInTemplateDefaultsApi)

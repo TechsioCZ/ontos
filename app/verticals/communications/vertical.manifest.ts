@@ -6,6 +6,7 @@ import type { OntosModuleManifestInput } from '@app/core-runtime';
 import { OWNER_ASKS } from './src/handoff/requirement-keys.ts';
 import {
   communicationsHandoffWorkload,
+  communicationsMessagingAdapterWorkload,
   communicationsRegisteredWorkloadCalls,
 } from './src/registered-workload-calls.ts';
 // <generated-module-manifest-imports>
@@ -219,5 +220,5 @@ export const communicationsManifest: OntosModuleManifestInput = defineOntosModul
     ],
     schemaVersion: '1',
   },
-  systemWorkloads: [communicationsHandoffWorkload],
+  systemWorkloads: [communicationsHandoffWorkload, communicationsMessagingAdapterWorkload],
 });

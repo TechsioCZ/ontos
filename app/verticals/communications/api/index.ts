@@ -11,6 +11,7 @@ import {
   makeReadRuntimeLive as GovernedMakeReadRuntimeLive,
   makeActionRuntimeLive as GovernedMakeActionRuntimeLive,
   TenantModuleStateServiceLive as GovernedTenantModuleStateServiceLive,
+  SystemPrincipalContextResolverLive,
 } from '@app/core-runtime';
 import {
   AccessDecisionLive as GovernedAccessDecisionLive,
@@ -37,6 +38,9 @@ import {
   communicationsProductionOwnerPortsLive,
 } from '../src/composition/owner-ports.ts';
 import type { OperationContext } from '../shared/api.ts';
+import { providerWebhookApiLive } from './provider-webhook/handlers.ts';
+import { ProviderEvidenceIngestLive } from '../src/integrations/resend/resend-evidence-ingest.ts';
+
 // <generated-governed-http-handler-support-imports>
 import { ActionPrincipalVerifierLive as GovernedActionPrincipalVerifierLive } from './auth/action-principal.ts';
 import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';
@@ -158,8 +162,18 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
   ),
 );
 
+/** The public provider webhook: its evidence goes in-process to the ingest Action under the enrolled workload. */
+const providerWebhookLive = providerWebhookApiLive.pipe(
+  GovernedReadLayer.provide(ProviderEvidenceIngestLive),
+  GovernedReadLayer.provide(governedActionRuntimeLive),
+  GovernedReadLayer.provide(
+    SystemPrincipalContextResolverLive.pipe(GovernedReadLayer.provide(GovernedCorePersistenceLive)),
+  ),
+);
+
 export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   communicationsReadinessLayer,
+  providerWebhookLive,
   // <generated-governed-http-handler-layers>
   activateTemplateRevisionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   builtInTemplateDefaultsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

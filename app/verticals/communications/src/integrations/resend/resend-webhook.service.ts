@@ -11,8 +11,7 @@ import { resendWebhookRouteOf } from './resend-webhook-routes.ts';
 
 /**
  * What Communications does with one Resend callback (#1651, #1652, #1653, #1655): route, verify, read, hand over,
- * answer. It is the whole program behind an inbound route; NO route calls it yet (the public boundary is not approved,
- * D22 OD-2).
+ * answer. It is the whole program behind the public provider webhook route (`api/provider-webhook/handlers.ts`).
  *
  * A success is the only answer a route may acknowledge: the ingest Action committed (any of its outcomes, or the same
  * invocation committed before), or the verified event is deliberately no evidence. Every failure must be answered with a
@@ -50,11 +49,11 @@ export const invocationKeyOf = (observation: ProviderObservationInput) =>
 
 const handOver = Effect.fnUntraced(function* handOver(
   observation: ProviderObservationInput,
-  { ingestApiKey, routeKey }: ResendWebhookRoute,
+  { routeKey, tenantId }: ResendWebhookRoute,
 ) {
   const ingest = yield* ProviderEvidenceIngest;
   const idempotencyKey = yield* invocationKeyOf(observation);
-  const receipt = yield* ingest.ingest(observation, { apiKey: ingestApiKey, idempotencyKey }).pipe(
+  const receipt = yield* ingest.ingest(observation, { idempotencyKey, tenantId }).pipe(
     Effect.tapError(({ failure, refusedForPrincipal, step }) =>
       Effect.logError(
         refusedForPrincipal === true ? 'PROVIDER_EVIDENCE_REFUSED_FOR_PRINCIPAL' : 'PROVIDER_EVIDENCE_NOT_TAKEN_OVER',

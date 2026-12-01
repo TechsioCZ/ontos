@@ -35,7 +35,6 @@ const signingSecretOf = (accountRef: string) => {
 const webhookOf = ({ accountRef, environment, tenantId }: typeof senderA | typeof senderB) => ({
   accountRef,
   environment,
-  ingestApiKey: 'whsec_fictional_ingest',
   routeKey: `route-${accountRef}`,
   // a signing secret of two accounts gives neither a route, so each account has its own
   signingSecrets: [signingSecretOf(accountRef)],
@@ -121,6 +120,42 @@ describe('only a deployment with no provider variable at all has no adapter (#16
       expect(usable(configuration)).toStrictEqual([]);
       expect(logged).toContain('PROVIDER_WEBHOOKS_UNREADABLE');
       expect(secretsIn(logged)).toStrictEqual([]);
+    }),
+  );
+});
+
+/** What a deployment passes on for a reference to a secret nobody created yet: the reference's own text. */
+const unsetReference = (variable: string) => Redacted.make(['$', `{migrator_${variable}}`].join(''));
+const webhookReference = unsetReference('ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS');
+
+describe('a webhook variable that is an unresolved deployment reference counts as unset (#1655)', () => {
+  it.effect('does not stop the senders: no route can exist before the secret does', () =>
+    Effect.gen(function* notSetYet() {
+      const { configuration, logged } = yield* resolved(twoSenders(undefined, { webhooks: webhookReference }));
+      expect(usable(configuration)).toStrictEqual([TENANT_A, TENANT_B]);
+      expect(logged).toContain('PROVIDER_WEBHOOKS_UNSET_REFERENCE');
+      expect(logged).not.toContain('PROVIDER_SENDER_WITHOUT_WEBHOOK');
+      expect(logged).not.toContain('migrator_');
+    }),
+  );
+
+  const partial: readonly (readonly [string, Parameters<typeof resolved>[0]])[] = [
+    ['the reference alone', { webhooks: webhookReference }],
+    [
+      'every provider variable as its reference',
+      {
+        digestKey: unsetReference('ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY'),
+        senders: unsetReference('ONTOS_COMMUNICATIONS_PROVIDER_SENDERS'),
+        webhooks: webhookReference,
+      },
+    ],
+  ];
+
+  it.effect.each(partial)('%s never reads as no adapter, which would finish a message for good', ([, variables]) =>
+    Effect.gen(function* stillBroken() {
+      const { configuration } = yield* resolved(variables);
+      expect(configuration.kind).toBe('CONFIGURED');
+      expect(usable(configuration)).toStrictEqual([]);
     }),
   );
 });
@@ -297,9 +332,9 @@ describe('where webhook entries are configured too, every sender is one of them 
 
   it.effect('an entry the callback route would refuse is no entry for the sender either', () =>
     Effect.gen(function* unusableRoute() {
-      const { ingestApiKey: _ingestApiKey, ...withoutIngestKey } = webhookOf(senderA);
+      const { routeKey: _routeKey, ...withoutRouteKey } = webhookOf(senderA);
       const cases = [
-        [withoutIngestKey, webhookOf(senderB)],
+        [withoutRouteKey, webhookOf(senderB)],
         [{ ...webhookOf(senderA), signingSecrets: ['whsec_not base64'] }, webhookOf(senderB)],
         [{ ...webhookOf(senderA), unknown: true }, webhookOf(senderB)],
       ];

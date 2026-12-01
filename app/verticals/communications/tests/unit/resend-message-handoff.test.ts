@@ -53,6 +53,7 @@ const outcomeUnder = (variables: Readonly<Record<string, string>>) =>
 
 const NO_ADAPTER = { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' };
 const BROKEN = { kind: 'UNAVAILABLE', reason: 'configuration' };
+const unresolved = (variable: string) => ['$', `{migrator_${variable}}`].join('');
 
 describe('the handoff port composed from the deployment variables (#1638)', () => {
   const cases: readonly (readonly [string, Readonly<Record<string, string>>, unknown])[] = [
@@ -78,7 +79,6 @@ describe('the handoff port composed from the deployment variables (#1638)', () =
           {
             accountRef: SENDER.accountRef,
             environment: SENDER.environment,
-            ingestApiKey: 'fictional-ingest-key',
             routeKey: 'route-a',
             signingSecrets: [`whsec_${Buffer.from('fictional-signing-key').toString('base64')}`],
             tenantId: SENDER.tenantId,
@@ -86,6 +86,22 @@ describe('the handoff port composed from the deployment variables (#1638)', () =
         ]),
       },
       'resend:account-a:production',
+    ],
+    // what Zerops passes on for a secret nobody created yet: only the webhook list counts as unset then
+    [
+      'the webhook reference nothing resolved beside a sender',
+      { ...CONFIGURED, [PROVIDER_WEBHOOKS_VARIABLE]: unresolved(PROVIDER_WEBHOOKS_VARIABLE) },
+      'resend:account-a:production',
+    ],
+    ['only the unresolved webhook reference', { [PROVIDER_WEBHOOKS_VARIABLE]: unresolved('X') }, BROKEN],
+    [
+      'every variable as its unresolved reference',
+      {
+        [CONTENT_DIGEST_KEY_VARIABLE]: unresolved(CONTENT_DIGEST_KEY_VARIABLE),
+        [PROVIDER_SENDERS_VARIABLE]: unresolved(PROVIDER_SENDERS_VARIABLE),
+        [PROVIDER_WEBHOOKS_VARIABLE]: unresolved(PROVIDER_WEBHOOKS_VARIABLE),
+      },
+      BROKEN,
     ],
     [
       'the Resend variables of the shared package',

@@ -6,7 +6,7 @@ import { signingKeyOf } from './signing-secret.ts';
 
 /**
  * The deployment's inbound callback routes (#1651, #1652), from `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS`: a JSON list of
- * `{routeKey, accountRef, environment, tenantId, signingSecrets, ingestApiKey}`. A route is one webhook endpoint of one
+ * `{routeKey, accountRef, environment, tenantId, signingSecrets}`. A route is one webhook endpoint of one
  * provider account for one Tenant, and it is the ONLY source of a callback's account, environment and Tenant. The routes
  * of former accounts stay listed after a switch, so their late callbacks still verify. Two secrets are listed while one
  * is rotated; a revoked one is removed.
@@ -18,14 +18,20 @@ import { signingKeyOf } from './signing-secret.ts';
 
 export const PROVIDER_WEBHOOKS_VARIABLE = 'ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS';
 
-const VISIBLE_ASCII = /^[!-~]+$/u;
+/**
+ * A deployment reference nothing resolved, e.g. to a secret nobody created yet. A deployment that always references the
+ * variable passes the reference's own text on, so it counts as the variable not set: no route, and no cross-check that
+ * only a secret nobody can have written could satisfy.
+ */
+const UNRESOLVED_REFERENCE = /^\$\{[^}]*\}$/u;
+export const isUnsetReference = (variable: Redacted.Redacted) =>
+  UNRESOLVED_REFERENCE.test(Redacted.value(variable).trim());
 
 const { accountRef: AccountRefSchema, environment: EnvironmentSchema } = ProviderBindingSchema.fields;
 
 const RouteEntrySchema = Schema.Struct({
   accountRef: AccountRefSchema,
   environment: EnvironmentSchema,
-  ingestApiKey: Schema.RedactedFromValue(Schema.String.check(Schema.isPattern(VISIBLE_ASCII))),
   /** The opaque path segment of the endpoint: the same closed alphabet and length as an account reference. */
   routeKey: AccountRefSchema,
   signingSecrets: Schema.NonEmptyArray(Schema.RedactedFromValue(Schema.String)),
@@ -55,6 +61,9 @@ const secretsOfSeveralAccounts = (routes: readonly ResendWebhookRoute[]): Readon
 
 /** The routes the variable's text gives; none of an unreadable one. */
 export const resendWebhookRoutesIn = Effect.fnUntraced(function* routesIn(variable: Redacted.Redacted) {
+  if (isUnsetReference(variable)) {
+    return [];
+  }
   const document = decodeDocument(Redacted.value(variable));
   if (Option.isNone(document)) {
     yield* report('PROVIDER_WEBHOOKS_UNREADABLE');

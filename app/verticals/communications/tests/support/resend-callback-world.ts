@@ -16,7 +16,6 @@ export const freshSigningSecret = () => `whsec_${randomBytes(24).toString('base6
 export const routeOf = (tenantId: string, overrides: Readonly<Record<string, Schema.Json>> = {}) => ({
   accountRef: 'account-x',
   environment: 'production',
-  ingestApiKey: `fictional-ingest-key-${randomUUID()}`,
   routeKey: 'route-x',
   signingSecrets: [freshSigningSecret()],
   tenantId,

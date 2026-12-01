@@ -4,7 +4,7 @@ import { parseResendEmailDeliveryConfig } from '@app/email-delivery/resend';
 import type { ResendEmailDeliveryConfigValue } from '@app/email-delivery/resend';
 import { Effect, Option, Redacted, Schema } from 'effect';
 
-import { PROVIDER_WEBHOOKS_VARIABLE, resendWebhookRoutesIn } from './webhook-routes.ts';
+import { isUnsetReference, PROVIDER_WEBHOOKS_VARIABLE, resendWebhookRoutesIn } from './webhook-routes.ts';
 import type { ResendWebhookRoute } from './webhook-routes.ts';
 
 /**
@@ -183,6 +183,13 @@ const webhookAccountsOf = Effect.fnUntraced(function* webhookAccounts(variable: 
   if (variable === undefined) {
     return Option.none<ReadonlySet<string>>();
   }
+  if (isUnsetReference(variable)) {
+    // said once, so a secret that was meant to resolve and does not is seen: sending goes on without any callback route
+    yield* Effect.logWarning('PROVIDER_WEBHOOKS_UNSET_REFERENCE').pipe(
+      Effect.annotateLogs({ variable: PROVIDER_WEBHOOKS_VARIABLE }),
+    );
+    return Option.none<ReadonlySet<string>>();
+  }
   const routes = yield* resendWebhookRoutesIn(variable);
   return Option.some<ReadonlySet<string>>(new Set(routes.map(accountOf)));
 });
@@ -223,7 +230,8 @@ const sendersOf = Effect.fnUntraced(function* senders(
 
 /**
  * The configuration the deployment's variables give; it never fails, because a broken one is data. Any provider variable,
- * even an empty one, says the deployment means to send: without a sender list it is then broken, never without an adapter.
+ * even an empty one or an unresolved reference, says the deployment means to send: without a sender list it is then
+ * broken, never without an adapter. Only the webhook cross-check reads an unresolved reference as unset.
  */
 export const resolveProviderConfiguration = (variables: ProviderVariables): Effect.Effect<ProviderConfiguration> => {
   const { digestKey, senders, webhooks } = variables;

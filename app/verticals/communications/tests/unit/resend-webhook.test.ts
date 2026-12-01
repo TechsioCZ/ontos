@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { ProviderObservationInput } from '@app/communications-contracts/message-handoff';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Redacted, Result } from 'effect';
+import { Effect, Layer, Result } from 'effect';
 import type { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -83,7 +83,7 @@ const answerOf = (
   );
 
 describe('the route is the only source of account, Tenant and secret (#1651, #1652)', () => {
-  it.effect('a verified event is handed over once under the route account, Tenant and key', () =>
+  it.effect('a verified event is handed over once under the route account and Tenant', () =>
     Effect.gen(function* handedOver() {
       const route = routeOf(TENANT_A);
       const ingest = recording();
@@ -96,13 +96,32 @@ describe('the route is the only source of account, Tenant and secret (#1651, #16
         providerKey: 'resend:account-x:production',
         tenantId: TENANT_A,
       });
-      const apiKey = ingest.handovers[0]?.call.apiKey;
-      expect(apiKey === undefined ? undefined : Redacted.value(apiKey)).toBe(route.ingestApiKey);
+      expect(ingest.handovers[0]?.call.tenantId).toBe(TENANT_A);
     }),
   );
 
   const route = routeOf(TENANT_A);
   const other = routeOf(TENANT_B, { accountRef: 'account-y', routeKey: 'route-y' });
+
+  it.effect('a webhook variable that is an unresolved deployment reference gives no route and is no broken list', () =>
+    Effect.gen(function* unsetReference() {
+      const ingest = recording();
+      const request = yield* deliveryTo(route, delivered);
+      const sink = diagnostics();
+      const answer = yield* sink.capture(
+        receiveResendCallback(request).pipe(
+          Effect.flip,
+          Effect.map(({ _tag }) => _tag),
+          Effect.provide(Layer.mergeAll(ingest.layer, NodeCrypto.layer)),
+          configuredWith({
+            ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS: ['$', '{migrator_ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS}'].join(''),
+          }),
+        ),
+      );
+      expect(answer).toBe('ResendWebhookRouteUnknown');
+      expect(sink.logs.join('\n')).not.toContain('PROVIDER_WEBHOOKS_UNREADABLE');
+    }),
+  );
 
   it.effect.each([
     ['no webhook variable', [], 'ResendWebhookRouteUnknown'],
@@ -110,6 +129,7 @@ describe('the route is the only source of account, Tenant and secret (#1651, #16
     ['an entry without a secret', [{ ...route, signingSecrets: [] }], 'ResendWebhookRouteUnknown'],
     ['an unusable secret', [{ ...route, signingSecrets: ['not-a-secret'] }], 'ResendWebhookRouteUnknown'],
     ['an unknown setting', [{ ...route, trustAnyway: true }], 'ResendWebhookRouteUnknown'],
+    ['a former ingest API key', [{ ...route, ingestApiKey: 'fictional' }], 'ResendWebhookRouteUnknown'],
     ['one route key twice', [route, { ...other, routeKey: route.routeKey }], 'ResendWebhookRouteUnknown'],
     [
       'one secret for two accounts',
@@ -236,7 +256,7 @@ describe('one handover identity per content, and a truthful answer (#1655)', () 
 
   it.effect('no log, span or failure shows a secret, a key, a signature, an address or the body', () =>
     Effect.gen(function* redacted() {
-      const ingest = ingestDouble(() => Effect.die(new Error(`boom ${route.ingestApiKey} delivered@resend.dev`)));
+      const ingest = ingestDouble(() => Effect.die(new Error('boom delivered@resend.dev')));
       const request = yield* deliveryTo(route, delivered);
       const forged = yield* deliveryTo({ ...route, signingSecrets: [freshSigningSecret()] }, delivered);
       const unreadable = yield* deliveryTo(route, delivered, '{"to":"delivered@resend.dev"');
@@ -248,7 +268,6 @@ describe('one handover identity per content, and a truthful answer (#1655)', () 
       );
       const protectedTexts = [
         ...route.signingSecrets.map((secret) => secret.slice('whsec_'.length)),
-        route.ingestApiKey,
         request.headers.signature.slice('v1,'.length),
         'delivered@resend.dev',
         'Sending this example',

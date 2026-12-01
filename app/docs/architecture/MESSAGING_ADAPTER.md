@@ -8,9 +8,9 @@ domain terms are in [the Communications context](../../../docs/contexts/communic
 **No production Communications message reaches a provider today.** The production worker composes the
 [Messaging Adapter](#the-messaging-adapter-1638-1641-1643-1649-1650) and
 [declares its owner calls](#composition-and-workload-authority-1618-1619-1622), but no deployment has
-provider values, an integration principal's workload binding, a confirmed Privacy value or approved
-copy. **No provider callback can reach OntOS today:** the program that receives one exists and
-[no route calls it](#provider-callbacks-1651-1652-1653-1655). Nothing here is evidence of provider
+provider values, the relays' workload bindings, a confirmed Privacy value or approved copy. A
+[provider callback route](#provider-callbacks-1651-1652-1653-1655) is mounted; no endpoint is
+registered at Resend and no deployment has a route entry. Nothing here is evidence of provider
 delivery.
 
 ## The shared transport (#1613)
@@ -322,8 +322,9 @@ and the email transport, and has no database, owner call, queue, ledger or retry
 `verticals/communications/src/integrations/resend/resend-submission.service.ts` builds
 `resendMessageHandoffLayerFrom()` from the variables and the host's `HttpClient`. It reads the
 environment itself and keeps empty values, which Effect's default provider would take for unset ones.
-The worker host composes it (`composition/owner-ports.ts`), and the deployment declares the sender and
-digest key variables on the Communications services.
+The worker host composes it (`composition/owner-ports.ts`), and the deployment declares the sender,
+digest key and webhook route variables on the Communications services
+([what that requires](./DEPLOYMENT.md#module-credentials-and-bindings)).
 
 ### Configuration (#1638)
 
@@ -339,23 +340,27 @@ are not read.
   ([RFC 2104](https://www.rfc-editor.org/rfc/rfc2104#section-3): not shorter than the hash output).
 - `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS`: where set, even to nothing, every sender's `(tenantId,
   accountRef, environment)` must be one of its usable entries, read exactly as the callback side reads
-  routes ([below](#provider-callbacks-1651-1652-1653-1655)); further entries are allowed.
+  routes ([below](#provider-callbacks-1651-1652-1653-1655)); further entries are allowed. One value is
+  read as unset: an unresolved deployment reference (the whole value is `${...}`), which is what Zerops
+  passes for a secret nobody created. It never turns a deployment into one without an adapter: a
+  reference beside no usable sender stays broken and redrivable.
 
 Two Tenants may use one `accountRef` only when both entries say `sharedAccount: true` and name the same
 environment. One API key under two account references is refused.
 
-| State                                                                 | Outcome, with no request                         | Log code                          |
-| --------------------------------------------------------------------- | ------------------------------------------------ | --------------------------------- |
-| None of the three variables set                                       | `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`, final | none                              |
-| Sender variable empty, or unset beside another of the three           | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_MISSING`        |
-| Sender list unreadable (any entry malformed or with an unknown field) | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_UNREADABLE`     |
-| Digest key missing, unreadable or short                               | the same, every Tenant                           | `CONTENT_DIGEST_KEY_UNUSABLE`     |
-| Webhook list set and unreadable or empty                              | the same, every Tenant                           | `PROVIDER_WEBHOOKS_UNREADABLE`    |
-| No entry of the Tenant                                                | the same, that Tenant                            | none                              |
-| Two entries of one Tenant                                             | the same, that Tenant                            | `PROVIDER_SENDER_AMBIGUOUS`       |
-| Account used by two Tenants without both saying so                    | the same, those Tenants                          | `PROVIDER_ACCOUNT_NOT_SHARED`     |
-| Credential, sender or endpoint the transport would not use            | the same, that Tenant                            | `PROVIDER_SENDER_UNUSABLE`        |
-| Sender without its webhook entry                                      | the same, that Tenant                            | `PROVIDER_SENDER_WITHOUT_WEBHOOK` |
+| State                                                                 | Outcome, with no request                         | Log code                            |
+| --------------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------- |
+| None of the three variables set                                       | `NOT_ATTEMPTED` / `NO_ADAPTER_CONFIGURED`, final | none                                |
+| Sender variable empty, or unset beside another of the three           | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_MISSING`          |
+| Sender list unreadable (any entry malformed or with an unknown field) | `UNAVAILABLE` / `configuration`, every Tenant    | `PROVIDER_SENDERS_UNREADABLE`       |
+| Digest key missing, unreadable or short                               | the same, every Tenant                           | `CONTENT_DIGEST_KEY_UNUSABLE`       |
+| Webhook list set and unreadable or empty                              | the same, every Tenant                           | `PROVIDER_WEBHOOKS_UNREADABLE`      |
+| Webhook variable an unresolved `${...}` reference                     | no cross-check, senders as without it            | `PROVIDER_WEBHOOKS_UNSET_REFERENCE` |
+| No entry of the Tenant                                                | the same, that Tenant                            | none                                |
+| Two entries of one Tenant                                             | the same, that Tenant                            | `PROVIDER_SENDER_AMBIGUOUS`         |
+| Account used by two Tenants without both saying so                    | the same, those Tenants                          | `PROVIDER_ACCOUNT_NOT_SHARED`       |
+| Credential, sender or endpoint the transport would not use            | the same, that Tenant                            | `PROVIDER_SENDER_UNUSABLE`          |
+| Sender without its webhook entry                                      | the same, that Tenant                            | `PROVIDER_SENDER_WITHOUT_WEBHOOK`   |
 
 The codes are logged when the layer is built, with the variable's name only. `UNAVAILABLE` /
 `configuration` keeps the delivery redrivable (#1634), so a repaired configuration is used by a new
@@ -451,15 +456,18 @@ module may act for it; every owner handler refuses both.
 The reconcile worker has no registered call: a continuation from reconciliation reaches no owner and
 sends nothing.
 
-**Ingest (#1622).** `integrations/resend/resend-evidence-ingest.ts` is the one client of the ingest
-Action: it takes the ingest key of the route a verified callback came on, buys a Shell assertion and
-calls the public Action, as [Handover and answer](#handover-and-answer-1655) describes. The key alone
-decides the tenant. Nothing calls it in production: the provider callback is not mounted.
+**Ingest (#1622).** The provider callback runs the ingest Action in the API process, under the
+Tenant's system principal enrolled for `communications.core.messaging-adapter`
+(`integrations/resend/resend-evidence-ingest.ts`, as Core Media runs its integrity Action). The Tenant
+is the verified route's. The principal is bound to that key alone, no registered call names it and no
+other Action or Read admits the key, so it can reach nothing else. No API key, Shell assertion or
+HTTP call is involved. The Action's public HTTP contract is unchanged and still admits only a caller
+whose principal holds the key.
 
 **Not available in production.** Core has no supported writer of an integration principal's workload
-binding, and an integration key cannot select a Legal Entity, so the relay, the Portal Auth relay and
-ingest cannot be enrolled and company-scoped intents have no originator.
-[Operator steps](./DEPLOYMENT.md#module-credentials-and-bindings).
+binding, and an integration key cannot select a Legal Entity, so the relay and the Portal Auth relay
+cannot be enrolled and company-scoped intents have no originator. Ingest needs neither: system
+enrolment is Core's supported writer. [Operator steps](./DEPLOYMENT.md#module-credentials-and-bindings).
 
 Proof, none of it provider or Shell-HTTP evidence:
 
@@ -470,32 +478,71 @@ Proof, none of it provider or Shell-HTTP evidence:
   `verticals/communications`.
 - One composed owner path to one provider request, with a labelled provider double and fictional copy
   and Privacy policies: `scripts/integration/auth-communications-adapter.test.mts`.
-- Ingest over HTTP, with a double of the Shell's API key exchange:
+- Who the public ingest Action admits over HTTP:
   `verticals/communications/tests/integration/production-http-authorization.test.ts`.
+- The in-process ingest under a principal Core's real enrolment Action created, driven by signed
+  callbacks over HTTP: `verticals/communications/tests/integration/provider-callback-handoff.test.ts`.
 
 ## Provider callbacks (#1651, #1652, #1653, #1655)
 
-`receiveResendCallback`
-(`verticals/communications/src/integrations/resend/resend-webhook.service.ts`) is everything behind an
-inbound Resend webhook: route, verify, read, hand over, answer. **No `HttpApi` declares it and no
-deployment mounts it.** `app/AGENTS.md` requires an approved boundary for a public endpoint and none
-exists for an inbound one (D22 OD-2, not approved).
+`POST /communications-api/communications/provider-notifications/resend/<routeKey>` is the public
+Resend webhook of the Communications deployment. It is the one inbound boundary the product owner
+approved outside the governed API (D22 OD-2, 2026-12-01): `shared/provider-webhook-api.ts` declares
+it, `api/provider-webhook/handlers.ts` serves it, and `receiveResendCallback`
+(`src/integrations/resend/resend-webhook.service.ts`) is everything behind it: route, verify, read,
+hand over, answer. It has no OntOS credential, is excluded from OpenAPI and has no client. Do not add
+a second inbound endpoint by copying it.
+
+### The public route
+
+| Request                                                        | Answer                        |
+| -------------------------------------------------------------- | ----------------------------- |
+| Committed ingest, or a verified event deliberately no evidence | 200                           |
+| No usable route of that key                                    | 404                           |
+| Refused signature, headers, signed time or event               | 400                           |
+| Content type other than `application/json`                     | 415                           |
+| Body above 64 KiB                                              | 413                           |
+| Not taken over, or a defect                                    | 503, retryable, without cause |
+| Another method                                                 | not found                     |
+
+- The body is read as bytes, counted while it is read and never decoded before the signature is
+  verified. Every reply is empty or a fixed Problem Details value, with `cache-control: no-store`, and
+  repeats nothing of the request.
+- No body, header value, signature, secret or address is logged. `svix-signature` is a redacted header
+  name of the endpoint, so no server span attribute records it; attributes, where a tracer records
+  them, hold the path (with the route key), the other headers and the caller's network address.
+- **Limit of the framework:** Effect's HTTP tracer makes the failure value of every 5xx server span
+  the request object itself, `svix-signature` included, and no redacted header name applies to it.
+  Nothing in this deployment exports spans. Before a span exporter that serializes error objects is
+  added, this has to be closed (the same holds for every endpoint's headers).
+- The framework answers two cases before the route: a JSON content type whose body is not JSON gets a
+  400 that echoes nothing, and its batch endpoint (`/_data/batch`) carries `GET` only, so it cannot
+  deliver a callback.
+
+**Ingress protection that is still missing.** The route has no rate, concurrency or time limit, and
+none was invented for it. The BFF framework also reads the whole body of every JSON request into
+memory **before** routing, so the 64 KiB cap limits what is verified and decoded, not what is
+buffered. That holds for every endpoint of the deployment. Before the endpoint is registered, the
+ingress in front of it has to bound request size, header size, request rate, concurrent requests and
+slow bodies; nothing in this repository configures or proves that. Each anonymous request costs a read
+of the route list and, for a known route key, one HMAC; each refusal is logged, so anonymous callers
+can also fill logs.
 
 ### Route configuration
 
 `ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS` is a JSON list of `{routeKey, accountRef, environment,
-tenantId, signingSecrets, ingestApiKey}`. One entry is one webhook endpoint of one account for one
-Tenant, and the only source of a callback's account, environment and Tenant. Keep the entry of a former
-account while its callbacks can still arrive. To rotate a secret, list the old and the new one, then
-remove the old one. The variable is read for every callback.
+tenantId, signingSecrets}`. One entry is one webhook endpoint of one account for one Tenant, and the
+only source of a callback's account, environment and Tenant. Keep the entry of a former account while
+its callbacks can still arrive. To rotate a secret, list the old and the new one, then remove the old
+one. The variable is read for every callback.
 
-| State                                              | Effect         | Log code                         |
-| -------------------------------------------------- | -------------- | -------------------------------- |
-| Variable unset                                     | no route       | none                             |
-| Variable not a JSON list                           | no route       | `PROVIDER_WEBHOOKS_UNREADABLE`   |
-| Entry malformed, unknown field or no usable secret | not that entry | `PROVIDER_WEBHOOK_UNUSABLE`      |
-| One secret listed for two accounts or environments | not those      | `PROVIDER_WEBHOOK_SECRET_SHARED` |
-| One `routeKey` twice                               | not those      | `PROVIDER_WEBHOOK_AMBIGUOUS`     |
+| State                                               | Effect         | Log code                         |
+| --------------------------------------------------- | -------------- | -------------------------------- |
+| Variable unset, or an unresolved `${...}` reference | no route       | none                             |
+| Variable not a JSON list                            | no route       | `PROVIDER_WEBHOOKS_UNREADABLE`   |
+| Entry malformed, unknown field or no usable secret  | not that entry | `PROVIDER_WEBHOOK_UNUSABLE`      |
+| One secret listed for two accounts or environments  | not those      | `PROVIDER_WEBHOOK_SECRET_SHARED` |
+| One `routeKey` twice                                | not those      | `PROVIDER_WEBHOOK_AMBIGUOUS`     |
 
 The sender cross-check of [#1638](#configuration-1638) reads the same variable and refuses every sender
 when any entry lacks a readable account, environment or Tenant.
@@ -545,27 +592,25 @@ true of them; that gap belongs to Communications' contract (#1402, #1396), not t
 
 ### Handover and answer (#1655)
 
-The API key of the route is turned into a Shell assertion and the protected
-`ingest-provider-observation` Action runs under it (`resend-evidence-ingest.ts`, with
-`ONTOS_SHELL_GATEWAY_BASE_URL` and `ONTOS_COMMUNICATIONS_API_BASE_URL`). The Action idempotency key is
-derived from the whole observation: equal content is one invocation, and the same event identity with
-other content reaches the owner, which records a `CONFLICT`.
+The protected `ingest-provider-observation` Action runs in process under the route Tenant's enrolled
+`communications.core.messaging-adapter` system principal ([Ingest](#composition-and-workload-authority-1618-1619-1622)).
+The Action idempotency key is derived from the whole observation: equal content is one invocation, and
+the same event identity with other content reaches the owner, which records a `CONFLICT`.
 
-A route may acknowledge only a success: the Action committed (any of its six outcomes) or the verified
-event is deliberately no evidence. `UNBOUND`, `PROVIDER_MISMATCH`, `NOT_SUBMITTED` and `CONFLICT` are
-logged as `PROVIDER_EVIDENCE_NOT_RECORDED`. Every failure must answer non-2xx. Pending evidence is only
-Resend's own [retry and replay](https://resend.com/docs/webhooks/retries-and-replays); there is no D22
-store, and evidence is lost if Resend gives up before the owner takes it.
+The route acknowledges only a success: the Action committed (any of its six outcomes, or the same
+invocation committed before) or the verified event is deliberately no evidence. `UNBOUND`,
+`PROVIDER_MISMATCH`, `NOT_SUBMITTED` and `CONFLICT` are logged as `PROVIDER_EVIDENCE_NOT_RECORDED`.
+Every failure answers non-2xx. Pending evidence is only Resend's own
+[retry and replay](https://resend.com/docs/webhooks/retries-and-replays); there is no D22 store, and
+evidence is lost if Resend gives up before the owner takes it.
 
-Core keeps a refused invocation. When the owner refuses the Action for permission (an unbound
-integration principal), that content stays refused for that principal even after it is bound. This
-applies to every callback that arrives while the binding is missing.
-
-- Before the endpoint is registered at Resend, prove that the route's `ingestApiKey` belongs to a
-  principal with the workload binding of that Tenant.
-- `PROVIDER_EVIDENCE_REFUSED_FOR_PRINCIPAL` names the attempt, route and observation key of evidence
-  refused that way. To recover it, create another integration principal, bind it, put its API key in
-  the route, and replay the events at Resend while Resend still offers the replay. Otherwise the
+- A Tenant with no enrolled principal, or with two, is answered 503 before Core is asked
+  (`PROVIDER_EVIDENCE_NOT_TAKEN_OVER`, step `PRINCIPAL`). Core records nothing, so enrolling later and
+  letting Resend deliver again takes the evidence over.
+- Core keeps a refused invocation. When it refuses the Action to the principal for permission
+  (`PROVIDER_EVIDENCE_REFUSED_FOR_PRINCIPAL`, which names the attempt, route and observation key),
+  that content stays refused for that principal. To recover, end the enrolment, enrol again (a new
+  principal) and replay the events at Resend while Resend still offers the replay. Otherwise the
   evidence is lost, including a permanent bounce that would block the address.
 
 ### Provider block of an endpoint (#1655)
@@ -575,19 +620,18 @@ It applies to the same channel, contact reference and original contact evidence 
 reference or revision), across accounts, because it is the recipient server's statement about the
 address. `DROPPED_BY_PROVIDER`, an account's own suppression included, blocks nothing.
 
-### Left before a route can be mounted
+### Before an endpoint is registered at Resend
 
-1. Approval of the boundary (OD-2).
-2. A hand-written `HttpApi` outside the governed API, with the exact bytes as a stream capped at
-   `RESEND_CALLBACK_MAXIMUM_BYTES`, provided with `ProviderEvidenceIngestLive`.
-3. Its outer HTTP seam: success to 200; `ResendWebhookRouteUnknown` to 404; a `ResendCallbackRejected`
-   and `ProviderEvidenceNotTakenOver` to non-2xx; a defect to a retryable status without its cause.
-4. Deployment variables, an integration principal with its API key for each Tenant, its workload
-   binding, and the endpoint registered at Resend.
+1. The ingress protection [above](#the-public-route).
+2. The Tenant's enrolment of `communications.core.messaging-adapter`
+   ([operator steps](./DEPLOYMENT.md#module-credentials-and-bindings)).
+3. The route entry with the endpoint's signing secret, and every sender's account listed.
 
-Proof, with fictional secrets and signed test payloads (none of it is evidence of Resend):
-`packages/messaging-adapter/tests/unit/resend-callback.test.ts`, and in Communications
-`tests/unit/resend-webhook.test.ts`, `tests/integration/provider-callback-handoff.test.ts` and
+Proof, with fictional secrets and signed test payloads (none of it is evidence of Resend; live Resend
+is **not run**): `packages/messaging-adapter/tests/unit/resend-callback.test.ts`, and in Communications
+`tests/unit/resend-webhook.test.ts`, `tests/unit/resend-evidence-ingest.test.ts`,
+`tests/integration/provider-callback-handoff.test.ts` (over HTTP against the production assembly,
+behind a test Node server: Modern's own server and the platform ingress are not run) and
 `handoff-provider-suppression.test.ts`.
 
 ## External copies and provider changes (#1670, #1671)
@@ -910,7 +954,7 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 
 | Gap                                                                                                                                                                                                                                                          | Issue                         |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
-| Core has no supported writer of an integration principal's workload binding: the relay, the Portal Auth relay and ingest cannot be enrolled in production                                                                                                    | Core owner                    |
+| Core has no supported writer of an integration principal's workload binding: the relay and the Portal Auth relay cannot be enrolled in production                                                                                                            | Core owner                    |
 | An integration key cannot select a Legal Entity, so a company-scoped intent has no originator for its owner calls                                                                                                                                            | Product owner                 |
 | The enrollment continuation sends the verification e-mail again after an unknown outcome                                                                                                                                                                     | Product owner decision, #1605 |
 | Privacy has no confirmed controller, purpose, activity or legal basis value for any message type                                                                                                                                                             | Privacy owner                 |
@@ -919,7 +963,7 @@ Auth behaviour that D22 did not change. Changing it needs the product owner's de
 | Resend documents no account or team scope of an idempotency key                                                                                                                                                                                              | Provider evidence, not run    |
 | For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                            | none                          |
 | For a direct caller of the shared transport, a key or API key outside Latin-1 passes its checks: on Node no request is made and the outcome reads as unknown; on Workers the request is sent (the adapter refuses such a credential and builds an ASCII key) | none                          |
-| The provider callback route is not mounted: its public boundary is not approved                                                                                                                                                                              | OD-2, #1651, #1655            |
-| Nothing obtains evidence about an unknown outcome (no provider lookup, and no mounted callback route), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                               | #1622, #1651                  |
+| The public provider webhook has no ingress limit on rate, concurrency or body size before the framework buffers it                                                                                                                                           | Platform owner, #1651         |
+| Nothing obtains evidence about an unknown outcome (no provider lookup, and no endpoint registered at Resend), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                        | #1622, #1651                  |
 | The neutral message has no attachment field                                                                                                                                                                                                                  | #1668 (later)                 |
 | No end-to-end proof of the composed path, and no live provider evidence                                                                                                                                                                                      | #1678 to #1682                |

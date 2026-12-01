@@ -100,10 +100,7 @@ import { decided, intakeWorld } from '../support/intake-world.ts';
 import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { communicationRequests, messageIntents, providerObservations } from '../../src/database/schema.ts';
-import {
-  ProviderEvidenceIngest,
-  ProviderEvidenceIngestLive,
-} from '../../src/integrations/resend/resend-evidence-ingest.ts';
+import { executeIngestProviderObservationWithAuthorization } from '../../src/api/ingest-provider-observation-action-client.ts';
 import { invocationKeyOf } from '../../src/integrations/resend/resend-webhook.service.ts';
 import { answers, attemptsOf } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
@@ -2095,12 +2092,11 @@ describe('submit-communication-request over real HTTP, the registered workload g
 });
 
 /**
- * [#1622] The Messaging Adapter workload's ingest path over HTTP: the REAL ingest client under the callback's own
- * content-derived invocation identity, the production HTTP assembly
- * (real gate, real redemption, real SpiceDB, native PostgreSQL) and the real scoped ingest routine. The Shell's exchange
- * of an API key for an assertion is a LABELLED DOUBLE that signs the Shell-shaped assertion of the key's principal; the
- * Shell's own API-key issuance is NOT run. The principals and their workload bindings are seeded rows: Core has no
- * supported production writer of an integration principal's workload binding. The evidence is the labelled step 22 double.
+ * [#1622] Who the PUBLIC ingest Action admits over HTTP: the generated client under a content-derived invocation
+ * identity, the production HTTP assembly (real gate, real redemption, real SpiceDB, native PostgreSQL) and the real
+ * scoped ingest routine. The Messaging Adapter itself does not call over HTTP: it runs this Action in process under its
+ * enrolled system Principal (`provider-callback-handoff.test.ts`). LABELLED: the assertions are Shell-shaped and signed
+ * here, the principals and their workload bindings are seeded rows, and the evidence is the labelled step 22 double.
  */
 const MESSAGING_ADAPTER = 'communications.core.messaging-adapter';
 
@@ -2231,78 +2227,43 @@ describe('provider observation ingest by the Messaging Adapter workload over rea
 
           /** The status the production runtime answered each handover with, in order. */
           const statuses: number[] = [];
-          /** The Shell double: it answers the key's exchange with the assertion signed for its principal. */
-          const wireFor = (token: string | undefined) => async (input: RequestInfo | URL, init?: RequestInit) => {
-            const request = new Request(input, init);
-            if (new URL(request.url).pathname.endsWith('/auth/api-key/gateway-context')) {
-              return token === undefined
-                ? new Response(null, { status: 401 })
-                : Response.json({
-                    apiBaseUrl: '/communications-api',
-                    compositionRevision: revision,
-                    expiresAt: 4_070_908_800,
-                    token,
-                  });
-            }
-            const response = await runtime.handler(request);
+          const wire = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const response = await runtime.handler(new Request(input, init));
             statuses.push(response.status);
             return response;
           };
-          const assertionOfKey = (apiKey: string) =>
-            Option.match(Option.fromNullishOr(callers.get(apiKey)), {
-              onNone: () => Effect.succeed(Option.none<string>()),
-              onSome: ({ legalEntityId, principal }) =>
-                assertionFor(
-                  gateway,
-                  revision,
-                  legalEntityId === undefined ? principal : { ...principal, legalEntityId },
-                ).pipe(Effect.map(Option.some)),
-            });
-          const environment = {
-            ONTOS_COMMUNICATIONS_API_BASE_URL: ORIGIN,
-            ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shell.communications-production-http.test',
-          };
-          /** One handover by the one client: what it answered, or the step it failed at and whether Core keeps it. */
-          const handOver = (
-            apiKey: string,
-            observation: ReturnType<typeof delivered>,
-            configuration: Readonly<Record<string, string>> = environment,
-          ) =>
+          /** One handover as one caller: the owner's outcome, or the refusal's own tag. */
+          const handOver = (caller: string, observation: ReturnType<typeof delivered>) =>
             Effect.gen(function* handOverAs() {
-              const token = yield* assertionOfKey(apiKey);
-              const idempotencyKey = yield* invocationKeyOf(observation);
-              const client = ProviderEvidenceIngestLive.pipe(
-                Layer.provide(
-                  Layer.succeed(
-                    ActiveApplicationCompositionService,
-                    makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-                  ),
-                ),
+              const { legalEntityId, principal } = yield* Effect.fromOption(
+                Option.fromUndefinedOr(callers.get(caller)),
               );
-              return yield* ProviderEvidenceIngest.pipe(
-                Effect.flatMap((evidence) =>
-                  evidence.ingest(observation, { apiKey: Redacted.make(apiKey), idempotencyKey }),
-                ),
+              const token = yield* assertionFor(
+                gateway,
+                revision,
+                legalEntityId === undefined ? principal : { ...principal, legalEntityId },
+              );
+              const idempotencyKey = yield* invocationKeyOf(observation);
+              return yield* executeIngestProviderObservationWithAuthorization(
+                observation,
+                `Bearer ${token}`,
+                idempotencyKey,
+                { baseUrl: ORIGIN, compositionRevision: revision, idempotencyKey },
+              ).pipe(
                 Effect.match({
-                  onFailure: ({ refusedForPrincipal, step: failedStep }) =>
-                    refusedForPrincipal === true ? 'REFUSED_FOR_PRINCIPAL' : `NOT_TAKEN_OVER:${failedStep}`,
-                  onSuccess: (receipt) => (receipt.kind === 'INGESTED' ? receipt.outcome : receipt.kind),
+                  onFailure: ({ _tag }) => _tag,
+                  onSuccess: ({ outcome }) => outcome,
                 }),
-                Effect.provide(client),
                 Effect.provide(FetchHttpClient.layer),
-                Effect.provideService(FetchHttpClient.Fetch, wireFor(Option.getOrUndefined(token))),
-                Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(configuration)),
+                Effect.provideService(FetchHttpClient.Fetch, wire),
               );
             });
+          const REFUSED = 'IngestProviderObservationActionForbiddenProblem';
           const first = delivered('2026-11-30T10:00:00.000Z');
 
           // every caller but the bound workload of this Tenant is refused, and nothing is stored
-          for (const apiKey of ['person', 'agent', 'unbound', 'other-workload', 'company']) {
-            const refused = yield* handOver(apiKey, first);
-            expect([apiKey, ['REFUSED_FOR_PRINCIPAL', 'NOT_TAKEN_OVER:INGEST'].includes(refused)]).toEqual([
-              apiKey,
-              true,
-            ]);
+          for (const caller of ['person', 'agent', 'unbound', 'other-workload', 'company']) {
+            expect([caller, yield* handOver(caller, first)]).toEqual([caller, REFUSED]);
           }
           expect(statuses).toHaveLength(5);
           expect(
@@ -2311,9 +2272,6 @@ describe('provider observation ingest by the Messaging Adapter workload over rea
           ).toBe(true);
           // the bound workload of ANOTHER Tenant is admitted in its own Tenant: the claimed Tenant binds nothing
           expect(yield* handOver('foreign-adapter', first)).toBe('UNBOUND');
-          // no address configured, or no usable key: nothing is asked of Communications
-          expect(yield* handOver('adapter', first, {})).toBe('NOT_TAKEN_OVER:CONFIGURATION');
-          expect(yield* handOver('revoked-key', first)).toBe('NOT_TAKEN_OVER:ASSERTION');
           expect(yield* stored).toEqual([]);
 
           const late = Option.getOrThrow(Option.fromNullishOr(callers.get('unbound'))).principal;
@@ -2321,7 +2279,7 @@ describe('provider observation ingest by the Messaging Adapter workload over rea
             transaction.execute(bindWorkload(tenantId, late.principalId, MESSAGING_ADAPTER, randomUUID()), 'objects'),
           );
           // Core keeps the refused invocation: binding that principal afterwards does not reopen it ...
-          expect(yield* handOver('unbound', first)).toBe('REFUSED_FOR_PRINCIPAL');
+          expect(yield* handOver('unbound', first)).toBe(REFUSED);
           expect(yield* stored).toEqual([]);
           // ... another bound principal records the evidence, and Core replays that one invocation to its repeat
           expect(yield* handOver('adapter', first)).toBe('RECORDED');

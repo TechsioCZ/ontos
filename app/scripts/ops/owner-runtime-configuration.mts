@@ -135,11 +135,14 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     ],
     // ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS is the relay's `[{ tenantId, apiKey }]` JSON array;
     // ONTOS_COMMUNICATIONS_PROVIDER_SENDERS and ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY configure the Messaging
-    // Adapter (#1619). Without them nothing is relayed or submitted.
+    // Adapter (#1619). Without them nothing is relayed or submitted. ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS lists the
+    // provider callback routes (#1651): while nobody created it, its reference counts as unset; once it exists, every
+    // sender needs its entry there before anything is sent.
     credentialVariables: [
       'ONTOS_COMMUNICATIONS_CONTENT_DIGEST_KEY',
       'ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS',
       'ONTOS_COMMUNICATIONS_PROVIDER_SENDERS',
+      'ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS',
     ],
     moduleCredentialHolders: SERVICE_AND_WORKER,
     moduleCredentialVariable: moduleCredentialVariable(COMMUNICATIONS_UNIT),

@@ -12,6 +12,14 @@ const REQUEST_SOURCE = 'communications.core.request-source';
 /** The system workload the Tenant enrols for this module (#1618); the Shell runs its owner calls under that Principal. */
 export const communicationsHandoffWorkload = registerSystemWorkload({ jobKey: HANDOFF_JOB });
 
+/**
+ * The system workload the Tenant enrols for the Messaging Adapter (#1622). It has no registered call: its Principal
+ * runs the ingest Action in this process and nothing else admits its key.
+ */
+export const communicationsMessagingAdapterWorkload = registerSystemWorkload({
+  jobKey: 'communications.core.messaging-adapter',
+});
+
 const CUSTOMER_CONTEXT_AUDIENCE = 'commerce-customer-context';
 
 /** What each owner Read admits: its declaration and the receiver's own workload key. */
