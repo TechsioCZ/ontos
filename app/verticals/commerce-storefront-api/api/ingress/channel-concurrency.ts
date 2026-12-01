@@ -59,13 +59,16 @@ interface RateBucket {
   readonly requests: number;
 }
 
-/** Takes one request from a bucket refilled evenly since it was last counted; `0` when the bucket had one. */
+/**
+ * Takes one request from a bucket refilled evenly since it was last counted; `0` when the bucket had one. A clock
+ * stepped back refills nothing and takes nothing away.
+ */
 const takeFromBucket = (held: RateBucket | undefined, rate: ClientRequestRate, now: number) => {
   const millisPerRequest = (rate.windowSeconds * 1000) / rate.requests;
   const refilled =
     held === undefined
       ? rate.requests
-      : Math.min(rate.requests, held.requests + (now - held.countedAtMillis) / millisPerRequest);
+      : Math.min(rate.requests, held.requests + Math.max(0, now - held.countedAtMillis) / millisPerRequest);
   const admitted = refilled >= 1;
   return {
     bucket: { countedAtMillis: now, requests: admitted ? refilled - 1 : refilled },

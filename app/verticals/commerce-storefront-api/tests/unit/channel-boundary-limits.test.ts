@@ -567,6 +567,16 @@ describe('Commerce Storefront request rate per client', () => {
     }),
   );
 
+  it.effect('takes nothing from a client when the clock is stepped back', () =>
+    Effect.gen(function* steppedClock() {
+      const edge = yield* edgeWithRate(2, 10);
+      yield* TestClock.setTime(frozenMillis + 60_000);
+      expect((yield* edge.get(shopA)).status).toBe(200);
+      yield* TestClock.setTime(frozenMillis);
+      expect((yield* edge.get(shopA)).status).toBe(200);
+    }),
+  );
+
   it.effect('counts each connected storefront application and Tenant by itself', () =>
     Effect.gen(function* keyedByClient() {
       const edge = yield* edgeWithRate(1, 60);
