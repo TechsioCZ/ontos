@@ -16,7 +16,7 @@ import type {
   DecisionExplanationResponse,
 } from '../../shared/apis/decision-explanation.ts';
 import { AssortmentPolicyPersistenceUnavailable } from '../../shared/domain/policy-errors.ts';
-import { decisionExplanationCurrentnessFacts } from '../services/assortment-currentness.ts';
+import { decisionExplanationCurrentnessFacts } from '../services/assortment-currentness-target.ts';
 import { assortmentDecisionEvidenceReferenceForScope } from '../services/decision-evidence.repository.ts';
 import { assortmentDecisionExplanationReadService } from '../services/decision-explanation-read.service.ts';
 

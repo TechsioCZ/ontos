@@ -12,11 +12,13 @@ import {
   AssortmentFixtureOwnerCurrentness,
   assortmentOwnerAuthorizationOverlayLive,
   assortmentAuthorizationCurrentForTransaction,
-  assortmentCurrentnessFacts,
-  assortmentCurrentnessTargetFromFacts,
   assortmentOwnerAuthorizationOverlay,
 } from '../../src/services/assortment-currentness.ts';
-import type { AssortmentCurrentnessTarget } from '../../src/services/assortment-currentness.ts';
+import {
+  assortmentCurrentnessFacts,
+  assortmentCurrentnessTargetFromFacts,
+} from '../../src/services/assortment-currentness-target.ts';
+import type { AssortmentCurrentnessTarget } from '../../src/services/assortment-currentness-target.ts';
 import { historicalOwnerTarget } from '../../../../packages/core-runtime/tests/support/historical-owner-targets.ts';
 
 import {

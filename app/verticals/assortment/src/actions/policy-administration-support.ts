@@ -11,7 +11,7 @@ import type {
 } from '../../shared/actions/policy-administration.ts';
 import type { AssortmentCommercialScope } from '../../shared/domain/decision-contracts.ts';
 import { AssortmentPolicyTargetInvariant } from '../../shared/domain/policy-errors.ts';
-import type { AssortmentCurrentnessTarget } from '../services/assortment-currentness.ts';
+import type { AssortmentCurrentnessTarget } from '../services/assortment-currentness-target.ts';
 import { assortmentMeaningFingerprint } from '../services/policy-administration.service.ts';
 
 interface ResourceRefLike {

@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.assortment
 // @ontos-action-slug import-symmy-rule
 import { Effect, Schema } from 'effect';
-import { assortmentCurrentnessFacts } from '../services/assortment-currentness.ts';
+import { assortmentCurrentnessFacts } from '../services/assortment-currentness-target.ts';
 import { createRuleCurrentnessTarget } from './policy-administration-support.ts';
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
