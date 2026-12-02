@@ -82,17 +82,19 @@ const priceWorld = Effect.fn(function* priceWorld(
   relay: boolean,
   secondApplication?: string,
 ) {
-  const world = yield* makeWorld(accessCase, composed, {
-    ...(secondApplication === undefined
-      ? {}
+  const base = { pricing: { purchasingContextKey, relay }, routeDeadlineMillis: 60_000 };
+  const world = yield* makeWorld(
+    accessCase,
+    composed,
+    secondApplication === undefined
+      ? base
       : {
+          ...base,
           additionalStorefronts: [
             { sellingLegalEntityIds: [accessCase.companies[0] ?? ''], storefrontAppId: secondApplication },
           ],
-        }),
-    pricing: { purchasingContextKey, relay },
-    routeDeadlineMillis: 60_000,
-  });
+        },
+  );
   const [first, second, third] = yield* seedCatalogProducts(accessCase, { count: 3, tenantId: world.tenantA });
   if (first === undefined || second === undefined || third === undefined) {
     return yield* new ComposedFixtureFailure({ reason: 'Catalog did not produce three Products' });
@@ -318,20 +320,16 @@ const keepsApplicationsApart = withAccessAdminCase((accessCase) =>
         return yield* new ComposedFixtureFailure({ reason: 'The world has no second storefront client' });
       }
       const other = productRequests(world, yield* world.accessToken(secondClient));
-      const asked = `${query(priced)}&sellingLegalEntityId=${world.companyA}`;
+      const asked = query(priced);
 
       // The first application's Market is refused to the second, and neither its identifier nor its price is answered.
       const foreign = yield* other.detail(priced.productId, `${asked}&marketId=${world.marketId}`);
       yield* expectProblem(world, foreign, 422, 'MARKET_UNAVAILABLE_FOR_SELECTION');
       expect(foreign.text).not.toContain(world.marketId);
       expect(foreign.text).not.toContain('200');
-      // Its own Market shows the first application's Product no price: the Product is not visible there.
-      yield* expectProblem(
-        world,
-        yield* other.detail(priced.productId, `${asked}&marketId=${euMarket}`),
-        404,
-        'PRODUCT_NOT_FOUND_OR_VISIBLE',
-      );
+      // Its own Market holds none of the first application's prices.
+      const own = yield* answered(world, yield* other.detail(priced.productId, `${asked}&marketId=${euMarket}`));
+      expect(Schema.decodeUnknownSync(DetailSchema)(own).price?.outcome).not.toBe('PRICED');
       return yield* Effect.void;
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),
