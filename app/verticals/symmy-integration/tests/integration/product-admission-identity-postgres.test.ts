@@ -1,5 +1,15 @@
-import { defineAction, defineTenantModuleEntrypoint, loadDatabaseConnectionPair, runAction } from '@app/core-runtime';
+import {
+  TrustedPrincipalContextSchema,
+  defineAction,
+  defineTenantModuleEntrypoint,
+  loadDatabaseConnectionPair,
+  runAction,
+} from '@app/core-runtime';
 import type { ActionHandlerContext, OperationalScope } from '@app/core-runtime';
+import {
+  RegisteredGatewayRouteScopeSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { installOperationalScope, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
@@ -98,6 +108,22 @@ const routeContextOf = (connectionString: string, scope: OperationalScope, repla
     ),
     Effect.scoped,
   );
+const withStore = <A, E>(
+  connectionString: string,
+  scope: OperationalScope,
+  run: (store: Store) => Effect.Effect<A, E>,
+) =>
+  openDatabase(connectionString).pipe(
+    Effect.flatMap((database) =>
+      database.transaction((transaction) =>
+        installOperationalScope(transaction, scope).pipe(
+          Effect.flatMap((executor) => symmyJobStoreFactory(executor, scope)),
+          Effect.flatMap(run),
+        ),
+      ),
+    ),
+    Effect.scoped,
+  );
 const source = { issuerId: 'identity-issuer', recordNamespace: 'identity-products' };
 const unnamed = { name: 'Unnamed chair', unsupported: [], variants: [{ localized: [], prices: [] }] };
 const chair = {
@@ -120,167 +146,293 @@ const plannedVariantIds = (plan: SymmyPinnedJobPlan) =>
     );
 const heldVariantId = '99999999-9999-4999-8999-999999999999';
 
+type Catalog = readonly { readonly recordId: string; readonly variantId: string }[];
+const held: Catalog = [{ recordId: 'variant:sku:CHAIR-RED', variantId: heldVariantId }];
+const catalogFactsOf = (routeId: string, variants: Catalog) => ({
+  ...source,
+  products: variants.length === 0 ? [] : [{ recordId: 'product:sku:CHAIR', variants }],
+  routeScope: routeId,
+});
+type Facts = ReturnType<typeof catalogFactsOf>;
+const admissionBody = (idempotencyKey: string, facts: Facts | undefined, product: typeof chair | typeof unnamed) => {
+  const body = { idempotencyKey, priceGroupFacts: [], products: [product], routeKey: 'productsBatch' };
+  return facts === undefined ? body : { ...body, catalogFacts: facts };
+};
+const decodedBody = (key: string, product: typeof chair | typeof unnamed) =>
+  Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(admissionBody(key, undefined, product));
+const enrolledPlan = Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+  items: [
+    {
+      effects: [
+        ['create', 'commerce.catalog.create-product', '2'],
+        ['read', 'commerce.catalog.api.catalog-source-products', '1'],
+      ].map(([effectKey, entrypointKey, schemaVersion]) => ({
+        effectKey,
+        operation: { entrypointKey, moduleId: 'commerce.catalog', schemaVersion },
+      })),
+      itemKey: 'product',
+      source: {
+        entityKind: 'PRODUCT',
+        issuerId: source.issuerId,
+        sourceNamespace: source.recordNamespace,
+        sourceRecordId: 'enrolled',
+      },
+    },
+  ],
+});
+const otherCompany = (tenantId: string, principalId: string): OperationalScope => ({
+  ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    authBindingId: crypto.randomUUID(),
+    authContextRef: 'better-auth-api-key:identity-fixture',
+    authMethod: 'api_key',
+    principalId,
+    tenantId,
+  }),
+  audience: 'symmy-integration',
+  correlationId: 'native-product-identity-other',
+});
+
+/** One Tenant of the live operation fixture, its retention policies and the products routes enrolled in it. */
+const productsEnvironment = Effect.fn('ProductsIdentity.environment')(function* productsEnvironment() {
+  const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+  const admin = yield* openDatabase(connections.admin.connectionString);
+  const owner = makeTestOperationOwner({ actions: [admissionProbe], moduleId: 'integration.symmy' });
+  const fixture = yield* Effect.acquireRelease(
+    makeLiveOperationFixture({
+      access: 'allowed',
+      actionKeys: [probeKey],
+      adminConnectionString: Redacted.make(connections.admin.connectionString),
+      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      authenticationSubjectTypes: ['user', 'api_key'],
+      compositionRevision: 'c'.repeat(64),
+      managerAuthenticationMethod: 'api_key',
+      moduleKeys: ['integration.symmy'],
+      ownerRegistration: owner.ownerRegistration,
+      runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+    }),
+    (value) => value.close().pipe(Effect.orDie),
+  );
+  const { tenantId } = fixture;
+  yield* admin.execute(
+    sql`select trust.register_source_execution_gated_action(${probeKey},'integration.symmy')`,
+    'objects',
+  );
+  yield* Effect.addFinalizer(() =>
+    admin
+      .delete(symmyJobEffects)
+      .where(eq(symmyJobEffects.tenantId, tenantId))
+      .pipe(
+        Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+        Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+        Effect.orDie,
+      ),
+  );
+  const lifecyclePolicy = { policyId: 'native-product-identity-retention', revision: 'v1' };
+  const policies: unknown[] = [];
+  const configuration = () =>
+    ConfigProvider.orElse(
+      ConfigProvider.fromUnknown({ ONTOS_SYMMY_JOB_RETENTION_POLICIES: JSON.stringify(policies) }),
+      ConfigProvider.fromEnv(),
+    );
+  const manager = { ...fixture.manager, audience: 'symmy-integration', correlationId: 'native-product-identity' };
+  const companyManager = { ...manager, legalEntityId: fixture.legalEntityId };
+  /** A products route of the principal, for its company when it names one. */
+  const enroll = Effect.fn('ProductsIdentity.enroll')(function* enroll(company: boolean) {
+    const routeId = crypto.randomUUID();
+    policies.push({
+      ...lifecyclePolicy,
+      governanceLegalEntityId: fixture.legalEntityId,
+      retentionMs: 86_400_000,
+      routeId,
+      targetLegalEntityId: company ? fixture.legalEntityId : null,
+      tenantId,
+    });
+    yield* admin.insert(symmyJobRoutes).values({
+      active: true,
+      fixtureIds: ['INTERNAL_C14'],
+      fixturePlan: yield* enrolledPlan,
+      legalEntityId: company ? fixture.legalEntityId : null,
+      lifecyclePolicy,
+      mappingVersion: 'identity-mapping',
+      principalId: manager.principalId,
+      routeId,
+      routeKey: 'productsBatch',
+      routeRevision: 'identity-r1',
+      tenantId,
+    });
+    return routeId;
+  });
+  /** The admission Action, as the principal of the route, of one body. */
+  const admit = (
+    caller: { readonly company: boolean; readonly routeId: string },
+    idempotencyKey: string,
+    facts: Catalog | null,
+    product: typeof chair | typeof unnamed = chair,
+    issuerId = source.issuerId,
+  ) =>
+    Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(
+      admissionBody(
+        idempotencyKey,
+        facts === null ? undefined : { ...catalogFactsOf(caller.routeId, facts), issuerId },
+        product,
+      ),
+    ).pipe(
+      Effect.flatMap((payload) =>
+        runAction({
+          payload,
+          principal: caller.company ? { ...fixture.manager, legalEntityId: fixture.legalEntityId } : fixture.manager,
+          registration: admissionProbe,
+          transport: {
+            correlationId: crypto.randomUUID(),
+            idempotencyKey: crypto.randomUUID(),
+            targetModuleKey: 'integration.symmy',
+          },
+        }),
+      ),
+      Effect.provide(fixture.layer),
+      Effect.provideService(ConfigProvider.ConfigProvider, configuration()),
+    );
+  const runtime = connections.runtime.connectionString;
+  return { admin, admit, companyManager, enroll, fixture, manager, runtime, tenantId };
+});
+
 it.live(
   'keeps the Variant ids of an admitted plan and admits no named product without Catalog facts',
   () =>
     Effect.gen(function* admittedIdentity() {
-      const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-      const admin = yield* openDatabase(connections.admin.connectionString);
-      const owner = makeTestOperationOwner({ actions: [admissionProbe], moduleId: 'integration.symmy' });
-      const fixture = yield* Effect.acquireRelease(
-        makeLiveOperationFixture({
-          access: 'allowed',
-          actionKeys: [probeKey],
-          adminConnectionString: Redacted.make(connections.admin.connectionString),
-          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-          authenticationSubjectTypes: ['user', 'api_key'],
-          compositionRevision: 'c'.repeat(64),
-          managerAuthenticationMethod: 'api_key',
-          moduleKeys: ['integration.symmy'],
-          ownerRegistration: owner.ownerRegistration,
-          runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
-        }),
-        (value) => value.close().pipe(Effect.orDie),
-      );
-      const { tenantId } = fixture;
-      yield* admin.execute(
-        sql`select trust.register_source_execution_gated_action(${probeKey},'integration.symmy')`,
-        'objects',
-      );
-      const scope: OperationalScope = {
-        ...fixture.manager,
-        audience: 'symmy-integration',
-        correlationId: 'native-product-identity',
-      };
-      const routeId = crypto.randomUUID();
-      const lifecyclePolicy = { policyId: 'native-product-identity-retention', revision: 'v1' };
-      const configuration = ConfigProvider.orElse(
-        ConfigProvider.fromUnknown({
-          ONTOS_SYMMY_JOB_RETENTION_POLICIES: JSON.stringify([
-            {
-              ...lifecyclePolicy,
-              governanceLegalEntityId: fixture.legalEntityId,
-              retentionMs: 86_400_000,
-              routeId,
-              targetLegalEntityId: null,
-              tenantId,
-            },
-          ]),
-        }),
-        ConfigProvider.fromEnv(),
-      );
-      yield* Effect.addFinalizer(() =>
-        admin
-          .delete(symmyJobEffects)
-          .where(eq(symmyJobEffects.tenantId, tenantId))
-          .pipe(
-            Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
-            Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
-            Effect.orDie,
-          ),
-      );
-      const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
-        items: [
-          {
-            effects: [
-              ['create', 'commerce.catalog.create-product', '2'],
-              ['read', 'commerce.catalog.api.catalog-source-products', '1'],
-            ].map(([effectKey, entrypointKey, schemaVersion]) => ({
-              effectKey,
-              operation: { entrypointKey, moduleId: 'commerce.catalog', schemaVersion },
-            })),
-            itemKey: 'product',
-            source: {
-              entityKind: 'PRODUCT',
-              issuerId: source.issuerId,
-              sourceNamespace: source.recordNamespace,
-              sourceRecordId: 'enrolled',
-            },
-          },
-        ],
-      });
-      yield* admin.insert(symmyJobRoutes).values({
-        active: true,
-        fixtureIds: ['INTERNAL_C14'],
-        fixturePlan,
-        lifecyclePolicy,
-        mappingVersion: 'identity-mapping',
-        principalId: scope.principalId,
-        routeId,
-        routeKey: 'productsBatch',
-        routeRevision: 'identity-r1',
-        tenantId,
-      });
-
-      const catalogFacts = (variants: readonly { readonly recordId: string; readonly variantId: string }[]) => ({
-        ...source,
-        products: variants.length === 0 ? [] : [{ recordId: 'product:sku:CHAIR', variants }],
-        routeScope: routeId,
-      });
-      const admissionBody = (
-        idempotencyKey: string,
-        facts: ReturnType<typeof catalogFacts> | undefined,
-        product: typeof chair | typeof unnamed,
-      ) => {
-        const body = { idempotencyKey, priceGroupFacts: [], products: [product], routeKey: 'productsBatch' };
-        return facts === undefined ? body : { ...body, catalogFacts: facts };
-      };
+      const { admin, admit: admitAs, enroll, manager: scope, runtime, tenantId } = yield* productsEnvironment();
+      const routeId = yield* enroll(false);
+      const route = { company: false, routeId };
       const admit = (
-        idempotencyKey: string,
-        facts: ReturnType<typeof catalogFacts> | undefined,
+        key: string,
+        facts: Catalog | null,
         product: typeof chair | typeof unnamed = chair,
-      ) =>
-        Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(admissionBody(idempotencyKey, facts, product)).pipe(
-          Effect.flatMap((payload) =>
-            runAction({
-              payload,
-              principal: fixture.manager,
-              registration: admissionProbe,
-              transport: {
-                correlationId: crypto.randomUUID(),
-                idempotencyKey: crypto.randomUUID(),
-                targetModuleKey: 'integration.symmy',
-              },
-            }),
-          ),
-          Effect.provide(fixture.layer),
-          Effect.provideService(ConfigProvider.ConfigProvider, configuration),
-        );
+        issuerId?: string,
+      ) => admitAs(route, key, facts, product, issuerId);
       const savedVariantId = (jobId: string) =>
-        loadJob(connections.runtime.connectionString, scope, jobId).pipe(
-          Effect.map((job) => plannedVariantIds(Option.getOrThrow(job).plan)),
-        );
+        loadJob(runtime, scope, jobId).pipe(Effect.map((job) => plannedVariantIds(Option.getOrThrow(job).plan)));
 
-      const held = [{ recordId: 'variant:sku:CHAIR-RED', variantId: heldVariantId }];
-      const admitted = yield* admit('first-key', catalogFacts([]));
+      const admitted = yield* admit('first-key', []);
       const planned = yield* savedVariantId(admitted.jobId);
       expect(planned).toHaveLength(1);
       expect(planned).not.toContain(heldVariantId);
       // A replay of the admitted key answers its job whatever Catalog holds now, or when no facts could be read.
-      for (const facts of [catalogFacts(held), undefined]) {
+      for (const facts of [held, null]) {
         expect(yield* admit('first-key', facts)).toEqual(admitted);
       }
       expect(yield* savedVariantId(admitted.jobId)).toEqual(planned);
       // A new key takes the id Catalog holds.
-      const resent = yield* admit('second-key', catalogFacts(held));
+      const resent = yield* admit('second-key', held);
       expect(yield* savedVariantId(resent.jobId)).toEqual([heldVariantId]);
       // Without facts, or with facts of another source, no named product is admitted.
-      for (const facts of [undefined, { ...catalogFacts(held), issuerId: 'another-issuer' }]) {
-        expect(yield* admit('refused-key', facts).pipe(Effect.flip)).toMatchObject({ code: 'route_denied' });
-      }
+      expect(yield* admit('refused-key', null).pipe(Effect.flip)).toMatchObject({ code: 'route_denied' });
+      expect(yield* admit('refused-key', held, chair, 'another-issuer').pipe(Effect.flip)).toMatchObject({
+        code: 'route_denied',
+      });
       // A product the body does not name needs nothing from Catalog.
-      const anonymous = yield* admit('anonymous-key', undefined, unnamed);
+      const anonymous = yield* admit('anonymous-key', null, unnamed);
       expect(yield* savedVariantId(anonymous.jobId)).toHaveLength(1);
       expect(yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))).toHaveLength(3);
       // A key the route admitted resolves to a context that reads nothing from any owner and admits nothing new.
-      const context = (replayIdempotencyKey: string) =>
-        routeContextOf(connections.runtime.connectionString, scope, replayIdempotencyKey);
+      const context = (key: string) => routeContextOf(runtime, scope, key);
       const saved = yield* context('first-key');
       expect(saved).toMatchObject({ allowedOwnerOperations: [], routeId, routeRevision: 'identity-r1' });
       expect(saved.replayIdempotencyDigest).toMatch(/^[a-f0-9]{64}$/u);
       const unseen = yield* context('unseen-key');
       expect(unseen.replayIdempotencyDigest).toBeUndefined();
       expect(unseen.allowedOwnerOperations.length).toBeGreaterThan(0);
+      // A saved plan that no longer decodes still answers the key: the owner returns the job from its key alone.
+      yield* admin.execute(
+        sql`update symmy_integration.import_jobs set execution_plan = '{"unreadable":true}'::jsonb where job_id = ${admitted.jobId}::uuid`,
+        'objects',
+      );
+      const unreadable = yield* context('first-key');
+      expect(unreadable).toMatchObject({ allowedOwnerOperations: [], routeId });
+      expect(unreadable.replayIdempotencyDigest).toBe(saved.replayIdempotencyDigest);
+      expect(yield* admit('first-key', null)).toEqual(admitted);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer))),
+  60_000,
+);
+
+it.live(
+  'refuses another body on a saved key under the replay proof, and resolves a key only on the route and Tenant that saved it',
+  () =>
+    Effect.gen(function* savedKeys() {
+      const { admin, admit, companyManager, enroll, fixture, runtime, tenantId } = yield* productsEnvironment();
+      // A company route admits only under its gateway proof, which the Action fixture does not issue: the job is
+      // admitted on the Tenant route and moved to the company route, keeping its real plan and intent.
+      const tenantRoute = { company: false, routeId: yield* enroll(false) };
+      const routeId = yield* enroll(true);
+      const scope: OperationalScope = companyManager;
+      const admitted = yield* admit(tenantRoute, 'company-key', []);
+      yield* admin
+        .update(symmyImportJobs)
+        .set({ legalEntityId: fixture.legalEntityId, routeId })
+        .where(eq(symmyImportJobs.jobId, admitted.jobId));
+      yield* admin.update(symmyJobRoutes).set({ active: false }).where(eq(symmyJobRoutes.routeId, tenantRoute.routeId));
+      const proof = yield* routeContextOf(runtime, scope, 'company-key').pipe(
+        Effect.flatMap((retained) =>
+          Schema.decodeUnknownEffect(RegisteredGatewayRouteScopeSchema)({
+            ...retained,
+            operations: [{ entrypointKey: 'integration.symmy.admit-symmy-job', schemaVersion: '1' }],
+            principalId: scope.principalId,
+            routeKey: 'productsBatch',
+          }),
+        ),
+        Effect.map((route) =>
+          trustVerifiedGatewayPrincipalContext(
+            { ...scope, authenticationNamespaceId: 'internal.symmy.test' },
+            'a'.repeat(64),
+            undefined,
+            undefined,
+            undefined,
+            route,
+          ),
+        ),
+      );
+      // The same body is the saved job, and another body under the same key conflicts, with or without the proof.
+      for (const caller of [scope, proof]) {
+        expect(
+          yield* withStore(runtime, caller, (store) =>
+            decodedBody('company-key', chair).pipe(Effect.flatMap(store.admit)),
+          ),
+        ).toMatchObject({ inserted: false, jobId: admitted.jobId });
+        expect(
+          yield* withStore(runtime, caller, (store) =>
+            decodedBody('company-key', unnamed).pipe(Effect.flatMap(store.admit)),
+          ).pipe(Effect.flip),
+        ).toMatchObject({ code: 'idempotency_conflict' });
+      }
+      expect(yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))).toHaveLength(1);
+
+      // A key another route of the principal saved does not resolve on this route.
+      yield* admin
+        .update(symmyImportJobs)
+        .set({ legalEntityId: null, routeId: tenantRoute.routeId })
+        .where(eq(symmyImportJobs.jobId, admitted.jobId));
+      const elsewhere = yield* routeContextOf(runtime, scope, 'company-key');
+      expect(elsewhere).toMatchObject({ routeId });
+      expect(elsewhere.replayIdempotencyDigest).toBeUndefined();
+
+      // Nor does another Tenant, whatever it enrolls.
+      const stranger = otherCompany(crypto.randomUUID(), crypto.randomUUID());
+      yield* admin.insert(symmyJobRoutes).values({
+        active: true,
+        fixtureIds: ['INTERNAL_C14'],
+        fixturePlan: yield* enrolledPlan,
+        mappingVersion: 'identity-mapping',
+        principalId: stranger.principalId,
+        routeId: crypto.randomUUID(),
+        routeKey: 'productsBatch',
+        routeRevision: 'identity-r1',
+        tenantId: stranger.tenantId,
+      });
+      yield* Effect.addFinalizer(() =>
+        admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, stranger.tenantId)).pipe(Effect.orDie),
+      );
+      const strange = yield* routeContextOf(runtime, stranger, 'company-key');
+      expect(strange.replayIdempotencyDigest).toBeUndefined();
+      expect(fixture.tenantId).not.toBe(stranger.tenantId);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer))),
   60_000,
 );

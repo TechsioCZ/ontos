@@ -92,6 +92,8 @@ interface Enrollment {
   readonly catalogProducts: SymmyProductCatalogFacts['products'];
   readonly catalogReadiness: SymmyFixtureExecutionPlan['catalogReadiness'];
   readonly inventorySource: SymmyFixtureExecutionPlan['inventorySource'];
+  /** The company the route is enrolled for, when it is. */
+  readonly legalEntityId: string | undefined;
   readonly mappingRevision: string;
   readonly prices: Option.Option<PriceContext>;
   readonly routeScope: string;
@@ -248,6 +250,16 @@ const qualifiedDigest = <Failure>(
 };
 
 /**
+ * An id of this request: qualified like a source id, and by the company too, since routes of two companies may share a
+ * source route, an issuer, a namespace and a key. A Variant is not one of them: Catalog's source has no company.
+ */
+const requestDigest = <Failure>(
+  facts: Pick<ProductFacts<Failure>, 'digest' | 'enrollment' | 'tenantId'>,
+  purpose: string,
+  ...parts: readonly (number | string)[]
+) => qualifiedDigest(facts, purpose, facts.enrollment.legalEntityId ?? '', ...parts);
+
+/**
  * The id of a Variant Catalog does not hold yet: a fact of its qualified source record, not of the request, so the
  * same texts of another issuer, namespace or source route are another Variant. Catalog answers the ids of the
  * records it already holds.
@@ -273,7 +285,7 @@ const plannedVariant = Effect.fn('SymmyProductPlan.variant')(function* plannedVa
     .find(({ recordId }) => recordId === productRecord)
     ?.variants.find(({ recordId }) => recordId === record)?.variantId;
   const variantId = held ?? (yield* newVariantId(facts, productRecord, record));
-  const occurrence = yield* qualifiedDigest(facts, 'variant-occurrence', idempotencyKey, index, position);
+  const occurrence = yield* requestDigest(facts, 'variant-occurrence', idempotencyKey, index, position);
   return {
     occurrenceId: uuidFromDigest(occurrence),
     position,
@@ -317,8 +329,8 @@ const buildPriceItem = Effect.fn('SymmyProductPlan.price')(function* buildPriceI
   const { price } = resolved;
   const [priceId, occurrence, record] = yield* Effect.all(
     [
-      qualifiedDigest(facts, 'product-price', idempotencyKey, index, ...position),
-      qualifiedDigest(facts, 'product-price-occurrence', idempotencyKey, index, ...position),
+      requestDigest(facts, 'product-price', idempotencyKey, index, ...position),
+      requestDigest(facts, 'product-price-occurrence', idempotencyKey, index, ...position),
       digest(`product-price-record\u0000${priceIdentity(variant.record, resolved)}`),
     ],
     { concurrency: 3 },
@@ -600,7 +612,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   const categoryEffects = categoryAssignmentEffects(row.categories, parent);
   const [productOccurrence, productRecord] = yield* Effect.all(
     [
-      qualifiedDigest(facts, 'product-occurrence', idempotencyKey, index),
+      requestDigest(facts, 'product-occurrence', idempotencyKey, index),
       recordIdOf('product', row.identifier, digest, `product-record\u0000${idempotencyKey}\u0000${index}`),
     ],
     { concurrency: 2 },
@@ -860,6 +872,7 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
     catalogProducts: catalog?.products ?? [],
     catalogReadiness: template.catalogReadiness,
     inventorySource: template.inventorySource,
+    legalEntityId,
     mappingRevision: template.sourceMappingVersion ?? route.mappingVersion,
     prices,
     routeScope,

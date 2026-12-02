@@ -115,6 +115,7 @@ const build = (
     readonly catalog?: CatalogFacts;
     readonly groups?: SymmyProductPriceGroupFacts;
     readonly idempotencyKey?: string;
+    readonly legalEntityId?: string;
     readonly receivedAt?: DateTime.Utc;
     readonly template?: SymmyFixtureExecutionPlan;
     readonly tenantId?: string;
@@ -126,7 +127,7 @@ const build = (
     catalog: overrides.withoutCatalog === true ? undefined : (overrides.catalog ?? catalogFacts()),
     digest,
     idempotencyKey: overrides.idempotencyKey ?? 'product-key-1',
-    legalEntityId: overrides.withoutLegalEntity === true ? undefined : legalEntityId,
+    legalEntityId: overrides.withoutLegalEntity === true ? undefined : (overrides.legalEntityId ?? legalEntityId),
     priceGroups: overrides.groups ?? [],
     receivedAt: overrides.receivedAt ?? DateTime.makeUnsafe('2026-01-01T12:00:00.000Z'),
     route: { mappingVersion: 'route-mapping', routeId },
@@ -1042,6 +1043,8 @@ describe('Symmy product Variant identity', () => {
       const variations = [
         {},
         { tenantId: '99999999-9999-4999-8999-999999999999' },
+        // Two companies may share a source route, and so an issuer, namespace and key.
+        { legalEntityId: '88888888-8888-4888-8888-888888888888' },
         { source: { issuerId: 'other-issuer' } },
         { source: { recordNamespace: 'other-namespace' } },
         { source: { routeScope: '77777777-7777-4777-8777-777777777777' } },
@@ -1051,6 +1054,13 @@ describe('Symmy product Variant identity', () => {
       // The price occurrence is the id of its source assertion.
       expect(new Set(derived.flat()).size).toBe(derived.length * 4);
       expect(yield* ids({})).toEqual(derived[0]);
+      // Catalog's source has no company, so the same source record is the same Variant for both.
+      const [own, other] = yield* Effect.forEach(
+        [{}, { legalEntityId: '88888888-8888-4888-8888-888888888888' }],
+        (overrides) => build(body, overrides).pipe(Effect.map(Option.getOrThrow)),
+      );
+      expect(own && createdVariantId(own, 1)).toBe(other && createdVariantId(other, 1));
+      expect(own && initialVariantId(own)).toBe(other && initialVariantId(other));
     }),
   );
 

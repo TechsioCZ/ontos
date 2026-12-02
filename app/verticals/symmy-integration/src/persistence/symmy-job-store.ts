@@ -1799,13 +1799,22 @@ const savedProductsRouteForKey = Effect.fn('SymmyJobStore.savedProductsRouteForK
     return yield* routeDenied();
   }
   const saved = yield* savedPlanOfKey(transaction, row, replayIdempotencyKey);
-  if (saved === undefined || saved.plan === null) {
+  if (saved === undefined) {
     return match;
   }
-  const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.plan).pipe(
-    Effect.mapError(routeDenied),
-  );
-  return yield* retainedRouteContext(row, plan, saved.digest, yield* decodeRouteTemplate(row));
+  const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.plan).pipe(Effect.option);
+  if (Option.isSome(plan)) {
+    return yield* retainedRouteContext(row, plan.value, saved.digest, yield* decodeRouteTemplate(row));
+  }
+  // The owner returns a saved job from its key alone, so a plan that no longer decodes still answers the key, as the
+  // route's own source stands in for the one the plan would name.
+  return {
+    ...match,
+    allowedOwnerOperations: [],
+    replayIdempotencyDigest: yield* Schema.decodeUnknownEffect(
+      SymmyRouteContextResponseSchema.fields.replayIdempotencyDigest,
+    )(saved.digest).pipe(Effect.mapError(unavailable)),
+  };
 });
 
 /** On an active route, reuse a saved membership only if it still names the exact selected source and group. */
