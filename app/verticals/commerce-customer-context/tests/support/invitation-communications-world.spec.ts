@@ -13,6 +13,7 @@ import { AccessInstantSchema } from '../../shared/domain/access-contract.ts';
 import { invitationDeliveryRequestedPayload } from '../../src/actions/invitation-action-support.ts';
 import type { PortalAuthSubmission } from '../../src/portal-auth/communications/communication-request-submitter.ts';
 import { PortalAuthCommunicationSourceGateway } from '../../src/workers/portal-auth-communication-source-gateway.ts';
+import { PortalAuthPreVerificationPrivacyGateway } from '../../src/workers/portal-auth-pre-verification-privacy-gateway.ts';
 import { SubmitPortalAuthCommunicationRequestRejected } from '../../src/workers/submit-portal-auth-communication-request-rejected.ts';
 import { handleSubmitCounterpartyInvitationCommunicationRequest } from '../../src/workers/submit-counterparty-invitation-communication-request.worker.ts';
 import {
@@ -375,6 +376,9 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
       workerKey: SUBMIT_WORKER,
     };
     return handleSubmitCounterpartyInvitationCommunicationRequest({ delivery }, context).pipe(
+      // LABELLED DOUBLE: Privacy binds no invitee unless a policy exists, and none does; Communications' own Privacy
+      // answer is the double of the transport test
+      Effect.provideService(PortalAuthPreVerificationPrivacyGateway, { bind: () => Effect.succeedNone }),
       Effect.provideService(PortalAuthCommunicationSourceGateway, {
         submit: (request) =>
           submit(request).pipe(

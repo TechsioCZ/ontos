@@ -98,8 +98,11 @@ export const attachInvitationOwnerReads = Effect.fn('InvitationOwnerReads.attach
       ),
     claimLink: ({ proof }) =>
       Effect.succeed(Redacted.make(`${INVITATION_OWNER_FICTIONS.claimLinkBase}${Redacted.value(proof)}`)),
+    // the company tie is proven against the real Party Registry in invitation-contact-authority.test.mts
+    claimLinkConfigured: () => Effect.succeed(true),
+    contactTied: () => Effect.succeed(true),
     originalAddress: ({ deliveryReference }) =>
-      Effect.sync(() => Redacted.make(addresses.get(deliveryReference) ?? '')),
+      Effect.sync(() => Option.some(Redacted.make(addresses.get(deliveryReference) ?? ''))),
   });
 
   const readRuntime = yield* Layer.build(
