@@ -24,6 +24,23 @@ reusable B2C/B2B Commerce composition. These areas share Core guarantees but ret
 domain ownership. A customer deployment is evidence about real needs; it does not become a
 separate product or silently redefine shared architecture.
 
+## Accepted Search target
+
+The accepted Search target separates OntOS Search for authorized internal operational use from
+Commerce Search for customer-facing discovery. Both consumer Modules share business-neutral OntOS
+Core Search foundations while keeping their own semantics, configuration and permissions; source
+Modules remain the authorities for facts, relationships and disclosure.
+
+Bounded Search planning, hybrid retrieval and image/document processing are accepted capability
+targets, not a claim that their runtime implementation is complete. Their terms belong to the
+[OntOS](contexts/ontos/CONTEXT.md#shared-search-and-internal-search) and
+[Commerce](contexts/commerce/CONTEXT.md#commerce-search) contexts; scoped delivery and acceptance are
+tracked in [D26/J](https://github.com/TechsioCZ/ontos/issues/1813).
+
+Parallel development and separate consumer acceptance do not change the V0 commitment in
+[ADR-0007](adr/0007-no-product-ai-in-v0.md), introduce a general autonomous assistant, or make V0
+foundations depend on the Search target's AI capabilities.
+
 ## Product principles
 
 - Business state changes through declared Actions; committed facts drive asynchronous work.
