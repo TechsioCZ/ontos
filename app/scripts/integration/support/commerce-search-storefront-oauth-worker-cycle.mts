@@ -1,7 +1,7 @@
 import { Effect, FileSystem, Schema, Stream } from 'effect';
 import { ChildProcess } from 'effect/process';
 
-import { c14AppRoot } from '../../support/symmy-c14-product-runtime.mts';
+import { c14AppRoot } from './symmy-c14-product-runtime.mts';
 
 const sourceLiteral = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
 

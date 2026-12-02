@@ -8,19 +8,19 @@ import { expect } from 'effect-rstest';
 import {
   CreateApplicabilityBindingResultSchema,
   CreateRuleResultSchema,
-} from '../../../../verticals/assortment/shared/actions/policy-administration.ts';
-import { CreateProductResultSchema } from '../../../../verticals/catalog/shared/actions/create-product.ts';
-import { CreateProductCategoryResultSchema } from '../../../../verticals/catalog/shared/actions/create-product-category.ts';
-import { ConfirmVariantCombinationResultSchema } from '../../../../verticals/catalog/shared/actions/confirm-variant-combination.ts';
-import { GovernVariantAxesResultSchema } from '../../../../verticals/catalog/shared/actions/govern-variant-axes.ts';
-import { SetProductLocalizedFactsResultSchema } from '../../../../verticals/catalog/shared/actions/set-product-localized-facts.ts';
-import { UpdateProductResultSchema } from '../../../../verticals/catalog/shared/actions/update-product.ts';
+} from '../../../verticals/assortment/shared/actions/policy-administration.ts';
+import { CreateProductResultSchema } from '../../../verticals/catalog/shared/actions/create-product.ts';
+import { CreateProductCategoryResultSchema } from '../../../verticals/catalog/shared/actions/create-product-category.ts';
+import { ConfirmVariantCombinationResultSchema } from '../../../verticals/catalog/shared/actions/confirm-variant-combination.ts';
+import { GovernVariantAxesResultSchema } from '../../../verticals/catalog/shared/actions/govern-variant-axes.ts';
+import { SetProductLocalizedFactsResultSchema } from '../../../verticals/catalog/shared/actions/set-product-localized-facts.ts';
+import { UpdateProductResultSchema } from '../../../verticals/catalog/shared/actions/update-product.ts';
 import {
   CreateMarketResultSchema,
   StorefrontAssociationResultSchema,
-} from '../../../../verticals/commerce-market-catalog/shared/action-contracts.ts';
-import { RebuildProductTitleProjectionResultSchema } from '../../../../verticals/commerce-search/shared/actions/rebuild-product-title-projection.ts';
-import type { makeNativeSearchIngress } from './native-hosts.mts';
+} from '../../../verticals/commerce-market-catalog/shared/action-contracts.ts';
+import { RebuildProductTitleProjectionResultSchema } from '../../../verticals/commerce-search/shared/actions/rebuild-product-title-projection.ts';
+import type { makeNativeSearchIngress } from './commerce-search-storefront-oauth-native-hosts.mts';
 
 type Ingress = Effect.Success<ReturnType<typeof makeNativeSearchIngress>>;
 const reason = 'Native Storefront Search acceptance fixture';

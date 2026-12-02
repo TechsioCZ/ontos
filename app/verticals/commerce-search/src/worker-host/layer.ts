@@ -8,4 +8,10 @@ export { CorePersistenceLive as outboxWorkerCorePersistenceLive } from '@app/cor
 export { DatabaseConfigLive as outboxWorkerDatabaseConfigLive } from '@app/core-runtime/outbox/worker';
 export { OutboxRepositoryLive as outboxWorkerRepositoryLive } from '@app/core-runtime/outbox/worker';
 
-export const outboxWorkerLayer = Layer.merge(OutboxWorkerInfrastructureLive, productTitleProjectionStoreLive);
+type WorkerLayers = typeof OutboxWorkerInfrastructureLive | typeof productTitleProjectionStoreLive;
+
+export const outboxWorkerLayer: Layer.Layer<
+  Layer.Success<WorkerLayers>,
+  Layer.Error<WorkerLayers>,
+  Layer.Services<WorkerLayers>
+> = Layer.merge(OutboxWorkerInfrastructureLive, productTitleProjectionStoreLive);

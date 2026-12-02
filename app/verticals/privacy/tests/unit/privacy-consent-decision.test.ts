@@ -187,6 +187,16 @@ describe('Consent Decisions', () => {
     expect(decoded.scope.scopeRef).toBe('scope:security');
   });
 
+  it('preserves OAuth client actor evidence and rejects unknown authentication methods', () => {
+    const recorded = {
+      ...decision('GRANTED', 'decision:oauth-evidence', '2026-01-01T00:00:00Z'),
+      actorEvidence: { ...actor, authMethod: 'oauth_client' },
+    };
+    const decode = Schema.decodeUnknownSync(ConsentDecisionSchema);
+    expect(decode(recorded).actorEvidence?.authMethod).toBe('oauth_client');
+    expect(() => decode({ ...recorded, actorEvidence: { ...actor, authMethod: 'unknown' } })).toThrow();
+  });
+
   it.effect('supports refusal, withdrawal, and re-grant as immutable history', () =>
     Effect.gen(function* retainsConsentHistory() {
       const store = makeConsentDecisionStore();

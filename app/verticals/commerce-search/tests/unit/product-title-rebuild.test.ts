@@ -1,5 +1,5 @@
-import type { ProductDetailResponse } from '@app/catalog/api/product-detail';
-import { ProductDetailResponseSchema } from '@app/catalog/api/product-detail';
+import type { ProductDetailResponse } from '@app/catalog-selection-contracts/product-detail';
+import { ProductDetailResponseSchema } from '@app/catalog-selection-contracts/product-detail';
 import { CatalogProductInventoryResponseSchema } from '@app/catalog-selection-contracts/catalog-product-inventory';
 import { CoreSearchGenerationCommandSchema } from '@app/core-runtime';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';

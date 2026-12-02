@@ -9,8 +9,11 @@ import {
 import { Effect, Option } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
-import { ProductDetailRequestSchema, ProductDetailResponseSchema } from '../../shared/apis/product-detail.ts';
-import type { ProductDetailRequest, ProductDetailResponse } from '../../shared/apis/product-detail.ts';
+import {
+  ProductDetailRequestSchema,
+  ProductDetailResponseSchema,
+} from '@app/catalog-selection-contracts/product-detail';
+import type { ProductDetailRequest, ProductDetailResponse } from '@app/catalog-selection-contracts/product-detail';
 import type { CatalogPersistence } from '../persistence/catalog-persistence.ts';
 import { catalogPersistenceWithCurrentSelectionEvidenceForScope } from '../persistence/catalog-persistence.ts';
 import type { LocalizedFactsReads } from '../persistence/localized-facts-reads.ts';

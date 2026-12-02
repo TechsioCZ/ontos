@@ -1,5 +1,5 @@
 /* oxlint-disable effect-native/no-string-timestamp-schema -- The owner routine returns already encoded canonical UTC instants; expires: 2027-03-31. */
-import type { ReadServiceFactory, ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
+import type { ScopedRoutineInvocationError, ScopedRoutineInvoker } from '@app/core-runtime';
 import { PersistenceFailure, defineScopedRoutine } from '@app/core-runtime';
 import type { CurrentStorefrontApplicationRequest } from '@app/storefront-registry-contracts';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -146,7 +146,3 @@ export const currentStorefrontApplicationPersistence = (
       }),
     ),
 });
-
-export const currentStorefrontApplicationPersistenceForScope: ReadServiceFactory<
-  CurrentStorefrontApplicationPersistence
-> = (transaction, scope) => Effect.succeed(currentStorefrontApplicationPersistence(transaction, scope.tenantId));

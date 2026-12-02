@@ -65,6 +65,7 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLERS: ReadonlyMap<string, readonly 
   ['commerce.market-catalog.source-read', ['pricing']],
   ['commerce.pricing.source-read', [symmyIntegration]],
   ['commerce.pricing.source-write', [symmyIntegration]],
+  ['commerce.search.product-title-projection', ['commerce-search']],
   ['commerce.tax.symmy-seller-vat-fixture-import', [symmyIntegration]],
   ['communications.core.request-source', [customerContext]],
   ['integration.symmy.source-organization-facts.read', ['privacy']],
@@ -140,6 +141,10 @@ export const REVIEWED_REGISTERED_WORKLOAD_CALLS = {
     '{"audience":"privacy","declarationKey":"privacy.core.pre-verification-subject.bind","entrypointKey":"privacy.core.bind-pre-verification-subject","jobKey":"commerce.customer-context.submit-portal-auth-communication-request","legalEntityScope":"optional","schemaVersion":"1","workerKey":"commerce.customer-context.submit-portal-auth-communication-request","workloadKey":"privacy.core.pre-verification-subject-source"}',
     '{"audience":"privacy","declarationKey":"privacy.core.source-processing-eligibility.read","entrypointKey":"privacy.core.api.source-processing-eligibility","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.customer-context.source-read","workloadKey":"privacy.core.source-processing-check"}',
     '{"audience":"privacy","declarationKey":"privacy.core.source-processing-eligibility.read","entrypointKey":"privacy.core.api.source-processing-eligibility","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"commerce.customer-context.source-write","workloadKey":"privacy.core.source-processing-check"}',
+  ],
+  'commerce-search': [
+    '{"audience":"catalog","declarationKey":"commerce.catalog.catalog-product-inventory.read","entrypointKey":"commerce.catalog.api.catalog-product-inventory","jobKey":"commerce.search.rebuild-product-title-projection-worker","legalEntityScope":"forbidden","schemaVersion":"1","workerKey":"commerce.search.rebuild-product-title-projection-worker","workloadKey":"commerce.search.product-title-projection"}',
+    '{"audience":"catalog","declarationKey":"commerce.catalog.product-detail.read","entrypointKey":"commerce.catalog.api.product-detail","jobKey":"commerce.search.rebuild-product-title-projection-worker","legalEntityScope":"forbidden","schemaVersion":"1","workerKey":"commerce.search.rebuild-product-title-projection-worker","workloadKey":"commerce.search.product-title-projection"}',
   ],
   'party-registry': [
     '{"allowRecoverySource":true,"audience":"privacy","declarationKey":"privacy.core.organization-business-applicability.read","entrypointKey":"privacy.core.api.organization-business-applicability","jobKey":"integration.symmy.execute-symmy-job","legalEntityScope":"required","schemaVersion":"1","sourceWorkloadKey":"party.registry.source-read","workloadKey":"privacy.core.organization-business-check"}',

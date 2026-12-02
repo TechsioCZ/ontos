@@ -1,5 +1,5 @@
 import { catalogProductInventoryOperation } from '@app/catalog-selection-contracts/catalog-product-inventory';
-import { productDetailOperation } from '@app/catalog/api/product-detail';
+import { productDetailOperation } from '@app/catalog-selection-contracts/product-detail';
 import type { OntosRegisteredWorkloadCallInput } from '@app/core-runtime';
 
 import { PRODUCT_TITLE_REBUILD_WORKER_KEY } from '../projection/product-title-registration.ts';

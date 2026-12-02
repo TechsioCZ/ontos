@@ -115,7 +115,7 @@ import { ProductBrandCurrentApi } from './shared/apis/product-brand-current.ts';
 import { ProductBrandHistoryApi } from './shared/apis/product-brand-history.ts';
 import { ProductCategoryClassificationApi } from './shared/apis/product-category-classification.ts';
 import { ProductCategoryHistoryApi } from './shared/apis/product-category-history.ts';
-import { ProductDetailApi } from './shared/apis/product-detail.ts';
+import { ProductDetailApi } from '@app/catalog-selection-contracts/product-detail';
 import { productDetailRead } from './src/api/product-detail.read.ts';
 import { ProductHistoryApi } from './shared/apis/product-history.ts';
 import { ProductRelationshipCurrentApi } from './shared/apis/product-relationship-current.ts';

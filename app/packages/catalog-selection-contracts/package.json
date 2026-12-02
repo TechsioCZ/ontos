@@ -15,6 +15,9 @@
     "./identity-scope": "./src/domain/identity-scope.ts",
     "./pricing-purpose-equivalence": "./src/domain/pricing-purpose-equivalence.ts",
     "./quantity-basis-compatibility": "./src/domain/quantity-basis-compatibility.ts",
+    "./product-current": "./src/domain/product-current.ts",
+    "./product-detail": "./src/apis/product-detail.ts",
+    "./product-detail/client": "./src/api/product-detail-client.ts",
     "./resources/product": "./src/resources/product.ts",
     "./resources/product-category": "./src/resources/product-category.ts",
     "./resources/product-unit": "./src/resources/product-unit.ts",
@@ -39,7 +42,8 @@
   "ontosContractOwner": {
     "appId": "catalog",
     "moduleApis": [
-      "catalog-product-inventory"
+      "catalog-product-inventory",
+      "product-detail"
     ],
     "moduleId": "commerce.catalog",
     "packageName": "@app/catalog"

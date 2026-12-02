@@ -1,5 +1,5 @@
-import { ProductDetailApi } from '@app/catalog/api/product-detail';
-import type { ProductDetailRequest, ProductDetailResponse } from '@app/catalog/api/product-detail';
+import { executeProductDetailWithAuthorization } from '@app/catalog-selection-contracts/product-detail/client';
+import type { ProductDetailRequest, ProductDetailResponse } from '@app/catalog-selection-contracts/product-detail';
 import type {
   CatalogProductInventoryRequest,
   CatalogProductInventoryResponse,
@@ -8,9 +8,8 @@ import { executeCatalogProductInventoryWithAuthorization } from '@app/catalog-se
 import { CoreSearchProjectionUnavailable } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
-import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Effect, Redacted } from 'effect';
+import { Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 export const productTitleCatalogInventoryDeclaration = 'commerce.catalog.catalog-product-inventory.read';
@@ -69,20 +68,14 @@ export const productTitleCatalogSourceForWorker = (context: OutboxWorkerHandlerC
           );
         }),
       ),
-    product: (payload) =>
+    product: (request) =>
       catalogOutcome(
         Effect.gen(function* readProduct() {
           const authority = yield* catalogAuthority(context, productTitleCatalogDetailDeclaration);
-          const client = yield* makeGovernedEffectBffClient(
-            {
-              api: ProductDetailApi,
-              credential: Redacted.make(authority.authorization),
-              defaultApiPrefix: '/catalog-api',
-              requestCorrelation,
-            },
-            { baseUrl: authority.apiBaseUrl, compositionRevision: authority.compositionRevision },
-          );
-          return yield* client.productDetail.execute({ payload });
+          return yield* executeProductDetailWithAuthorization(request, authority.authorization, requestCorrelation, {
+            baseUrl: authority.apiBaseUrl,
+            compositionRevision: authority.compositionRevision,
+          });
         }),
       ),
   };

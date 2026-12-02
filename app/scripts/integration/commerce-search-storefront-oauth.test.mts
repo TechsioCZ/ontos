@@ -44,10 +44,10 @@ import {
 } from '../../packages/core-runtime/src/auth/external-identity-contracts.ts';
 import { resolveStorefrontOAuthClient } from '../../packages/core-runtime/src/auth/storefront-oauth-client-binding.ts';
 import { StorefrontProductSearchResponseSchema } from '../../verticals/commerce-search/shared/apis/storefront-product-search.ts';
-import { makeNativeSearchIngress } from './fixtures/commerce-search-storefront-oauth/native-hosts.mts';
-import { prepareGovernedDiscovery } from './fixtures/commerce-search-storefront-oauth/owner-actions.mts';
-import { prepareStorefrontRegistry } from './fixtures/commerce-search-storefront-oauth/registry-facts.mts';
-import { runSearchProjectionCycle } from './fixtures/commerce-search-storefront-oauth/worker-cycle.mts';
+import { makeNativeSearchIngress } from './support/commerce-search-storefront-oauth-native-hosts.mts';
+import { prepareGovernedDiscovery } from './support/commerce-search-storefront-oauth-owner-actions.mts';
+import { prepareStorefrontRegistry } from './support/commerce-search-storefront-oauth-registry-facts.mts';
+import { runSearchProjectionCycle } from './support/commerce-search-storefront-oauth-worker-cycle.mts';
 import { policyFixtureServices } from './support/symmy-c14-policy-fixture.mts';
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));

@@ -1,3 +1,5 @@
+import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
+
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { DateTime, Option, Schema } from 'effect';
 
@@ -116,7 +118,7 @@ export type Representation = typeof RepresentationSchema.Type;
 export const PrincipalAttributionSchema = Schema.Struct({
   actor: PrincipalRefSchema,
   attributedAt: PrivacyIsoTimestampSchema,
-  authMethod: Schema.Literals(['session', 'api_key', 'system', 'support_impersonation']),
+  authMethod: TrustedPrincipalContextSchema.fields.authMethod,
   impersonatedBy: Schema.toEncoded(Schema.OptionFromNullOr(PrincipalRefSchema)),
 });
 export type PrincipalAttribution = typeof PrincipalAttributionSchema.Type;

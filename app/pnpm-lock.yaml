@@ -504,6 +504,9 @@ importers:
       '@app/commerce-market-catalog':
         specifier: workspace:*
         version: link:../../verticals/commerce-market-catalog
+      '@app/commerce-search':
+        specifier: workspace:*
+        version: link:../../verticals/commerce-search
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -2077,9 +2080,6 @@ importers:
       '@app/assortment-contracts':
         specifier: workspace:*
         version: link:../../packages/assortment-contracts
-      '@app/catalog':
-        specifier: workspace:*
-        version: link:../catalog
       '@app/catalog-selection-contracts':
         specifier: workspace:*
         version: link:../../packages/catalog-selection-contracts

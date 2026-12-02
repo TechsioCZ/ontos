@@ -4,7 +4,7 @@ import {
   MAX_DISCOVERY_DISCLOSURE_PRODUCTS,
 } from '@app/assortment-contracts/discovery-disclosure';
 import type { DiscoveryDisclosureResponse } from '@app/assortment-contracts/discovery-disclosure';
-import type { ProductDetailResponse } from '@app/catalog/api/product-detail';
+import type { ProductDetailResponse } from '@app/catalog-selection-contracts/product-detail';
 import type { CatalogProductInventoryItem } from '@app/catalog-selection-contracts/catalog-product-inventory';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import type { GuestStorefrontDiscoveryContext } from '@app/commerce-customer-context-contracts/guest-storefront-discovery-context';

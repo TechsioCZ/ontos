@@ -4,7 +4,7 @@ import type { PgClient } from '@effect/sql-pg';
 import { DateTime, Effect, Schema } from 'effect';
 import { expect } from 'effect-rstest';
 
-import { StorefrontApplicationResourceIdSchema } from '../../../../verticals/storefront-registry/shared/resources/storefront-application.ts';
+import { StorefrontApplicationResourceIdSchema } from '../../../verticals/storefront-registry/shared/resources/storefront-application.ts';
 
 const applicationResult = Schema.Struct({ storefrontApplicationId: StorefrontApplicationResourceIdSchema });
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));

@@ -33,6 +33,7 @@
     "@app/catalog-selection-contracts": "workspace:*",
     "@app/commerce-customer-context": "workspace:*",
     "@app/commerce-market-catalog": "workspace:*",
+    "@app/commerce-search": "workspace:*",
     "@app/core-runtime": "workspace:*",
     "@app/inventory": "workspace:*",
     "@app/party-registry": "workspace:*",

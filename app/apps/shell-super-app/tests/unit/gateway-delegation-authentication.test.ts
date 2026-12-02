@@ -1,6 +1,7 @@
 import { PrincipalBindingMissingError, PrincipalResolver, PrincipalResolverUnavailableError } from '@app/core-runtime';
 import type { PrincipalResolverService } from '@app/core-runtime';
 import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/server';
+import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Cause, Effect, Exit, Schema } from 'effect';
@@ -43,6 +44,7 @@ const authenticate = Effect.fn('DelegationAuthenticationTest.authenticate')(func
   const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
     Effect.provideService(PgClient.PgClient, controlledPgClient(sql)),
   );
+  const coreExecutor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, controlledPgClient(sql)));
   const adapter = yield* makeEffectDrizzleAuthAdapter(executor, authDatabaseSchema);
   const resolver = makePrincipalResolverDouble({
     resolveBetterAuthApiKey: () => Effect.succeed(delegationUnitIdentity),
@@ -52,6 +54,7 @@ const authenticate = Effect.fn('DelegationAuthenticationTest.authenticate')(func
   const result = yield* Effect.exit(
     validateDelegationAuthentication(principal, delegationUnitNow).pipe(
       Effect.provideService(AuthDatabase, { adapter, executor }),
+      Effect.provideService(CoreDatabase, { executor: coreExecutor }),
       Effect.provideService(PrincipalResolver, resolver),
     ),
   );

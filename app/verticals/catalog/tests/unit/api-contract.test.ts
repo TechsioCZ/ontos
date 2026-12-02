@@ -11,7 +11,10 @@ import {
   catalogPublicOperationContracts,
   CatalogOperationOutcomeSchema,
 } from '../../shared/api.ts';
-import { ProductDetailRequestSchema, ProductDetailResponseSchema } from '../../shared/apis/product-detail.ts';
+import {
+  ProductDetailRequestSchema,
+  ProductDetailResponseSchema,
+} from '@app/catalog-selection-contracts/product-detail';
 import {
   RemoveProductLocalizedFactsPayloadSchema,
   RemoveVariantLocalizedFactsPayloadSchema,

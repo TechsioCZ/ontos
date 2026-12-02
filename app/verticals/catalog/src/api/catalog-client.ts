@@ -112,8 +112,11 @@ export {
   executeAssortmentSetCompositionV1WithAuthorization,
 } from './assortment-set-composition-v1-client.ts';
 export type { AssortmentSetCompositionV1ClientOptions } from './assortment-set-composition-v1-client.ts';
-export { executeProductDetail, executeProductDetailWithAuthorization } from './product-detail-client.ts';
-export type { ProductDetailClientOptions } from './product-detail-client.ts';
+export {
+  executeProductDetail,
+  executeProductDetailWithAuthorization,
+} from '@app/catalog-selection-contracts/product-detail/client';
+export type { ProductDetailClientOptions } from '@app/catalog-selection-contracts/product-detail/client';
 export { executeProductHistory, executeProductHistoryWithAuthorization } from './product-history-client.ts';
 export type { ProductHistoryClientOptions } from './product-history-client.ts';
 export {

@@ -1,15 +1,11 @@
 import { Schema } from 'effect';
 
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
-import { ProductNameSchema } from './product.ts';
+import { ProductNameSchema, StoredCatalogLocaleSchema } from '@app/catalog-selection-contracts/product-current';
+import type { StoredCatalogLocale } from '@app/catalog-selection-contracts/product-current';
 
-/** Stored language value, not an entity identifier; preserve historical spelling without normalization. */
-export const StoredCatalogLocaleSchema = Schema.String.check(
-  Schema.isMinLength(2),
-  Schema.isMaxLength(64),
-  Schema.isTrimmed(),
-);
-export type StoredCatalogLocale = typeof StoredCatalogLocaleSchema.Type;
+export { StoredCatalogLocaleSchema } from '@app/catalog-selection-contracts/product-current';
+export type { StoredCatalogLocale } from '@app/catalog-selection-contracts/product-current';
 
 /** New external locale input must use canonical spelling before any owner write. */
 export const CatalogLocaleSchema = StoredCatalogLocaleSchema.check(

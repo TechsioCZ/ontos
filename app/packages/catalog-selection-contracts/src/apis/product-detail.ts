@@ -3,9 +3,13 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { ProductNameSchema, ProductRevisionSchema, ProductSchema } from '../domain/product.ts';
-import { StoredCatalogLocaleSchema } from '../domain/product-descriptive-facts.ts';
-import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
+import {
+  ProductNameSchema,
+  ProductRevisionSchema,
+  ProductSchema,
+  StoredCatalogLocaleSchema,
+} from '../domain/product-current.ts';
+import { ProductRefSchema } from '../resources/product.ts';
 
 export const ProductDetailRequestSchema = Schema.Struct({
   locale: StoredCatalogLocaleSchema,

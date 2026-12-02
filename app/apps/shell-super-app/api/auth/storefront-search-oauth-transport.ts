@@ -1,3 +1,4 @@
+import { StorefrontProductSearchRequestSchema } from '@app/commerce-search/api/storefront-product-search';
 import { moduleReleaseFetch } from '@app/core-runtime/unit-service-fetch';
 import { Effect, Predicate, Schema } from 'effect';
 import type { HttpServerRequest } from 'effect/http';
@@ -12,8 +13,11 @@ import { oauthFailureResponse, oauthHttpFailure, storefrontOAuthCorrelation } fr
 const storefrontSearchAudience = 'commerce-search';
 const storefrontSearchModuleId = 'commerce.search';
 const storefrontSearchPath = '/commerce-search-api/reads/storefront-product-search';
-const RequestSchema = Schema.Struct({ payload: Schema.Unknown, scope: StorefrontOAuthRequestScopeSchema });
-const PayloadJson = Schema.fromJsonString(Schema.Unknown);
+const RequestSchema = Schema.Struct({
+  payload: StorefrontProductSearchRequestSchema,
+  scope: StorefrontOAuthRequestScopeSchema,
+});
+const PayloadJson = Schema.fromJsonString(StorefrontProductSearchRequestSchema);
 
 /** Finite ingress: raw machine bearers are never relayed and cannot choose an owner or route. */
 const storefrontSearch = Effect.fn('StorefrontOAuth.search')(
@@ -69,10 +73,9 @@ const storefrontSearch = Effect.fn('StorefrontOAuth.search')(
       }),
       target,
     ).pipe(Effect.mapError(oauthHttpFailure(503)));
-    const relayed = relayModuleResponse(response);
-    const responseHeaders = new Headers(relayed.headers);
-    responseHeaders.set('cache-control', 'no-store');
-    return HttpServerResponse.fromWeb(new Response(relayed.body, { headers: responseHeaders, status: relayed.status }));
+    return HttpServerResponse.fromWeb(relayModuleResponse(response)).pipe(
+      HttpServerResponse.setHeader('cache-control', 'no-store'),
+    );
   },
   Effect.match({ onFailure: oauthFailureResponse, onSuccess: (response) => response }),
 );

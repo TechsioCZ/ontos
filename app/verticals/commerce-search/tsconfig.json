@@ -46,9 +46,6 @@
     },
     {
       "path": "../../packages/storefront-registry-contracts"
-    },
-    {
-      "path": "../catalog"
     }
   ]
 }

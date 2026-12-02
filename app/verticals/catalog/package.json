@@ -4,7 +4,6 @@
   "private": true,
   "exports": {
     "./api": "./shared/api.ts",
-    "./api/product-detail": "./shared/apis/product-detail.ts",
     "./api/guest-product-classification": "./shared/apis/guest-product-classification.ts",
     "./api/assortment-product-classification-v1": "./shared/apis/assortment-product-classification-v1.ts",
     "./api/client": "./src/api/catalog-client.ts",

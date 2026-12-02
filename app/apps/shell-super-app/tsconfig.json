@@ -56,6 +56,9 @@
       "path": "../../verticals/commerce-customer-context"
     },
     {
+      "path": "../../verticals/commerce-search"
+    },
+    {
       "path": "../../verticals/symmy-integration"
     },
     {

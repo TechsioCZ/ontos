@@ -18,9 +18,9 @@ import {
   encodeProductComposition,
   nativePorts,
   startProductOwner,
-} from '../../support/symmy-c14-product-runtime.mts';
+} from './symmy-c14-product-runtime.mts';
 import type { PgClient } from '@effect/sql-pg';
-import type { DatabaseConnectionPair } from '../../../../packages/core-runtime/src/db/config.ts';
+import type { DatabaseConnectionPair } from '../../../packages/core-runtime/src/db/config.ts';
 
 const searchApp = 'commerce-search';
 const customerContextApp = 'commerce-customer-context';

@@ -3738,7 +3738,31 @@ export const makeShellAuthenticationApiRuntime = (
     PaymentReconciliationBoundaryLive,
   );
   const paymentGatewayHandlersLive = Layer.mergeAll(PaymentNotificationHandlersLive, PaymentReconciliationHandlersLive);
+  const storefrontIssuerLayer =
+    runtimeDatabase === undefined
+      ? authenticationServiceLive
+      : AuthenticationServiceLive.pipe(
+          Layer.provide(Layer.mergeAll(runtimeAuthPersistenceLive, runtimePrincipalResolverLive)),
+        );
+  const storefrontOAuthTransport = Layer.mergeAll(
+    StorefrontOAuthTransportLive,
+    StorefrontSearchOAuthTransportLive,
+  ).pipe(
+    HttpRouter.provideRequest(
+      Layer.mergeAll(
+        storefrontIssuerLayer,
+        runtimeAuthConfigLive,
+        runtimeCorePersistenceLive,
+        ShellCryptoLive,
+        accessEnforcementLive,
+        moduleCatalogLayer,
+        issuerLayer,
+      ),
+    ),
+  );
+
   const apiHandlersLive = Layer.mergeAll(
+    storefrontOAuthTransport,
     authenticationGroupLive,
     identityGroupLive,
     tenantGroupLive,
@@ -3804,34 +3828,12 @@ export const makeShellAuthenticationApiRuntime = (
     Layer.provide(outboxMatcherLayer),
     Layer.provide(handlerDependenciesLive),
     Layer.provide(compositionSourceLive),
-  );
-
-  const storefrontIssuerLayer =
-    runtimeDatabase === undefined
-      ? authenticationServiceLive
-      : AuthenticationServiceLive.pipe(
-          Layer.provide(Layer.mergeAll(runtimeAuthPersistenceLive, runtimePrincipalResolverLive)),
-        );
-  const storefrontOAuthTransport = Layer.mergeAll(
-    StorefrontOAuthTransportLive,
-    StorefrontSearchOAuthTransportLive,
-  ).pipe(
-    HttpRouter.provideRequest(
-      Layer.mergeAll(
-        storefrontIssuerLayer,
-        runtimeAuthConfigLive,
-        runtimeCorePersistenceLive,
-        ShellCryptoLive,
-        accessEnforcementLive,
-        moduleCatalogLayer,
-        issuerLayer,
-      ),
-    ),
+    Layer.orDie,
   );
 
   return assembleEffectBffRuntime({
     api: ShellAuthenticationApi,
-    handlers: Layer.mergeAll(apiHandlersLive, storefrontOAuthTransport).pipe(Layer.orDie),
+    handlers: apiHandlersLive,
     transport: Layer.mergeAll(
       ModuleApiTransportLive.pipe(Layer.provide(activeApplicationCompositionLive)),
       SymmyIngressTransportLive.pipe(Layer.provide(SymmyHostMountLive)),

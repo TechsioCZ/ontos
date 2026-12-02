@@ -97,12 +97,14 @@ const COMMUNICATIONS_CONTRACTS_PACKAGE_JSON_PATH = 'packages/communications-cont
 /**
  * Published reads Customer Context and Party Registry take, held by their packages' manifests alone: Pricing's
  * currencies (purchase currency resolution), Communications' outcome feed (the Portal Auth delivery reader) and
- * Privacy's source processing eligibility.
+ * Privacy's source processing eligibility. Guest discovery also declares a call to Storefront Registry's current
+ * application operation; the read declaration checks that its provider publishes the subpath.
  */
 const CUSTOMER_CONTEXT_PUBLISHED_PACKAGE_MANIFESTS = [
   'packages/pricing-contracts/package.json',
   COMMUNICATIONS_CONTRACTS_PACKAGE_JSON_PATH,
   PRIVACY_CONTRACTS_PACKAGE_JSON_PATH,
+  'packages/storefront-registry-contracts/package.json',
 ] as const;
 
 const CUSTOMER_CONTEXT_REACH_OWNERS = [
