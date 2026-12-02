@@ -272,6 +272,9 @@ importers:
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:verticals/commerce-customer-context
+      '@app/commerce-customer-context-contracts':
+        specifier: workspace:*
+        version: link:packages/commerce-customer-context-contracts
       '@app/commerce-order':
         specifier: workspace:*
         version: link:verticals/commerce-order
@@ -756,6 +759,22 @@ importers:
       effect:
         specifier: 4.1.4
         version: 4.1.4
+
+  packages/commerce-customer-context-contracts:
+    dependencies:
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4
+    devDependencies:
+      '@rstest/core':
+        specifier: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz
+        version: https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4)
+      '@types/node':
+        specifier: ^26.6.6
+        version: 26.6.6
+      effect-rstest:
+        specifier: 1.0.0
+        version: 1.0.0(@rstest/core@https://github.com/ultramodernjs/ultramodern.js/releases/download/support-artifacts-bea0d22f405070b9beccba0cf6f1a7b3d5767784-44174451205-1/rstest-core-0.12.6.tgz(core-js@3.51.0)(happy-dom@21.0.4))(effect@4.1.4)
 
   packages/commerce-order-contracts:
     dependencies:
@@ -1620,6 +1639,9 @@ importers:
       '@app/commerce-cart-finalization-contracts':
         specifier: workspace:*
         version: link:../../packages/commerce-cart-finalization-contracts
+      '@app/commerce-customer-context-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-customer-context-contracts
       '@app/commerce-market-catalog':
         specifier: workspace:*
         version: link:../commerce-market-catalog
@@ -2007,15 +2029,12 @@ importers:
 
   verticals/commerce-search:
     dependencies:
-      '@app/catalog':
-        specifier: workspace:*
-        version: link:../catalog
       '@app/catalog-selection-contracts':
         specifier: workspace:*
         version: link:../../packages/catalog-selection-contracts
-      '@app/commerce-customer-context':
+      '@app/commerce-customer-context-contracts':
         specifier: workspace:*
-        version: link:../commerce-customer-context
+        version: link:../../packages/commerce-customer-context-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
@@ -2855,6 +2874,9 @@ importers:
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:../commerce-customer-context
+      '@app/commerce-customer-context-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-customer-context-contracts
       '@app/communications-contracts':
         specifier: workspace:*
         version: link:../../packages/communications-contracts
@@ -3315,6 +3337,9 @@ importers:
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:../commerce-customer-context
+      '@app/commerce-customer-context-contracts':
+        specifier: workspace:*
+        version: link:../../packages/commerce-customer-context-contracts
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime

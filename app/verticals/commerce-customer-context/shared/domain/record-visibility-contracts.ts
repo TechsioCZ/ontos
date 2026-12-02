@@ -1,6 +1,6 @@
 import { DateTime, Option, Schema, SchemaGetter } from 'effect';
 import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
-import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import { CounterpartyRefSchema } from './access-contract.ts';
 
 const NonEmptyTextSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));

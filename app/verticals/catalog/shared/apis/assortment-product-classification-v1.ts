@@ -4,7 +4,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
-import { ProductCategoryRefSchema } from '../resources/product-category.ts';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 
 const nonEmptyText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), Schema.isTrimmed());
 const revision = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));

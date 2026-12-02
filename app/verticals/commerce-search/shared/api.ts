@@ -27,6 +27,7 @@ export const governedHttpApi = commerceSearchApi;
 export const commerceSearchOperationContexts = {} satisfies Record<string, MicroVerticalOperationContext>;
 export const commerceSearchApiContract = {
   apiPrefix: '/commerce-search-api',
+  basePath: '/commerce-search-api/commerce-search',
   ownerId: 'commerce-search',
   readinessPath: '/commerce-search-api/commerce-search/readiness',
 } as const;

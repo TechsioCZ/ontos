@@ -2,6 +2,7 @@
 // @ontos-resource-owner commerce.customer-context
 // @ontos-resource-slug retail-customer-profile
 import type { OntosResourceType } from '@app/core-runtime';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import { Schema } from 'effect';
 import {
   CommerceCustomerProfileStateSchema,
@@ -9,21 +10,6 @@ import {
   ProfileRevisionSchema,
   RetailCustomerProfileSubjectSchema,
 } from '../domain/profile-contracts.ts';
-
-const ResourceIdSchema = Schema.toEncoded(
-  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)).pipe(
-    Schema.brand('RetailCustomerProfileResourceId'),
-  ),
-);
-const TenantIdSchema = Schema.toEncoded(Schema.String.check(Schema.isUUID()).pipe(Schema.brand('TenantId')));
-
-export const RetailCustomerProfileRefSchema = Schema.Struct({
-  moduleId: Schema.Literal('commerce.customer-context'),
-  resourceId: ResourceIdSchema,
-  resourceType: Schema.Literal('commerce.customer-context.retail-customer-profile'),
-  tenantId: TenantIdSchema,
-});
-export type RetailCustomerProfileRef = typeof RetailCustomerProfileRefSchema.Type;
 
 /** Commerce relationship state for one exact Party and Selling Legal Entity pair. Shared identity,
  * settings, Permissions, and accepted purchase history remain with their own owners. */

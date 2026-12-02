@@ -17,7 +17,7 @@ import type { RetailPortalBindingOwnerExecutors } from '../../src/enrollment/jou
 import { CommerceEnrollmentOwnerTransitionSchema } from '../../src/enrollment/orchestration/owner-transition-driver.ts';
 import { RetailPortalBindingResultSchema } from '../../shared/actions/bind-retail-portal-profile.ts';
 import { SellingLegalEntityRefSchema } from '../../shared/domain/profile-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import { RetailPortalPrincipalRefSchema } from '../../shared/resources/retail-portal-profile-binding.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000032';

@@ -7,7 +7,7 @@ import {
   ProfileInstantSchema,
   RetailCustomerProfileSubjectSchema,
 } from '../domain/profile-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 
 export const OutboxPayloadSchema = Schema.Struct({
   effectiveAt: ProfileInstantSchema,

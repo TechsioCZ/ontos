@@ -3,7 +3,7 @@ import {
   EnsureRetailCustomerProfileActionForbiddenProblemSchema,
 } from '@app/commerce-customer-context/api/ensure-retail-customer-profile-action';
 import { executeEnsureRetailCustomerProfileWithAuthorization } from '@app/commerce-customer-context/api/ensure-retail-customer-profile-action/client';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import { enrollCustomerProfileSourceReaderNativeFixture } from '@app/commerce-customer-context/testing/customer-profile-source-reader';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { CreatePartyResultSchema } from '@app/party-registry/api';

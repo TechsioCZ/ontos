@@ -46,7 +46,7 @@ import {
 import type { CustomerPaymentTermsChange, PaymentTermsPolicyResolution } from '../../shared/domain/payment-terms.ts';
 import type { CounterpartyPurchasingProfileRef } from '../../shared/resources/counterparty-purchasing-profile.ts';
 import type { CustomerPaymentTermEntitlementRef } from '../../shared/resources/customer-payment-term-entitlement.ts';
-import type { RetailCustomerProfileRef } from '../../shared/resources/retail-customer-profile.ts';
+import type { RetailCustomerProfileRef } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import { ProfileReconciliationOwnerVerificationFailure } from '../profile-reconciliation-owner-verifier-error.ts';
 import type { ProfileReconciliationOwnerEvidenceVerifier } from '../profile-reconciliation-owner-verifier.ts';
 

@@ -3,7 +3,7 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { RetailPurchasingSubjectProofV1Schema } from './retail-purchasing-subject-current-v1.ts';
-import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 
 export const VerifyRetailPurchasingSubjectCurrentV1RequestSchema = Schema.Struct({
   observedProof: RetailPurchasingSubjectProofV1Schema,

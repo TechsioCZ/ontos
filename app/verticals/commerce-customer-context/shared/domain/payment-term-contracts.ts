@@ -4,7 +4,7 @@ import type { PaymentTermRef } from '@app/payment-term-catalog-contracts/resourc
 import { DateTime, Option, Schema, SchemaGetter } from 'effect';
 import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
 import { CustomerPaymentTermEntitlementRefSchema } from '../resources/customer-payment-term-entitlement.ts';
-import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import { CounterpartyRefSchema } from './access-contract.ts';
 
 export const PaymentTermsTimestampSchema = Schema.String.check(

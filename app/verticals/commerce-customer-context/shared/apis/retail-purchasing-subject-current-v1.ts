@@ -9,8 +9,8 @@ import {
   ProfileReadProvenanceSchema,
   SellingLegalEntityRefSchema,
 } from '../domain/profile-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
-import { RetailPortalProfileBindingRefSchema } from '../resources/retail-portal-profile-binding.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailPortalProfileBindingRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-portal-profile-binding';
 
 const BoundedTextSchema = ProfileBoundedKeySchema;
 

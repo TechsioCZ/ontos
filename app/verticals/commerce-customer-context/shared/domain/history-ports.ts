@@ -18,7 +18,7 @@ import type {
   HistoryInstant,
 } from './record-visibility-contracts.ts';
 import type { CounterpartyPurchasingProfileRef } from '../resources/counterparty-purchasing-profile.ts';
-import type { RetailCustomerProfileRef } from '../resources/retail-customer-profile.ts';
+import type { RetailCustomerProfileRef } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import { HistoryOwnerUnavailable } from './history-errors.ts';
 
 export interface RetailHistoryAuthorizationFacts {

@@ -1,6 +1,6 @@
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
-import { RetailPortalProfileBindingRefSchema } from '@app/commerce-customer-context/resources/retail-portal-profile-binding';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailPortalProfileBindingRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-portal-profile-binding';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import { LegalEntityRefSchema } from '@app/core-runtime/resources/legal-entity';
 import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';

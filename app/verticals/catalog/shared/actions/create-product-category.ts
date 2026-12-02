@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 
-import { ProductCategoryRefSchema } from '../resources/product-category.ts';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 
 export const CategoryNameSchema = Schema.String.check(
   Schema.isMinLength(1),

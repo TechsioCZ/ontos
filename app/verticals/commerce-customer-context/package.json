@@ -287,7 +287,8 @@
     "@app/commerce-cart-contracts": "workspace:*",
     "@app/commerce-cart-finalization-contracts": "workspace:*",
     "@app/storefront-registry-contracts": "workspace:*",
-    "@app/catalog-selection-contracts": "workspace:*"
+    "@app/catalog-selection-contracts": "workspace:*",
+    "@app/commerce-customer-context-contracts": "workspace:*"
   },
   "devDependencies": {
     "@app/commerce-cart": "workspace:*",

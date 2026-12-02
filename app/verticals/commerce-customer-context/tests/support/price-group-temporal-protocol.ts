@@ -6,7 +6,7 @@ import {
   RetailPortalPermissionCodeSchema,
   RETAIL_PORTAL_SELF_SERVICE_BASELINE,
 } from '../../shared/domain/profile-contracts.ts';
-import type { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
+import type { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { NodeHttpServer, NodeServices, NodeSocketServer } from '@effect/platform-node';

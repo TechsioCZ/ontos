@@ -3,7 +3,7 @@ import type { OwnerVerifiableSetCompletenessEvidenceEncoded } from '@app/shared-
 import { Match, Result, Schema } from 'effect';
 import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
 import { CommerceQuantityRuleRefSchema } from '../resources/commerce-quantity-rule.ts';
-import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import {
   CommerceQuantityPolicyScopeSchema,
   CommerceQuantityRuleRevisionSchema,

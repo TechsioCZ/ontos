@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
-import type { ProductCategoryRef } from '@app/catalog/resources/product-category';
+import type { ProductCategoryRef } from '@app/catalog-selection-contracts/resources/product-category';
 import { executeCreateProductCategoryWithAuthorization } from '@app/catalog/api/client';
 import {
   executeManageExternalPriceSourcePolicyWithAuthorization,

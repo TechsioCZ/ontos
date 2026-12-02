@@ -1,4 +1,4 @@
-import { ProductCategoryRefSchema } from '@app/catalog/resources/product-category';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { CoreSearchResourceRefSchema } from '@app/core-runtime';
 import { Schema } from 'effect';

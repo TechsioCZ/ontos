@@ -158,6 +158,13 @@ const federationRuntimeVersion = (require('@module-federation/runtime/package.js
 export default { shared: { '@module-federation/runtime': { requiredVersion: federationRuntimeVersion, singleton: true } } };`;
     yield* write(root, config, metadataSource);
     yield* checkModuleEntrypointBoundaries(root);
+    for (const metadataImport of [
+      "import metadata from '@module-federation/runtime/package.json' with { type: 'json' };",
+      "import * as metadata from '@module-federation/runtime/package.json' with { type: 'json' };",
+    ]) {
+      yield* write(root, config, `${metadataImport}\nexport default { version: metadata.version };`);
+      yield* checkModuleEntrypointBoundaries(root);
+    }
     yield* assertRejectedSources(
       root,
       config,
@@ -167,7 +174,9 @@ export default { shared: { '@module-federation/runtime': { requiredVersion: fede
         "const runtime = import('@module-federation/runtime/package.json' + '/runtime');",
         "const runtime = require('@module-federation/runtime/package.json' + '/runtime');",
         "import * as runtime from '@module-federation/runtime';",
+        "import metadata from '@module-federation/runtime/package.json/runtime' with { type: 'json' };",
         "import { loadRemote as resolveRemote } from '@module-federation/runtime'; resolveRemote('inventory/Widget');",
+        "import metadata from '@module-federation/runtime/package.json' with { type: 'json' }; loadRemote('inventory/Widget');",
         "const metadata = require('@module-federation/runtime/package.json'); loadRemote('inventory/Widget');",
         "const metadata = require('@module-federation/runtime/package.json'); runtime.preloadRemote([]);",
         "const metadata = require('@module-federation/runtime/package.json'); runtime.registerRemotes([]);",

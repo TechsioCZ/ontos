@@ -15,7 +15,7 @@ import {
 import { COUNTERPARTY_PERMISSION_CODES, permissionDescriptor } from '../../shared/domain/permission-catalog.ts';
 import type { CounterpartyPermissionCode } from '../../shared/domain/permission-catalog.ts';
 import { RetailAccessDecisionRequestSchema } from '../../shared/apis/retail-access-decision.ts';
-import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import { RetailPortalPermissionCodeSchema } from '../../shared/domain/profile-contracts.ts';
 import { lockingCurrentOwnerAccessForTransaction } from './access-persistence.ts';
 import { profilePersistenceServicesForTransaction } from './profile-persistence.ts';

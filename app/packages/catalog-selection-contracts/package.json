@@ -16,6 +16,7 @@
     "./pricing-purpose-equivalence": "./src/domain/pricing-purpose-equivalence.ts",
     "./quantity-basis-compatibility": "./src/domain/quantity-basis-compatibility.ts",
     "./resources/product": "./src/resources/product.ts",
+    "./resources/product-category": "./src/resources/product-category.ts",
     "./resources/product-unit": "./src/resources/product-unit.ts",
     "./resources/variant": "./src/resources/variant.ts"
   },

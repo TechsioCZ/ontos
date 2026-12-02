@@ -3,7 +3,7 @@
 // @ontos-resource-slug privacy-notice-acknowledgement
 import type { OntosResourceType } from '@app/core-runtime';
 import { Schema } from 'effect';
-import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context/resources/retail-customer-profile';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import { PrivacyNoticeIsoTimestampSchema } from '../domain/privacy-notice-version.ts';
 import { PrivacySubjectRefSchema } from './privacy-subject.ts';
 import { ProcessingScopeRefSchema } from '../domain/privacy-responsibility-assignment.ts';

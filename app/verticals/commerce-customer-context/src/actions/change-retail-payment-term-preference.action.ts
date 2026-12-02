@@ -7,7 +7,7 @@ import { Effect, Match, Schema } from 'effect';
 import { PaymentTermReferenceSchema, PaymentTermsTimestampSchema } from '../../shared/domain/payment-term-contracts.ts';
 import { isEffectiveAt } from '../../shared/domain/payment-terms.ts';
 import type { CustomerPaymentTermsState, PaymentTermReference } from '../../shared/domain/payment-term-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import {
   ChangeRetailPaymentTermPreferencePayloadSchema,
   ChangeRetailPaymentTermPreferenceResultSchema,

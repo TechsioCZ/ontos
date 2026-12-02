@@ -11,8 +11,8 @@ import {
   products,
 } from '../database/schema.ts';
 
-import { ProductCategoryRefSchema } from '../../shared/resources/product-category.ts';
-import type { ProductCategoryRef } from '../../shared/resources/product-category.ts';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
+import type { ProductCategoryRef } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 

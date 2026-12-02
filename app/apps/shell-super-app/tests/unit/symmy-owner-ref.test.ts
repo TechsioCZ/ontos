@@ -1,4 +1,4 @@
-import { ProductCategoryRefSchema } from '@app/catalog/resources/product-category';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';

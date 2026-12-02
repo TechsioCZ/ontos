@@ -3,11 +3,9 @@
 // @ontos-outbox-topic commerce.customer-context.retail-portal-profile-binding-activated.v1
 import { Schema } from 'effect';
 import { ProfileInstantSchema, SellingLegalEntityRefSchema } from '../domain/profile-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
-import {
-  RetailPortalPrincipalRefSchema,
-  RetailPortalProfileBindingRefSchema,
-} from '../resources/retail-portal-profile-binding.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
+import { RetailPortalPrincipalRefSchema } from '../resources/retail-portal-profile-binding.ts';
+import { RetailPortalProfileBindingRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-portal-profile-binding';
 
 export const OutboxPayloadSchema = Schema.Struct({
   bindingRef: RetailPortalProfileBindingRefSchema,

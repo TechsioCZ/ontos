@@ -5,7 +5,7 @@ import {
   ClearCustomerPaymentTermPreferenceSchema,
   SetCustomerPaymentTermPreferenceSchema,
 } from '../domain/payment-terms.ts';
-import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 
 const RetailPaymentTermPreferenceChangeSchema = Schema.Union([
   SetCustomerPaymentTermPreferenceSchema,

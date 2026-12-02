@@ -15,10 +15,8 @@ import {
   CommerceCounterpartyPurchasingProfileSchema,
   CounterpartyPurchasingProfileRefSchema,
 } from '../resources/counterparty-purchasing-profile.ts';
-import {
-  CommerceRetailCustomerProfileSchema,
-  RetailCustomerProfileRefSchema,
-} from '../resources/retail-customer-profile.ts';
+import { CommerceRetailCustomerProfileSchema } from '../resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 
 export const CommerceCustomerProfileRefSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('RETAIL'), ...RetailCustomerProfileRefSchema.fields }),

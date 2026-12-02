@@ -8,11 +8,9 @@ import {
   RetailPortalPermissionCodeSchema,
 } from '../domain/profile-contracts.ts';
 import { ProfileReconciliationCaseRefSchema } from '../resources/profile-reconciliation-case.ts';
-import {
-  RetailPortalProfileBindingRefSchema,
-  RetailPortalProfileBindingSchema,
-} from '../resources/retail-portal-profile-binding.ts';
-import { RetailCustomerProfileRefSchema } from '../resources/retail-customer-profile.ts';
+import { RetailPortalProfileBindingSchema } from '../resources/retail-portal-profile-binding.ts';
+import { RetailPortalProfileBindingRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-portal-profile-binding';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 
 export const RetailPortalProfileBindingReadRequestSchema = Schema.Struct({
   bindingRef: RetailPortalProfileBindingRefSchema,

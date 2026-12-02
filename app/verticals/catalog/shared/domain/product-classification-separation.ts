@@ -1,7 +1,7 @@
 import { Schema } from 'effect';
 
-import type { ProductCategoryRef } from '../resources/product-category.ts';
-import { ProductCategoryRefSchema } from '../resources/product-category.ts';
+import type { ProductCategoryRef } from '@app/catalog-selection-contracts/resources/product-category';
+import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import type { ProductTypeRef } from '../resources/product-type.ts';
 import { ProductTypeRefSchema } from '../resources/product-type.ts';

@@ -25,7 +25,7 @@ import type {
   EnrollmentResourceIdSchema,
   ReconcileEnrollmentResolution,
 } from '../../../shared/enrollment-contracts.ts';
-import { RetailCustomerProfileRefSchema } from '../../../shared/resources/retail-customer-profile.ts';
+import { RetailCustomerProfileRefSchema } from '@app/commerce-customer-context-contracts/resources/retail-customer-profile';
 import {
   readEnrollmentInvitationClaimCurrent,
   readCounterpartyInvitationClaimability,

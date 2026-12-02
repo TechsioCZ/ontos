@@ -4651,14 +4651,16 @@ const validateCoreExports = (file: string, source: string) =>
 
 const federationRuntimeMetadata = '@module-federation/runtime/package.json';
 
-// Package metadata is inert JSON. A concatenated/computed target is not that exact resource.
-const hasOnlyExactFederationMetadataCalls = (source: string): boolean => {
+// Static module sources name inert JSON; call arguments must close before a computed suffix.
+const hasOnlyExactFederationMetadataReferences = (source: string): boolean => {
   const tokens = tokenize(source);
   return tokens.every(
     (token, index) =>
       token.kind !== SyntaxKind.StringLiteral ||
       token.value !== federationRuntimeMetadata ||
       !isModuleSpecifierPosition(tokens, index) ||
+      tokenKindAt(tokens, index - 1) === SyntaxKind.FromKeyword ||
+      tokenKindAt(tokens, index - 1) === SyntaxKind.ImportKeyword ||
       (tokenKindAt(tokens, index - 1) === SyntaxKind.OpenParenToken &&
         tokenKindAt(tokens, index + 1) === SyntaxKind.CloseParenToken),
   );
@@ -4668,7 +4670,7 @@ const validateGeneralSource = (file: string, source: string, importedModuleSpeci
   Effect.gen(function* validateGeneralSourceEffect() {
     const importsFederationRuntime = importedModuleSpecifiers.some(
       (specifier) =>
-        (specifier !== federationRuntimeMetadata || !hasOnlyExactFederationMetadataCalls(source)) &&
+        (specifier !== federationRuntimeMetadata || !hasOnlyExactFederationMetadataReferences(source)) &&
         /^@module-federation\/(?:runtime(?:-core|-tools)?|enhanced\/runtime|modern-js-v3\/runtime|bridge-react)(?:\/|$)/u.test(
           specifier,
         ),

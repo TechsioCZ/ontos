@@ -77,6 +77,9 @@
       "path": "packages/catalog-selection-contracts"
     },
     {
+      "path": "packages/commerce-customer-context-contracts"
+    },
+    {
       "path": "packages/party-registry-contracts"
     },
     {

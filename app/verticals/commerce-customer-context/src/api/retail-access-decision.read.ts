@@ -18,7 +18,7 @@ import type {
 import type { RetailPortalBindingState } from '../../shared/domain/profile-contracts.ts';
 import { decideRetailPortalAccess } from '../../shared/domain/profile-decisions.ts';
 import { retailAccessDecisionOwnerFacts } from './read-owner-facts.ts';
-import type { RetailPortalProfileBindingRef } from '../../shared/resources/retail-portal-profile-binding.ts';
+import type { RetailPortalProfileBindingRef } from '@app/commerce-customer-context-contracts/resources/retail-portal-profile-binding';
 import { profileServicesForVerifiedScope } from '../profile-service-factory.ts';
 
 export interface RetailAccessDecisionServices {
