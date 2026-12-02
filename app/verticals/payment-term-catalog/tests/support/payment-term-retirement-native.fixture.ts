@@ -18,6 +18,7 @@ import {
   ReservePaymentTermRetirementResultSchema,
 } from '@app/customer-payment-term-contracts/reserve-payment-term-retirement';
 import { PaymentTermAffectedUseAssessmentRequestSchema } from '@app/customer-payment-term-contracts/payment-term-affected-use-assessment';
+import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { Context, DateTime, Effect, Layer, Option, Redacted, Schema, Stream } from 'effect';
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
@@ -86,8 +87,8 @@ const uuidFromKey = (key: string) => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 };
 
-const transport = (idempotencyKey: string) => ({
-  correlationId: randomUUID(),
+const transport = (idempotencyKey: string, correlationId: string = randomUUID()) => ({
+  correlationId,
   idempotencyKey,
   targetModuleKey: 'payment.term-catalog',
 });
@@ -243,6 +244,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     Layer.mergeAll(
       fixture.layer,
       FetchHttpClient.layer,
+      NodeCrypto.layer,
       PaymentTermRetirementSettlementsLive,
       Layer.succeed(CustomerContextGatewayCredentialService, {
         issue: () => Effect.succeed(Redacted.make('native-customer-context-credential')),
@@ -414,7 +416,11 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
   const retire = (
     term: { readonly metadataRevision: number; readonly paymentTermRef: unknown },
     key: string,
-    overrides: { readonly expectedMetadataRevision?: number; readonly inUse?: boolean } = {},
+    overrides: {
+      readonly correlationId?: string;
+      readonly expectedMetadataRevision?: number;
+      readonly inUse?: boolean;
+    } = {},
   ) =>
     runAction({
       payload: {
@@ -432,7 +438,7 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       },
       principal,
       registration: retirePaymentTermAction,
-      transport: transport(key),
+      transport: transport(key, overrides.correlationId),
       // A transport that asks gets the saved reply of an invocation that already committed, as an HTTP caller does.
       savedReply: 'answer',
     }).pipe(Effect.provideContext(context), Effect.result);

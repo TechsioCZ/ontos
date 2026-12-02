@@ -35,11 +35,9 @@ import {
 import { customerPaymentTermAffectedUseAuthorityFromEnvironment } from '../integrations/customer-payment-term-affected-use.ts';
 import { customerPaymentTermRetirementAuthorityFromEnvironment } from '../integrations/customer-payment-term-retirement.ts';
 import {
-  PaymentTermRetirementSettlements,
-  paymentTermRetirementSettlementKey,
+  reserveFencedRetirement,
   settlePaymentTermRetirementAttempt,
 } from '../integrations/customer-payment-term-retirement-settlement.ts';
-import type { PaymentTermRetirementSettlementRecord } from '../integrations/customer-payment-term-retirement-settlement.ts';
 import { createRetirePaymentTermPaymentTermCatalogPaymentTermRetiredV1OutboxMessage } from './retire-payment-term.payment-term-catalog-payment-term-retired-v1.outbox-message.ts';
 
 export { RetirePaymentTermPayloadSchema } from '../../shared/actions/retire-payment-term.ts';
@@ -115,21 +113,9 @@ export interface PaymentTermRetirementAuthority {
     PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable
   >;
 }
-export interface PaymentTermRetirementSettlementRecorder {
-  /** Refuses a reservation no settlement ledger has room for or exists to settle; it runs before RESERVE. */
-  readonly admitRetirement: (
-    actionInvocationId: string,
-  ) => Effect.Effect<void, PaymentTermRetirementReservationUnavailable>;
-  /** Hands the taken reservation to the post-attempt settlement; the handler never settles the owner itself. */
-  readonly recordRetirementReservation: (
-    actionInvocationId: string,
-    record: PaymentTermRetirementSettlementRecord,
-  ) => Effect.Effect<void>;
-}
 export type RetirePaymentTermServices = PaymentTermCatalogPersistence &
   PaymentTermAffectedUseAuthority &
-  Partial<PaymentTermRetirementAuthority> &
-  Partial<PaymentTermRetirementSettlementRecorder>;
+  Partial<PaymentTermRetirementAuthority>;
 
 const makeRetirePaymentTermServices = Effect.fn('RetirePaymentTermAction.makeRetirePaymentTermServices')(
   function* makeRetirementServices(
@@ -142,31 +128,10 @@ const makeRetirePaymentTermServices = Effect.fn('RetirePaymentTermAction.makeRet
       ? authorityOption.value
       : yield* customerPaymentTermAffectedUseAuthorityFromEnvironment(scope);
     const retirementAuthority = yield* customerPaymentTermRetirementAuthorityFromEnvironment(scope);
-    const settlements = yield* Effect.serviceOption(PaymentTermRetirementSettlements);
     const services: RetirePaymentTermServices = {
       ...catalog,
       ...authority,
       ...retirementAuthority,
-      admitRetirement: (actionInvocationId) =>
-        (Option.isSome(settlements)
-          ? settlements.value.admit(paymentTermRetirementSettlementKey(scope.tenantId, actionInvocationId))
-          : Effect.succeed(false)
-        ).pipe(
-          Effect.flatMap((admitted) =>
-            admitted
-              ? Effect.void
-              : Effect.fail(
-                  new PaymentTermRetirementReservationUnavailable({
-                    code: 'payment_term_retirement_reservation_unavailable',
-                    reason: 'The Payment Term retirement settlement is unavailable',
-                  }),
-                ),
-          ),
-        ),
-      recordRetirementReservation: (actionInvocationId, record) =>
-        Option.isSome(settlements)
-          ? settlements.value.record(paymentTermRetirementSettlementKey(scope.tenantId, actionInvocationId), record)
-          : Effect.void,
       reserveRetirement: (input) =>
         requireModuleOperation('payment.term-catalog.requirement.retirement-reservation').pipe(
           Effect.mapError((cause) =>
@@ -179,7 +144,7 @@ const makeRetirePaymentTermServices = Effect.fn('RetirePaymentTermAction.makeRet
               { enumerable: false, value: cause },
             ),
           ),
-          Effect.flatMap(() => retirementAuthority.reserveRetirement(input)),
+          Effect.flatMap(() => reserveFencedRetirement(scope, retirementAuthority, input)),
         ),
       verifyRetirementGovernance: (input) =>
         requireModuleOperation('payment.term-catalog.requirement.retirement-affected-use').pipe(
@@ -205,15 +170,13 @@ const isPersistenceId = Schema.is(Schema.String.check(Schema.isUUID()));
 const isTrustedPaymentTermRef = (paymentTermRef: PaymentTermRef, trustedTenantId: string) =>
   paymentTermRef.tenantId === trustedTenantId && isPersistenceId(paymentTermRef.resourceId);
 
+/** RESERVE is the fence; the reservation itself is recorded and settled by the post-attempt hook. */
 const reserveRetirement = (
   services: RetirePaymentTermServices,
   input: Parameters<PaymentTermRetirementAuthority['reserveRetirement']>[0],
-): Effect.Effect<
-  Option.Option<{ readonly reservationRef: string }>,
-  PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable
-> => {
+) => {
   const reserve = services.reserveRetirement;
-  return reserve === undefined ? Effect.succeed(Option.none()) : reserve(input).pipe(Effect.map(Option.some));
+  return reserve === undefined ? Effect.void : Effect.asVoid(reserve(input));
 };
 
 const retirementIsBlockedByUse = (
@@ -325,39 +288,13 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
       reason: 'The Payment Term alias inventory exceeds the safe atomic retirement batch size',
     });
   }
-  const admitReservation = context.services.admitRetirement;
-  if (admitReservation !== undefined) {
-    yield* admitReservation(context.actionInvocationId);
-  }
-  const reservationRequest = {
+  yield* reserveRetirement(context.services, {
     actionInvocationId: context.actionInvocationId,
     effectiveAt: payload.effectiveAt,
     equivalentPaymentTermRefs,
     paymentTermRef: payload.paymentTermRef,
     reason: payload.reason,
-  };
-  // Customer Context answers a retry of this key with the reply it saved, which names a reservation an earlier
-  // abort may have released. A second reservation under a key of this request is refused while a live one exists
-  // (ours: keep it) and is the live fence otherwise, so the assessment and the retirement never run unfenced.
-  const replayedReservation = yield* reserveRetirement(context.services, reservationRequest);
-  const reservation = Option.isNone(replayedReservation)
-    ? replayedReservation
-    : yield* reserveRetirement(context.services, {
-        ...reservationRequest,
-        actionInvocationId: `${context.actionInvocationId}:fence:${context.scope.correlationId}`,
-      }).pipe(Effect.catchTag('PaymentTermRetirementReservationRejected', () => Effect.succeed(replayedReservation)));
-  const recordReservation = context.services.recordRetirementReservation;
-  if (Option.isSome(reservation) && recordReservation !== undefined) {
-    // Settlement follows the Catalog transaction outcome (see the post-attempt hook), never this handler.
-    yield* recordReservation(context.actionInvocationId, {
-      effectiveAt: payload.effectiveAt,
-      equivalentPaymentTermRefs,
-      paymentTermRef: payload.paymentTermRef,
-      reason: payload.reason,
-      reservationRef: reservation.value.reservationRef,
-      settled: false,
-    });
-  }
+  });
   const verifiedGovernance = yield* context.services.verifyRetirementGovernance({
     claimedAssessment: payload.affectedUseAssessment,
     claimedDisposition: payload.affectedUseDisposition,

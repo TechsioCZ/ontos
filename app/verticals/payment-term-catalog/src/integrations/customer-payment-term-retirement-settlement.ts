@@ -1,15 +1,23 @@
-import type { ActionPostAttemptHook, ActionPostAttemptResult } from '@app/core-runtime';
-import { Context, Effect, Layer, Match, Option, Ref } from 'effect';
+import type { ActionPostAttemptHook, ActionPostAttemptResult, OperationalScope } from '@app/core-runtime';
+import { Context, Effect, Layer, Match, Option, Predicate, Ref } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
-import type { RetirePaymentTermDomainError } from '../actions/retire-payment-term.action.ts';
+import type {
+  RetirePaymentTermDomainError,
+  PaymentTermRetirementAuthority,
+} from '../actions/retire-payment-term.action.ts';
 import type { RetirePaymentTermPayload, RetirePaymentTermResult } from '../../shared/actions/retire-payment-term.ts';
 import type { PaymentTermRef } from '../../shared/resources/payment-term.ts';
+import { PaymentTermRetirementReservationUnavailable } from '../../shared/domain/payment-term-errors.ts';
 import { customerPaymentTermRetirementAuthorityFromEnvironment } from './customer-payment-term-retirement.ts';
 
 /**
  * Customer Context settlement of one Payment Term retirement attempt, after the Catalog transaction outcome is
- * known. RESERVE stays inside the Action (it is the fence and a reversible state); COMMIT is irreversible, so it
- * follows the local commit and never precedes it. RELEASE follows every rollback Core reports as definite.
+ * known. RESERVE stays inside the Action (it is the fence and a reversible state) under a key unique to the attempt,
+ * so the reservation it returns is new and live, never a saved reply of an earlier release; COMMIT is irreversible,
+ * so it follows the local commit and never precedes it. RELEASE follows every rollback Core reports as definite.
+ * Without an owner lookup of a reservation's state this process cannot prove a reservation it did not just create
+ * is its own, so it refuses instead of carrying on unfenced.
  */
 export interface PaymentTermRetirementSettlementRecord {
   readonly effectiveAt: RetirePaymentTermPayload['effectiveAt'];
@@ -100,66 +108,83 @@ type Attempt = Parameters<
   ActionPostAttemptHook<RetirePaymentTermPayload, RetirePaymentTermResult, RetirePaymentTermDomainError>
 >[0];
 
+const pending = (reason: string) =>
+  new PaymentTermRetirementReservationUnavailable({
+    code: 'payment_term_retirement_reservation_unavailable',
+    reason,
+  });
+const isUnavailable = (error: { readonly _tag: string }) =>
+  Predicate.isTagged(error, 'PaymentTermRetirementReservationUnavailable');
+
 /**
  * Customer Context deduplicates by idempotency key and answers a retry with the saved reply, so the key of an
  * operation names the reservation it acts on: a release or commit of one reservation never replays another's.
  */
-const operationIdentity = (attempt: Attempt, reservationRef: string) =>
-  `${attempt.actionInvocationId}:${reservationRef}`;
+const operationIdentity = (invocationId: string, reservationRef: string) => `${invocationId}:${reservationRef}`;
 
-const commitReservation = Effect.fn('PaymentTermRetirement.commitReservation')(function* commitReservation(
-  attempt: Attempt,
+const releaseRecord = Effect.fn('PaymentTermRetirement.releaseRecord')(function* releaseRecord(
+  authority: PaymentTermRetirementAuthority,
+  invocationId: string,
   record: PaymentTermRetirementSettlementRecord,
 ) {
-  const authority = yield* customerPaymentTermRetirementAuthorityFromEnvironment(attempt.scope);
-  const request = {
+  return yield* authority.releaseRetirement({
+    actionInvocationId: operationIdentity(invocationId, record.reservationRef),
     effectiveAt: record.effectiveAt,
     equivalentPaymentTermRefs: record.equivalentPaymentTermRefs,
     paymentTermRef: record.paymentTermRef,
     reason: record.reason,
-  };
-  yield* authority
-    .commitRetirement({
-      ...request,
-      actionInvocationId: operationIdentity(attempt, record.reservationRef),
-      reservationRef: record.reservationRef,
-    })
-    .pipe(
-      // The recorded reservation can no longer be committed (a release of this identity outran it). The Catalog
-      // already retired the term, so fence it again under a recovery identity before the commit.
-      Effect.catchTag('PaymentTermRetirementReservationRejected', () => {
-        const recovery = { ...request, actionInvocationId: `${attempt.actionInvocationId}:recovery` };
-        return authority
-          .reserveRetirement(recovery)
-          .pipe(Effect.flatMap(({ reservationRef }) => authority.commitRetirement({ ...recovery, reservationRef })));
-      }),
-    );
+    reservationRef: record.reservationRef,
+  });
 });
 
 /**
- * No entry: a restart, a rolling deploy or a retry on another replica. The owner still holds the reservation the
- * first attempt took under this invocation's own key, so ask for it again (an idempotent replay) and commit it.
- * An owner that cannot answer, or a term with aliases the payload does not name, fails with the typed pending
- * error: a committed retirement is never reported settled without the owner having committed.
+ * RESERVE for one attempt. The key is generated here, never taken from the caller, and used once, so the owner
+ * creates a new reservation or refuses: a refusal means a live reservation exists that this process cannot prove is
+ * its own, and the attempt stops before any assessment. The only live reservation this process may clear is the one
+ * its own ledger recorded for this invocation, released first. A lost RESERVE reply is retried once under the same
+ * key, which replays the reservation the owner created. The entry is recorded as soon as the owner answers.
  */
-const rederiveRecord = Effect.fn('PaymentTermRetirement.rederiveRecord')(function* rederiveRecord(attempt: Attempt) {
-  const authority = yield* customerPaymentTermRetirementAuthorityFromEnvironment(attempt.scope);
-  const { effectiveAt, paymentTermRef, reason } = attempt.payload;
-  const { reservationRef } = yield* authority.reserveRetirement({
-    actionInvocationId: attempt.actionInvocationId,
-    effectiveAt,
-    equivalentPaymentTermRefs: [paymentTermRef],
-    paymentTermRef,
-    reason,
-  });
-  return {
-    effectiveAt,
-    equivalentPaymentTermRefs: [paymentTermRef],
-    paymentTermRef,
-    reason,
-    reservationRef,
+export const reserveFencedRetirement = Effect.fn('PaymentTermRetirement.reserveFenced')(function* reserveFenced(
+  scope: OperationalScope,
+  authority: PaymentTermRetirementAuthority,
+  input: Parameters<PaymentTermRetirementAuthority['reserveRetirement']>[0],
+) {
+  const ledger = yield* Effect.serviceOption(PaymentTermRetirementSettlements);
+  const random = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+  if (Option.isNone(ledger) || Option.isNone(random)) {
+    return yield* pending('The Payment Term retirement settlement is unavailable');
+  }
+  const key = paymentTermRetirementSettlementKey(scope.tenantId, input.actionInvocationId);
+  if (!(yield* ledger.value.admit(key))) {
+    return yield* pending('The Payment Term retirement settlement is unavailable');
+  }
+  const earlier = yield* ledger.value.recall(key);
+  if (Option.isSome(earlier) && !earlier.value.settled) {
+    yield* releaseRecord(authority, input.actionInvocationId, earlier.value).pipe(
+      Effect.catchTag('PaymentTermRetirementReservationRejected', () =>
+        Effect.fail(pending('An earlier reservation of this retirement could not be released')),
+      ),
+    );
+    yield* ledger.value.forget(key, earlier.value);
+  }
+  const attempt = yield* random.value.uuidV4();
+  const reserved = yield* authority
+    .reserveRetirement({ ...input, actionInvocationId: `${input.actionInvocationId}:attempt:${attempt}` })
+    .pipe(
+      Effect.retry({ times: 1, while: isUnavailable }),
+      Effect.catchTag('PaymentTermRetirementReservationRejected', () =>
+        Effect.fail(pending('The Payment Term is reserved by another retirement or an earlier attempt')),
+      ),
+    );
+  yield* ledger.value.record(key, {
+    effectiveAt: input.effectiveAt,
+    equivalentPaymentTermRefs: input.equivalentPaymentTermRefs,
+    paymentTermRef: input.paymentTermRef,
+    reason: input.reason,
+    reservationRef: reserved.reservationRef,
     settled: false,
-  };
+  });
+  return reserved;
 });
 
 const settleCommitted = Effect.fn('PaymentTermRetirement.settleCommitted')(function* settleCommitted(
@@ -168,14 +193,30 @@ const settleCommitted = Effect.fn('PaymentTermRetirement.settleCommitted')(funct
   key: string,
   entry: Option.Option<PaymentTermRetirementSettlementRecord>,
 ) {
-  if (Option.isSome(entry) && entry.value.settled) {
+  // Without an entry nothing says which reservation, if any, this committed retirement holds: a restart, a rolling
+  // deploy or a retry on another replica. That is pending work, never settled and never a rejection of a commit.
+  if (Option.isNone(entry)) {
+    return yield* pending('The owner reservation of this committed retirement cannot be confirmed by this process');
+  }
+  const record = entry.value;
+  if (record.settled) {
     return settled;
   }
-  const record = Option.isSome(entry) ? entry.value : yield* rederiveRecord(attempt);
-  if (Option.isNone(entry)) {
-    yield* ledger.record(key, record);
-  }
-  yield* commitReservation(attempt, record);
+  const authority = yield* customerPaymentTermRetirementAuthorityFromEnvironment(attempt.scope);
+  yield* authority
+    .commitRetirement({
+      actionInvocationId: operationIdentity(attempt.actionInvocationId, record.reservationRef),
+      effectiveAt: record.effectiveAt,
+      equivalentPaymentTermRefs: record.equivalentPaymentTermRefs,
+      paymentTermRef: record.paymentTermRef,
+      reason: record.reason,
+      reservationRef: record.reservationRef,
+    })
+    .pipe(
+      Effect.catchTag('PaymentTermRetirementReservationRejected', () =>
+        Effect.fail(pending('The owner refused to commit the reservation of this committed retirement')),
+      ),
+    );
   yield* ledger.settle(key, record);
   return settled;
 });
@@ -188,31 +229,22 @@ const releaseAborted = Effect.fn('PaymentTermRetirement.releaseAborted')(functio
 ) {
   const authority = yield* customerPaymentTermRetirementAuthorityFromEnvironment(attempt.scope);
   // The caller keeps the Catalog's own rejection. A release that does not complete leaves the owner RESERVED:
-  // that durable state, not this answer, is the truth, and the same identity settles it on retry.
-  yield* authority
-    .releaseRetirement({
-      actionInvocationId: operationIdentity(attempt, record.reservationRef),
-      effectiveAt: record.effectiveAt,
-      equivalentPaymentTermRefs: record.equivalentPaymentTermRefs,
-      paymentTermRef: record.paymentTermRef,
-      reason: record.reason,
-      reservationRef: record.reservationRef,
-    })
-    .pipe(
-      Effect.andThen(ledger.forget(key, record)),
-      Effect.catchTags({
-        PaymentTermRetirementReservationRejected: () => Effect.void,
-        PaymentTermRetirementReservationUnavailable: () => Effect.void,
-      }),
-    );
+  // that durable state, not this answer, is the truth, and the same identity clears it on its next attempt.
+  yield* releaseRecord(authority, attempt.actionInvocationId, record).pipe(
+    Effect.andThen(ledger.forget(key, record)),
+    Effect.catchTags({
+      PaymentTermRetirementReservationRejected: () => Effect.void,
+      PaymentTermRetirementReservationUnavailable: () => Effect.void,
+    }),
+  );
   return settled;
 });
 
 /**
  * Core supplies the attempt and runs this once per attempt and once more on a same-key replay, never again, so a
- * settlement the first run could not finish is finished by the replay from the owner, not from this process.
- * `Indeterminate` and `Interrupted` do nothing: Core answers its own indeterminate failure and the same identity's
- * replay resolves the outcome.
+ * settlement the first run could not finish is finished by the replay from this process's ledger. `Indeterminate`
+ * and `Interrupted` do nothing: Core answers its own indeterminate failure and the same identity's replay resolves
+ * the outcome.
  */
 export const settlePaymentTermRetirementAttempt: ActionPostAttemptHook<
   RetirePaymentTermPayload,
@@ -229,7 +261,9 @@ export const settlePaymentTermRetirementAttempt: ActionPostAttemptHook<
     Match.tag('Committed', 'AlreadyCommitted', () => settleCommitted(attempt, ledger.value, key, entry)),
     // Core knows the transaction rolled back: nothing it reserved is needed, so release it whatever the reason.
     Match.tag('DefinitelyUncommitted', () =>
-      Option.isSome(entry) ? releaseAborted(attempt, ledger.value, key, entry.value) : Effect.succeed(settled),
+      Option.isSome(entry) && !entry.value.settled
+        ? releaseAborted(attempt, ledger.value, key, entry.value)
+        : Effect.succeed(settled),
     ),
     Match.orElse(() => Effect.succeed(settled)),
   );

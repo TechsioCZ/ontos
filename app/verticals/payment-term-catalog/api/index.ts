@@ -161,6 +161,8 @@ const productionActionRuntimeLive = paymentTermCatalogActionRuntime.pipe(
   Layer.provideMerge(unavailableCustomerContextGatewayCredentialLive),
   // Process-owned ledger of reservations whose Customer Context settlement follows the Catalog commit.
   Layer.provideMerge(PaymentTermRetirementSettlementsLive),
+  // Reservation keys are generated per attempt on the server, never taken from the caller.
+  Layer.provideMerge(nodeCryptoLayer),
 );
 
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
