@@ -3,14 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { DECISION_REASON_CODES } from '@app/core-runtime/access/decision/contract';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
-import { Config, Effect, Redacted, Schema } from 'effect';
+import { RequestSchemaProblemSchema } from '@app/shared-contracts/problem-details';
+import { Config, Effect, Option, Redacted, Schema, SchemaAST } from 'effect';
 import { expect } from 'effect-rstest';
 
 import {
   CreateApplicabilityBindingResultSchema,
   CreateRuleResultSchema,
 } from '../../../verticals/assortment/shared/actions/policy-administration.ts';
-import { CreateProductCategoryActionForbiddenProblemSchema } from '../../../verticals/catalog/shared/apis/create-product-category-action.ts';
 import { CreateProductResultSchema } from '../../../verticals/catalog/shared/actions/create-product.ts';
 import { CreateProductCategoryResultSchema } from '../../../verticals/catalog/shared/actions/create-product-category.ts';
 import { ConfirmVariantCombinationResultSchema } from '../../../verticals/catalog/shared/actions/confirm-variant-combination.ts';
@@ -22,10 +22,48 @@ import {
   StorefrontAssociationResultSchema,
 } from '../../../verticals/commerce-market-catalog/shared/action-contracts.ts';
 import { RebuildProductTitleProjectionResultSchema } from '../../../verticals/commerce-search/shared/actions/rebuild-product-title-projection.ts';
+import { CreateApplicabilityBindingActionApi } from '../../../verticals/assortment/shared/apis/create-applicability-binding-action.ts';
+import { CreateRuleActionApi } from '../../../verticals/assortment/shared/apis/create-rule-action.ts';
+import { ConfirmVariantCombinationActionApi } from '../../../verticals/catalog/shared/apis/confirm-variant-combination-action.ts';
+import { CreateProductCategoryActionApi } from '../../../verticals/catalog/shared/apis/create-product-category-action.ts';
+import { CreateProductActionApi } from '../../../verticals/catalog/shared/apis/create-product-action.ts';
+import { GovernVariantAxesActionApi } from '../../../verticals/catalog/shared/apis/govern-variant-axes-action.ts';
+import { SetProductLocalizedFactsActionApi } from '../../../verticals/catalog/shared/apis/set-product-localized-facts-action.ts';
+import { UpdateProductActionApi } from '../../../verticals/catalog/shared/apis/update-product-action.ts';
+import { AssociateStorefrontActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/associate-storefront-action.ts';
+import { CreateMarketActionApi } from '../../../verticals/commerce-market-catalog/shared/apis/create-market-action.ts';
+import { RebuildProductTitleProjectionActionApi } from '../../../verticals/commerce-search/shared/apis/rebuild-product-title-projection-action.ts';
 import type { makeNativeSearchIngress } from './commerce-search-storefront-oauth-native-hosts.mts';
 
 type Ingress = Effect.Success<ReturnType<typeof makeNativeSearchIngress>>;
-const categoryCreatePath = '/catalog-api/catalog/actions/create-product-category';
+const ownerActionProblems = new Map<string, ReadonlySet<Schema.Top>>([
+  [
+    'create-applicability-binding',
+    CreateApplicabilityBindingActionApi.groups.createApplicabilityBindingAction.endpoints.execute.error,
+  ],
+  ['create-rule', CreateRuleActionApi.groups.createRuleAction.endpoints.execute.error],
+  [
+    'confirm-variant-combination',
+    ConfirmVariantCombinationActionApi.groups.confirmVariantCombinationAction.endpoints.execute.error,
+  ],
+  [
+    'create-product-category',
+    CreateProductCategoryActionApi.groups.createProductCategoryAction.endpoints.execute.error,
+  ],
+  ['create-product', CreateProductActionApi.groups.createProductAction.endpoints.execute.error],
+  ['govern-variant-axes', GovernVariantAxesActionApi.groups.governVariantAxesAction.endpoints.execute.error],
+  [
+    'set-product-localized-facts',
+    SetProductLocalizedFactsActionApi.groups.setProductLocalizedFactsAction.endpoints.execute.error,
+  ],
+  ['update-product', UpdateProductActionApi.groups.updateProductAction.endpoints.execute.error],
+  ['associate-storefront', AssociateStorefrontActionApi.groups.associateStorefrontAction.endpoints.execute.error],
+  ['create-market', CreateMarketActionApi.groups.createMarketAction.endpoints.execute.error],
+  [
+    'rebuild-product-title-projection',
+    RebuildProductTitleProjectionActionApi.groups.rebuildProductTitleProjectionAction.endpoints.execute.error,
+  ],
+]);
 const safeDenialReasons = new Set<string>([
   ...DECISION_REASON_CODES,
   'deny.actor_forbidden',
@@ -60,14 +98,45 @@ const decodeResponse = <A, I, RD, RE>(response: Response, schema: Schema.Codec<A
   Effect.tryPromise(async () => await response.text()).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(schema))),
   );
-const describeCategoryDenial = (response: Response) =>
-  decodeResponse(response, CreateProductCategoryActionForbiddenProblemSchema).pipe(
+const ProblemSummarySchema = Schema.Struct({
+  _tag: Schema.String,
+  code: Schema.optionalKey(Schema.String),
+  reasons: Schema.optionalKey(Schema.Array(Schema.String)),
+  status: Schema.Number,
+});
+
+const isDeclaredLiteral = (ast: SchemaAST.AST, field: string, value: string): boolean => {
+  const type = SchemaAST.isObjects(ast) ? ast.propertySignatures.find(({ name }) => name === field)?.type : undefined;
+  if (type === undefined) {
+    return false;
+  }
+  const members = SchemaAST.isUnion(type) ? type.types : [type];
+  return members.some((member) => SchemaAST.isLiteral(member) && member.literal === value);
+};
+
+const summarizeProblem = (path: string, status: number, body: Schema.Json): string => {
+  const schemas = ownerActionProblems.get(path.slice(path.lastIndexOf('/') + 1));
+  for (const schema of [...(schemas ?? []), RequestSchemaProblemSchema]) {
+    const decoded = Schema.decodeUnknownOption(Schema.make<Schema.Codec<unknown>>(schema.ast))(body);
+    if (Option.isNone(decoded) || !Schema.is(ProblemSummarySchema)(decoded.value)) {
+      continue;
+    }
+    const { _tag, code, reasons, status: declaredStatus } = decoded.value;
+    if (declaredStatus === status && isDeclaredLiteral(schema.ast, '_tag', _tag)) {
+      const safeCode = code !== undefined && isDeclaredLiteral(schema.ast, 'code', code) ? `; code: ${code}` : '';
+      const safeReasons = [...new Set(reasons)].filter((reasonCode) => safeDenialReasons.has(reasonCode));
+      const reasonSummary = safeReasons.length === 0 ? '' : `; reasons: ${safeReasons.join(', ')}`;
+      return ` (${_tag}${safeCode}${reasonSummary})`;
+    }
+  }
+  return ' (unrecognized Problem Details)';
+};
+
+const describeOwnerFailure = (path: string, response: Response) =>
+  decodeResponse(response, Schema.Json).pipe(
     Effect.match({
-      onFailure: () => ' (unrecognized forbidden response)',
-      onSuccess: ({ code, reasons }) => {
-        const safeReasons = (reasons ?? []).map((value) => (safeDenialReasons.has(value) ? value : '[redacted]'));
-        return ` (${code}; reasons: ${safeReasons.join(', ') || 'none'})`;
-      },
+      onFailure: () => ' (unrecognized Problem Details)',
+      onSuccess: (body) => summarizeProblem(path, response.status, body),
     }),
   );
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
@@ -130,9 +199,8 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
               method: 'POST',
             }),
         );
-        const denial =
-          input.path === categoryCreatePath && response.status === 403 ? yield* describeCategoryDenial(response) : '';
-        expect(response.ok, `${input.path} owner status ${response.status}${denial}`).toBe(true);
+        const problem = response.ok ? '' : yield* describeOwnerFailure(input.path, response);
+        expect(response.ok, `${input.path} owner status ${response.status}${problem}`).toBe(true);
         return yield* decodeResponse(response, input.result);
       });
     const catalog = <A, I, RD, RE>(action: string, payload: Schema.Json, result: Schema.Codec<A, I, RD, RE>) =>
