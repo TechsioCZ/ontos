@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { DECISION_REASON_CODES } from '@app/core-runtime/access/decision/contract';
 import { GatewayContextResponseSchema } from '@app/shared-contracts';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { Config, Effect, Redacted, Schema } from 'effect';
@@ -9,6 +10,7 @@ import {
   CreateApplicabilityBindingResultSchema,
   CreateRuleResultSchema,
 } from '../../../verticals/assortment/shared/actions/policy-administration.ts';
+import { CreateProductCategoryActionForbiddenProblemSchema } from '../../../verticals/catalog/shared/apis/create-product-category-action.ts';
 import { CreateProductResultSchema } from '../../../verticals/catalog/shared/actions/create-product.ts';
 import { CreateProductCategoryResultSchema } from '../../../verticals/catalog/shared/actions/create-product-category.ts';
 import { ConfirmVariantCombinationResultSchema } from '../../../verticals/catalog/shared/actions/confirm-variant-combination.ts';
@@ -23,6 +25,14 @@ import { RebuildProductTitleProjectionResultSchema } from '../../../verticals/co
 import type { makeNativeSearchIngress } from './commerce-search-storefront-oauth-native-hosts.mts';
 
 type Ingress = Effect.Success<ReturnType<typeof makeNativeSearchIngress>>;
+const categoryCreatePath = '/catalog-api/catalog/actions/create-product-category';
+const safeDenialReasons = new Set<string>([
+  ...DECISION_REASON_CODES,
+  'deny.actor_forbidden',
+  'deny.actor_subject_invalid',
+  'deny.actor_unbound',
+  'deny.workload_unbound',
+]);
 const reason = 'Native Storefront Search acceptance fixture';
 const evidenceRefs = ['fixture:catalog-merchant-source'];
 const languageTag = 'cs';
@@ -49,6 +59,16 @@ const capabilityKeys = [
 const decodeResponse = <A, I, RD, RE>(response: Response, schema: Schema.Codec<A, I, RD, RE>) =>
   Effect.tryPromise(async () => await response.text()).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(schema))),
+  );
+const describeCategoryDenial = (response: Response) =>
+  decodeResponse(response, CreateProductCategoryActionForbiddenProblemSchema).pipe(
+    Effect.match({
+      onFailure: () => ' (unrecognized forbidden response)',
+      onSuccess: ({ code, reasons }) => {
+        const safeReasons = (reasons ?? []).map((value) => (safeDenialReasons.has(value) ? value : '[redacted]'));
+        return ` (${code}; reasons: ${safeReasons.join(', ') || 'none'})`;
+      },
+    }),
   );
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 
@@ -121,7 +141,9 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
               method: 'POST',
             }),
         );
-        expect(response.ok, `${input.path} owner status ${response.status}`).toBe(true);
+        const denial =
+          input.path === categoryCreatePath && response.status === 403 ? yield* describeCategoryDenial(response) : '';
+        expect(response.ok, `${input.path} owner status ${response.status}${denial}`).toBe(true);
         return yield* decodeResponse(response, input.result);
       });
     const catalog = <A, I, RD, RE>(action: string, payload: Schema.Json, result: Schema.Codec<A, I, RD, RE>) =>
