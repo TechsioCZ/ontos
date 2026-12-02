@@ -6,7 +6,6 @@ import {
 import {
   CurrentMarketCatalogApi,
   currentMarketCatalogOperation,
-  currentMarketCatalogPredicateRef,
 } from '@app/commerce-market-catalog/api/current-market-catalog';
 import type { OperationalScope } from '@app/core-runtime';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
@@ -206,7 +205,7 @@ export const proveProposedBindingScope = Effect.fn('Assortment.proveProposedBind
     if (
       completeness.kind !== 'EXACT_PREDICATE' ||
       completeness.predicateRef !==
-        currentMarketCatalogPredicateRef({ at, legalEntityId: scope.legalEntityId, tenantId: scope.tenantId }) ||
+        `commerce.market-catalog.current:v1:${scope.tenantId}:${scope.legalEntityId}:${DateTime.formatIso(at)}` ||
       DateTime.Order(observedAt, market.observedAt) !== 0 ||
       DateTime.Order(market.observedAt, at) < 0
     ) {

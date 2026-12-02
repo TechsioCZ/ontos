@@ -3,7 +3,6 @@ import type {
   AssortmentProductCurrentRequestSchema,
   AssortmentProductCurrentResponseSchema,
 } from '@app/catalog-selection-contracts/assortment-product-current';
-import { currentMarketCatalogPredicateRef } from '@app/commerce-market-catalog/api/current-market-catalog';
 import type { CurrentMarketCatalogResponseSchema } from '@app/commerce-market-catalog/api/current-market-catalog';
 import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
@@ -273,7 +272,7 @@ const association = {
   sellingLegalEntityRef,
   storefrontRef: { appId: storefrontAppId, tenantId },
 } as const;
-// Wire fixture for the SQL read, independent of the public predicate helper.
+// Wire fixture for the SQL read, independent of the adapter’s predicate check.
 const predicateRef =
   'commerce.market-catalog.current:v1:10000000-0000-4000-8000-000000000001:30000000-0000-4000-8000-000000000001:2026-10-01T10:15:30.007Z';
 const observedAt = '2026-10-01T10:15:30.008+00:00';
@@ -302,7 +301,6 @@ it('matches the millisecond UTC predicate emitted by read_current_market_catalog
   expect(marketReadSql).toContain(
     `'predicateRef', 'commerce.market-catalog.current:v1:' || p_tenant_id || ':' || p_legal_entity_id || ':' ||\n          to_char(v_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
   );
-  expect(currentMarketCatalogPredicateRef({ at, legalEntityId, tenantId })).toBe(predicateRef);
 });
 
 const marketRead = (response: typeof CurrentMarketCatalogResponseSchema.Encoded): OwnerRead => ({
