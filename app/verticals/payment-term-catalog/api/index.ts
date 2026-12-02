@@ -35,6 +35,7 @@ import {
   GatewayAssertionRedemptionDatabaseLive,
 } from './auth/gateway-assertion-redemption.ts';
 // </generated-governed-http-handler-support-imports>
+import { PaymentTermRetirementSettlementsLive } from '../src/integrations/customer-payment-term-retirement-settlement.ts';
 import { unavailableCustomerContextGatewayCredentialLive } from './payment-term-catalog-production-layers.ts';
 import {
   paymentTermCatalogCorsAllowedHeaders,
@@ -158,6 +159,8 @@ const paymentTermCatalogActionRuntime = makeActionRuntimeLive(
 );
 const productionActionRuntimeLive = paymentTermCatalogActionRuntime.pipe(
   Layer.provideMerge(unavailableCustomerContextGatewayCredentialLive),
+  // Process-owned ledger of reservations whose Customer Context settlement follows the Catalog commit.
+  Layer.provideMerge(PaymentTermRetirementSettlementsLive),
 );
 
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(

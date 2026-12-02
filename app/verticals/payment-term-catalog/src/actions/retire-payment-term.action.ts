@@ -34,6 +34,12 @@ import {
 } from '../persistence/payment-term-catalog-persistence.ts';
 import { customerPaymentTermAffectedUseAuthorityFromEnvironment } from '../integrations/customer-payment-term-affected-use.ts';
 import { customerPaymentTermRetirementAuthorityFromEnvironment } from '../integrations/customer-payment-term-retirement.ts';
+import {
+  PaymentTermRetirementSettlements,
+  paymentTermRetirementSettlementKey,
+  settlePaymentTermRetirementAttempt,
+} from '../integrations/customer-payment-term-retirement-settlement.ts';
+import type { PaymentTermRetirementSettlementRecord } from '../integrations/customer-payment-term-retirement-settlement.ts';
 import { createRetirePaymentTermPaymentTermCatalogPaymentTermRetiredV1OutboxMessage } from './retire-payment-term.payment-term-catalog-payment-term-retired-v1.outbox-message.ts';
 
 export { RetirePaymentTermPayloadSchema } from '../../shared/actions/retire-payment-term.ts';
@@ -51,6 +57,7 @@ const ErrorSchema = Schema.Union([
   PaymentTermRetirementReservationRejected,
   PaymentTermRetirementReservationUnavailable,
 ]);
+export type RetirePaymentTermDomainError = typeof ErrorSchema.Type;
 const MODULE_KEY = 'payment.term-catalog' as const;
 const domainEvents = {
   'payment.term-catalog.payment-term-retired.v1': RetirePaymentTermResultSchema,
@@ -108,9 +115,17 @@ export interface PaymentTermRetirementAuthority {
     PaymentTermRetirementReservationRejected | PaymentTermRetirementReservationUnavailable
   >;
 }
+export interface PaymentTermRetirementSettlementRecorder {
+  /** Hands the taken reservation to the post-attempt settlement; the handler never settles the owner itself. */
+  readonly recordRetirementReservation: (
+    actionInvocationId: string,
+    record: PaymentTermRetirementSettlementRecord,
+  ) => Effect.Effect<void>;
+}
 export type RetirePaymentTermServices = PaymentTermCatalogPersistence &
   PaymentTermAffectedUseAuthority &
-  Partial<PaymentTermRetirementAuthority>;
+  Partial<PaymentTermRetirementAuthority> &
+  Partial<PaymentTermRetirementSettlementRecorder>;
 
 const makeRetirePaymentTermServices = Effect.fn('RetirePaymentTermAction.makeRetirePaymentTermServices')(
   function* makeRetirementServices(
@@ -123,10 +138,15 @@ const makeRetirePaymentTermServices = Effect.fn('RetirePaymentTermAction.makeRet
       ? authorityOption.value
       : yield* customerPaymentTermAffectedUseAuthorityFromEnvironment(scope);
     const retirementAuthority = yield* customerPaymentTermRetirementAuthorityFromEnvironment(scope);
+    const settlements = yield* Effect.serviceOption(PaymentTermRetirementSettlements);
     const services: RetirePaymentTermServices = {
       ...catalog,
       ...authority,
       ...retirementAuthority,
+      recordRetirementReservation: (actionInvocationId, record) =>
+        Option.isSome(settlements)
+          ? settlements.value.record(paymentTermRetirementSettlementKey(scope.tenantId, actionInvocationId), record)
+          : Effect.void,
       reserveRetirement: (input) =>
         requireModuleOperation('payment.term-catalog.requirement.retirement-reservation').pipe(
           Effect.mapError((cause) =>
@@ -138,6 +158,17 @@ const makeRetirePaymentTermServices = Effect.fn('RetirePaymentTermAction.makeRet
               'cause',
               { enumerable: false, value: cause },
             ),
+          ),
+          // A reservation without a settlement owner could never be committed or released: refuse it.
+          Effect.andThen(
+            Option.isSome(settlements)
+              ? Effect.void
+              : Effect.fail(
+                  new PaymentTermRetirementReservationUnavailable({
+                    code: 'payment_term_retirement_reservation_unavailable',
+                    reason: 'The Payment Term retirement settlement is unavailable',
+                  }),
+                ),
           ),
           Effect.flatMap(() => retirementAuthority.reserveRetirement(input)),
         ),
@@ -282,20 +313,6 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
       reason: 'The Payment Term alias inventory exceeds the safe atomic retirement batch size',
     });
   }
-  const releaseReservation = (reservationRef: string | undefined) => {
-    const release = context.services.releaseRetirement;
-    if (reservationRef === undefined || release === undefined) {
-      return Effect.void;
-    }
-    return release({
-      actionInvocationId: context.actionInvocationId,
-      effectiveAt: payload.effectiveAt,
-      equivalentPaymentTermRefs,
-      paymentTermRef: payload.paymentTermRef,
-      reason: payload.reason,
-      reservationRef,
-    }).pipe(Effect.ignore);
-  };
   const reservation = yield* reserveRetirement(context.services, {
     actionInvocationId: context.actionInvocationId,
     effectiveAt: payload.effectiveAt,
@@ -303,15 +320,24 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
     paymentTermRef: payload.paymentTermRef,
     reason: payload.reason,
   });
-  const verifiedGovernance = yield* context.services
-    .verifyRetirementGovernance({
-      claimedAssessment: payload.affectedUseAssessment,
-      claimedDisposition: payload.affectedUseDisposition,
+  const recordReservation = context.services.recordRetirementReservation;
+  if (reservation !== undefined && recordReservation !== undefined) {
+    // Settlement follows the Catalog transaction outcome (see the post-attempt hook), never this handler.
+    yield* recordReservation(context.actionInvocationId, {
       effectiveAt: payload.effectiveAt,
       equivalentPaymentTermRefs,
       paymentTermRef: payload.paymentTermRef,
-    })
-    .pipe(Effect.tapError(() => releaseReservation(reservation?.reservationRef)));
+      reason: payload.reason,
+      reservationRef: reservation.reservationRef,
+    });
+  }
+  const verifiedGovernance = yield* context.services.verifyRetirementGovernance({
+    claimedAssessment: payload.affectedUseAssessment,
+    claimedDisposition: payload.affectedUseDisposition,
+    effectiveAt: payload.effectiveAt,
+    equivalentPaymentTermRefs,
+    paymentTermRef: payload.paymentTermRef,
+  });
   const affectedUseAssessment = verifiedGovernance.assessment;
   const affectedUseDisposition = verifiedGovernance.disposition;
   const recordRetirementDataAccess = () =>
@@ -345,7 +371,6 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
       { concurrency: 1, discard: true },
     );
   if (retirementIsBlockedByUse(affectedUseAssessment, affectedUseDisposition)) {
-    yield* releaseReservation(reservation?.reservationRef);
     return yield* new PaymentTermInUse({
       code: 'payment_term_in_use',
       currentCustomerEntitlementCount: affectedUseAssessment.currentCustomerEntitlementCount,
@@ -354,16 +379,14 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
     });
   }
 
-  const outcome = yield* context.services
-    .retire({
-      actingPrincipalId: context.scope.principalId,
-      actionInvocationId: context.actionInvocationId,
-      effectiveAt: DateTime.toDateUtc(DateTime.makeUnsafe(payload.effectiveAt)),
-      expectedMetadataRevision: payload.expectedMetadataRevision,
-      paymentTermId: payload.paymentTermRef.resourceId,
-      reason: payload.reason,
-    })
-    .pipe(Effect.tapError(() => releaseReservation(reservation?.reservationRef)));
+  const outcome = yield* context.services.retire({
+    actingPrincipalId: context.scope.principalId,
+    actionInvocationId: context.actionInvocationId,
+    effectiveAt: DateTime.toDateUtc(DateTime.makeUnsafe(payload.effectiveAt)),
+    expectedMetadataRevision: payload.expectedMetadataRevision,
+    paymentTermId: payload.paymentTermRef.resourceId,
+    reason: payload.reason,
+  });
   return yield* Match.value(outcome).pipe(
     Match.tag('not_found', () => Effect.fail(notFound(payload.paymentTermRef))),
     Match.tag('revision_conflict', ({ actualMetadataRevision }) =>
@@ -390,17 +413,6 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
         if (Option.isNone(retiredOption)) {
           return yield* notFound(payload.paymentTermRef);
         }
-        const commit = context.services.commitRetirement;
-        if (commit !== undefined && reservation !== undefined) {
-          yield* commit({
-            actionInvocationId: context.actionInvocationId,
-            effectiveAt: payload.effectiveAt,
-            equivalentPaymentTermRefs,
-            paymentTermRef: payload.paymentTermRef,
-            reason: payload.reason,
-            reservationRef: reservation.reservationRef,
-          });
-        }
         const retired = retiredOption.value;
         const result = resultFromDefinition(retired, retiredEffectiveAt, false);
         yield* context.recordAuditEvidence(
@@ -418,17 +430,6 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
       // oxlint-disable-next-line effect-native/prefer-effect-fn-for-operations -- Effect.fn erases Match.tag's contextual destructuring type and introduces unsafe-any diagnostics.
       Effect.gen(function* changedRetirement() {
         const result = resultFromDefinition(definition, payload.effectiveAt, true);
-        const commit = context.services.commitRetirement;
-        if (commit !== undefined && reservation !== undefined) {
-          yield* commit({
-            actionInvocationId: context.actionInvocationId,
-            effectiveAt: payload.effectiveAt,
-            equivalentPaymentTermRefs,
-            paymentTermRef: payload.paymentTermRef,
-            reason: payload.reason,
-            reservationRef: reservation.reservationRef,
-          });
-        }
         yield* context.recordAuditEvidence(
           affectedUseAuditEvidence({
             ...payload,
@@ -456,7 +457,6 @@ export const handleRetirePaymentTerm = Effect.fn('RetirePaymentTermAction.handle
       }),
     ),
     Match.exhaustive,
-    Effect.tapError(() => releaseReservation(reservation?.reservationRef)),
   );
 });
 
@@ -496,4 +496,6 @@ export const retirePaymentTermAction = defineAction(
   },
   handleRetirePaymentTerm,
   makeRetirePaymentTermServices,
+  undefined,
+  settlePaymentTermRetirementAttempt,
 );

@@ -197,6 +197,7 @@ type IsolatedNativeDatabaseInput = (
         | 'stabilization-1274-media-ordering'
         | 'stabilization-1270-set-effective-revision'
         | 'stabilization-1250-market-revision'
+        | 'stabilization-1807-payment-term-retirement'
         | 'stabilization-1248-price-group-effective-period'
         | 'stabilization-1281-party-legacy'
         | 'party-verification-removal'
@@ -300,6 +301,7 @@ const supportsPurpose = (input: IsolatedNativeDatabaseInput) =>
         'stabilization-1274-media-ordering',
         'stabilization-1270-set-effective-revision',
         'stabilization-1250-market-revision',
+        'stabilization-1807-payment-term-retirement',
         'stabilization-1248-price-group-effective-period',
         'stabilization-1281-party-legacy',
         'party-verification-removal',

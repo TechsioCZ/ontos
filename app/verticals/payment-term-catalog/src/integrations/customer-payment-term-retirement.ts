@@ -40,6 +40,7 @@ const GatewayFailureSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
   message: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.Number),
 });
 
 const errorText = (cause: unknown): string => {
@@ -59,7 +60,9 @@ const failureCode = (cause: unknown): string | undefined =>
 
 const mapGatewayFailure = (cause: unknown): ReservationFailure => {
   const code = failureCode(cause);
+  // The public conflict Problem carries its status, not the owner's code: a 409 is the owner refusing the state.
   if (
+    (Schema.is(GatewayFailureSchema)(cause) && cause.status === 409) ||
     code === 'RETIREMENT_RESERVATION_CONFLICT' ||
     code === 'RESERVATION_STATE_CONFLICT' ||
     code === 'action_request_hash_conflict'
