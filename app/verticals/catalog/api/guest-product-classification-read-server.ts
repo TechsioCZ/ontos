@@ -12,7 +12,7 @@ import {
   GuestProductClassificationPolicyConflictProblemSchema,
   GuestProductClassificationPolicyProblemSchema,
   GuestProductClassificationUnavailableProblemSchema,
-} from '../shared/apis/guest-product-classification.ts';
+} from '@app/catalog-selection-contracts/guest-product-classification';
 import { guestProductClassificationRead } from '../src/api/guest-product-classification.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 

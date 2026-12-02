@@ -18,7 +18,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'assert-size-equivalence-recovery': () => import('./src/api/assert-size-equivalence-recovery-client.ts'),
       'assign-catalog-media-recovery': () => import('./src/api/assign-catalog-media-recovery-client.ts'),
       'assign-sku-recovery': () => import('./src/api/assign-sku-recovery-client.ts'),
-      'assortment-product-classification-v1': () => import('./src/api/assortment-product-classification-v1-client.ts'),
+      'assortment-product-classification-v1': () =>
+        import('@app/catalog-selection-contracts/assortment-product-classification-v1/client'),
       'assortment-selection-assessment-v1': () => import('./src/api/assortment-selection-assessment-v1-client.ts'),
       'assortment-set-composition-v1': () => import('./src/api/assortment-set-composition-v1-client.ts'),
       'bind-initial-variant-source-recovery': () => import('./src/api/bind-initial-variant-source-recovery-client.ts'),
@@ -65,7 +66,8 @@ export const catalogRegistration = defineVerticalRuntimeRegistration({
       'govern-variant-axes-recovery': () => import('./src/api/govern-variant-axes-recovery-client.ts'),
       'gtin-current': () => import('./src/api/gtin-current-client.ts'),
       'gtin-history': () => import('./src/api/gtin-history-client.ts'),
-      'guest-product-classification': () => import('./src/api/guest-product-classification-client.ts'),
+      'guest-product-classification': () =>
+        import('@app/catalog-selection-contracts/guest-product-classification/client'),
       'import-source-assertion-recovery': () => import('./src/api/import-source-assertion-recovery-client.ts'),
       'list-recorded-variants': () => import('./src/api/list-recorded-variants-client.ts'),
       'manufacturer-relation-current': () => import('./src/api/manufacturer-relation-current-client.ts'),

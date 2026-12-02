@@ -1,4 +1,4 @@
-import { GuestProductClassificationRequestSchema } from '@app/catalog/api/guest-product-classification';
+import { GuestProductClassificationRequestSchema } from '@app/catalog-selection-contracts/guest-product-classification';
 import { ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
 import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';

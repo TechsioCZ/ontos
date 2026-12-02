@@ -4,8 +4,8 @@ import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contra
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
-import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
+import { ProductRefSchema } from '../resources/product.ts';
+import { ProductCategoryRefSchema } from '../resources/product-category.ts';
 
 const nonEmptyText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000), Schema.isTrimmed());
 const revision = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));

@@ -2,11 +2,6 @@
   "edges": [
     {
       "from": "verticals/assortment",
-      "to": "verticals/catalog",
-      "class": "runtime"
-    },
-    {
-      "from": "verticals/assortment",
       "to": "verticals/commerce-customer-context",
       "class": "runtime"
     },

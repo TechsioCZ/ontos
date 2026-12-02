@@ -100,8 +100,8 @@ export * from './update-product-action-client.ts';
 export {
   executeAssortmentProductClassificationV1,
   executeAssortmentProductClassificationV1WithAuthorization,
-} from './assortment-product-classification-v1-client.ts';
-export type { AssortmentProductClassificationV1ClientOptions } from './assortment-product-classification-v1-client.ts';
+} from '@app/catalog-selection-contracts/assortment-product-classification-v1/client';
+export type { AssortmentProductClassificationV1ClientOptions } from '@app/catalog-selection-contracts/assortment-product-classification-v1/client';
 export {
   executeAssortmentSelectionAssessmentV1,
   executeAssortmentSelectionAssessmentV1WithAuthorization,

@@ -1,7 +1,7 @@
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { AssortmentProductClassificationObservationV1Schema } from '@app/catalog/api/assortment-product-classification-v1';
+import { AssortmentProductClassificationObservationV1Schema } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import {
   DiscoveryDisclosureRequestSchema,
   MAX_DISCOVERY_DISCLOSURE_PRODUCTS,

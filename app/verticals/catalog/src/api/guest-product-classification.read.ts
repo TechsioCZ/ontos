@@ -11,8 +11,8 @@ import { Effect } from 'effect';
 import {
   GuestProductClassificationRequestSchema,
   GuestProductClassificationResponseSchema,
-} from '../../shared/apis/guest-product-classification.ts';
-import type { GuestProductClassificationRequest } from '../../shared/apis/guest-product-classification.ts';
+} from '@app/catalog-selection-contracts/guest-product-classification';
+import type { GuestProductClassificationRequest } from '@app/catalog-selection-contracts/guest-product-classification';
 import { assortmentProductClassificationV1SourceForScope } from '../persistence/assortment-product-classification-v1.ts';
 import type { AssortmentProductClassificationV1Source } from '../persistence/assortment-product-classification-v1.ts';
 import { readAssortmentProductClassificationV1 } from './assortment-product-classification-v1.read.ts';

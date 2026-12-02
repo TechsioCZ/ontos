@@ -1,7 +1,5 @@
-import {
-  AssortmentProductClassificationV1Api,
-  AssortmentProductClassificationV1RequestSchema,
-} from '@app/catalog/api/assortment-product-classification-v1';
+import { AssortmentProductClassificationV1RequestSchema } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
+import { executeAssortmentProductClassificationV1WithAuthorization } from '@app/catalog-selection-contracts/assortment-product-classification-v1/client';
 import {
   CustomerGroupDetailApi,
   CustomerGroupDetailRequestSchema,
@@ -70,8 +68,7 @@ export const assortmentFixtureOwnerRequirements = Object.values(ownerReads).map(
   provider: { entrypointKey: read.entrypointKey, moduleId: read.moduleId, schemaVersion: '1' },
 }));
 
-const ownerClient = <ApiId extends string, Groups extends HttpApiGroup.Constraint>(
-  api: HttpApi.HttpApi<ApiId, Groups>,
+const ownerAuthority = (
   owner: (typeof ownerReads)[keyof typeof ownerReads],
   scope: OperationalScope,
   crypto: SecureRandom.SecureRandom['Service'],
@@ -96,6 +93,15 @@ const ownerClient = <ApiId extends string, Groups extends HttpApiGroup.Constrain
         reason: Schema.is(GatewayDelegationSourceError)(failure) ? failure.reason : failure._tag,
       }),
     ),
+  );
+
+const ownerClient = <ApiId extends string, Groups extends HttpApiGroup.Constraint>(
+  api: HttpApi.HttpApi<ApiId, Groups>,
+  owner: (typeof ownerReads)[keyof typeof ownerReads],
+  scope: OperationalScope,
+  crypto: SecureRandom.SecureRandom['Service'],
+) =>
+  ownerAuthority(owner, scope, crypto).pipe(
     Effect.flatMap((issued) =>
       makeGovernedEffectBffClient(
         {
@@ -147,8 +153,13 @@ export const checkAssortmentFixtureOwnerCurrentness = (
       storefrontAppId: command.binding.storefrontAppId,
       tenantId: storefrontRef.tenantId,
     });
-    const product = yield* ownerClient(AssortmentProductClassificationV1Api, ownerReads.product, scope, crypto);
-    const classification = yield* product.assortmentProductClassificationV1.execute({ payload: productRequest });
+    const product = yield* ownerAuthority(ownerReads.product, scope, crypto);
+    const classification = yield* executeAssortmentProductClassificationV1WithAuthorization(
+      productRequest,
+      product.authorization,
+      scope.correlationId,
+      { baseUrl: product.apiBaseUrl, compositionRevision: product.compositionRevision },
+    );
     if (
       classification.operation !== 'OBSERVE' ||
       classification.observation.productRef.resourceId !== command.rule.selector.productRef.resourceId ||

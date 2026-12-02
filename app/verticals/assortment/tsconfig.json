@@ -24,6 +24,7 @@
   ],
   "references": [
     { "path": "../../packages/assortment-contracts" },
+    { "path": "../../packages/catalog-selection-contracts" },
     {
       "path": "../../packages/shared-contracts"
     },

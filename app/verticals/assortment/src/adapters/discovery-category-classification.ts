@@ -1,5 +1,5 @@
-import { AssortmentProductClassificationFactsV1Schema } from '@app/catalog/api/assortment-product-classification-v1';
-import type { AssortmentProductClassificationObservationV1 } from '@app/catalog/api/assortment-product-classification-v1';
+import { AssortmentProductClassificationFactsV1Schema } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
+import type { AssortmentProductClassificationObservationV1 } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import { DateTime, Effect, Schema } from 'effect';
 import { CategoryCompletenessPredicate, CategoryCompletenessScope } from '../../shared/domain/ordinary-resolution.ts';
 import type { CatalogProductRef } from '../../shared/domain/decision-contracts.ts';

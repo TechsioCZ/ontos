@@ -6,6 +6,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./assortment-product-classification-v1": "./src/apis/assortment-product-classification-v1.ts",
+    "./assortment-product-classification-v1/client": "./src/api/assortment-product-classification-v1-client.ts",
+    "./guest-product-classification": "./src/apis/guest-product-classification.ts",
+    "./guest-product-classification/client": "./src/api/guest-product-classification-client.ts",
     "./catalog-quantity-handoff": "./src/domain/catalog-quantity-handoff.ts",
     "./catalog-resource-reference": "./src/domain/catalog-resource-reference.ts",
     "./catalog-revision-reference": "./src/domain/catalog-revision-reference.ts",
@@ -42,7 +46,9 @@
   "ontosContractOwner": {
     "appId": "catalog",
     "moduleApis": [
+      "assortment-product-classification-v1",
       "catalog-product-inventory",
+      "guest-product-classification",
       "product-detail"
     ],
     "moduleId": "commerce.catalog",

@@ -30,7 +30,7 @@ import { assignCatalogMediaAction } from './src/actions/assign-catalog-media.act
 import { AssignCatalogMediaRecoveryApi } from './shared/apis/assign-catalog-media-recovery.ts';
 import { assignSkuAction } from './src/actions/assign-sku.action.ts';
 import { AssignSkuRecoveryApi } from './shared/apis/assign-sku-recovery.ts';
-import { AssortmentProductClassificationV1Api } from './shared/apis/assortment-product-classification-v1.ts';
+import { AssortmentProductClassificationV1Api } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
 import { AssortmentSelectionAssessmentV1Api } from './shared/apis/assortment-selection-assessment-v1.ts';
 import { AssortmentSetCompositionV1Api } from './shared/apis/assortment-set-composition-v1.ts';
 import { BrandCurrentApi } from './shared/apis/brand-current.ts';
@@ -98,7 +98,7 @@ import { GovernVariantAxesActionApi } from './shared/apis/govern-variant-axes-ac
 import { GovernVariantAxesRecoveryApi } from './shared/apis/govern-variant-axes-recovery.ts';
 import { GtinCurrentApi } from './shared/apis/gtin-current.ts';
 import { GtinHistoryApi } from './shared/apis/gtin-history.ts';
-import { GuestProductClassificationApi } from './shared/apis/guest-product-classification.ts';
+import { GuestProductClassificationApi } from '@app/catalog-selection-contracts/guest-product-classification';
 import { importSourceAssertionAction } from './src/actions/import-source-assertion.action.ts';
 import { ImportSourceAssertionRecoveryApi } from './shared/apis/import-source-assertion-recovery.ts';
 import { ListRecordedVariantsApi } from './shared/apis/list-recorded-variants.ts';

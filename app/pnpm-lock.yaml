@@ -1206,9 +1206,9 @@ importers:
       '@app/assortment-contracts':
         specifier: workspace:*
         version: link:../../packages/assortment-contracts
-      '@app/catalog':
+      '@app/catalog-selection-contracts':
         specifier: workspace:*
-        version: link:../catalog
+        version: link:../../packages/catalog-selection-contracts
       '@app/commerce-customer-context':
         specifier: workspace:*
         version: link:../commerce-customer-context

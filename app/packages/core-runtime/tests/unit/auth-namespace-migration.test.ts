@@ -1,6 +1,6 @@
 import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { NodeFileSystem } from '@effect/platform-node';
-import { Effect, FileSystem } from 'effect';
+import { Effect, FileSystem, Order } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { principalAuthBindings } from '../../src/db/schema.ts';
@@ -56,6 +56,33 @@ it('stores an opaque namespace key, generic lifecycle state, and invocation prov
 });
 
 it.layer(NodeFileSystem.layer)('Core namespace migration source', (suite) => {
+  suite.effect('keeps the verifier exact authentication index inventory aligned with the schema', () =>
+    Effect.gen(function* authenticationIndexInventoryTest() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const verifier = yield* fileSystem.readFileString(
+        new URL('../../scripts/verify-db-schema.mts', import.meta.url).pathname,
+      );
+      const inventory = /const EXPECTED_AUTH_INDEXES = \[(?<inventory>[\s\S]*?)\] as const;/u.exec(verifier)?.groups?.[
+        'inventory'
+      ];
+      if (inventory === undefined) {
+        expect.unreachable('Expected the exact authentication index inventory');
+      }
+      const verifiedNames = [...inventory.matchAll(/name: '(?<name>[^']+)'/gu)]
+        .map((match) => match.groups?.['name'] ?? '')
+        .toSorted(Order.String);
+      const schemaNames = getTableConfig(principalAuthBindings)
+        .indexes.map(({ config }) => {
+          if (config.name === undefined) {
+            expect.unreachable('Expected a named authentication binding index');
+          }
+          return config.name;
+        })
+        .toSorted(Order.String);
+      expect(verifiedNames).toEqual(schemaNames);
+    }),
+  );
+
   suite.effect('requires the namespace while initializing the empty database schema', () =>
     Effect.gen(function* migrationSourceTest() {
       const fileSystem = yield* FileSystem.FileSystem;
