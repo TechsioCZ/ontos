@@ -1,0 +1,413 @@
+import { readFileSync } from 'node:fs';
+import type {
+  AssortmentProductCurrentRequestSchema,
+  AssortmentProductCurrentResponseSchema,
+} from '@app/catalog-selection-contracts/assortment-product-current';
+import { currentMarketCatalogPredicateRef } from '@app/commerce-market-catalog/api/current-market-catalog';
+import type { CurrentMarketCatalogResponseSchema } from '@app/commerce-market-catalog/api/current-market-catalog';
+import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
+import type { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
+import { ConfigProvider, DateTime, Effect, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
+import { expect, it } from 'effect-rstest';
+
+import { CreateApplicabilityBindingPayloadSchema } from '../../shared/actions/policy-administration.ts';
+import { CatalogProductRefSchema } from '../../shared/domain/decision-contracts.ts';
+import {
+  proveProposedBindingScope,
+  proveProposedProductCurrent,
+} from '../../src/adapters/assortment-proposed-owner-currentness.ts';
+
+const tenantId = '10000000-0000-4000-8000-000000000001';
+const legalEntityId = '30000000-0000-4000-8000-000000000001';
+const otherId = '90000000-0000-4000-8000-000000000009';
+const compositionRevision = 'a'.repeat(64);
+const sourceAssertion = 'verified-original-assortment-person';
+const correlationId = 'assortment-currentness-http';
+const scope = trustVerifiedGatewayPrincipalContext(
+  {
+    ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      authBindingId: '80000000-0000-4000-8000-000000000001',
+      authContextRef: 'better-auth-session:assortment-person',
+      authMethod: 'session',
+      legalEntityId,
+      principalId: '20000000-0000-4000-8000-000000000001',
+      tenantId,
+    }),
+    correlationId,
+  },
+  compositionRevision,
+  { assertion: Redacted.make(sourceAssertion), audience: 'assortment' },
+);
+const origin = 'https://shell.example.test';
+const gatewayPath = '/shell-super-app-api/auth/delegated/gateway-context';
+const moduleKey = 'assortment-module-key';
+const configuration = ConfigProvider.layer(
+  ConfigProvider.fromUnknown({
+    ONTOS_GATEWAY_MODULE_API_KEY: moduleKey,
+    ONTOS_SHELL_GATEWAY_BASE_URL: `${origin}/shell-super-app-api`,
+  }),
+);
+const effectiveAt = '2026-10-01T10:15:30.007Z';
+const at = DateTime.makeUnsafe('2026-10-01T12:15:30.007+02:00');
+const earlier = '2026-10-01T10:15:30.006Z';
+const startsAt = '2026-09-01T00:00:00+00:00';
+
+interface OwnerRead {
+  readonly audience: string;
+  readonly legalEntityScope: 'tenant' | 'subject';
+  readonly moduleId: string;
+  readonly read: string;
+  readonly request: unknown;
+  readonly response: unknown;
+}
+
+const exercise = <E, R>(
+  reads: readonly OwnerRead[],
+  prove: (crypto: SecureRandom.SecureRandom['Service']) => Effect.Effect<boolean, E, R>,
+) =>
+  Effect.gen(function* exerciseOwnerReads() {
+    const requests: Request[] = [];
+    let sequence = 0;
+    const crypto = SecureRandom.make((size) => {
+      sequence += 1;
+      return new Uint8Array(size).fill(sequence);
+    });
+    const fakeFetch: typeof fetch = (input, init) => {
+      const request = new Request(input, init);
+      const index = requests.length;
+      requests.push(request);
+      const read = reads[Math.floor(index / 2)];
+      if (read === undefined) {
+        return Promise.resolve(new Response(null, { status: 500 }));
+      }
+      return Promise.resolve(
+        Response.json(
+          index % 2 === 0
+            ? {
+                apiBaseUrl: `/module-api/${read.moduleId}`,
+                compositionRevision,
+                expiresAt: 2_000_000_000,
+                token: `owner-token-${index}`,
+              }
+            : read.response,
+        ),
+      );
+    };
+    const result = yield* prove(crypto).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+      Effect.provide(configuration),
+    );
+
+    expect(requests).toHaveLength(reads.length * 2);
+    const exchangeIds = new Set<string>();
+    for (const [index, read] of reads.entries()) {
+      const issuer = yield* Effect.fromNullishOr(requests[2 * index]);
+      const owner = yield* Effect.fromNullishOr(requests[2 * index + 1]);
+      expect(issuer.url).toBe(`${origin}${gatewayPath}`);
+      expect(issuer.method).toBe('POST');
+      expect(issuer.headers.get('x-api-key')).toBe(moduleKey);
+      expect(issuer.headers.get('authorization')).toBeNull();
+      expect(issuer.headers.get('x-correlation-id')).toBe(correlationId);
+      const exchange: unknown = yield* Effect.promise(() => issuer.json());
+      expect(exchange).toEqual({
+        audience: read.audience,
+        compositionRevision,
+        exchangeId: expect.any(String),
+        legalEntityScope: read.legalEntityScope,
+        subject: { _tag: 'Assertion', sourceAssertion },
+      });
+      exchangeIds.add(Schema.decodeUnknownSync(GatewayDelegatedContextRequestSchema)(exchange).exchangeId);
+      expect(owner.url).toBe(`${origin}/module-api/${read.moduleId}/reads/${read.read}`);
+      expect(owner.method).toBe('POST');
+      expect(owner.headers.get('authorization')).toBe(`Bearer owner-token-${2 * index}`);
+      expect(owner.headers.get('x-api-key')).toBeNull();
+      expect(owner.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
+      expect(owner.headers.get('x-correlation-id')).toBe(correlationId);
+      expect(yield* Effect.promise(() => owner.json())).toEqual(read.request);
+    }
+    expect(exchangeIds.size).toBe(reads.length);
+    return result;
+  });
+
+const productRef = {
+  moduleId: 'commerce.catalog',
+  resourceId: '40000000-0000-4000-8000-000000000001',
+  resourceType: 'commerce.catalog.product',
+  tenantId,
+} as const;
+const parseProductRef = Schema.decodeUnknownSync(CatalogProductRefSchema);
+const product = parseProductRef(productRef);
+const observation = { effectiveAt, lifecycle: 'ACTIVE', productRef, productRevision: 7 } as const;
+const productRead = (
+  request: typeof AssortmentProductCurrentRequestSchema.Encoded,
+  response: typeof AssortmentProductCurrentResponseSchema.Encoded,
+): OwnerRead => ({
+  audience: 'catalog',
+  legalEntityScope: 'tenant',
+  moduleId: 'commerce.catalog',
+  read: 'assortment-product-current',
+  request,
+  response,
+});
+const observeRequest = { effectiveAt, operation: 'OBSERVE', productRef } as const;
+const observe = productRead(observeRequest, { observation, operation: 'OBSERVE', status: 'CURRENT' });
+const verify = (response: typeof AssortmentProductCurrentResponseSchema.Encoded) =>
+  productRead({ effectiveAt, observation, operation: 'VERIFY_CURRENT' }, response);
+const verified = { observation, operation: 'VERIFY_CURRENT', status: 'CURRENT' } as const;
+const proveProduct = (crypto: SecureRandom.SecureRandom['Service']) =>
+  proveProposedProductCurrent({ at, crypto, product, scope });
+
+it.effect('observes and verifies the same ACTIVE Product revision at the same instant', () =>
+  exercise([observe, verify(verified)], proveProduct).pipe(Effect.map((result) => expect(result).toBe(true))),
+);
+
+it.effect('declines cross-tenant proposals without delegation', () =>
+  exercise([], (crypto) =>
+    proveProposedProductCurrent({ at, crypto, product: parseProductRef({ ...productRef, tenantId: otherId }), scope }),
+  ).pipe(Effect.map((result) => expect(result).toBe(false))),
+);
+
+it.effect('declines mismatched Product observations without asking for verification', () =>
+  Effect.gen(function* denyBadObservations() {
+    for (const mismatch of [
+      { ...observation, effectiveAt: earlier },
+      { ...observation, productRef: { ...productRef, resourceId: otherId } },
+      { ...observation, productRef: { ...productRef, tenantId: otherId } },
+    ]) {
+      const result = yield* exercise(
+        [productRead(observeRequest, { observation: mismatch, operation: 'OBSERVE', status: 'CURRENT' })],
+        proveProduct,
+      );
+      expect(result).toBe(false);
+    }
+  }),
+);
+
+it.effect('declines stale and mismatched Product verification responses', () =>
+  Effect.gen(function* denyBadVerification() {
+    for (const response of [
+      { operation: 'VERIFY_CURRENT', status: 'STALE' },
+      { ...verified, observation: { ...observation, productRevision: 8 } },
+      { ...verified, observation: { ...observation, effectiveAt: earlier } },
+      { ...verified, observation: { ...observation, productRef: { ...productRef, resourceId: otherId } } },
+      { ...verified, observation: { ...observation, productRef: { ...productRef, tenantId: otherId } } },
+    ] as const) {
+      const result = yield* exercise([observe, verify(response)], proveProduct);
+      expect(result).toBe(false);
+    }
+  }),
+);
+
+const marketRef = {
+  moduleId: 'commerce.market-catalog',
+  resourceId: 'market-cz',
+  resourceType: 'commerce.market-catalog.market',
+  tenantId,
+} as const;
+const sellingLegalEntityRef = {
+  moduleId: 'core.identity',
+  resourceId: legalEntityId,
+  resourceType: 'core.identity.legal-entity',
+  tenantId,
+} as const;
+const storefrontAppId = 'shop-cz';
+const binding = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+  audience: { kind: 'SHARED' },
+  commercialScope: {
+    channelRef: { moduleId: 'commerce.channel', resourceId: 'B2C', resourceType: 'commerce.channel.channel', tenantId },
+    commerceMarketRef: marketRef,
+    sellingLegalEntityRef,
+    storefrontRef: {
+      moduleId: 'commerce.storefront-registry',
+      resourceId: storefrontAppId,
+      resourceType: 'commerce.storefront-registry.storefront-application',
+      tenantId,
+    },
+  },
+  effectiveFrom: effectiveAt,
+  provenanceRef: 'source',
+  reason: 'publish',
+  ruleRevisionRef: {
+    ownerModuleId: 'commerce.assortment',
+    revision: '1',
+    sourceRef: {
+      moduleId: 'commerce.assortment',
+      resourceId: 'rule-revision-1',
+      resourceType: 'commerce.assortment.rule-revision',
+      tenantId,
+    },
+  },
+});
+const definition = {
+  channels: ['B2C'],
+  definitionRevisionRef: {
+    ...marketRef,
+    resourceId: 'definition-1',
+    resourceType: 'commerce.market-catalog.market-definition-revision',
+  },
+  effectivePeriod: { startsAt },
+  jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+  lifecycle: 'ACTIVE',
+  marketCode: 'CZ',
+  marketRef,
+  purpose: 'Retail',
+  revision: 1,
+  sellingLegalEntityRef,
+  supportedLocales: ['cs-CZ'],
+} as const;
+const association = {
+  associationRef: {
+    ...marketRef,
+    resourceId: 'association-1',
+    resourceType: 'commerce.market-catalog.storefront-association',
+  },
+  channel: 'B2C',
+  effectivePeriod: { startsAt },
+  marketDefinitionRevisionRef: definition.definitionRevisionRef,
+  marketRef,
+  provenance: { kind: 'CONFIGURATION_ACTION', reference: 'publish' },
+  revision: 1,
+  sellingLegalEntityRef,
+  storefrontRef: { appId: storefrontAppId, tenantId },
+} as const;
+// Wire fixture for the SQL read, independent of the public predicate helper.
+const predicateRef =
+  'commerce.market-catalog.current:v1:10000000-0000-4000-8000-000000000001:30000000-0000-4000-8000-000000000001:2026-10-01T10:15:30.007Z';
+const observedAt = '2026-10-01T10:15:30.008+00:00';
+const market = {
+  associations: [association],
+  completenessEvidence: {
+    observedAt,
+    ownerRevision: 'commerce.market-catalog.current:v1:generation:3',
+    scope: { kind: 'EXACT_PREDICATE', predicateRef },
+  },
+  markets: [definition],
+  observedAt,
+} as const satisfies typeof CurrentMarketCatalogResponseSchema.Encoded;
+
+it('matches the millisecond UTC predicate emitted by read_current_market_catalog', () => {
+  const migration = readFileSync(
+    new URL(
+      '../../../commerce-market-catalog/drizzle/20261019161755_market-pricing-effective-revision/migration.sql',
+      import.meta.url,
+    ),
+    'utf-8',
+  );
+  const marketReadSql = migration
+    .split('function commerce_market_catalog.read_current_market_catalog(')[1]
+    ?.split('$$;')[0];
+  expect(marketReadSql).toContain(
+    `'predicateRef', 'commerce.market-catalog.current:v1:' || p_tenant_id || ':' || p_legal_entity_id || ':' ||\n          to_char(v_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+  );
+  expect(currentMarketCatalogPredicateRef({ at, legalEntityId, tenantId })).toBe(predicateRef);
+});
+
+const marketRead = (response: typeof CurrentMarketCatalogResponseSchema.Encoded): OwnerRead => ({
+  audience: 'commerce-market-catalog',
+  legalEntityScope: 'subject',
+  moduleId: 'commerce.market-catalog',
+  read: 'current-market-catalog',
+  request: { at: effectiveAt },
+  response,
+});
+const registryRequest = { effectiveAt, requestedChannel: 'B2C', storefrontAppId, tenantId } as const;
+const registryCurrent = {
+  ...registryRequest,
+  allowedChannels: ['B2C'],
+  effectiveInterval: { effectiveFrom: '2026-09-01T00:00:00.000Z' },
+  lifecycle: 'ACTIVE',
+  observedAt: earlier,
+  outcome: 'CURRENT',
+  ownerRevision: 'storefront-application:shop-cz:r3:g7',
+} as const;
+const registryRead = (response: typeof CurrentStorefrontApplicationResponseSchema.Encoded): OwnerRead => ({
+  audience: 'storefront-registry',
+  legalEntityScope: 'subject',
+  moduleId: 'commerce.storefront-registry',
+  read: 'current-storefront-application',
+  request: registryRequest,
+  response,
+});
+const proveBinding = (crypto: SecureRandom.SecureRandom['Service']) =>
+  proveProposedBindingScope({ at, binding, crypto, scope });
+
+it.effect('requires an exact Current Market and B2C association plus Registry Current', () =>
+  exercise([marketRead(market), registryRead(registryCurrent)], proveBinding).pipe(
+    Effect.map((result) => expect(result).toBe(true)),
+  ),
+);
+
+it.effect('does not ask Registry to resolve a mismatched Market snapshot', () =>
+  Effect.gen(function* denyMarketSnapshots() {
+    const mismatches = {
+      associationEnd: {
+        ...market,
+        associations: [{ ...association, effectivePeriod: { endsAt: effectiveAt, startsAt } }],
+      },
+      associationSeller: {
+        ...market,
+        associations: [{ ...association, sellingLegalEntityRef: { ...sellingLegalEntityRef, resourceId: otherId } }],
+      },
+      broader: {
+        ...market,
+        completenessEvidence: {
+          ...market.completenessEvidence,
+          scope: { declaredScopeRef: 'owner-scope', kind: 'SAFELY_BROADER_SCOPE', predicateRef },
+        },
+      },
+      channel: { ...market, associations: [{ ...association, channel: 'B2B' }] },
+      completenessTime: {
+        ...market,
+        completenessEvidence: { ...market.completenessEvidence, observedAt: effectiveAt },
+      },
+      definitionRevision: {
+        ...market,
+        associations: [
+          {
+            ...association,
+            marketDefinitionRevisionRef: { ...definition.definitionRevisionRef, resourceId: 'definition-2' },
+          },
+        ],
+      },
+      marketRef: { ...market, markets: [{ ...definition, marketRef: { ...marketRef, resourceId: 'another-market' } }] },
+      observationTime: {
+        ...market,
+        completenessEvidence: { ...market.completenessEvidence, observedAt: earlier },
+        observedAt: earlier,
+      },
+      predicate: {
+        ...market,
+        completenessEvidence: {
+          ...market.completenessEvidence,
+          scope: { kind: 'EXACT_PREDICATE', predicateRef: `${predicateRef}-other` },
+        },
+      },
+      seller: {
+        ...market,
+        markets: [{ ...definition, sellingLegalEntityRef: { ...sellingLegalEntityRef, resourceId: otherId } }],
+      },
+      store: { ...market, associations: [{ ...association, storefrontRef: { appId: 'other-shop', tenantId } }] },
+    } as const satisfies Record<string, typeof CurrentMarketCatalogResponseSchema.Encoded>;
+    for (const [mismatch, snapshot] of Object.entries(mismatches)) {
+      const result = yield* exercise([marketRead(snapshot)], proveBinding);
+      expect(result, mismatch).toBe(false);
+    }
+  }),
+);
+
+it.effect('declines non-Current or mismatched Registry application evidence', () =>
+  Effect.gen(function* denyRegistryResponses() {
+    for (const response of [
+      { ...registryRequest, lifecycle: 'SUSPENDED', outcome: 'NOT_CURRENT', ownerRevision: 'r3', reason: 'Suspended' },
+      { ...registryCurrent, storefrontAppId: 'other-shop' },
+      { ...registryCurrent, allowedChannels: ['B2B'], requestedChannel: 'B2B' },
+      { ...registryCurrent, effectiveAt: earlier },
+    ] as const) {
+      const result = yield* exercise([marketRead(market), registryRead(response)], proveBinding);
+      expect(result).toBe(false);
+    }
+  }),
+);
