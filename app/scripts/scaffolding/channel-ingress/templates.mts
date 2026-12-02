@@ -43,11 +43,13 @@ import { ${apiRoot} } from '../shared/api.ts';
 /**
  * The framework buffers and parses a JSON body of any size before routing or authentication. Only a change of a
  * published channel path with a declared length under this bound keeps its body; every other body is dropped unread
- * before the BFF handler sees the request. A route's own configured limit applies after authentication.
+ * before the BFF handler sees the request; a body of no declared length is declared over this bound, so the route
+ * refuses it as too large. A route's own configured limit, which may not exceed this bound, applies after authentication.
  */
-const MAX_CHANGE_BODY_BYTES = 65_536;
+export const MAX_CHANGE_BODY_BYTES = 65_536;
 
 const CONTENT_LENGTH = 'content-length';
+const TRANSFER_ENCODING = 'transfer-encoding';
 const isDeclaredLength = Schema.is(Schema.String.check(Schema.isPattern(/^\\d{1,15}$/u)));
 
 /** Every change the mounted composition publishes, at its full path; a \`:name\` selector takes one segment. */
@@ -67,7 +69,7 @@ const isBoundedChange = (request: Request): boolean => {
   return (
     publishedChanges.some((change) => change.method === request.method && change.pathname.test(pathname)) &&
     mediaType === 'application/json' &&
-    request.headers.get('transfer-encoding') === null &&
+    request.headers.get(TRANSFER_ENCODING) === null &&
     isDeclaredLength(declared) &&
     Number(declared) <= MAX_CHANGE_BODY_BYTES
   );
@@ -79,12 +81,15 @@ export const withoutRequestBody = (request: Request): Request => {
   }
   const headers = new Headers(request.headers);
   const declared = headers.get(CONTENT_LENGTH);
-  // An oversize length stays declared, so route admission answers it as too large.
-  if (!isDeclaredLength(declared) || Number(declared) <= MAX_CHANGE_BODY_BYTES) {
+  if (headers.get(TRANSFER_ENCODING) !== null) {
+    // A body of no declared length cannot be bounded unread, so it is declared over the ceiling and the route refuses it.
+    headers.set(CONTENT_LENGTH, String(MAX_CHANGE_BODY_BYTES + 1));
+  } else if (!isDeclaredLength(declared) || Number(declared) <= MAX_CHANGE_BODY_BYTES) {
+    // An oversize length stays declared, so route admission answers it as too large.
     headers.delete(CONTENT_LENGTH);
   }
   headers.delete('content-type');
-  headers.delete('transfer-encoding');
+  headers.delete(TRANSFER_ENCODING);
   // \`request.body\` is never touched: on Node, reading the property already starts the upload.
   return new Request(request.url, { headers, method: request.method, signal: request.signal });
 };

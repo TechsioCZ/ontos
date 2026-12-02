@@ -23,7 +23,12 @@ import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
 import { ChannelClientSlotsLive } from '../../api/ingress/channel-concurrency.ts';
 import { publicRead, storefrontChannelBoundaryLive } from '../../api/ingress/channel-gateway.ts';
-import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
+import {
+  CHANGE_BODY_CEILING_BYTES,
+  channelRouteOwnerAttempts,
+  channelRoutes,
+} from '../../api/ingress/channel-routes.ts';
+import type { ChannelRouteKey } from '../../api/ingress/channel-routes.ts';
 import { finishByOf } from '../../api/ingress/visible-product.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
@@ -62,20 +67,29 @@ const entrypoint = (group: string, access: 'read' | 'write' = 'read') =>
     role: 'api',
   });
 
+const limitOf = (routeKey: ChannelRouteKey, millis: number) => ({
+  deadlineMillis: millis,
+  maxBodyBytes,
+  maxOwnerAttempts: Math.max(maxOwnerAttempts, channelRouteOwnerAttempts(routeKey)),
+});
+
 const routeLimitEntries = (millis: number) =>
-  Struct.keys(channelRoutes).map((routeKey) => [
-    routeKey,
-    {
-      deadlineMillis: millis,
-      maxBodyBytes,
-      maxOwnerAttempts: Math.max(maxOwnerAttempts, channelRouteOwnerAttempts(routeKey)),
-    },
-  ]);
+  Struct.keys(channelRoutes).map((routeKey) => [routeKey, limitOf(routeKey, millis)] as const);
 
 const routeLimitsOf = (millis: number) => JSON.stringify(Object.fromEntries(routeLimitEntries(millis)));
 
 const routeLimitsWithout = (routeKey: string) =>
   JSON.stringify(Object.fromEntries(routeLimitEntries(deadlineMillis).filter(([key]) => key !== routeKey)));
+
+const routeLimitsWithBodyLimit = (routeKey: string, bytes: number) =>
+  JSON.stringify(
+    Object.fromEntries(
+      routeLimitEntries(deadlineMillis).map(([key, limit]) => [
+        key,
+        key === routeKey ? { ...limit, maxBodyBytes: bytes } : limit,
+      ]),
+    ),
+  );
 
 const routeLimitsWithUnusable = (routeKey: string) =>
   JSON.stringify(
@@ -792,6 +806,22 @@ describe('Commerce Storefront edge configuration', () => {
       ),
       Effect.map((finishBy) => expect(finishBy).toBe(1000 + (deadlineMillis * 3) / 4)),
     ),
+  );
+
+  it.effect('refuses a route whose body limit is above what the server keeps of a body', () =>
+    Effect.gen(function* oversizeLimit() {
+      const edge = yield* makeEdge({
+        environment: {
+          ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsWithBodyLimit('me.read', CHANGE_BODY_CEILING_BYTES + 1),
+        },
+      });
+      expect((yield* edge.get(shopA, { group: 'me' })).text).toContain('STOREFRONT_CONFIGURATION_UNAVAILABLE');
+      const atCeiling = yield* makeEdge({
+        environment: { ONTOS_STOREFRONT_ROUTE_LIMITS: routeLimitsWithBodyLimit('me.read', CHANGE_BODY_CEILING_BYTES) },
+      });
+      // Past the limits, as no customer session was sent.
+      expect((yield* atCeiling.get(shopA, { group: 'me' })).text).toContain('CUSTOMER_SESSION_REQUIRED');
+    }),
   );
 
   it.effect('refuses a route whose limits cannot cover its owner calls without touching the others', () =>

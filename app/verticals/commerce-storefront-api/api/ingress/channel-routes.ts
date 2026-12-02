@@ -205,12 +205,22 @@ export const channelRouteOwnerAttempts = (routeKey: ChannelRouteKey): number => 
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 
 /**
+ * The most bytes of a change body the server keeps for the route to read, ahead of any authentication. A route's
+ * configured body limit may not exceed it, so the limit alone decides what the route accepts. `server/modern.server.ts`
+ * states the same number.
+ */
+export const CHANGE_BODY_CEILING_BYTES = 65_536;
+
+/**
  * The deadline, body size and owner attempt budget of one route. They come from required deployment
  * configuration set from measurement: there is no default and no unlimited value.
  */
 const ChannelRouteLimitSchema = Schema.Struct({
   deadlineMillis: positive,
-  maxBodyBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  maxBodyBytes: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(0),
+    Schema.isLessThanOrEqualTo(CHANGE_BODY_CEILING_BYTES),
+  ),
   maxOwnerAttempts: positive,
 });
 

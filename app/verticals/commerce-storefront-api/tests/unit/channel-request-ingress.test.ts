@@ -2,7 +2,12 @@
 import { storefrontRouteInventory } from '@app/commerce-storefront-api-contracts/route-inventory';
 import { expect, it } from 'effect-rstest';
 
-import serverConfig, { requestBodyGuard, withoutRequestBody } from '../../server/modern.server.ts';
+import { CHANGE_BODY_CEILING_BYTES } from '../../api/ingress/channel-routes.ts';
+import serverConfig, {
+  MAX_CHANGE_BODY_BYTES,
+  requestBodyGuard,
+  withoutRequestBody,
+} from '../../server/modern.server.ts';
 
 /*
  * The framework buffers and parses a JSON body of any size before routing or authentication. Only a change of a channel
@@ -90,9 +95,10 @@ it('drops every other request body unread and keeps the rest of the request', ()
   }
   expectDropped(endlessRequest(change, 'POST', { 'content-type': 'text/plain' }));
   expectDropped(endlessRequest(change, 'POST', { 'content-length': 'many' }));
-  expectDropped(endlessRequest(change, 'POST', { 'transfer-encoding': 'chunked' }));
   // An oversize declaration stays, so the route answers it as too large instead of an invalid request.
   expectDropped(endlessRequest(change, 'POST', { 'content-length': '65537' }), '65537');
+  // A body of no declared length cannot be bounded unread: it is declared over the ceiling, so the route refuses it.
+  expectDropped(endlessRequest(change, 'POST', { 'transfer-encoding': 'chunked' }), '65537');
 });
 
 it('runs the body guard before every route of the server', () => {
@@ -102,4 +108,8 @@ it('runs the body guard before every route of the server', () => {
   const context = { req: { raw: endlessRequest(`${prefix}/_data/batch`, 'POST').request } };
   expect(handler(context, () => 'next')).toBe('next');
   expect(context.req.raw.body).toBeNull();
+});
+
+it('guards exactly the ceiling that the configured route limits may not exceed', () => {
+  expect(MAX_CHANGE_BODY_BYTES).toBe(CHANGE_BODY_CEILING_BYTES);
 });
