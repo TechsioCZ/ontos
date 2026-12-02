@@ -111,6 +111,7 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(partyRegistryCommandRecoveryApi)
   .addHttpApi(organizationEngagementMutationApi)
   .addHttpApi(personEngagementMutationApi)
+  .annotate(HttpApi.HeadersParseOptions, { onExcessProperty: 'ignore' })
   // <generated-governed-http-api-additions>
   .addHttpApi(AresLookupApi)
   .addHttpApi(CounterpartiesSearchApi)
