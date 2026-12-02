@@ -1012,7 +1012,8 @@ for (const provider of s3Providers) {
               key,
             });
             // Create-only: the provider refuses to replace it, the read-back proves the difference, the asset closes.
-            expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(422);
+            const response = yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' });
+            expect(response.status, response.text).toBe(422);
             expect(yield* statusOfRow(harness, world.tenantId, mediaAssetId)).toBe('failed');
             // A failed asset is final: the very same bytes are refused, never made usable.
             expect((yield* putBytes(address, mediaAssetId, { body: content, persona: 'human' })).status).toBe(422);
