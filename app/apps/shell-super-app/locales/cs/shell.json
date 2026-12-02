@@ -13,10 +13,8 @@
         "agents": "Agenti"
       },
       "common": {
-        "after": "Po",
         "afterState": "Po změně",
         "back": "Zpět",
-        "before": "Před",
         "beforeState": "Před změnou",
         "cancel": "Zrušit",
         "close": "Zavřít",

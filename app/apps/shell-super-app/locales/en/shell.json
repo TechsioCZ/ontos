@@ -13,10 +13,8 @@
         "agents": "Agents"
       },
       "common": {
-        "after": "After",
         "afterState": "After the change",
         "back": "Back",
-        "before": "Before",
         "beforeState": "Before the change",
         "cancel": "Cancel",
         "close": "Close",

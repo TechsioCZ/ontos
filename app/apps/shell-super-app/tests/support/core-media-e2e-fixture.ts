@@ -80,6 +80,7 @@ import {
 import { bindLiveAccessGate } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
 import type { OperationalScope } from '../../../../packages/core-runtime/src/operations/context.ts';
 import type { makeReadRuntime, ReadRuntimeService } from '../../../../packages/core-runtime/src/reads/runtime.ts';
+import { mediaRestoreHoldReleasedLayer } from '../../../../packages/core-runtime/src/testing/media-restore-hold.ts';
 import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
 import { openModuleEntrypointGateway } from '../../../../packages/core-runtime/tests/support/open-module-entrypoint-gateway.ts';
 import { openModuleStateGate } from '../../../../packages/core-runtime/tests/support/open-module-state-gate.ts';
@@ -946,5 +947,5 @@ export const withMediaE2eWorld = <Value, Failure>(
         tenantId,
         withStorage: (effect) => Effect.provideService(effect, ObjectStorage, storage.shellFacingStorage),
       });
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, mediaRestoreHoldReleasedLayer))),
   );

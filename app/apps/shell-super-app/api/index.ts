@@ -3174,6 +3174,12 @@ const coreMediaDigestStepTimeoutLive = makeCoreMediaDigestStepTimeoutLive();
  */
 const coreMediaRestoreHoldLive = mediaRestoreHoldLayer();
 
+/** The metadata Read and the rename Action are withheld for a held tenant like the byte routes (#1792). */
+const coreReadAssetMetadataHeldGroupLive = coreReadAssetMetadataGroupLive.pipe(Layer.provide(coreMediaRestoreHoldLive));
+const coreActionRenameDisplayFilenameHeldGroupLive = coreActionRenameDisplayFilenameGroupLive.pipe(
+  Layer.provide(coreMediaRestoreHoldLive),
+);
+
 /**
  * The object store of Core Media. A host without a valid S3 configuration still boots: a reservation is refused with
  * no row, and every download ends as a retryable 503, because the unconfigured port matches no asset and reaches no
@@ -3754,7 +3760,7 @@ export const makeShellAuthenticationApiRuntime = (
     coreReadLegalEntityDetailGroupLive,
 
     // @ontos-core-read asset-metadata
-    coreReadAssetMetadataGroupLive.pipe(Layer.provide(coreMediaRestoreHoldLive)),
+    coreReadAssetMetadataHeldGroupLive,
 
     // @ontos-core-read tenant-theme
     coreReadTenantThemeGroupLive,
@@ -3763,7 +3769,7 @@ export const makeShellAuthenticationApiRuntime = (
     // @ontos-codesmith-core-action-server-layers:start
 
     // @ontos-core-action rename-display-filename
-    coreActionRenameDisplayFilenameGroupLive.pipe(Layer.provide(coreMediaRestoreHoldLive)),
+    coreActionRenameDisplayFilenameHeldGroupLive,
 
     // @ontos-core-action confirm-asset
     coreActionConfirmAssetHandlersLive,

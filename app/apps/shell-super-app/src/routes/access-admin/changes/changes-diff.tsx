@@ -107,8 +107,8 @@ export const ChangeDeclaration = ({ declaration }: { readonly declaration: Chang
       <Table.Header>
         <Table.Row>
           <Table.ColumnHeader scope="col">{t('shell.accessAdmin.changes.declaration.property')}</Table.ColumnHeader>
-          <Table.ColumnHeader scope="col">{t('shell.accessAdmin.common.before')}</Table.ColumnHeader>
-          <Table.ColumnHeader scope="col">{t('shell.accessAdmin.common.after')}</Table.ColumnHeader>
+          <Table.ColumnHeader scope="col">{t('shell.accessAdmin.common.beforeState')}</Table.ColumnHeader>
+          <Table.ColumnHeader scope="col">{t('shell.accessAdmin.common.afterState')}</Table.ColumnHeader>
         </Table.Row>
       </Table.Header>
       <Table.Body>
