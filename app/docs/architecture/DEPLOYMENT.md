@@ -876,7 +876,7 @@ Every deploy and smoke record includes:
 
 Automatically collect failed-service logs. Alert if the administrative migrator remains running after the migration phase.
 
-Never log credentials, signing material, cookies, raw assertions, complete tenant/composition payloads, or unbounded schema diagnostics. Unexpected defects keep their internal Effect cause at the owning server boundary with correlation context, reduced as [Errors](./ERRORS.md) states where the process serves storefront requests; public errors remain typed and sanitized.
+Never log credentials, signing material, cookies, raw assertions, complete tenant/composition payloads, or unbounded schema diagnostics. Unexpected defects keep full internal Effect causes at the owning server boundary with correlation context, except in a process on a storefront request path, which logs the reduced cause [Errors](./ERRORS.md) states; public errors remain typed and sanitized.
 
 ## Rollback
 

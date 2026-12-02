@@ -29,7 +29,6 @@ import {
   OperationalScopeResolverLive as GovernedOperationalScopeResolverLive,
   TenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
-import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { ActiveApplicationCompositionConfigLive as GovernedApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive as GovernedApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
@@ -205,7 +204,7 @@ const commerceCartReadinessLayer = HttpApiBuilder.group(commerceCartApi, 'founda
 
 /** The native assembly installs handlers; the owner composes actual logging and span services here. */
 const runtimeObservabilityLive = GovernedReadLayer.mergeAll(
-  Logger.layer(redactingRuntimeLoggers),
+  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
   GovernedReadLayer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   GovernedReadLayer.succeed(References.MinimumLogLevel, 'Info'),
 );

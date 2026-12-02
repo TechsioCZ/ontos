@@ -494,8 +494,8 @@ against the branch's throwaway PostgreSQL and SpiceDB, logs not committed.
 - **Edge diagnostics.** The defect and client-limit logs carried no trace identifier although the
   reference said so; they do now. Unit.
 - **Leak found and fixed.** Drizzle's query error states every bound value in its message, so a logged
-  cause printed them, also when wrapped, in Core, owners and Shell. The message now keeps the statement
-  only. Unit through the real Action runtime and Action HTTP seam; a one-off statement against the
+  cause printed them, also when wrapped. In a process on a storefront request path (the redacting loggers)
+  the message now keeps the statement only; other processes are unchanged. Unit through the real Action runtime and Action HTTP seam; a one-off statement against the
   database, not committed, printed no bound value.
 - **Owner Read records.** A served, refused or unavailable owner Read left nothing under its correlation
   id. Core's governed-read HTTP seam now logs one record per Read, in every vertical. Composed: Storefront

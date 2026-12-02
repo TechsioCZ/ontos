@@ -22,7 +22,6 @@ import {
   OperationalScopeResolverLive as GovernedOperationalScopeResolverLive,
   TenantIntentLoaderLive as GovernedTenantIntentLoaderLive,
 } from '@app/core-runtime/actions/runtime-wiring';
-import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { ActiveApplicationCompositionConfigLive as GovernedApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSourceLive as GovernedApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
@@ -199,7 +198,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
 );
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer(redactingRuntimeLoggers),
+  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );
