@@ -2,7 +2,7 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import type { OperationalScope } from '@app/core-runtime';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { ConfigProvider, DateTime, Duration, Effect, Layer, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { Base64 } from 'effect/encoding';
 import { describe, expect, it } from 'effect-rstest';
@@ -174,6 +174,74 @@ describe('storefront purchasing context (ADR-0035)', () => {
       expect(resolved.pipe(Option.map(({ request: rebuilt }) => rebuilt.subject))).toEqual(
         Option.some(request.subject),
       );
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect('names an anonymous display context as display-only, never as a Guest session or owner proof', () =>
+    Effect.gen(function* namesWhatItIs() {
+      const { contextRef, facts, request } = yield* issue('GUEST');
+      const issued = issuedPurchasingContext(facts, contextRef, tenantId);
+      const refs = JSON.stringify(issued).match(/"ccc:[^"]*"/gu) ?? [];
+      expect(refs.length).toBeGreaterThan(0);
+      for (const ref of refs.filter((candidate) => candidate !== `"${contextRef}"`)) {
+        expect(ref).toContain('ccc:display-only:');
+      }
+      expect(JSON.stringify(issued)).not.toMatch(/ccc:storefront:(?:session|evidence)/u);
+      const verified = yield* verify(rights(), scope(), request);
+      expect(JSON.stringify(verified)).not.toMatch(/ccc:storefront:(?:session|evidence)/u);
+      expect(verified).toMatchObject({
+        evidence: {
+          subjectAuthority: {
+            guestEvidenceAuthorityRef: expect.stringContaining('self-issued-no-owner-authority'),
+            guestSessionAuthorityRef: expect.stringContaining('self-issued-no-owner-authority'),
+            kind: 'GUEST',
+          },
+          verificationRef: expect.stringContaining('ccc:display-only:'),
+        },
+        outcome: 'PURCHASE_CONTEXT_VERIFIED',
+      });
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect('refuses a context presented for another Market, channel, company or Tenant, and accepts a fresh one', () =>
+    Effect.gen(function* refusesForeignScope() {
+      const { request } = yield* issue('GUEST');
+      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+      const presented = (change: Partial<typeof request.purchasingContext>) => ({
+        ...request,
+        purchasingContext: { ...request.purchasingContext, ...change },
+      });
+      for (const foreign of [
+        presented({ marketId: profileId }),
+        presented({ channelId: 'B2B' }),
+        presented({ sellingLegalEntityId: tenantId }),
+        Schema.decodeUnknownSync(PricingPurchaseContextVerificationRequestSchema)({
+          ...request,
+          tenantId: legalEntityId,
+        }),
+      ]) {
+        expect((yield* verify(rights(), scope(), foreign)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+      }
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect('refuses a tampered or expired context', () =>
+    Effect.gen(function* refusesTamperedAndExpired() {
+      const { contextRef, request } = yield* issue('GUEST');
+      for (const tampered of [
+        contextRef.replace('.CZK.', '.EUR.'),
+        contextRef.replace(marketId, profileId),
+        contextRef.replace(':GUEST.', ':RETAIL.'),
+      ]) {
+        expect(tampered).not.toBe(contextRef);
+        const presented = { ...request, purchasingContext: { ...request.purchasingContext, contextRef: tampered } };
+        expect((yield* verify(rights(), scope(), presented)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+      }
+      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+      yield* TestClock.adjust(Duration.minutes(5));
+      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+      const fresh = yield* issue('GUEST');
+      expect((yield* verify(rights(), scope(), fresh.request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
     }).pipe(Effect.provide(configured)),
   );
 
