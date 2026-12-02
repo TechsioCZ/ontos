@@ -11,6 +11,7 @@ import {
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogSelectionInjectedOwnerEvidenceSchema } from '../../shared/domain/catalog-selection-owner-contract.ts';
+import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
 import {
   assembleCatalogSelectionEvidence,
   catalogSelectionEvidenceFromCurrentReader,
@@ -544,6 +545,42 @@ describe('Catalog Selection evidence assembly service', () => {
       expect(result.evidence).toMatchObject({ kind: 'UNAVAILABLE' });
       expect(result.validity).toBeUndefined();
     }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect(
+    'answers every request of one call UNAVAILABLE when their rows cannot be loaded, unlike reading one at a time',
+    () =>
+      Effect.gen(function* oneFailingLoad() {
+        const other = decodeSelection({
+          productRef,
+          variantRef: ref('commerce.catalog.variant', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+        });
+        const requests = [selection, other].map((chosen) => ({
+          purpose: 'PURCHASE_ACCEPTANCE' as const,
+          selection: chosen,
+        }));
+        // One load serves every request of the call, so its failure leaves none of them assessed.
+        // @ts-expect-error The mock implements only the failing owner read chain.
+        const loaded = yield* catalogSelectionEvidenceForScope(unavailableOwnerTransaction, scope).assessMany(requests);
+        expect(loaded.map(({ evidence }) => evidence)).toMatchObject([
+          { kind: 'UNAVAILABLE' },
+          { kind: 'UNAVAILABLE' },
+        ]);
+        // Read one request at a time, only the request whose read fails is unavailable.
+        const facts = observedFacts({ basis: purchaseBasis });
+        const oneAtATime = yield* catalogSelectionEvidenceFromCurrentReader({
+          read: ({ selection: asked }) =>
+            asked.variantRef.resourceId === other.variantRef.resourceId
+              ? Effect.fail(
+                  new CatalogPersistenceUnavailable({ code: 'catalog_persistence_unavailable', reason: 'unreadable' }),
+                )
+              : Effect.succeed(facts),
+        }).assessMany(requests);
+        expect(oneAtATime.map(({ evidence }) => ('kind' in evidence ? evidence.kind : evidence.status))).toStrictEqual([
+          'VALID',
+          'UNAVAILABLE',
+        ]);
+      }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 
   it.effect('fails a foreign Tenant selection closed before any read or write', () =>
