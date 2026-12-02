@@ -36,7 +36,16 @@ The examples are fictional and are not evidence that a route works in a deployme
 The path carries the major version (`/storefront/v1`). The route inventory has `version` and the
 error catalogue `STOREFRONT_ERROR_CATALOGUE_VERSION`. A change to a published route changes its
 inventory entry in the same change. A change must not break the meaning a client already relies on;
-an incompatible change needs a new path version, decided on its own (#1413). Catalogue entries marked
+an incompatible change needs a new path version, decided on its own (#1413).
+
+The released request and response fields of every route are committed as a
+[baseline](../../packages/commerce-storefront-api-contracts/baseline/storefront-v1.json). The
+`contract-baseline` unit test of the edge fails when a field is removed, renamed, retyped, made required in a
+request or made optional in a response, and when a request enumeration loses a value or a response enumeration
+gains one. Adding an optional request field or any response field passes. A deliberate change is a reviewed
+step: decide that it is compatible or needs a new path version, regenerate the baseline with
+`UPDATE_STOREFRONT_CONTRACT=true pnpm exec rstest --project unit tests/unit/contract-baseline.test.ts` in
+`verticals/commerce-storefront-api`, and review the diff of the baseline file with the change. Catalogue entries marked
 `proposed` still await product-owner approval of their wording. There is no Medusa-compatible route
 or format (#1415).
 
