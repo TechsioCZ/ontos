@@ -430,9 +430,11 @@ except the parts listed under Open points.
       admitted composition revisions in one SDK cohort. The proof checks shared dependency identity
       within each runtime and rejects wrong dependency cohorts and artifact digests before
       execution. It keeps a durable retry pinned to its original build while the other serves new
-      work, then proves that retirement prevents further execution. The same proof must pass on the
-      hosted adapter. A hand-written container or HTTPS routing alone is insufficient. Zerops
-      delivery can proceed first.
+      work. It then proves that the retired selection admits no new work, that the pinned retry
+      still completes on its recorded build unless a validated handover moves it, and that the
+      retired build cannot execute once that work is settled. The same proof must pass on the hosted
+      adapter. A hand-written container or HTTPS routing alone is insufficient. Zerops delivery can
+      proceed first.
 
 ### Package and migration
 
