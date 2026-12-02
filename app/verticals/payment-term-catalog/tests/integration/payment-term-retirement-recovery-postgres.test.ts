@@ -42,7 +42,7 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         s.reset();
         const term = yield* s.createTerm();
         expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('SUCCESS');
-        expect(s.sent()).toEqual(['RESERVE', 'COMMIT']);
+        expect(s.sent()).toEqual(['RESERVE', 'RESERVE', 'COMMIT']);
         expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
       }),
     );
@@ -56,27 +56,45 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         s.fixture.faultNextTransaction('rollback');
         expect(tagOf(yield* s.retire(term, key))).toBe('ActionTransactionError');
         // The Catalog rolled back, so the term is not retired and no owner reservation may claim that it is.
-        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RESERVED'] });
-        // The same identity reaches the terminal result without a second reservation.
+        // Core knows the attempt is rolled back, so the owner is released and another identity is not blocked.
+        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED'] });
+        // The same identity then runs under a fresh reservation, not the released one it replays.
         s.reset();
         expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
-        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RELEASED', 'COMMITTED'] });
       }),
     );
 
-    suite.effect('another identity stays fenced while a reservation is only RESERVED, and cannot bypass it', () =>
-      Effect.gen(function* fencedIdentity() {
+    suite.effect('after a rolled-back attempt another identity is not blocked', () =>
+      Effect.gen(function* otherIdentityAfterRollback() {
         const s = yield* Scenario;
         s.reset();
         const term = yield* s.createTerm();
-        const key = randomUUID();
         s.fixture.faultNextTransaction('rollback');
-        yield* s.retire(term, key);
-        expect(Result.isFailure(yield* s.retire(term, randomUUID()))).toBe(true);
-        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RESERVED'] });
-        expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
-        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
+        yield* s.retire(term, randomUUID());
+        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED'] });
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('SUCCESS');
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RELEASED', 'COMMITTED'] });
       }),
+    );
+
+    suite.effect(
+      'a release that is not applied keeps the owner RESERVED: another identity is refused, the same one recovers',
+      () =>
+        Effect.gen(function* releaseLostAfterRollback() {
+          const s = yield* Scenario;
+          s.reset();
+          const term = yield* s.createTerm();
+          const key = randomUUID();
+          s.arm({ mode: 'DROP_REQUEST', operation: 'RELEASE' });
+          s.fixture.faultNextTransaction('rollback');
+          yield* s.retire(term, key);
+          expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RESERVED'] });
+          expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('PaymentTermRetirementReservationRejected');
+          s.reset();
+          expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
+          expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
+        }),
     );
 
     suite.effect('a lost acknowledgement of the owner COMMIT is recovered by the same identity', () =>
@@ -94,9 +112,9 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
         // The same identity settles it; a further replay changes nothing.
         s.reset();
-        expect(['SUCCESS', 'ActionAlreadyCommitted']).toContain(tagOf(yield* s.retire(term, key)));
+        expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
         expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
-        expect(['SUCCESS', 'ActionAlreadyCommitted']).toContain(tagOf(yield* s.retire(term, key)));
+        expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
         expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
       }),
     );
@@ -112,7 +130,7 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         // The Catalog committed; the owner never received COMMIT, so it stays RESERVED: the fence is intact.
         expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RESERVED'] });
         s.reset();
-        expect(['SUCCESS', 'ActionAlreadyCommitted']).toContain(tagOf(yield* s.retire(term, key)));
+        expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
         expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
       }),
     );
@@ -124,7 +142,7 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         const term = yield* s.createTerm();
         const { resourceId } = term.paymentTermRef;
         expect(tagOf(yield* s.retire(term, randomUUID(), { inUse: true }))).toBe('PaymentTermInUse');
-        expect(s.sent()).toEqual(['RESERVE', 'RELEASE']);
+        expect(s.sent()).toEqual(['RESERVE', 'RESERVE', 'RELEASE']);
         expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED'] });
         const [reservation] = yield* s.reservations(resourceId);
         expect(
@@ -165,9 +183,10 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
         s.arm({ mode: 'LOST_ACK', operation: 'RELEASE' });
         expect(tagOf(yield* s.retire(term, key, { inUse: true }))).toBe('PaymentTermInUse');
         expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED'] });
+        // The retry replays the released reference, takes a fresh fence and releases that one too.
         s.reset();
         expect(tagOf(yield* s.retire(term, key, { inUse: true }))).toBe('PaymentTermInUse');
-        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED'] });
+        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED', 'RELEASED'] });
       }),
     );
 
@@ -257,26 +276,15 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
           const term = yield* s.createTerm();
           const { resourceId } = term.paymentTermRef;
           const { adminSql } = s;
-          const { legalEntityId, tenantId } = s.fixture;
-          const profileId = randomUUID();
-          const otherProfileId = randomUUID();
-          for (const id of [profileId, otherProfileId]) {
-            yield* adminSql`insert into commerce_customer_context.customer_profiles
-            (customer_profile_id, tenant_id, legal_entity_id, profile_kind)
-            values (${id}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'RETAIL')`;
-          }
+          const { tenantId } = s.fixture;
+          const profileId = yield* s.createProfile();
+          const otherProfileId = yield* s.createProfile();
           const grant = (from: string, to: string | null, profile = profileId) =>
-            adminSql`insert into commerce_customer_context.customer_payment_term_entitlements
-            (tenant_id, legal_entity_id, customer_profile_id, payment_term_resource_id, payment_term_semantic_revision,
-             effective_from, effective_to, revision, action_invocation_id, actor_principal_id)
-            values (${tenantId}::uuid, ${legalEntityId}::uuid, ${profile}::uuid, ${resourceId}, 'rev-1',
-             ${from}::timestamptz, ${to}::timestamptz, 1, ${randomUUID()}::uuid, ${s.fixture.manager.principalId}::uuid)`.pipe(
-              Effect.result,
-            );
+            s.grant({ from, profileId: profile, resourceId, to });
           // An existing open-ended use from before the retirement instant (2030-01-01).
           expect(Result.isSuccess(yield* grant('2025-01-01T00:00:00Z', null))).toBe(true);
-          s.fixture.faultNextTransaction('rollback');
-          yield* s.retire(term, randomUUID());
+          s.arm({ mode: 'DROP_REQUEST', operation: 'RELEASE' });
+          yield* s.retire(term, randomUUID(), { inUse: true });
           expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RESERVED'] });
           // A new reference beyond the instant is refused while the reservation exists...
           expect(Result.isFailure(yield* grant('2040-01-01T00:00:00Z', '2041-01-01T00:00:00Z'))).toBe(true);
@@ -292,6 +300,84 @@ it.layer(ScenarioLive.pipe(Layer.provideMerge(services)), { excludeTestServices:
             true,
           );
         }),
+    );
+
+    suite.effect('an owner that is unavailable at the assessment releases, and a fresh identity retires', () =>
+      Effect.gen(function* assessmentUnavailable() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        s.setGovernance('UNAVAILABLE');
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('PaymentTermAffectedUseAssessmentUnavailable');
+        expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED'] });
+        s.reset();
+        expect(tagOf(yield* s.retire(term, randomUUID()))).toBe('SUCCESS');
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RELEASED', 'COMMITTED'] });
+      }),
+    );
+
+    suite.effect(
+      'a released identity that later passes is fenced while it works: a grant in the window is refused',
+      () =>
+        Effect.gen(function* fenceWhileWorking() {
+          const s = yield* Scenario;
+          s.reset();
+          const term = yield* s.createTerm();
+          const { resourceId } = term.paymentTermRef;
+          const key = randomUUID();
+          const profileId = yield* s.createProfile();
+          s.setGovernance('REJECT');
+          expect(tagOf(yield* s.retire(term, key))).toBe('PaymentTermAffectedUseAssessmentRejected');
+          expect(yield* observe(term)).toEqual({ catalog: 'ACTIVE', reservation: ['RELEASED'] });
+          // The owner then accepts the claim; while the same identity assesses, a customer is granted the term beyond the instant.
+          s.setGovernance('VERIFY');
+          let landed = 'NOT_ATTEMPTED';
+          s.duringAssessment(
+            s.grant({ from: '2040-01-01T00:00:00Z', profileId, resourceId, to: '2041-01-01T00:00:00Z' }).pipe(
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  landed = Result.isSuccess(result) ? 'GRANTED' : 'REFUSED';
+                }),
+              ),
+            ),
+          );
+          expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
+          expect(landed).toBe('REFUSED');
+          expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RELEASED', 'COMMITTED'] });
+        }),
+    );
+
+    suite.effect('a lost settlement entry is re-derived from the owner, never answered as settled', () =>
+      Effect.gen(function* lostLedgerEntry() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        const key = randomUUID();
+        s.arm({ mode: 'DROP_REQUEST', operation: 'COMMIT' });
+        expect(tagOf(yield* s.retire(term, key))).toBe('PaymentTermRetirementReservationUnavailable');
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RESERVED'] });
+        // A restart, a rolling deploy or a retry on another replica: this process no longer knows the reservation.
+        yield* s.loseLedger();
+        // The owner is unreachable: the answer is the typed pending error, not success.
+        s.setDown(true);
+        expect(tagOf(yield* s.retire(term, key))).toBe('PaymentTermRetirementReservationUnavailable');
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['RESERVED'] });
+        s.setDown(false);
+        expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
+      }),
+    );
+
+    suite.effect('a replay of a settled retirement answers its saved reply', () =>
+      Effect.gen(function* settledReplay() {
+        const s = yield* Scenario;
+        s.reset();
+        const term = yield* s.createTerm();
+        const key = randomUUID();
+        expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
+        expect(tagOf(yield* s.retire(term, key))).toBe('SUCCESS');
+        expect(yield* observe(term)).toEqual({ catalog: 'RETIRED', reservation: ['COMMITTED'] });
+      }),
     );
   },
 );

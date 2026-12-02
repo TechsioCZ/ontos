@@ -29,7 +29,11 @@ import { expect } from 'effect-rstest';
 import { CustomerContextGatewayCredentialService } from '../../shared/domain/customer-context-gateway-credential.ts';
 import { createPaymentTermAction } from '../../src/actions/create-payment-term.action.ts';
 import { retirePaymentTermAction } from '../../src/actions/retire-payment-term.action.ts';
-import { PaymentTermRetirementSettlementsLive } from '../../src/integrations/customer-payment-term-retirement-settlement.ts';
+import {
+  PaymentTermRetirementSettlements,
+  PaymentTermRetirementSettlementsLive,
+  paymentTermRetirementSettlementKey,
+} from '../../src/integrations/customer-payment-term-retirement-settlement.ts';
 import { paymentTermCatalogPersistenceForScope } from '../../src/persistence/payment-term-catalog-persistence.ts';
 import { paymentTermCatalogRegistration } from '../../vertical.registration.ts';
 
@@ -253,7 +257,9 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
   }
   const origin = `http://127.0.0.1:${server.address.port}`;
   let armed: Option.Option<Fault> = Option.none();
-  let governance: 'REJECT' | 'VERIFY' = 'VERIFY';
+  let governance: 'REJECT' | 'UNAVAILABLE' | 'VERIFY' = 'VERIFY';
+  let down = false;
+  let duringAssessment = Option.none<Effect.Effect<unknown, unknown>>();
   const requests: Operation[] = [];
   const injected: Fault[] = [];
   const saved = new Map<string, ReservationRow>();
@@ -287,6 +293,9 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     );
     const key = request.headers['idempotency-key'] ?? '';
     requests.push(body.operation);
+    if (down) {
+      return unavailableProblem();
+    }
     const fault = armed.pipe(Option.filter((candidate) => candidate.operation === body.operation));
     if (Option.isSome(fault)) {
       armed = Option.none();
@@ -332,6 +341,22 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
         const claim = yield* request.json.pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(PaymentTermAffectedUseAssessmentRequestSchema)),
         );
+        if (Option.isSome(duringAssessment)) {
+          yield* duringAssessment.value.pipe(Effect.ignore);
+        }
+        if (governance === 'UNAVAILABLE') {
+          return HttpServerResponse.jsonUnsafe(
+            {
+              _tag: 'PaymentTermAffectedUseAssessmentUnavailableProblem',
+              detail: 'Unavailable',
+              retryable: true,
+              status: 503,
+              title: 'Unavailable',
+              type: 'https://ontos.dev/problems/unavailable',
+            },
+            { status: 503 },
+          );
+        }
         return governance === 'REJECT'
           ? yield* HttpServerResponse.json({ kind: 'REJECTED', reason: 'Native governance rejection' })
           : yield* HttpServerResponse.json({
@@ -408,6 +433,8 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
       principal,
       registration: retirePaymentTermAction,
       transport: transport(key),
+      // A transport that asks gets the saved reply of an invocation that already committed, as an HTTP caller does.
+      savedReply: 'answer',
     }).pipe(Effect.provideContext(context), Effect.result);
 
   // --- Observation ----------------------------------------------------------------------------------------------
@@ -430,6 +457,39 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
         Effect.provideContext(context),
         Effect.map((current) => current.pipe(Option.map((definition) => definition.lifecycle.state))),
       );
+  const createProfile = () => {
+    const id = randomUUID();
+    return adminSql`insert into commerce_customer_context.customer_profiles
+      (customer_profile_id, tenant_id, legal_entity_id, profile_kind)
+      values (${id}::uuid, ${fixture.tenantId}::uuid, ${fixture.legalEntityId}::uuid, 'RETAIL')`.pipe(Effect.as(id));
+  };
+  /** A customer's use of a term, inserted as the owner's tables see it; the reservation guard decides. */
+  const grant = (input: {
+    readonly from: string;
+    readonly profileId: string;
+    readonly resourceId: string;
+    readonly to: string | null;
+  }) =>
+    adminSql`insert into commerce_customer_context.customer_payment_term_entitlements
+      (tenant_id, legal_entity_id, customer_profile_id, payment_term_resource_id, payment_term_semantic_revision,
+       effective_from, effective_to, revision, action_invocation_id, actor_principal_id)
+      values (${fixture.tenantId}::uuid, ${fixture.legalEntityId}::uuid, ${input.profileId}::uuid, ${input.resourceId},
+       'rev-1', ${input.from}::timestamptz, ${input.to}::timestamptz, 1, ${randomUUID()}::uuid,
+       ${fixture.manager.principalId}::uuid)`.pipe(Effect.result);
+  /** The process forgets every reservation it recorded, as a restart or a retry on another replica would. */
+  const loseLedger = Effect.fn('PaymentTermRetirement.loseLedger')(function* loseLedger() {
+    const ledger = Context.get(context, PaymentTermRetirementSettlements);
+    const invocations = yield* adminSql<{ readonly id: string }>`
+      select action_invocation_id::text as id from core.action_invocations
+      where tenant_id = ${fixture.tenantId}::uuid and action_key = ${retirePaymentTermAction.descriptor.actionKey}`;
+    for (const { id } of invocations) {
+      const key = paymentTermRetirementSettlementKey(fixture.tenantId, id);
+      const record = yield* ledger.recall(key);
+      if (Option.isSome(record)) {
+        yield* ledger.forget(key, record.value);
+      }
+    }
+  });
   const retiredEvents = () =>
     adminSql<{ readonly count: number }>`
       select count(*)::integer as count from core.domain_events
@@ -458,22 +518,33 @@ const makeScenario = Effect.fn('PaymentTermRetirement.scenario')(function* makeS
     arm: (fault: Fault) => {
       armed = Option.some(fault);
     },
+    createProfile,
     createTerm,
     direct,
+    duringAssessment: (effect: Effect.Effect<unknown, unknown>) => {
+      duringAssessment = Option.some(effect);
+    },
     fixture,
+    grant,
     injected: () => injected.length,
     lifecycleOf,
+    loseLedger,
     reservations,
     reset: () => {
       armed = Option.none();
       governance = 'VERIFY';
+      down = false;
+      duringAssessment = Option.none();
       requests.length = 0;
       injected.length = 0;
     },
     retire,
     retiredEvents,
     sent: () => [...requests],
-    setGovernance: (value: 'REJECT' | 'VERIFY') => {
+    setDown: (value: boolean) => {
+      down = value;
+    },
+    setGovernance: (value: 'REJECT' | 'UNAVAILABLE' | 'VERIFY') => {
       governance = value;
     },
   };
