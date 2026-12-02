@@ -107,7 +107,10 @@ const fixture = Effect.fn('StorefrontClientBindingPostgres.fixture')(function* f
   if (code !== 0) {
     return yield* new BindingFixtureFailed({ reason: 'Storefront owner migrations failed' });
   }
-  const db = yield* PgClient.makeClient({ url: Redacted.make(isolated.connections.runtime.connectionString) });
+  const db = yield* PgClient.make({
+    maxConnections: 2,
+    url: Redacted.make(isolated.connections.runtime.connectionString),
+  });
   const admin = yield* PgClient.makeClient({ url: Redacted.make(isolated.connections.admin.connectionString) });
   const call = (name: OwnerRoutineName, input: OwnerRoutineInput, scopeTenant = tenantId) =>
     db.withTransaction(
@@ -350,6 +353,7 @@ const holdActualSuspensionRace = Effect.fn('BindingTest.holdActualSuspensionRace
       ),
     );
     const waiterPid = yield* Deferred.await(bindingStarted);
+    expect(waiterPid).not.toBe(holderPid);
     yield* f.admin
       .unsafe<{ readonly blocked: boolean }>(
         `select $1::integer = any(pg_blocking_pids(pid)) and query like $3 as blocked from pg_stat_activity where pid = $2::integer`,
