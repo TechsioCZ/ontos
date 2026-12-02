@@ -148,6 +148,39 @@ it.effect('governed client return contracts erase only types and retain every ex
   }),
 );
 
+it.live('accepts exported shared search contracts without admitting private implementation imports', () =>
+  Effect.gen(function* sharedSearchContractBoundary() {
+    const root = yield* makeFixture();
+    const file = 'verticals/inventory-stock/shared/search-contracts.ts';
+    yield* write(
+      root,
+      'packages/search-contracts/package.json',
+      JSON.stringify({
+        exports: {
+          './search/contracts': './src/search/contracts.ts',
+          './search/private': './src/handlers/private.ts',
+        },
+        name: '@app/search-contracts',
+      }),
+    );
+    yield* write(root, 'packages/search-contracts/src/search/contracts.ts', 'export const key = "public";');
+    yield* write(root, 'packages/search-contracts/src/handlers/private.ts', 'export const key = "private";');
+    const source = `export { key } from '@app/search-contracts/search/contracts';`;
+    yield* write(root, file, source);
+    yield* checkModuleEntrypointBoundaries(root);
+    yield* assertRejectedSources(
+      root,
+      file,
+      [
+        source.replace('/search/contracts', '/search/private'),
+        source.replace('/search/contracts', '/search/unexported'),
+        source.replace('@app/search-contracts/search/contracts', '@app/other-owner/src/search/private'),
+      ],
+      /cross-vertical private imports/u,
+    );
+  }),
+);
+
 it.live('recognizes hyphenated infrastructure readiness without admitting business endpoints', () =>
   Effect.gen(function* infrastructureReadinessBoundary() {
     const root = yield* makeFixture();

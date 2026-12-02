@@ -4572,9 +4572,15 @@ const validateVerticalSource = (
     );
     yield* validateVerticalApiSource(state, file, source);
     yield* validateGovernedSource(file, source);
-    const privateImport = importedModuleSpecifiers.some((specifier) =>
-      /(?:verticals\/|@app\/).*\/(?:src|vertical\.registration|workers|search|reports|db)(?:\/|$)/u.test(specifier),
-    );
+    const privateImport = importedModuleSpecifiers.some((specifier) => {
+      if (
+        !/(?:verticals\/|@app\/).*\/(?:src|vertical\.registration|workers|search|reports|db)(?:\/|$)/u.test(specifier)
+      ) {
+        return false;
+      }
+      const target = ownershipDeclarationTarget(state, file, specifier);
+      return target === undefined || !target.startsWith('packages/') || privateImplementationPath.test(target);
+    });
     if (privateImport) {
       yield* fail(
         file,
