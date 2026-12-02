@@ -1,5 +1,5 @@
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
-import { Context, Effect, Option } from 'effect';
+import { Context, Effect, Option, Result } from 'effect';
 
 import type { StorefrontClientBinding } from './bindings.ts';
 import { StorefrontClientRefused } from './errors.ts';
@@ -123,19 +123,32 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
 
   return {
     clientOfStorefront: Effect.fn('StorefrontClientAdmission.clientOfStorefront')(function* clientOfStorefront(input) {
-      const served = yield* Effect.forEach(
+      // One candidate that cannot be read is not the client; it fails the lookup only when no other candidate matched.
+      interface Search {
+        readonly client?: string;
+        readonly unreadable?: StorefrontClientUnavailable;
+      }
+      const found = yield* Effect.reduce(
         input.candidates,
-        (principalId) =>
-          ports
-            .binding({ principalId, tenantId: input.tenantId })
-            .pipe(
-              Effect.map((bound) =>
-                Option.isSome(bound) && bound.value.storefrontAppId === input.storefrontAppId ? [principalId] : [],
-              ),
-            ),
-        { concurrency: 1 },
+        (): Search => ({}),
+        (search, principalId) =>
+          search.client === undefined
+            ? Effect.result(ports.binding({ principalId, tenantId: input.tenantId })).pipe(
+                Effect.map((read): Search => {
+                  if (Result.isFailure(read)) {
+                    return { ...search, unreadable: search.unreadable ?? read.failure };
+                  }
+                  return Option.isSome(read.success) && read.success.value.storefrontAppId === input.storefrontAppId
+                    ? { client: principalId }
+                    : search;
+                }),
+              )
+            : Effect.succeed(search),
       );
-      return Option.fromNullishOr(served.flat()[0]);
+      if (found.client !== undefined) {
+        return Option.some(found.client);
+      }
+      return found.unreadable === undefined ? Option.none() : yield* found.unreadable;
     }),
     isStorefrontClient: (identity) => ports.workload(identity).pipe(Effect.map(({ held }) => held)),
     requireCurrent,

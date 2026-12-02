@@ -21,7 +21,7 @@ import { executeCurrentPricingDecisionWithAuthorization } from '@app/pricing-con
 import { PricingCatalogQuantityHandoffSchema } from '@app/pricing-contracts/pricing-decision';
 import { BigDecimal, Clock, Duration, Effect, Option, Redacted, Schema } from 'effect';
 
-import { channelOutboundTransport } from './channel-gateway.ts';
+import { channelOutboundTransport, refuseOwnerFailure } from './channel-gateway.ts';
 import { mapOwnerReadFailure, mapPricingOutcome } from './owner-outcome-mapping.ts';
 
 export interface ExactPurchase {
@@ -268,7 +268,7 @@ export const readStandalonePrice = Effect.fn('StorefrontPrice.readStandalone')(f
       isProblem(error)
         ? Effect.fail(error)
         : Effect.logWarning('The price was not answered').pipe(
-            Effect.andThen(channel.refuse(mapOwnerReadFailure(error))),
+            Effect.andThen(refuseOwnerFailure(channel, mapOwnerReadFailure(error))),
           ),
     ),
   );

@@ -30,11 +30,15 @@ const MAX_REASON_LENGTH = 500;
 const REGISTRY_AUDIENCE = 'storefront-registry';
 
 const lowercase = Schema.isPattern(LOWERCASE_PATTERN);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+/** The operator's API key travels to this origin, so clear text is for a Shell on this machine only. */
 const ShellOriginSchema = Schema.URLFromString.check(
   Schema.makeFilter((url) =>
-    (url.protocol === 'https:' || url.protocol === 'http:') && url.pathname === '/' && url.search === ''
+    (url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname))) &&
+    url.pathname === '/' &&
+    url.search === ''
       ? undefined
-      : 'The Shell origin is a bare http or https origin',
+      : 'The Shell origin is a bare https origin, or http on localhost, 127.0.0.1 or ::1',
   ),
 );
 const BoundedText = (maximum: number) =>
@@ -65,7 +69,7 @@ export type RevokeFlags = typeof RevokeArgumentsSchema.Encoded;
 const argumentsRefused = () =>
   new StorefrontClientCommandError({
     reason:
-      'Expected lowercase --tenant-id, --principal-id and --legal-entity-id UUIDs, a bare --shell-origin, a ' +
+      'Expected lowercase --tenant-id, --principal-id and --legal-entity-id UUIDs, a bare https --shell-origin (http only on loopback), a ' +
       `--storefront-app-id and a single-line --reason of at most ${String(MAX_REASON_LENGTH)} characters`,
   });
 
