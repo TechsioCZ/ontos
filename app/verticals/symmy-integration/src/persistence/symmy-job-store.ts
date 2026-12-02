@@ -660,7 +660,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
     });
   }
   if (input.products !== undefined) {
-    return input.priceGroupFacts === undefined || input.catalogFacts === undefined
+    return input.priceGroupFacts === undefined
       ? Option.none<SymmyFixtureExecutionPlan>()
       : yield* buildSymmyProductPlan({
           catalog: input.catalogFacts,
@@ -1761,6 +1761,53 @@ const lockMembershipAdmission = Effect.fn('SymmyJobStore.lockMembershipAdmission
     .pipe(Effect.mapError(unavailable));
 });
 
+/** The plan the route saved for a key, with the digest of that key, when it admitted one. */
+const savedPlanOfKey = Effect.fn('SymmyJobStore.savedPlanOfKey')(function* savedPlanOfKey(
+  transaction: ScopedTransactionExecutor,
+  row: typeof symmyJobRoutes.$inferSelect,
+  replayIdempotencyKey: string,
+) {
+  const digest = yield* hash(replayIdempotencyKey);
+  const [saved] = yield* transaction
+    .select({ plan: symmyImportJobs.executionPlan })
+    .from(symmyImportJobs)
+    .where(
+      and(
+        eq(symmyImportJobs.tenantId, row.tenantId),
+        eq(symmyImportJobs.principalId, row.principalId),
+        eq(symmyImportJobs.routeId, row.routeId),
+        eq(symmyImportJobs.idempotencyDigest, digest),
+      ),
+    )
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  return saved === undefined ? undefined : { digest, plan: saved.plan };
+});
+
+/**
+ * On an active products route, a key it already admitted resolves to its retained context, as a retired route's saved
+ * key does: nothing is read from any owner for it, and the context admits nothing new.
+ */
+const savedProductsRouteForKey = Effect.fn('SymmyJobStore.savedProductsRouteForKey')(function* savedProductsRouteForKey(
+  transaction: ScopedTransactionExecutor,
+  match: ConfiguredRouteContext,
+  rows: readonly (typeof symmyJobRoutes.$inferSelect)[],
+  replayIdempotencyKey: string,
+) {
+  const row = rows.find(({ routeId }) => routeId === match.routeId);
+  if (row === undefined) {
+    return yield* routeDenied();
+  }
+  const saved = yield* savedPlanOfKey(transaction, row, replayIdempotencyKey);
+  if (saved === undefined || saved.plan === null) {
+    return match;
+  }
+  const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.plan).pipe(
+    Effect.mapError(routeDenied),
+  );
+  return yield* retainedRouteContext(row, plan, saved.digest, yield* decodeRouteTemplate(row));
+});
+
 /** On an active route, reuse a saved membership only if it still names the exact selected source and group. */
 const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(function* membershipRouteForKey(
   transaction: ScopedTransactionExecutor,
@@ -1780,23 +1827,11 @@ const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(f
   if (!row.fixtureIds.includes(SYMMY_ERP_MEMBERSHIP_CONTRACT)) {
     return match;
   }
-  const digest = yield* hash(input.replayIdempotencyKey);
-  const [saved] = yield* transaction
-    .select({ plan: symmyImportJobs.executionPlan })
-    .from(symmyImportJobs)
-    .where(
-      and(
-        eq(symmyImportJobs.tenantId, row.tenantId),
-        eq(symmyImportJobs.principalId, row.principalId),
-        eq(symmyImportJobs.routeId, row.routeId),
-        eq(symmyImportJobs.idempotencyDigest, digest),
-      ),
-    )
-    .limit(1)
-    .pipe(Effect.mapError(unavailable));
+  const saved = yield* savedPlanOfKey(transaction, row, input.replayIdempotencyKey);
   if (saved === undefined) {
     return match;
   }
+  const { digest } = saved;
   const plan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)(saved.plan).pipe(
     Effect.mapError(routeDenied),
   );
@@ -1809,6 +1844,17 @@ const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(f
   }
   return yield* retainedRouteContext(row, plan, digest, yield* decodeRouteTemplate(row));
 });
+
+/** The context of an active route for a key it may already have admitted. */
+const savedKeyRoute = (
+  transaction: ScopedTransactionExecutor,
+  match: ConfiguredRouteContext,
+  rows: readonly (typeof symmyJobRoutes.$inferSelect)[],
+  input: Parameters<SymmyJobStore['routeContext']>[0],
+) =>
+  input.routeKey === 'productsBatch' && input.replayIdempotencyKey !== undefined
+    ? savedProductsRouteForKey(transaction, match, rows, input.replayIdempotencyKey)
+    : membershipRouteForKey(transaction, match, rows, input);
 
 export const symmyJobStoreFactory = (
   transaction: ScopedTransactionExecutor,
@@ -2258,7 +2304,7 @@ export const symmyJobStoreFactory = (
       const matches = checked.flatMap(Option.toArray);
       const [match] = matches;
       if (matches.length === 1 && match !== undefined) {
-        return yield* membershipRouteForKey(transaction, match, rows, input);
+        return yield* savedKeyRoute(transaction, match, rows, input);
       }
       if (matches.length > 1 || input.replayIdempotencyKey === undefined) {
         return yield* routeDenied();

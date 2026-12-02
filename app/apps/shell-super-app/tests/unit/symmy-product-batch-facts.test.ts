@@ -35,8 +35,8 @@ const createProduct = {
   moduleId: 'commerce.catalog',
   schemaVersion: '2',
 };
-const route = (allowedOwnerOperations: readonly (typeof catalogRead)[]) =>
-  Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)({
+const route = (allowedOwnerOperations: readonly (typeof catalogRead)[], replayIdempotencyDigest?: string) => {
+  const context = {
     allowedOwnerOperations,
     issuerId: sourceKey.issuerId,
     mappingVersion: 'v1',
@@ -47,10 +47,19 @@ const route = (allowedOwnerOperations: readonly (typeof catalogRead)[]) =>
     sourceRouteId: sourceKey.routeScope,
     sourceRouteRevision: 'r1',
     tenantId,
-  });
+  };
+  return Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)(
+    replayIdempotencyDigest === undefined ? context : { ...context, replayIdempotencyDigest },
+  );
+};
 const enrolled = route([createProduct, catalogRead]);
 
 const named = (value: string) => ({ identifier: { type: 'erpId', value }, name: value, variants: [{}] });
+const pricedBy = (priceGroupCode: string) => ({
+  identifier: { type: 'erpId', value: 'P-2' },
+  name: 'Priced',
+  variants: [{ prices: [{ amount: '1', currencyCode: 'CZK', priceGroupCode }] }],
+});
 const batch = (...products: readonly Schema.Json[]) =>
   Schema.decodeUnknownSync(SymmyProductsBatchRequestSchema)({ products }).products;
 
@@ -205,6 +214,21 @@ describe('public Symmy products Catalog facts', () => {
         yield* h.submit(batch({ name: 'Unnamed', variants: [{}] }));
         expect(h.paths()).toEqual(['admit-symmy-job']);
         expect((yield* h.admitted()).catalogFacts).toEqual({ ...sourceKey, products: [] });
+      }
+    }),
+  );
+
+  it.effect('reads nothing from any owner for a key the route already admitted', () =>
+    Effect.gen(function* replayed() {
+      const retained = route([], 'a'.repeat(64));
+      for (const options of [{ route: retained }, { answer: 'unavailable' as const, route: retained }]) {
+        const h = harness(options);
+        yield* h.submit(batch(named('P-1'), pricedBy('wholesale')));
+        // The owner admission answers the saved job; nothing else is asked of Catalog or the price lists.
+        expect(h.paths()).toEqual(['admit-symmy-job']);
+        const admitted = yield* h.admitted();
+        expect(admitted).not.toHaveProperty('catalogFacts');
+        expect(admitted.priceGroupFacts).toEqual([]);
       }
     }),
   );

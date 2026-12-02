@@ -103,23 +103,27 @@ const catalogSourceKey = {
   recordNamespace: 'route-namespace',
   routeScope: '66666666-6666-4666-8666-666666666666',
 };
-const catalogFacts = (
-  products: Parameters<typeof buildSymmyProductPlan>[0]['catalog']['products'] = [],
-  source: Partial<typeof catalogSourceKey> = {},
-) => ({ ...catalogSourceKey, ...source, products });
+type CatalogFacts = NonNullable<Parameters<typeof buildSymmyProductPlan>[0]['catalog']>;
+const catalogFacts = (products: CatalogFacts['products'] = [], source: Partial<typeof catalogSourceKey> = {}) => ({
+  ...catalogSourceKey,
+  ...source,
+  products,
+});
 const build = (
   rows: ReturnType<typeof rowsOf>,
   overrides: {
-    readonly catalog?: Parameters<typeof buildSymmyProductPlan>[0]['catalog'];
+    readonly catalog?: CatalogFacts;
     readonly groups?: SymmyProductPriceGroupFacts;
     readonly idempotencyKey?: string;
     readonly receivedAt?: DateTime.Utc;
     readonly template?: SymmyFixtureExecutionPlan;
+    readonly tenantId?: string;
+    readonly withoutCatalog?: boolean;
     readonly withoutLegalEntity?: boolean;
   } = {},
 ) =>
   buildSymmyProductPlan({
-    catalog: overrides.catalog ?? catalogFacts(),
+    catalog: overrides.withoutCatalog === true ? undefined : (overrides.catalog ?? catalogFacts()),
     digest,
     idempotencyKey: overrides.idempotencyKey ?? 'product-key-1',
     legalEntityId: overrides.withoutLegalEntity === true ? undefined : legalEntityId,
@@ -128,7 +132,7 @@ const build = (
     route: { mappingVersion: 'route-mapping', routeId },
     rows,
     template: overrides.template ?? template,
-    tenantId,
+    tenantId: overrides.tenantId ?? tenantId,
   });
 
 type Effect_ = SymmyFixtureExecutionPlan['items'][number]['effects'][number];
@@ -971,10 +975,92 @@ describe('Symmy product Variant identity', () => {
       // The initial Variant is still created with its Product, and a reorder asks nothing different of any owner.
       expect(itemKeys(first)).toEqual(['product-0']);
       expect(encode(reordered)).toEqual(encode(first));
+      // The caller is told which kinds of its facts were left out: texts, prices.
       expect(itemOf(first, 'product-0').unsupportedBranches).toEqual(
+        ['VariantUpdateHint', 'DescriptiveHint', 'PriceHint'].map((kind) => ({ branchKey: kind, kind })),
+      );
+      // Only what the initial variant actually said is reported.
+      const priceOnly = Option.getOrThrow(
+        yield* build(rowsOf(product(named, [variant({ prices: [price()] }), variant()]))),
+      );
+      expect(itemOf(priceOnly, 'product-0').unsupportedBranches).toEqual(
         ['VariantUpdateHint', 'PriceHint'].map((kind) => ({ branchKey: kind, kind })),
       );
+      const said = variant({
+        gtin: {
+          candidateJson: yield* encodeSymmyGtinCandidate('4006381333931'),
+          effectiveAt: '2026-01-01T00:00:00.000Z',
+        },
+      });
+      const source = templateInput(priceDefaults);
+      const withGtin = decodeTemplate({
+        ...source,
+        items: [
+          source.items[0],
+          enroll(
+            'VARIANT',
+            'enrolled-variant',
+            createVariant,
+            variantFacts,
+            operation('commerce.catalog', 'commerce.catalog.confirm-gtin', '1'),
+          ),
+          source.items[2],
+        ],
+      });
+      const gtinOnly = Option.getOrThrow(
+        yield* build(rowsOf(product(named, [said, variant()])), { template: withGtin }),
+      );
+      expect(itemOf(gtinOnly, 'product-0').unsupportedBranches).toEqual(
+        ['VariantUpdateHint', 'DescriptiveHint'].map((kind) => ({ branchKey: kind, kind })),
+      );
       return yield* Effect.void;
+    }),
+  );
+
+  it.effect('derives request ids from the tenant, issuer, namespace and source route as well as the key', () =>
+    Effect.gen(function* scopedRequestIds() {
+      const body = rowsOf(product(named, [identified('V-1', { prices: [price()] }), identified('V-2')]));
+      const ids = Effect.fn('scopedRequestIds.ids')(function* ids(
+        overrides: Parameters<typeof build>[1] & { readonly source?: Partial<typeof catalogSourceKey> },
+      ) {
+        const { source = {}, ...rest } = overrides;
+        const plan = Option.getOrThrow(
+          yield* build(body, {
+            ...rest,
+            catalog: catalogFacts([], source),
+            template: templateOf(source),
+          }),
+        );
+        const priced = priceRequestOf(effectOf(plan, 'product-0-variant-0-price-0', 'price-define'));
+        return [
+          itemOf(plan, 'product-0').sourceOccurrenceId,
+          itemOf(plan, 'product-0-variant-1').sourceOccurrenceId,
+          itemOf(plan, 'product-0-variant-0-price-0').sourceOccurrenceId,
+          priced?.priceRef.resourceId,
+        ];
+      });
+      const variations = [
+        {},
+        { tenantId: '99999999-9999-4999-8999-999999999999' },
+        { source: { issuerId: 'other-issuer' } },
+        { source: { recordNamespace: 'other-namespace' } },
+        { source: { routeScope: '77777777-7777-4777-8777-777777777777' } },
+      ];
+      const derived = yield* Effect.forEach(variations, ids, { concurrency: 1 });
+      expect(derived.flat().every((id) => id !== undefined)).toBe(true);
+      // The price occurrence is the id of its source assertion.
+      expect(new Set(derived.flat()).size).toBe(derived.length * 4);
+      expect(yield* ids({})).toEqual(derived[0]);
+    }),
+  );
+
+  it.effect('needs no Catalog facts for a request that names no product', () =>
+    Effect.gen(function* withoutFacts() {
+      expect(Option.isSome(yield* build(rowsOf(product({}, [variant(), variant()])), { withoutCatalog: true }))).toBe(
+        true,
+      );
+      expect(Option.isNone(yield* build(rows, { withoutCatalog: true }))).toBe(true);
+      expect(Option.isNone(yield* build(rowsOf(product(), product(named)), { withoutCatalog: true }))).toBe(true);
     }),
   );
 

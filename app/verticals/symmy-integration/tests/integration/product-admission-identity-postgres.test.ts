@@ -86,7 +86,20 @@ const loadJob = (connectionString: string, scope: OperationalScope, jobId: strin
     ),
     Effect.scoped,
   );
+const routeContextOf = (connectionString: string, scope: OperationalScope, replayIdempotencyKey: string) =>
+  openDatabase(connectionString).pipe(
+    Effect.flatMap((database) =>
+      database.transaction((transaction) =>
+        installOperationalScope(transaction, scope).pipe(
+          Effect.flatMap((executor) => symmyJobStoreFactory(executor, scope)),
+          Effect.flatMap((store) => store.routeContext({ replayIdempotencyKey, routeKey: 'productsBatch' })),
+        ),
+      ),
+    ),
+    Effect.scoped,
+  );
 const source = { issuerId: 'identity-issuer', recordNamespace: 'identity-products' };
+const unnamed = { name: 'Unnamed chair', unsupported: [], variants: [{ localized: [], prices: [] }] };
 const chair = {
   identifier: { type: 'sku', value: 'CHAIR' },
   name: 'Chair',
@@ -204,12 +217,20 @@ it.live(
         products: variants.length === 0 ? [] : [{ recordId: 'product:sku:CHAIR', variants }],
         routeScope: routeId,
       });
-      const admissionBody = (idempotencyKey: string, facts: ReturnType<typeof catalogFacts> | undefined) => {
-        const body = { idempotencyKey, priceGroupFacts: [], products: [chair], routeKey: 'productsBatch' };
+      const admissionBody = (
+        idempotencyKey: string,
+        facts: ReturnType<typeof catalogFacts> | undefined,
+        product: typeof chair | typeof unnamed,
+      ) => {
+        const body = { idempotencyKey, priceGroupFacts: [], products: [product], routeKey: 'productsBatch' };
         return facts === undefined ? body : { ...body, catalogFacts: facts };
       };
-      const admit = (idempotencyKey: string, facts: ReturnType<typeof catalogFacts> | undefined) =>
-        Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(admissionBody(idempotencyKey, facts)).pipe(
+      const admit = (
+        idempotencyKey: string,
+        facts: ReturnType<typeof catalogFacts> | undefined,
+        product: typeof chair | typeof unnamed = chair,
+      ) =>
+        Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(admissionBody(idempotencyKey, facts, product)).pipe(
           Effect.flatMap((payload) =>
             runAction({
               payload,
@@ -243,11 +264,23 @@ it.live(
       // A new key takes the id Catalog holds.
       const resent = yield* admit('second-key', catalogFacts(held));
       expect(yield* savedVariantId(resent.jobId)).toEqual([heldVariantId]);
-      // Without facts, or with facts of another source, nothing new is admitted.
+      // Without facts, or with facts of another source, no named product is admitted.
       for (const facts of [undefined, { ...catalogFacts(held), issuerId: 'another-issuer' }]) {
-        yield* admit('refused-key', facts).pipe(Effect.flip);
+        expect(yield* admit('refused-key', facts).pipe(Effect.flip)).toMatchObject({ code: 'route_denied' });
       }
-      expect(yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))).toHaveLength(2);
+      // A product the body does not name needs nothing from Catalog.
+      const anonymous = yield* admit('anonymous-key', undefined, unnamed);
+      expect(yield* savedVariantId(anonymous.jobId)).toHaveLength(1);
+      expect(yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))).toHaveLength(3);
+      // A key the route admitted resolves to a context that reads nothing from any owner and admits nothing new.
+      const context = (replayIdempotencyKey: string) =>
+        routeContextOf(connections.runtime.connectionString, scope, replayIdempotencyKey);
+      const saved = yield* context('first-key');
+      expect(saved).toMatchObject({ allowedOwnerOperations: [], routeId, routeRevision: 'identity-r1' });
+      expect(saved.replayIdempotencyDigest).toMatch(/^[a-f0-9]{64}$/u);
+      const unseen = yield* context('unseen-key');
+      expect(unseen.replayIdempotencyDigest).toBeUndefined();
+      expect(unseen.allowedOwnerOperations.length).toBeGreaterThan(0);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer))),
   60_000,
 );

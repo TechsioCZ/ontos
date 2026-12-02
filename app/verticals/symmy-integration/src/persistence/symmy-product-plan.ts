@@ -225,25 +225,35 @@ interface PlannedVariant {
 }
 
 /**
- * The id of a Variant Catalog does not hold yet: a fact of its qualified source record, not of the request, so the
- * same texts of another issuer, namespace or source route are another Variant. The version is part of the digest.
- * Plans admitted before it keep the ids they saved, and Catalog answers those for the records it already holds.
+ * An id derived from the qualified source and a purpose: the same parts in another tenant, issuer, namespace or source
+ * route are another id, and the version is part of the digest. Plans admitted before it keep the ids they saved.
  */
-const newVariantId = <Failure>(facts: ProductFacts<Failure>, productRecord: string, record: string) => {
-  const { digest, enrollment, tenantId } = facts;
+const qualifiedDigest = <Failure>(
+  facts: Pick<ProductFacts<Failure>, 'digest' | 'enrollment' | 'tenantId'>,
+  purpose: string,
+  ...parts: readonly (number | string)[]
+) => {
+  const { enrollment, tenantId } = facts;
   const { routeScope, source } = enrollment;
-  return digest(
+  return facts.digest(
     lengthPrefixed([
-      'symmy-variant:v2',
+      `${purpose}:v2`,
       tenantId,
       source.issuerId,
       source.sourceNamespace,
       routeScope,
-      productRecord,
-      record,
+      ...parts.map(String),
     ]),
-  ).pipe(Effect.map(uuidFromDigest));
+  );
 };
+
+/**
+ * The id of a Variant Catalog does not hold yet: a fact of its qualified source record, not of the request, so the
+ * same texts of another issuer, namespace or source route are another Variant. Catalog answers the ids of the
+ * records it already holds.
+ */
+const newVariantId = <Failure>(facts: ProductFacts<Failure>, productRecord: string, record: string) =>
+  qualifiedDigest(facts, 'symmy-variant', productRecord, record).pipe(Effect.map(uuidFromDigest));
 
 const plannedVariant = Effect.fn('SymmyProductPlan.variant')(function* plannedVariant<Failure>(
   facts: ProductFacts<Failure>,
@@ -263,7 +273,7 @@ const plannedVariant = Effect.fn('SymmyProductPlan.variant')(function* plannedVa
     .find(({ recordId }) => recordId === productRecord)
     ?.variants.find(({ recordId }) => recordId === record)?.variantId;
   const variantId = held ?? (yield* newVariantId(facts, productRecord, record));
-  const occurrence = yield* digest(`variant-occurrence\u0000${idempotencyKey}\u0000${index}\u0000${position}`);
+  const occurrence = yield* qualifiedDigest(facts, 'variant-occurrence', idempotencyKey, index, position);
   return {
     occurrenceId: uuidFromDigest(occurrence),
     position,
@@ -305,11 +315,10 @@ const buildPriceItem = Effect.fn('SymmyProductPlan.price')(function* buildPriceI
   } = facts;
   const { legalEntityId, priceSource, source, sourceSystem } = context;
   const { price } = resolved;
-  const parts = `${idempotencyKey}\u0000${index}\u0000${position[0]}\u0000${position[1]}`;
   const [priceId, occurrence, record] = yield* Effect.all(
     [
-      digest(`product-price\u0000${parts}`),
-      digest(`product-price-occurrence\u0000${parts}`),
+      qualifiedDigest(facts, 'product-price', idempotencyKey, index, ...position),
+      qualifiedDigest(facts, 'product-price-occurrence', idempotencyKey, index, ...position),
       digest(`product-price-record\u0000${priceIdentity(variant.record, resolved)}`),
     ],
     { concurrency: 3 },
@@ -552,22 +561,32 @@ const categoryAssignmentEffects = (
   }));
 
 /**
- * The variants of a product the plan may write, each with its place in the body. A variant the body does not identify
- * has only that place to tell it apart, which a reorder changes. On a named product a further one is therefore left out.
- * The first one is the Product's initial Variant whatever it names, but when it is not the only unidentified one, what
- * the body says about it is left out too. A product the body does not name is new with every request, so all are kept.
+ * The variants of a product the plan may write, each with its place in the body, and the unsupported groups that
+ * leaves out. A variant the body does not identify has only that place to tell it apart, which a reorder changes. On a
+ * named product a further one is therefore left out. The first one is the Product's initial Variant whatever it names,
+ * but when it is not the only unidentified one, what the body says about it is left out too, and the groups of what it
+ * said are reported. A product the body does not name is new with every request, so all are kept.
  */
 const writableVariants = ({ identifier, variants }: SymmyProductRow) => {
   const several = variants.filter((variant) => variant.identifier === undefined).length > 1;
-  return variants.flatMap((variant, position): readonly { readonly position: number; readonly variant: Variant }[] => {
-    if (identifier === undefined || variant.identifier !== undefined) {
-      return [{ position, variant }];
-    }
-    if (position > 0) {
-      return [];
-    }
-    return [{ position, variant: several ? { localized: [], prices: [] } : variant }];
-  });
+  const [initial] = variants;
+  const writable = variants.flatMap(
+    (variant, position): readonly { readonly position: number; readonly variant: Variant }[] => {
+      if (identifier === undefined || variant.identifier !== undefined) {
+        return [{ position, variant }];
+      }
+      if (position > 0) {
+        return [];
+      }
+      return [{ position, variant: several ? { localized: [], prices: [] } : variant }];
+    },
+  );
+  const silenced = identifier !== undefined && several && initial.identifier === undefined;
+  const hints: SymmyProductHintKind[] = [
+    ...(writable.length < variants.length ? ['VariantUpdateHint' as const] : []),
+    ...(silenced && (initial.localized.length > 0 || initial.gtin !== undefined) ? ['DescriptiveHint' as const] : []),
+  ];
+  return { hints, writable };
 };
 
 /** One product: its item, the items of its variants and prices, and the unsupported groups it names. */
@@ -581,7 +600,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   const categoryEffects = categoryAssignmentEffects(row.categories, parent);
   const [productOccurrence, productRecord] = yield* Effect.all(
     [
-      digest(`product-occurrence\u0000${idempotencyKey}\u0000${index}`),
+      qualifiedDigest(facts, 'product-occurrence', idempotencyKey, index),
       recordIdOf('product', row.identifier, digest, `product-record\u0000${idempotencyKey}\u0000${index}`),
     ],
     { concurrency: 2 },
@@ -590,8 +609,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   // business intent, which the owner answers as a semantic replay instead of a conflict.
   const evidence = yield* digest(`evidence\u0000${tenantId}\u0000${productRecord}`);
   const evidenceRefs = [`symmy-product:${evidence}`] as const;
-  const writable = writableVariants(row);
-  const unidentified = writable.length < row.variants.length;
+  const { hints: variantHints, writable } = writableVariants(row);
   const variants = yield* Effect.forEach(
     writable,
     ({ position, variant }) => plannedVariant(facts, position, variant, productRecord),
@@ -689,7 +707,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
     ...new Set([
       ...row.unsupported,
       ...(readinessIneligible && row.variants.length > 1 ? ['ClassificationHint' as const] : []),
-      ...(unidentified ? ['VariantUpdateHint' as const] : []),
+      ...variantHints,
     ]),
     ...(written < row.variants.reduce((total, { prices: variantPrices }) => total + variantPrices.length, 0)
       ? ['PriceHint' as const]
@@ -770,8 +788,11 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
 });
 
 export interface SymmyProductPlanInput<Failure> {
-  /** What Catalog holds for the named products, read from the route's own source when the request arrived. */
-  readonly catalog: SymmyProductCatalogFacts;
+  /**
+   * What Catalog holds for the named products, read from the route's own source when the request arrived. A request
+   * that names no product needs none.
+   */
+  readonly catalog: SymmyProductCatalogFacts | undefined;
   readonly digest: Digest<Failure>;
   readonly idempotencyKey: string;
   /** The selling legal entity of every price. It comes from the route scope, never from the body. */
@@ -803,13 +824,15 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
     return Option.none();
   }
   const routeScope = template.sourceRouteId ?? route.routeId;
-  // Facts read from another source than the route enrolls say nothing about these records.
+  // Facts read from another source than the route enrolls say nothing about these records, and a named product
+  // without facts has not been asked about.
   const source = catalogSource(rows, template).pipe(
-    Option.filter(
-      ({ issuerId, sourceNamespace }) =>
-        issuerId === catalog.issuerId &&
-        sourceNamespace === catalog.recordNamespace &&
-        routeScope === catalog.routeScope,
+    Option.filter(({ issuerId, sourceNamespace }) =>
+      catalog === undefined
+        ? rows.every((row) => row.identifier === undefined)
+        : issuerId === catalog.issuerId &&
+          sourceNamespace === catalog.recordNamespace &&
+          routeScope === catalog.routeScope,
     ),
   );
   const prices = priceContextOf(template, legalEntityId);
@@ -834,7 +857,7 @@ export const buildSymmyProductPlan = Effect.fn('SymmyProductPlan.build')(functio
     return Option.none<SymmyFixtureExecutionPlan>();
   }
   const enrollment = {
-    catalogProducts: catalog.products,
+    catalogProducts: catalog?.products ?? [],
     catalogReadiness: template.catalogReadiness,
     inventorySource: template.inventorySource,
     mappingRevision: template.sourceMappingVersion ?? route.mappingVersion,
