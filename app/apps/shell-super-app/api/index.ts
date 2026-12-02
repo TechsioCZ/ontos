@@ -352,6 +352,8 @@ import { authenticateHostedOperation, hostedOperationProblems } from './core-hos
 import { ShellGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.service.ts';
 import { StorefrontClientAdmission } from './auth/storefront-client/admission.ts';
 import { StorefrontClientAdmissionLive } from './auth/storefront-client/admission.service.ts';
+import { StorefrontClientRegistryBinding, readRegistryBinding } from './auth/storefront-client/registry-binding.ts';
+import { forwardStorefrontRegistryRelease } from './auth/storefront-client/registry-release-transport.ts';
 import { StorefrontClientTokenThrottleLive } from './auth/storefront-client/limits.ts';
 import { failTokenRefusal, unavailableTokenProblem } from './auth/storefront-client/problems.ts';
 import { issueStorefrontClientToken } from './auth/storefront-client/token.ts';
@@ -3355,6 +3357,11 @@ const ownerReleaseFetch = Effect.fn('ShellGateway.ownerReleaseFetch')(function* 
 });
 /** The scoped Fetch edge for generated Symmy clients. */
 const symmyOwnerReleaseFetchLive = Layer.effect(FetchHttpClient.Fetch, ownerReleaseFetch(forwardSymmyOwnerRelease));
+/** The scoped Fetch edge for the generated Storefront Registry client that resolves a client's binding. */
+const storefrontRegistryReleaseFetchLive = Layer.effect(
+  FetchHttpClient.Fetch,
+  ownerReleaseFetch(forwardStorefrontRegistryRelease),
+);
 /** The scoped Fetch edge for the generated Payment route Read, capture and recovery clients. */
 const paymentOwnerReleaseFetchLive = Layer.effect(FetchHttpClient.Fetch, ownerReleaseFetch(forwardPaymentOwnerRelease));
 
@@ -3728,6 +3735,23 @@ export const makeShellAuthenticationApiRuntime = (
       ),
     ),
   );
+  /** The client's own binding, read from Registry as that client through the Registry release relay. */
+  const storefrontClientRegistryBindingLive = Layer.effect(
+    StorefrontClientRegistryBinding,
+    Effect.gen(function* configureRegistryBinding() {
+      const context = yield* Effect.context<PrincipalResolver | ShellInstalledModuleCatalog | GatewayIssuer>();
+      return { read: (identity) => readRegistryBinding(identity).pipe(Effect.provide(context)) };
+    }),
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        runtimePrincipalResolverLive,
+        moduleCatalogLayer,
+        issuerLayer,
+        storefrontRegistryReleaseFetchLive.pipe(Layer.provide(shellReadAuthorityLayer)),
+      ),
+    ),
+  );
   const storefrontClientAdmissionLive = StorefrontClientAdmissionLive.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -3737,6 +3761,7 @@ export const makeShellAuthenticationApiRuntime = (
         runtimeLegalEntityContextLive,
         selectedModuleStateLayer,
         moduleCatalogLayer,
+        storefrontClientRegistryBindingLive,
       ),
     ),
   );

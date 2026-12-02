@@ -113,6 +113,7 @@ const seedSecondApplication = Effect.fn(function* seedSecondApplication(world: W
   const applicationId = yield* seedStorefront(world.accessCase, {
     allowedChannels: '["B2C","B2B"]',
     appId: SECOND_APP,
+    client: world.additionalStorefronts.at(0),
     tenantId: world.tenantA,
   });
   const marketId = yield* seedMarket(world.accessCase, { ...scope, appId: SECOND_APP, businessCode: 'D24_EU' });

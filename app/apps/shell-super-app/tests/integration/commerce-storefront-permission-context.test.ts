@@ -351,6 +351,7 @@ const seedMultiStorefront = Effect.fn(function* seedMultiStorefront(world: World
   yield* seedStorefront(world.accessCase, {
     allowedChannels: '["B2C","B2B"]',
     appId: MULTI_APP,
+    client: world.additionalStorefronts.at(0),
     tenantId: world.tenantA,
   });
   const market = (businessCode: string, channel: 'B2B' | 'B2C', sellingLegalEntityId: string) =>

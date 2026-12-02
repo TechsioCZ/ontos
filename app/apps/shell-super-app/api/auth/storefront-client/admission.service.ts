@@ -20,6 +20,7 @@ import {
   storefrontClientRefused,
   storefrontClientUnavailable,
 } from './admission.ts';
+import { StorefrontClientRegistryBinding } from './registry-binding.ts';
 
 const credentialResolutionFailure = (error: PrincipalResolutionError) =>
   Match.value(error).pipe(
@@ -47,8 +48,10 @@ export const StorefrontClientAdmissionLive = Layer.effect(
     const companies = yield* LegalEntityContext;
     const moduleStates = yield* TenantModuleStateService;
     const catalog = yield* ShellInstalledModuleCatalog;
+    const registry = yield* StorefrontClientRegistryBinding;
 
     return storefrontClientAdmissionOf({
+      binding: registry.read,
       companyActive: (tenantId, legalEntityId) =>
         companies.validateSelection(tenantId, legalEntityId).pipe(
           Effect.as(true),

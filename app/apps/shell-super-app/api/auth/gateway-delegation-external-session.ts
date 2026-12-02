@@ -23,7 +23,6 @@ import { GatewayDelegationError, delegationForbidden, delegationUnavailable } fr
 import { isGatewayModuleCredential, loadGatewayModuleCredentialBindings } from './gateway-delegation-policy.ts';
 import type { GatewayModuleBinding } from './gateway-delegation-policy.ts';
 import { API_KEY_REFERENCE_PREFIX, optionalStorefrontClientAdmission } from './storefront-client/admission.ts';
-import { loadStorefrontClientBindings } from './storefront-client/bindings.ts';
 
 /*
  * Delegation for a signed-in shop customer. Shell does not own that session, so before one module may relay the
@@ -161,22 +160,24 @@ const requireCurrentStorefront = Effect.fn('GatewayDelegation.requireCurrentStor
     const { configuration, customer, sourceAppId } = input;
     const admission = yield* requireStorefrontAdmission;
     const { legalEntityId, tenantId, trustedStorefrontId } = customer;
-    const bindings = yield* loadStorefrontClientBindings.pipe(Effect.mapError(delegationUnavailable));
-    const client = bindings.find(
-      (candidate) => candidate.tenantId === tenantId && candidate.storefrontAppId === trustedStorefrontId,
-    );
-    if (
-      client === undefined ||
-      !grantsOf(configuration, 'gateway-context', { targetAudience: sourceAppId, tenantId }).some(
-        (grant) => grant.workloadPrincipalId === client.principalId,
-      )
-    ) {
+    // Only a Principal the operator granted this context to can be the client; Registry says which one serves this Storefront.
+    const client = yield* admission
+      .clientOfStorefront({
+        candidates: grantsOf(configuration, 'gateway-context', { targetAudience: sourceAppId, tenantId }).map(
+          (grant) => grant.workloadPrincipalId,
+        ),
+        storefrontAppId: trustedStorefrontId,
+        tenantId,
+      })
+      .pipe(Effect.mapError(delegationUnavailable));
+    if (Option.isNone(client)) {
       return yield* delegationForbidden();
     }
+    const clientPrincipalId = client.value;
     yield* admission
       .requireCurrent({
         legalEntityId,
-        principalId: client.principalId,
+        principalId: clientPrincipalId,
         storefrontAppId: trustedStorefrontId,
         tenantId,
       })
@@ -188,7 +189,7 @@ const requireCurrentStorefront = Effect.fn('GatewayDelegation.requireCurrentStor
       );
     const resolver = yield* PrincipalResolver;
     yield* resolver
-      .resolveServicePrincipalApiKeys({ principalId: client.principalId, tenantId })
+      .resolveServicePrincipalApiKeys({ principalId: clientPrincipalId, tenantId })
       .pipe(Effect.mapError(resolutionFailure));
     return yield* Effect.void;
   },

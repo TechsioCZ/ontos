@@ -308,7 +308,12 @@ const keepsApplicationsApart = withAccessAdminCase((accessCase) =>
     Effect.gen(function* storefrontPricesPerApplication() {
       const setup = yield* priceWorld(accessCase, true, SECOND_APP);
       const { priced, world } = setup;
-      yield* seedStorefront(accessCase, { allowedChannels: '["B2C"]', appId: SECOND_APP, tenantId: world.tenantA });
+      yield* seedStorefront(accessCase, {
+        allowedChannels: '["B2C"]',
+        appId: SECOND_APP,
+        client: world.additionalStorefronts.at(0),
+        tenantId: world.tenantA,
+      });
       const euMarket = yield* seedMarket(accessCase, {
         appId: SECOND_APP,
         businessCode: 'D24_EU',

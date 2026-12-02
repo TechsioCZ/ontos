@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 
 import type { StorefrontClientAdmissionService } from '../../api/auth/storefront-client/admission.ts';
 
@@ -6,6 +6,7 @@ import type { StorefrontClientAdmissionService } from '../../api/auth/storefront
 export const makeStorefrontClientAdmissionDouble = (
   overrides: Partial<StorefrontClientAdmissionService> = {},
 ): StorefrontClientAdmissionService => ({
+  clientOfStorefront: () => Effect.succeed(Option.none()),
   isStorefrontClient: () => Effect.succeed(false),
   requireCurrent: () => Effect.die('This fixture issues no storefront token'),
   requireCurrentAccessToken: () => Effect.die('This fixture presents no storefront access token'),

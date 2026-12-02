@@ -34,7 +34,7 @@ import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/se
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Cause, ConfigProvider, DateTime, Effect, Exit, Layer, Schema } from 'effect';
+import { Cause, ConfigProvider, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { SqlClient } from 'effect/sql';
@@ -62,6 +62,7 @@ import {
   StorefrontClientUnavailable,
   storefrontClientAdmissionOf,
 } from '../../api/auth/storefront-client/admission.ts';
+import type { StorefrontClientPorts } from '../../api/auth/storefront-client/admission.ts';
 import {
   ShellInstalledModuleCatalog,
   makeInstalledModuleCatalogLoader,
@@ -177,7 +178,7 @@ interface CustomerCase {
   readonly scope?: 'binding-revoked' | 'company-denied' | 'unavailable';
   readonly sourceAct?: boolean;
   readonly storefront?: {
-    readonly bindings?: readonly Schema.Json[] | 'unreadable';
+    readonly bindings?: readonly (typeof storefrontBinding)[] | 'unreadable';
     readonly companyInactive?: boolean;
     readonly edgeUnreadable?: boolean;
     readonly principal?: 'inactive';
@@ -259,8 +260,23 @@ const principalResolver = (input: CustomerCase, subjectReads: string[]): Princip
     },
   });
 
+/** What Storefront Registry answers the client Principal about its own binding. */
+const registryBinding =
+  (input: CustomerCase): StorefrontClientPorts['binding'] =>
+  ({ principalId, tenantId: askedTenantId }) => {
+    const bindings = input.storefront?.bindings ?? [storefrontBinding];
+    return bindings === 'unreadable'
+      ? Effect.fail(new StorefrontClientUnavailable({}))
+      : Effect.succeed(
+          Option.fromNullishOr(
+            bindings.find((bound) => bound.principalId === principalId && bound.tenantId === askedTenantId),
+          ),
+        );
+  };
+
 const storefrontAdmission = (input: CustomerCase) =>
   storefrontClientAdmissionOf({
+    binding: registryBinding(input),
     companyActive: () => Effect.succeed(input.storefront?.companyInactive !== true),
     credential: () => Effect.die('Delegation never rechecks a storefront secret it was not given'),
     edgeModuleReadable: () => Effect.succeed(input.storefront?.edgeUnreadable !== true),
@@ -453,7 +469,6 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
   }).pipe(Layer.provide(scopeGrantRegistrarLayer(registrar.registrar)));
   const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
 
-  const bindings = input.storefront?.bindings ?? [storefrontBinding];
   const provider = ConfigProvider.fromUnknown({
     ONTOS_GATEWAY_ISSUER: issuer,
     ONTOS_GATEWAY_MODULE_BINDINGS: JSON.stringify(
@@ -471,7 +486,6 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
       })),
     ),
     ONTOS_GATEWAY_PUBLIC_JWKS: publicJwks,
-    ONTOS_STOREFRONT_CLIENT_BINDINGS: bindings === 'unreadable' ? 'not-json' : JSON.stringify(bindings),
   });
 
   const commerceCalls: { readonly authorization: string; readonly body: Schema.Json }[] = [];

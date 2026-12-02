@@ -1,8 +1,7 @@
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
-import { Context, Effect } from 'effect';
-import type { Option } from 'effect';
+import { Context, Effect, Option } from 'effect';
 
-import { loadStorefrontClientBindings } from './bindings.ts';
+import type { StorefrontClientBinding } from './bindings.ts';
 import { StorefrontClientRefused } from './errors.ts';
 import { StorefrontClientUnavailable } from './unavailable.ts';
 
@@ -21,6 +20,10 @@ export interface StorefrontClientIdentity {
 
 /** The Current facts the admission reads. */
 export interface StorefrontClientPorts {
+  /** The binding Storefront Registry holds for the client Principal: its Storefront and Selling Legal Entities. */
+  readonly binding: (
+    identity: StorefrontClientIdentity,
+  ) => Effect.Effect<Option.Option<StorefrontClientBinding>, StorefrontClientUnavailable>;
   readonly companyActive: (
     tenantId: string,
     legalEntityId: string,
@@ -46,9 +49,15 @@ export interface CurrentStorefrontClient {
 }
 
 export interface StorefrontClientAdmissionService {
+  /** Which of the candidate Principals Storefront Registry binds to this Storefront of the Tenant, if any. */
+  readonly clientOfStorefront: (input: {
+    readonly candidates: readonly string[];
+    readonly storefrontAppId: string;
+    readonly tenantId: string;
+  }) => Effect.Effect<Option.Option<string>, StorefrontClientUnavailable>;
   /**
    * True for a Principal that holds, or ever held, the storefront workload: its API key is accepted only by the token
-   * endpoint. It does not depend on the removable binding configuration.
+   * endpoint. It does not depend on the binding Storefront Registry holds.
    */
   readonly isStorefrontClient: (
     identity: StorefrontClientIdentity,
@@ -84,16 +93,14 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
   const requireCurrent: StorefrontClientAdmissionService['requireCurrent'] = Effect.fn(
     'StorefrontClientAdmission.requireCurrent',
   )(function* requireCurrentClient(input) {
-    const bindings = yield* loadStorefrontClientBindings.pipe(Effect.mapError(storefrontClientUnavailable));
-    const binding = bindings.find(
-      (candidate) => candidate.principalId === input.principalId && candidate.tenantId === input.tenantId,
-    );
+    const bound = yield* ports.binding(input);
     if (
-      binding === undefined ||
-      (input.storefrontAppId !== undefined && input.storefrontAppId !== binding.storefrontAppId)
+      Option.isNone(bound) ||
+      (input.storefrontAppId !== undefined && input.storefrontAppId !== bound.value.storefrontAppId)
     ) {
       return yield* storefrontClientRefused('unbound');
     }
+    const binding = bound.value;
     const [only, ...others] = binding.sellingLegalEntityIds;
     const legalEntityId = input.legalEntityId ?? (others.length === 0 ? only : undefined);
     if (legalEntityId === undefined) {
@@ -115,6 +122,21 @@ export const storefrontClientAdmissionOf = (ports: StorefrontClientPorts): Store
   });
 
   return {
+    clientOfStorefront: Effect.fn('StorefrontClientAdmission.clientOfStorefront')(function* clientOfStorefront(input) {
+      const served = yield* Effect.forEach(
+        input.candidates,
+        (principalId) =>
+          ports
+            .binding({ principalId, tenantId: input.tenantId })
+            .pipe(
+              Effect.map((bound) =>
+                Option.isSome(bound) && bound.value.storefrontAppId === input.storefrontAppId ? [principalId] : [],
+              ),
+            ),
+        { concurrency: 1 },
+      );
+      return Option.fromNullishOr(served.flat()[0]);
+    }),
     isStorefrontClient: (identity) => ports.workload(identity).pipe(Effect.map(({ held }) => held)),
     requireCurrent,
     requireCurrentAccessToken: Effect.fn('StorefrontClientAdmission.requireCurrentAccessToken')(

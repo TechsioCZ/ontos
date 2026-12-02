@@ -157,17 +157,6 @@ export const send = (url: string, init: RequestInit) =>
     return { headers: response.headers, status: response.status, text: await response.text() };
   });
 
-const clientBinding = (
-  client: { readonly principalId: string; readonly tenantId: string },
-  appId: string,
-  company: string,
-) => ({
-  principalId: client.principalId,
-  sellingLegalEntityIds: [company],
-  storefrontAppId: appId,
-  tenantId: client.tenantId,
-});
-
 export class ComposedFixtureFailure extends Schema.TaggedError<ComposedFixtureFailure>()('ComposedFixtureFailure', {
   reason: Schema.String,
 }) {}
@@ -520,8 +509,13 @@ const makePrincipals = Effect.fn(function* makePrincipals(
        values ('${principalId}', '${tenantId}', 'service', 'D24 fixture', 'active')`,
     );
     if (workload === 'storefront') {
-      // The second key lets Shell read the customer's Principal Auth Binding while it admits that customer.
-      for (const key of ['commerce.storefront-client', 'core.identity-provider']) {
+      // The second key lets Shell read the customer's Principal Auth Binding while it admits that customer; the
+      // third lets the client read its own binding at Storefront Registry.
+      for (const key of [
+        'commerce.storefront-client',
+        'commerce.storefront-registry.storefront-client',
+        'core.identity-provider',
+      ]) {
         yield* sql(
           `insert into core.access_workload_bindings (binding_id, incarnation, tenant_id, principal_id, workload_key, status)
            values ('${yield* uuid}', '${yield* uuid}', '${tenantId}', '${principalId}', '${key}', 'active')`,
@@ -533,9 +527,16 @@ const makePrincipals = Effect.fn(function* makePrincipals(
   return { bindKey, principal };
 });
 
+/** A storefront application and, when a client is named, that client's binding to it, as its owner records them. */
 export const seedStorefront = Effect.fn(function* seedStorefront(
   accessCase: AccessAdminCase,
-  input: { readonly allowedChannels: string; readonly appId: string; readonly tenantId: string },
+  input: {
+    readonly allowedChannels: string;
+    readonly appId: string;
+    readonly client?: { readonly principalId: string; readonly sellingLegalEntityIds: readonly string[] } | undefined;
+    readonly lifecycle?: 'ACTIVE' | 'DRAFT';
+    readonly tenantId: string;
+  },
 ) {
   const sql = sqlOf(accessCase);
   const applicationId = yield* uuid;
@@ -547,9 +548,25 @@ export const seedStorefront = Effect.fn(function* seedStorefront(
     `insert into storefront_registry.storefront_application_revisions
        (tenant_id, storefront_application_id, revision_number, allowed_channels, lifecycle, effective_from, reason,
         action_invocation_id, acting_principal_id)
-     values ('${input.tenantId}', '${applicationId}', 1, '${input.allowedChannels}'::jsonb, 'ACTIVE',
-             now() - interval '1 day', 'D24 fixture', '${yield* uuid}', '${yield* uuid}')`,
+     values ('${input.tenantId}', '${applicationId}', 1, '${input.allowedChannels}'::jsonb,
+             '${input.lifecycle ?? 'ACTIVE'}', now() - interval '1 day', 'D24 fixture', '${yield* uuid}', '${yield* uuid}')`,
   );
+  if (input.client !== undefined) {
+    const bindingId = yield* uuid;
+    yield* sql(
+      `insert into storefront_registry.storefront_client_bindings
+         (storefront_client_binding_id, tenant_id, principal_id, storefront_application_id, lifecycle, current_revision)
+       values ('${bindingId}', '${input.tenantId}', '${input.client.principalId}', '${applicationId}', 'ACTIVE', 1)`,
+    );
+    yield* sql(
+      `insert into storefront_registry.storefront_client_binding_revisions
+         (tenant_id, storefront_client_binding_id, revision_number, lifecycle, selling_legal_entity_ids, reason,
+          action_invocation_id, acting_principal_id)
+       values ('${input.tenantId}', '${bindingId}', 1, 'ACTIVE',
+               '${JSON.stringify(input.client.sellingLegalEntityIds)}'::jsonb, 'D24 fixture', '${yield* uuid}',
+               '${yield* uuid}')`,
+    );
+  }
   yield* sql(
     `insert into storefront_registry.storefront_registry_generations (tenant_id, generation, last_action_invocation_id)
      values ('${input.tenantId}', 1, '${yield* uuid}')
@@ -710,12 +727,33 @@ export const makeWorld = Effect.fn(function* makeWorld(
   const applicationId = yield* seedStorefront(accessCase, {
     allowedChannels: '["B2C"]',
     appId: storefrontAppId,
+    client: { principalId: storefront.principalId, sellingLegalEntityIds: [companyA] },
     tenantId: tenantA,
+  });
+  // Registry binds a client only to an application it holds, so these two are held but never Current: a Draft.
+  yield* seedStorefront(accessCase, {
+    allowedChannels: '["B2C"]',
+    appId: 'shop-unknown',
+    client: { principalId: unregistered.principalId, sellingLegalEntityIds: [companyA] },
+    lifecycle: 'DRAFT',
+    tenantId: tenantA,
+  });
+  yield* seedStorefront(accessCase, {
+    allowedChannels: '["B2C"]',
+    appId: storefrontAppId,
+    client: { principalId: foreignStorefront.principalId, sellingLegalEntityIds: [companyB] },
+    lifecycle: 'DRAFT',
+    tenantId: tenantB,
   });
   const marketId = yield* seedMarket(accessCase, { sellingLegalEntityId: companyA, tenantId: tenantA });
   // A second Tenant with its own Current storefront: the customer of Tenant A has no Principal there.
   const foreignShop = yield* principal(tenantB, 'storefront');
-  yield* seedStorefront(accessCase, { allowedChannels: '["B2C"]', appId: foreignAppId, tenantId: tenantB });
+  yield* seedStorefront(accessCase, {
+    allowedChannels: '["B2C"]',
+    appId: foreignAppId,
+    client: { principalId: foreignShop.principalId, sellingLegalEntityIds: [companyB] },
+    tenantId: tenantB,
+  });
   const customer = yield* seedPortalCustomer(accessCase, { legalEntityId: companyA, tenantId: tenantA });
   const otherProfile = yield* seedRetailProfile(
     accessCase,
@@ -772,18 +810,6 @@ export const makeWorld = Effect.fn(function* makeWorld(
       ...delegation.relayingModules.map(({ appId, key }) => moduleBinding(key, appId)),
     ]),
     ONTOS_GATEWAY_PUBLIC_JWKS: publicJwks,
-    ONTOS_STOREFRONT_CLIENT_BINDINGS: JSON.stringify([
-      clientBinding(storefront, storefrontAppId, companyA),
-      clientBinding(unregistered, 'shop-unknown', companyA),
-      clientBinding(foreignStorefront, storefrontAppId, companyB),
-      clientBinding(foreignShop, foreignAppId, companyB),
-      ...additionalStorefronts.map(({ principalId, sellingLegalEntityIds, storefrontAppId: appId, tenantId }) => ({
-        principalId,
-        sellingLegalEntityIds,
-        storefrontAppId: appId,
-        tenantId,
-      })),
-    ]),
     ONTOS_STOREFRONT_TOKEN_LIMITS: JSON.stringify({
       failedAttemptsPerSource: 100,
       forwardedForHops: 1,
