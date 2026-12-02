@@ -22,6 +22,14 @@ import {
   pricingPurchaseContextVerificationLive,
 } from '../../src/services/pricing-purchase-context-owner-authority.ts';
 import {
+  NO_SUBJECT_YET_CURRENCY_SUBJECT,
+  reselectDisplayCurrency,
+} from '../../src/services/display-purchase-currency.service.ts';
+import type {
+  CurrencyPolicyDecision,
+  PurchaseCurrencySubject,
+} from '../../shared/domain/purchase-currency-resolution.ts';
+import {
   openPurchasingContextReference,
   purchasingContextKey,
   sealPurchasingContextReference,
@@ -30,6 +38,7 @@ import type { PurchasingContextFacts } from '../../src/services/purchasing-conte
 import {
   displayContextVerificationRouter,
   issuedPurchasingContext,
+  purchasingContextSubject,
   storefrontPurchasingContextAuthority,
 } from '../../src/services/storefront-purchasing-context.service.ts';
 import type { PurchasingContextRightsServices } from '../../src/services/storefront-purchasing-context.service.ts';
@@ -451,6 +460,64 @@ const onlyMarket = (resourceId: string): Schema.Json => ({
   marketRefs: [
     { moduleId: 'commerce.market-catalog', resourceId, resourceType: 'commerce.market-catalog.market', tenantId },
   ],
+});
+
+const policyOf = (allowedCurrencies: readonly string[], defaultCurrency: string): CurrencyPolicyDecision => ({
+  allowedCurrencies: [...allowedCurrencies],
+  completeness: {
+    observedAt: '2026-12-01T00:00:00.000Z',
+    ownerRevision: 'PURCHASE_CURRENCY:1',
+    scope: { kind: 'EXACT_PREDICATE', predicateRef: 'commerce.customer-context.policy.purchase_currency.current' },
+  },
+  defaultCurrency,
+  policyRevisionIds: ['policy-1'],
+});
+const policyFor = (subject: PurchaseCurrencySubject) =>
+  subject.kind === 'GUEST' ? policyOf(['CZK', 'EUR'], 'CZK') : policyOf(['CZK', 'EUR'], 'EUR');
+
+describe('Purchase Currency of a signed-in customer’s display context (#1419 CTX-05)', () => {
+  const counterparty = purchasingContextSubject(
+    factsAt(0, 'COUNTERPARTY', { counterpartyId: legalEntityId, profileId }),
+    tenantId,
+  );
+  const source = { currencyCode: 'CZK', currencySource: 'POLICY_DEFAULT', supportedCurrencies: 'CZK,EUR' } as const;
+
+  it('decides again for the Counterparty, whose currency differs from the storefront default', () => {
+    expect(reselectDisplayCurrency({ policy: policyFor(NO_SUBJECT_YET_CURRENCY_SUBJECT), source })).toMatchObject({
+      currencyCode: 'CZK',
+    });
+    expect(reselectDisplayCurrency({ policy: policyFor(counterparty), source })).toMatchObject({
+      currencyCode: 'EUR',
+      source: 'POLICY_DEFAULT',
+    });
+  });
+
+  it('keeps a visitor’s explicit choice only while the subject’s policy and Pricing still allow it', () => {
+    const explicit = { ...source, currencySource: 'EXPLICIT_CHOICE' } as const;
+    const policy = policyOf(['CZK', 'EUR'], 'EUR');
+    expect(reselectDisplayCurrency({ policy, source: explicit })).toMatchObject({
+      currencyCode: 'CZK',
+      source: 'EXPLICIT_CHOICE',
+    });
+    expect(reselectDisplayCurrency({ policy: policyOf(['EUR'], 'EUR'), source: explicit })).toMatchObject({
+      reason: 'POLICY_UNSUPPORTED',
+    });
+    expect(reselectDisplayCurrency({ policy, source: { ...explicit, supportedCurrencies: 'EUR' } })).toMatchObject({
+      reason: 'PRICING_UNSUPPORTED',
+    });
+  });
+
+  it.effect('seals how the currency was decided and what Pricing supported, within the reference limit', () =>
+    Effect.gen(function* sealsCurrencyFacts() {
+      const supported = 'AAA,BBB,CCC,DDD,EEE,FFF,GGG,HHH,III,JJJ,KKK,LLL';
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const key = yield* purchasingContextKey;
+      const facts = factsAt(now, 'MARKET', { currencySource: 'EXPLICIT_CHOICE', supportedCurrencies: supported });
+      const contextRef = yield* sealPurchasingContextReference(key, binding, facts);
+      expect(contextRef.length).toBeLessThanOrEqual(300);
+      expect(yield* openPurchasingContextReference(key, binding, contextRef)).toEqual(Option.some(facts));
+    }).pipe(Effect.provide(configured)),
+  );
 });
 
 describe('Market admission of a signed-in customer’s display context', () => {

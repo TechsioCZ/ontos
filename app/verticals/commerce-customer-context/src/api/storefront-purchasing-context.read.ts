@@ -33,12 +33,14 @@ import {
 import { purchaseCurrencyPolicyPortForRepository } from '../integrations/purchase-currency-policy.ts';
 import { customerCommercePolicyRepositoryForScope } from '../persistence/customer-commerce-policy-persistence.ts';
 import {
+  MAX_SEALED_CURRENCIES,
   PURCHASING_CONTEXT_LIFETIME,
   purchasingContextKey,
   purchasingContextNonce,
   sealPurchasingContextReference,
 } from '../services/purchasing-context-reference.service.ts';
 import type { PurchasingContextFacts } from '../services/purchasing-context-reference.service.ts';
+import { NO_SUBJECT_YET_CURRENCY_SUBJECT } from '../services/display-purchase-currency.service.ts';
 import { issuedPurchasingContext } from '../services/storefront-purchasing-context.service.ts';
 import { runMarketBootstrapResolution } from './market-bootstrap-resolution.read.ts';
 import type { MarketBootstrapResolutionServices } from './market-bootstrap-resolution.read.ts';
@@ -139,7 +141,7 @@ const decideCurrency = Effect.fn('StorefrontPurchasingContextRead.decideCurrency
         .resolveCurrent({
           context: { purchasingContext },
           observedAt,
-          subject: { guestEvidenceRef: 'ccc:storefront', guestSessionRef: 'ccc:storefront', kind: 'GUEST' },
+          subject: NO_SUBJECT_YET_CURRENCY_SUBJECT,
         })
         .pipe(Effect.result),
     )
@@ -155,7 +157,14 @@ const decideCurrency = Effect.fn('StorefrontPurchasingContextRead.decideCurrency
   if (Option.isNone(support) || support.value.outcome !== 'SUPPORTED_CURRENCIES_CURRENT') {
     return yield* unavailable();
   }
-  return selectPurchaseCurrency({ explicitChoice: input.currencyCode, policy: policy.success, pricing: support.value });
+  return {
+    selection: selectPurchaseCurrency({
+      explicitChoice: input.currencyCode,
+      policy: policy.success,
+      pricing: support.value,
+    }),
+    supportedCurrencies: support.value.supportedCurrencies,
+  };
 });
 
 /**
@@ -193,7 +202,7 @@ const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRea
     return yield* unavailable();
   }
   const issuedAt = yield* DateTime.now;
-  const currency = yield* decideCurrency(
+  const { selection: currency, supportedCurrencies } = yield* decideCurrency(
     input,
     context,
     { legalEntityId, marketId: marketRef.resourceId, storefrontId: trustedStorefrontId },
@@ -202,16 +211,21 @@ const runStorefrontPurchasingContext = Effect.fn('StorefrontPurchasingContextRea
   if (!Schema.is(PurchaseCurrencySelectedSchema)(currency)) {
     return refused('CURRENCY_UNAVAILABLE');
   }
+  if (supportedCurrencies.length > MAX_SEALED_CURRENCIES) {
+    return yield* unavailable();
+  }
   const issuedAtMillis = DateTime.toEpochMillis(issuedAt);
   const facts: PurchasingContextFacts = {
     audience: input.channel === 'B2C' ? 'GUEST' : 'MARKET',
     channel: input.channel,
     currencyCode: currency.currencyCode,
+    currencySource: currency.source,
     expiresAt: issuedAtMillis + Duration.toMillis(PURCHASING_CONTEXT_LIFETIME),
     issuedAt: issuedAtMillis,
     marketId: marketRef.resourceId,
     nonce: yield* purchasingContextNonce,
     principalId,
+    supportedCurrencies: supportedCurrencies.join(','),
   };
   const marketContextRef = yield* sealPurchasingContextReference(
     key,
