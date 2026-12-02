@@ -8,6 +8,7 @@ import {
   StorefrontCounterpartyAccessGrantSchema,
   StorefrontCounterpartyAccessScopeSchema,
   StorefrontCounterpartyPermissionSchema,
+  StorefrontGrantableCounterpartyPermissionSchema,
 } from './counterparty-access-grant.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 import { StorefrontSelectorSchema } from './retail-address.ts';
@@ -30,7 +31,10 @@ const accessChange = Schema.Struct({
   principalId: StorefrontSelectorSchema,
   scope: StorefrontCounterpartyAccessScopeSchema,
 });
-export const StorefrontCounterpartyAccessChangeGrantRequestSchema = accessChange;
+export const StorefrontCounterpartyAccessChangeGrantRequestSchema = Schema.Struct({
+  ...accessChange.fields,
+  permission: StorefrontGrantableCounterpartyPermissionSchema,
+});
 export const StorefrontCounterpartyAccessChangeRevokeRequestSchema = accessChange;
 export type StorefrontCounterpartyAccessChangeRequest = typeof accessChange.Type;
 

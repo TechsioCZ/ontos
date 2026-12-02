@@ -420,6 +420,15 @@ const delegatesAndRevokesAccess = Effect.fn(function* delegatesAccess(
     422,
     'ACTION_INVALID_INPUT',
   );
+  // The permissions of steps no owner has delivered are refused at the edge, delegable or not (ACT-14).
+  for (const undelivered of ['counterparty.purchase.submit', 'counterparty.approval.decide']) {
+    yield* expectProblem(
+      world,
+      yield* representative.change(access, { ...statement, permission: undelivered }),
+      400,
+      'REQUEST_INVALID',
+    );
+  }
   yield* expectProblem(
     world,
     yield* representative.change(`counterparties/${bought.counterpartyId}/access`, statement),

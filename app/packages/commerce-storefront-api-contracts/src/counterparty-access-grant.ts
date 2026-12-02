@@ -24,6 +24,21 @@ export const StorefrontCounterpartyPermissionSchema = Schema.Literals([
   'counterparty.approval_hierarchy.manage',
 ]);
 
+/**
+ * What a client may grant. The permissions of steps no owner has delivered stay out until their owners do (D29
+ * purchasing, D32 approval, D43 history and hierarchy; #1423 ACT-14 activates none of them). Such a grant can still be
+ * read and revoked, so the full catalog above stays the vocabulary of every answer.
+ */
+const undeliveredStepPermissions: ReadonlySet<string> = new Set([
+  'counterparty.purchase.submit',
+  'counterparty.approval.decide',
+  'counterparty.history.read_all',
+  'counterparty.approval_hierarchy.manage',
+]);
+export const StorefrontGrantableCounterpartyPermissionSchema = StorefrontCounterpartyPermissionSchema.check(
+  Schema.makeFilter((permission) => !undeliveredStepPermissions.has(permission) || 'permission of an undelivered step'),
+);
+
 /** `COUNTERPARTY`: every storefront of the Counterparty. `STOREFRONT`: the calling storefront only. */
 export const StorefrontCounterpartyAccessScopeSchema = Schema.Literals(['COUNTERPARTY', 'STOREFRONT']);
 export type StorefrontCounterpartyAccessScope = typeof StorefrontCounterpartyAccessScopeSchema.Type;
