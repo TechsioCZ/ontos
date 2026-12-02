@@ -2,7 +2,7 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import type { OperationalScope } from '@app/core-runtime';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { ConfigProvider, DateTime, Duration, Effect, Layer, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { Base64 } from 'effect/encoding';
 import { describe, expect, it } from 'effect-rstest';
@@ -14,7 +14,21 @@ import { resolveCustomerPriceGroup } from '../../src/api/customer-price-group-re
 import { PortalAccessSubjectsResponseSchema } from '../../shared/apis/portal-access-subjects.ts';
 import { PortalCounterpartySubjectsResponseSchema } from '../../shared/apis/portal-counterparty-subjects.ts';
 import { PricingPurchaseContextVerificationRequestSchema } from '../../shared/apis/pricing-purchase-context-verification.ts';
-import { makePricingPurchaseContextVerificationServices } from '../../src/services/pricing-purchase-context-owner-authority.ts';
+import { commerceCustomerContextProductionPricingAuthorityLive } from '../../api/commerce-customer-context-production-layers.ts';
+import {
+  makePricingPurchaseContextVerificationServices,
+  PricingPurchaseContextVerification,
+  pricingPurchaseContextProductionPreflight,
+  pricingPurchaseContextVerificationLive,
+} from '../../src/services/pricing-purchase-context-owner-authority.ts';
+import {
+  NO_SUBJECT_YET_CURRENCY_SUBJECT,
+  reselectDisplayCurrency,
+} from '../../src/services/display-purchase-currency.service.ts';
+import type {
+  CurrencyPolicyDecision,
+  PurchaseCurrencySubject,
+} from '../../shared/domain/purchase-currency-resolution.ts';
 import {
   openPurchasingContextReference,
   purchasingContextKey,
@@ -22,7 +36,9 @@ import {
 } from '../../src/services/purchasing-context-reference.service.ts';
 import type { PurchasingContextFacts } from '../../src/services/purchasing-context-reference.service.ts';
 import {
+  displayContextVerificationRouter,
   issuedPurchasingContext,
+  purchasingContextSubject,
   storefrontPurchasingContextAuthority,
 } from '../../src/services/storefront-purchasing-context.service.ts';
 import type { PurchasingContextRightsServices } from '../../src/services/storefront-purchasing-context.service.ts';
@@ -175,6 +191,107 @@ describe('storefront purchasing context (ADR-0035)', () => {
         Option.some(request.subject),
       );
     }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect('names an anonymous display context as display-only, never as a Guest session or owner proof', () =>
+    Effect.gen(function* namesWhatItIs() {
+      const { contextRef, facts, request } = yield* issue('GUEST');
+      const issued = issuedPurchasingContext(facts, contextRef, tenantId);
+      const refs = JSON.stringify(issued).match(/"ccc:[^"]*"/gu) ?? [];
+      expect(refs.length).toBeGreaterThan(0);
+      for (const ref of refs.filter((candidate) => candidate !== `"${contextRef}"`)) {
+        expect(ref).toContain('ccc:display-only:');
+      }
+      expect(JSON.stringify(issued)).not.toMatch(/ccc:storefront:(?:session|evidence)/u);
+      const verified = yield* verify(rights(), scope(), request);
+      expect(JSON.stringify(verified)).not.toMatch(/ccc:storefront:(?:session|evidence)/u);
+      expect(verified).toMatchObject({
+        evidence: {
+          subjectAuthority: {
+            guestEvidenceAuthorityRef: expect.stringContaining('self-issued-no-owner-authority'),
+            guestSessionAuthorityRef: expect.stringContaining('self-issued-no-owner-authority'),
+            kind: 'GUEST',
+          },
+          verificationRef: expect.stringContaining('ccc:display-only:'),
+        },
+        outcome: 'PURCHASE_CONTEXT_VERIFIED',
+      });
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect('refuses a context presented for another Market, channel, company or Tenant, and accepts a fresh one', () =>
+    Effect.gen(function* refusesForeignScope() {
+      const { request } = yield* issue('GUEST');
+      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+      const presented = (change: Partial<typeof request.purchasingContext>) => ({
+        ...request,
+        purchasingContext: { ...request.purchasingContext, ...change },
+      });
+      for (const foreign of [
+        presented({ marketId: profileId }),
+        presented({ channelId: 'B2B' }),
+        presented({ sellingLegalEntityId: tenantId }),
+        Schema.decodeUnknownSync(PricingPurchaseContextVerificationRequestSchema)({
+          ...request,
+          tenantId: legalEntityId,
+        }),
+      ]) {
+        expect((yield* verify(rights(), scope(), foreign)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+      }
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect('refuses a tampered or expired context', () =>
+    Effect.gen(function* refusesTamperedAndExpired() {
+      const { contextRef, request } = yield* issue('GUEST');
+      for (const tampered of [
+        contextRef.replace('.CZK.', '.EUR.'),
+        contextRef.replace(marketId, profileId),
+        contextRef.replace(':GUEST.', ':RETAIL.'),
+      ]) {
+        expect(tampered).not.toBe(contextRef);
+        const presented = { ...request, purchasingContext: { ...request.purchasingContext, contextRef: tampered } };
+        expect((yield* verify(rights(), scope(), presented)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+      }
+      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+      yield* TestClock.adjust(Duration.minutes(5));
+      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+      const fresh = yield* issue('GUEST');
+      expect((yield* verify(rights(), scope(), fresh.request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+    }).pipe(Effect.provide(configured)),
+  );
+
+  it.effect(
+    'keeps the owner-backed Guest reader BLOCKED while the display context answers the display price only',
+    () =>
+      Effect.gen(function* displayIsNotTheOwnerBackedReader() {
+        const { request } = yield* issue('GUEST');
+        const ownerBacked = yield* PricingPurchaseContextVerification.pipe(
+          Effect.provide(
+            pricingPurchaseContextVerificationLive.pipe(
+              Layer.provide(commerceCustomerContextProductionPricingAuthorityLive),
+            ),
+          ),
+        );
+        const routed = displayContextVerificationRouter(
+          makePricingPurchaseContextVerificationServices(storefrontPurchasingContextAuthority(rights(), scope())),
+          ownerBacked,
+        );
+        expect((yield* routed.verify(request, verifiedScope)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+        const otherGuest = {
+          ...request,
+          purchasingContext: { ...request.purchasingContext, contextRef: 'ccc:owner:guest-session:1' },
+        };
+        expect(yield* routed.verify(otherGuest, verifiedScope)).toMatchObject({
+          outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
+          retryable: true,
+        });
+        expect(
+          yield* pricingPurchaseContextProductionPreflight(otherGuest).pipe(
+            Effect.provide(commerceCustomerContextProductionPricingAuthorityLive),
+          ),
+        ).toEqual({ displayOnlyContext: 'DISPLAY_PRICE_ONLY', ownerBackedGuestReader: 'BLOCKED' });
+      }).pipe(Effect.provide(configured)),
   );
 
   it.effect("reads a customer's rights again at every verification", () =>
@@ -343,6 +460,67 @@ const onlyMarket = (resourceId: string): Schema.Json => ({
   marketRefs: [
     { moduleId: 'commerce.market-catalog', resourceId, resourceType: 'commerce.market-catalog.market', tenantId },
   ],
+});
+
+const policyOf = (allowedCurrencies: readonly string[], defaultCurrency: string): CurrencyPolicyDecision => ({
+  allowedCurrencies: [...allowedCurrencies],
+  completeness: {
+    observedAt: '2026-12-01T00:00:00.000Z',
+    ownerRevision: 'PURCHASE_CURRENCY:1',
+    scope: { kind: 'EXACT_PREDICATE', predicateRef: 'commerce.customer-context.policy.purchase_currency.current' },
+  },
+  defaultCurrency,
+  policyRevisionIds: ['policy-1'],
+});
+const policyFor = (subject: PurchaseCurrencySubject) =>
+  subject.kind === 'GUEST' ? policyOf(['CZK', 'EUR'], 'CZK') : policyOf(['CZK', 'EUR'], 'EUR');
+
+describe('Purchase Currency of a signed-in customer’s display context (#1419 CTX-05)', () => {
+  const counterparty = purchasingContextSubject(
+    factsAt(0, 'COUNTERPARTY', { counterpartyId: legalEntityId, profileId }),
+    tenantId,
+  );
+  const source = { currencyCode: 'CZK', supportedCurrencies: 'CZK,EUR' } as const;
+
+  it('decides again for the Counterparty, whose currency differs from the storefront default', () => {
+    expect(reselectDisplayCurrency({ policy: policyFor(NO_SUBJECT_YET_CURRENCY_SUBJECT), source })).toMatchObject({
+      currencyCode: 'CZK',
+    });
+    expect(reselectDisplayCurrency({ policy: policyFor(counterparty), source })).toMatchObject({
+      currencyCode: 'EUR',
+      source: 'POLICY_DEFAULT',
+    });
+  });
+
+  it('keeps a visitor’s explicit choice only while the subject’s policy and Pricing still allow it', () => {
+    const explicit = { ...source, explicitCurrency: '1' } as const;
+    const policy = policyOf(['CZK', 'EUR'], 'EUR');
+    expect(reselectDisplayCurrency({ policy, source: explicit })).toMatchObject({
+      currencyCode: 'CZK',
+      source: 'EXPLICIT_CHOICE',
+    });
+    expect(reselectDisplayCurrency({ policy: policyOf(['EUR'], 'EUR'), source: explicit })).toMatchObject({
+      reason: 'POLICY_UNSUPPORTED',
+    });
+    expect(reselectDisplayCurrency({ policy, source: { ...explicit, supportedCurrencies: 'EUR' } })).toMatchObject({
+      reason: 'PRICING_UNSUPPORTED',
+    });
+  });
+
+  it.effect('seals how the currency was decided and what Pricing supported without a longer reference to Pricing', () =>
+    Effect.gen(function* sealsCurrencyFacts() {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const key = yield* purchasingContextKey;
+      const facts = factsAt(now, 'GUEST', {
+        explicitCurrency: '1',
+        supportedCurrencies: 'AAA,BBB,CCC,DDD,EEE,FFF,GGG,HHH',
+      });
+      const contextRef = yield* sealPurchasingContextReference(key, binding, facts);
+      expect(yield* openPurchasingContextReference(key, binding, contextRef)).toEqual(Option.some(facts));
+      // A Retail customer's reference, the longest Pricing is composed to accept, is 237 characters.
+      expect(contextRef.length).toBeLessThanOrEqual(237);
+    }).pipe(Effect.provide(configured)),
+  );
 });
 
 describe('Market admission of a signed-in customer’s display context', () => {

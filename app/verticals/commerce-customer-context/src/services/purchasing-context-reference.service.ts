@@ -28,18 +28,27 @@ const CounterpartyIdSchema = Schema.toEncoded(uuidText.pipe(Schema.brand('Counte
 /** What the reference may be used as. `MARKET` is only the storefront part a customer's context is issued from. */
 const AudienceSchema = Schema.Literals(['MARKET', 'GUEST', 'RETAIL', 'COUNTERPARTY']);
 
+/** The currencies Pricing supported when a storefront context was issued, so a customer's own context can decide again. */
+const SupportedCurrenciesSchema = Schema.String.check(Schema.isPattern(/^[A-Z]{3}(?:,[A-Z]{3}){0,7}$/u));
+/** A reference travels to Pricing: it stays short, so only a few currencies are sealed. */
+export const MAX_SEALED_CURRENCIES = 8;
+
 const PurchasingContextFactsSchema = Schema.Struct({
   audience: AudienceSchema,
   channel: Schema.Literals(['B2C', 'B2B']),
   counterpartyId: Schema.optionalKey(CounterpartyIdSchema),
   currencyCode: Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/u)),
   expiresAt: Schema.NumberFromString,
+  /** `1` when `currencyCode` was the visitor's explicit choice, absent when it is the policy default. */
+  explicitCurrency: Schema.optionalKey(Schema.Literal('1')),
   issuedAt: Schema.NumberFromString,
   marketId: MarketIdSchema,
   nonce: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{22}$/u)),
   /** The Principal the context was issued to: the storefront workload, or the signed-in customer. */
   principalId: PrincipalIdSchema,
   profileId: Schema.optionalKey(ProfileIdSchema),
+  /** Comma-separated; set on the storefront reference a customer's context is issued from. */
+  supportedCurrencies: Schema.optionalKey(SupportedCurrenciesSchema),
 });
 export type PurchasingContextFacts = typeof PurchasingContextFactsSchema.Type;
 
@@ -84,6 +93,8 @@ const FIELDS = [
   'issuedAt',
   'expiresAt',
   'nonce',
+  'explicitCurrency',
+  'supportedCurrencies',
 ] as const;
 
 const authenticator = (key: PurchasingContextKey, binding: PurchasingContextBinding, body: string): Uint8Array =>

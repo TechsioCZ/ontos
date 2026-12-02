@@ -1,13 +1,18 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # ADR-0035: A price may be shown before a Cart exists
 
-Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
-[#895](https://github.com/TechsioCZ/ontos/issues/895): the user accepted the three recommended answers below. It was reviewed
-on 2 December 2026, at the requester's instruction, against its code and by an independent agent review of the whole
-branch; no person has reviewed it. It widens [ADR-0034](0034-delegation-for-signed-in-shop-customers.md) and refines
+Proposed for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
+[#895](https://github.com/TechsioCZ/ontos/issues/895). The requester (the user) decided on 2 December 2026 that an
+anonymous visitor keeps seeing the price together with the product: browsing a shop without prices makes no sense.
+That is a decision recorded in a chat, not on GitHub, and the chat does not say the requester decided it as the
+Product Owner for this item. The Product Owner's own blocks on #895 and #1422 allow an anonymous technical Guest
+session but forbid a synthetic, owner-unverified one passed off as owner proof, and nothing here may claim an owner
+verified something the owner did not. The mechanism below is display-only and is **not an owner-verified Guest**; no
+owner-backed Guest reader exists. An agent reviewed this ADR against its code on 2 December 2026; no person has
+reviewed it. It widens [ADR-0034](0034-delegation-for-signed-in-shop-customers.md) and refines
 [ADR-0033](0033-commerce-storefront-api-edge.md). Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price).
 
@@ -24,14 +29,22 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
 - **Customer Context issues the context.** It decides the Market and the Purchase Currency without a Cart (Explicit
   Choice, else the one policy default, supported by Pricing), and issues a context that is valid for five minutes.
 - **Nothing is stored.** The context reference is the owner's record: its facts, authenticated with a deployment key and
-  bound to the Tenant, Selling Legal Entity, trusted Storefront and the Principal it was issued to. A signed-in
-  customer's rights are never taken from it; the owner reads them again at every verification.
-- **No Guest session for a display price.** Public browsing needs no continuity between requests, so the anonymous
-  context is a Guest Purchase Context of one request. Its Guest session and evidence references are that context's own;
-  they link no visit to another and are never given to the browser.
-- **Two steps for a customer.** The Market and currency are decided as the storefront workload; the customer's own
-  context is issued from that reference with this owner's facts alone, so no new customer relay starts at Customer
-  Context.
+  bound to the Tenant, Selling Legal Entity and trusted Storefront (sealed into it), and to the Market and Channel (checked
+  against the request at every verification). It holds the Purchase Currency and how it was decided, and it lives five
+  minutes. It is bound to no Product or quantity (one context serves a whole listing before its Products are known, and
+  Pricing's verification request has no field for one) and to no visitor (an anonymous visitor has no identity to bind).
+  A signed-in customer's rights are never taken from it; the owner reads them again at every verification.
+- **Display-only, not a Guest session.** Public browsing needs no continuity between requests, so the anonymous context is
+  a display context of one request. It is not a Guest session and not owner evidence: the fields Pricing's contract
+  names `guestSessionRef`, `guestEvidenceRef` and the authority references, the access, commercial-settings and
+  currency decisions, and the verification reference carry `ccc:display-only:…` values that say so and name no owner
+  record. Their field names stay because Pricing's contract owns them. The references link no visit to another and
+  are never given to the browser.
+- **Two steps for a customer.** The Market and a provisional currency are decided as the storefront workload, for no
+  customer; the customer's own context is issued from that reference with this owner's facts alone, so no new
+  customer relay starts at Customer Context. The customer's context decides the Purchase Currency again for their
+  own Purchasing Subject, from the Current policy and the Pricing support sealed in the storefront reference, and is
+  refused when the currency is no longer allowed for them.
 - **Pricing may relay a signed-in customer** under ADR-0034, over exactly `pricing` to `commerce-customer-context`,
   `catalog` and `commerce-market-catalog`. Each is dormant until the Tenant's `delegation-revalidate` grant for that
   destination that names Pricing (`sourceAudience: "pricing"`). A grant that names no source never admits Pricing, and
@@ -51,9 +64,12 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
   reads; in Market Catalog the current catalog read; in Customer Context the proposal basis operations, which bind every
   basis to its buyer, and the Price Group resolution, which refuses a relayed customer any profile but their own. The
   lists are pinned by a test in each destination module.
-- **The currency of a decision is not re-verified.** Purchase Context verification carries no currency, so Customer
-  Context cannot see that Pricing was asked about the currency it resolved. The edge takes it from the issued context; a
-  signed-in customer calling Pricing directly could ask about another currency Pricing supports.
+- **The currency of a decision is verified only when issued.** Purchase Context verification carries no currency, so
+  Customer Context cannot see that Pricing was asked about the currency it resolved. The edge takes it from the issued
+  context; a signed-in customer calling Pricing directly could ask about another currency Pricing supports. Today the
+  Current Purchase Currency policy is decided per seller, Channel, Market and Storefront and ignores the subject, so
+  deciding it again for a customer can differ only when that policy changes within the five minutes or becomes
+  subject-specific.
 - **Direct calls.** A customer assertion names no channel actor, so a signed-in customer with a live session could ask
   Pricing about any exact selection through their own verified context, not only what a storefront shows.
 - **Not priced.** A customer with an assigned Price Group: resolving it needs Price Group Catalog on a second hop, which
@@ -68,12 +84,22 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
   reference as the correlation, because the reference is longer than the 200 characters a correlation may have.
 - Customer Context needs one more required secret. Without it no context is issued or verified.
 
+## What an owner-backed reader replaces
+
+The anonymous display context is the authority for a display price alone. The reader #895 and #1419 ask for (Profile,
+Guest and Party evidence that an owner verifies, which production does not have: `pricingPurchaseContextOwnerAuthorityUnavailableLive`
+stays installed and every other reference is unavailable) must replace it before anything but a display price relies on a
+Guest. It then replaces the `ccc:display-only:…` references with the owner's own Guest session and evidence, makes the
+owner reject foreign, stale or unavailable evidence, and retires the stateless issuer for anonymous requests. Until then
+the Guest-evidence scenarios stay BLOCKED, a Cart or Quotation never uses this context, and the production wiring
+preflight reports the owner-backed Guest reader as BLOCKED.
+
 ## Considered options
 
 1. **A stored context with a revoke flag.** Rejected for display: it writes a row per page view and adds a state
    change, an Action and a table for a context that lives five minutes and commits nothing.
-2. **A Guest session with its own lifecycle.** Rejected: the domain requires one only where a capability needs
-   continuity, and showing a price does not.
+2. **A Guest session with its own lifecycle.** Rejected for a display price: the domain requires one only where a
+   capability needs continuity, and showing a price does not. An owner-backed one is what a later reader provides.
 3. **Let Customer Context relay the customer to Market Catalog and Pricing.** Rejected: two more customer pairs for
    facts that depend on no customer.
 4. **Let the edge ask Pricing as the storefront for a signed-in customer.** Rejected: an application identity never

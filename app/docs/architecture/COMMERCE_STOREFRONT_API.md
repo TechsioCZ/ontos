@@ -546,9 +546,11 @@ module in a test.
 ## Guest
 
 A request without `Ontos-Customer-Session` is a Guest. Public routes need no Account, login or
-Guest session. The edge creates, accepts and forwards no Guest session, cookie or evidence, and
-creates no Guest Principal. Owner-protected anonymous operations stay unpublished until an
-evidence owner exists.
+Guest session. The edge creates and accepts no Guest session, cookie or evidence, and creates no
+Guest Principal. For the display price alone it forwards the display-only context Customer Context
+issues to the storefront ([Price](#price)): that context names no Guest session and no owner
+evidence, and is not an owner-verified Guest. Owner-protected anonymous operations stay unpublished
+until an owner-backed Guest reader exists (#895, #1419).
 
 Public product routes answer the public visibility context, stated as `visibilityContext: "PUBLIC"`.
 Like every public route they refuse a presented customer session; customer-specific Assortment is not
@@ -841,12 +843,15 @@ customer is therefore never priced for a Product the storefront shows nobody
 **Composition** (`api/ingress/product-price.ts`). The edge holds no amount, currency or context:
 
 1. Customer Context `storefront-purchasing-context`, as the storefront workload, for the Market
-   Assortment decided. It decides the Purchase Currency and, on `B2C`, issues the one-request Guest
-   context. Product detail asks once and shares it with availability.
+   Assortment decided. It decides the Purchase Currency and, on `B2C`, issues the display-only
+   context of the request: valid for five minutes, bound to the Tenant, company, Storefront and Market,
+   and no Guest session and no owner-verified Guest (its references are `ccc:display-only:…`). Product
+   detail asks once and shares it with availability.
 2. Signed-in only: Customer Context `customer-purchasing-context`, as the customer, from that
    reference and the named Retail profile. It applies the profile's Current Market restrictions
    (`market-subject-restrictions-current`, its own facts): a Market they do not positively admit has no
-   price. No restriction narrower than the profile's state, Channel and company is stored today.
+   price. It decides the Purchase Currency again for the customer's own subject and refuses a
+   currency the Current policy or the sealed Pricing support no longer allows. No restriction narrower than the profile's state, Channel and company is stored today.
 3. Catalog `quantity-preparation`, as the storefront workload.
 4. Pricing `current-pricing-decision`: as the storefront workload, or as the customer. Pricing then
    asks Customer Context, Catalog and Market Catalog as that same subject; for a customer that is

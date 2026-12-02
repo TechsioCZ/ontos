@@ -19,7 +19,12 @@ import type {
   CustomerPurchasingContextResponse,
 } from '../../shared/apis/customer-purchasing-context.ts';
 import { counterpartyOwnerFacts, retailOwnerFacts } from '../actions/owner-access-facts.ts';
+import type { PurchaseCurrencyPolicyPortService } from '../../shared/domain/purchase-currency-policy-port.ts';
+import { PurchaseCurrencySelectedSchema } from '../../shared/domain/purchase-currency-resolution.ts';
+import { purchaseCurrencyPolicyPortForRepository } from '../integrations/purchase-currency-policy.ts';
+import { customerCommercePolicyRepositoryForScope } from '../persistence/customer-commerce-policy-persistence.ts';
 import { profileServicesForVerifiedScope } from '../profile-service-factory.ts';
+import { reselectDisplayCurrency } from '../services/display-purchase-currency.service.ts';
 import {
   openPurchasingContextReference,
   PURCHASING_CONTEXT_LIFETIME,
@@ -32,6 +37,7 @@ import {
   issuedPurchasingContext,
   purchasingContextRights,
   purchasingContextRightsForTransaction,
+  purchasingContextSubject,
 } from '../services/storefront-purchasing-context.service.ts';
 import type { PurchasingContextRightsServices } from '../services/storefront-purchasing-context.service.ts';
 import { readCurrentMarketSubjectRestrictionsFromServices } from './market-subject-restrictions-current.read.ts';
@@ -49,6 +55,7 @@ const unavailable = (cause?: unknown) => {
 };
 
 type CustomerPurchasingContextServices = PurchasingContextRightsServices & {
+  readonly currencyPolicy: PurchaseCurrencyPolicyPortService;
   readonly restrictions: MarketSubjectRestrictionsCurrentServices;
 };
 
@@ -152,7 +159,7 @@ const loadCustomerPurchasingContext = Effect.fn('CustomerPurchasingContextRead.l
   if (!restrictionsAdmitMarket(restrictions, { channel, legalEntityId, marketId })) {
     return refused('MARKET_CONTEXT_NOT_CURRENT');
   }
-  const facts: PurchasingContextFacts = {
+  const provisional: PurchasingContextFacts = {
     ...requested,
     audience: retail ? 'RETAIL' : 'COUNTERPARTY',
     channel: source.value.channel,
@@ -164,6 +171,30 @@ const loadCustomerPurchasingContext = Effect.fn('CustomerPurchasingContextRead.l
     nonce: yield* purchasingContextNonce,
     principalId,
     profileId: rights.profileId,
+  };
+  // The storefront decided the currency for no customer: it is decided again for this Purchasing Subject.
+  const policy = yield* context.services.currencyPolicy
+    .resolveCurrent({
+      context: {
+        purchasingContext: {
+          channelId: channel,
+          marketId,
+          sellingLegalEntityId: legalEntityId,
+          storefrontId: trustedStorefrontId,
+          tenantId,
+        },
+      },
+      observedAt: DateTime.formatIso(issuedAt),
+      subject: purchasingContextSubject(provisional, tenantId),
+    })
+    .pipe(Effect.mapError(unavailable));
+  const currency = reselectDisplayCurrency({ policy, source: source.value });
+  if (!Schema.is(PurchaseCurrencySelectedSchema)(currency)) {
+    return refused('MARKET_CONTEXT_NOT_CURRENT');
+  }
+  const facts: PurchasingContextFacts = {
+    ...provisional,
+    currencyCode: currency.currencyCode,
   };
   const contextRef = yield* sealPurchasingContextReference(key, binding, facts);
   return {
@@ -224,11 +255,18 @@ export const customerPurchasingContextRead = defineRead(
     schemaVersion: '1',
   },
   { load: loadCustomerPurchasingContext },
-  (transaction, scope) =>
-    profileServicesForVerifiedScope(transaction, scope).pipe(
-      Effect.map(({ marketSubjectRestrictionsCurrent }): CustomerPurchasingContextServices => ({
-        ...purchasingContextRightsForTransaction(transaction, scope),
-        restrictions: marketSubjectRestrictionsCurrent,
-      })),
-    ),
+  Effect.fn('CustomerPurchasingContextRead.serviceFactory')(function* serviceFactory(transaction, scope) {
+    const [{ marketSubjectRestrictionsCurrent }, repository] = yield* Effect.all(
+      [
+        profileServicesForVerifiedScope(transaction, scope),
+        customerCommercePolicyRepositoryForScope(transaction, scope),
+      ],
+      { concurrency: 1 },
+    );
+    return {
+      ...purchasingContextRightsForTransaction(transaction, scope),
+      currencyPolicy: purchaseCurrencyPolicyPortForRepository(repository),
+      restrictions: marketSubjectRestrictionsCurrent,
+    } satisfies CustomerPurchasingContextServices;
+  }),
 );

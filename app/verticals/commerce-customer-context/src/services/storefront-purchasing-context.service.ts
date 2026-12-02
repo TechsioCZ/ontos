@@ -1,7 +1,11 @@
 /**
  * The display Commerce Purchasing Context a storefront request uses before a Cart exists (ADR-0035): what it states,
- * and how this owner verifies one again from its own facts. A signed-in customer's rights are read at every
- * verification, so revoking a binding or a grant ends the context; nothing here calls another owner.
+ * and how this owner verifies one again from its own facts. It is display-only, issued by Customer Context for five
+ * minutes and bound to the Tenant, selling legal entity, Storefront and Market. An anonymous one names no Guest
+ * session, no owner evidence and no owner decision: its references say so, and an owner-backed Guest reader
+ * (#895, #1419) has to replace it before anything beyond a display price relies on a Guest. A signed-in customer's
+ * rights are read at every verification, so revoking a binding or a grant ends the context; nothing here calls
+ * another owner.
  */
 import { readVerifiedGatewayActor } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
@@ -24,6 +28,7 @@ import { profilePersistenceServicesForTransaction } from '../persistence/profile
 import type { ProfileScopedRoutineInvoker } from '../persistence/profile-persistence.ts';
 import {
   openPurchasingContextReference,
+  PURCHASING_CONTEXT_REFERENCE_PREFIX,
   PURCHASING_CONTEXT_REVISION,
   purchasingContextKey,
 } from './purchasing-context-reference.service.ts';
@@ -35,6 +40,7 @@ import {
 import type {
   PricingPurchaseContextOwnerAuthorityPort,
   PricingPurchaseContextOwnerUnavailableError,
+  PricingPurchaseContextVerificationServices,
 } from './pricing-purchase-context-owner-authority.ts';
 
 /** The Counterparty Permission a representative needs to see what the company is charged. */
@@ -42,14 +48,23 @@ export const COUNTERPARTY_PRICE_PERMISSION = 'counterparty.profile.read';
 
 const instantOf = (epochMillis: number): string => DateTime.formatIso(DateTime.makeUnsafe(epochMillis));
 
+/**
+ * What an anonymous display context names where Pricing's contract has a Guest session, Guest evidence or an owner
+ * decision. Each is display-only and self-issued: none names an owner record, and none is owner proof.
+ */
+const displayOnlyRef = (kind: string, nonce: string): string => `ccc:display-only:${kind}:${nonce}`;
+const NO_OWNER_ACCESS_DECISION = 'ccc:display-only:access:anonymous-not-owner-verified';
+const NO_OWNER_COMMERCIAL_SETTINGS = 'ccc:display-only:commercial-settings:not-an-owner-decision';
+const CURRENCY_DECIDED_AT_ISSUE = 'ccc:display-only:currency:decided-when-issued';
+
 export const purchasingContextSubject = (
   facts: PurchasingContextFacts,
   tenantId: string,
 ): IssuedPurchasingContextView['subject'] => {
   if (facts.audience === 'GUEST') {
     return {
-      guestEvidenceRef: `ccc:storefront:evidence:${facts.nonce}`,
-      guestSessionRef: `ccc:storefront:session:${facts.nonce}`,
+      guestEvidenceRef: displayOnlyRef('no-owner-evidence', facts.nonce),
+      guestSessionRef: displayOnlyRef('no-guest-session', facts.nonce),
       kind: 'GUEST' as const,
     };
   }
@@ -87,8 +102,8 @@ export const purchasingContextSubject = (
 
 const subjectAccessDecision = (facts: PurchasingContextFacts) =>
   facts.audience === 'GUEST'
-    ? { decisionRef: 'ccc:storefront:access:anonymous', decisionRevision: facts.nonce }
-    : { decisionRef: `ccc:storefront:access:${facts.profileId ?? ''}`, decisionRevision: facts.nonce };
+    ? { decisionRef: NO_OWNER_ACCESS_DECISION, decisionRevision: facts.nonce }
+    : { decisionRef: `ccc:display-only:access:profile:${facts.profileId ?? ''}`, decisionRevision: facts.nonce };
 
 /** The exact context handed to Pricing for one issued reference. `MARKET` references have none. */
 export const issuedPurchasingContext = (
@@ -104,14 +119,14 @@ export const issuedPurchasingContext = (
         ? { guestEvidenceRef: subject.guestEvidenceRef, guestSessionRef: subject.guestSessionRef, kind: 'GUEST' }
         : { kind: 'PRINCIPAL', principalId: facts.principalId },
     commercialSettingsDecision: {
-      decisionRef: 'ccc:storefront:commercial-settings',
+      decisionRef: NO_OWNER_COMMERCIAL_SETTINGS,
       decisionRevision: facts.nonce,
     },
     contextRef,
     contextRevision: PURCHASING_CONTEXT_REVISION,
     currencyResolution: {
       currencyCode: facts.currencyCode,
-      resolutionRef: 'ccc:storefront:currency',
+      resolutionRef: CURRENCY_DECIDED_AT_ISSUE,
       resolutionRevision: facts.nonce,
     },
     subject,
@@ -222,8 +237,8 @@ const subjectAuthorityOf = (facts: PurchasingContextFacts, request: PricingPurch
   const { subject } = request;
   if (subject.kind === 'GUEST') {
     return {
-      guestEvidenceAuthorityRef: subject.guestEvidenceRef,
-      guestSessionAuthorityRef: subject.guestSessionRef,
+      guestEvidenceAuthorityRef: displayOnlyRef('self-issued-no-owner-authority:evidence', facts.nonce),
+      guestSessionAuthorityRef: displayOnlyRef('self-issued-no-owner-authority:session', facts.nonce),
       kind: 'GUEST' as const,
       subject,
       subjectAuthorityRevisionRef: PURCHASING_CONTEXT_REVISION,
@@ -255,6 +270,21 @@ export interface StorefrontPurchasingContextAuthority extends PricingPurchaseCon
     PricingPurchaseContextOwnerUnavailableError
   >;
 }
+
+/**
+ * Routes a verification to the display-only authority for a reference this owner issued as a display context, and to
+ * the owner-backed reader for every other reference. That reader is the one production lacks: until it exists, such a
+ * reference is unavailable, never verified by the display authority.
+ */
+export const displayContextVerificationRouter = (
+  display: PricingPurchaseContextVerificationServices,
+  ownerBacked: PricingPurchaseContextVerificationServices,
+): PricingPurchaseContextVerificationServices => ({
+  verify: (request, scope) =>
+    request.purchasingContext.contextRef.startsWith(PURCHASING_CONTEXT_REFERENCE_PREFIX)
+      ? display.verify(request, scope)
+      : ownerBacked.verify(request, scope),
+});
 
 const unavailableReason = 'The storefront purchasing context cannot currently be verified';
 const unavailable = (cause: unknown) =>
@@ -317,7 +347,7 @@ export const storefrontPurchasingContextAuthority = (
           ownerRef: contextRef,
           ownerRevisionRef: PURCHASING_CONTEXT_REVISION,
           subjectAuthority: subjectAuthorityOf(facts, request),
-          verificationRef: `ccc:storefront:verification:${facts.nonce}`,
+          verificationRef: displayOnlyRef('verification', facts.nonce),
           verifiedScope: {
             channelId: request.purchasingContext.channelId,
             legalEntityId,
