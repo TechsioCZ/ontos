@@ -240,6 +240,6 @@ Observed on 1 December 2026:
 
 23. A repeated change key still answers the original reply after the Retail manage Permission was
     revoked, within Core's seven days; it adds nothing and a new key is refused. Accept?
-24. An idle-expired session is reported as invalid, not expired. Is `CUSTOMER_SESSION_EXPIRED`
+24. **Answered 2 December 2026: keep `CUSTOMER_SESSION_INVALID` for Launch.** An idle-expired session is reported as invalid, not expired. Is `CUSTOMER_SESSION_EXPIRED`
     required for it? The portal realm would have to keep evidence of removed sessions, with retention
     under #509.
