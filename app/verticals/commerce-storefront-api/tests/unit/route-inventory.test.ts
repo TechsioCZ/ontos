@@ -65,4 +65,23 @@ describe('Commerce Storefront published route inventory', () => {
     expect(entry?.errorCodes).toStrictEqual([...new Set(entry?.errorCodes)].toSorted());
     expect(entry?.permission).not.toBe('');
   });
+
+  it.each(mounted)('lists only the refusals a $routeKey of its form can answer', ({ routeKey }) => {
+    const declaredKey = channelRouteKeys.find((key) => key === routeKey);
+    const { form } = channelRoutes[declaredKey ?? 'context.read'];
+    const codes = entries.get(routeKey)?.errorCodes ?? [];
+    // A read never answers a change's code; a change states its own authentication and timeout answers.
+    const answersOnlyChanges = new Set([
+      'CUSTOMER_SESSION_REQUIRED',
+      'OWNER_SERVICE_TIMEOUT',
+      'CUSTOMER_DATA_UNAVAILABLE',
+    ]);
+    if (form === 'customerAction') {
+      expect(codes.filter((code) => answersOnlyChanges.has(code))).toStrictEqual([]);
+    } else {
+      expect(codes.filter((code) => code.startsWith('ACTION_'))).toStrictEqual([]);
+    }
+    // Every customer read passes an owner's policy refusal on, which is the profile needing reconciliation.
+    expect(codes.some((code) => code === 'PROFILE_RECONCILIATION_REQUIRED')).toBe(form === 'customerRead');
+  });
 });

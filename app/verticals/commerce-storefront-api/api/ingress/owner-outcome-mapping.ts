@@ -1,9 +1,8 @@
 import type { StorefrontProductListingResponse } from '@app/assortment-storefront-contracts/storefront-product-listing';
 import type { StorefrontProductVisibilityResponse } from '@app/assortment-storefront-contracts/storefront-product-visibility';
 import type { StorefrontNoticeCode, StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
-import type { ActionCoreError } from '@app/core-runtime';
 import type { CurrentPricingDecisionResponse } from '@app/pricing-contracts/current-pricing-decision';
-import { Match, Option, Schema, Struct } from 'effect';
+import { Option, Schema, Struct } from 'effect';
 
 /**
  * Pure mappings from owner outcomes to public codes. Inputs are matched by name against closed
@@ -80,11 +79,6 @@ const invalidRequest: StorefrontProblemCause = { code: 'ACTION_INVALID_INPUT', s
 const ineligible: StorefrontProblemCause = { code: 'ACTION_INVALID_INPUT', status: 422 };
 const keyRequired: StorefrontProblemCause = { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED' };
 const internal: StorefrontProblemCause = { code: 'INTERNAL_ERROR' };
-const retryableUnavailable: StorefrontProblemCause = {
-  code: 'ACTION_SERVICE_UNAVAILABLE',
-  retryable: true,
-  status: 503,
-};
 /**
  * A refusal of the edge's own assertion chain: nothing was committed, and signing in again would not
  * help. `ACTION_AUTHENTICATION_REQUIRED` belongs to the edge's own customer session check only.
@@ -95,73 +89,13 @@ const assertionRefused: StorefrontProblemCause = {
   status: 503,
 };
 
-const SpecialActionTagSchema = Schema.Literals([
-  'ActionAlreadyCommitted',
-  'ActionCommitIndeterminate',
-  'ActionPermissionDenied',
-  'ActionPolicyDenied',
-]);
-type SpecialActionTag = typeof SpecialActionTagSchema.Type;
-
-const actionTagCauses = {
-  ActionCollectorError: internal,
-  ActionHandlerExecutionError: internal,
-  ActionIdempotencyKeyRequired: keyRequired,
-  ActionInvocationNotFound: unconfirmed,
-  ActionInvocationPersistenceError: retryableUnavailable,
-  ActionInvocationStateError: revisionConflict,
-  ActionPayloadValidationError: invalidRequest,
-  ActionPermissionCheckError: retryableUnavailable,
-  ActionPolicyEvaluationError: retryableUnavailable,
-  ActionRequestHashConflict: { code: 'ACTION_IDEMPOTENCY_CONFLICT' },
-  ActionResultValidationError: internal,
-  ActionTransactionError: retryableUnavailable,
-  ActionTrustedContextValidationError: assertionRefused,
-  ModuleStateCheckUnavailableError: retryableUnavailable,
-  ModuleStateDeniedError: permissionDenied,
-  OperationAuthenticationRequired: assertionRefused,
-  OperationContextDenied: permissionDenied,
-  OperationContextInvalid: permissionDenied,
-  OperationContextUnavailable: retryableUnavailable,
-} as const satisfies Record<Exclude<ActionCoreError['_tag'], SpecialActionTag>, StorefrontProblemCause>;
-
-const FixedActionTagSchema = Schema.Literals(Struct.keys(actionTagCauses));
-
 const commitReference = Schema.String.check(Schema.isMaxLength(200)).pipe(
   Schema.brand('ActionInvocationId'),
   Schema.decodeTo(Schema.String),
 );
 
-/** A Core Action error as far as its public meaning depends on it. */
-const ActionErrorFailureSchema = Schema.Union([
-  Schema.TaggedStruct('ActionAlreadyCommitted', { invocationId: commitReference }),
-  Schema.TaggedStruct('ActionCommitIndeterminate', { invocationId: Schema.optionalKey(commitReference) }),
-  Schema.TaggedStruct('ActionPermissionDenied', {
-    code: Schema.Literals(['action_approval_required', 'action_permission_denied']),
-  }),
-  /** Policy denials follow their declared meaning, never one universal status. */
-  Schema.TaggedStruct('ActionPolicyDenied', { semantics: Schema.Literals(['conflict', 'forbidden', 'ineligible']) }),
-  Schema.Struct({ _tag: FixedActionTagSchema }),
-]);
-export type ActionErrorFailure = typeof ActionErrorFailureSchema.Type;
-
-const policyCauses = { conflict: revisionConflict, forbidden: permissionDenied, ineligible } as const;
-const isFixedActionTag = Schema.is(FixedActionTagSchema);
-
 const commitUnconfirmed = (invocationId: string | undefined): StorefrontProblemCause =>
   invocationId === undefined ? unconfirmed : { code: 'ACTION_COMMIT_UNCONFIRMED', invocationId };
-
-export const mapActionErrorTag = (failure: ActionErrorFailure): StorefrontProblemCause =>
-  Match.value(failure).pipe(
-    Match.withReturnType<StorefrontProblemCause>(),
-    Match.tag('ActionAlreadyCommitted', ({ invocationId }) => ({ code: 'ACTION_ALREADY_COMMITTED', invocationId })),
-    Match.tag('ActionCommitIndeterminate', ({ invocationId }) => commitUnconfirmed(invocationId)),
-    Match.tag('ActionPermissionDenied', ({ code }) =>
-      code === 'action_approval_required' ? { code: 'ACTION_APPROVAL_REQUIRED' } : permissionDenied,
-    ),
-    Match.tag('ActionPolicyDenied', ({ semantics }) => policyCauses[semantics]),
-    Match.orElse(({ _tag }) => (isFixedActionTag(_tag) ? actionTagCauses[_tag] : unconfirmed)),
-  );
 
 /** Owner answers that prove the change was refused, by the typed problem the owner declared. */
 const definiteCategoryCauses = {
@@ -179,6 +113,8 @@ const ownerCodeCauses = {
   action_approval_required: { code: 'ACTION_APPROVAL_REQUIRED' },
   /** The same meaning as the Core `ActionInvocationNotFound`: the commit state cannot be resolved. */
   action_invocation_not_found: unconfirmed,
+  /** A terminal invocation committed nothing: the answer the change lookup gives as `REJECTED`, whatever its category. */
+  action_invocation_state_invalid: revisionConflict,
   action_request_hash_conflict: { code: 'ACTION_IDEMPOTENCY_CONFLICT' },
   administrative_scope_exceeded: permissionDenied,
   grantor_not_authorized: permissionDenied,
@@ -266,10 +202,14 @@ export const mapOwnerDeadline = (phase: 'action_not_sent' | 'action_sent' | 'rea
 };
 
 const accessRefusedRead: StorefrontProblemCause = { code: 'PROFILE_ACCESS_DENIED' };
+/** A customer read declares only two policy refusals, 409 and 422; each states a profile that cannot be read as it is. */
+const reconciliationRequired: StorefrontProblemCause = { code: 'PROFILE_RECONCILIATION_REQUIRED' };
 const readStatusCauses = new Map<number, StorefrontProblemCause>([
   [400, { code: 'REQUEST_INVALID' }],
   [403, accessRefusedRead],
   [404, { code: 'CUSTOMER_DATA_NOT_FOUND' }],
+  [409, reconciliationRequired],
+  [422, reconciliationRequired],
   [429, { code: 'REQUEST_LIMIT_EXCEEDED' }],
 ]);
 

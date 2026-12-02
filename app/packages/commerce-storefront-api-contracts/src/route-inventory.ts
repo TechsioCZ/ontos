@@ -39,6 +39,7 @@ const customerReadCodes = [
   'CUSTOMER_DATA_UNAVAILABLE',
   'CUSTOMER_SESSION_REQUIRED',
   'OWNER_SERVICE_TIMEOUT',
+  'PROFILE_RECONCILIATION_REQUIRED',
 ] as const satisfies readonly StorefrontProblemCode[];
 
 const customerRequestHeaders = [
@@ -404,7 +405,7 @@ export const storefrontRouteInventory = {
     {
       actors: ['retail', 'b2b'],
       channels: ['B2C', 'B2B'],
-      errorCodes: [...customerReadCodes, 'PROFILE_RECONCILIATION_REQUIRED' as const].toSorted(),
+      errorCodes: [...customerReadCodes].toSorted(),
       method: 'GET',
       ownerOperations: [
         CURRENT_APPLICATION,
@@ -422,7 +423,7 @@ export const storefrontRouteInventory = {
     },
     customerReadRoute({
       audience: retail,
-      errorCodes: [...customerReadCodes, 'PROFILE_RECONCILIATION_REQUIRED'],
+      errorCodes: customerReadCodes,
       path: '/storefront/v1/retail-profiles/:profileId',
       permission: `${CUSTOMER_CONTEXT}.customer-profile.read; Retail grant retail.profile.read on the bound profile`,
       purpose: 'The state of the signed-in customer’s own Retail profile. No Party fact is published.',
@@ -536,7 +537,7 @@ export const storefrontRouteInventory = {
     }),
     customerReadRoute({
       audience: counterparty,
-      errorCodes: [...customerReadCodes, 'PROFILE_RECONCILIATION_REQUIRED'],
+      errorCodes: customerReadCodes,
       path: COUNTERPARTY_PROFILE_PATH,
       permission: `${CUSTOMER_CONTEXT}.customer-profile.read; Counterparty permission counterparty.profile.read on the named Counterparty`,
       purpose: 'The state of the Commerce purchasing profile of a Counterparty. No Party fact is published.',
@@ -704,7 +705,6 @@ export const storefrontRouteInventory = {
         'MARKET_UNAVAILABLE_FOR_SELECTION' as const,
         'PRODUCT_DATA_UNAVAILABLE' as const,
         'PRODUCT_NOT_FOUND_OR_VISIBLE' as const,
-        'PROFILE_RECONCILIATION_REQUIRED' as const,
       ].toSorted(),
       method: 'GET',
       ownerOperations: [

@@ -1,11 +1,9 @@
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
-import { ACTION_CORE_ERROR_TAGS } from '@app/core-runtime';
 import { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts/current-pricing-decision';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
-  mapActionErrorTag,
   mapAssortmentReadFailure,
   mapAvailabilityDecision,
   mapCatalogProductDetailFailure,
@@ -17,7 +15,6 @@ import {
   mapPricingOutcome,
   productVisibilityRefusals,
 } from '../../api/ingress/owner-outcome-mapping.ts';
-import type { ActionErrorFailure } from '../../api/ingress/owner-outcome-mapping.ts';
 
 describe('Pricing outcome mapping', () => {
   const expected = {
@@ -146,61 +143,6 @@ describe('Action failure mapping', () => {
   /** An owner refusing the edge's assertion chain is the platform's failure, never the customer's login. */
   const assertionRefused = { code: 'ACTION_SERVICE_UNAVAILABLE', retryable: false, status: 503 };
   const unconfirmed = { code: 'ACTION_COMMIT_UNCONFIRMED' };
-  const cases: readonly (readonly [ActionErrorFailure, object])[] = [
-    [{ _tag: 'ActionPayloadValidationError' }, { code: 'ACTION_INVALID_INPUT', status: 400 }],
-    [{ _tag: 'ActionResultValidationError' }, internal],
-    [{ _tag: 'ActionTrustedContextValidationError' }, assertionRefused],
-    [{ _tag: 'ActionIdempotencyKeyRequired' }, { code: 'ACTION_IDEMPOTENCY_KEY_REQUIRED' }],
-    [{ _tag: 'ActionPermissionDenied', code: 'action_permission_denied' }, denied],
-    [{ _tag: 'ActionPermissionDenied', code: 'action_approval_required' }, { code: 'ACTION_APPROVAL_REQUIRED' }],
-    [{ _tag: 'ActionPermissionCheckError' }, unavailable],
-    [
-      { _tag: 'ActionAlreadyCommitted', invocationId: 'invocation-1' },
-      { code: 'ACTION_ALREADY_COMMITTED', invocationId: 'invocation-1' },
-    ],
-    [{ _tag: 'ActionRequestHashConflict' }, { code: 'ACTION_IDEMPOTENCY_CONFLICT' }],
-    [{ _tag: 'ActionInvocationNotFound' }, unconfirmed],
-    [{ _tag: 'ActionInvocationPersistenceError' }, unavailable],
-    [{ _tag: 'ActionInvocationStateError' }, { code: 'ACTION_REVISION_CONFLICT' }],
-    [{ _tag: 'ActionCollectorError' }, internal],
-    [{ _tag: 'ActionHandlerExecutionError' }, internal],
-    [{ _tag: 'ActionPolicyDenied', semantics: 'forbidden' }, denied],
-    [{ _tag: 'ActionPolicyDenied', semantics: 'conflict' }, { code: 'ACTION_REVISION_CONFLICT' }],
-    [
-      { _tag: 'ActionPolicyDenied', semantics: 'ineligible' },
-      { code: 'ACTION_INVALID_INPUT', status: 422 },
-    ],
-    [{ _tag: 'ActionPolicyEvaluationError' }, unavailable],
-    [{ _tag: 'ActionTransactionError' }, unavailable],
-    [
-      { _tag: 'ActionCommitIndeterminate', invocationId: 'invocation-1' },
-      { code: 'ACTION_COMMIT_UNCONFIRMED', invocationId: 'invocation-1' },
-    ],
-    [{ _tag: 'ModuleStateDeniedError' }, denied],
-    [{ _tag: 'ModuleStateCheckUnavailableError' }, unavailable],
-    [{ _tag: 'OperationAuthenticationRequired' }, assertionRefused],
-    [{ _tag: 'OperationContextDenied' }, denied],
-    [{ _tag: 'OperationContextInvalid' }, denied],
-    [{ _tag: 'OperationContextUnavailable' }, unavailable],
-  ];
-
-  it.effect('maps every Core Action error tag to a declared public problem', () =>
-    Effect.gen(function* everyTag() {
-      const tags = new Set<string>(cases.map(([failure]) => failure._tag));
-      expect(ACTION_CORE_ERROR_TAGS.filter((tag) => !tags.has(tag))).toEqual([]);
-      for (const [failure, cause] of cases) {
-        expect(mapActionErrorTag(failure)).toEqual(cause);
-        yield* makeStorefrontProblem(mapActionErrorTag(failure), 'correlation-1');
-      }
-    }),
-  );
-
-  it('reports an unrecognized tag as an unconfirmed commit', () => {
-    const known: ActionErrorFailure = { _tag: 'ModuleStateDeniedError' };
-    const later = Object.assign(known, { _tag: 'ActionLaterError' });
-    expect(mapActionErrorTag(later)).toEqual({ code: 'ACTION_COMMIT_UNCONFIRMED' });
-  });
-
   it('keeps the owner recovery of a committed and an indeterminate change', () => {
     expect(mapOwnerActionProblem({ category: 'already_committed', invocationId: 'invocation-1' }, 'other')).toEqual({
       code: 'ACTION_ALREADY_COMMITTED',
@@ -248,10 +190,18 @@ describe('Action failure mapping', () => {
     }
   });
 
-  it('answers an unknown invocation identically from Core and from an owner', () => {
-    const owner = mapOwnerActionProblem({ category: 'not_found', code: 'action_invocation_not_found' }, 'other');
-    expect(owner).toEqual(unconfirmed);
-    expect(mapActionErrorTag({ _tag: 'ActionInvocationNotFound' })).toEqual(owner);
+  it('answers an unknown invocation as an unconfirmed commit', () => {
+    expect(mapOwnerActionProblem({ category: 'not_found', code: 'action_invocation_not_found' }, 'other')).toEqual(
+      unconfirmed,
+    );
+  });
+
+  it('answers a terminal invocation as one revision conflict whatever category the owner states it under', () => {
+    for (const category of ['conflict', 'ineligible', 'forbidden', 'not_found'] as const) {
+      expect(mapOwnerActionProblem({ category, code: 'action_invocation_state_invalid' }, 'other')).toEqual({
+        code: 'ACTION_REVISION_CONFLICT',
+      });
+    }
   });
 
   it('answers each declared owner category without a more specific code', () => {
@@ -324,6 +274,11 @@ describe('Customer owner transport failures', () => {
     });
     expect(mapOwnerReadFailure({ status: 400 })).toEqual({ code: 'REQUEST_INVALID' });
     expect(mapOwnerReadFailure({ status: 429 })).toEqual({ code: 'REQUEST_LIMIT_EXCEEDED' });
+    for (const status of [409, 422]) {
+      expect(mapOwnerReadFailure({ _tag: 'CustomerProfileReadPolicyProblem', status })).toEqual({
+        code: 'PROFILE_RECONCILIATION_REQUIRED',
+      });
+    }
     for (const unknown of [{ status: 401 }, { status: 503 }, { status: 500 }, { _tag: 'HttpClientError' }, 'boom']) {
       expect(mapOwnerReadFailure(unknown)).toEqual({ code: 'CUSTOMER_DATA_UNAVAILABLE' });
     }
