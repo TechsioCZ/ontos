@@ -153,7 +153,7 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
 
   /** One invitation created by the governed Action, with the delivery message that committed with it. */
   const create = Effect.fn('InvitationCommunicationsWorld.create')(function* createInvitation() {
-    const deliveryReference = `contact-point-${randomUUID()}`;
+    const deliveryReference = `${randomUUID()}:1`;
     const address = nextAddress();
     addresses.set(deliveryReference, address);
     const known = yield* messages;
@@ -286,7 +286,7 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
    * or rolls the owner transaction back.
    */
   const openCreation = Effect.fn('InvitationCommunicationsWorld.openCreation')(function* held() {
-    const deliveryReference = `contact-point-${randomUUID()}`;
+    const deliveryReference = `${randomUUID()}:1`;
     const address = nextAddress();
     addresses.set(deliveryReference, address);
     const capture = makeCapturingCounterpartyInvitationProofSealer(owner.sealSecret);
@@ -436,7 +436,7 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
     restoreInviterAuthority: inviterPermission('counterparty.access.manage'),
     revoke,
     /** The governed create exactly as asked, whatever it answers: its HTTP status. */
-    tryCreate: owner.createPayload(`contact-point-${randomUUID()}`).pipe(
+    tryCreate: owner.createPayload(`${randomUUID()}:1`).pipe(
       Effect.flatMap((payload) => owner.runAction('create-counterparty-access-invitation', payload, randomUUID())),
       Effect.map(({ status }) => status),
       Effect.orDie,

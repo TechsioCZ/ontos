@@ -21,7 +21,8 @@ import { CounterpartyInvitationMessageFacts } from '../../shared/domain/invitati
 import { counterpartyInvitationAssessmentRead } from '../../src/api/counterparty-invitation-assessment.read.ts';
 import { counterpartyInvitationReleaseRead } from '../../src/api/counterparty-invitation-release.read.ts';
 import { asWorkload, readRuntimeOver } from './communications-owner-read-caller.spec.ts';
-import { enrollmentApplicationCompositionSnapshot } from './enrollment-application-composition.ts';
+import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { makeEnrollmentApplicationCompositionSnapshot } from './enrollment-application-composition.ts';
 import { invitationProofSealerLayer, testInvitationSealSecret } from './invitation-proof-sealer.fixture.ts';
 
 /**
@@ -80,7 +81,10 @@ const connect = (url: string) =>
 export const attachInvitationOwnerReads = Effect.fn('InvitationOwnerReads.attach')(function* attach(
   attachment: InvitationOwnerAttachment,
 ) {
-  const snapshot = yield* enrollmentApplicationCompositionSnapshot;
+  // the revision the deployed owner runs in: it composes Party Registry too (Create and Resend ask it)
+  const snapshot = yield* makeEnrollmentApplicationCompositionSnapshot(ultramodernApiMarker.buildMarker, [
+    'party-registry',
+  ]);
   if (snapshot.composition.revision !== attachment.revision) {
     return yield* Effect.die('This process composes another application revision than the invitation owner');
   }

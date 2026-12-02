@@ -78,7 +78,7 @@ it.live(
       Effect.gen(function* sealedStaging() {
         const scenario = yield* deployedCounterpartyInvitationOwner();
         const { runAction } = scenario;
-        const payload = yield* scenario.createPayload(`contact-point-${randomUUID()}`);
+        const payload = yield* scenario.createPayload(`${randomUUID()}:1`);
         const idempotencyKey = randomUUID();
 
         // A commit that fails after staging leaves no invitation, proof or message: nothing that could ever be released.
@@ -183,7 +183,7 @@ it.live(
         const issued = yield* issueCounterpartyAccessInvitation(
           realm,
           { live: invitationProofSealerLayerFor({}), staged: [] },
-          `contact-point-${randomUUID()}`,
+          `${randomUUID()}:1`,
         ).pipe(Effect.exit);
 
         expect(Exit.isFailure(issued)).toBe(true);
