@@ -7,8 +7,8 @@ status: proposed
 Proposed. It records what the Product Owner has decided so far in the CoreSDK design interview and
 the outcome of three four-model authoring councils and the subsequent readiness reviews. This ADR
 remains Proposed pending the Product Owner's final confirmation. A review does not accept the design
-or authorize SDK implementation.
-Everything below is target architecture; none of it is implemented yet.
+or authorize SDK implementation. Everything below is target architecture; none of it is implemented
+yet.
 
 ## Context
 
@@ -23,39 +23,19 @@ both browser and server code. Tenants will later author their own modules, mostl
 Module, and those modules must be created, versioned, reverted, and deleted without a product
 release. V0 is close to complete; this decision shapes what follows it.
 
-## Delivery phases
-
-The Product Owner separated delivery into three ordered phases in the review of PR #1750.
-[Roadmap #1754](https://github.com/TechsioCZ/ontos/issues/1754) owns that sequence.
-
-| Phase | Completion | Does not require |
-| --- | --- | --- |
-| [1. CoreSDK and migration #1755](https://github.com/TechsioCZ/ontos/issues/1755) | The SDK works on the current execution path and every current Module has migrated. | Repaired Federation, hot swap, Release Channel management or a new dashboard. |
-| [2. Federation repair and proof #368](https://github.com/TechsioCZ/ontos/issues/368) | Browser/backend Federation, immutable delivery and safe version transitions pass real runtime tests. | The user-facing Federation management product. |
-| [3. Federation management #1758](https://github.com/TechsioCZ/ontos/issues/1758) | Operators manage Modules, channels and versions through the proven runtime APIs. | A second loader or duplicated Core validation. |
-
-Federation, hot swap and future Tenant Modules constrain the Phase 1 SDK design. They are not Phase 1
-feature-delivery gates. Phase 1 must provide portable public contracts, source/build identities,
-compatibility records, operation/recovery identity, owned work scopes and form state that later
-phases can use. It must not wait for those later runtime features to exist.
-
-Projects, Payment and Tagging lead the migration, but Phase 1 ends only after every current Module
-and its call sites have migrated. The Phase 3 management tool can be a dashboard, extension or
-Business Module. Its form is a Phase 3 design task, not a decision made here.
-
-The [earlier combined handoff](../evidence/coresdk/pr-1750-handoff-before-phase-split.md) is retained
-as a historical snapshot, not the current execution order. This phase split does not itself accept
-the remaining proposed design or authorize implementation or deployment.
+Delivery is sequenced in [roadmap #1754](https://github.com/TechsioCZ/ontos/issues/1754). The
+decisions below are target architecture whatever the order of delivery. Module Federation,
+in-document replacement, and future Tenant Modules shape the CoreSDK's contracts from the start.
 
 ## Decision
 
-The delivery phases above determine when the following target requirements are delivered and proved.
-Tenant Modules come later, and the Product Owner does not settle their decisions fully now. Wherever
-a decision below concerns only Tenant Modules, it is direction, settled when Tenant Modules are
-designed: for example decisions 11 and 12, Module Replacement in decision 9, how a Tenant Module is
-handled in decision 16, and the Tenant administrator's part of decision 15. All other decisions are
-proposed for acceptance when the Product Owner confirms the complete design, except the parts listed
-under Open points.
+"The first CoreSDK version" means the scope of this ADR outside its deferred points, whatever the
+order of delivery. Tenant Modules come later, and the Product Owner does not settle their decisions
+fully now. Wherever a decision below concerns only Tenant Modules, it is direction, settled when
+Tenant Modules are designed: for example decisions 11 and 12, Module Replacement in decision 9, how
+a Tenant Module is handled in decision 16, and the Tenant administrator's part of decision 15. All
+other decisions are proposed for acceptance when the Product Owner confirms the complete design,
+except the parts listed under Open points.
 
 ### Authoring
 
@@ -65,13 +45,16 @@ under Open points.
    Tenant Module differs from a Platform Module in what it is granted, never in how it is written.
 2. **A closed vocabulary.** A Module declares only what the CoreSDK vocabulary names. What it
    publishes: Resources, Actions, reads, Published Events, interface contributions such as pages,
-   navigation entries, and public components, Interface Slots, and Module Search. What it receives
-   and runs: Outbox Workers, schedules, and Inbound Endpoints. What it needs: other Modules' public
-   operations, settings, a Module Audience, and its outside
-   dependencies. This decision is the authoritative closed list. The glossary explains these terms,
-   rather than adding another declaration kind. A public component is one kind of interface
-   contribution, not a name for every private UI helper. Any Module may call another Module's public
-   operations and embed its public interface contributions through the same contracts. Adding a vocabulary item is a Core change.
+   navigation entries, and public components, Interface Slots, and its search declarations, meaning
+   its Search Sources and, where it has them, its search providers. What it receives and runs:
+   Outbox Workers, schedules, and Inbound Endpoints. What it needs: other Modules' public
+   operations, settings, a Module Audience, and its outside dependencies. Search meaning and
+   behavior belong to OntOS Core Search and to the consumer Modules OntOS Search and Commerce
+   Search, not to this vocabulary item. This decision is the authoritative closed list. The glossary
+   explains these terms, rather than adding another declaration kind. A public component is one kind
+   of interface contribution, not a name for every private UI helper. Any Module may call another
+   Module's public operations and embed its public interface contributions through the same
+   contracts. Adding a vocabulary item is a Core change.
 3. **Enforce on types, with Effect, from declared values.** The CoreSDK reuses Effect Schema, Layer,
    requirements, and typed errors so that a Module that violates its own declarations does not
    compile. Each outside dependency (a datastore, an external host, a secret) is declared once as a
@@ -79,9 +62,11 @@ under Open points.
    check the wiring, and the Module Runtime enforces the declaration from outside the Module's code.
    A type-only declaration is not sufficient: types are erased at build and cannot see what a
    dependency does internally. The combined host, secret, and datastore grant proof has not passed
-   on the current Zerops/Node path. A configured URL, service environment, or SDK HTTP helper is
-   not proof of selective enforcement outside Module code. This requirement applies to Platform
-   Modules too. It is not postponed with untrusted Tenant Module isolation.
+   on the current Zerops/Node path. A configured URL, service environment, or SDK HTTP helper is not
+   proof of selective enforcement outside Module code. This requirement applies to Platform Modules
+   too. It is not postponed with untrusted Tenant Module isolation. Until the proof passes or the
+   Product Owner decides on its report, Module migration does not proceed and no enforcement is
+   claimed. Authoring, kernel, and build work may proceed.
 4. **Codesmith stays; rules, blueprints, and derived outputs are kept apart.**
    - Rules every Module must keep (authorization, idempotency, recovery, audit, revision checks,
      delivery) are CoreSDK code that the kernel applies. They are never generated into a Module, so
@@ -117,8 +102,8 @@ under Open points.
    Published Events are committed there, where the kernel commits state, event, and audit together.
    A Module's own datastore holds data that no other Module references.
 7. **Inbound Endpoints and Published Events are Module vocabulary.** A request from outside OntOS
-   arrives at an Inbound Endpoint that the owning Module declares, not at a handler in the Shell.
-   A Module reacts to another Module's Published Event through an Outbox Worker it declares. An
+   arrives at an Inbound Endpoint that the owning Module declares, not at a handler in the Shell. A
+   Module reacts to another Module's Published Event through an Outbox Worker it declares. An
    Outbound Webhook is Tenant configuration over a Published Event and needs no Module code. It is
    not another declaration in the closed Module vocabulary.
 8. **A Module Audience is a CoreSDK capability.** A Module that serves people outside the staff
@@ -172,26 +157,23 @@ under Open points.
 
 13. **Module code is runtime-neutral.** The CoreSDK does not assume Node.js. Node.js, Bun, and
     Cloudflare Workers are intended targets and other serverless hosts are not excluded. Module
-    Federation is required for browser and server code. A local workerd probe loaded a
-    hand-written Federation container inside a dynamically loaded Worker and shared one Effect
-    instance between that container and its host. This establishes a technical path, not production
-    support for emitted OntOS Modules. The existing filesystem and VM loader and the current edge
-    adapter do not establish that support. A separately deployed Worker qualifies only if it hosts
-    the required Federation container and shared dependencies. No adapter may bypass the host's
-    code-loading restrictions. A target is supported only after the real-build and hosted-adapter
-    proof under decision 21 passes. Any account entitlement needed for hosted dynamic loading must
-    be checked before claiming support. Phase 1 keeps the SDK portable; Phase 2 repairs and proves
-    Federation. Neither hosted Workers qualification nor a new Federation loader blocks SDK migration.
+    Federation is required for browser and server code. A local workerd probe loaded a hand-written
+    Federation container inside a dynamically loaded Worker and shared one Effect instance between
+    that container and its host. This establishes a technical path, not production support for
+    emitted OntOS Modules. The existing filesystem and VM loader and the current edge adapter do not
+    establish that support. A separately deployed Worker qualifies only if it hosts the required
+    Federation container and shared dependencies. No adapter may bypass the host's code-loading
+    restrictions. A target is supported only after the real-build and hosted-adapter proof under
+    decision 21 passes. Any account entitlement needed for hosted dynamic loading must be checked
+    before claiming support.
 14. **One version of the shared foundations.** One CoreSDK version pins exactly one version of
     Effect, React, and the design system. Each is a Module Federation shared singleton, and
     admission to the Application Composition rejects a Module built against another version. Inside
-    one runtime that is one shared instance; between runtimes it is the same pinned version. Phase 1
-    establishes the package pins and records them. Phase 2 proves actual Federation sharing and
-    rejection of incompatible builds.
+    one runtime that is one shared instance; between runtimes it is the same pinned version. The
+    trusted build records the package pins. Actual Federation sharing and the rejection of
+    incompatible builds need their own runtime proof.
 15. **Several immutable versions of one Module may be live in one deployment, selected through
-    Release Channels.** Runtime loading, compatibility and transitions in this decision belong to
-    Phase 2. The operator management product and channel-policy workflow belong to Phase 3. Phase 1
-    supplies their SDK contracts and state without delivering live version switching.
+    Release Channels.**
     - A Release Channel is a named, complete selection of one version of every Platform Module. An
       OntOS operator attaches it to an Environment, a domain, a Tenant, or a group of people and
       changes it at runtime, without a new deployment. An operator can, for example, run a domain on
@@ -205,9 +187,9 @@ under Open points.
       and the beta and latest channels follow on their own. Whichever setting a channel has, Core
       first runs the compatibility check of this decision; a version that fails it is not moved into
       the channel, and the operator is warned. A version that needs a further migration or has an
-      incompatible contract instead requires a Coordinated Cutover. Enabling a channel
-      to follow is an explicit operator authorization. Each automatic move is a separately validated,
-      audited promotion that records that authorization and the old and new selection revisions.
+      incompatible contract instead requires a Coordinated Cutover. Enabling a channel to follow is
+      an explicit operator authorization. Each automatic move is a separately validated, audited
+      promotion that records that authorization and the old and new selection revisions.
     - An operator with permission can select a Release Channel or a single Module version for
       themselves, for testing. Core issues a signed preview that expires and is bound to that
       person, and it applies to browser and server code alike.
@@ -222,8 +204,8 @@ under Open points.
     - Every admitted Release Channel selection and personal preview resolves to its own complete,
       immutable Application Composition revision. Each revision selects one build per Module. A
       channel can move to a new revision but cannot mutate the revision already serving a request.
-      Several admitted revisions may share the Environment's one CoreSDK cohort. Whether a Module
-      is installed is judged against the applicable selection, not the union of all live artifacts.
+      Several admitted revisions may share the Environment's one CoreSDK cohort. Whether a Module is
+      installed is judged against the applicable selection, not the union of all live artifacts.
       Absence from one selection does not establish absence from every other selection.
     - The Application Composition stays the one authority for what is live. OntOS stores the
       immutable files of every Module version itself, on S3-compatible object storage, and never
@@ -239,20 +221,20 @@ under Open points.
       through one validated composition move. An Environment never admits builds from two CoreSDK
       versions together. Artifact retention does not authorize execution against the outgoing
       CoreSDK after the move. Work pinned to it, including callbacks and uncertain external effects,
-      must be safely settled or transferred through an explicitly supported handover before the move.
-      Rebuilding source does not establish that handover. If Core cannot establish a safe transition,
-      it postpones the upgrade, keeps the current CoreSDK active, and shows the operator the specific
-      blockers. There is no force option that abandons ownership or repeats a possible external
-      effect. An open business record or ordinary waiting for a provider is not, by itself, a reason
-      to delay the upgrade. The Product Owner required safe continuation across an upgrade for one
-      named Payment case. The phased roadmap assigns this transition proof to Phase 2. Phase 1 must
-      preserve the state and contracts it needs. A payment or refund keeps its
-      identity, recovery owner, provider binding, and uncertainty. The upgrade must not issue the
-      monetary operation again. This is a bounded Module-owned handover, not a general workflow
-      migration engine. If the proof does not hold for an outstanding operation, the upgrade waits.
-      Tenant Module build failures follow decision 16.
-    - The trusted build records the ordered migration identities and content hashes, the CoreSDK
-      and shared-foundation versions, and the provided and required contracts. The record covers
+      must be safely settled or transferred through an explicitly supported handover before the
+      move. Rebuilding source does not establish that handover. If Core cannot establish a safe
+      transition, it postpones the upgrade, keeps the current CoreSDK active, and shows the operator
+      the specific blockers. There is no force option that abandons ownership or repeats a possible
+      external effect. An open business record or ordinary waiting for a provider is not, by itself,
+      a reason to delay the upgrade. In round 8, the Product Owner required proof for one named
+      Payment case before the first SDK ships, as part of the Payment migration. An upgrade while a
+      refund awaits the provider keeps the operation's identity, recovery owner, provider binding,
+      and uncertainty, and never issues the refund again. The same case is proven again when the
+      transition machinery of this decision exists. This is a bounded Module-owned handover, not a
+      general workflow migration engine. If the proof does not hold for an outstanding operation,
+      the upgrade waits. Tenant Module build failures follow decision 16.
+    - The trusted build records the ordered migration identities and content hashes, the CoreSDK and
+      shared-foundation versions, and the provided and required contracts. The record covers
       requests, successes, typed errors, operation effect kinds, recovery reads, Published Events,
       Resources, settings, subscriptions, schedules, component props, Interface Slots, and host ABI.
       It includes the stored formats that both builds read, including application-defined JSON.
@@ -266,39 +248,39 @@ under Open points.
     - A Coordinated Cutover is the separate release path for a version that needs further migrations
       or has incompatible contracts, even when its database migrations are unchanged. The Product
       Owner accepted this path in round 7. An operator explicitly approves a validated replacement
-      of the complete affected selection. Old admission closes before the new selection serves
-      work. Core drains, safely cancels, or explicitly reconciles outstanding work, and applies any
-      required migrations before admitting the replacement. This is a controlled interruption,
-      never side-by-side execution of incompatible versions. It does not override the compatibility
-      check or arrive through an automatically following channel. Core never silently reassigns
-      work that may already have produced an external effect.
+      of the complete affected selection. Old admission closes before the new selection serves work.
+      Core drains, safely cancels, or explicitly reconciles outstanding work, and applies any
+      required migrations before admitting the replacement. This is a controlled interruption, never
+      side-by-side execution of incompatible versions. It does not override the compatibility check
+      or arrive through an automatically following channel. Core never silently reassigns work that
+      may already have produced an external effect.
     - A switch can move a Module's server code as well as its browser code. Core resolves one
       admitted, immutable selection at ingress and carries it through nested calls, durable work,
-      and retries. A request from an open document uses the selection that document carries while
-      it remains admitted. A new document resolves the current selection at ingress. Once admission
+      and retries. A request from an open document uses the selection that document carries while it
+      remains admitted. A new document resolves the current selection at ingress. Once admission
       closes, the old document must switch or reload before it can submit new work. A callback
       correlated to an existing operation uses that operation's recorded selection unless an
       explicitly validated handover records the successor selection. That handover preserves the
       operation's origin, owner, provider binding, and recovery obligation. It does not rewrite the
       original execution history or resolve an uncertain effect. Other work without a person uses
-      the Tenant's selection, or the Environment's
-      selection when no Tenant selection applies. Domain, group, and personal preview selections
-      do not independently route personless work. Each schedule occurrence and logical Outbox
-      delivery has one selected consumer, not one execution per live build.
-    - Server calls use version-qualified build identities. A selection change never force-replaces
-      a process-global container still serving another selection. A retired selection cannot admit
-      new work. Its artifacts remain available until its outstanding work is settled.
+      the Tenant's selection, or the Environment's selection when no Tenant selection applies.
+      Domain, group, and personal preview selections do not independently route personless work.
+      Each schedule occurrence and logical Outbox delivery has one selected consumer, not one
+      execution per live build.
+    - Server calls use version-qualified build identities. A selection change never force-replaces a
+      process-global container still serving another selection. A retired selection cannot admit new
+      work. Its artifacts remain available until its outstanding work is settled.
     - An open browser document is not simply left on the version it loaded until its next reload,
       because that could lead to serious problems after a breaking change. The person is shown that
       a new version exists, and OntOS replaces the running version inside the open document:
       - A compatible version is offered. The document keeps working, and the new version applies
         when the person accepts it. If they have not accepted it, it applies on its own the next
         time they navigate to another page, as long as no form holds unsaved input.
-      - When a Coordinated Cutover retires the loaded selection, the replacement is mandatory
-        rather than offered. This includes a breaking contract with unchanged database migrations:
-        the old code cannot keep submitting to the replacement server. The person is warned first,
-        what they have entered is saved, and the running version is replaced. The saved draft is
-        retained for restoration under the policy below.
+      - When a Coordinated Cutover retires the loaded selection, the replacement is mandatory rather
+        than offered. This includes a breaking contract with unchanged database migrations: the old
+        code cannot keep submitting to the replacement server. The person is warned first, what they
+        have entered is saved, and the running version is replaced. The saved draft is retained for
+        restoration under the policy below.
       - What a person has entered in a form is kept because it lives in the form model of the
         CoreSDK, outside the Module's components. Every Module form uses that form model, and a lint
         rule enforces it. State that a component keeps only for itself, such as a scroll position or
@@ -318,7 +300,8 @@ under Open points.
         privacy and deletion rules. Browser eviction or a missing copy is not application expiry.
       - Draft access remains bound to the person and Tenant. Sign-out hides drafts, another account
         cannot open them, and a returning person must pass current access checks before review or
-        restoration. A key containing a Tenant and an email address does not establish this boundary.
+        restoration. A key containing a Tenant and an email address does not establish this
+        boundary.
       - Before a controlled reload, CoreSDK checks that eligible entries were preserved. If saving
         fails, it does not report success or reload away the only copy. It blocks old submissions
         and lets the still-authorized person review or copy eligible entries. It never persists
@@ -328,9 +311,9 @@ under Open points.
         eligible entries under the same Form Draft policy. Passwords and similar fields are excluded
         from what is stored for that reload.
       - The Shell prepares the complete target selection before exposing any of it. CoreSDK pauses
-        submissions, preserves drafts, finishes or cancels old work, disposes old scopes, fences late
-        results, unmounts the old interface, and mounts the new selection before work resumes. A
-        failed preparation exposes no partial selection. A suspended tab must pass admission again
+        submissions, preserves drafts, finishes or cancels old work, disposes old scopes, fences
+        late results, unmounts the old interface, and mounts the new selection before work resumes.
+        A failed preparation exposes no partial selection. A suspended tab must pass admission again
         before submitting to a migrated server.
       - Every browser build has a unique container and chunk namespace. Module code must start its
         work in CoreSDK-owned scopes. Build checks reject direct use of timers, listeners, fibers,
@@ -342,18 +325,18 @@ under Open points.
         browser isolation remains the separate open design in decision 12.
       - A document moves from one complete selection of versions to another and never runs a mix of
         the two. This is a CoreSDK lifecycle guarantee, not a feature supplied by Module Federation.
-16. **A failing Tenant Module build does not veto a CoreSDK upgrade.** Phase 2 qualifies the
-    Platform SDK-upgrade mechanism below; Phase 1 records the inputs it needs. Every Platform Module that
-    uses the CoreSDK builds and passes on the new version before an Environment moves to it. During incremental
-    migration, Modules using earlier authoring forms must still satisfy the new shared-foundation,
-    wire-contract, and admission checks. They do not have to migrate authoring forms in that move.
-    A Tenant Module that still fails after the automatic codemod does not hold the Environment back.
-    Its Tenant receives a highly visible warning, before the Environment moves, that the Module will
-    stop on the new CoreSDK version unless OntOS repairs it with an agent. A Module still failing when the Environment moves stops,
-    because decision 14 admits no Module built against another version. This rule concerns build
-    failure, not permission to abandon an external effect. Unresolved Tenant Module effects follow
-    the safety rule in decision 15 and can postpone the upgrade. The detailed Tenant Module
-    transition is settled when Tenant Modules are designed.
+16. **A failing Tenant Module build does not veto a CoreSDK upgrade.** Every Platform Module that
+    uses the CoreSDK builds and passes on the new version before an Environment moves to it. During
+    incremental migration, Modules using earlier authoring forms must still satisfy the new
+    shared-foundation, wire-contract, and admission checks. They do not have to migrate authoring
+    forms in that move. A Tenant Module that still fails after the automatic codemod does not hold
+    the Environment back. Its Tenant receives a highly visible warning, before the Environment
+    moves, that the Module will stop on the new CoreSDK version unless OntOS repairs it with an
+    agent. A Module still failing when the Environment moves stops, because decision 14 admits no
+    Module built against another version. This rule concerns build failure, not permission to
+    abandon an external effect. Unresolved Tenant Module effects follow the safety rule in decision
+    15 and can postpone the upgrade. The detailed Tenant Module transition is settled when Tenant
+    Modules are designed.
 
 ### Interface
 
@@ -373,41 +356,44 @@ under Open points.
     Resources under the one ResourceRef
     ([ADR-0006](0006-explicit-domain-tables-plus-resource-ref.md)).
 
-### Proving each phase
+### Proving the design
 
-21. **Three Modules lead the SDK migration, and all current Modules migrate before Phase 1 ends.**
-    The first three are chosen to differ as much as possible. `projects` is small and has an interface. `payment` has
-    the hardest server side: provider notifications, schedules, and recovery. The third is a small
-    tagging module, for labels that staff put on other Modules' records. It proves the two extension
-    points of decision 10 and attaching to any Module's Resources by ResourceRef. Tagging owns its
-    tag Resources and associations. A ResourceRef does not modify the referenced Module's Resource
-    or create a third extension point. A separate, small Module Audience fixture proves the non-staff
-    journey of decision 8. It is acceptance evidence for a CoreSDK capability, not a fourth production
-    Module or a migration of the Commerce Portal.
+21. **Proving the design.** Projects and Payment migrate first, a new Tagging Module is authored on
+    the CoreSDK, and every current Module migrates. These three are chosen to differ as much as
+    possible. `projects` is small and has an interface. `payment` has the hardest server side:
+    provider notifications, schedules, and recovery. The third is a small tagging module, for labels
+    that staff put on other Modules' records. It proves the two extension points of decision 10 and
+    attaching to any Module's Resources by ResourceRef. Tagging owns its tag Resources and
+    associations. A ResourceRef does not modify the referenced Module's Resource or create a third
+    extension point. A separate, small Module Audience fixture proves the non-staff journey of
+    decision 8. It is acceptance evidence for a CoreSDK capability, not a fourth production Module
+    or a migration of the Commerce Portal.
 
-    **Phase 1 proves the SDK on the current execution path.**
+    The following proofs qualify the design.
 
-    - Before broad SDK migration, establish a host-controlled boundary for declared dependencies on
-      the actual initial delivery path. A declared fixture host, secret, and datastore capability
-      must work. Undeclared equivalents must be denied when attempted by both Module code and an
-      imported library through raw network, environment or file access, and a direct database
-      client. The denied host independently observes no request, no forbidden secret is disclosed,
-      and the denied store has no mutation. Include redirects and direct-address bypass attempts.
-      Preserve existing working delivery behavior. A repaired Federation loader or proof of backend
-      Federation is not a prerequisite for this native SDK integration. Reuse and verify suitable
-      service isolation and database identities without assuming the parked DB-role rollout. First
-      prove the host mechanism, then bind an emitted admitted Module's declarations to it. Type
-      errors, Resource-owner checks, Node flags, and a helper refusing its own caller do not pass
-      this proof. If the host mechanism is unproved, report the dependency and stop broad migration
-      rather than claim enforcement or silently remove it from the first SDK.
-    - Before deleting the current representations, a standalone declaration project uses Catalog's
-      real public schemas and stable identities. It checks an annotation-free handler on its own,
-      the complete Module Definition, generated handler bindings, and a published-reference consumer.
-      It must reject wrong payloads and results, undeclared calls, dependencies and events,
-      cross-owner writes and deletes, and missing, duplicate, or orphaned handlers. It also emits
-      declarations and checks a consumer of that output, without `isolatedDeclarations`. A complex
-      Commerce Customer Context contract exercises the existing declaration-serialization risk.
-      The serialization stress cases are
+    - **Runtime enforcement of declared dependencies.** Before any Module migrates to the SDK,
+      establish a host-controlled boundary for declared dependencies on the actual initial delivery
+      path. A declared fixture host, secret, and datastore capability must work. Undeclared
+      equivalents must be denied when attempted by both Module code and an imported library through
+      raw network, environment or file access, and a direct database client. The denied host
+      independently observes no request, no forbidden secret is disclosed, and the denied store has
+      no mutation. Include redirects and direct-address bypass attempts. Preserve existing working
+      delivery behavior. A repaired Federation loader or proof of backend Federation is not a
+      prerequisite for this native SDK integration. Reuse and verify suitable service isolation and
+      database identities without assuming the parked DB-role rollout. First prove the host
+      mechanism, then bind an emitted admitted Module's declarations to it. Type errors,
+      Resource-owner checks, Node flags, and a helper refusing its own caller do not pass this
+      proof. If the host mechanism is unproved, report the dependency. Module migration does not
+      proceed and no enforcement is claimed until the proof passes or the Product Owner decides on
+      that report (decision 3).
+    - **The authoring model on real schemas.** Before deleting the current representations, a
+      standalone declaration project uses Catalog's real public schemas and stable identities. It
+      checks an annotation-free handler on its own, the complete Module Definition, generated
+      handler bindings, and a published-reference consumer. It must reject wrong payloads and
+      results, undeclared calls, dependencies and events, cross-owner writes and deletes, and
+      missing, duplicate, or orphaned handlers. It also emits declarations and checks a consumer of
+      that output, without `isolatedDeclarations`. A complex Commerce Customer Context contract
+      exercises the existing declaration-serialization risk. The serialization stress cases are
       `commerce-customer-context/shared/portal-auth/enrollment-api.ts` and
       `commerce-customer-context/shared/apis/purchase-proposal-basis.ts`, under `app/verticals/`.
       Negative checks also reject a write without its declared recovery read and a page or public
@@ -415,41 +401,38 @@ under Open points.
       and a foreign Resource before granting persistence access, without business writes. A matching
       author-supplied owner string is not authority. The earlier synthetic scale fixtures are not
       evidence that these real-schema and runtime proofs pass.
-    - Complete the SDK capabilities and the proving Modules on the current host, then migrate every
-      remaining current Module and call site. The trusted inventory records each migration and the
-      deletion of its final old authoring form. Preserve owner IDs, ResourceRefs, permissions, data,
-      migrations and business recovery behavior. Controlled component replacement tests prove SDK
-      form-state ownership, field/sensitivity contracts and lifetime hooks. Live hot swap, persistent
-      draft recovery and reload orchestration are Phase 2 delivery, not Phase 1 completion gates.
-
-    **Phase 2 repairs and proves the runtime that consumes the SDK contracts.**
-
-    - Payment proves an SDK upgrade while a GoPay refund is still awaiting qualified evidence.
-      The refund is sent once. After the upgrade, the same operation keeps its provider binding,
-      recorded baseline, recovery ownership and origin. Only the new SDK version executes. Qualified
-      later evidence completes the original operation without another dispatch. In the lost-response
-      variant, matching provider history cannot prove that this request made the refund. Keep the
-      unknown outcome and recovery obligation. Use controlled fixtures, never real money. Refuse an
-      upgrade that cannot preserve these guarantees.
-    - The release proof retrieves manifests and executable browser/backend inputs from OntOS-owned
-      S3-compatible storage while Zephyr and the CI artifact origin are unavailable. Recording a
-      digest or uploading an archive does not prove runtime retrieval. A cutover with a real database
-      migration must show old admission closed and outstanding work settled or explicitly handed
-      over before migration and replacement admission. The separate breaking-contract case without
-      SQL changes remains required.
-    - A CoreSDK move checks two named inventories: every SDK-authored Platform Module in the trusted
-      build inventory, with its qualification source revision, and every immutable source version
-      selected by a live channel or preview. A failing Module outside current selections still fails
-      the first gate. The second gate rebuilds every selected version, not every archived version.
-      Both must pass before the Environment moves.
-    - Before claiming production Workers support, the adapter loads two independently emitted
-      builds of a real backend expose with their matching browser artifacts across two admitted
-      composition revisions in one SDK cohort. The proof checks shared dependency identity within
-      each runtime and rejects
-      wrong dependency cohorts and artifact digests before execution. It keeps a durable retry
-      pinned to its original build while the other serves new work, then proves that retirement
-      prevents further execution. The same proof must pass on the hosted adapter. A hand-written
-      container or HTTPS routing alone is insufficient. Zerops delivery can proceed first.
+    - **Migration of every Module.** Complete the SDK capabilities and the proving Modules, then
+      migrate every remaining current Module and call site. The trusted inventory records each
+      migration and the deletion of its final old authoring form. Preserve owner IDs, ResourceRefs,
+      permissions, data, migrations and business recovery behavior. Controlled component replacement
+      tests prove SDK form-state ownership, field/sensitivity contracts and lifetime hooks.
+    - **The Payment refund.** Payment proves an SDK upgrade while a GoPay refund is still awaiting
+      qualified evidence. The refund is sent once. After the upgrade, the same operation keeps its
+      provider binding, recorded baseline, recovery ownership and origin. Only the new SDK version
+      executes. Qualified later evidence completes the original operation without another dispatch.
+      In the lost-response variant, matching provider history cannot prove that this request made
+      the refund. Keep the unknown outcome and recovery obligation. Use controlled fixtures, never
+      real money. Refuse an upgrade that cannot preserve these guarantees. Decision 15 records when
+      this proof is required and when it is repeated.
+    - **Artifact delivery and cutover.** The release proof retrieves manifests and executable
+      browser/backend inputs from OntOS-owned S3-compatible storage while Zephyr and the CI artifact
+      origin are unavailable. Recording a digest or uploading an archive does not prove runtime
+      retrieval. A cutover with a real database migration must show old admission closed and
+      outstanding work settled or explicitly handed over before migration and replacement admission.
+      The separate breaking-contract case without SQL changes remains required.
+    - **The CoreSDK upgrade inventories.** A CoreSDK move checks two named inventories: every
+      SDK-authored Platform Module in the trusted build inventory, with its qualification source
+      revision, and every immutable source version selected by a live channel or preview. A failing
+      Module outside current selections still fails the first gate. The second gate rebuilds every
+      selected version, not every archived version. Both must pass before the Environment moves.
+    - **Workers.** Before claiming production Workers support, the adapter loads two independently
+      emitted builds of a real backend expose with their matching browser artifacts across two
+      admitted composition revisions in one SDK cohort. The proof checks shared dependency identity
+      within each runtime and rejects wrong dependency cohorts and artifact digests before
+      execution. It keeps a durable retry pinned to its original build while the other serves new
+      work, then proves that retirement prevents further execution. The same proof must pass on the
+      hosted adapter. A hand-written container or HTTPS routing alone is insufficient. Zerops
+      delivery can proceed first.
 
 ### Package and migration
 
@@ -468,8 +451,8 @@ under Open points.
 Decisions 24 to 26 come from the third council. The Product Owner accepted decision 24, adopted
 decision 25 because all three council delegates recommended it, and decided in decision 26 that the
 build generates the list. The amendments listed under decision 24 came from the council delegates
-and the later readiness reviews. They are recorded on that basis, without a separate decision by
-the Product Owner.
+and the later readiness reviews. They are recorded on that basis, without a separate decision by the
+Product Owner.
 
 24. **A declaration is a named class in its own file, and its handler is in a separate file.**
     Everything a Module declares is one named class in its own file. The class holds data only: its
@@ -490,10 +473,9 @@ the Product Owner.
     - An Inbound Endpoint declares a kernel-enforced verification policy. The policy uses a
       signature, a shared secret, or an untrusted notification that requires an authenticated
       provider lookup. The last policy admits a trigger, never evidence of a business outcome.
-    - The CoreSDK checks that a Module declares nothing outside the vocabulary of decision 2.
-      Every declaration has a checked owning Module ID and a stable wire key. Migration preserves
-      both. It does not prefix or rename existing keys, such as `projects.project` owned by
-      `projects.core`.
+    - The CoreSDK checks that a Module declares nothing outside the vocabulary of decision 2. Every
+      declaration has a checked owning Module ID and a stable wire key. Migration preserves both. It
+      does not prefix or rename existing keys, such as `projects.project` owned by `projects.core`.
 
     A handler must not write a Resource owned by another Module. Engineering investigation resolves
     the enforcement mechanism as static ownership plus a trusted runtime boundary. A Resource
@@ -519,33 +501,37 @@ the Product Owner.
     which handler runs. A missing, duplicated, or orphaned handler fails the build. The list is a
     build output like the registration in decision 4, so a Module keeps one authored list, its
     Module Definition. The alternative, a second authored list to which Codesmith appends a line,
-    was rejected. Individual handlers can type-check before the list exists. The completeness
-    check runs only after generation, so development, check, and trusted build commands generate
-    the list before claiming that the Module has a complete implementation.
+    was rejected. Individual handlers can type-check before the list exists. The completeness check
+    runs only after generation, so development, check, and trusted build commands generate the list
+    before claiming that the Module has a complete implementation.
 
 ## Open points
 
-Rounds 7 and 8 settle the recorded product choices. The later review separates their delivery into
-SDK/migration, Federation repair/proof and Federation management. Future runtime requirements remain
-SDK design constraints rather than Phase 1 feature gates. None of the phase-specific engineering
-proofs under decision 21 is established by this document. This ADR remains Proposed until the
-Product Owner confirms its acceptance.
+Rounds 7 and 8 settle the recorded product choices. None of the engineering proofs under decision 21
+is established by this document. This ADR remains Proposed until the Product Owner confirms its
+acceptance.
 
-The initial runtime-grant boundary remains an engineering prerequisite, not an answered product
-question or a completed proof. The delivery plan must name its host-feasibility step before broad
-kernel adoption and its declaration-to-host integration proof before the proving Modules migrate.
-A runtime implementation that cannot meet decision 3 must be revised, not credited on the strength
-of a type check or a provider name.
+Runtime enforcement of declared outside dependencies (decision 3) remains an engineering
+prerequisite, not an answered product question or a completed proof. Until the proof passes or the
+Product Owner decides on its report, Module migration does not proceed and no enforcement is
+claimed. Authoring, kernel, and build work may proceed. A runtime implementation that cannot meet
+decision 3 must be revised, not credited on the strength of a type check or a provider name.
 
-The following remain deferred beyond the initial CoreSDK delivery:
+The following is not decided yet:
+
+- What happens when one request matches several Release Channel attachments (decision 15). The
+  Product Owner has not decided between refusing such a configuration and a fixed order.
+
+The following remain deferred beyond the first CoreSDK version:
 
 - How A/B tests and gradual rollout are modelled (decision 15).
 - When the Commerce Portal realm moves onto a Module Audience.
 - Audience-specific retention and physical deletion on destructive Module uninstall or Tenant
-  deletion. The first SDK does not invent a retention rule or erase accounts, Party links, or audit
-  as a side effect of installation changes. Current Core access revocation, privacy, and evidence
-  obligations still apply. A removed or inactive Module or Tenant cannot grant an active Audience
-  session. Destructive Audience teardown needs its own approved lifecycle design before it ships.
+  deletion. The first CoreSDK version does not invent a retention rule or erase accounts, Party
+  links, or audit as a side effect of installation changes. Current Core access revocation, privacy,
+  and evidence obligations still apply. A removed or inactive Module or Tenant cannot grant an
+  active Audience session. Destructive Audience teardown needs its own approved lifecycle design
+  before it ships.
 - For Tenant Modules, later: where their source lives (the Product Owner leans towards files that
   OntOS itself stores and versions), and which module state a Tenant Module enters when it stops
   under decision 16.
@@ -611,19 +597,19 @@ compared before the council chose.
   public contract with the released one and reports what changed.
 - The shape of decision 24 relies on type inference across files, so Module code cannot use
   TypeScript's `isolatedDeclarations` mode. Checking file by file still works.
-- Each phase reconciles the accepted guidance that it actually changes before implementing that
-  change. SDK approval does not activate Phase 2 hot swap or Phase 3 channel management. Record the
-  exact partial supersession of ADR-0004, ADR-0014, ADR-0017 or ADR-0020 when the corresponding change
-  is accepted. Until then those decisions stand:
-  - [ADR-0020](0020-governed-application-composition.md) keeps one build per Module in each immutable
-    composition revision. Decision 15 retains that rule but admits several complete revisions in
-    one Environment and CoreSDK cohort. Its absence-means-not-installed rule applies to the selected
-    revision, not all revisions or stored artifacts. Both points must be explicit in the partial
-    supersession. ADR-0020 treats every module as first-party code in one browser realm with no
-    further trust tier; that stays in force until Tenant Modules are
-    designed. Its strict shared-singleton rule already covers decision 14. ADR-0020 also requires
-    explicit, audited promotion. Decision 15 permits an operator to authorize a channel to follow
-    qualifying builds. Each automatic move remains a validated, audited promotion under that policy.
+- When the Product Owner confirms the complete design, this ADR is accepted for everything outside
+  the Tenant Module direction, and ADR-0004, ADR-0014, ADR-0017, and ADR-0020 are each marked
+  partially superseded by it in the same change, naming the exact point that changed. Until then
+  those decisions stand:
+  - [ADR-0020](0020-governed-application-composition.md) keeps one build per Module in each
+    immutable composition revision. Decision 15 retains that rule but admits several complete
+    revisions in one Environment and CoreSDK cohort. Its absence-means-not-installed rule applies to
+    the selected revision, not all revisions or stored artifacts. Both points must be explicit in
+    the partial supersession. ADR-0020 treats every module as first-party code in one browser realm
+    with no further trust tier; that stays in force until Tenant Modules are designed. Its strict
+    shared-singleton rule already covers decision 14. ADR-0020 also requires explicit, audited
+    promotion. Decision 15 permits an operator to authorize a channel to follow qualifying builds.
+    Each automatic move remains a validated, audited promotion under that policy.
   - Decision 15 must be reconciled with ADR-0020, which rejects Tenant-pinned application versions,
     with [ADR-0017](0017-commerce-application-boundaries.md), which rejects customer-pinned product
     versions, and with the Build Revision term, which is not a customer-selectable product version.
@@ -638,15 +624,14 @@ compared before the council chose.
     navigation for a compatible version if no form has unsaved input, and always when a Coordinated
     Cutover retires the loaded selection, including a breaking contract without further migrations.
     Decision 15 keeps one part of ADR-0020's intent: a document never runs a mix of two selections.
-    Before Phase 2 implements that changed runtime policy, reconcile the matching rules in
-    `app/docs/architecture/DEPLOYMENT.md`, `app/docs/architecture/MODULE_ENTRYPOINTS.md` and
-    `app/docs/architecture/MICROVERTICALS.md` in the same change. They are not silently superseded
-    by Phase 1 SDK work or while this ADR is Proposed.
   - Decision 8 changes ADR-0017 and ADR-0014, under which Commerce owns its portal realm. Linking a
     member to a Party leaves the Party Registry as the owner of shared identity
     ([ADR-0015](0015-party-registry-owns-shared-identity.md)).
   - Decision 5 allows an exception to [ADR-0004](0004-postgres-canonical-neo4j-projection.md), which
     makes PostgreSQL canonical for operational facts. ADR-0004 is amended before the first Module
     uses that exception.
+- The runtime guides `app/docs/architecture/DEPLOYMENT.md`,
+  `app/docs/architecture/MODULE_ENTRYPOINTS.md`, and `app/docs/architecture/MICROVERTICALS.md` are
+  updated in the change that implements the behavior they describe.
 - [ADR-0007](0007-no-product-ai-in-v0.md) keeps the Vibe Module out of V0 and still does.
   [Product](../PRODUCT.md) already names Tenant Modules as a target for what follows V0.

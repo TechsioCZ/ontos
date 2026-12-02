@@ -253,10 +253,6 @@ navigation entry, or public component. A public component is one kind of contrib
 private component used to build the Module's UI.
 _Avoid_: private helper as a public contribution, public component as a synonym for every contribution.
 
-**Module Search** — A Module's declared public search capability over business information it is
-allowed to expose. Its results obey that Module's access rules and public contract.
-_Avoid_: private database query as a public search contract.
-
 **Interface Slot** — A named place in a Module's interface that the Module offers so that other
 Modules can show a public component there.
 _Avoid_: bare slot, extension point, hook.

@@ -6,7 +6,7 @@ Saved on 2026-11-29 from [PR #1750](https://github.com/TechsioCZ/ontos/pull/1750
 
 The Product Owner subsequently separated SDK development and full migration, Module Federation repair and proof, and Federation management into ordered phases. This file preserves the earlier PR description verbatim below.
 
-[SDK design](https://github.com/TechsioCZ/ontos/blob/docs/coresdk-council-followup/docs/adr/0032-one-coresdk-for-platform-and-tenant-modules.md) · [Shared terms](https://github.com/TechsioCZ/ontos/blob/docs/coresdk-council-followup/docs/contexts/ontos/CONTEXT.md) · [Composition work #368](https://github.com/TechsioCZ/ontos/issues/368)
+[SDK design](https://github.com/TechsioCZ/ontos/blob/f13389ed4238be1f64ea6442f92028b768a90c7e/docs/adr/0032-one-coresdk-for-platform-and-tenant-modules.md) · [Shared terms](https://github.com/TechsioCZ/ontos/blob/f13389ed4238be1f64ea6442f92028b768a90c7e/docs/contexts/ontos/CONTEXT.md) · [Composition work #368](https://github.com/TechsioCZ/ontos/issues/368)
 
 ## Why the change
 
