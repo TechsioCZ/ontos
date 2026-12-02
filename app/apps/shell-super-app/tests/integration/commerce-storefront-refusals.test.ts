@@ -50,15 +50,24 @@ const bodyOf = (routeKey: string, { addressId, id, principalId }: Targets) => {
     return addressBook.get(change);
   }
   const access = { permission: 'counterparty.profile.read', principalId, scope: 'COUNTERPARTY' };
+  // A lookup of an uncertain change states the change again, with the key it was sent under.
+  const lookup = (operation: string, request: Schema.JsonObject) => ({
+    change: { operation, request },
+    idempotencyKey: id,
+  });
   return new Map<string, Schema.JsonObject>([
     ['counterparty-access-change.grant', access],
     ['counterparty-access-change.revoke', access],
     ['retail-consent.withdraw', { expectedDecisionId: id, scopeRef: `consent:${id}` }],
+    ['counterparty-change-resolution.access', lookup('grant', access)],
+    ['counterparty-change-resolution.profile', lookup('clear-default-billing', { expectedDefaultsRevision: 0 })],
+    ['retail-change-resolution.resolve', lookup('clear-default-billing', { expectedDefaultsRevision: 0 })],
   ]).get(routeKey);
 };
 
 const isSigned = (route: Route) => route.requestHeaders.some((header) => header === 'ontos-customer-session');
-const isChange = (route: Route) => route.method !== 'GET';
+const isLookup = (route: Route) => route.path.endsWith('/change-resolutions');
+const isChange = (route: Route) => route.method !== 'GET' && !isLookup(route);
 const isCounterpartyOnly = (route: Route) => route.channels.every((channel) => channel === 'B2B');
 
 /** Existing records the signed-in customer holds nothing on. */
@@ -88,6 +97,10 @@ const pathOf = (route: Route, targets: Targets) => {
     .replace(':counterpartyId', targets.counterpartyId)
     .replace(':grantId', targets.grantId)
     .replace(':productId', targets.id);
+  if (route.path.endsWith('/price')) {
+    // The exact purchase, stated together, of a price no customer holds anything on.
+    return `${path}?locale=en&quantity=2&unitId=${targets.id}&variantId=${targets.id}`;
+  }
   return route.path.startsWith('/storefront/v1/products') ? `${path}?locale=en` : path;
 };
 
@@ -133,7 +146,9 @@ const refused = Effect.fn(function* refused(
     call.idempotencyKey = yield* uuid;
   }
   const body = bodyOf(route.routeKey, targets);
-  expect(body === undefined, `${route.routeKey} has a body exactly when it changes`).toBe(!isChange(route));
+  expect(body === undefined, `${route.routeKey} has a body exactly when it changes or looks one up`).toBe(
+    !isChange(route) && !isLookup(route),
+  );
   if (body !== undefined) {
     call.body = body;
   }
@@ -163,13 +178,18 @@ const refusesAtTheBoundary = Effect.fn(function* refusesAtTheBoundary(caller: Ca
 });
 
 /** The owner's refusal of a Current customer who holds nothing on the named subject. */
-const refusesTheForeignSubject = (caller: Caller, route: Route) =>
-  refused(
+const refusesTheForeignSubject = (caller: Caller, route: Route) => {
+  // A lookup of an uncertain change answers like not found for anything that is not the caller's own.
+  if (isLookup(route)) {
+    return refused(caller, route, { code: 'CUSTOMER_DATA_NOT_FOUND', status: 404 }, {});
+  }
+  return refused(
     caller,
     route,
     { code: isChange(route) ? 'ACTION_PERMISSION_DENIED' : 'PROFILE_ACCESS_DENIED', status: 403 },
     {},
   );
+};
 
 const TableSchema = Schema.Struct({ name: Schema.String });
 
@@ -276,8 +296,12 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
     yield* refusesAtTheBoundary(caller, route);
   }
   // `me` names no subject, and Product browsing has none of a customer's.
-  const subjectRoutes = storefrontRouteInventory.routes.filter((route) => isSigned(route) && route.path.includes(':'));
-  expect(subjectRoutes).toHaveLength(storefrontRouteInventory.routes.length - 4);
+  // The display price names its Profile too; its foreign-Profile refusal needs Catalog, Assortment and Pricing, so the
+  // price composed test states it.
+  const subjectRoutes = storefrontRouteInventory.routes.filter(
+    (route) => isSigned(route) && route.path.includes(':') && !route.path.endsWith('/price'),
+  );
+  expect(subjectRoutes).toHaveLength(storefrontRouteInventory.routes.length - 5);
   for (const route of subjectRoutes) {
     yield* refusesTheForeignSubject(caller, route);
   }
