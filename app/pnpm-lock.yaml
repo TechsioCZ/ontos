@@ -528,6 +528,9 @@ importers:
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
+      '@app/storefront-registry-contracts':
+        specifier: workspace:*
+        version: link:../../packages/storefront-registry-contracts
       '@app/symmy-integration':
         specifier: workspace:*
         version: link:../../verticals/symmy-integration
