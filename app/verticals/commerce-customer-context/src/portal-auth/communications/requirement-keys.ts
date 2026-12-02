@@ -88,25 +88,56 @@ export const INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS = {
 } as const;
 
 /**
- * What Create and Resend ask Party Registry before they accept a delivery contact (#1405): whether the inviter may read
- * it, with the inviter's own relayed identity.
+ * What Create and Resend ask Party Registry when the inviter does not administer the Counterparty (#1405): whether the
+ * inviter may read the delivery contact, with the inviter's own relayed identity.
  */
-const INVITATION_CONTACT_READ_PROVIDER = {
-  entrypointKey: 'party.registry.api.party-contact-point-detail',
-  moduleId: 'party.registry',
-  schemaVersion: '1',
-} as const;
+const CREATE_INVITATION_ENTRYPOINT = 'commerce.customer-context.create-counterparty-access-invitation';
+const RESEND_INVITATION_ENTRYPOINT = 'commerce.customer-context.resend-counterparty-access-invitation';
+const partyRegistryProvider = <const Entrypoint extends string>(entrypointKey: Entrypoint) =>
+  ({ entrypointKey, moduleId: 'party.registry', schemaVersion: '1' }) as const;
+const INVITATION_CONTACT_READ_PROVIDER = partyRegistryProvider('party.registry.api.party-contact-point-detail');
 export const INVITATION_CONTACT_READ_REQUIREMENTS = {
-  'commerce.customer-context.create-counterparty-access-invitation': {
+  [CREATE_INVITATION_ENTRYPOINT]: {
     condition: 'commerce.customer-context.condition.inviter-named-delivery-contact',
     evidence: ['commerce.customer-context.evidence.counterparty-invitation.inviter-readable-contact'],
     key: 'commerce.customer-context.requirement.create-invitation-contact-read',
     provider: INVITATION_CONTACT_READ_PROVIDER,
   },
-  'commerce.customer-context.resend-counterparty-access-invitation': {
+  [RESEND_INVITATION_ENTRYPOINT]: {
     condition: 'commerce.customer-context.condition.inviter-named-delivery-contact',
     evidence: ['commerce.customer-context.evidence.counterparty-invitation.inviter-readable-contact'],
     key: 'commerce.customer-context.requirement.resend-invitation-contact-read',
     provider: INVITATION_CONTACT_READ_PROVIDER,
   },
+} as const;
+
+/**
+ * What Create and Resend ask Party Registry when the inviter administers the Counterparty (#1405): whether the contact
+ * belongs to that Counterparty's company. Core binds a requirement to one consuming entrypoint, so each Action names its
+ * own.
+ */
+const INVITATION_CONTACT_LINK_PROVIDER = partyRegistryProvider('party.registry.api.contact-point-counterparty-link');
+export const INVITATION_CONTACT_LINK_REQUIREMENTS = {
+  [CREATE_INVITATION_ENTRYPOINT]: {
+    condition: 'commerce.customer-context.condition.administrator-named-company-contact',
+    evidence: ['commerce.customer-context.evidence.counterparty-invitation.company-contact'],
+    key: 'commerce.customer-context.requirement.create-invitation-contact-link',
+    provider: INVITATION_CONTACT_LINK_PROVIDER,
+  },
+  [RESEND_INVITATION_ENTRYPOINT]: {
+    condition: 'commerce.customer-context.condition.administrator-named-company-contact',
+    evidence: ['commerce.customer-context.evidence.counterparty-invitation.company-contact'],
+    key: 'commerce.customer-context.requirement.resend-invitation-contact-link',
+    provider: INVITATION_CONTACT_LINK_PROVIDER,
+  },
+} as const;
+
+/** The two requirements each invitation Action asks Party Registry under (#1405): the staff rule and the company rule. */
+export const CREATE_INVITATION_CONTACT_REQUIREMENTS = {
+  link: INVITATION_CONTACT_LINK_REQUIREMENTS[CREATE_INVITATION_ENTRYPOINT].key,
+  read: INVITATION_CONTACT_READ_REQUIREMENTS[CREATE_INVITATION_ENTRYPOINT].key,
+} as const;
+export const RESEND_INVITATION_CONTACT_REQUIREMENTS = {
+  link: INVITATION_CONTACT_LINK_REQUIREMENTS[RESEND_INVITATION_ENTRYPOINT].key,
+  read: INVITATION_CONTACT_READ_REQUIREMENTS[RESEND_INVITATION_ENTRYPOINT].key,
 } as const;

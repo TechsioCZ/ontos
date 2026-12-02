@@ -15941,6 +15941,40 @@
         },
         {
           "accessDeclaration": {
+            "key": "party.registry.contact-point-counterparty-link.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "contact-data",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.api.contact-point-counterparty-link",
+            "moduleKey": "party.registry",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-customer-context"
+            ],
+            "subject": "identity"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "party.registry.contact-point-original-email.read",
             "kind": "read",
             "modes": [

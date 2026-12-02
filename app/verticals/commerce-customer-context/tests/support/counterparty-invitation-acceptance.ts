@@ -235,10 +235,12 @@ const removeCommerceCounterparty = (fixture: EnrollmentAcceptanceFixture, realm:
 
 export const makeCounterpartyInvitationRealm = Effect.fnUntraced(function* makeCounterpartyInvitationRealm(
   fixture: EnrollmentAcceptanceFixture,
+  /** The Party Registry Counterparty the Commerce profile hangs off, when a suite also seeds it there. */
+  counterpartyResourceId = `counterparty-${randomUUID()}`,
 ) {
   const realm: CounterpartyInvitationRealm = {
     counterpartyPurchasingProfileId: randomUUID(),
-    counterpartyResourceId: `counterparty-${randomUUID()}`,
+    counterpartyResourceId,
     inviterAuthBindingId: randomUUID(),
     inviterPrincipalId: randomUUID(),
     legalEntityId: randomUUID(),

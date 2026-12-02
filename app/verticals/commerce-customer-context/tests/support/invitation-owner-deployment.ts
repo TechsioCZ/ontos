@@ -50,9 +50,9 @@ const ContactQuestionSchema = Schema.Struct({
 });
 
 /**
- * LABELLED DOUBLE of Party Registry's contact read, for a suite that proves something else: every asked revision 1 is a
- * Current e-mail the asker may read. Who may read is proven against the real API in
- * `scripts/integration/invitation-contact-authority.test.mts`.
+ * LABELLED DOUBLE of Party Registry's two contact Reads, for a suite that proves something else: every asked revision 1
+ * is a Current e-mail the asker may read and one that belongs to the Counterparty. Who may use which contact is proven
+ * against the real API in `scripts/integration/invitation-contact-authority.test.mts`.
  */
 export const readableContactPartyDouble: PartyRegistryDeployment = Effect.succeed((request: Request) =>
   Effect.gen(function* answerContact() {
@@ -66,6 +66,9 @@ export const readableContactPartyDouble: PartyRegistryDeployment = Effect.succee
       tenantId: contactPointRef.tenantId,
     };
     const at = '2026-01-01T00:00:00.000Z';
+    if (new URL(request.url).pathname.endsWith('/contact-point-counterparty-link')) {
+      return Response.json({ current: true, outcome: 'TIED', revision: 1, state: 'ACTIVE', type: 'EMAIL' });
+    }
     return Response.json({
       contactPointRef,
       current: true,
@@ -299,7 +302,10 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
   };
 
   /** A create payload whose expiry is a day ahead on the deployment's own database clock. */
-  const createPayload = Effect.fnUntraced(function* createPayload(deliveryReference: string) {
+  const createPayload = Effect.fnUntraced(function* createPayload(
+    deliveryReference: string,
+    intendedPermissions: readonly string[] = ['counterparty.purchase.submit'],
+  ) {
     const [clock] = yield* fixture.admin.execute<{ readonly expires_at: string }>(
       sql`select to_char((statement_timestamp() + interval '1 day') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at`,
       'objects',
@@ -309,7 +315,7 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
       deliveryMethod: 'VERIFIED_CONTACT_POINT' as const,
       deliveryReference,
       expiresAt: clock?.expires_at ?? '',
-      intendedPermissions: ['counterparty.purchase.submit'],
+      intendedPermissions,
       reason: 'FICTIONAL invitation acceptance',
       scope: { kind: 'counterparty' as const },
     };

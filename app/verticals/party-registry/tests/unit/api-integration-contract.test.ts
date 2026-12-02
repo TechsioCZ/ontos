@@ -10,6 +10,7 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
 const apiNames = [
   'aresLookup',
+  'contactPointCounterpartyLink',
   'contactPointOriginalEmail',
   'counterpartiesSearch',
   'counterpartyMigrationCorrelation',

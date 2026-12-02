@@ -14,9 +14,12 @@ import { AccessAuditEvidenceSchema, AccessDeniedAuditEvidenceSchema } from '../.
 import { CounterpartyAccessDomainErrorSchema } from '../../shared/domain/access-port.ts';
 import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
 import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
-import { invitationContactAccessForScope } from '../integrations/invitation-contact-access.ts';
+import {
+  inviterManagesCounterpartyOver,
+  invitationContactAccessForScope,
+} from '../integrations/invitation-contact-access.ts';
 import type { RequireReadableInvitationContact } from '../integrations/invitation-contact-access.ts';
-import { INVITATION_CONTACT_READ_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
+import { CREATE_INVITATION_CONTACT_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
 import {
   accessManagementOwnerFacts,
   auditEvidence,
@@ -71,7 +74,12 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
     { concurrency: 15, discard: true },
   );
   // asked only once the inviter may invite here at all, and before anything is written
-  yield* context.services.requireReadableContact(contactPoint);
+  yield* context.services.requireReadableContact({
+    contactPoint,
+    counterpartyRef: payload.counterpartyRef,
+    inviter: actor,
+    scope: payload.scope,
+  });
   const result = yield* context.services.create({
     actionInvocationId: context.actionInvocationId,
     actor,
@@ -195,7 +203,8 @@ export const createCounterpartyAccessInvitationAction = defineAction(
         requireReadableContact: invitationContactAccessForScope(
           scope,
           crypto,
-          INVITATION_CONTACT_READ_REQUIREMENTS['commerce.customer-context.create-counterparty-access-invitation'].key,
+          CREATE_INVITATION_CONTACT_REQUIREMENTS,
+          inviterManagesCounterpartyOver(port.check),
         ),
       };
     },

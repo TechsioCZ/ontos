@@ -1135,14 +1135,18 @@ What a missing one does to the delivery is [below](#what-stops-an-invitation-mes
 - The invitation's `deliveryMethod` is `VERIFIED_CONTACT_POINT` and its `deliveryReference` is
   `<contact point id>:<revision>` of an e-mail Contact Point that is still Current at that revision.
   `APPROVED_RECIPIENT_DISCOVERY` has no supplier.
-- Whoever runs Create or Resend must already be allowed to read that contact: Customer Context relays their own
-  identity to Party Registry's Contact Point Read, which needs `party.registry.contact-point.read` and, for the
-  address, `party.registry.contact-point-value.read`. No permission is added and the module never asks as
-  itself. Every other answer (not theirs to read, unknown, another Tenant's, not Current, not an e-mail) is the
-  same `invitation_invalid`, so a refusal does not say whether a contact exists. **A portal role names only its
-  own module's capabilities, so the Counterparty customer portal role cannot give a portal administrator these
-  two: such a person's Create and Resend are refused.** Party Registry that cannot answer makes the Action
-  unavailable and writes nothing.
+- Who may name which contact is decided by Party Registry, asked with the inviter's own relayed identity (no
+  permission is added, the module never asks as itself). A person who holds `counterparty.access.manage` for the
+  Counterparty, a customer administrator, may use only a contact Party Registry ties to that Counterparty's
+  company, through its Read `party.registry.api.contact-point-counterparty-link`: the Counterparty's own Party,
+  or a Party with a Current ACTIVE `CONTACT_PERSON_OF` relationship to it, after alias and merge resolution, and
+  an ACTIVE Current e-mail at the named revision. They need **no** Party permission, and holding one does not widen
+  this. Anyone else must be allowed to read the contact (`party.registry.contact-point.read` and
+  `party.registry.contact-point-value.read`). Every other answer (unrelated, another company's or Tenant's,
+  unknown, ended, replaced, not an e-mail) is the same `invitation_invalid`, so a refusal does not say whether a
+  contact exists. Party Registry that cannot answer makes the Action unavailable and writes nothing. Today every
+  principal that can run Create or Resend holds `counterparty.access.manage` (the owner rule requires it of all),
+  so the second rule is the fallback only.
 - `party.registry` active, and the tenant's `ENROLL` of (`communications.core`,
   `communications.core.message-handoff`) run after it, so its system principal also holds
   `party.registry.invitation-original-address-read`.
@@ -1156,6 +1160,21 @@ it composed no proof delivery. A value shorter than 32 characters, and a referen
 (`${...}`), count as not set. A value sealed under a replaced secret can no longer be opened, so it is
 never released. No deployment was changed. See the
 [Customer Context README](../../verticals/commerce-customer-context/README.md#counterparty-invitation-proof-delivery--commerce_invitation_proof_seal_key).
+
+### Open handoff to the Party Registry owner: which contacts belong to a company
+
+`contact-point-counterparty-link` is built and tested, but two points are the Party Registry owner's to confirm
+before production relies on it. Until then the rule below is **PROPOSED**:
+
+1. **Both ties count.** A contact is the Counterparty's when its Party is the Counterparty's own Party, or a Party
+   with a Current ACTIVE `CONTACT_PERSON_OF` relationship (person to the Counterparty's organization) to it, aliases
+   and merges resolved on both sides. If only the organization's own contacts should count, the second tie goes.
+2. **Staff keep maintaining `CONTACT_PERSON_OF`.** The Read trusts that relationship as Party Registry's own record,
+   and a customer administrator can invite exactly the people it lists. Party Registry's relationship Actions are
+   the only writers; if that is not the owner's intent, the colleague-address case has no source.
+
+The Read is declared for `commerce-customer-context` with the verified identity relayed (`subject: identity`, as
+`counterparty-read`), answers `TIED` or one `NOT_TIED`, and never an address.
 
 ### What stops an invitation message, and what recovers it
 

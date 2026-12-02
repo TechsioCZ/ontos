@@ -30,6 +30,8 @@ import { AresLookupApi } from './shared/apis/ares-lookup.ts';
 import { attachOrganizationEngagementAction } from './src/actions/attach-organization-engagement.action.ts';
 import { attachPersonEngagementAction } from './src/actions/attach-person-engagement.action.ts';
 import { confirmDuplicatePartiesAction } from './src/actions/confirm-duplicate-parties.action.ts';
+import { ContactPointCounterpartyLinkApi } from './shared/apis/contact-point-counterparty-link.ts';
+import { contactPointCounterpartyLinkRead } from './src/api/contact-point-counterparty-link.read.ts';
 import { ContactPointOriginalEmailApi } from './shared/apis/contact-point-original-email.ts';
 import { contactPointOriginalEmailRead } from './src/api/contact-point-original-email.read.ts';
 import { correctPartyFactAction } from './src/actions/correct-party-fact.action.ts';
@@ -180,6 +182,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       'party-commands': partyRegistryCommandsApi,
       // <generated-module-manifest-apis>
       'ares-lookup': AresLookupApi,
+      'contact-point-counterparty-link': ContactPointCounterpartyLinkApi,
       'contact-point-original-email': ContactPointOriginalEmailApi,
       'counterparty-migration-correlation': CounterpartyMigrationCorrelationApi,
       'counterparty-organization-ico-facts': CounterpartyOrganizationIcoFactsApi,
@@ -247,6 +250,11 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       },
       { apiKey: 'party-commands', operationKey: 'partyCommands.endContactPoint', registration: endContactPointAction },
       // <generated-module-manifest-operation-contracts>
+      {
+        apiKey: 'contact-point-counterparty-link',
+        operationKey: 'contactPointCounterpartyLink.execute',
+        registration: contactPointCounterpartyLinkRead,
+      },
       {
         apiKey: 'contact-point-original-email',
         operationKey: 'contactPointOriginalEmail.execute',
@@ -650,6 +658,7 @@ export const partyRegistryRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     partyMatchDecisionRead,
     partyMatchRead,
     // <generated-module-registration-reads>
+    contactPointCounterpartyLinkRead,
     contactPointOriginalEmailRead,
     counterpartyMigrationCorrelationRead,
     counterpartyOrganizationIcoFactsRead,

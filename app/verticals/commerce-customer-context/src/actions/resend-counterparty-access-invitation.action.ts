@@ -18,9 +18,12 @@ import {
 } from '../../shared/domain/access-port.ts';
 import type { CounterpartyAccessPortService } from '../../shared/domain/access-port.ts';
 import { counterpartyAccessServicesForTransaction } from '../access-services.ts';
-import { invitationContactAccessForScope } from '../integrations/invitation-contact-access.ts';
+import {
+  inviterManagesCounterpartyOver,
+  invitationContactAccessForScope,
+} from '../integrations/invitation-contact-access.ts';
 import type { RequireReadableInvitationContact } from '../integrations/invitation-contact-access.ts';
-import { INVITATION_CONTACT_READ_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
+import { RESEND_INVITATION_CONTACT_REQUIREMENTS } from '../portal-auth/communications/requirement-keys.ts';
 import {
   accessManagementOwnerFacts,
   auditEvidence,
@@ -78,7 +81,12 @@ const handle = Effect.fn('ResendCounterpartyAccessInvitation.handle')(function* 
   const { invitation } = result;
   // the binding is the stored one, known only now; refusing it here rolls the new proof back with everything else
   if (result.outcome === 'RESENT') {
-    yield* context.services.requireReadableContact(yield* validateInvitationDelivery(invitation));
+    yield* context.services.requireReadableContact({
+      contactPoint: yield* validateInvitationDelivery(invitation),
+      counterpartyRef: invitation.counterpartyRef,
+      inviter: actor,
+      scope: invitation.scope,
+    });
   }
   yield* recordAccessRead(context, invitation.counterpartyRef, 'counterparty-access-invitation-resend');
   yield* context.recordAuditEvidence(
@@ -187,7 +195,8 @@ export const resendCounterpartyAccessInvitationAction = defineAction(
         requireReadableContact: invitationContactAccessForScope(
           scope,
           crypto,
-          INVITATION_CONTACT_READ_REQUIREMENTS['commerce.customer-context.resend-counterparty-access-invitation'].key,
+          RESEND_INVITATION_CONTACT_REQUIREMENTS,
+          inviterManagesCounterpartyOver(port.check),
         ),
         resend: port.resendInvitation,
       };

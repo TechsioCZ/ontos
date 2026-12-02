@@ -228,13 +228,22 @@ The three facts the module does not hold come from `src/integrations/invitation-
 - the claim link from the https template in `ONTOS_COMMERCE_INVITATION_CLAIM_LINK_TEMPLATES`, per company and
   Storefront. **The claim page it points to does not exist yet.**
 
-Create and Resend accept only `VERIFIED_CONTACT_POINT` with that shape, and only a contact the person running
-them may already read: `src/integrations/invitation-contact-access.ts` relays that person's own identity to Party
-Registry's Contact Point Read and requires a Current e-mail revision with its value. Every refusal is the same
-`invitation_invalid`, so it does not say whether a contact exists. The rule needs Party Registry's own
-`contact-point.read` and `contact-point-value.read`, which no portal role of this module can name, so a portal
-Counterparty administrator's Create and Resend are refused. The revision is asked again when the message is
-prepared.
+Create and Resend accept only `VERIFIED_CONTACT_POINT` with that shape, and only a contact the inviter is entitled
+to (`src/integrations/invitation-contact-access.ts`), always decided by Party Registry with the inviter's own relayed
+identity:
+
+- a person who holds `counterparty.access.manage` for the Counterparty (a customer administrator, no Party permission
+  needed) may use only a contact tied to that Counterparty's company: Party Registry's
+  `contact-point-counterparty-link` Read, `TIED` for the Counterparty's own Party or a Party with a Current ACTIVE
+  `CONTACT_PERSON_OF` to it, after alias and merge resolution, for an ACTIVE Current e-mail at the named revision;
+- anyone else must be allowed to read the contact (`contact-point.read` and `contact-point-value.read`). The owner
+  rule today requires `counterparty.access.manage` of every principal that runs Create or Resend, so this rule is the
+  fallback only.
+
+Every refusal is the same `invitation_invalid`, so none says whether a contact exists. **Open handoff, PROPOSED until the
+Party Registry owner confirms it:** (1) both ties count, the Counterparty's own Party and its contact persons; (2) staff
+keep maintaining `CONTACT_PERSON_OF`, the only writers of the relationship the Read trusts. The revision is asked again
+when the message is prepared.
 
 A revision that is not Current is refused for good (`CONTACT_NOT_CURRENT`), and the assessment states a missing
 company name or claim-link template, so Communications records the message as not sent and its delivery completes.
