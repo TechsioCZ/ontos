@@ -20,6 +20,7 @@ import {
   diagnostics,
   expectProblem,
   makeWorld,
+  pricing,
   productRequests,
   seedMarket,
   seedStorefront,
@@ -31,14 +32,16 @@ import { makeAuthenticationServiceDouble } from '../support/impersonation-servic
 /*
  * The display price through the storefront API (ADR-0035, #895), through the real Shell, edge, Customer Context,
  * Catalog, Market Catalog, Assortment and Pricing processes over one case database. An anonymous visitor and a
- * signed-in Retail customer get Pricing's own decision for a Variant without a price (`NO_PRICE`), a hidden Product is
- * refused, and a signed-in customer gets no decision while the operator has not switched Pricing's relay on by name.
+ * signed-in Retail customer get Pricing's own decision for a Variant without a price (`NO_PRICE`) and for one with a
+ * Current price (`PRICED`, 200 CZK for two units of 100), a hidden Product is refused, and a signed-in customer is
+ * refused while the operator has not switched Pricing's relay on by name.
  *
- * No amount can be proven yet. A Variant that has a Current price is answered `INDETERMINATE`: Pricing needs Catalog's
- * purpose equivalence for it (`verticals/catalog/src/api/pricing-purpose-equivalence.read.ts`, `finiteCurrentInterval`),
- * which requires a finite validity window, and Catalog states one only for a configured selection with a scheduled
- * Configuration successor (`catalog-selection-current-basis.ts`, `withScheduledConfigurationBoundary`). The storefront
- * asks about a plain Variant. When that changes, the `INDETERMINATE` expectations below become amounts.
+ * Pricing's other outcomes: a purchase currency Pricing does not support is its `CONFIGURATION_ERROR`; a Pricing process
+ * that is down leaves the optional price beside a Product `INDETERMINATE` and refuses the standalone read; `STALE`, `CONFLICT`
+ * and `CONFIGURATION_ERROR` need Pricing state no owner write produces here (Launch is CZK-only and Customer Context
+ * refuses a currency Pricing does not support before Pricing is asked), so the Shell answers exactly the wire union
+ * of `current-pricing-decision` for them. Pricing needs Catalog's purpose
+ * equivalence for a Current price (`verticals/catalog/src/api/pricing-purpose-equivalence.read.ts`).
  */
 const composed = {
   makeAuthDatabase,
@@ -142,12 +145,17 @@ const priceWorld = Effect.fn(function* priceWorld(
 type PriceWorld = Effect.Success<ReturnType<typeof priceWorld>>;
 type Purchase = PriceWorld['priced'];
 
-const query = ({ unitId, variantId }: Purchase) => `locale=en&variantId=${variantId}&quantity=2&unitId=${unitId}`;
+const query = ({ unitId, variantId }: Purchase, quantity = '2') =>
+  `locale=en&variantId=${variantId}&quantity=${quantity}&unitId=${unitId}`;
 
-/** The two answers without an amount: Pricing's own conclusion that it holds none, and no conclusion at all. */
+/** The answers without an amount: Pricing's own conclusion that it holds none, and no conclusion at all. */
 const noPrice = { notice: 'PRICE_NOT_APPLICABLE', outcome: 'NO_PRICE' } as const;
 const unverified = { notice: 'PRICE_TEMPORARILY_UNAVAILABLE', outcome: 'INDETERMINATE' } as const;
-type Expected = typeof noPrice | typeof unverified;
+/** Pricing's own answers, which no other one stands in for. */
+const configurationError = { notice: 'PRICE_CONFIGURATION_ERROR', outcome: 'CONFIGURATION_ERROR' } as const;
+const stale = { notice: 'PRICE_STALE', outcome: 'STALE' } as const;
+const conflict = { notice: 'PRICE_CONTEXT_CONFLICT', outcome: 'CONFLICT' } as const;
+type Expected = typeof noPrice | typeof unverified | typeof configurationError | typeof stale | typeof conflict;
 
 const withoutAmount = ({ unitId, variantId }: Purchase, { outcome }: Expected) => ({
   authority: 'DISPLAY_ONLY',
@@ -335,6 +343,86 @@ const keepsApplicationsApart = withAccessAdminCase((accessCase) =>
   ),
 );
 
+/** RD-03/RD-04: Pricing down. The price beside a Product is optional; the standalone price is refused. */
+const survivesPricingOutage = withAccessAdminCase((accessCase) =>
+  Effect.scoped(
+    Effect.gen(function* pricingOutage() {
+      const setup = yield* priceWorld(accessCase, true);
+      const { priced, requests, world } = setup;
+      const retail = yield* retailCalls(setup);
+      const process = world.processes.get(pricing);
+      if (process === undefined) {
+        return yield* new ComposedFixtureFailure({ reason: 'Pricing is not running' });
+      }
+      yield* process.child.kill().pipe(Effect.orDie);
+
+      const text = yield* answered(world, yield* requests.detail(priced.productId, query(priced)));
+      const body = Schema.decodeUnknownSync(DetailSchema)(text);
+      expect(body.name).toBe('Observed sample');
+      expect(body.price).toStrictEqual(withoutAmount(priced, unverified));
+      expect(body.notices.map(({ code }) => code)).toContain(unverified.notice);
+      yield* expectProblem(world, yield* retail.ask(priced), 503, 'AUTHORIZATION_UNAVAILABLE');
+      return yield* Effect.void;
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+  ),
+);
+
+/** Catalog cannot state the asked quantity: nothing is priced, and it is not a Pricing conflict. */
+const doesNotPriceAnUnpreparedQuantity = withAccessAdminCase((accessCase) =>
+  Effect.scoped(
+    Effect.gen(function* unpreparedQuantity() {
+      const { priced, requests, world } = yield* priceWorld(accessCase, true);
+      const text = yield* answered(world, yield* requests.detail(priced.productId, query(priced, '1.5')));
+      const body = Schema.decodeUnknownSync(DetailSchema)(text);
+      expect(body.price).toMatchObject({ outcome: 'INDETERMINATE', quantity: '1.5' });
+      expect(body.notices.map(({ code }) => code)).toContain('PRICE_TEMPORARILY_UNAVAILABLE');
+      expect(body.notices.map(({ code }) => code)).not.toContain('PRICE_CONTEXT_CONFLICT');
+      return yield* Effect.void;
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+  ),
+);
+
+const pricingWire = (outcome: 'PRICING_CONFIGURATION_ERROR' | 'PRICING_CONFLICT' | 'PRICING_STALE') =>
+  new Response(
+    JSON.stringify({
+      candidate: { occurrenceIds: ['storefront-display'] },
+      outcome,
+      projectionVersion: 'CURRENT_PRICING_DECISION_CUSTOMER_V1',
+      retryable: outcome === 'PRICING_STALE',
+    }),
+    { headers: { 'content-type': 'application/json' } },
+  );
+
+/**
+ * RD-04: Pricing's `STALE` and `CONFLICT` reach the public answer as they are. The owner's call passes through the
+ * Shell, which answers exactly the wire union of `current-pricing-decision` in place of Pricing.
+ */
+const keepsStaleAndConflict = withAccessAdminCase((accessCase) =>
+  Effect.scoped(
+    Effect.gen(function* staleAndConflict() {
+      const setup = yield* priceWorld(accessCase, true);
+      const { priced, world } = setup;
+      const answers = { outcome: 'PRICING_STALE' as Parameters<typeof pricingWire>[0] };
+      yield* world.intercept((request, forward) =>
+        request.pathname.endsWith('/pricing-api/reads/current-pricing-decision')
+          ? Effect.succeed(pricingWire(answers.outcome))
+          : forward,
+      );
+      const retail = yield* retailCalls(setup);
+      for (const [owner, expected] of [
+        ['PRICING_STALE', stale],
+        ['PRICING_CONFLICT', conflict],
+        ['PRICING_CONFIGURATION_ERROR', configurationError],
+      ] as const) {
+        answers.outcome = owner;
+        yield* anonymousPrice(setup, priced, expected);
+        yield* retail.expectPrice(priced, expected);
+      }
+      return yield* Effect.void;
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+  ),
+);
+
 const refusesWithoutOptIn = withAccessAdminCase((accessCase) =>
   Effect.scoped(
     Effect.gen(function* relayNotOptedIn() {
@@ -342,7 +430,8 @@ const refusesWithoutOptIn = withAccessAdminCase((accessCase) =>
       // Pricing decides for the storefront itself: only the relay of the signed-in customer is off.
       yield* anonymousPrice(setup, setup.unpriced, noPrice);
       const retail = yield* retailCalls(setup);
-      yield* retail.expectPrice(setup.unpriced, unverified);
+      // The standalone price is not optional: without Pricing's credential there is a refusal, never a degraded 200.
+      yield* expectProblem(setup.world, yield* retail.ask(setup.unpriced), 503, 'CUSTOMER_DATA_UNAVAILABLE');
       return yield* Effect.void;
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
   ),
@@ -367,7 +456,22 @@ it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '300 secon
       1_200_000,
     );
     suite.effect(
-      'gives a signed-in customer no decision while Pricing’s relay is not opted in by name',
+      'leaves the optional price unverified and refuses the standalone read while Pricing is down',
+      () => survivesPricingOutage,
+      1_200_000,
+    );
+    suite.effect(
+      'does not price a quantity Catalog cannot prepare, and does not call it a Pricing conflict',
+      () => doesNotPriceAnUnpreparedQuantity,
+      1_200_000,
+    );
+    suite.effect(
+      'keeps Pricing’s stale, conflict and configuration outcomes as they are answered',
+      () => keepsStaleAndConflict,
+      1_200_000,
+    );
+    suite.effect(
+      'refuses a signed-in customer’s price while Pricing’s relay is not opted in by name',
       () => refusesWithoutOptIn,
       1_200_000,
     );
