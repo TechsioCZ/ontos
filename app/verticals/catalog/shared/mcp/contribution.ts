@@ -556,6 +556,8 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Current catalog media',
       },
     },
+    // Internal inventory handoff, not a general agent tool or public Search.
+    'catalog-product-inventory': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'catalog-source-product-page': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
