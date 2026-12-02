@@ -5,6 +5,9 @@
   "description": "Privacy-owned public eligibility, Privacy Measure handoff and owner-outcome contracts that Communications and other consumers import.",
   "type": "module",
   "exports": {
+    "./bind-pre-verification-subject": "./src/actions/bind-pre-verification-subject.ts",
+    "./bind-pre-verification-subject/api": "./src/apis/bind-pre-verification-subject-action.ts",
+    "./bind-pre-verification-subject/client": "./src/api/bind-pre-verification-subject-action-client.ts",
     "./domain/anti-resurrection": "./src/domain/anti-resurrection.ts",
     "./domain/party-reference": "./src/domain/party-reference.ts",
     "./domain/pre-verification-binding-ref": "./src/domain/pre-verification-binding-ref.ts",

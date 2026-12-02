@@ -3,7 +3,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { Effect, Exit, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { BindPreVerificationSubjectPayloadSchema } from '../../shared/actions/pre-verification-binding-operations.ts';
+import { BindPreVerificationSubjectPayloadSchema } from '@app/privacy-contracts/bind-pre-verification-subject';
 import { PreVerificationBindingRejected } from '../../shared/actions/pre-verification-binding-rejected.ts';
 import {
   PreVerificationEligibilityRequestSchema,

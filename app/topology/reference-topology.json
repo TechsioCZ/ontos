@@ -7621,8 +7621,8 @@
             "expect": {
               "activationDefault": "inactive",
               "moduleId": "commerce.search",
-              "searchPublished": false,
-              "status": "foundation_only"
+              "searchPublished": true,
+              "status": "full_search_unavailable"
             }
           }
         ]

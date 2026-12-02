@@ -1,4 +1,4 @@
-import type { BindPreVerificationSubjectPayloadSchema } from '@app/privacy/actions/bind-pre-verification-subject';
+import type { BindPreVerificationSubjectPayloadSchema } from '@app/privacy-contracts/bind-pre-verification-subject';
 import { Context, Effect, Layer } from 'effect';
 
 import { PreVerificationPrivacyBindingUnavailable } from './privacy-binding-unavailable.ts';

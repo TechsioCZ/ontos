@@ -1,3 +1,9 @@
+import {
+  PreVerificationBindingStatusSchema,
+  PreVerificationSourceModuleSchema,
+  PreVerificationSourceSubjectSchema,
+} from '@app/privacy-contracts/bind-pre-verification-subject';
+import type { PreVerificationSourceSubject } from '@app/privacy-contracts/bind-pre-verification-subject';
 import { Option, Schema } from 'effect';
 
 import { PreVerificationBindingRefSchema } from '@app/privacy-contracts/domain/pre-verification-binding-ref';
@@ -42,25 +48,13 @@ const LegalEntityIdSchema = Uuid.pipe(
 );
 const PrincipalIdSchema = Uuid.pipe(Schema.brand('PrivacyPreVerificationPrincipalId'), Schema.decodeTo(Schema.String));
 
-/** The finite set of source owners Privacy admits to bind a pre-verification subject. */
-export const PreVerificationSourceModuleSchema = Schema.Literal('commerce.customer-context');
-type PreVerificationSourceModule = typeof PreVerificationSourceModuleSchema.Type;
-
 /** The verified calling application of each admitted source owner; a module may bind only its own accounts. */
 export const preVerificationSourceAppIdOf = {
   'commerce.customer-context': 'commerce-customer-context',
-} as const satisfies Readonly<Record<PreVerificationSourceModule, string>>;
+} as const satisfies Readonly<Record<typeof PreVerificationSourceModuleSchema.Type, string>>;
 
 /** The verified calling application of the only consumer admitted to ask for a pre-verification eligibility. */
 export const preVerificationConsumerAppIdOf = { 'communications.core': 'communications' } as const;
-
-/** The source owner's OWN reference to the not yet verified account (for Portal Auth: its provider subject id). */
-export const PreVerificationSourceSubjectSchema = Schema.Struct({
-  moduleId: PreVerificationSourceModuleSchema,
-  resourceId: Ref.pipe(Schema.brand('PrivacyPreVerificationSourceResourceId'), Schema.decodeTo(Schema.String)),
-  resourceType: Ref,
-});
-export type PreVerificationSourceSubject = typeof PreVerificationSourceSubjectSchema.Type;
 
 /** Length-prefixed identity of a source subject, so no part can imitate a boundary. */
 export const preVerificationSourceSubjectKey = (subject: PreVerificationSourceSubject): string =>
@@ -105,8 +99,6 @@ export const PreVerificationBindingPolicySchema = Schema.Struct({
   ),
 );
 export type PreVerificationBindingPolicy = typeof PreVerificationBindingPolicySchema.Type;
-
-export const PreVerificationBindingStatusSchema = Schema.Literals(['ACTIVE', 'WITHDRAWN']);
 
 /** Privacy's durable record of one bound subject. It holds the source reference and Privacy facts only. */
 export const PreVerificationBindingRecordSchema = Schema.Struct({
@@ -155,7 +147,7 @@ interface PreVerificationPolicyQuery {
   readonly legalEntityId?: string | undefined;
   /** Absent at bind time (every operation of the purpose); present at eligibility, where it must be the policy's. */
   readonly operation?: string;
-  readonly sourceModuleId: PreVerificationSourceModule;
+  readonly sourceModuleId: typeof PreVerificationSourceModuleSchema.Type;
   readonly sourcePurposeRef: string;
   readonly sourceResourceType: string;
   readonly tenantId: string;

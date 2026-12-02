@@ -9,8 +9,8 @@ import { SecureRandom } from 'effect/crypto';
 import {
   BindPreVerificationSubjectPayloadSchema,
   BindPreVerificationSubjectResultSchema,
-} from '../../shared/actions/pre-verification-binding-operations.ts';
-import type { BindPreVerificationSubjectPayload } from '../../shared/actions/pre-verification-binding-operations.ts';
+} from '@app/privacy-contracts/bind-pre-verification-subject';
+import type { BindPreVerificationSubjectPayload } from '@app/privacy-contracts/bind-pre-verification-subject';
 import { PreVerificationBindingRejected } from '../../shared/actions/pre-verification-binding-rejected.ts';
 import { preVerificationBindingRepositoryFor } from '../persistence/pre-verification-binding-repository.ts';
 import { PrivacyOperationPersistenceError } from '../persistence/privacy-operation-persistence-error.ts';

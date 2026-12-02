@@ -211,11 +211,6 @@ export {
 } from './admit-source-processing-subject-action-client.ts';
 export type { AdmitSourceProcessingSubjectActionClientOptions } from './admit-source-processing-subject-action-client.ts';
 export {
-  executeBindPreVerificationSubject,
-  executeBindPreVerificationSubjectWithAuthorization,
-} from './bind-pre-verification-subject-action-client.ts';
-export type { BindPreVerificationSubjectActionClientOptions } from './bind-pre-verification-subject-action-client.ts';
-export {
   executeWithdrawPreVerificationBinding,
   executeWithdrawPreVerificationBindingWithAuthorization,
 } from './withdraw-pre-verification-binding-action-client.ts';

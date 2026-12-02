@@ -3262,16 +3262,19 @@ it('runs excluded whole-owner scenarios exactly once in isolated integration lan
   const { jobs } = Schema.decodeUnknownSync(IntegrationShardsWorkflowSchema)(readGateWorkflow());
   const scheduler = readFileSync(new URL('../ci/run-integration-suites.sh', import.meta.url), 'utf-8');
   const excluded = ['whole:organization', 'whole:pricing', 'whole:privacy'];
-  const proofs = integrationRows()
-    .flatMap((row) => row.tasks ?? [])
-    .filter((task) => excluded.includes(task));
+  const tasks = integrationRows().flatMap((row) => row.tasks ?? []);
+  const proofs = tasks.filter((task) => excluded.includes(task));
   expect(sorted(proofs)).toEqual(excluded);
   for (const file of [
     'scripts/integration/organization-source-customer-owner-conformance.test.mts',
     'tests/integration/market-revision-whole-current-pricing-postgres.test.ts',
     'tests/integration/privacy-composition-drain.test.ts',
   ]) {
-    expect(scheduler).toContain(`--exclude ${file}`);
+    if (file.startsWith('scripts/integration/')) {
+      expect(tasks).not.toContain(`root:${file}`);
+    } else {
+      expect(scheduler).toContain(`--exclude ${file}`);
+    }
     expect(jobs[SERVICE_INTEGRATION_JOB].steps.some(({ run }) => run?.includes(file) === true)).toBe(false);
     expect(scheduler).toContain(file);
   }

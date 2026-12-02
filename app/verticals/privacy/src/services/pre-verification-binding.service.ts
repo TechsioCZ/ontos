@@ -1,3 +1,4 @@
+import type { WithdrawPreVerificationBindingPayload } from '../../shared/actions/pre-verification-binding-operations.ts';
 import type { OperationalScope } from '@app/core-runtime';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -8,8 +9,7 @@ import { PreVerificationBindingRejected } from '../../shared/actions/pre-verific
 import type {
   BindPreVerificationSubjectPayload,
   BindPreVerificationSubjectResult,
-  WithdrawPreVerificationBindingPayload,
-} from '../../shared/actions/pre-verification-binding-operations.ts';
+} from '@app/privacy-contracts/bind-pre-verification-subject';
 import type {
   PreVerificationEligibilityRequest,
   PreVerificationEligibilityResponse,
