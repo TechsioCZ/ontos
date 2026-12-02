@@ -2,7 +2,7 @@
 
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { use, useEffect, useState, useSyncExternalStore } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { Tabs } from "@techsio/ui-kit/molecules/tabs";
@@ -23,6 +23,7 @@ const subscribeDesktop = (listener: () => void) => {
 };
 const desktopSnapshot = () => window.matchMedia("(min-width: 48rem)").matches;
 const serverSnapshot = () => false;
+type ReadTab = "addresses" | "orders";
 
 /** Display-read continuity requires a fresh proof of the same opaque customer, never just an email. */
 const useAccountReadIdentity = (observed: CustomerAddressIdentity | null) => {
@@ -64,18 +65,47 @@ const useAccountTab = (initialTab: "profile" | "addresses" | "orders") => {
   return { setTab, tab };
 };
 
+const useAccountTabReads = (
+  identity: CustomerAddressIdentity | null,
+  tab: string,
+  locale: string,
+  enabled: boolean,
+) => {
+  const [intent, setIntent] = useState<{ identity: CustomerAddressIdentity; tab: ReadTab } | null>(
+    null,
+  );
+  const intentTab = intent?.identity === identity ? intent.tab : null;
+  const warmTab = (next: ReadTab) => {
+    if (enabled && identity !== null && next !== tab && next !== intentTab) {
+      setIntent({ identity, tab: next });
+    }
+  };
+  // Keep the selected and warmed reads in the same cache, scoped to this admission.
+  const addresses = useCustomerAddresses(
+    identity,
+    enabled && (tab === "addresses" || intentTab === "addresses"),
+  );
+  const orders = useCustomerOrders(
+    identity,
+    locale,
+    enabled && (tab === "orders" || intentTab === "orders"),
+  );
+  return { addresses, orders, warmTab };
+};
+
 /** A fresh native profile is bound to its verified Portal viewer, never to its editable contact email. */
 export const AccountView = ({
   dictionary: d,
-  initial,
+  initial: profileRead,
   initialTab = "profile",
   locale,
 }: {
   dictionary: Dictionary;
-  initial: CustomerProfilePageState;
+  initial: CustomerProfilePageState | Promise<CustomerProfilePageState>;
   initialTab?: "profile" | "addresses" | "orders";
   locale: string;
 }) => {
+  const initial = "then" in profileRead ? use(profileRead) : profileRead;
   const router = useRouter();
   const auth = usePortalAuth({ mode: "login" });
   const reload = () => auth.refresh(() => router.refresh());
@@ -86,9 +116,14 @@ export const AccountView = ({
   const observed = auth.loaded && auth.outcome.state === "admitted" ? auth.outcome : null;
   const identity = useAccountReadIdentity(observed);
   const profileDraft = useAccountProfileDraft(identity, initial);
+  const loadingSession = accountSessionLoading(auth, initial);
   // Keep cache lifetimes above presentation guards; a pending admission never renders private data.
-  const addresses = useCustomerAddresses(identity, !auth.pending && tab === "addresses");
-  const orders = useCustomerOrders(identity, locale, !auth.pending && tab === "orders");
+  const { addresses, orders, warmTab } = useAccountTabReads(
+    identity,
+    tab,
+    locale,
+    !auth.pending && !loadingSession,
+  );
   useEffect(() => {
     if (
       auth.loaded &&
@@ -128,7 +163,7 @@ export const AccountView = ({
     );
   }
   let content;
-  if (accountSessionLoading(auth, initial)) {
+  if (loadingSession) {
     content = <output>{d.accountPage.loading}</output>;
   } else if (admitted) {
     content = (
@@ -144,8 +179,20 @@ export const AccountView = ({
             <Tabs.List>
               <div className="flex items-start gap-0.5 md:flex-col">
                 <Tabs.Trigger value="profile">{d.accountPage.profile}</Tabs.Trigger>
-                <Tabs.Trigger value="addresses">{d.accountPage.addresses}</Tabs.Trigger>
-                <Tabs.Trigger value="orders">{d.accountPage.orders}</Tabs.Trigger>
+                <Tabs.Trigger
+                  onFocus={() => warmTab("addresses")}
+                  onPointerEnter={() => warmTab("addresses")}
+                  value="addresses"
+                >
+                  {d.accountPage.addresses}
+                </Tabs.Trigger>
+                <Tabs.Trigger
+                  onFocus={() => warmTab("orders")}
+                  onPointerEnter={() => warmTab("orders")}
+                  value="orders"
+                >
+                  {d.accountPage.orders}
+                </Tabs.Trigger>
               </div>
             </Tabs.List>
             <Button

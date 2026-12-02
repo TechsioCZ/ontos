@@ -63,6 +63,7 @@ const MiniCartTrigger = ({
 }) => (
   <Popover.Trigger
     aria-label={state === "filled" ? `${title} (${count.label})` : title}
+    className="n1-header-touch-target"
     severity="tertiary"
     size="current"
     unstyled

@@ -2,9 +2,14 @@
 
 import { createContext, useContext, useEffect, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { Effect, Fiber, Schema } from "effect";
+import { Effect, Fiber, Schedule, Schema } from "effect";
 import { HttpApiClient } from "effect/http-api";
-import { CartQuoteApi, CartQuoteRequestSchema } from "@/ontos/cart-quote";
+import {
+  CartQuoteApi,
+  CartQuoteForbiddenProblem,
+  CartQuoteRequestSchema,
+  CartQuoteUnavailableProblem,
+} from "@/ontos/cart-quote";
 import type { CartQuote, CartQuoteRequest } from "@/ontos/cart-quote";
 import { clientRuntime } from "@/ontos/client-runtime";
 import {
@@ -15,6 +20,8 @@ import {
 import type { CartQuoteFeedbackState } from "./cart-quote-state";
 
 const quoteClient = HttpApiClient.make(CartQuoteApi);
+const isQuoteForbidden = Schema.is(CartQuoteForbiddenProblem);
+const isQuoteUnavailable = Schema.is(CartQuoteUnavailableProblem);
 const quoteReuseMs = 30_000;
 
 interface CartQuoteView extends CartQuoteFeedbackState {
@@ -25,7 +32,7 @@ interface CartQuoteView extends CartQuoteFeedbackState {
 interface QuoteSnapshot {
   attempt: number;
   checkedAt: number;
-  failure: "scope-mismatch" | "unavailable" | null;
+  failure: "forbidden" | "scope-mismatch" | "unavailable" | null;
   generation: number;
   key: string;
   result: CartQuote | null;
@@ -49,6 +56,9 @@ const quoteState = (
   }
   if (snapshot === null) {
     return "pending";
+  }
+  if (snapshot.failure === "forbidden") {
+    return "unavailable";
   }
   return snapshot.failure ?? "ready";
 };
@@ -96,7 +106,15 @@ export const useCartQuoteRequest = (input: CartQuoteRequest | null) => {
               // Coalesce quick quantity changes before warming the shared quote.
               Effect.delay("200 millis"),
               Effect.flatMap((payload) =>
-                quoteClient.pipe(Effect.flatMap((api) => api.cartQuote.quote({ payload }))),
+                quoteClient.pipe(
+                  Effect.flatMap((api) => api.cartQuote.quote({ payload })),
+                  // A quote is a dry run. Give a typed 503 one more chance for this selection.
+                  Effect.retry({
+                    schedule: Schedule.spaced("400 millis"),
+                    times: 1,
+                    while: isQuoteUnavailable,
+                  }),
+                ),
               ),
               Effect.timeout("45 seconds"),
               Effect.match({
@@ -104,7 +122,7 @@ export const useCartQuoteRequest = (input: CartQuoteRequest | null) => {
                   setSnapshot({
                     attempt,
                     checkedAt: performance.now(),
-                    failure: quoteFailureState(error),
+                    failure: isQuoteForbidden(error) ? "forbidden" : quoteFailureState(error),
                     generation,
                     key: activeKey,
                     result: null,

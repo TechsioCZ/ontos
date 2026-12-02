@@ -46,7 +46,7 @@ export const MiniLogin = ({
       <Link
         aria-label={dictionary.account}
         as={NextLink}
-        className="inline-flex shrink-0 items-center"
+        className="n1-header-touch-target inline-flex shrink-0 items-center"
         href={`/${locale}/ucet`}
         prefetch={false}
         ref={accountLink}
@@ -65,7 +65,13 @@ export const MiniLogin = ({
       shadow={false}
       size="sm"
     >
-      <Popover.Trigger aria-label={dictionary.account} severity="tertiary" size="current" unstyled>
+      <Popover.Trigger
+        aria-label={dictionary.account}
+        className="n1-header-touch-target"
+        severity="tertiary"
+        size="current"
+        unstyled
+      >
         {accountIcon}
       </Popover.Trigger>
       <Popover.Positioner>

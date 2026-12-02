@@ -164,9 +164,8 @@ const cs = {
   },
   backHome: "Zpět na hlavní stránku",
   benefits: {
-    delivery: { description: "Pro objednávky nad 2.000 Kč.", title: "DOPRAVA ZDARMA" },
-    payment: { description: "Zabezpečení online platba.", title: "BEZPEČNÁ PLATBA" },
-    pickup: { description: "Odběrová místa PPL Parcel Shop", title: "DOPRAVA ZDARMA" },
+    delivery: { description: "Dopravce a ceny najdete v pokladně.", title: "DORUČENÍ KURÝREM" },
+    payment: { description: "Online platba nyní není dostupná.", title: "PLATBA" },
     selection: {
       description: "Oblečení, přilby, kola, chrániče, skateboardy,...",
       title: "ŠIROKÁ NABÍDKA",
@@ -672,9 +671,8 @@ const en: typeof cs = {
   },
   backHome: "Back to the home page",
   benefits: {
-    delivery: { description: "For orders over CZK 2,000.", title: "FREE SHIPPING" },
-    payment: { description: "Secure online payment.", title: "SECURE PAYMENT" },
-    pickup: { description: "PPL Parcel Shop collection points", title: "FREE SHIPPING" },
+    delivery: { description: "See carriers and prices at checkout.", title: "COURIER DELIVERY" },
+    payment: { description: "Online payment is currently unavailable.", title: "PAYMENT" },
     selection: {
       description: "Clothing, helmets, bikes, protectors, skateboards,…",
       title: "WIDE SELECTION",

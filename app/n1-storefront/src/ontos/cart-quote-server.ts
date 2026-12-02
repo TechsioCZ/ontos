@@ -27,6 +27,7 @@ export class CartQuoteFailure extends Schema.TaggedError<CartQuoteFailure>()("Ca
   state: Schema.Literals(["unavailable", "invalid", "forbidden", "scope-mismatch"]),
 }) {}
 const scopeMismatchState = "scope-mismatch";
+const contextReadUnavailableDiagnostic = "context-read-unavailable";
 const gatewayContextUnavailableDiagnostic = "gateway-context-unavailable";
 const DryRunEvidenceSchema = Schema.Struct({
   entityIds: Schema.Array(Schema.Never),
@@ -88,13 +89,18 @@ const readQuoteContext = (config: StorefrontConfiguration, locale: string) =>
     Effect.catchTags({
       StorefrontMarketUnavailable: () =>
         Effect.fail(
-          new CartQuoteFailure({ diagnostic: "context-read-unavailable", state: "unavailable" }),
+          new CartQuoteFailure({
+            diagnostic: contextReadUnavailableDiagnostic,
+            state: "unavailable",
+          }),
         ),
       StorefrontReadUnavailable: (error) =>
         Effect.fail(
           new CartQuoteFailure({
             diagnostic:
-              error.reason === "forbidden" ? "context-read-forbidden" : "context-read-unavailable",
+              error.reason === "forbidden"
+                ? "context-read-forbidden"
+                : contextReadUnavailableDiagnostic,
             state: error.reason === "forbidden" ? "forbidden" : "unavailable",
           }),
         ),
@@ -365,6 +371,10 @@ export const quoteCart = (input: CartQuoteRequest) =>
             Effect.catchTag("CheckoutFailure", (error) =>
               Effect.fail(
                 new CartQuoteFailure({
+                  diagnostic:
+                    error.state === "forbidden"
+                      ? "context-read-forbidden"
+                      : contextReadUnavailableDiagnostic,
                   state: error.state === "forbidden" ? "forbidden" : "unavailable",
                 }),
               ),
@@ -396,10 +406,11 @@ export const quoteCart = (input: CartQuoteRequest) =>
         },
         expectedRevision: snapshot.revision,
       }).pipe(Effect.mapError(() => new CartQuoteFailure({ state: "invalid" })));
+      const correlationId = randomUUID();
       const result = yield* executePlaceStorefrontOrderWithAuthorization(
         payload,
         `Bearer ${context.token}`,
-        randomUUID(),
+        correlationId,
         {
           baseUrl: `${config.shellUrl}${context.apiBaseUrl}`,
           compositionRevision: context.compositionRevision,
@@ -407,7 +418,9 @@ export const quoteCart = (input: CartQuoteRequest) =>
           transformClient: boundOwnerClient,
         },
       ).pipe(
-        Effect.tapError(logNativeQuoteFailure),
+        Effect.tapError((error) =>
+          logNativeQuoteFailure(error).pipe(Effect.annotateLogs({ correlationId })),
+        ),
         Effect.catch((error) =>
           Match.value(error).pipe(
             Match.tag("PlaceStorefrontOrderActionForbiddenProblem", () =>

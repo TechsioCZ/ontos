@@ -1025,6 +1025,45 @@ const privateQuoteValues = [
   "private-person@example.test",
   "https://private.example/path?token=PRIVATE_QUOTE_TOKEN",
 ] as const;
+it.effect("correlates a public 503 to the server and native Action logs with generated IDs", () =>
+  Effect.gen(function* correlatedQuoteRefusal() {
+    const owner = backend({
+      nativeUnavailableCode: "merchandise_reference_unavailable",
+      secretMarker: JSON.stringify(privateQuoteValues),
+    });
+    const logs: CapturedQuoteLog[] = [];
+    const context = Context.make(FetchHttpClient.Fetch, owner.fetch).pipe(
+      Context.add(
+        Logger.CurrentLoggers,
+        new Set([Logger.make((options) => logs.push(Logger.formatStructured.log(options)))]),
+      ),
+    );
+    const response = yield* Effect.promise(() =>
+      cartQuoteWeb.handler(request(JSON.stringify(input)), context),
+    );
+    expect(response.status).toBe(503);
+    const quoteRequestId = response.headers.get("x-correlation-id");
+    expect(quoteRequestId).toMatch(/^[\da-f-]{36}$/u);
+    const failure = logs.find((log) => log.message === "N1 cart quote could not be confirmed");
+    const native = logs.find((log) => log.message === "N1 cart quote native request failed");
+    const action = owner.calls.find((call) => call.url.includes("/actions/"));
+    expect(failure?.annotations).toMatchObject({
+      phase: "native-action-unavailable",
+      quoteRequestId,
+    });
+    const upstreamCorrelationId = action?.headers.get("x-correlation-id");
+    expect(upstreamCorrelationId).toMatch(/^[\da-f-]{36}$/u);
+    expect(native?.annotations).toMatchObject({
+      correlationId: upstreamCorrelationId,
+      nativeCode: "merchandise_reference_unavailable",
+      quoteRequestId,
+    });
+    for (const value of [...privateQuoteValues, "cart-test-key", "fresh-quote-assertion"]) {
+      expect(JSON.stringify(logs)).not.toContain(value);
+    }
+  }),
+);
+
 for (const nativeCode of [
   "action_permission_check_failed",
   "merchandise_reference_unavailable",
@@ -1050,6 +1089,7 @@ for (const nativeCode of [
       const diagnostics = quoteDiagnostics(logs);
       expect(diagnostics).toHaveLength(1);
       expect(diagnostics[0]?.annotations).toEqual({
+        correlationId: expect.stringMatching(/^[\da-f-]{36}$/u),
         nativeCode,
         nativeTag: "PlaceStorefrontOrderActionUnavailableProblem",
         operation: "cart-quote",

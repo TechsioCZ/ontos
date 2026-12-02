@@ -3,7 +3,7 @@ import { setTimeout as nextTurn } from "node:timers/promises";
 import "@app/shared-contracts/testing/http-double";
 import { afterEach, beforeEach, expect, it, rs } from "@rstest/core";
 import { Schema } from "effect";
-import { act } from "react";
+import { act, Suspense } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -587,6 +587,45 @@ it("reuses already loaded address and order reads while navigating tabs in the s
 
   expect(ownerReads).toEqual(["/api/account", "/api/customer-addresses", "/api/customer-orders"]);
 });
+
+it("starts checking the session while the server profile is still loading", async () => {
+  const profile = Promise.withResolvers<CustomerProfilePageState>();
+  const gate = holdAccountRead();
+  accountGate = gate;
+  await mount(
+    <Suspense fallback={<output>{dictionary.accountPage.loading}</output>}>
+      <AccountView dictionary={dictionary} initial={profile.promise} locale="cs" />
+    </Suspense>,
+  );
+  await eventually(() => expect(ownerReads).toEqual(["/api/account"]));
+  expect(container.textContent).toContain(dictionary.accountPage.loading);
+  expect(container.querySelector('input[name="displayName"]')).toBeNull();
+  await admit(gate);
+  await act(async () => profile.resolve(initial));
+  await eventually(() => expectPanel("profile"));
+});
+
+it.each(["addresses", "orders"] as const)(
+  "prefetches %s on pointer intent and reuses the result",
+  async (tab) => {
+    await mount(<AccountView dictionary={dictionary} initial={initial} locale="cs" />);
+    await eventually(() => expectPanel("profile"));
+    expect(ownerReads).toEqual(["/api/account"]);
+    const label = dictionary.accountPage[tab];
+    const trigger = [...container.querySelectorAll('[role="tab"]')].find(
+      (element) => element.textContent === label,
+    );
+    await act(async () => {
+      trigger?.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    });
+    const path = `/api/customer-${tab}`;
+    await eventually(() => expect(ownerReads).toContain(path));
+    expect(selectedTab()).toBe(dictionary.accountPage.profile);
+    await selectAccountTab(label);
+    await eventually(() => expectPanel(tab));
+    expect(ownerReads).toEqual(["/api/account", path]);
+  },
+);
 
 it("keeps the selected account tab and loaded reads across verification of the same session", async () => {
   await mount(
