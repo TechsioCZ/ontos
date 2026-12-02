@@ -315,21 +315,40 @@ const AddressBookEditor = ({
   );
 };
 
-export const useCustomerAddresses = (identity: CustomerAddressIdentity, active: boolean) => {
+export const useCustomerAddresses = (identity: CustomerAddressIdentity | null, active: boolean) => {
   const [generation, setGeneration] = useState(0);
   const [snapshot, setSnapshot] = useState<
     (CustomerAddressesSnapshot & { generation: number }) | null
   >(null);
-  const state = customerAddressesForIdentity(
-    snapshot?.generation === generation ? snapshot : null,
-    identity,
-  );
-  const shouldRead = active && state.state === "loading";
+  const state =
+    identity === null
+      ? ({ state: "loading" } as const)
+      : customerAddressesForIdentity(
+          snapshot?.generation === generation ? snapshot : null,
+          identity,
+        );
+  const [requested, setRequested] = useState<{
+    generation: number;
+    identity: CustomerAddressIdentity;
+  } | null>(null);
+  if (
+    identity !== null &&
+    active &&
+    (requested?.identity !== identity || requested.generation !== generation)
+  ) {
+    setRequested({ generation, identity });
+  }
+  // A tab starts a read; leaving it must not cancel work that can populate this admission's cache.
+  const shouldRead =
+    identity !== null &&
+    requested?.identity === identity &&
+    requested.generation === generation &&
+    state.state === "loading";
   useEffect(() => {
     let current = true;
     const fiber = shouldRead ? clientRuntime.runFork(readCustomerAddresses()) : null;
     fiber?.addObserver((exit) => {
-      if (current) {
+      if (current && identity !== null) {
         setSnapshot({
           generation,
           identity,

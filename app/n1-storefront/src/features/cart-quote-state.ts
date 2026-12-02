@@ -47,7 +47,7 @@ export const quoteFailureState = (error: QuoteFailureDetails): "scope-mismatch" 
     Match.orElse(() => "unavailable" as const),
   );
 
-/** Retained totals are presentation only; checkout permission still requires verifiedCartQuote. */
+/** Retained totals can support checkout navigation; order submission still requires a fresh quote. */
 export const displayedCartQuote = (
   quote: CartQuoteFeedbackState,
   invalid: boolean,

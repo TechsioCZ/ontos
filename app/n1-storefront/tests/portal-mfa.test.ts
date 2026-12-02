@@ -47,6 +47,58 @@ const mfaRequest = (
     method: "POST",
   });
 
+describe("N1 anonymous account read", () => {
+  it.effect.each([undefined, "staff.session=private", "analytics=unrelated"])(
+    "answers without owner access when no Portal cookie is presented: %s",
+    (cookie) =>
+      Effect.gen(function* anonymousWithoutOwnerRoundtrips() {
+        configure();
+        let calls = 0;
+        const fetch: typeof globalThis.fetch = () => {
+          calls += 1;
+          return Promise.resolve(Response.json({}, { status: 503 }));
+        };
+        const response = yield* Effect.promise(() =>
+          portalWeb.handler(
+            new Request(`${origin}/api/account`, {
+              headers: cookie === undefined ? {} : { cookie },
+            }),
+            Context.make(FetchHttpClient.Fetch, fetch),
+          ),
+        );
+        expect(response.status).toBe(200);
+        expect(yield* Effect.promise(() => response.json())).toEqual({ state: "anonymous" });
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(response.headers.get("set-cookie")).toBeNull();
+        expect(calls).toBe(0);
+      }),
+  );
+  it.effect.each([
+    "commerce-portal.session_token=stale",
+    "__Secure-commerce-portal.two_factor=pending",
+  ])("still verifies a presented Portal cookie and preserves owner unavailability: %s", (cookie) =>
+    Effect.gen(function* presentedCookieStillRequiresOwner() {
+      configure();
+      let calls = 0;
+      const fetch: typeof globalThis.fetch = () => {
+        calls += 1;
+        return Promise.resolve(Response.json({}, { status: 503 }));
+      };
+      const response = yield* Effect.promise(() =>
+        portalWeb.handler(
+          new Request(`${origin}/api/account`, { headers: { cookie } }),
+          Context.make(FetchHttpClient.Fetch, fetch),
+        ),
+      );
+      expect(response.status).toBe(503);
+      const body = yield* Effect.promise(() => response.json());
+      expect(body.state).toBe("unavailable");
+      expect(response.headers.get("set-cookie")).toBeNull();
+      expect(calls).toBeGreaterThan(0);
+    }),
+  );
+});
+
 describe("N1 MFA ongoing-login boundary", () => {
   it.effect(
     "keeps opaque draft identity stable across refreshes and distinguishes same-display customers",

@@ -9,7 +9,6 @@ import { StorefrontHero } from "@/features/hero";
 const benefitSlots = [
   ["delivery", "w-n1-benefit-delivery"],
   ["payment", "w-n1-benefit-payment"],
-  ["pickup", "w-n1-benefit-pickup"],
   ["selection", "w-n1-benefit-selection"],
 ] as const;
 
@@ -23,7 +22,7 @@ const HomePage = async ({ params }: { params: Promise<{ locale: string }> }) => 
     <>
       <StorefrontHero dictionary={d} />
       <div className="mx-auto max-w-n1-content p-6">
-        <ul className="grid grid-cols-2 gap-0 lg:grid-cols-4">
+        <ul className="grid grid-cols-2 gap-0 lg:grid-cols-3">
           {benefitSlots.map(([asset, width]) => (
             <li className="flex items-center gap-4" key={asset}>
               <div className={`${width} shrink-0`}>

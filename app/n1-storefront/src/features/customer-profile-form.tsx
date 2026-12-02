@@ -43,16 +43,24 @@ const failureNotice = (error: Effect.Error<ReturnType<typeof updateProfile>>): N
 export const CustomerProfileForm = ({
   dictionary: d,
   disabled = false,
+  initialDraft,
+  onDraftChange,
   profile,
 }: {
   dictionary: Dictionary;
   disabled?: boolean;
+  initialDraft?: Pick<CustomerProfile, "displayName" | "phone"> | null;
+  onDraftChange?: (field: "displayName" | "phone", value: string) => void;
   profile: CustomerProfile;
 }) => {
   const id = useId();
   const router = useRouter();
   const toaster = useToast();
-  const [notice, setNotice] = useState<Notice>("idle");
+  const [feedback, setFeedback] = useState<{ notice: Notice; profile: CustomerProfile }>({
+    notice: "idle",
+    profile,
+  });
+  const notice = feedback.profile === profile ? feedback.notice : "idle";
   const [invalid, setInvalid] = useState<readonly string[]>([]);
   const active = useRef(false);
   const mounted = useRef(false);
@@ -71,7 +79,7 @@ export const CustomerProfileForm = ({
       return;
     }
     active.current = true;
-    setNotice("saving");
+    setFeedback({ notice: "saving", profile });
     const program = updateProfile(fields, profile).pipe(
       Effect.match({ onFailure: failureNotice, onSuccess: (): Notice => "saved" }),
     );
@@ -82,7 +90,7 @@ export const CustomerProfileForm = ({
         return;
       }
       const next = Exit.isSuccess(exit) ? exit.value : "unconfirmed";
-      setNotice(next);
+      setFeedback({ notice: next, profile });
       const { successToast } = profileActionFeedback(next, d.accountPage);
       if (successToast !== null) {
         toaster.create(successToast);
@@ -115,13 +123,14 @@ export const CustomerProfileForm = ({
       </noscript>
       <FormInput
         autoComplete="name"
-        defaultValue={profile.displayName}
+        defaultValue={initialDraft?.displayName ?? profile.displayName}
         disabled={pending || needsRead || disabled}
         id={`${id}-name`}
         label={d.accountPage.displayName}
         maxLength={300}
         name="displayName"
         onBlur={(event) => validate(event.currentTarget)}
+        onChange={(event) => onDraftChange?.("displayName", event.currentTarget.value)}
         onInvalid={(event) => validate(event.currentTarget)}
         pattern={String.raw`.*\S.*`}
         required
@@ -130,13 +139,14 @@ export const CustomerProfileForm = ({
       />
       <FormInput
         autoComplete="tel"
-        defaultValue={profile.phone}
+        defaultValue={initialDraft?.phone ?? profile.phone}
         disabled={pending || needsRead || disabled}
         id={`${id}-phone`}
         label={d.accountPage.phone}
         maxLength={100}
         name="phone"
         onBlur={(event) => validate(event.currentTarget)}
+        onChange={(event) => onDraftChange?.("phone", event.currentTarget.value)}
         onInvalid={(event) => validate(event.currentTarget)}
         size="md"
         type="tel"

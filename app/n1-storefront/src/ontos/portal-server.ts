@@ -375,6 +375,10 @@ export const currentPortalServer = (request: PortalRequestContext, resume = fals
   withOwnerOperation(
     Effect.gen(function* currentPortalProgram() {
       const config = yield* configuration;
+      // Without a realm cookie there is no session or enrollment to resolve at the owner.
+      if (request.cookie === "") {
+        return { state: "anonymous" as const };
+      }
       const admitted = yield* readAdmission(config, request);
       if (admitted.state === "admitted") {
         return admitted;

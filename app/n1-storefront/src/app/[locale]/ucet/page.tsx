@@ -1,11 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { headers } from "next/headers";
-import { Effect } from "effect";
+import { Suspense } from "react";
 import { AccountView } from "@/features/account-view";
 import { getDictionary } from "@/i18n";
 import { getCustomerProfile } from "@/ontos/customer-profile-server";
 import { portalRequestContext } from "@/ontos/portal-server";
-import { storefrontRuntime } from "@/ontos/runtime";
 
 const AccountPage = async ({
   params,
@@ -14,24 +12,31 @@ const AccountPage = async ({
   params: Promise<{ locale: string }>;
   searchParams: Promise<{ tab?: string | string[] }>;
 }) => {
-  const { locale } = await params;
-  const incoming = await headers();
-  const { tab } = await searchParams;
+  const [{ locale }, incoming, { tab }] = await Promise.all([params, headers(), searchParams]);
   const initialTab = tab === "orders" || tab === "addresses" ? tab : "profile";
   const origin = incoming.get("x-n1-request-origin");
+  const dictionary = getDictionary(locale);
   const initial =
     origin === null
       ? { state: "unavailable" as const }
-      : await getCustomerProfile(portalRequestContext(origin, incoming.get("cookie") ?? undefined));
-  const readId = await storefrontRuntime.runPromise(Effect.sync(randomUUID));
+      : getCustomerProfile(portalRequestContext(origin, incoming.get("cookie") ?? undefined));
+  // Let the shared session provider mount while the server reads the profile.
   return (
-    <AccountView
-      dictionary={getDictionary(locale)}
-      initial={initial}
-      initialTab={initialTab}
-      key={readId}
-      locale={locale}
-    />
+    <Suspense
+      fallback={
+        <article className="mx-auto flex min-h-[424px] w-full max-w-5xl flex-col items-start gap-4 p-4">
+          <h1 className="text-xl leading-normal font-bold">{dictionary.accountPage.heading}</h1>
+          <output>{dictionary.accountPage.loading}</output>
+        </article>
+      }
+    >
+      <AccountView
+        dictionary={dictionary}
+        initial={initial}
+        initialTab={initialTab}
+        locale={locale}
+      />
+    </Suspense>
   );
 };
 export default AccountPage;

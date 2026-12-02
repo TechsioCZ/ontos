@@ -14,7 +14,12 @@ import { CartProvider, useCart } from "../src/features/cart-provider";
 import { MiniCart } from "../src/features/mini-cart";
 import { cartStorageKey } from "../src/features/cart-state";
 import type { CartEntry } from "../src/features/cart-state";
-import { CartQuoteApi, CartQuoteSchemaErrorMiddleware } from "../src/ontos/cart-quote";
+import {
+  CartQuoteApi,
+  CartQuoteForbiddenProblem,
+  CartQuoteSchemaErrorMiddleware,
+  CartQuoteUnavailableProblem,
+} from "../src/ontos/cart-quote";
 import type { CartQuote, CartQuoteRequest, CartScope } from "../src/ontos/cart-quote";
 import { getDictionary } from "../src/i18n";
 
@@ -59,11 +64,19 @@ const quote = {
 } satisfies CartQuote;
 const requests: CartQuoteRequest[] = [];
 const quoteGates = new Map<number, Deferred.Deferred<CartQuote>>();
+const quoteFailures = new Map<
+  number,
+  typeof CartQuoteUnavailableProblem.Type | typeof CartQuoteForbiddenProblem.Type
+>();
 let stockQuantity = 2;
 const handlers = HttpApiBuilder.group(CartQuoteApi, "cartQuote", (group) =>
   group.handle("quote", ({ payload }) =>
     Effect.gen(function* cartQuoteResponse() {
       requests.push(payload);
+      const failure = quoteFailures.get(requests.length);
+      if (failure !== undefined) {
+        return yield* Effect.fail(failure);
+      }
       const gate = quoteGates.get(requests.length);
       if (gate !== undefined) {
         return yield* Deferred.await(gate);
@@ -159,6 +172,7 @@ const expectQuoteRequest = async (locale: "cs" | "en") => {
 beforeEach(async () => {
   requests.length = 0;
   quoteGates.clear();
+  quoteFailures.clear();
   stockQuantity = 2;
   window.localStorage.setItem(cartStorageKey(scope), storedCart);
   network = startNetwork();
@@ -189,31 +203,134 @@ const miniAmount = (label: string) =>
     (term) => term.textContent === label,
   )?.nextElementSibling?.textContent;
 
+const unavailableQuote = () =>
+  CartQuoteUnavailableProblem.make({
+    detail: "Cart quote could not be confirmed.",
+    state: "unavailable",
+    status: 503,
+    title: "Cart quote",
+    type: "urn:n1:cart-quote",
+  });
+
 describe("cart controls use current owner stock", () => {
-  it("retains displayed totals during a stale cart refresh while checkout waits for the response", async () => {
-    let now = 1000;
-    rs.spyOn(performance, "now").mockImplementation(() => now);
-    await mount("cs", false, false);
-    await eventually(() => expect(requests).toHaveLength(1));
-    await network.runPromise(networkIdle);
-    const refreshed = await network.runPromise(Deferred.make<CartQuote>());
-    quoteGates.set(2, refreshed);
-    now += 31_000;
+  it("recovers the first quote after one 503 without requiring a second click", async () => {
+    quoteFailures.set(1, unavailableQuote());
+    const retried = await network.runPromise(Deferred.make<CartQuote>());
+    quoteGates.set(2, retried);
     await mount("cs", true, false);
     await eventually(() => expect(requests).toHaveLength(2));
-    const d = getDictionary("cs");
-    expect(miniAmount(d.checkout.total)).toBe("200,00\u00A0Kč");
-    expect(miniAmount(d.shopping.net)).toBe("165,29\u00A0Kč");
-    expect(miniAmount(d.shopping.vat)).toBe("34,71\u00A0Kč");
+    expect(requests[1]).toEqual(requests[0]);
     expect(document.querySelector('a[href="/cs/pokladna"]')).toBeNull();
     await act(async () => {
-      await network.runPromise(Deferred.succeed(refreshed, quote));
+      await network.runPromise(Deferred.succeed(retried, quote));
     });
     await eventually(() => {
-      expect(miniAmount(d.checkout.total)).toBe("200,00\u00A0Kč");
+      expect(miniAmount(getDictionary("cs").checkout.total)).toBe("200,00\u00A0Kč");
       expect(document.querySelector('a[href="/cs/pokladna"]')).not.toBeNull();
     });
   });
+
+  it("stops after the second 503 and lets the shopper try again", async () => {
+    quoteFailures.set(1, unavailableQuote());
+    quoteFailures.set(2, unavailableQuote());
+    await mount("cs", true, false);
+    const d = getDictionary("cs");
+    const retry = () =>
+      [...document.querySelectorAll("button")].find((button) => button.textContent === d.retry);
+    await eventually(() => {
+      expect(requests).toHaveLength(2);
+      expect(retry()).toBeDefined();
+    });
+    expect(document.querySelector('a[href="/cs/pokladna"]')).toBeNull();
+    await act(async () => retry()?.click());
+    await eventually(() => {
+      expect(requests).toHaveLength(3);
+      expect(document.querySelector('a[href="/cs/pokladna"]')).not.toBeNull();
+    });
+  });
+
+  it.each([false, true])(
+    "does not automatically retry a refused quote (already open=%s)",
+    async (alreadyOpen) => {
+      quoteFailures.set(
+        1,
+        CartQuoteForbiddenProblem.make({
+          detail: "Cart quote could not be confirmed.",
+          state: "forbidden",
+          status: 403,
+          title: "Cart quote",
+          type: "urn:n1:cart-quote",
+        }),
+      );
+      let now = 1000;
+      rs.spyOn(performance, "now").mockImplementation(() => now);
+      await mount("cs", alreadyOpen, false);
+      if (!alreadyOpen) {
+        await eventually(() => expect(requests).toHaveLength(1));
+        await act(async () => {
+          await network.runPromise(networkIdle);
+          await nextTurn(0);
+        });
+        now += 1;
+        await mount("cs", true, false);
+      }
+      await eventually(() =>
+        expect(document.body.textContent).toContain(getDictionary("cs").checkout.unavailable),
+      );
+      expect(requests).toHaveLength(1);
+      expect(document.querySelector('a[href="/cs/pokladna"]')).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps checkout navigation during refresh, then applies rejection=%s",
+    async (rejected) => {
+      let now = 1000;
+      rs.spyOn(performance, "now").mockImplementation(() => now);
+      await mount("cs", false, false);
+      await eventually(() => expect(requests).toHaveLength(1));
+      await network.runPromise(networkIdle);
+      const refreshed = await network.runPromise(Deferred.make<CartQuote>());
+      quoteGates.set(2, refreshed);
+      now += 31_000;
+      await mount("cs", true, false);
+      await eventually(() => expect(requests).toHaveLength(2));
+      const d = getDictionary("cs");
+      expect(miniAmount(d.checkout.total)).toBe("200,00\u00A0Kč");
+      expect(miniAmount(d.shopping.net)).toBe("165,29\u00A0Kč");
+      expect(miniAmount(d.shopping.vat)).toBe("34,71\u00A0Kč");
+      expect(document.querySelector('a[href="/cs/pokladna"]')).not.toBeNull();
+      await act(async () => {
+        await network.runPromise(
+          Deferred.succeed(
+            refreshed,
+            rejected
+              ? {
+                  ...quote,
+                  issues: [
+                    {
+                      code: "stock_exceeded",
+                      productId: entry.productId,
+                      variantId: entry.variantId,
+                    },
+                  ],
+                  outcome: "REJECTED",
+                }
+              : quote,
+          ),
+        );
+      });
+      await eventually(() => {
+        if (rejected) {
+          expect(miniAmount(d.checkout.total)).toBe(d.shopping.unresolved);
+          expect(document.querySelector('a[href="/cs/pokladna"]')).toBeNull();
+        } else {
+          expect(miniAmount(d.checkout.total)).toBe("200,00\u00A0Kč");
+          expect(document.querySelector('a[href="/cs/pokladna"]')).not.toBeNull();
+        }
+      });
+    },
+  );
 
   it("clears the previous quantity's totals until the new quantity has an owner quote", async () => {
     await mount("cs", true, false);

@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import type { OperationError } from "@ontos/storefront-runtime";
 import { storefrontHttpClientLayer, ownerHttp } from "./owner-operation";
 import "server-only";
-import { ByteSize, Effect, Layer, ManagedRuntime, Match, Struct } from "effect";
+import { ByteSize, Effect, Layer, ManagedRuntime, Match, Schema, Struct } from "effect";
 import {
   FetchHttpClient,
+  HttpEffect,
   HttpRouter,
   HttpServer,
   HttpServerRequest,
@@ -24,6 +26,7 @@ import { normalizePublicRequest } from "./request-origin";
 
 const maxBodyBytes = 65_536;
 const noStore = HttpServerResponse.setHeader("cache-control", "no-store");
+const isCartQuoteFailure = Schema.is(CartQuoteFailure);
 const problemContentType = "application/problem+json";
 const details = {
   detail: "Cart quote could not be confirmed.",
@@ -67,7 +70,18 @@ const schemaErrors = HttpApiMiddleware.layerSchemaErrorTransform(
   () => Effect.fail(invalidProblem()),
 );
 const handlers = HttpApiBuilder.group(CartQuoteApi, "cartQuote", (group) =>
-  group.handle("quote", ({ payload }) => quoteCart(payload).pipe(Effect.mapError(toProblem))),
+  group.handle("quote", ({ payload }) =>
+    quoteCart(payload).pipe(
+      Effect.tapError((failure) =>
+        isCartQuoteFailure(failure) && failure.state === "unavailable"
+          ? Effect.logWarning("N1 cart quote could not be confirmed").pipe(
+              Effect.annotateLogs({ phase: failure.diagnostic ?? "unclassified" }),
+            )
+          : Effect.void,
+      ),
+      Effect.mapError(toProblem),
+    ),
+  ),
 ).pipe(Layer.provide(schemaErrors));
 const failureResponse = (state: "invalid" | "forbidden" | "unavailable") =>
   Match.value(state).pipe(
@@ -124,31 +138,43 @@ const application = Layer.merge(HttpApiBuilder.layer(CartQuoteApi), responsePoli
 export const cartQuoteWeb = HttpRouter.toWebHandler(application, {
   disableLogger: true,
   middleware: (effect) =>
-    ownerHttp(
-      Effect.gen(function* guardCartQuoteRequest() {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const origin = URL.parse(request.headers.origin ?? "");
-        const actual = new URL(request.originalUrl);
-        if (origin === null || origin.origin !== actual.origin) {
-          return yield* failureResponse("forbidden");
+    Effect.gen(function* observeCartQuoteRequest() {
+      const quoteRequestId = randomUUID();
+      yield* HttpEffect.appendPreResponseHandler((_request, response) => {
+        if (response.status !== 503) {
+          return Effect.succeed(response);
         }
-        const length = request.headers["content-length"];
-        if (
-          actual.search !== "" ||
-          !/^application\/json(?:\s*;|$)/iu.test(request.headers["content-type"] ?? "") ||
-          (length !== undefined && (!/^\d+$/u.test(length) || Number(length) > maxBodyBytes))
-        ) {
-          return yield* failureResponse("invalid");
-        }
-        return yield* effect;
-      }).pipe(
-        Effect.timeoutOrElse({
-          duration: "55 seconds",
-          orElse: () => failureResponse("unavailable"),
-        }),
-        Effect.map(noStore),
-      ),
-    ),
+        return Effect.logWarning("N1 cart quote returned 503").pipe(
+          Effect.annotateLogs({ quoteRequestId }),
+          Effect.as(HttpServerResponse.setHeader(response, "x-correlation-id", quoteRequestId)),
+        );
+      });
+      return yield* ownerHttp(
+        Effect.gen(function* guardCartQuoteRequest() {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const origin = URL.parse(request.headers.origin ?? "");
+          const actual = new URL(request.originalUrl);
+          if (origin === null || origin.origin !== actual.origin) {
+            return yield* failureResponse("forbidden");
+          }
+          const length = request.headers["content-length"];
+          if (
+            actual.search !== "" ||
+            !/^application\/json(?:\s*;|$)/iu.test(request.headers["content-type"] ?? "") ||
+            (length !== undefined && (!/^\d+$/u.test(length) || Number(length) > maxBodyBytes))
+          ) {
+            return yield* failureResponse("invalid");
+          }
+          return yield* effect;
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: "55 seconds",
+            orElse: () => failureResponse("unavailable"),
+          }),
+          Effect.map(noStore),
+        ),
+      ).pipe(Effect.annotateLogs({ quoteRequestId }));
+    }),
 });
 const edgeRuntime = ManagedRuntime.make(Layer.empty);
 export const cartQuoteHandler = async (request: Request) =>

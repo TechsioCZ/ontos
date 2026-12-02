@@ -103,7 +103,7 @@ export const StorefrontShell = ({ categories, children, dictionary: d, locale }:
             </Link>
           </div>
         </div>
-        <div className="flex h-n1-header items-center gap-1 px-n1-header-gutter md:gap-9">
+        <div className="flex h-n1-header items-center gap-1 ps-n1-header-gutter pe-(--dimension-12) md:gap-9 md:pe-n1-header-gutter">
           <div className="w-n1-mobile-logo min-w-0 shrink md:w-n1-logo md:shrink-0">
             <Link aria-label={d.home} as={NextLink} href={`/${locale}`}>
               <Image
@@ -125,6 +125,7 @@ export const StorefrontShell = ({ categories, children, dictionary: d, locale }:
                   aria-expanded={mobileMenuOpen}
                   aria-haspopup="dialog"
                   aria-label={mobileMenuOpen ? d.closeMenu : d.menu}
+                  className="n1-header-touch-target"
                   data-ownedby="n1-mobile-navigation"
                   data-part="trigger"
                   data-scope="dialog"
@@ -145,7 +146,7 @@ export const StorefrontShell = ({ categories, children, dictionary: d, locale }:
               <Link
                 aria-label={d.favorites}
                 as={NextLink}
-                className="flex items-center"
+                className="n1-header-touch-target flex items-center"
                 href={`/${locale}/oblibene`}
               >
                 <Image

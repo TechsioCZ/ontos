@@ -73,6 +73,9 @@ export const readCustomerProfileWithConfiguration = (
             Match.tag("CustomerOwnProfileForbiddenProblem", () =>
               Effect.fail(new CustomerProfileFailure({ state: "forbidden" })),
             ),
+            Match.tag("CustomerOwnProfileConflictProblem", () =>
+              Effect.fail(new CustomerProfileFailure({ state: "conflict" })),
+            ),
             Match.orElse(() => Effect.fail(new CustomerProfileFailure({ state: "unavailable" }))),
           ),
         ),

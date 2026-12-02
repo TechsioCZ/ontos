@@ -218,6 +218,25 @@ describe("native own customer profile", () => {
         expect(posts[0]?.headers.get("authorization")).toBe("Bearer profile-assertion-2");
       }),
   );
+  it.effect("preserves a native profile read conflict instead of reporting an outage", () =>
+    Effect.gen(function* profileReadConflict() {
+      const owner = backend({ profileStatus: 409 });
+      const failure = yield* readCustomerProfileWithConfiguration(
+        config,
+        portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
+      ).pipe(
+        Effect.flip,
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
+      );
+      expect(failure.state).toBe("conflict");
+      expect(
+        owner.calls.filter((request) =>
+          new URL(request.url).pathname.endsWith("/customer-profile"),
+        ),
+      ).toHaveLength(1);
+    }),
+  );
   it.effect("does not overwrite a concurrent edit or automatically retry a conflict", () =>
     Effect.gen(function* profileCasConflict() {
       const owner = backend({ profileStatus: 409 });

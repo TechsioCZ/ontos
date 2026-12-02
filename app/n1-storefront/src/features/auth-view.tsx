@@ -479,7 +479,7 @@ const usePortalSession = (enabled = true) => {
         if (wasMfa) {
           publishOutcome(observed.state === "admitted" ? { state: "unconfirmed" } : observed);
         }
-        start(readPortalCurrent(), true);
+        start(readPortalCurrent(), true, undefined, onComplete);
         return;
       }
       setPendingOperation(null);
@@ -494,6 +494,8 @@ const usePortalSession = (enabled = true) => {
     expected?: PortalOutcome,
     onComplete?: (value: PortalOutcome) => void,
   ) => start(program, false, expected, onComplete);
+  const refresh = (onComplete?: (value: PortalOutcome) => void) =>
+    start(readPortalCurrent(), true, undefined, onComplete);
   const restoreSession = useEffectEvent(() => {
     if (active.current !== null) {
       if (activeIsRefresh.current || activeIsMfa.current) {
@@ -531,7 +533,15 @@ const usePortalSession = (enabled = true) => {
       publishOutcome(Struct.omit(current, ["feedback"]));
     }
   };
-  return { edit, loaded, outcome, pending, run, submitting: pendingOperation === "action" };
+  return {
+    edit,
+    loaded,
+    outcome,
+    pending,
+    refresh,
+    run,
+    submitting: pendingOperation === "action",
+  };
 };
 
 export const PortalSessionProvider = ({ children }: { children: ReactNode }) => {
@@ -550,7 +560,7 @@ export const usePortalAuth = ({
   const shared = useContext(PortalSessionContext);
   const local = usePortalSession(shared === null);
   const session = shared ?? local;
-  const { edit, loaded, pending, run, submitting } = session;
+  const { edit, loaded, pending, refresh, run, submitting } = session;
   const outcome =
     session.outcome.state === "anonymous"
       ? portalVerificationOutcome(verification)
@@ -580,7 +590,7 @@ export const usePortalAuth = ({
       ),
     );
   };
-  return { edit, loaded, outcome, pending, run, submit, submitting };
+  return { edit, loaded, outcome, pending, refresh, run, submit, submitting };
 };
 
 const mfaCodeError = (outcome: PortalOutcome, d: Dictionary) =>

@@ -90,7 +90,7 @@ export const renderCanonicalTheme = (snapshot: ThemeSnapshot, source: string) =>
       });
     const declarations: string[] = [];
     for (const [name, entry] of [...entries].toSorted(([left], [right]) =>
-      left.localeCompare(right),
+      left.localeCompare(right, "en"),
     )) {
       yield* resolve(name, new Set());
       const cssValue = Option.isNone(entry[2])

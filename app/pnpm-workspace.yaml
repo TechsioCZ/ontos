@@ -127,3 +127,6 @@ patchedDependencies:
   # upstream: https://github.com/BleedingDev/ultramodern.js/tree/main/packages/server/runtime-extensions
   # Preserve negotiation/406 while skipping probes for explicitly absent compressed assets; retain immutable MF lists.
   '@bleedingdev/modern-js-server-runtime-extensions@3.11.3-ultramodern.1': patches/@bleedingdev__modern-js-server-runtime-extensions@3.11.3-ultramodern.1.patch
+  # upstream: https://github.com/TechsioCZ/new-engine/blob/master/libs/ui/src/molecules/tabs.tsx
+  # Defer focus reconciliation beyond the React effect phase; Zag focusedValue updates use flushSync.
+  '@techsio/ui-kit@0.70.1': patches/@techsio__ui-kit@0.70.1.patch

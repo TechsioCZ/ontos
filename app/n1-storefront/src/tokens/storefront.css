@@ -51,8 +51,7 @@
   --color-header-nav-fg-active: var(--color-primary);
   --color-header-actions-fg: var(--color-fg-reverse);
   --color-header-actions-fg-hover: var(--color-primary);
-  /* Header208:2267: four native actions use gap12, preserving the mobile logo.
-   * Bind the existing composition role; individual control sizes stay native. */
+  /* The desktop header keeps its original action spacing. */
   --spacing-header-actions-sm: var(--dimension-12);
   --color-footer-bg: var(--color-highlight);
   --color-footer-container-bg: var(--color-highlight);
@@ -366,6 +365,20 @@
 /* Action slots share the gap from Header.Actions; item padding must not add a second gap. */
 @utility n1-header-actions {
   --padding-header-item-sm: var(--dimension-0);
+
+  @variant max-md {
+    --spacing-header-actions-sm: var(--dimension-0);
+  }
+}
+
+@utility n1-header-touch-target {
+  @variant max-md {
+    display: inline-flex;
+    min-width: var(--dimension-44);
+    min-height: var(--dimension-44);
+    align-items: center;
+    justify-content: center;
+  }
 }
 
 /* Header panels311:2331/2164 and333:7435 explicitly bind Theme/N1
