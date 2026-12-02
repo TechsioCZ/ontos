@@ -70,6 +70,11 @@ export type { CounterpartyRoleHistoryClientOptions } from './counterparty-role-h
 export { executeCustomerListWithAuthorization, executeCustomerList } from './customer-list-client.ts';
 export type { CustomerListClientOptions } from './customer-list-client.ts';
 export {
+  executeCustomerProfileExportWithAuthorization,
+  executeCustomerProfileExport,
+} from './customer-profile-export-client.ts';
+export type { CustomerProfileExportClientOptions } from './customer-profile-export-client.ts';
+export {
   listCustomers,
   CustomerCreateAmbiguous,
   CreatedCustomerOutcomeSchema,

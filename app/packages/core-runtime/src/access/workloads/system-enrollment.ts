@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, exists, sql } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { WorkloadKeySchema } from '../../authorization/access-declaration.ts';
@@ -23,14 +23,48 @@ export const readScopedWorkloadEnrollment = Effect.fn('Workload.readScopedEnroll
   transaction: ScopedTransactionExecutor,
   declaration: {
     readonly enrollmentMode: 'system' | 'system-or-canonical-company-service';
+    /** A company-bound native Read requires the selected binding's own registration, including SYSTEM holders. */
+    readonly requireCompanyRegistration?: true;
     readonly workloadKey: string;
   },
 ) {
   const key = yield* Schema.decodeUnknownEffect(WorkloadKeySchema)(declaration.workloadKey).pipe(
     Effect.mapError((cause) => accessDecisionUnavailable('The exact system workload key is invalid', cause)),
   );
+  const company = transaction.scope.legalEntityId;
+  if (declaration.requireCompanyRegistration === true && company === undefined) {
+    return Option.none();
+  }
+  const registeredCompany =
+    declaration.requireCompanyRegistration === true && company !== undefined
+      ? exists(
+          transaction
+            .select({ company: accessWorkloadCompanyBindings.legalEntityId })
+            .from(accessWorkloadCompanyBindings)
+            .innerJoin(
+              legalEntities,
+              and(
+                eq(legalEntities.tenantId, accessWorkloadCompanyBindings.tenantId),
+                eq(legalEntities.legalEntityId, accessWorkloadCompanyBindings.legalEntityId),
+              ),
+            )
+            .where(
+              and(
+                eq(accessWorkloadCompanyBindings.tenantId, accessWorkloadBindings.tenantId),
+                eq(accessWorkloadCompanyBindings.workloadBindingId, accessWorkloadBindings.bindingId),
+                eq(accessWorkloadCompanyBindings.legalEntityId, company),
+                eq(accessWorkloadCompanyBindings.status, 'active'),
+                eq(legalEntities.status, 'active'),
+              ),
+            ),
+        )
+      : sql<boolean>`true`;
   const rows = yield* transaction
-    .select({ bindingIncarnation: accessWorkloadBindings.incarnation, principalId: principals.principalId })
+    .select({
+      bindingIncarnation: accessWorkloadBindings.incarnation,
+      companyRegistered: sql<boolean>`${registeredCompany}`,
+      principalId: principals.principalId,
+    })
     .from(accessWorkloadBindings)
     .innerJoin(
       principals,
@@ -57,8 +91,15 @@ export const readScopedWorkloadEnrollment = Effect.fn('Workload.readScopedEnroll
   if (rows.length > 1) {
     return yield* accessDecisionUnavailable('The exact system workload has an ambiguous enrollment');
   }
-  if (rows.length === 1 || declaration.enrollmentMode === 'system' || transaction.scope.legalEntityId === undefined) {
-    return Option.fromUndefinedOr(rows[0]);
+  const [system] = rows;
+  if (system !== undefined) {
+    if (declaration.requireCompanyRegistration === true && !system.companyRegistered) {
+      return Option.none();
+    }
+    return Option.some({ bindingIncarnation: system.bindingIncarnation, principalId: system.principalId });
+  }
+  if (declaration.enrollmentMode === 'system' || transaction.scope.legalEntityId === undefined) {
+    return Option.none();
   }
   const { legalEntityId, tenantId } = transaction.scope;
   const serviceRows = yield* transaction

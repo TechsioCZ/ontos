@@ -288,18 +288,32 @@ export const decision = (scope: Executor['scope']) => scope.tenantId;
 export type Query = Executor['select'];
 export type Mixed = Executor['scope' | 'select'];
 `,
+      'verticals/stock/src/actions/closed-picked.action.ts': "import { closed } from '../services/closed-picked.ts';\n",
       'verticals/stock/src/actions/closed.action.ts': "import { closed } from '../services/closed.ts';\n",
+      'verticals/stock/src/actions/nested-picked.action.ts': "import { nested } from '../services/nested-picked.ts';\n",
       'verticals/stock/src/actions/nested.action.ts': "import { nested } from '../services/nested.ts';\n",
       'verticals/stock/src/actions/raw-field.action.ts': "import type { Services } from '../services/raw-field.ts';\n",
       'verticals/stock/src/actions/raw-input.action.ts': `import type { ScopedTransactionExecutor as Executor } from '@app/core-runtime';
 const handle = (_transaction: Executor) => undefined;
 `,
       'verticals/stock/src/actions/requirement.action.ts': "import type { Load } from '../services/requirement.ts';\n",
+      'verticals/stock/src/actions/returned-picked.action.ts':
+        "import { returned } from '../services/returned-picked.ts';\n",
       'verticals/stock/src/actions/returned.action.ts': "import { returned } from '../services/returned.ts';\n",
+      'verticals/stock/src/services/closed-picked.ts': `import type { ScopedTransactionExecutor as Executor, OperationalScope } from '@app/core-runtime';
+import { Effect } from 'effect';
+export const closed = Effect.fn('Owner.read')(function* read(transaction: Pick<Executor, 'select'>, scope: OperationalScope) {
+  const rows = yield* transaction.select().from('items').where(scope.tenantId);
+  return rows;
+});
+`,
       'verticals/stock/src/services/closed.ts': `import type { ScopedTransactionExecutor as Executor, OperationalScope } from '@app/core-runtime';
 const authorize = (_transaction: Executor, input: { readonly scope: OperationalScope }) => input.scope.tenantId;
 const persistence = (transaction: Executor, context: { readonly scope: OperationalScope }) => ({ load: () => transaction.select() });
 export const closed = (transaction: Executor, actualScope: OperationalScope) => persistence(transaction, { scope: actualScope });
+`,
+      'verticals/stock/src/services/nested-picked.ts': `import type { ScopedTransactionExecutor as Executor } from '@app/core-runtime';
+export const nested = () => ({ load: (transaction: Pick<Executor, 'select'>) => transaction.select() });
 `,
       'verticals/stock/src/services/nested.ts': `import type { ScopedTransactionExecutor as Executor } from '@app/core-runtime';
 export const nested = () => ({ load: (transaction: Executor) => transaction.select() });
@@ -309,6 +323,9 @@ export interface Services { readonly transaction: Executor; }
 `,
       'verticals/stock/src/services/requirement.ts': `import type { ScopedTransactionExecutor as Executor } from '@app/core-runtime';
 export type Load = Effect.Effect<void, never, Executor>;
+`,
+      'verticals/stock/src/services/returned-picked.ts': `import type { ScopedTransactionExecutor as Executor } from '@app/core-runtime';
+export const returned = (transaction: Pick<Executor, 'select'>) => ({ transaction });
 `,
       'verticals/stock/src/services/returned.ts': `import type { ScopedTransactionExecutor as Executor } from '@app/core-runtime';
 export const returned = (transaction: Executor) => ({ transaction });
@@ -327,10 +344,12 @@ export const returned = (transaction: Executor) => ({ transaction });
     expect(violations.map(({ file, line }) => `${file}:${line}`)).toEqual([
       'verticals/stock/api/query-capability.ts:2',
       'verticals/stock/api/query-capability.ts:3',
+      'verticals/stock/src/actions/nested-picked.action.ts:1',
       'verticals/stock/src/actions/nested.action.ts:1',
       'verticals/stock/src/actions/raw-field.action.ts:1',
       'verticals/stock/src/actions/raw-input.action.ts:2',
       'verticals/stock/src/actions/requirement.action.ts:1',
+      'verticals/stock/src/actions/returned-picked.action.ts:1',
       'verticals/stock/src/actions/returned.action.ts:1',
     ]);
   }),

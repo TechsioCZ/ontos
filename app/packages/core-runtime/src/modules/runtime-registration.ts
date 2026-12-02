@@ -135,15 +135,9 @@ const validateRuntimeActions = (input: VerticalRuntimeRegistrationInput): void =
   }
 };
 
-/**
- * The registered-workload calls the manifest declares. The runtime manifest type carries no such field,
- * but a registration is built from the full manifest, so the field is read when present and decoded by
- * its own schema.
- */
+/** Registered-workload calls are backend authority metadata, decoded before declared Reads are validated. */
 const registeredWorkloadCallsOf = (manifest: OntosRuntimeManifestInput): readonly OntosRegisteredWorkloadCall[] => {
-  const declared: unknown = Predicate.hasProperty(manifest, 'registeredWorkloadCalls')
-    ? manifest.registeredWorkloadCalls
-    : undefined;
+  const declared = manifest.registeredWorkloadCalls;
   if (declared === undefined) {
     return [];
   }

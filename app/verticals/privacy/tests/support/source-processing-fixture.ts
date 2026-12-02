@@ -5,32 +5,37 @@ import {
   PrivacyApplicabilityScopeSchema,
   resolvePrivacyApplicability,
 } from '../../shared/domain/privacy-applicability.ts';
+import { PrivacyResponsibilityAssignmentRefSchema } from '../../shared/resources/privacy-responsibility-assignment.ts';
 import { ProcessingPurposeSchema } from '../../shared/domain/processing-purpose.ts';
 import { SourceProcessingContextSchema } from '../../shared/domain/source-processing-context.ts';
 
-/** Explicit internal source contract fixture; no statement about Symmy or production lawfulness. */
-export const makeSourceProcessingFixture = (ids: {
+export interface SourceProcessingFixtureIds {
   authMethod?: string;
-  evaluatedAt?: string;
+  dataCategoryRefs?: readonly string[];
+  evaluatedAt?: (typeof SourceProcessingContextSchema.Type)['effectiveFrom'];
   legalEntityId: string;
+  operation?: string;
   principalId: string;
   purposeId?: string;
   subjectId?: string;
   tenantId: string;
   versionId?: string;
-}) => {
+}
+
+/** Explicit internal source contract fixture; no statement about Symmy or production lawfulness. */
+export const makeSourceProcessingFixture = (ids: SourceProcessingFixtureIds, controllerAssignmentId?: string) => {
   const evaluatedAt = ids.evaluatedAt ?? '2026-11-07T12:00:00.000Z';
   const from = '2026-11-01T00:00:00.000Z';
   const until = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(evaluatedAt), { days: 30 }));
   const consumerModuleId = 'party.registry' as const;
   const privacyModuleId = 'privacy.core' as const;
-  const dataCategory = 'party:name';
+  const dataCategories = ids.dataCategoryRefs ?? ['party:name'];
   const processingScopeType = 'privacy.processing-scope';
   const purposeId = ids.purposeId ?? '10000000-0000-4000-8000-000000000010';
   const versionId = ids.versionId ?? '10000000-0000-4000-8000-000000000011';
   const request = {
     consumerModuleId,
-    operation: 'CREATE',
+    operation: ids.operation ?? 'CREATE',
     source: {
       issuer: 'internal:ebs-fixture',
       namespace: 'clients',
@@ -48,8 +53,8 @@ export const makeSourceProcessingFixture = (ids: {
     tenantId: ids.tenantId,
   };
   const intendedScope = {
-    controllerRef: 'controller:internal-test',
-    dataCategoryRefs: [dataCategory],
+    controllerRef: controllerAssignmentId === undefined ? 'controller:internal-test' : ids.legalEntityId,
+    dataCategoryRefs: dataCategories,
     operation: request.operation,
     processingScopeRef: { scopeId: `source-processing:${ids.tenantId}`, scopeType: processingScopeType },
     purposeRef: purposeId,
@@ -59,9 +64,9 @@ export const makeSourceProcessingFixture = (ids: {
   };
   const authority = Schema.decodeUnknownSync(PrivacyApplicabilityAuthoritySchema)({
     controllerRef: {
-      moduleId: privacyModuleId,
+      moduleId: controllerAssignmentId === undefined ? privacyModuleId : 'core.identity',
       resourceId: intendedScope.controllerRef,
-      resourceType: 'privacy.core.controller',
+      resourceType: controllerAssignmentId === undefined ? 'privacy.core.controller' : 'core.identity.legal-entity',
       tenantId: ids.tenantId,
     },
     legalEntityId: ids.legalEntityId,
@@ -80,7 +85,7 @@ export const makeSourceProcessingFixture = (ids: {
     tenantId: ids.tenantId,
   });
   const facts = [
-    { dimension: 'CATEGORY' as const, value: dataCategory },
+    ...dataCategories.map((value) => ({ dimension: 'CATEGORY' as const, value })),
     { dimension: 'CONTROLLER_SCOPE' as const, value: intendedScope.controllerRef },
     { dimension: 'PRIVACY_SUBJECT' as const, value: subjectRef.resourceId },
     { dimension: 'PROCESSING_PURPOSE' as const, value: purposeId },
@@ -91,17 +96,17 @@ export const makeSourceProcessingFixture = (ids: {
     composition: { precedence: 1, strategy: 'EXPLICIT_PRECEDENCE' },
     effectiveFrom: from,
     effectiveTo: until,
-    factPredicates: [{ dimension: 'CATEGORY', operator: 'EQUALS', values: [dataCategory] }],
+    factPredicates: [{ dimension: 'CATEGORY', operator: 'EQUALS', values: dataCategories }],
     jurisdictionProfile: { profileKey: 'internal-fixture:explicit', profileVersion: '1' },
     mandatoryDimensions: ['CATEGORY'],
     policyKey: 'source:internal-test',
     policyVersion: '1',
-    scopeKey: `${intendedScope.processingScopeRef.scopeType}:${intendedScope.processingScopeRef.scopeId}:CREATE`,
+    scopeKey: `${intendedScope.processingScopeRef.scopeType}:${intendedScope.processingScopeRef.scopeId}:${request.operation}`,
     sourceEvidenceRefs: ['fixture:policy:explicit'],
   });
   const applicabilityScope = Schema.decodeUnknownSync(PrivacyApplicabilityScopeSchema)({
     facts,
-    operation: 'CREATE',
+    operation: request.operation,
     processingScopeRef: intendedScope.processingScopeRef,
   });
   const decision = resolvePrivacyApplicability({
@@ -111,10 +116,20 @@ export const makeSourceProcessingFixture = (ids: {
     evaluatedAt: from,
     policies: [policy],
     proposedActivity: true,
+    responsibilityAssignmentRefs:
+      controllerAssignmentId === undefined
+        ? []
+        : [
+            Schema.decodeUnknownSync(PrivacyResponsibilityAssignmentRefSchema)({
+              moduleId: privacyModuleId,
+              resourceId: controllerAssignmentId,
+              resourceType: 'privacy.core.privacy-responsibility-assignment',
+              tenantId: ids.tenantId,
+            }),
+          ],
     scope: applicabilityScope,
   });
   const context = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
-    ...ids,
     applicabilityAuthority: {
       asOf: from,
       authority,
@@ -130,11 +145,14 @@ export const makeSourceProcessingFixture = (ids: {
     authMethod: ids.authMethod ?? 'session',
     authorityIncarnation: 'fixture:incarnation:one',
     authorityRevision: 'fixture:revision:one',
-    contentScopeRefs: [dataCategory],
+    contentScopeRefs: dataCategories,
     effectiveFrom: from,
     intendedScope,
+    legalEntityId: ids.legalEntityId,
+    principalId: ids.principalId,
     request,
     resourceRefs: ['source:internal-client-one'],
+    tenantId: ids.tenantId,
     validUntil: until,
   });
   const purpose = Schema.decodeUnknownSync(ProcessingPurposeSchema)({

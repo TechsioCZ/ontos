@@ -166,6 +166,7 @@ const productsProjection = Schema.decodeUnknownSync(SymmyInternalProductsProject
   products: [
     {
       id: `~c14r1.${'p'.repeat(43)}`,
+      localizedNames: [],
       product: productsNative,
       source_record_id: 'source-product-a',
       variantSources: [
@@ -250,7 +251,11 @@ const publicCustomersReadBody = {
   limit: 50,
   offset: 0,
 };
+const customerExportPage = { customers: [], hasMore: false, limit: 50, offset: 0 };
 const readFixture = (route: string, references: readonly string[]) => {
+  if (route === 'adminCustomerExport') {
+    return customerExportPage;
+  }
   if (route === 'adminCustomers') {
     return customersProjection;
   }
@@ -278,6 +283,9 @@ const publicRegionsBody = {
   ],
 };
 const publicReadBody = (path: string, references: readonly string[]) => {
+  if (path === SYMMY_ROUTES.adminCustomerExport.path) {
+    return customerExportPage;
+  }
   if (path === SYMMY_ROUTES.adminCustomers.path) {
     return publicCustomersReadBody;
   }
@@ -2047,9 +2055,10 @@ it.effect('uses each approved route’s declared success status for internal fix
       };
       expect(body).toEqual(expectedBodies[definition.mode]);
     }
-    expect(server.authAttempts).toHaveLength(12);
-    expect(server.assertions()).toBe(12);
+    expect(server.authAttempts).toHaveLength(13);
+    expect(server.assertions()).toBe(13);
     expect(forwarded).toEqual([
+      { query: { contractVersion: 'INTERNAL_C14' }, route: 'adminCustomerExport' },
       { query: { contractVersion: 'INTERNAL_C14' }, route: 'adminCustomers' },
       { query: { contractVersion: 'INTERNAL_C14' }, route: 'adminProducts' },
       { query: { contractVersion: 'INTERNAL_C14' }, route: 'adminRegions' },
@@ -2501,6 +2510,113 @@ it.effect('serves the public regions body from its own query', () =>
     const reflected = yield* get(`?q=${validKey}`);
     expect(reflected.status).toBe(400);
   }),
+);
+
+it.effect('serves the separate customer export GET without totals or source-inspection fallback', () =>
+  Effect.gen(function* servesCustomerExport() {
+    const forwarded: SymmyIngressRequest[] = [];
+    let sourceInspection = false;
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        start({
+          dispatch: {
+            apply: () => Effect.fail(symmyUnavailableProblem),
+            poll: () => Effect.fail(symmyUnavailableProblem),
+            read: () => Effect.succeed(sourceInspection ? customersProjection : customerExportPage),
+            submit: () => Effect.fail(symmyUnavailableProblem),
+          },
+          observe: (request) => {
+            forwarded.push(request);
+          },
+        }),
+      ),
+      (fixture) => Effect.promise(fixture.dispose),
+    );
+    const get = (query: string) =>
+      Effect.promise(() =>
+        server.request(`${SYMMY_ROUTES.adminCustomerExport.path}${query}`, {
+          headers: { 'x-api-key': validKey },
+          method: 'GET',
+        }),
+      );
+    const response = yield* get('?limit=20&offset=1&q=Ada');
+    expect(response.status).toBe(200);
+    expect(yield* Effect.promise(() => response.json())).toEqual(customerExportPage);
+    expect(forwarded.at(-1)).toEqual({
+      query: { contractVersion: 'INTERNAL_C14', limit: 20, offset: 1, q: 'Ada' },
+      route: 'adminCustomerExport',
+    });
+    for (const query of [
+      '?fields=party',
+      '?code=source',
+      '?contractVersion=INTERNAL_C14',
+      '?limit=101',
+      `?q=${validKey}`,
+    ]) {
+      expect((yield* get(query)).status).toBe(400);
+    }
+    sourceInspection = true;
+    expect((yield* get('')).status).toBe(503);
+  }),
+);
+
+it.effect(
+  'routes the public customer export GET through the real governed dispatch with a server-side contract marker',
+  () =>
+    Effect.gen(function* governedCustomerExportGet() {
+      const paths: string[] = [];
+      const scopes: { readonly audience: string; readonly legalEntityId?: string }[] = [];
+      const exported = { customers: [], hasMore: false, limit: 2, offset: 0 };
+      const route = {
+        ...internalRoute,
+        allowedOwnerOperations: [
+          {
+            entrypointKey: 'commerce.customer-context.api.customer-profile-export-page',
+            moduleId: 'commerce.customer-context',
+            schemaVersion: '1',
+          },
+        ],
+        sourceEntityKind: 'CUSTOMER',
+      };
+      const ownerFetch: typeof fetch = async (input, init) => {
+        const path = new URL(new Request(input, init).url).pathname;
+        paths.push(path);
+        return Response.json(
+          path.endsWith('/reads/symmy-route-context') ? route : { ...exported, profileExportValidUntil: null },
+        );
+      };
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          start({
+            acquireOwnerAssertion: (scope) =>
+              Effect.sync(() => {
+                scopes.push(scope);
+                return {
+                  apiBaseUrl: moduleReleaseApiBaseUrl('commerce-customer-context', 'fixture-build'),
+                  assertion: Redacted.make('fresh-company-customer-export-assertion'),
+                  compositionRevision: revision,
+                };
+              }),
+            dispatch: makeSymmyGovernedDispatch(Effect.succeed('customer-export-get-correlation')),
+            ownerFetch,
+          }),
+        ),
+        (fixture) => Effect.promise(fixture.dispose),
+      );
+      const response = yield* Effect.promise(() =>
+        server.request(`${SYMMY_ROUTES.adminCustomerExport.path}?limit=2`, {
+          headers: { 'x-api-key': validKey },
+          method: 'GET',
+        }),
+      );
+      expect(response.status).toBe(200);
+      expect(yield* Effect.promise(() => response.json())).toEqual(exported);
+      expect(scopes).toEqual([{ audience: 'commerce-customer-context', legalEntityId: internalRoute.legalEntityId }]);
+      expect(paths).toEqual([
+        `${releasePath}/reads/symmy-route-context`,
+        '/module-api/commerce-customer-context/fixture-build/commerce-customer-context-api/reads/customer-profile-export-page',
+      ]);
+    }),
 );
 
 it.effect('serves the public customers body from its own query', () =>
@@ -2992,7 +3108,11 @@ it.effect('authenticates and admits the caller of every route before decoding or
     const routes = Object.values(ShellAuthenticationApi.groups.symmy.endpoints).map(
       ({ identifier, method, path }) => [identifier, { method, path }] as const,
     );
-    expect(routes).toHaveLength(20);
+    expect(routes).toHaveLength(21);
+    expect(routes).toContainEqual([
+      'adminCustomerExport',
+      { method: 'GET', path: SYMMY_ROUTES.adminCustomerExport.path },
+    ]);
     expect(routes.filter(([, { method }]) => method === 'POST').map(([route]) => route)).toEqual(
       expect.arrayContaining(['customerGroupsBatch', 'inventoryStockBatch', 'demoCategories', 'demoMedia']),
     );

@@ -49,11 +49,40 @@ it('publishes an unambiguous source call set and retains exact Catalog localized
   }
 });
 
+it('publishes exactly one worker-only source-name ownership read under the existing Party source key', () => {
+  const calls = Schema.decodeUnknownSync(OntosRegisteredWorkloadCallsSchema)(symmyIntegrationRegisteredWorkloadCalls);
+  expect(calls.filter((call) => call.entrypointKey === 'party.registry.api.organization-record-facts')).toEqual([
+    {
+      audience: 'party-registry',
+      declarationKey: 'party.registry.organization-record-facts.read',
+      entrypointKey: 'party.registry.api.organization-record-facts',
+      jobKey: 'integration.symmy.execute-symmy-job',
+      legalEntityScope: 'optional',
+      schemaVersion: '1',
+      workerKey: 'integration.symmy.execute-symmy-job',
+      workloadKey: 'party.registry.source-read',
+    },
+  ]);
+});
+
 it.effect('imports the real owner manifest with unique conditional operation requirements', () =>
   Effect.gen(function* manifestRequirements() {
     const { symmyIntegrationManifest } = yield* Effect.promise(() => import('../../vertical.manifest.ts'));
     expect(symmyIntegrationManifest.module.id).toBe('integration.symmy');
     const requirements = symmyIntegrationManifest.requirements?.operations ?? [];
     expect(new Set(requirements.map((requirement) => requirement.key)).size).toBe(requirements.length);
+    const nameOwnership = requirements.filter((requirement) =>
+      requirement.key.endsWith('.party.registry.api.organization-record-facts'),
+    );
+    expect(nameOwnership).toHaveLength(1);
+    expect(nameOwnership[0]).toMatchObject({
+      entrypointKey: 'integration.symmy.execute-symmy-job',
+      key: 'integration.symmy.requirement.worker.party.registry.api.organization-record-facts',
+      provider: {
+        entrypointKey: 'party.registry.api.organization-record-facts',
+        moduleId: 'party.registry',
+        schemaVersion: '1',
+      },
+    });
   }),
 );

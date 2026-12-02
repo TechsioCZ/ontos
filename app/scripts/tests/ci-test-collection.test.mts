@@ -23,6 +23,8 @@ const app = path.resolve(import.meta.dirname, '../..');
 const read = (file: string) => readFileSync(path.join(app, file), 'utf-8');
 const packageManifest = 'package.json';
 const matrixFile = 'scripts/ci-matrices.json';
+const integrationExecutorFile = 'scripts/ci/run-integration-suites.sh';
+const poolMaxWorkersOption = '--pool.maxWorkers';
 const workflowFile = '../.github/workflows/ultramodern-workspace-gates.yml';
 const checkoutProofFile = 'scripts/tests/stage-n1-checkout.test.mts';
 const topologyJob = 'node-topology-proof';
@@ -549,7 +551,9 @@ const unwrapCommand = (input: readonly string[]) => {
     expect(tokens.shift(), 'Unsupported CI timeout wrapper').toMatch(/^\d+[sm]$/u);
   }
   if (tokens.slice(0, 3).join(' ') === `bash ${integrationShellSource} --shell-shard`) {
-    expect(tokens[3], 'Unsupported CI command shell-shard task').toMatch(/^\.\/apps\/shell-super-app#\d+\/\d+$/u);
+    expect(tokens[3], 'Unsupported CI command shell-shard task').toMatch(
+      /^(?:\.\/apps\/shell-super-app#\d+\/\d+|whole:shell-agent-entities-replay)$/u,
+    );
     tokens = tokens.slice(4);
   }
   if (tokens.slice(0, 3).join(' ') === 'mise exec --') {
@@ -766,7 +770,7 @@ const runnerOption = (selection: RunnerSelection, option: string, value: string)
       expect(value, 'Unsupported runner shard').toMatch(/^[1-9]\d*\/[1-9]\d*$/u);
       return { ...selection, shard: value };
     }),
-    Match.whenOr('--pool.maxWorkers', '--testTimeout', () => {
+    Match.whenOr(poolMaxWorkersOption, '--testTimeout', () => {
       expect(value, `Unsupported runner option ${option}`).toMatch(/^[1-9]\d*$/u);
       return selection;
     }),
@@ -1324,7 +1328,7 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     },
   };
   const collectIntegration = () => {
-    const executor = readInput('scripts/ci/run-integration-suites.sh');
+    const executor = readInput(integrationExecutorFile);
     const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
     const families = new Map<string, number[]>();
     for (const task of tasks) {
@@ -1469,6 +1473,47 @@ const checkCollection = (root: string, manualSuites: ReadonlyMap<string, string>
     `${uncollectedCensus} (${censusScope}): add a real CI invocation and matching runner include, or name the manual suite and its environment.`,
   ).toEqual([]);
 };
+
+it('separates the unchanged Shell replay file into one bounded whole task, outside every ordinary shard', () => {
+  const task = 'whole:shell-agent-entities-replay';
+  const file = 'tests/integration/agent-entities-replay.test.ts';
+  const operatorFile = 'tests/integration/person-invitation-runtime.test.ts';
+  const projects = configProjects('apps/shell-super-app/rstest.config.ts');
+  const selects = (name: string, candidate: string) =>
+    projects.some(
+      (project) => project.name === name && matches(candidate, project.include) && !matches(candidate, project.exclude),
+    );
+  expect(selects('integration', file)).toBe(false);
+  expect(selects('integration', operatorFile)).toBe(false);
+  expect(selects('integration-replay', file)).toBe(true);
+  expect(selects('integration-replay', operatorFile)).toBe(false);
+  expect(selects('operator', operatorFile)).toBe(true);
+  expect(selects('operator', file)).toBe(false);
+  const executor = read(integrationExecutorFile);
+  const matrices = Result.getOrThrow(parseCiMatrices(read(matrixFile)));
+  expect(matrices.integration).toHaveLength(15);
+  const tasks = matrices.integration.flatMap((row) => row.tasks ?? []);
+  expect(tasks.filter((candidate) => candidate === task)).toEqual([task]);
+  const shards = tasks.filter((candidate) => candidate.startsWith('./apps/shell-super-app#'));
+  expect(shards).toHaveLength(24);
+  for (const candidate of [task, ...shards]) {
+    const command = integrationCommand(executor, candidate);
+    expect(command).toContain('timeout --foreground --kill-after=20s 12m');
+    expect(command).toContain(`--shell-shard ${candidate}`);
+    const [tokens = []] = shellCommands(command, true);
+    const runner = unwrapCommand(tokens);
+    expect(runner).toEqual([
+      'pnpm',
+      '--filter',
+      './apps/shell-super-app',
+      'run',
+      candidate === task ? 'test:integration:replay' : 'test:integration',
+      ...(candidate === task
+        ? [file, poolMaxWorkersOption, '1']
+        : [poolMaxWorkersOption, '1', '--shard', candidate.split('#')[1] ?? '']),
+    ]);
+  }
+});
 
 it(`accounts for the bounded CI/manual census: ${censusScope}`, () => {
   checkCollection(app, manual);
@@ -2053,7 +2098,6 @@ it.each([
   }
 });
 
-const integrationExecutorFile = 'scripts/ci/run-integration-suites.sh';
 it.each([
   ['whole arm early exit', '    whole:organization)\n', '      exit 0\n', organizationTask],
   [

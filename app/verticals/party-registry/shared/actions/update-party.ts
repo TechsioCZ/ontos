@@ -10,12 +10,23 @@ import {
   PartySubjectEvidenceListSchema,
 } from '../domain/identity-contracts.ts';
 import { PartyRefSchema } from '../resources/party.ts';
+import { AssertionIdSchema } from '../domain/correction-contracts.ts';
+
+/** Optimistic selector only. The Party writer independently revalidates current source ownership. */
+export const PartySourceNameAssertionSelectorSchema = Schema.Struct({
+  assertionId: AssertionIdSchema,
+  assertionRevision: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)).pipe(
+    Schema.brand('PartySourceNameAssertionRevision'),
+  ),
+});
+export type PartySourceNameAssertionSelector = typeof PartySourceNameAssertionSelectorSchema.Type;
 
 export const UpdatePartyPayloadSchema = Schema.Struct({
   businessName: Schema.optionalKey(PartyDisplayNameSchema),
   firstName: Schema.optionalKey(PartyDisplayNameSchema),
   lastName: Schema.optionalKey(PartyDisplayNameSchema),
   expectedRevision: Schema.Finite.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  expectedSourceNameAssertion: Schema.optionalKey(PartySourceNameAssertionSelectorSchema),
   externalEvidence: Schema.optionalKey(AresAppliedEvidenceSchema),
   partyRef: PartyRefSchema,
   partyType: Schema.optionalKey(PartyTypeSchema),

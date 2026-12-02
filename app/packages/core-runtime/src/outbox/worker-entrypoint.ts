@@ -199,4 +199,7 @@ export type { ScopedCurrentActionInvocationFact } from '../actions/current-invoc
 export { makeLegalEntityContext } from '../auth/legal-entity-context.ts';
 export { makeTenantModuleStateService } from '../modules/tenant-module-state-service.ts';
 export { principalEligibilityForTransaction } from '../permissions/principal-eligibility.ts';
-export { registeredWorkloadCallReceiverIssue } from '../modules/registered-workload-calls.ts';
+export {
+  OntosRegisteredWorkloadCallSchema,
+  registeredWorkloadCallReceiverIssue,
+} from '../modules/registered-workload-calls.ts';

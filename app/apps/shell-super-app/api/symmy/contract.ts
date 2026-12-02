@@ -1,3 +1,4 @@
+import { CustomerProfileExportPageRequestSchema } from '@app/commerce-customer-context/api/customer-profile-export-page';
 import {
   GatewayAuthenticationRequiredProblemSchema,
   GatewayForbiddenProblemSchema,
@@ -11,6 +12,7 @@ import { SymmyInternalExecutionPlanSchema, SymmyStockRowSchema } from '@app/symm
 import { HttpApiSchema } from '@modern-js/bff-effect/effect-client';
 import { Schema, SchemaTransformation } from 'effect';
 import { HttpApiMiddleware } from 'effect/http-api';
+import { SymmyCustomerExportResponseSchema } from './customer-export-public-contract.ts';
 
 import {
   SymmyEncodedSourceCodeSchema,
@@ -220,6 +222,12 @@ export const SymmyProductsReadQuerySchema = Schema.Struct({
   offset: Schema.optionalKey(symmyReadOffsetSchema),
   q: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
 });
+/** Company-scoped profile export; the owner defines its paging and search bounds. */
+export const SymmyCustomerExportReadQuerySchema = Schema.Struct({
+  limit: Schema.optionalKey(symmyReadLimitSchema),
+  offset: Schema.optionalKey(symmyReadOffsetSchema),
+  q: CustomerProfileExportPageRequestSchema.fields.q,
+});
 /** The selectable item parts of `GET /admin/customers`. The first four are always returned. */
 const SymmyCustomerFieldNameSchema = Schema.Literals([
   'addresses',
@@ -286,6 +294,11 @@ export const SymmyFixtureJobStatusSchema = Schema.Union([
 
 const base = { error: ingressProblems, query };
 export const symmyReadOptions = { ...base, query: SymmyInternalReadQuerySchema, success: SymmyFixtureReadSchema };
+export const symmyCustomerExportReadOptions = {
+  ...symmyReadOptions,
+  query: SymmyCustomerExportReadQuerySchema,
+  success: SymmyCustomerExportResponseSchema,
+};
 export const symmyWriteOptions = {
   ...base,
   error: [...ingressProblems, SymmyIdempotencyRequiredProblemSchema, SymmyFixtureIntentConflictProblemSchema],

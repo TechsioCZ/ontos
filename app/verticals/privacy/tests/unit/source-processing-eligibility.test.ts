@@ -1,5 +1,6 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
@@ -237,7 +238,7 @@ describe('current exact source processing eligibility', () => {
           request,
         ),
       ).toMatchObject({ outcome: 'DENIED', reason: 'PROTECTED_MATERIAL' });
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
   it('never uses the company ICO applicability marker as permission for personal processing', () => {
     const outcome = evaluatePrivacyEligibility({
@@ -370,7 +371,10 @@ describe('current exact source processing eligibility', () => {
     }
   });
   it.effect('evaluates explicit current owner facts without fabricating consent', () =>
-    run().pipe(Effect.map((result) => expect(result.outcome).toBe('ALLOWED'))),
+    run().pipe(
+      Effect.map((result) => expect(result.outcome).toBe('ALLOWED')),
+      Effect.provide(NodeCrypto.layer),
+    ),
   );
   it.effect('accepts an exact native owner context without inventing an external issuer', () => {
     const request: SourceProcessingEligibilityRequest = {
@@ -381,6 +385,7 @@ describe('current exact source processing eligibility', () => {
     const context = { ...fixture.context, request, resourceRefs: ['fixture:party'] };
     return run({ ...services(), contexts: [context] }, request).pipe(
       Effect.map((result) => expect(result.outcome).toBe('ALLOWED')),
+      Effect.provide(NodeCrypto.layer),
     );
   });
   it.effect('denies absent subjects, mismatched targets and ambiguous current contexts', () =>
@@ -394,10 +399,13 @@ describe('current exact source processing eligibility', () => {
         (yield* run(services(), { ...fixture.request, target: { kind: 'PARTY', resourceId: 'unbound:party' } }))
           .outcome,
       ).toBe('DENIED');
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
   it.effect('revokes immediately when the current configuration removes the binding', () =>
-    run({ ...services(), contexts: [] }).pipe(Effect.map((result) => expect(result.outcome).toBe('DENIED'))),
+    run({ ...services(), contexts: [] }).pipe(
+      Effect.map((result) => expect(result.outcome).toBe('DENIED')),
+      Effect.provide(NodeCrypto.layer),
+    ),
   );
   it.effect('denies changed occurrences and foreign issuers before resolving subject details', () =>
     Effect.gen(function* test() {
@@ -417,7 +425,7 @@ describe('current exact source processing eligibility', () => {
         );
         expect(result.outcome).toBe('DENIED');
       }
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
   it.effect('denies expired context, changed current policy and superseding unresolved decisions', () =>
     Effect.gen(function* test() {
@@ -443,7 +451,7 @@ describe('current exact source processing eligibility', () => {
         },
       });
       expect(newer.outcome).toBe('DENIED');
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
   it.effect('denies active restriction and missing legal basis under an otherwise current source binding', () =>
     Effect.gen(function* test() {
@@ -461,7 +469,7 @@ describe('current exact source processing eligibility', () => {
       ]) {
         expect((yield* run(services(inputs))).outcome).toBe('DENIED');
       }
-    }),
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
   it.effect('blocks erased protected material on source replay', () => {
     const protection = Schema.decodeUnknownSync(AntiResurrectionProtectionSchema)({
@@ -513,6 +521,7 @@ describe('current exact source processing eligibility', () => {
         }
         return results;
       }),
+      Effect.provide(NodeCrypto.layer),
     );
   });
 });

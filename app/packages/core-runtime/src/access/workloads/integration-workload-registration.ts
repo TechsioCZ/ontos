@@ -55,7 +55,10 @@ export interface WorkloadPublishingManifest {
   readonly publicSurface: {
     readonly actions: readonly { readonly accessWorkload?: { readonly workloads: readonly string[] } | undefined }[];
     readonly operationContracts?:
-      | readonly { readonly workloadCarrier?: { readonly workloads: readonly string[] } | undefined }[]
+      | readonly {
+          readonly integrationWorkloads?: readonly string[] | undefined;
+          readonly workloadCarrier?: { readonly workloads: readonly string[] } | undefined;
+        }[]
       | undefined;
   };
   readonly systemWorkloads?: readonly string[] | undefined;
@@ -64,22 +67,33 @@ export interface WorkloadPublishingManifest {
 export const bindableWorkloadOwner = (
   contracts: readonly { readonly manifest: WorkloadPublishingManifest }[],
   workloadKey: string,
-): string | undefined =>
-  contracts.find(({ manifest }) => {
+): string | undefined => {
+  // A sibling module in the same workload namespace cannot offer another module's reserved key.
+  if (
+    contracts.some(
+      ({ manifest }) =>
+        manifest.systemWorkloads?.includes(workloadKey) === true ||
+        manifest.internalWorkloads?.includes(workloadKey) === true,
+    )
+  ) {
+    return undefined;
+  }
+  return contracts.find(({ manifest }) => {
     if (!workloadKeyBelongsToModule(workloadKey, manifest.module.id)) {
       return false;
     }
-    const isKey = (declared: string) => declared === workloadKey;
-    if ((manifest.systemWorkloads ?? []).some(isKey) || (manifest.internalWorkloads ?? []).some(isKey)) {
-      return false;
-    }
     return (
-      manifest.publicSurface.actions.some((action) => (action.accessWorkload?.workloads ?? []).some(isKey)) ||
-      (manifest.publicSurface.operationContracts ?? []).some((operation) =>
-        (operation.workloadCarrier?.workloads ?? []).some(isKey),
+      manifest.publicSurface.actions.some(
+        (action) => action.accessWorkload?.workloads.includes(workloadKey) === true,
+      ) ||
+      (manifest.publicSurface.operationContracts ?? []).some(
+        (operation) =>
+          operation.integrationWorkloads?.includes(workloadKey) === true ||
+          operation.workloadCarrier?.workloads.includes(workloadKey) === true,
       )
     );
   })?.manifest.module.id;
+};
 
 /** The target must be an active integration Principal of the Tenant that the platform did not make. */
 export const requireTenantIntegration = Effect.fn('IntegrationWorkloadRegistration.requireTenantIntegration')(

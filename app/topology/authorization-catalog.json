@@ -11,6 +11,7 @@
     "commerce.catalog.symmy-variant-localized-facts-recovery",
     "commerce.catalog.symmy-variant-sku",
     "commerce.catalog.symmy-variant-sku-recovery",
+    "commerce.customer-context.customer-export",
     "commerce.customer-context.organization-ico-facts.read",
     "commerce.customer-context.portal-auth-communication-relay",
     "commerce.customer-context.source-read",
@@ -34,8 +35,10 @@
     "demo.merchandise.symmy-order-export",
     "demo.storefront-client",
     "integration.symmy-admit",
+    "integration.symmy-customer-export",
     "integration.symmy-poll",
     "integration.symmy.source-organization-facts.read",
+    "party.registry.customer-export",
     "party.registry.source-read",
     "party.registry.source-write",
     "payment.provider-notification-ingress",
@@ -8056,6 +8059,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.customer-profile-export-page.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "customer-profile-export-page",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.customer-profile-export-page",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.customer-profile-ico-migration.read",
             "kind": "read",
             "modes": [
@@ -8385,6 +8414,15 @@
             "moduleKey": "commerce.customer-context",
             "role": "api",
             "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "party-registry"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.customer-context.customer-export"
+            ]
           }
         },
         {
@@ -21366,6 +21404,41 @@
         },
         {
           "accessDeclaration": {
+            "key": "party.registry.customer-profile-export.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "customer-profile-export",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.api.customer-profile-export",
+            "moduleKey": "party.registry",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-customer-context"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "party.registry.customer-export"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "party.registry.customer.list",
             "kind": "read",
             "modes": [
@@ -22164,7 +22237,8 @@
           "actor": {
             "callers": [
               "commerce-customer-context",
-              "privacy"
+              "privacy",
+              "symmy-integration"
             ],
             "subject": "rights",
             "subjectWorkloads": [

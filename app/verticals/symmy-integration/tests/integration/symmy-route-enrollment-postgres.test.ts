@@ -19,17 +19,27 @@ import {
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
-import { grantSymmyExecutorWorkloads } from '../../src/ops/symmy-executor-workloads.ts';
+import { sql } from 'drizzle-orm';
+
+import { grantSymmyExecutorWorkloads, lockSymmyExecutorWorkloads } from '../../src/ops/symmy-executor-workloads.ts';
+import { prepareSymmyVariantGtinFeature } from '../../src/ops/symmy-variant-gtin-feature.ts';
+import { variantGtinContractsFixture, variantGtinRouteFixture } from '../support/variant-gtin-route.fixture.ts';
 import { SYMMY_JOB_KEY } from '../../src/ops/symmy-route-bindings.ts';
 import type { SymmyRequiredBinding } from '../../src/ops/symmy-route-bindings.ts';
 import { SymmyRouteEnrollmentRefused } from '../../src/ops/symmy-route-enrollment-refused.ts';
 import { SymmyRouteEnrollmentUnavailable } from '../../src/ops/symmy-route-enrollment-unavailable.ts';
-import { applySymmyRouteEnrollment, deactivateSymmyRoute } from '../../src/ops/symmy-route-enrollment-store.ts';
+import {
+  applySymmyRouteEnrollment,
+  deactivateSymmyRoute,
+  enableSymmyVariantGtinFeature,
+} from '../../src/ops/symmy-route-enrollment-store.ts';
 import type {
   SymmyExecutorWorkloadGrantor,
   SymmyRouteEnrollmentAttribution,
 } from '../../src/ops/symmy-route-enrollment-store.ts';
 import { symmyIntegrationRelations } from '../../src/db/schema.ts';
+import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
+import { confirmGtinOperation } from '../../src/persistence/symmy-product-plan.ts';
 import {
   SymmyRouteEnrollmentRequestSchema,
   SymmyRouteReferenceSchema,
@@ -118,6 +128,12 @@ const executorGrantor =
   ): SymmyExecutorWorkloadGrantor =>
   (needed) =>
     enabled ? grantSymmyExecutorWorkloads(executor, { ...needed, attribution: stated, scope }) : Effect.succeed([]);
+const recordingFeatureGrantor =
+  (calls: (readonly SymmyRequiredBinding[])[], grantor: SymmyExecutorWorkloadGrantor): SymmyExecutorWorkloadGrantor =>
+  (needed) =>
+    Effect.sync(() => {
+      calls.push([...needed.bindings]);
+    }).pipe(Effect.andThen(grantor(needed)));
 const replaceAt = (expectedChangeToken: number) => ({ expectedChangeToken, kind: 'replace' }) as const;
 const deactivateAt = (expectedChangeToken: number): SymmyRouteChange => ({ expectedChangeToken, kind: 'deactivate' });
 /** The change token a receipt reports, which a receipt of a stored route always carries. */
@@ -227,13 +243,18 @@ const makeFixture = Effect.fn('SymmyRouteEnrollmentPostgres.fixture')(function* 
   };
   // The append-only enrollment records of this Tenant stay; nothing references them.
   yield* Effect.addFinalizer(() =>
-    Effect.all([
-      admin`delete from symmy_integration.job_retention_tombstones where tenant_id=${tenantId}`,
-      admin`delete from symmy_integration.job_effects where tenant_id=${tenantId}`,
-      admin`delete from symmy_integration.import_jobs where tenant_id=${tenantId}`,
-      admin`delete from symmy_integration.sync_admissions where tenant_id=${tenantId}`,
-      admin`delete from symmy_integration.job_routes where tenant_id=${tenantId}`,
-    ]).pipe(Effect.orDie),
+    Effect.all(
+      [
+        admin`delete from symmy_integration.job_retention_tombstones where tenant_id=${tenantId}`,
+        admin`delete from symmy_integration.job_effects where tenant_id=${tenantId}`,
+        admin`delete from symmy_integration.import_jobs where tenant_id=${tenantId}`,
+        admin`delete from symmy_integration.sync_admissions where tenant_id=${tenantId}`,
+        admin`delete from symmy_integration.route_retention_policies where tenant_id=${tenantId}`,
+        admin`delete from symmy_integration.route_price_read_sources where tenant_id=${tenantId}`,
+        admin`delete from symmy_integration.job_routes where tenant_id=${tenantId}`,
+      ],
+      { concurrency: 1 },
+    ).pipe(Effect.orDie),
   );
   const request = (
     routeKey: Extract<SymmyEnrollmentRouteKey, 'adminProducts' | 'productsBatch'>,
@@ -348,12 +369,59 @@ const makeFixture = Effect.fn('SymmyRouteEnrollmentPostgres.fixture')(function* 
         });
       }).pipe(Effect.provide(NodeCrypto.layer)),
     );
+  const featureGrantCalls: (readonly SymmyRequiredBinding[])[] = [];
+  const runFeature = (input: {
+    readonly expectedChangeToken: number;
+    readonly nextRouteRevision?: string;
+    readonly reference: SymmyRouteReference;
+  }) =>
+    runtimeDatabase.transaction((transaction) =>
+      Effect.gen(function* runNativeFeature() {
+        const featureScope: OperationalScope = { ...administrator, legalEntityId: input.reference.legalEntityId };
+        const executor = yield* installOperationalScope(transaction, featureScope, identityEnrollment);
+        yield* lockSymmyExecutorWorkloads(executor, tenantId);
+        return yield* enableSymmyVariantGtinFeature(executor, {
+          attribution,
+          contracts: variantGtinContractsFixture(),
+          expectedChangeToken: input.expectedChangeToken,
+          grantExecutorWorkloads: recordingFeatureGrantor(
+            featureGrantCalls,
+            executorGrantor(true, executor, featureScope, attribution),
+          ),
+          nextRouteRevision: input.nextRouteRevision ?? 'v6',
+          reference: input.reference,
+        });
+      }).pipe(Effect.provide(NodeCrypto.layer)),
+    );
+  const holdAdmission = (input: {
+    readonly held: Deferred.Deferred<{ readonly allowed: boolean; readonly pid: number }>;
+    readonly release: Deferred.Deferred<boolean>;
+    readonly routeId: SymmyRouteReference['routeId'];
+    readonly snapshot: unknown;
+  }) =>
+    runtimeDatabase.transaction((transaction) =>
+      Effect.gen(function* holdNativeAdmissionSnapshot() {
+        const executor = yield* installOperationalScope(transaction, administrator, identityEnrollment);
+        const rows = yield* executor.select({ allowed: sql<boolean>`allowed`, pid: sql<number>`pg_backend_pid()::int` })
+          .from(sql`symmy_integration.lock_symmy_enrollment_snapshot(${tenantId}::uuid,
+            ${input.routeId}::uuid,
+            ${JSON.stringify(input.snapshot)}::jsonb) as snapshot`);
+        const [locked] = yield* Schema.decodeUnknownEffect(
+          Schema.Tuple([Schema.Struct({ allowed: Schema.Boolean, pid: Schema.Int })]),
+        )(rows);
+        yield* Deferred.succeed(input.held, locked);
+        yield* Deferred.await(input.release);
+        return locked.allowed;
+      }),
+    );
   return {
     admin,
     bind,
     bindingOf,
     connections,
     disabledBindingIntegrationId,
+    featureGrantCalls,
+    holdAdmission,
     integrationId,
     legalEntityId,
     otherIntegrationId,
@@ -363,9 +431,160 @@ const makeFixture = Effect.fn('SymmyRouteEnrollmentPostgres.fixture')(function* 
     revokeBinding,
     revokeRegistration,
     run,
+    runFeature,
     systemId,
     tenantId,
     unregisteredIntegrationId,
+  };
+});
+
+const NativeFeatureFactsSchema = Schema.Struct({
+  auditRecords: Schema.Array(Schema.Unknown),
+  audits: Schema.Int,
+  bindings: Schema.Array(
+    Schema.StructWithRest(
+      Schema.Struct({ binding_id: Schema.String, principal_id: Schema.String, workload_key: Schema.String }),
+      [Schema.Record(Schema.String, Schema.Json)],
+    ),
+  ),
+  gate: Schema.Struct({ epoch: Schema.String, revision: Schema.String }),
+  grants: Schema.Array(Schema.Unknown),
+  peers: Schema.Array(Schema.Unknown),
+  priceReads: Schema.Array(Schema.Unknown),
+  registrations: Schema.Array(
+    Schema.StructWithRest(
+      Schema.Struct({
+        company_binding_id: Schema.String,
+        legal_entity_id: Schema.String,
+        status: Schema.String,
+        tenant_id: Schema.String,
+        workload_binding_id: Schema.String,
+      }),
+      [Schema.Record(Schema.String, Schema.Json)],
+    ),
+  ),
+  retention: Schema.Array(Schema.Unknown),
+  route: Schema.StructWithRest(
+    Schema.Struct({
+      change_token: Schema.Int,
+      fixture_ids: Schema.Array(Schema.String),
+      fixture_plan: Schema.Json,
+      route_revision: Schema.String,
+    }),
+    [Schema.Record(Schema.String, Schema.Json)],
+  ),
+});
+
+/** Seed only synthetic preexisting route facts; the feature itself always runs through the scoped runtime writer. */
+const makeFeatureFixture = Effect.fn('SymmyVariantGtinPostgres.fixture')(function* makeFeatureFixture(
+  options: { readonly compatiblePeer?: boolean } = {},
+) {
+  const fixture = yield* makeFixture();
+  const { admin, integrationId, legalEntityId, systemId, tenantId } = fixture;
+  const routeId = crypto.randomUUID();
+  const row = variantGtinRouteFixture({ legalEntityId, principalId: integrationId, routeId, tenantId });
+  const reference = Schema.decodeUnknownSync(SymmyRouteReferenceSchema)({
+    legalEntityId,
+    principalId: integrationId,
+    routeId,
+    routeKey: 'productsBatch',
+    tenantId,
+  });
+  const prepared = yield* prepareSymmyVariantGtinFeature({
+    contracts: variantGtinContractsFixture(),
+    current: row,
+    expectedChangeToken: row.changeToken,
+    nextRouteRevision: 'v6',
+    reference,
+  });
+  for (const moduleKey of prepared.afterPlan.moduleKeys) {
+    yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
+    values(${tenantId},${moduleKey},'active') on conflict(tenant_id,module_key) do nothing`;
+  }
+  const prerequisites = [
+    ...prepared.beforePlan.bindings,
+    ...prepared.afterPlan.bindings.filter((binding) => binding.identity === 'integration'),
+  ];
+  for (const binding of prerequisites) {
+    const principalId = binding.identity === 'integration' ? integrationId : systemId;
+    for (const workloadKey of binding.workloads) {
+      const found = yield* admin`select binding_id from core.access_workload_bindings where tenant_id=${tenantId}
+        and principal_id=${principalId} and workload_key=${workloadKey} and status='active'`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ binding_id: Schema.String })))),
+      );
+      const bindingId = found[0]?.binding_id ?? (yield* fixture.bind(principalId, workloadKey));
+      if (binding.companyScoped) {
+        const registered = yield* admin`select company_binding_id from core.access_workload_company_bindings
+          where tenant_id=${tenantId} and workload_binding_id=${bindingId} and status='active'`;
+        if (registered.length === 0) {
+          yield* fixture.register(bindingId, legalEntityId);
+        }
+      }
+    }
+  }
+  const [{ change_token: token }] =
+    yield* admin`insert into symmy_integration.job_routes(active,fixture_ids,fixture_plan,legal_entity_id,lifecycle_policy,mapping_version,principal_id,route_id,route_key,route_revision,tenant_id)
+    values(true,ARRAY['CUSTOM_APPROVED_FIXTURE','INTERNAL_C14'],${JSON.stringify(row.fixturePlan)}::jsonb,${legalEntityId},${JSON.stringify(row.lifecyclePolicy)}::jsonb,
+      ${row.mappingVersion},${integrationId},${routeId},'productsBatch','v5',${tenantId}) returning change_token`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(TokenSchema)),
+    );
+  if (options.compatiblePeer === true) {
+    const peerRouteId = crypto.randomUUID();
+    const peerRequest = fixture.request('adminProducts', { routeId: peerRouteId });
+    const peerConfiguration = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+      ...peerRequest.configuration,
+      items: peerRequest.configuration.items.map((item) => ({
+        ...item,
+        source: { ...item.source, issuerId: 'fixture-issuer', sourceNamespace: 'fixture-namespace' },
+      })),
+      sourceMappingVersion: row.fixturePlan?.sourceMappingVersion,
+      sourceRouteId: row.fixturePlan?.sourceRouteId,
+      sourceRouteRevision: row.fixturePlan?.sourceRouteRevision,
+    });
+    yield* admin`insert into symmy_integration.job_routes(active,fixture_ids,fixture_plan,legal_entity_id,mapping_version,principal_id,route_id,route_key,route_revision,tenant_id)
+      values(true,ARRAY['SYNTHETIC_COMPATIBLE_PEER'],${JSON.stringify(peerConfiguration)}::jsonb,${legalEntityId},
+        ${row.mappingVersion},${integrationId},${peerRouteId},'adminProducts','peer-v1',${tenantId})`;
+  }
+  yield* admin`insert into symmy_integration.route_retention_policies(policy_id,revision,route_id,tenant_id,retention_ms,governance_legal_entity_id,target_legal_entity_id)
+    values('fixture-products','v1',${routeId},${tenantId},86400000,${legalEntityId},${legalEntityId})`;
+  yield* admin`insert into symmy_integration.route_price_read_sources(owner_module_id,route_id,source_system_ref,tenant_id)
+    values('commerce.pricing',${routeId},'fixture:preserved-price-read-source',${tenantId})`;
+  yield* admin`insert into symmy_integration.route_enrollment_records(change,change_token,legal_entity_id,reason,route_id,route_key,route_revision,stated_operator_ref,tenant_id)
+    values('enroll',${token},${legalEntityId},'Synthetic reviewed current route',${routeId},'productsBatch','v5','fixture:operator',${tenantId})`;
+  const facts = admin`select jsonb_build_object(
+    'route',(select to_jsonb(r) from symmy_integration.job_routes r where r.tenant_id=${tenantId} and r.route_id=${routeId}),
+    'retention',(select coalesce(jsonb_agg(to_jsonb(p) order by p.policy_id,p.revision),'[]'::jsonb) from symmy_integration.route_retention_policies p where p.tenant_id=${tenantId}),
+    'priceReads',(select coalesce(jsonb_agg(to_jsonb(p) order by p.route_id),'[]'::jsonb) from symmy_integration.route_price_read_sources p where p.tenant_id=${tenantId}),
+    'peers',(select coalesce(jsonb_agg(to_jsonb(r) order by r.route_id),'[]'::jsonb) from symmy_integration.job_routes r where r.tenant_id=${tenantId} and r.route_id<>${routeId}),
+    'bindings',(select coalesce(jsonb_agg(to_jsonb(b) order by b.binding_id),'[]'::jsonb) from core.access_workload_bindings b where b.tenant_id=${tenantId}),
+    'registrations',(select coalesce(jsonb_agg(to_jsonb(c) order by c.company_binding_id),'[]'::jsonb) from core.access_workload_company_bindings c where c.tenant_id=${tenantId}),
+    'grants',(select coalesce(jsonb_agg(to_jsonb(g) order by g.granted_row_id),'[]'::jsonb) from symmy_integration.executor_workload_grants g where g.tenant_id=${tenantId}),
+    'audits',(select count(*) from symmy_integration.route_enrollment_records a where a.tenant_id=${tenantId}),
+    'auditRecords',(select coalesce(jsonb_agg(to_jsonb(a) order by a.change_token),'[]'::jsonb) from symmy_integration.route_enrollment_records a where a.tenant_id=${tenantId}),
+    'gate',(select jsonb_build_object('epoch',g.epoch::text,'revision',g.revision) from core.source_execution_gates g where g.tenant_id=${tenantId} and g.gate_id=${routeId})
+  ) as facts`.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ facts: NativeFeatureFactsSchema })]))),
+    Effect.map(([result]) => result.facts),
+  );
+  const pendingJob = Effect.gen(function* pendingSyntheticAdmission() {
+    const jobId = crypto.randomUUID();
+    const effectId = crypto.randomUUID();
+    const itemId = crypto.randomUUID();
+    yield* admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,principal_id,legal_entity_id,fixture_id,idempotency_digest,intent_digest,phase,mapping_version,route_revision,execution_plan)
+      values(${jobId},${tenantId},${routeId},'productsBatch',${integrationId},${legalEntityId},'INTERNAL_C14',${digest('c')},${digest('d')},'admitted','map-v1','v5','{"items":[]}'::jsonb)`;
+    yield* admin`insert into symmy_integration.job_effects(effect_id,tenant_id,job_id,item_id,effect_key,effect,state,version)
+      values(${effectId},${tenantId},${jobId},${itemId},'product-create',${JSON.stringify({ effectKey: 'product-create', itemId, ref: { effectId } })}::jsonb,'planned',0)`;
+  });
+  return {
+    ...fixture,
+    applyFeature: (expectedChangeToken = token) => fixture.runFeature({ expectedChangeToken, reference }),
+    configuration: prepared.beforeConfiguration,
+    current: { ...row, changeToken: token },
+    facts,
+    pendingJob,
+    reference,
+    routeId,
+    token,
   };
 });
 
@@ -559,7 +778,7 @@ it.effect(
       ]);
 
       // The records are append-only and untruncatable even for the administrative role, the login is stamped by the
-      // database, and the runtime role neither reads them nor writes one outside a Tenant scope.
+      // database. The runtime reads only seven enrollment-proof columns in its Tenant and cannot write unscoped.
       expect(
         yield* refusedWith(
           admin`update symmy_integration.route_enrollment_records set reason='rewritten' where tenant_id=${tenantId}`,
@@ -576,9 +795,31 @@ it.effect(
         'replace',
         'deactivate',
       ]);
+      const proofRows = yield* runtime.withTransaction(
+        Effect.gen(function* ownTenantMetadata() {
+          yield* runtime`select set_config('ontos.tenant_id',${tenantId},true)`;
+          return yield* runtime`select change,change_token,legal_entity_id,route_id,route_key,route_revision,tenant_id
+          from symmy_integration.route_enrollment_records where tenant_id=${tenantId} and route_id=${routeId}`;
+        }),
+      );
+      expect(proofRows).toHaveLength(5);
+      const hidden = yield* runtime.withTransaction(
+        Effect.gen(function* otherTenantCannotRead() {
+          yield* runtime`select set_config('ontos.tenant_id',${crypto.randomUUID()},true)`;
+          return yield* runtime`select change_token from symmy_integration.route_enrollment_records where tenant_id=${tenantId} and route_id=${routeId}`;
+        }),
+      );
+      expect(hidden).toEqual([]);
       expect(yield* refusedWith(runtime`select record_id from symmy_integration.route_enrollment_records`)).toBe(
         '42501',
       );
+      expect(yield* refusedWith(runtime`select reason from symmy_integration.route_enrollment_records`)).toBe('42501');
+      expect(
+        yield* refusedWith(runtime`select stated_operator_ref from symmy_integration.route_enrollment_records`),
+      ).toBe('42501');
+      expect(
+        yield* refusedWith(runtime`select database_session_user from symmy_integration.route_enrollment_records`),
+      ).toBe('42501');
       expect(
         yield* refusedWith(
           runtime`insert into symmy_integration.route_enrollment_records(change,change_token,stated_operator_ref,reason,route_id,route_key,route_revision,tenant_id)
@@ -933,6 +1174,324 @@ it.live(
         required: bindings,
       });
       expect(results.map(outcomeOf)).toEqual(['route_id_conflict', 'route_id_conflict']);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000,
+);
+
+it.effect(
+  'appends GTIN with independent receiver SYSTEM actors and no delegated integration alias, preserves rows and makes no-op passive',
+  () =>
+    Effect.gen(function* appendOnlyNativeFeature() {
+      const fixture = yield* makeFeatureFixture({ compatiblePeer: true });
+      const receiverId = crypto.randomUUID();
+      yield* fixture.admin`insert into core.principals(principal_id,tenant_id,kind,status,display_name)
+        values(${receiverId},${fixture.tenantId},'system','active','Independent Catalog receiver')`;
+      yield* fixture.admin`update core.access_workload_bindings set principal_id=${receiverId}
+        where tenant_id=${fixture.tenantId} and principal_id=${fixture.systemId}
+          and workload_key='commerce.catalog.symmy-product-read' and status='active'`;
+      yield* fixture.revokeBinding(yield* fixture.bindingOf(fixture.integrationId, importWorkload));
+      const before = yield* fixture.facts;
+      const receipt = yield* fixture.applyFeature();
+      const after = yield* fixture.facts;
+      expect(receipt.outcome).toBe('replaced');
+      expect(after.route.change_token).not.toBe(before.route.change_token);
+      expect(after.route.route_revision).toBe('v6');
+      expect(after.gate.epoch).not.toBe(before.gate.epoch);
+      expect(after.gate.revision).toBe('v6');
+      expect(after.audits).toBe(before.audits + 1);
+      const storedPlan: unknown = after.route.fixture_plan;
+      if (!Schema.is(SymmyFixtureExecutionPlanSchema)(storedPlan)) {
+        return yield* Effect.die('The runtime did not store a native execution plan');
+      }
+      const gtins = storedPlan.items.flatMap((item) =>
+        item.effects.flatMap((effect) =>
+          effect.operation.entrypointKey === confirmGtinOperation.entrypointKey ? [{ effect, item }] : [],
+        ),
+      );
+      expect(gtins).toHaveLength(1);
+      expect(gtins[0]?.effect.operation).toEqual(confirmGtinOperation);
+      expect(gtins[0]?.item.source.entityKind).toBe('VARIANT');
+      expect(gtins[0]?.effect.intent).toBeUndefined();
+      expect(gtins[0]?.item.effects.at(-1)).toEqual({
+        effectKey: gtins[0]?.effect.effectKey,
+        operation: confirmGtinOperation,
+      });
+      const inversePlan = {
+        ...storedPlan,
+        items: storedPlan.items.map((item) => ({
+          ...item,
+          effects: item.effects.filter(
+            (effect) => effect.operation.entrypointKey !== confirmGtinOperation.entrypointKey,
+          ),
+        })),
+      };
+      expect(inversePlan).toEqual(before.route.fixture_plan);
+      expect(after.route).toEqual({
+        ...before.route,
+        change_token: receipt.changeToken,
+        fixture_plan: storedPlan,
+        route_revision: 'v6',
+      });
+      expect(after.auditRecords.slice(before.auditRecords.length)).toMatchObject([
+        {
+          change: 'replace',
+          change_token: receipt.changeToken,
+          legal_entity_id: fixture.legalEntityId,
+          previous_change_token: fixture.token,
+          previous_revision: 'v5',
+          reason: attribution.reason,
+          route_id: fixture.routeId,
+          route_key: 'productsBatch',
+          route_revision: 'v6',
+          stated_operator_ref: attribution.operatorRef,
+          tenant_id: fixture.tenantId,
+        },
+      ]);
+      expect(after.retention).toEqual(before.retention);
+      expect(before.priceReads).toHaveLength(1);
+      expect(after.priceReads).toEqual(before.priceReads);
+      expect(before.peers).toHaveLength(1);
+      expect(after.peers).toEqual(before.peers);
+      const oldIds = new Set(before.bindings.map((binding) => binding.binding_id));
+      const added = after.bindings.filter((binding) => !oldIds.has(binding.binding_id));
+      expect(
+        EffectArray.sort(
+          added.map((binding) => binding.workload_key),
+          Order.String,
+        ),
+      ).toEqual(
+        EffectArray.sort(
+          [
+            'commerce.catalog.symmy-variant-gtin',
+            'commerce.catalog.symmy-variant-gtin-read',
+            'commerce.catalog.symmy-variant-gtin-recovery',
+          ],
+          Order.String,
+        ),
+      );
+      expect(added.every((binding) => binding.principal_id === fixture.systemId)).toBe(true);
+      const oldRegistrationIds = new Set(before.registrations.map((registration) => registration.company_binding_id));
+      const addedRegistrations = after.registrations.filter(
+        (registration) => !oldRegistrationIds.has(registration.company_binding_id),
+      );
+      const readBinding = Option.getOrThrow(
+        Option.fromUndefinedOr(
+          added.find((binding) => binding.workload_key === 'commerce.catalog.symmy-variant-gtin-read'),
+        ),
+      );
+      expect(addedRegistrations).toHaveLength(1);
+      expect(addedRegistrations[0]).toMatchObject({
+        legal_entity_id: fixture.legalEntityId,
+        status: 'active',
+        tenant_id: fixture.tenantId,
+        workload_binding_id: readBinding.binding_id,
+      });
+      expect(after.grants).toHaveLength(before.grants.length + 4);
+      const noop = yield* fixture.applyFeature(receipt.changeToken);
+      expect(noop.outcome).toBe('unchanged');
+      expect(noop.executorWorkloads).toEqual([]);
+      expect(yield* fixture.facts).toEqual(after);
+      expect((yield* refusals(fixture.applyFeature())).map((refusal) => refusal.code)).toEqual([
+        'change_token_not_current',
+      ]);
+      expect(fixture.featureGrantCalls).toHaveLength(1);
+      const release = yield* Deferred.make<boolean>();
+      yield* Deferred.succeed(release, true);
+      const held = yield* Deferred.make<{ readonly allowed: boolean; readonly pid: number }>();
+      expect(
+        yield* fixture.holdAdmission({ held, release, routeId: fixture.reference.routeId, snapshot: fixture.current }),
+      ).toBe(false);
+      // A no-op with missing authority refuses; it must never repair the missing current GTIN binding.
+      const write = Option.getOrThrow(
+        Option.fromUndefinedOr(added.find((binding) => binding.workload_key === 'commerce.catalog.symmy-variant-gtin')),
+      );
+      yield* fixture.revokeBinding(write.binding_id);
+      const beforeBadNoop = yield* fixture.facts;
+      expect((yield* refusals(fixture.applyFeature(receipt.changeToken))).map((refusal) => refusal.code)).toContain(
+        'executor_binding_missing',
+      );
+      expect(yield* fixture.facts).toEqual(beforeBadNoop);
+      expect(fixture.featureGrantCalls).toHaveLength(1);
+      return yield* Effect.void;
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000,
+);
+
+it.effect(
+  'refuses missing receiver/demo/source-admission authority, retention, sibling/stock drift, outstanding work and unknown audited operations without writes',
+  () =>
+    Effect.gen(function* refusedFeaturesWriteNothing() {
+      for (const scenario of [
+        'old-binding',
+        'demo-binding',
+        'source-admission-binding',
+        'retention',
+        'sibling',
+        'stock',
+        'outstanding',
+        'audited-unknown',
+      ] as const) {
+        const fixture = yield* makeFeatureFixture();
+        const { admin, routeId, tenantId } = fixture;
+        let expectedChangeToken = fixture.token;
+        if (scenario === 'old-binding') {
+          yield* fixture.revokeBinding(yield* fixture.bindingOf(fixture.systemId, importWorkload));
+        }
+        if (scenario === 'demo-binding' || scenario === 'source-admission-binding') {
+          const workload = scenario === 'demo-binding' ? 'demo.merchandise.symmy-catalog-import' : admitWorkload;
+          const [binding] =
+            yield* admin`select binding_id from core.access_workload_bindings where tenant_id=${tenantId}
+          and principal_id=${fixture.integrationId} and workload_key=${workload} and status='active'`.pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ binding_id: Schema.String })]))),
+            );
+          yield* fixture.revokeBinding(binding.binding_id);
+        }
+        if (scenario === 'retention') {
+          yield* admin`delete from symmy_integration.route_retention_policies where tenant_id=${tenantId} and route_id=${routeId}`;
+        }
+        if (scenario === 'outstanding') {
+          yield* fixture.pendingJob;
+        }
+        if (scenario === 'sibling' || scenario === 'stock') {
+          const [sourceItem] = fixture.configuration.items;
+          const { source } = sourceItem;
+          const inventorySource = Option.getOrThrow(Option.fromUndefinedOr(fixture.configuration.inventorySource));
+          const peerId = crypto.randomUUID();
+          const peer =
+            scenario === 'sibling'
+              ? {
+                  items: [
+                    {
+                      effects: [
+                        {
+                          effectKey: 'read',
+                          operation: {
+                            entrypointKey: 'commerce.catalog.api.catalog-source-product-page',
+                            moduleId: 'commerce.catalog',
+                            schemaVersion: '1',
+                          },
+                        },
+                      ],
+                      itemKey: 'peer-product',
+                      source: { ...source, issuerId: 'different-source' },
+                    },
+                  ],
+                  sourceRouteId: fixture.configuration.sourceRouteId,
+                  sourceRouteRevision: 'v1',
+                }
+              : {
+                  inventoryBackendId: peerId,
+                  inventorySource: { ...inventorySource, issuer: { ...inventorySource.issuer, backendId: peerId } },
+                  items: [
+                    {
+                      effects: [
+                        {
+                          effectKey: 'stock',
+                          operation: {
+                            entrypointKey: 'commerce.inventory.import-source-assertion',
+                            moduleId: 'commerce.inventory',
+                            schemaVersion: '1',
+                          },
+                        },
+                      ],
+                      itemKey: 'peer-stock',
+                      source: { ...source, entityKind: 'STOCK' },
+                    },
+                  ],
+                };
+          const routeKey = scenario === 'sibling' ? 'adminProducts' : 'inventoryStockBatch';
+          yield* admin`insert into symmy_integration.job_routes(active,fixture_ids,fixture_plan,legal_entity_id,mapping_version,principal_id,route_id,route_key,route_revision,tenant_id)
+          values(true,ARRAY['INTERNAL_C14'],${JSON.stringify(peer)}::jsonb,${fixture.legalEntityId},'map-v1',${fixture.integrationId},${peerId},${routeKey},'v1',${tenantId})`;
+        }
+        if (scenario === 'audited-unknown') {
+          const tampered = {
+            ...fixture.configuration,
+            items: fixture.configuration.items.map((item) => ({
+              ...item,
+              effects: item.effects.map((effect) =>
+                effect.operation.entrypointKey === 'demo.merchandise.import-source-catalog'
+                  ? {
+                      ...effect,
+                      operation: { ...effect.operation, entrypointKey: 'demo.merchandise.unapproved-import' },
+                    }
+                  : effect,
+              ),
+            })),
+          };
+          const [{ change_token }] =
+            yield* admin`update symmy_integration.job_routes set fixture_plan=${JSON.stringify(tampered)}::jsonb where tenant_id=${tenantId} and route_id=${routeId} returning change_token`.pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(TokenSchema)),
+            );
+          expectedChangeToken = change_token;
+          yield* admin`insert into symmy_integration.route_enrollment_records(change,change_token,legal_entity_id,previous_change_token,previous_revision,reason,route_id,route_key,route_revision,stated_operator_ref,tenant_id)
+          values('replace',${change_token},${fixture.legalEntityId},${fixture.token},'v5','Synthetic tampered audited route',${routeId},'productsBatch','v5','fixture:operator',${tenantId})`;
+        }
+        const before = yield* fixture.facts;
+        const refused = yield* refusals(fixture.applyFeature(expectedChangeToken));
+        expect(refused.length).toBeGreaterThan(0);
+        expect(yield* fixture.facts).toEqual(before);
+        expect(fixture.featureGrantCalls).toHaveLength(0);
+      }
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  60_000,
+);
+
+it.live(
+  'serializes two concurrent native GTIN CAS changes; the second is stale even though the feature now exists',
+  () =>
+    Effect.gen(function* concurrentFeatureCas() {
+      const fixture = yield* makeFeatureFixture();
+      const before = yield* fixture.facts;
+      const results = yield* Effect.all(
+        [fixture.applyFeature().pipe(Effect.result), fixture.applyFeature().pipe(Effect.result)],
+        { concurrency: 'unbounded' },
+      );
+      expect(EffectArray.sort(results.map(outcomeOf), Order.String)).toEqual(['change_token_not_current', 'replaced']);
+      const after = yield* fixture.facts;
+      expect(after.audits).toBe(before.audits + 1);
+      expect(after.bindings).toHaveLength(before.bindings.length + 3);
+      expect(fixture.featureGrantCalls).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(services)),
+  30_000,
+);
+
+it.live(
+  'waits for the actual runtime admission snapshot lock and refuses the newly admitted unsettled work without rotating its epoch',
+  () =>
+    Effect.gen(function* admissionWinsFeatureRace() {
+      const fixture = yield* makeFeatureFixture();
+      const held = yield* Deferred.make<{ readonly allowed: boolean; readonly pid: number }>();
+      const release = yield* Deferred.make<boolean>();
+      const admission = yield* fixture
+        .holdAdmission({ held, release, routeId: fixture.reference.routeId, snapshot: fixture.current })
+        .pipe(Effect.forkScoped);
+      const witness = yield* Deferred.await(held);
+      expect(witness.allowed).toBe(true);
+      // The fixture commits synthetic unsettled work while the admission's real SHARE fence is held.
+      yield* fixture.pendingJob;
+      const before = yield* fixture.facts;
+      const feature = yield* fixture.applyFeature().pipe(Effect.result, Effect.forkScoped);
+      const waiting = fixture.admin`select count(*)::int as waiting from pg_catalog.pg_stat_activity
+      where wait_event_type='Lock' and ${witness.pid}=any(pg_catalog.pg_blocking_pids(pid))`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(WaitingSchema)),
+        Effect.map(([row]) => row.waiting),
+      );
+      let blocked = yield* waiting;
+      for (let poll = 0; poll < 100 && blocked === 0; poll += 1) {
+        yield* Effect.sleep(Duration.millis(50));
+        blocked = yield* waiting;
+      }
+      expect(blocked).toBe(1);
+      yield* Deferred.succeed(release, true);
+      expect(yield* Fiber.join(admission)).toBe(true);
+      const outcome = yield* Fiber.join(feature);
+      expect(
+        Result.isFailure(outcome) && Schema.is(SymmyRouteEnrollmentRefused)(outcome.failure)
+          ? outcome.failure.refusals.map((refusal) => refusal.code)
+          : [],
+      ).toContain('outstanding_work');
+      expect(yield* fixture.facts).toEqual(before);
+      expect(fixture.featureGrantCalls).toHaveLength(0);
     }).pipe(Effect.scoped, Effect.provide(services)),
   30_000,
 );

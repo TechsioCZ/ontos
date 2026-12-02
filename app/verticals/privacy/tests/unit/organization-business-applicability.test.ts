@@ -8,6 +8,7 @@ import {
 } from '@app/party-registry/apis/organization-business-name-export';
 import { CurrentOrganizationCustomerRecordFactsSchema } from '@app/party-registry/apis/organization-record-facts';
 import {
+  NativeOrganizationProfileExportIntentSchema,
   OrganizationBusinessApplicabilityLiveProofSchema,
   OrganizationBusinessApplicabilityContextSchema,
   OrganizationBusinessApplicabilityRequestSchema,
@@ -49,6 +50,51 @@ it.layer(NodeCrypto.layer)('organization business applicability decision logic',
           value: 'SOURCE_ASSERTED_ORGANIZATION',
         });
       }
+    }),
+  );
+
+  suite.effect('native organization-name export is canonical, recipient-bound and cannot classify contact fields', () =>
+    Effect.gen(function* nativeBusinessProjection() {
+      const fixture = yield* makeOrganizationBusinessApplicabilityFixture('NATIVE_EXPORT');
+      const intent = Schema.decodeUnknownSync(NativeOrganizationProfileExportIntentSchema)(fixture.intent);
+      expect(yield* fixture.run()).toMatchObject({
+        allowedFields: ['ORGANIZATION_NAME'],
+        classification: 'CANONICAL_ORGANIZATION',
+        liveProof: { kind: 'COUNTERPARTY_CUSTOMER', organization: fixture.nativeFacts },
+        operation: 'PROFILE_EXPORT',
+        outcome: 'NOT_APPLICABLE',
+      });
+      expect(fixture.business.scope.facts.some((fact) => fact.dimension === 'PRIVACY_SUBJECT')).toBe(false);
+      const recordProof = Schema.decodeUnknownSync(OrganizationBusinessApplicabilityLiveProofSchema)({
+        kind: 'COUNTERPARTY_CUSTOMER',
+        organization: fixture.profileProof.organization,
+      });
+      expect(yield* organizationBusinessFacts(fixture.context, recordProof, fixture.evaluatedAt)).toEqual(
+        fixture.business,
+      );
+      const changedProof = Schema.decodeUnknownSync(OrganizationBusinessApplicabilityLiveProofSchema)({
+        kind: 'COUNTERPARTY_CUSTOMER',
+        organization: { ...fixture.nativeFacts, partyRevision: fixture.nativeFacts.partyRevision + 1 },
+      });
+      expect(yield* organizationBusinessFacts(fixture.context, changedProof, fixture.evaluatedAt)).not.toEqual(
+        fixture.business,
+      );
+      expect(fixture.business.scope.facts).toContainEqual({ dimension: 'RECIPIENT', value: intent.recipientRef });
+      for (const fields of [['EMAIL'], ['PHONE'], ['ORGANIZATION_NAME', 'EMAIL']]) {
+        expect(Schema.is(NativeOrganizationProfileExportIntentSchema)({ ...intent, fields })).toBe(false);
+      }
+      const request = { ...intent, recipientRef: 'another-configured-recipient' };
+      const context = { ...fixture.context, request };
+      expect(
+        (yield* evaluateOrganizationBusinessApplicability(
+          request,
+          fixture.scope,
+          { ...fixture.services, contexts: [context] },
+          fixture.evaluatedAt,
+          undefined,
+          fixture.nativeFacts,
+        )).outcome,
+      ).toBe('DENIED');
     }),
   );
 

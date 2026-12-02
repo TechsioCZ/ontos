@@ -32,7 +32,7 @@ import {
   VariantSummarySchema,
   mainSourceProductsOnlyFor,
 } from '../../shared/domain/merchandise-model.ts';
-import type { Order, OrderStatus, ProductRecord, SearchMatch } from '../../shared/domain/merchandise-model.ts';
+import type { OrderStatus, ProductRecord, SearchMatch } from '../../shared/domain/merchandise-model.ts';
 import {
   catalogHeads,
   categories,
@@ -71,7 +71,6 @@ import {
 } from './storefront-catalog.ts';
 
 const noCategoryTrails: readonly CategoryTrail[] = [];
-const noOrders: readonly Order[] = [];
 
 const STORED_ROWS_REASON = 'Stored rows do not decode';
 const SEARCH_ROWS: StoredDocument = 'products (search row)';
@@ -1503,26 +1502,31 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     orderSearchFilter(view),
   );
   const limit = view.ordersLimit ?? DEFAULT_ORDER_LIMIT;
-  const [counted] = yield* query(
+  // The count's single row survives an empty/out-of-range page. Both relations use the same statement snapshot,
+  // so concurrent order changes cannot pair an old total with a new page under READ COMMITTED.
+  const counted = db
+    .select({ total: sql<number>`count(*)::int`.as('total') })
+    .from(orders)
+    .where(where)
+    .as('order_total');
+  const selected = db
+    .select({ createdAt: orders.createdAt, document: orders.document, id: orders.id, ordinal: orders.ordinal })
+    .from(orders)
+    .where(where)
+    .orderBy(desc(orders.createdAt), desc(orders.ordinal))
+    .limit(limit)
+    .offset(view.ordersOffset ?? 0)
+    .as('order_page');
+  const result = yield* query(
     db
-      .select({ total: sql<number>`count(*)::int` })
-      .from(orders)
-      .where(where),
-  );
-  const total = counted?.total ?? 0;
-  if (limit === 0 || total === 0) {
-    return { orders: noOrders, total };
-  }
-  const rows = yield* query(
-    db
-      .select({ document: orders.document })
-      .from(orders)
-      .where(where)
-      .orderBy(desc(orders.createdAt), desc(orders.ordinal))
-      .limit(limit)
-      .offset(view.ordersOffset ?? 0),
+      .select({ order: { document: selected.document, id: selected.id }, total: counted.total })
+      .from(counted)
+      .leftJoin(selected, sql`true`)
+      .orderBy(desc(selected.createdAt), desc(selected.ordinal)),
     'Orders could not be read',
   );
+  const total = result[0]?.total ?? 0;
+  const rows = result.flatMap(({ order }) => (order === null ? [] : [order]));
   const decoded = yield* Effect.forEach(rows, (row) => decodeOrderDocument(row.document), {
     concurrency: 1,
   }).pipe(Effect.tapError(storedDocumentUndecodable(scope, ORDER_DOCUMENTS)), Effect.mapError(storedRowsFailure));

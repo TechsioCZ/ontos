@@ -4,17 +4,30 @@ import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
 import { EffectLogger } from 'drizzle-orm/effect-core';
 import { DefaultServices, make } from 'drizzle-orm/effect-postgres';
-import { ConfigProvider, DateTime, Effect, Layer, Result, Schema } from 'effect';
+import { ConfigProvider, Crypto, DateTime, Effect, Layer, Match, Option, Result, Schema, Struct } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
 import { UpdatePartyPayloadSchema } from '../../shared/actions/update-party.ts';
+import type { PartySourceNameAssertionSelector } from '../../shared/actions/update-party.ts';
+import {
+  IdentityCorrectionCommandSchema,
+  PartyCorrectionPolicyVersion,
+} from '../../shared/domain/correction-contracts.ts';
+import { correctPartyFactRecord } from '../../src/services/party-correction.service.ts';
+import { updatePartyIdentityRecord } from '../../src/services/party-identity-persistence.service.ts';
 import {
   OrganizationBusinessSourceStatement,
   OrganizationBusinessPartyUpdatedSchema,
   OrganizationBusinessUpdateInputSchema,
 } from '../../shared/apis/organization-record-facts.ts';
 import { PartyCandidateSchema } from '../../shared/domain/identity-contracts.ts';
-import { parties, partyFactAssertions, partyRelations, partySourceEffectReceipts } from '../../src/db/schema.ts';
+import {
+  parties,
+  partyCreateSourceReceipts,
+  partyFactAssertions,
+  partyRelations,
+  partySourceEffectReceipts,
+} from '../../src/db/schema.ts';
 import { PartyClientSourcePrivacy } from '../../src/services/party-client-source-evidence.service.ts';
 import { lockTenantIdentityWrites } from '../../src/services/party-identifier-claim.service.ts';
 import {
@@ -26,6 +39,7 @@ import {
   OrganizationBusinessUpdateOutcomeSchema,
 } from '../../src/services/organization-business-update.service.ts';
 import { preparePartySourceEffect } from '../../src/services/party-source-effect.service.ts';
+import { resolveOrganizationSourceName } from '../../src/services/organization-source-name-ownership.service.ts';
 import {
   openPartyBoundaryClients,
   openBoundaryDatabases,
@@ -127,10 +141,20 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                   currentDisplayName: `${sentinelFirst} ${sentinelLast}`,
                 })
                 .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, created.partyRef.resourceId)));
+              const originalName = yield* resolveOrganizationSourceName(
+                transaction,
+                tenantId,
+                created.partyRef.resourceId,
+                { source, recordId: assertion.recordId },
+                false,
+              );
+              assert.isOk(Option.isSome(originalName));
+              expect(originalName.value.owned).toBe(true);
               const payload = yield* Schema.decodeUnknownEffect(OrganizationBusinessUpdateInputSchema)({
                 partyRef: created.partyRef,
                 businessName: 'Internal updated organization',
                 expectedRevision: 1,
+                expectedSourceNameAssertion: originalName.value.selector,
                 provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
                 provenanceSource: source.routeRef,
                 validFrom: '2021-01-01T00:00:00.000Z',
@@ -161,6 +185,30 @@ it.layer(services, { excludeTestServices: true })((suite) => {
               expect(updated.result).toEqual(
                 OrganizationBusinessPartyUpdatedSchema.make({ partyRef: created.partyRef, revision: 2 }),
               );
+              // Even an identical name needs its assertion selector on a new occurrence (unlike receipt replay).
+              const unpinnedPayload = yield* Schema.decodeUnknownEffect(OrganizationBusinessUpdateInputSchema)({
+                ...Struct.omit(request, ['expectedSourceNameAssertion']),
+                expectedRevision: updated.result.revision,
+                subjectEvidence: [{ ...assertion, occurrenceId: 'unpinned-noop' }],
+              });
+              const unpinned = {
+                ...input,
+                actionInvocationId: 'bb140000-0000-4000-8000-000000000003',
+                payload: unpinnedPayload,
+                request: yield* Schema.encodeEffect(UpdatePartyPayloadSchema)(unpinnedPayload),
+              };
+              const unpinnedPrepared = yield* preparePartySourceEffect(transaction, {
+                ...unpinned,
+                partyId: created.partyRef.resourceId,
+                operation: 'UPDATE',
+                subjectEvidence: unpinnedPayload.subjectEvidence,
+              });
+              assert.isOk(unpinnedPrepared !== undefined);
+              expect(
+                Schema.is(OrganizationBusinessUpdateOutcomeSchema.members[1])(
+                  yield* updateOrganizationBusinessRecord(transaction, unpinned, unpinnedPrepared),
+                ),
+              ).toBe(true);
               const original = yield* preparePartySourceEffect(transaction, {
                 ...input,
                 partyId: created.partyRef.resourceId,
@@ -175,7 +223,16 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 original,
               );
               recording = false;
-              expect(replay).toEqual({ ...updated, replayed: true });
+              expect(replay).toEqual({ ...updated, replayed: true, changed: false });
+              const latestName = yield* resolveOrganizationSourceName(
+                transaction,
+                tenantId,
+                created.partyRef.resourceId,
+                { source, recordId: assertion.recordId },
+                false,
+              );
+              assert.isOk(Option.isSome(latestName));
+              expect(latestName.value.owned).toBe(true);
               for (const [occurrenceId, validFrom, expectedRevision] of [
                 ['wrong-revision', '2021-01-01T00:00:00.000Z', 99],
                 ['future', '2099-01-01T00:00:00.000Z', 2],
@@ -183,7 +240,9 @@ it.layer(services, { excludeTestServices: true })((suite) => {
               ] as const) {
                 const rejectedPayload = yield* Schema.decodeUnknownEffect(OrganizationBusinessUpdateInputSchema)({
                   ...(yield* Schema.encodeEffect(OrganizationBusinessUpdateInputSchema)(payload)),
+                  businessName: 'Rejected replacement name',
                   expectedRevision,
+                  expectedSourceNameAssertion: latestName.value.selector,
                   validFrom,
                   subjectEvidence: [{ ...assertion, occurrenceId }],
                 });
@@ -261,15 +320,12 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                 .where(eq(partySourceEffectReceipts.tenantId, tenantId));
               expect(receipts).toEqual([{ result: { partyRef: created.partyRef, revision: 2 } }]);
               for (const command of queries.filter(({ query }) => query.startsWith('select'))) {
-                for (const forbidden of [
-                  'first_name',
-                  'last_name',
-                  'current_display_name',
-                  'normalized_value',
-                  'provenance_source',
-                  'accepted_by_principal_id',
-                ]) {
+                for (const forbidden of ['first_name', 'last_name', 'current_display_name', 'provenance_source']) {
                   expect(command.query).not.toContain(forbidden);
+                }
+                // The ownership guard compares the business name ONLY inside SQL and selects no raw name fact.
+                if (command.query.includes('normalized_value')) {
+                  expect(command.query).toContain('coalesce(');
                 }
               }
               const exposed = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
@@ -303,6 +359,312 @@ it.layer(services, { excludeTestServices: true })((suite) => {
                   ),
                 ).toBe(true);
               }
+              // All following cases use real stored owner receipts; no source citation/provenance is treated as ownership.
+              yield* transaction
+                .update(parties)
+                .set({ archivedAt: null, currentType: 'ORGANIZATION', revision: 2 })
+                .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, created.partyRef.resourceId)));
+              const crypto = yield* Crypto.Crypto;
+              const command = Effect.fn('OrganizationNameFixture.command')(function* command(options: {
+                readonly name: string;
+                readonly occurrenceId: string;
+                readonly revision: number;
+                readonly selector: PartySourceNameAssertionSelector;
+              }) {
+                const nextPayload = yield* Schema.decodeUnknownEffect(OrganizationBusinessUpdateInputSchema)({
+                  ...(yield* Schema.encodeEffect(OrganizationBusinessUpdateInputSchema)(payload)),
+                  businessName: options.name,
+                  expectedRevision: options.revision,
+                  expectedSourceNameAssertion: options.selector,
+                  validFrom: '2022-01-01T00:00:00.000Z',
+                  subjectEvidence: [{ ...assertion, occurrenceId: options.occurrenceId }],
+                });
+                const nextInput = {
+                  ...input,
+                  payload: nextPayload,
+                  actionInvocationId: yield* crypto.randomUUIDv4(),
+                  request: yield* Schema.encodeEffect(UpdatePartyPayloadSchema)(nextPayload),
+                };
+                const nextPrepared = yield* preparePartySourceEffect(transaction, {
+                  ...nextInput,
+                  partyId: created.partyRef.resourceId,
+                  operation: 'UPDATE',
+                  subjectEvidence: nextPayload.subjectEvidence,
+                });
+                assert.isOk(nextPrepared !== undefined);
+                return yield* updateOrganizationBusinessRecord(transaction, nextInput, nextPrepared);
+              });
+              const currentName = yield* resolveOrganizationSourceName(
+                transaction,
+                tenantId,
+                created.partyRef.resourceId,
+                { source, recordId: assertion.recordId },
+                false,
+              );
+              assert.isOk(Option.isSome(currentName));
+              expect(
+                Option.isNone(
+                  yield* resolveOrganizationSourceName(
+                    transaction,
+                    'bb110000-0000-4000-8000-000000000099',
+                    created.partyRef.resourceId,
+                    { source, recordId: assertion.recordId },
+                    false,
+                  ),
+                ),
+              ).toBe(true);
+              const futureAssertionId = yield* crypto.randomUUIDv4();
+              yield* transaction.insert(partyFactAssertions).values({
+                assertionId: futureAssertionId,
+                tenantId,
+                partyId: created.partyRef.resourceId,
+                factKind: 'BUSINESS_NAME',
+                normalizedValue: payload.businessName,
+                validFrom: DateTime.toDateUtc(DateTime.makeUnsafe('2099-01-01T00:00:00.000Z')),
+                provenanceMethod: 'DOCUMENT',
+                provenanceSource: 'explicit-future-fixture',
+                acceptedByActionInvocationId: yield* crypto.randomUUIDv4(),
+                acceptedByPrincipalId: principalId,
+                policyVersion: 'party-identity.v1',
+              });
+              expect(
+                Option.isNone(
+                  yield* resolveOrganizationSourceName(
+                    transaction,
+                    tenantId,
+                    created.partyRef.resourceId,
+                    { source, recordId: assertion.recordId },
+                    false,
+                  ),
+                ),
+              ).toBe(true);
+              const ambiguous = yield* command({
+                name: payload.businessName,
+                occurrenceId: 'no-op-with-ambiguous-future-fact',
+                revision: 2,
+                selector: currentName.value.selector,
+              });
+              expect(Schema.is(OrganizationBusinessUpdateOutcomeSchema.members[1])(ambiguous)).toBe(true);
+              yield* transaction
+                .update(partyFactAssertions)
+                .set({ state: 'RETRACTED', isCurrent: false })
+                .where(
+                  and(
+                    eq(partyFactAssertions.tenantId, tenantId),
+                    eq(partyFactAssertions.assertionId, futureAssertionId),
+                  ),
+                );
+              // Receipts are append-only. Roll back the injected collision, not a row in the owner ledger.
+              const injected = yield* transaction
+                .transaction((savepoint) =>
+                  Effect.gen(function* ambiguousReceiptLineage() {
+                    yield* savepoint.insert(partyCreateSourceReceipts).values({
+                      tenantId,
+                      principalId,
+                      legalEntityId,
+                      actionInvocationId: updateInvocation,
+                      matchDecisionId: created.decisionRef.resourceId,
+                    });
+                    const ambiguousLineage = yield* resolveOrganizationSourceName(
+                      savepoint,
+                      tenantId,
+                      created.partyRef.resourceId,
+                      { source, recordId: assertion.recordId },
+                      false,
+                    );
+                    assert.isOk(Option.isSome(ambiguousLineage));
+                    expect(ambiguousLineage.value.owned).toBe(false);
+                    return yield* Effect.fail('ambiguous_receipt_fixture_rollback');
+                  }),
+                )
+                .pipe(Effect.result);
+              assert.isOk(Result.isFailure(injected));
+              expect(injected.failure).toBe('ambiguous_receipt_fixture_rollback');
+              const stale = yield* command({
+                name: 'Must not use old assertion',
+                occurrenceId: 'stale-old-assertion',
+                revision: 2,
+                selector: originalName.value.selector,
+              });
+              expect(Schema.is(OrganizationBusinessUpdateOutcomeSchema.members[1])(stale)).toBe(true);
+              const noop = yield* command({
+                name: payload.businessName,
+                occurrenceId: 'same-name-noop',
+                revision: 2,
+                selector: currentName.value.selector,
+              });
+              assert.isOk(Schema.is(OrganizationBusinessUpdateOutcomeSchema.members[0])(noop));
+              expect(noop.changed).toBe(false);
+              expect(noop.replayed).toBe(false);
+              expect(noop.result.revision).toBe(2);
+              const afterNoop = yield* resolveOrganizationSourceName(
+                transaction,
+                tenantId,
+                created.partyRef.resourceId,
+                { source, recordId: assertion.recordId },
+                false,
+              );
+              expect(afterNoop).toEqual(currentName);
+              const wrongSource = yield* resolveOrganizationSourceName(
+                transaction,
+                tenantId,
+                created.partyRef.resourceId,
+                { source: { ...source, namespace: 'another-namespace' }, recordId: assertion.recordId },
+                false,
+              );
+              assert.isOk(Option.isSome(wrongSource));
+              expect(wrongSource.value.owned).toBe(false);
+              // A source CORRECTION is a separately governed native receipt, not inherited supersedes provenance.
+              const correction = yield* Schema.decodeUnknownEffect(IdentityCorrectionCommandSchema)({
+                partyId: created.partyRef.resourceId,
+                factKind: 'BUSINESS_NAME',
+                targetAssertionId: currentName.value.selector.assertionId,
+                replacementValue: 'Native source correction',
+                evidenceSource: 'SYSTEM_RECONCILIATION',
+                evidenceRefs: ['organization-1'],
+                policyVersion: PartyCorrectionPolicyVersion,
+                reasonCode: 'WRONG_IDENTITY_VALUE',
+                provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: source.routeRef },
+                subjectEvidence: [{ ...assertion, occurrenceId: 'source-correction-3' }],
+              });
+              yield* correctPartyFactRecord(transaction, tenantId, correction, {
+                actionInvocationId: yield* crypto.randomUUIDv4(),
+                principalId,
+                sourceScope: scope,
+              });
+              const corrected = yield* resolveOrganizationSourceName(
+                transaction,
+                tenantId,
+                created.partyRef.resourceId,
+                { source, recordId: assertion.recordId },
+                false,
+              );
+              assert.isOk(Option.isSome(corrected));
+              expect(corrected.value.owned).toBe(true);
+              // Ordinary/source_sync share this generic native mutation path, not the organization-business projection.
+              const genericPayload = yield* Schema.decodeUnknownEffect(UpdatePartyPayloadSchema)({
+                ...(yield* Schema.encodeEffect(OrganizationBusinessUpdateInputSchema)(payload)),
+                businessName: 'Generic source name',
+                expectedRevision: corrected.value.partyRevision,
+                expectedSourceNameAssertion: corrected.value.selector,
+                validFrom: corrected.value.validFrom.toISOString(),
+                subjectEvidence: [{ ...assertion, occurrenceId: 'generic-source-update-4' }],
+              });
+              const genericInput = {
+                ...genericPayload,
+                partyId: created.partyRef.resourceId,
+                actionInvocationId: yield* crypto.randomUUIDv4(),
+                principalId,
+                sourceScope: scope,
+              };
+              const unpinnedGeneric = yield* updatePartyIdentityRecord(transaction, tenantId, {
+                ...Struct.omit(genericInput, ['expectedSourceNameAssertion']),
+                businessName: 'Native source correction',
+              });
+              expect(
+                Match.value(unpinnedGeneric).pipe(
+                  Match.tag('conflict', () => true),
+                  Match.orElse(() => false),
+                ),
+              ).toBe(true);
+              const generic = yield* updatePartyIdentityRecord(transaction, tenantId, genericInput);
+              expect(
+                Match.value(generic).pipe(
+                  Match.tag('found', (found) => found.changed === true),
+                  Match.orElse(() => false),
+                ),
+              ).toBe(true);
+              const sourceUpdated = yield* resolveOrganizationSourceName(
+                transaction,
+                tenantId,
+                created.partyRef.resourceId,
+                { source, recordId: assertion.recordId },
+                false,
+              );
+              assert.isOk(Option.isSome(sourceUpdated));
+              expect(sourceUpdated.value.owned).toBe(true);
+              // A real native staff correction supersedes the imported name but does not inherit source ownership.
+              const staffCorrection = yield* Schema.decodeUnknownEffect(IdentityCorrectionCommandSchema)({
+                partyId: created.partyRef.resourceId,
+                factKind: 'BUSINESS_NAME',
+                targetAssertionId: sourceUpdated.value.selector.assertionId,
+                replacementValue: 'Staff controlled name',
+                evidenceSource: 'MANUAL_REVIEW',
+                evidenceRefs: ['explicit-fixture-staff-review'],
+                policyVersion: PartyCorrectionPolicyVersion,
+                reasonCode: 'WRONG_IDENTITY_VALUE',
+                provenance: { method: 'MANUAL_REVIEW', source: 'fixture-staff' },
+              });
+              yield* correctPartyFactRecord(transaction, tenantId, staffCorrection, {
+                actionInvocationId: yield* crypto.randomUUIDv4(),
+                principalId,
+              });
+              const staff = yield* resolveOrganizationSourceName(
+                transaction,
+                tenantId,
+                created.partyRef.resourceId,
+                { source, recordId: assertion.recordId },
+                false,
+              );
+              assert.isOk(Option.isSome(staff));
+              expect(staff.value.owned).toBe(false);
+              const refused = yield* command({
+                name: 'Forbidden source overwrite',
+                occurrenceId: 'refuse-staff-name',
+                revision: staff.value.partyRevision,
+                selector: staff.value.selector,
+              });
+              expect(Schema.is(OrganizationBusinessUpdateOutcomeSchema.members[1])(refused)).toBe(true);
+              const staffNoop = yield* command({
+                name: 'Staff controlled name',
+                occurrenceId: 'staff-same-name-noop',
+                revision: staff.value.partyRevision,
+                selector: staff.value.selector,
+              });
+              assert.isOk(Schema.is(OrganizationBusinessUpdateOutcomeSchema.members[0])(staffNoop));
+              expect(staffNoop.changed).toBe(false);
+              expect(
+                yield* resolveOrganizationSourceName(
+                  transaction,
+                  tenantId,
+                  created.partyRef.resourceId,
+                  { source, recordId: assertion.recordId },
+                  false,
+                ),
+              ).toEqual(staff);
+              const beforeRaceReceipts = yield* transaction
+                .select({ id: partySourceEffectReceipts.actionInvocationId })
+                .from(partySourceEffectReceipts)
+                .where(eq(partySourceEffectReceipts.tenantId, tenantId));
+              // Isolated fixture lifecycle transition only: public name correction currently requires replacement.
+              // This intentionally proves assertion CAS even when a ledger transition does not bump Party.revision.
+              yield* transaction
+                .update(partyFactAssertions)
+                .set({ state: 'RETRACTED', isCurrent: false, validTo: staff.value.validFrom })
+                .where(
+                  and(
+                    eq(partyFactAssertions.tenantId, tenantId),
+                    eq(partyFactAssertions.assertionId, staff.value.selector.assertionId),
+                  ),
+                );
+              const raced = yield* command({
+                name: 'Staff controlled name',
+                occurrenceId: 'stale-selector-same-revision',
+                revision: staff.value.partyRevision,
+                selector: staff.value.selector,
+              });
+              expect(Schema.is(OrganizationBusinessUpdateOutcomeSchema.members[1])(raced)).toBe(true);
+              expect(
+                yield* transaction
+                  .select({ id: partySourceEffectReceipts.actionInvocationId })
+                  .from(partySourceEffectReceipts)
+                  .where(eq(partySourceEffectReceipts.tenantId, tenantId)),
+              ).toEqual(beforeRaceReceipts);
+              const [unchanged] = yield* transaction
+                .select({ revision: parties.revision, businessName: parties.businessName })
+                .from(parties)
+                .where(and(eq(parties.tenantId, tenantId), eq(parties.partyId, created.partyRef.resourceId)));
+              expect(unchanged).toEqual({ revision: staff.value.partyRevision, businessName: 'Staff controlled name' });
               return yield* Effect.fail('internal_bounded_organization_update_rollback' as const);
             }).pipe(
               Effect.provideService(

@@ -12,6 +12,11 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { installOperationalScope, makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
+import { OrganizationBusinessSourceStatement } from '@app/party-registry/apis/organization-record-facts';
+import {
+  SymmyPartyCommerceIntentSchema,
+  SymmyPartyCommerceOwnerReceiptSchema,
+} from '../../shared/domain/symmy-party-commerce-intents.ts';
 import { ProvisionSourceStockItemPayloadSchema } from '@app/inventory/source-provisioning';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -93,6 +98,7 @@ const pinnedWith = (effect: SymmyPinnedEffect, intent: Schema.Json, originalTarg
   return Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({ ...encoded, intent, ref });
 };
 
+type DatabaseClient = Effect.Success<ReturnType<typeof openDatabase>>;
 type ExecutionStore = ReturnType<typeof symmyJobExecutionStore>;
 type AdmissionStore = Effect.Success<ReturnType<typeof symmyJobStoreFactory>>;
 
@@ -195,7 +201,7 @@ const gtinCatalogOperation = (key: string, version = '1') => ({
 
 const encodeGtinSqlJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 const recordGtinResolutionSql = (input: {
-  readonly connectionString: string;
+  readonly database: DatabaseClient;
   readonly effectId: string;
   readonly jobId: string;
   readonly resolutionJson: string;
@@ -203,43 +209,35 @@ const recordGtinResolutionSql = (input: {
   readonly token: string;
   readonly version: number | null;
 }) =>
-  Effect.scoped(
-    Effect.gen(function* nativeSqlGuard() {
-      const database = yield* openDatabase(input.connectionString);
-      const rows = yield* database.transaction((transaction) =>
-        Effect.gen(function* scopedSqlGuard() {
-          yield* installOperationalScope(transaction, input.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-          return yield* transaction.execute(
-            sql`select * from symmy_integration.record_symmy_resolved_effect(
+  Effect.gen(function* nativeSqlGuard() {
+    const rows = yield* input.database.transaction((transaction) =>
+      Effect.gen(function* scopedSqlGuard() {
+        yield* installOperationalScope(transaction, input.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+        return yield* transaction.execute(
+          sql`select * from symmy_integration.record_symmy_resolved_effect(
       ${input.scope.tenantId}::uuid, ${input.jobId}::uuid, ${input.effectId}::uuid, ${input.token}::uuid,
       ${input.version}::integer, ${input.resolutionJson}::jsonb)`,
-            'objects',
-          );
-        }),
-      );
-      const [result] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ applied: Schema.Boolean })]))(
-        rows,
-      );
-      return result.applied;
-    }),
-  );
+          'objects',
+        );
+      }),
+    );
+    const [result] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ applied: Schema.Boolean })]))(
+      rows,
+    );
+    return result.applied;
+  });
 
 const withScopedStores = <A, E>(
-  connectionString: string,
+  database: DatabaseClient,
   caller: OperationalScope,
   run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>,
 ) =>
-  openDatabase(connectionString).pipe(
-    Effect.flatMap((database) =>
-      database.transaction((transaction) =>
-        Effect.gen(function* transactionStores() {
-          const executor = yield* installOperationalScope(transaction, caller, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-          const admission = yield* symmyJobStoreFactory(executor, caller);
-          return yield* run(admission, symmyJobExecutionStore(executor));
-        }),
-      ),
-    ),
-    Effect.scoped,
+  database.transaction((transaction) =>
+    Effect.gen(function* transactionStores() {
+      const executor = yield* installOperationalScope(transaction, caller, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+      const admission = yield* symmyJobStoreFactory(executor, caller);
+      return yield* run(admission, symmyJobExecutionStore(executor));
+    }),
   );
 
 it.live('persists only the exact admitted GTIN on its declared settled Product and Variant receipts', () =>
@@ -285,7 +283,7 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
     });
     const runtime = yield* openDatabase(connections.runtime.connectionString);
     const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-      withScopedStores(connections.runtime.connectionString, scope, run);
+      withScopedStores(runtime, scope, run);
     const candidateJson = yield* encodeSymmyGtinCandidate('4006381333931');
     const productRef = {
       moduleId: 'commerce.catalog',
@@ -509,7 +507,7 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
       const originalEncoded = Schema.encodeSync(SymmyPinnedEffectSchema)(gtin);
       const recordNativeSql = (resolutionJson: string, version: number | null) =>
         recordGtinResolutionSql({
-          connectionString: connections.runtime.connectionString,
+          database: runtime,
           effectId: gtin.ref.effectId,
           jobId: job.jobId,
           resolutionJson,
@@ -600,12 +598,491 @@ it.live('persists only the exact admitted GTIN on its declared settled Product a
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer))),
 );
 
+const partyNameOperation = (key: string) => ({
+  entrypointKey: `party.registry.${key}`,
+  moduleId: 'party.registry',
+  schemaVersion: '1',
+});
+
+const organizationNameReferences = (tenantId: string) => ({
+  partyRef: {
+    moduleId: 'party.registry',
+    resourceId: crypto.randomUUID(),
+    resourceType: 'party.registry.party',
+    tenantId,
+  },
+  selector: { assertionId: crypto.randomUUID(), assertionRevision: 'a'.repeat(64) },
+});
+
+const organizationNameFixture = (
+  mode: string,
+  routeId: string,
+  { partyRef, selector }: ReturnType<typeof organizationNameReferences>,
+) =>
+  Effect.gen(function* buildOrganizationNameFixture() {
+    const parentOccurrence = crypto.randomUUID();
+    const nameOccurrence = mode === 'reused-occurrence' ? parentOccurrence : crypto.randomUUID();
+    const parentSource = {
+      issuer: 'native-fixture',
+      namespace: 'company-records',
+      recordType: 'CUSTOMER',
+      routeRef: routeId,
+    };
+    const nameSource = {
+      ...parentSource,
+      namespace: mode === 'wrong-source' ? 'another-company-source' : parentSource.namespace,
+    };
+    const parentReference = { effectKey: 'party-source', itemKey: 'customer-0' };
+    const assertion = {
+      kind: 'CLIENT_SOURCE_ASSERTION',
+      observedSubject: 'ORGANIZATION',
+      occurrenceId: parentOccurrence,
+      recordId: 'company-fixture',
+      source: parentSource,
+      sourceObservedAt: '2026-01-01T00:00:00.000Z',
+      statement: OrganizationBusinessSourceStatement,
+      subjectKey: 'company-fixture',
+    };
+    const payload = {
+      businessName: 'Company name fixture',
+      provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+      provenanceSource: routeId,
+      subjectEvidence: [{ ...assertion, occurrenceId: nameOccurrence, source: nameSource }],
+      validFrom: '2026-01-01T00:00:00.000Z',
+    };
+    const admittedPayload: typeof payload & {
+      expectedRevision?: number;
+      expectedSourceNameAssertion?: typeof selector;
+      firstName?: string;
+      partyRef?: typeof partyRef;
+    } = { ...payload };
+    if (mode === 'preselected-target') {
+      admittedPayload.partyRef = partyRef;
+    }
+    if (mode === 'preselected-revision') {
+      admittedPayload.expectedRevision = 7;
+    }
+    if (mode === 'preselected-selector') {
+      admittedPayload.expectedSourceNameAssertion = selector;
+    }
+    if (mode === 'extra-personal-field') {
+      admittedPayload.firstName = 'Not a company-name field';
+    }
+    const dependent = {
+      _tag: mode === 'unknown-pending' ? 'UnknownCompanyUpdate' : 'UpdateOrganizationNameFromParty',
+      fromPartyEffect: parentReference,
+      payload: admittedPayload,
+    };
+    const malformedPending = [
+      'unknown-pending',
+      'preselected-target',
+      'preselected-revision',
+      'preselected-selector',
+      'extra-personal-field',
+    ].includes(mode);
+    expect(
+      Result.isFailure(
+        Schema.decodeUnknownResult(SymmyPartyCommerceIntentSchema, { onExcessProperty: 'error' })(dependent),
+      ),
+    ).toBe(malformedPending);
+    // Admit the actual owner contract. Invalid pending commands belong to the separate stored-data SQL probe below,
+    // not to a fixture-plan decode (which rejects unknown tags and forbidden selector/personal fields first).
+    const pendingIntent = yield* Schema.decodeUnknownEffect(SymmyPartyCommerceIntentSchema, {
+      onExcessProperty: 'error',
+    })({ _tag: 'UpdateOrganizationNameFromParty', fromPartyEffect: parentReference, payload });
+    const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+      items: [
+        {
+          effects: [
+            {
+              effectKey: parentReference.effectKey,
+              intent: {
+                _tag: mode === 'match-action' ? 'PartyMatch' : 'PartyCreate',
+                payload: {
+                  candidate: {
+                    businessName: 'Company before source change',
+                    evidenceRefs: [],
+                    officialIdentifiers: [],
+                    partyType: mode === 'wrong-parent' ? 'PERSON' : 'ORGANIZATION',
+                    provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: routeId },
+                    subjectEvidence: [assertion],
+                    validFrom: payload.validFrom,
+                  },
+                },
+              },
+              operation: partyNameOperation(mode === 'match-action' ? 'match-party' : 'create-party'),
+            },
+          ],
+          itemKey: parentReference.itemKey,
+          source: {
+            entityKind: parentSource.recordType,
+            issuerId: parentSource.issuer,
+            sourceNamespace: parentSource.namespace,
+            sourceRecordId: assertion.recordId,
+          },
+          sourceOccurrenceId: parentOccurrence,
+        },
+        {
+          effects: [
+            {
+              dependsOn: mode === 'undeclared' ? [] : [parentReference],
+              effectKey: 'organization-name-update',
+              intent: pendingIntent,
+              operation: partyNameOperation(mode === 'wrong-operation' ? 'correct-party-fact' : 'update-party'),
+            },
+          ],
+          itemKey: 'customer-name-0',
+          source: {
+            entityKind: nameSource.recordType,
+            issuerId: nameSource.issuer,
+            sourceNamespace: nameSource.namespace,
+            sourceRecordId: assertion.recordId,
+          },
+          sourceOccurrenceId: nameOccurrence,
+        },
+      ],
+    });
+    return { dependent, fixturePlan, malformedPending, nameSource, parentReference, payload };
+  });
+
+const organizationNameParentReceipt = (
+  mode: string,
+  partyRef: ReturnType<typeof organizationNameReferences>['partyRef'],
+) => {
+  const receipt = {
+    _tag: mode === 'matched' || mode === 'match-action' ? 'PartyMatched' : 'PartyCreated',
+    partyRef,
+  };
+  return Schema.decodeUnknownEffect(SymmyPartyCommerceOwnerReceiptSchema)(
+    mode === 'wrong-receipt-invocation' ? { ...receipt, actionInvocationId: crypto.randomUUID() } : receipt,
+  );
+};
+
+it.live('pins only the exact source-company name transition on its acknowledged Party dependency', () =>
+  Effect.gen(function* nativeOrganizationNameResolution() {
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const admin = yield* openDatabase(connections.admin.connectionString);
+    const owner = makeTestOperationOwner({ actions: [gtinAdmissionProbe], moduleId: 'integration.symmy' });
+    const fixture = yield* Effect.acquireRelease(
+      makeLiveOperationFixture({
+        access: 'allowed',
+        actionKeys: [gtinAdmissionProbeKey],
+        adminConnectionString: Redacted.make(connections.admin.connectionString),
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authenticationSubjectTypes: ['user', 'api_key'],
+        compositionRevision: 'c'.repeat(64),
+        managerAuthenticationMethod: 'api_key',
+        moduleKeys: ['integration.symmy'],
+        ownerRegistration: owner.ownerRegistration,
+        runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+      }),
+      (value) => value.close().pipe(Effect.orDie),
+    );
+    const { tenantId } = fixture;
+    yield* admin.execute(
+      sql`select trust.register_source_execution_gated_action(${gtinAdmissionProbeKey},'integration.symmy')`,
+      'objects',
+    );
+    const scope: OperationalScope = {
+      ...fixture.manager,
+      audience: 'symmy-integration',
+      correlationId: 'native-name-resolution',
+    };
+    const authContextRef = yield* Schema.decodeUnknownEffect(Schema.NonEmptyString)(scope.authContextRef);
+    const routeId = crypto.randomUUID();
+    const lifecyclePolicy = { policyId: 'native-name-resolution-retention', revision: 'v1' };
+    const retentionPolicy = yield* Schema.decodeUnknownEffect(SymmyJobRetentionPolicySchema)({
+      ...lifecyclePolicy,
+      governanceLegalEntityId: fixture.legalEntityId,
+      retentionMs: 86_400_000,
+      routeId,
+      targetLegalEntityId: null,
+      tenantId,
+    });
+    const runtime = yield* openDatabase(connections.runtime.connectionString);
+    const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
+      withScopedStores(runtime, scope, run);
+    yield* Effect.addFinalizer(() =>
+      admin
+        .delete(symmyJobEffects)
+        .where(eq(symmyJobEffects.tenantId, tenantId))
+        .pipe(
+          Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+          Effect.andThen(
+            admin.delete(symmyRouteRetentionPolicies).where(eq(symmyRouteRetentionPolicies.tenantId, tenantId)),
+          ),
+          Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+          Effect.orDie,
+        ),
+    );
+    const { partyRef, selector } = organizationNameReferences(tenantId);
+    for (const mode of [
+      'created',
+      'matched',
+      'match-action',
+      'undeclared',
+      'wrong-source',
+      'reused-occurrence',
+      'wrong-parent',
+      'wrong-operation',
+      'unknown-pending',
+      'preselected-target',
+      'preselected-revision',
+      'preselected-selector',
+      'extra-personal-field',
+      'missing-parent-invocation',
+      'wrong-receipt-invocation',
+      'owner-already-pinned',
+    ]) {
+      const positive = mode === 'created' || mode === 'matched' || mode === 'match-action';
+      const { dependent, fixturePlan, malformedPending, nameSource, parentReference, payload } =
+        yield* organizationNameFixture(mode, routeId, { partyRef, selector });
+      const fixtureId = `native-name-${mode}`;
+      yield* admin
+        .insert(symmyJobRoutes)
+        .values({
+          active: true,
+          fixtureIds: [fixtureId],
+          fixturePlan,
+          lifecyclePolicy,
+          mappingVersion: 'name-mapping',
+          principalId: scope.principalId,
+          routeId,
+          routeKey: 'productsBatch',
+          routeRevision: 'name-r1',
+          tenantId,
+        })
+        .onConflictDoUpdate({
+          set: { fixtureIds: [fixtureId], fixturePlan },
+          target: [symmyJobRoutes.tenantId, symmyJobRoutes.routeId],
+        });
+      yield* runtime.transaction((transaction) =>
+        Effect.gen(function* nameRetention() {
+          const executor = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+          expect(yield* writeSymmyRetentionPolicy(executor, retentionPolicy)).toBe(true);
+        }),
+      );
+      // Reuse the existing governed fixture admission action; no Party owner write or customer replay is performed.
+      const admitted = yield* runAction({
+        payload: { fixtureId, idempotencyKey: fixtureId, routeKey: 'productsBatch' },
+        principal: fixture.manager,
+        registration: gtinAdmissionProbe,
+        transport: {
+          correlationId: crypto.randomUUID(),
+          idempotencyKey: fixtureId,
+          targetModuleKey: 'integration.symmy',
+        },
+      }).pipe(Effect.provide(fixture.layer));
+      const job = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(admitted.jobId)));
+      const parent = job.plan.items
+        .flatMap((item) => item.effects)
+        .find((effect) => effect.effectKey === parentReference.effectKey);
+      const child = job.plan.items
+        .flatMap((item) => item.effects)
+        .find((effect) => effect.effectKey === 'organization-name-update');
+      assert.isDefined(parent);
+      assert.isDefined(child);
+      const parentToken = crypto.randomUUID();
+      const parentClaim = yield* scoped((_admission, execution) =>
+        execution.claim(job.jobId, parent.ref.effectId, parentToken),
+      );
+      yield* scoped((_admission, execution) =>
+        execution.recordOwnerRequest(job.jobId, parent.ref.effectId, parentToken, parentClaim.version, {
+          authContextRef,
+          executorPrincipalId: scope.principalId,
+          requestHash: 'b'.repeat(64),
+        }),
+      );
+      const parentInvocation = crypto.randomUUID();
+      if (mode !== 'missing-parent-invocation') {
+        yield* scoped((_admission, execution) =>
+          execution.recordInvocation(
+            job.jobId,
+            parent.ref.effectId,
+            parentToken,
+            parentClaim.version,
+            parentInvocation,
+          ),
+        );
+      }
+      const receipt = yield* organizationNameParentReceipt(mode, partyRef);
+      expect(
+        yield* scoped((_admission, execution) =>
+          execution.recordOwnerReceipt(job.jobId, parent.ref.effectId, parentToken, parentClaim.version, receipt),
+        ),
+      ).toBe(true);
+      expect(
+        yield* scoped((_admission, execution) =>
+          execution.settle(
+            job.jobId,
+            parent.ref.effectId,
+            parentToken,
+            parentClaim.version,
+            Schema.decodeUnknownSync(SymmyEffectOutcomeSchema)({
+              effectId: parent.ref.effectId,
+              owner: 'party.registry',
+              status: 'accepted_change',
+            }),
+          ),
+        ),
+      ).toBe(true);
+      const token = crypto.randomUUID();
+      const claim = yield* scoped((_admission, execution) => execution.claim(job.jobId, child.ref.effectId, token));
+      if (malformedPending) {
+        // Negative-only storage corruption: admission and the normal worker claim above remain genuine. Change only
+        // the pending intent, never the claim, executor, invocation or receipt authority, to reach the SQL defense.
+        yield* admin.execute(
+          sql`update symmy_integration.job_effects
+            set effect = jsonb_set(effect, '{intent}', ${JSON.stringify(dependent)}::jsonb)
+            where tenant_id = ${tenantId}::uuid and job_id = ${job.jobId}::uuid
+              and effect_id = ${child.ref.effectId}::uuid`,
+          'objects',
+        );
+      }
+      const native = {
+        _tag: 'PartyUpdate',
+        payload: { ...payload, expectedRevision: 7, expectedSourceNameAssertion: selector, partyRef },
+      };
+      const resolved = pinnedWith(child, native, partyRef);
+      const resolvedJson = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPinnedEffectSchema))(resolved);
+      const rawRecord = (json: string, version: number | null = claim.version, claimToken = token) =>
+        recordGtinResolutionSql({
+          database: runtime,
+          effectId: child.ref.effectId,
+          jobId: job.jobId,
+          resolutionJson: json,
+          scope,
+          token: claimToken,
+          version,
+        });
+      const record = (effect: SymmyPinnedEffect = resolved) =>
+        scoped((_admission, execution) =>
+          execution.recordResolvedEffect(job.jobId, child.ref.effectId, token, claim.version, effect),
+        );
+      if (!positive) {
+        if (mode === 'owner-already-pinned') {
+          yield* scoped((_admission, execution) =>
+            execution.recordOwnerRequest(job.jobId, child.ref.effectId, token, claim.version, {
+              authContextRef,
+              executorPrincipalId: scope.principalId,
+              requestHash: 'c'.repeat(64),
+            }),
+          );
+          expect(yield* record()).toBe(false);
+        } else {
+          const error = yield* rawRecord(resolvedJson).pipe(Effect.flip);
+          expect(Option.getOrThrow(findPostgresFailure(error))).toMatchObject({ code: '22023' });
+        }
+        continue;
+      }
+      expect(yield* rawRecord(resolvedJson, claim.version + 1)).toBe(false);
+      expect(yield* rawRecord(resolvedJson, claim.version, crypto.randomUUID())).toBe(false);
+      expect(yield* rawRecord(resolvedJson, null)).toBe(false);
+      const encoded = Schema.encodeSync(SymmyPinnedEffectSchema)(resolved);
+      const malformed = [
+        { ...encoded, intent: { _tag: 'PartyUpdate', payload: { ...payload, expectedRevision: 7, partyRef } } },
+        {
+          ...encoded,
+          intent: { _tag: 'PartyUpdate', payload: { ...payload, expectedSourceNameAssertion: selector, partyRef } },
+        },
+        { ...encoded, ref: { ...encoded.ref, originalTarget: { ...partyRef, resourceId: crypto.randomUUID() } } },
+        { ...encoded, ref: { ...encoded.ref, originalTarget: { ...partyRef, tenantId: crypto.randomUUID() } } },
+        {
+          ...encoded,
+          intent: {
+            ...native,
+            payload: { ...native.payload, partyRef: { ...partyRef, resourceId: crypto.randomUUID() } },
+          },
+        },
+        { ...encoded, intent: { ...native, payload: { ...native.payload, businessName: 'Changed after admission' } } },
+        {
+          ...encoded,
+          intent: {
+            ...native,
+            payload: {
+              ...native.payload,
+              subjectEvidence: [
+                { ...payload.subjectEvidence[0], source: { ...nameSource, namespace: 'wrong-source' } },
+              ],
+            },
+          },
+        },
+        {
+          ...encoded,
+          intent: {
+            ...native,
+            payload: {
+              ...native.payload,
+              subjectEvidence: [{ ...payload.subjectEvidence[0], occurrenceId: 'wrong-occurrence' }],
+            },
+          },
+        },
+        { ...encoded, intent: { ...native, payload: { ...native.payload, firstName: 'Personal field' } } },
+        ...[0, -1, 1.5, null, '7'].map((expectedRevision) => ({
+          ...encoded,
+          intent: { ...native, payload: { ...native.payload, expectedRevision } },
+        })),
+        ...[
+          null,
+          {},
+          { ...selector, assertionId: 'not-a-uuid' },
+          { ...selector, assertionRevision: 'not-a-row-revision' },
+          { ...selector, permission: true },
+        ].map((expectedSourceNameAssertion) => ({
+          ...encoded,
+          intent: { ...native, payload: { ...native.payload, expectedSourceNameAssertion } },
+        })),
+      ];
+      for (const candidate of malformed) {
+        const json = yield* encodeGtinSqlJson(yield* Schema.decodeUnknownEffect(Schema.Json)(candidate));
+        const error = yield* rawRecord(json).pipe(Effect.flip);
+        expect(Option.getOrThrow(findPostgresFailure(error))).toMatchObject({ code: '22023' });
+      }
+      expect(yield* record()).toBe(true);
+      expect(yield* record()).toBe(true);
+      for (const changed of [
+        { ...native, payload: { ...native.payload, expectedRevision: 8 } },
+        {
+          ...native,
+          payload: {
+            ...native.payload,
+            expectedSourceNameAssertion: { ...selector, assertionId: crypto.randomUUID() },
+          },
+        },
+        {
+          ...native,
+          payload: {
+            ...native.payload,
+            expectedSourceNameAssertion: { ...selector, assertionRevision: 'd'.repeat(64) },
+          },
+        },
+      ]) {
+        expect(yield* record(pinnedWith(child, changed, partyRef))).toBe(false);
+      }
+      yield* scoped((_admission, execution) =>
+        execution.recordOwnerRequest(job.jobId, child.ref.effectId, token, claim.version, {
+          authContextRef,
+          executorPrincipalId: scope.principalId,
+          requestHash: 'c'.repeat(64),
+        }),
+      );
+      expect(yield* record()).toBe(true);
+      const [stored] = yield* admin
+        .select({ resolved: symmyJobEffects.resolvedEffect })
+        .from(symmyJobEffects)
+        .where(eq(symmyJobEffects.effectId, child.ref.effectId));
+      expect(stored?.resolved).toEqual(resolved);
+    }
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer))),
+);
+
 it.effect(
   'pins bounded plans and fences every original effect across leases, concurrent sessions, and route changes',
   () =>
     Effect.gen(function* verifyLedger() {
       const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
       const admin = yield* openDatabase(connections.admin.connectionString);
+      const runtime = yield* openDatabase(connections.runtime.connectionString);
       const tenantId = crypto.randomUUID();
       const scope = makeScope(tenantId, crypto.randomUUID());
       const routeId = crypto.randomUUID();
@@ -660,7 +1137,7 @@ it.effect(
       const scoped = <A, E>(
         run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>,
         caller = scope,
-      ) => withScopedStores(connections.runtime.connectionString, caller, run);
+      ) => withScopedStores(runtime, caller, run);
       const request = {
         fixtureId: 'internal-ledger',
         idempotencyKey: 'internal-ledger-key',
@@ -749,10 +1226,27 @@ it.effect(
         ),
       ).toBe(false);
 
-      const tokens = [crypto.randomUUID(), crypto.randomUUID()];
+      const competingRuntime = yield* openDatabase(connections.runtime.connectionString);
+      const claimants = [
+        { database: runtime, token: crypto.randomUUID() },
+        { database: competingRuntime, token: crypto.randomUUID() },
+      ];
+      const sessionIds = yield* Effect.all(
+        claimants.map(({ database }) =>
+          database.execute(sql`select pg_backend_pid() as "sessionId"`, 'objects').pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ sessionId: Schema.Int })]))),
+            Effect.map(([row]) => row.sessionId),
+          ),
+        ),
+        { concurrency: 2 },
+      );
+      expect(new Set(sessionIds).size).toBe(2);
+      const tokens = claimants.map(({ token }) => token);
       const claims = yield* Effect.all(
-        tokens.map((token) =>
-          scoped((_admission, execution) => execution.claim(job.jobId, uncertain.ref.effectId, token)),
+        claimants.map(({ database, token }) =>
+          withScopedStores(database, scope, (_admission, execution) =>
+            execution.claim(job.jobId, uncertain.ref.effectId, token),
+          ),
         ),
         { concurrency: 2 },
       );
@@ -976,6 +1470,7 @@ it.effect('polls items[n] as request item n when a customer plans a contact item
   Effect.gen(function* verifyRequestOrder() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const admin = yield* openDatabase(connections.admin.connectionString);
+    const runtime = yield* openDatabase(connections.runtime.connectionString);
     const tenantId = crypto.randomUUID();
     const scope = makeScope(tenantId, crypto.randomUUID());
     const routeId = crypto.randomUUID();
@@ -1034,7 +1529,7 @@ it.effect('polls items[n] as request item n when a customer plans a contact item
       tenantId,
     });
     const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-      withScopedStores(connections.runtime.connectionString, scope, run);
+      withScopedStores(runtime, scope, run);
     const admitted = yield* scoped((admission) =>
       admission.admit({ fixtureId: 'internal-order', idempotencyKey: 'internal-order-key', routeKey: 'productsBatch' }),
     );
@@ -1088,6 +1583,7 @@ it.effect('records the company ICO resolved onto the profile of its own item, an
   Effect.gen(function* verifyIcoResolution() {
     const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
     const admin = yield* openDatabase(connections.admin.connectionString);
+    const runtime = yield* openDatabase(connections.runtime.connectionString);
     const tenantId = crypto.randomUUID();
     const scope = makeScope(tenantId, crypto.randomUUID());
     yield* Effect.addFinalizer(() =>
@@ -1169,7 +1665,7 @@ it.effect('records the company ICO resolved onto the profile of its own item, an
       tenantId,
     });
     const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-      withScopedStores(connections.runtime.connectionString, scope, run);
+      withScopedStores(runtime, scope, run);
     const admitted = yield* scoped((admission) =>
       admission.admit({ fixtureId: 'internal-ico', idempotencyKey: 'internal-ico-key', routeKey: 'productsBatch' }),
     );
@@ -1289,6 +1785,7 @@ it.effect(
     Effect.gen(function* provisionResolution() {
       const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
       const admin = yield* openDatabase(connections.admin.connectionString);
+      const runtime = yield* openDatabase(connections.runtime.connectionString);
       const tenantId = crypto.randomUUID();
       const scope = makeScope(tenantId, crypto.randomUUID());
       const inventoryRef = inventoryRefFor(tenantId);
@@ -1371,7 +1868,7 @@ it.effect(
         tenantId,
       });
       const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
-        withScopedStores(connections.runtime.connectionString, scope, run);
+        withScopedStores(runtime, scope, run);
       const admitted = yield* scoped((admission) =>
         admission.admit({
           fixtureId: 'provisioning-resolution',
@@ -1509,6 +2006,7 @@ it.effect(
     Effect.gen(function* stockReplayContext() {
       const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
       const admin = yield* openDatabase(connections.admin.connectionString);
+      const runtime = yield* openDatabase(connections.runtime.connectionString);
       const tenantId = crypto.randomUUID();
       const scope = makeScope(tenantId, crypto.randomUUID());
       const routeId = crypto.randomUUID();
@@ -1598,7 +2096,7 @@ it.effect(
         tenantId,
       });
       const context = (replayIdempotencyKey: string, caller = scope) =>
-        withScopedStores(connections.runtime.connectionString, caller, (store) =>
+        withScopedStores(runtime, caller, (store) =>
           store.routeContext({ replayIdempotencyKey, routeKey: 'inventoryStockBatch' }),
         );
       // The actual producer supplies Shell's no-owner-read marker while the route is still configured.
@@ -1618,7 +2116,7 @@ it.effect(
         },
       ]);
       // Existing-key conflict is decided before fresh stockFacts, lifecycle setup or any Inventory lookup.
-      const conflict = yield* withScopedStores(connections.runtime.connectionString, scope, (store) =>
+      const conflict = yield* withScopedStores(runtime, scope, (store) =>
         store.admitSync(
           {
             idempotencyKey: key,
@@ -1653,7 +2151,7 @@ it.effect(
         routeRevision: 'receiving-route-v2',
       });
       const replacedConflict = () =>
-        withScopedStores(connections.runtime.connectionString, scope, (store) =>
+        withScopedStores(runtime, scope, (store) =>
           store.admitSync(
             { idempotencyKey: key, routeKey: 'inventoryStockBatch', stock: divergentRows },
             crypto.randomUUID(),
@@ -1910,8 +2408,9 @@ it.live(
           yield* admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId));
         }).pipe(Effect.orDie),
       );
+      const runtime = yield* openDatabase(connections.runtime.connectionString);
       const context = (replayIdempotencyKey: string, scope = caller) =>
-        withScopedStores(connections.runtime.connectionString, scope, (store) =>
+        withScopedStores(runtime, scope, (store) =>
           store.routeContext({ replayIdempotencyKey, routeKey: 'inventoryStockBatch' }),
         );
       const consume = (payload: typeof AdmitSymmySyncPayloadSchema.Type) =>
@@ -1969,9 +2468,9 @@ it.live(
       ]) {
         expect(yield* context(key, foreign).pipe(Effect.flip)).toMatchObject({ code: 'route_denied' });
         expect(
-          yield* withScopedStores(connections.runtime.connectionString, foreign, (store) =>
-            store.admitSync(input, crypto.randomUUID()),
-          ).pipe(Effect.flip),
+          yield* withScopedStores(runtime, foreign, (store) => store.admitSync(input, crypto.randomUUID())).pipe(
+            Effect.flip,
+          ),
         ).toMatchObject({ code: 'route_denied' });
       }
       // A logical key cannot select between two historical enrollments, even if their payload digests match.

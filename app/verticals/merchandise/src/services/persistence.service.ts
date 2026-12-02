@@ -1202,7 +1202,8 @@ const sourceProductStart = Effect.fn('Merchandise.sourceProductStart')(function*
       lowStockThreshold: 0,
       name: value.name,
       priceHistory: [{ changedBy: input.actor, effectiveFrom: now, priceMinor: singlePrice ?? 0 }],
-      sku: value.erpCode,
+      // A flattened single Variant sells under its public SKU; erpCode keeps the distinct source identity.
+      sku: single === undefined ? value.erpCode : single.sku,
       slug: newProductSlug(state.products, value.name, value.erpCode),
       stockTracked: value.variants.some(sourceHasStock),
       taxClassificationCode: CZ_VAT_STANDARD,
@@ -1261,7 +1262,7 @@ const sourceProductPresentation = (
       (value.lifecycle === 'DRAFT' && value.variants.length > 1
         ? repricedSingle.published === true
         : value.lifecycle === 'ACTIVE'),
-    sku: value.erpCode,
+    sku: single === undefined ? value.erpCode : single.sku,
     stockTracked,
     unit: sourceUnitOf(single?.unit, repricedSingle.unit),
   };

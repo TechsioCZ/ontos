@@ -26,6 +26,8 @@ import {
   getVerticalRuntimeEntrypoints,
 } from '../../src/modules/runtime-registration.ts';
 import { defineRead, isReadRegistration } from '../../src/reads/definition.ts';
+import type { AuthoredReadAccessCarriers } from '../../src/reads/definition.ts';
+import type { AccessWorkloadInput } from '../../src/authorization/access-declaration.ts';
 import {
   applicationCompositionContentRevision,
   buildApplicationCompositionCatalog,
@@ -107,10 +109,10 @@ const emptyManifestInput = () => ({
   },
 });
 
-const createRead = (owner = 'property.registry', schemaVersion = 'read.v2') =>
+const createRead = (owner = 'property.registry', schemaVersion = 'read.v2', carriers?: AuthoredReadAccessCarriers) =>
   defineRead(
     {
-      accessDeclaration: fixtureReadAccess(owner),
+      ...(carriers ?? { accessDeclaration: fixtureReadAccess(owner) }),
       accessKind: 'detail',
       entrypoint: defineTenantModuleEntrypoint({
         access: 'read',
@@ -369,6 +371,42 @@ it('keeps safe requirement metadata immutable even when the runtime receives an 
   expect(Object.isFrozen(safe.requirements?.operations[0]?.provider)).toBe(true);
 });
 
+it('enrollment must select actual workload-only receivers; it does not change dual-carrier reads', () => {
+  const base = emptyManifestInput();
+  const { id } = base.module;
+  const key = `${id}.partner`;
+  const accessWorkload: AccessWorkloadInput = { reason: 'Installed partner reads', workloads: [key] };
+  const read = createRead(id, '1', { accessWorkload });
+  const bind = (registration: typeof read, integrationWorkloads?: readonly string[]) => {
+    const binding = { apiKey: 'records', operationKey: 'property.lookup', registration };
+    return integrationWorkloads === undefined ? binding : { ...binding, integrationWorkloads };
+  };
+  const manifestOf = (binding: ReturnType<typeof bind>) => ({
+    ...base,
+    publicSurface: { ...base.publicSurface, api: { records: operationApi() }, operationContracts: [binding] },
+  });
+  const project = (binding: ReturnType<typeof bind>) => projectOntosModuleOperationContracts(manifestOf(binding))[0];
+  expect(project(bind(read))?.integrationWorkloads).toBeUndefined();
+  for (const invalid of [[], [key, key]]) {
+    expect(() => project(bind(read, invalid))).toThrow();
+  }
+  const offered = [key];
+  const manifest = defineOntosModuleManifest(manifestOf(bind(read, offered)));
+  offered.push(`${id}.not-received`);
+  expect(projectOntosModuleOperationContracts(manifest)[0]?.integrationWorkloads).toEqual([key]);
+  expect(() => project(bind(read, offered))).toThrow(/itself receives/u);
+  expect(() => project(bind(createRead(), [key]))).toThrow(/workload-only/u);
+  expect(() => defineOntosModuleManifest({ ...manifestOf(bind(read, [key])), internalWorkloads: [key] })).toThrow(
+    /internal/u,
+  );
+
+  const accessDeclaration = fixtureReadAccess(id);
+  const dual = createRead(id, '1', { accessDeclaration, accessWorkload });
+  expect(project(bind(dual))?.workloadCarrier).toEqual({ declarationKey: accessDeclaration.key, workloads: [key] });
+  expect(project(bind(dual))?.integrationWorkloads).toBeUndefined();
+  expect(() => project(bind(dual, [key]))).toThrow(/workload-only/u);
+});
+
 it('keeps owner-local Actions out of public operation claims unless an exact owner API binding is declared', () => {
   const action = createAction();
   const manifest = defineOntosModuleManifest({
@@ -586,6 +624,22 @@ it('validates declaration versions and safe operation provenance again when deco
   expect(
     decodeOntosModuleDeploymentContract(contract).manifest.publicSurface.operationContracts?.[0]?.schemaVersion,
   ).toBe('read.v2');
+  expect(() =>
+    decodeOntosModuleDeploymentContract({
+      ...contract,
+      manifest: {
+        ...contract.manifest,
+        publicSurface: {
+          ...contract.manifest.publicSurface,
+          operationContracts: contract.manifest.publicSurface.operationContracts.map((operation) => ({
+            ...operation,
+            integrationWorkloads: ['property.partner'],
+            workloadCarrier: { declarationKey: 'property.registry.lookup', workloads: ['property.partner'] },
+          })),
+        },
+      },
+    }),
+  ).toThrow(/without a registered-workload call carrier/u);
   expect(() =>
     decodeOntosModuleDeploymentContract({
       ...contract,

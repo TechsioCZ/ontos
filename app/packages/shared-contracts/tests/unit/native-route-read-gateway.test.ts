@@ -1,4 +1,4 @@
-import { Effect, Result, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   GatewayContextV2ClaimsSchema,
@@ -7,6 +7,7 @@ import {
   SupportedGatewayContextClaimsSchema,
   SymmyGatewayRouteScopeSchema,
   decodeSupportedGatewayContextClaims,
+  originalAdmissionCustodyFromClaims,
 } from '../../src/gateway-context.ts';
 
 const principalId = '10000000-0000-4000-8000-000000000001';
@@ -62,6 +63,7 @@ it.effect('admits only the finite Symmy original workloads at issuance and both 
     for (const originalWorkloadKey of [
       'integration.symmy-admit',
       'integration.symmy-poll',
+      'integration.symmy-customer-export',
       'integration.customer-import-admit',
       'symmy.source-read',
       'party.registry.source-write',
@@ -100,6 +102,108 @@ it.effect('admits only the finite Symmy original workloads at issuance and both 
     }
   }),
 );
+
+it.effect('classifies verified V4 originals separately and refuses a native-only original without its route', () =>
+  Effect.gen(function* verifyWorkloadCustody() {
+    const { routeScope: _native, ...base } = claims;
+    const workload = {
+      admissionInvocationId: runId,
+      bindingIncarnation: runId,
+      declarationKey: 'payment.core.notification.read',
+      entrypointKey: 'payment.core.api.notification',
+      jobKey: 'payment.source-ingress',
+      legalEntityScope: 'forbidden',
+      originalOwnerBindingIncarnation: runId,
+      originalPrincipalId,
+      originalWorkloadBindingIncarnation: runId,
+      originalWorkloadKey: 'payment.source-ingress',
+      runReference: runId,
+      schemaVersion: '1',
+      sourceAppId: 'payment',
+      sourceBuildMarker: 'payment-build',
+      sourceMode: 'admission',
+      workloadKey: 'payment.source-ingress',
+    };
+    const registered = {
+      ...base,
+      principal: { ...base.principal, authContextRef: `job:${workload.jobKey}:run:${runId}` },
+      ver: 4,
+      workload,
+    };
+    const accepted = yield* decodeSupportedGatewayContextClaims(registered);
+    expect(originalAdmissionCustodyFromClaims(accepted)).toBe('registered_workload');
+    const forged = {
+      ...registered,
+      workload: { ...workload, originalWorkloadKey: 'integration.symmy-customer-export' },
+    };
+    expect(Result.isFailure(yield* Effect.result(decodeSupportedGatewayContextClaims(forged)))).toBe(true);
+    const tenantRead = yield* decodeSupportedGatewayContextClaims(claims);
+    expect(originalAdmissionCustodyFromClaims(tenantRead)).toBe('native_tenant');
+  }),
+);
+
+it('binds customer export to its dedicated original workload, company and one finite native Read', () => {
+  const scope = {
+    ...claims.routeScope,
+    nativeReadReceiver: {
+      ...claims.routeScope.nativeReadReceiver,
+      originalWorkloadKey: 'integration.symmy-customer-export',
+      workloadKey: 'commerce.customer-context.customer-export',
+    },
+    operations: [{ entrypointKey: 'commerce.customer-context.api.customer-profile-export-page', schemaVersion: '1' }],
+    routeKey: 'adminCustomerExport',
+  };
+  expect(Schema.is(SymmyGatewayRouteScopeSchema)(scope)).toBe(true);
+  const exportClaims = { ...claims, routeScope: scope };
+  const delegated = {
+    ...exportClaims,
+    act: { appId: 'party-registry', buildMarker: 'party-build', principalId: runId },
+    routeScope: { ...scope, nativeReadReceiver: { ...scope.nativeReadReceiver, requestHash: 'b'.repeat(64) } },
+    ver: 10,
+  };
+  for (const token of [exportClaims, delegated]) {
+    const decoded = Schema.decodeUnknownSync(SupportedGatewayContextClaimsSchema, { onExcessProperty: 'error' })(token);
+    expect(originalAdmissionCustodyFromClaims(decoded)).toBe('native_company');
+    const injected = Schema.decodeUnknownOption(SupportedGatewayContextClaimsSchema, { onExcessProperty: 'error' })({
+      ...token,
+      originalAdmissionCustody: 'native_tenant',
+    });
+    expect(Option.isNone(injected)).toBe(true);
+  }
+  const { legalEntityId: _company, ...companylessScope } = scope;
+  for (const invalid of [
+    { ...scope, routeKey: 'adminCustomers' },
+    companylessScope,
+    { ...scope, nativeReadReceiver: { ...scope.nativeReadReceiver, enrollmentLegalEntityId: originalPrincipalId } },
+    { ...scope, nativeReadReceiver: { ...scope.nativeReadReceiver, originalWorkloadKey: 'integration.symmy-admit' } },
+    { ...scope, nativeReadReceiver: { ...scope.nativeReadReceiver, originalWorkloadKey: 'integration.symmy-poll' } },
+    {
+      ...scope,
+      nativeReadReceiver: { ...scope.nativeReadReceiver, workloadKey: 'commerce.customer-context.source-read' },
+    },
+    { ...scope, operations: [...scope.operations, ...claims.routeScope.operations] },
+    {
+      ...scope,
+      operations: [{ entrypointKey: 'commerce.customer-context.api.customer-profile-source-page', schemaVersion: '1' }],
+    },
+    { ...scope, operations: [{ ...scope.operations[0], schemaVersion: '2' }] },
+  ]) {
+    expect(Schema.is(SymmyGatewayRouteScopeSchema)(invalid)).toBe(false);
+  }
+  for (const [workloadKey, entrypointKey] of [
+    ['party.registry.customer-export', 'party.registry.api.customer-profile-export'],
+    ['privacy.core.source-processing-check', 'privacy.core.api.source-processing-eligibility'],
+    ['commerce.customer-context.customer-export', 'commerce.customer-context.api.customer-profile-read'],
+  ]) {
+    expect(
+      Schema.is(SymmyGatewayRouteScopeSchema)({
+        ...scope,
+        nativeReadReceiver: { ...scope.nativeReadReceiver, workloadKey },
+        operations: [{ entrypointKey, schemaVersion: '1' }],
+      }),
+    ).toBe(true);
+  }
+});
 
 it('requires a distinct calling module on delegated native Reads without changing receiver or original identity rules', () => {
   const delegated = {

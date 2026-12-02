@@ -255,14 +255,100 @@ const publicRead = (key: string, owner: string) => ({
 const workloadPurpose = (parameters: readonly unknown[]) => {
   const admits = parameters.includes('integration.symmy-admit');
   const polls = parameters.includes('integration.symmy-poll');
+  if (parameters.includes('integration.symmy-customer-export')) {
+    return 'export';
+  }
   if (admits) {
     return polls ? 'read' : 'admit';
   }
   return polls ? 'poll' : undefined;
 };
 
+const selectedOriginalWorkload = (parameters: readonly unknown[], workloads: readonly string[] | undefined) =>
+  workloads === undefined || workloads.some((key) => parameters.includes(key));
+
+const nativeExportTargets = [
+  [
+    'party',
+    'party-registry',
+    'party.registry',
+    'party.registry.api.customer-profile-export',
+    'party.registry.customer-export',
+  ],
+] as const;
+const nativeSourceTargets = [
+  [
+    'party',
+    'party-registry',
+    'party.registry',
+    'party.registry.api.source-person-admission',
+    'party.registry.source-read',
+  ],
+  [
+    'counterparty',
+    'party-registry',
+    'party.registry',
+    'party.registry.api.source-counterparty-admission',
+    'party.registry.source-read',
+  ],
+  [
+    'counterparty-person',
+    'party-registry',
+    'party.registry',
+    'party.registry.api.source-person-admission',
+    'party.registry.source-read',
+  ],
+  [
+    'privacy',
+    'privacy',
+    'privacy.core',
+    'privacy.core.api.source-processing-eligibility',
+    'privacy.core.source-processing-check',
+  ],
+  [
+    'organization',
+    'privacy',
+    'privacy.core',
+    'privacy.core.api.organization-business-applicability',
+    'privacy.core.organization-business-check',
+  ],
+] as const;
+const nativePageOrigins = {
+  export: {
+    originalReadWorkload: 'integration.symmy-customer-export',
+    partyScope: 'required',
+    routeKey: 'adminCustomerExport',
+    sourceWorkloadKey: 'commerce.customer-context.customer-export',
+    targets: nativeExportTargets,
+  },
+  source: {
+    originalReadWorkload: 'integration.symmy-poll',
+    partyScope: 'optional',
+    routeKey: 'adminCustomers',
+    sourceWorkloadKey: 'commerce.customer-context.source-read',
+    targets: nativeSourceTargets,
+  },
+} as const;
+const nativePageOnwardRequirement = (isExport: boolean, audience: string, entrypointKey: string) => {
+  if (isExport) {
+    return 'party.registry.requirement.customer-profile-export-privacy';
+  }
+  if (audience === 'party-registry') {
+    return `party.registry.requirement.${entrypointKey.slice('party.registry.'.length)}-source-privacy`;
+  }
+  return 'privacy.core.requirement.organization-business-source-facts';
+};
+
+const NativeTestReceiverSchema = Schema.Literals(['system', 'service', 'missing', 'ambiguous']);
+type NativeTestReceiver = typeof NativeTestReceiverSchema.Type;
+const nativeTestReceiverPrincipal = (receiver: NativeTestReceiver, workloadKey: string) =>
+  receiver === 'service'
+    ? internalWorkloadPrincipalId({ legalEntityId, tenantId: principal.tenantId, workloadKey })
+    : nativePrincipalId;
+
 const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
   readonly activeBinding?: boolean;
+  readonly admittedWorkloads?: readonly string[];
   readonly allowedOwnerOperations?: typeof response.allowedOwnerOperations;
   /** The namespace of the eligible key binding: the Shell's own resolver binds API keys in the staff namespace. */
   readonly authenticationNamespaceId?: string;
@@ -271,8 +357,11 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
   readonly companyless?: boolean;
   readonly onwardSourceActive?: boolean;
   readonly originalReadActive?: boolean;
-  readonly originalReadWorkload?: 'integration.symmy-admit' | 'integration.symmy-poll';
-  readonly receiver?: 'system' | 'service' | 'missing' | 'ambiguous';
+  readonly originalReadWorkload?:
+    | 'integration.symmy-admit'
+    | 'integration.symmy-poll'
+    | 'integration.symmy-customer-export';
+  readonly receiver?: NativeTestReceiver;
   readonly replayIdempotencyDigest?: string;
   readonly responseTenant?: string;
 }) {
@@ -322,11 +411,14 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
       if (!nativeState.originalReadActive || !nativeState.onwardSourceActive || nativeState.receiver === 'missing') {
         return Effect.succeed([]);
       }
+      // The SQL checks the source first and the requested receiver last; select the receiving key.
       const workloadKey = parameters
         .filter(Schema.is(Schema.String))
-        .find((value) =>
+        .findLast((value) =>
           [
             'party.registry.source-read',
+            'party.registry.customer-export',
+            'commerce.customer-context.customer-export',
             'privacy.core.source-processing-check',
             'privacy.core.organization-business-check',
             'integration.symmy.source-organization-facts.read',
@@ -338,10 +430,7 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
       return Effect.succeed(
         Array.from({ length: nativeState.receiver === 'ambiguous' ? 2 : 1 }, () => ({
           bindingIncarnation: nativeBindingIncarnation,
-          principalId:
-            nativeState.receiver === 'service'
-              ? internalWorkloadPrincipalId({ legalEntityId, tenantId: principal.tenantId, workloadKey })
-              : nativePrincipalId,
+          principalId: nativeTestReceiverPrincipal(nativeState.receiver, workloadKey),
         })),
       );
     }
@@ -353,6 +442,8 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
           [
             'party.registry.source-read',
             'commerce.customer-context.source-read',
+            'commerce.customer-context.customer-export',
+            'party.registry.customer-export',
             'pricing.price-group-catalog.source-read',
             'commerce.pricing.source-read',
             'commerce.catalog.symmy-product-read',
@@ -363,10 +454,7 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
       if (workloadKey === undefined || nativeState.receiver === 'missing' || !nativeState.originalReadActive) {
         return Effect.succeed([]);
       }
-      const principalId =
-        nativeState.receiver === 'service'
-          ? internalWorkloadPrincipalId({ legalEntityId, tenantId: principal.tenantId, workloadKey })
-          : nativePrincipalId;
+      const principalId = nativeTestReceiverPrincipal(nativeState.receiver, workloadKey);
       return Effect.succeed(
         Array.from({ length: nativeState.receiver === 'ambiguous' ? 2 : 1 }, () => ({
           bindingIncarnation: nativeBindingIncarnation,
@@ -383,6 +471,7 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
     return Effect.succeed(
       eligibility &&
         nativeState.activeBinding &&
+        selectedOriginalWorkload(parameters, options.admittedWorkloads) &&
         parameters.includes(principal.authBindingId) &&
         parameters.includes('native-route-key') &&
         parameters.includes(options.authenticationNamespaceId ?? principal.authenticationNamespaceId)
@@ -664,52 +753,132 @@ it.effect(
     }),
 );
 
+it.effect('requires the dedicated export key and issues only the exact company page receiver', () =>
+  Effect.gen(function* customerExportRoute() {
+    const moduleId = 'commerce.customer-context';
+    const page = 'commerce.customer-context.api.customer-profile-export-page';
+    const detail = 'commerce.customer-context.api.customer-profile-read';
+    const sourceRead = 'commerce.customer-context.api.customer-profile-source-page';
+    const base = makeModuleContractFixture({
+      appId: 'commerce-customer-context',
+      buildMarker: 'native-route-build',
+      moduleId,
+    });
+    const snapshot = yield* makeCompositionSnapshot([
+      {
+        ...base,
+        manifest: {
+          ...base.manifest,
+          publicSurface: {
+            ...base.manifest.publicSurface,
+            api: [
+              { key: `${moduleId}.api.source`, operationKeys: ['read0.execute', 'read1.execute', 'read2.execute'] },
+            ],
+            operationContracts: [page, detail, sourceRead].map((key, index) => ({
+              ...publicRead(key, moduleId),
+              operationKey: `read${index}.execute`,
+            })),
+          },
+        },
+      },
+    ]);
+    const catalog = {
+      ...(yield* buildApplicationCompositionCatalog(snapshot.composition)),
+      composition: snapshot.composition,
+    };
+    const exportRequest = {
+      ...request,
+      compositionRevision: snapshot.composition.revision,
+      routeRequest: { routeKey: 'adminCustomerExport' as const },
+    };
+    for (const original of ['integration.symmy-admit', 'integration.symmy-poll', 'integration.symmy-customer-export']) {
+      const current = yield* fixture({
+        admittedWorkloads: [original],
+        allowedOwnerOperations: [{ entrypointKey: page, moduleId, schemaVersion: '1' }],
+        catalog,
+        originalReadWorkload: 'integration.symmy-customer-export',
+      });
+      yield* Effect.gen(function* verifyOriginal() {
+        if (original !== 'integration.symmy-customer-export') {
+          expect(yield* acquireSymmyRouteScopeProof(exportRequest).pipe(Effect.flip)).toMatchObject({
+            code: 'forbidden',
+          });
+          expect(current.calls).toHaveLength(0);
+          return;
+        }
+        const proof = yield* acquireSymmyRouteScopeProof(exportRequest);
+        const signed = yield* issueSymmyRouteScopeAssertion(proof, {
+          audience: 'commerce-customer-context',
+          legalEntityId,
+          principal,
+        });
+        expect(decodeJwt(signed.token)['routeScope']).toMatchObject({
+          legalEntityId,
+          nativeReadReceiver: {
+            originalPrincipalId: principal.principalId,
+            originalWorkloadKey: original,
+            workloadKey: 'commerce.customer-context.customer-export',
+          },
+          operations: [{ entrypointKey: page, schemaVersion: '1' }],
+          routeKey: 'adminCustomerExport',
+        });
+        expect(current.purposes.every((purpose) => purpose === 'export')).toBe(true);
+        expect(yield* requireSymmyRouteWorkload(principal, 'adminCustomers').pipe(Effect.flip)).toMatchObject({
+          code: 'forbidden',
+        });
+        expect(
+          yield* issueSymmyRouteScopeAssertion(proof, { audience: 'party-registry', legalEntityId, principal }).pipe(
+            Effect.flip,
+          ),
+        ).toMatchObject({ code: 'forbidden', reason: 'symmy_route_not_admitted' });
+      }).pipe(Effect.provide(current.layer));
+    }
+    for (const operations of [
+      [{ entrypointKey: detail, moduleId, schemaVersion: '1' }],
+      [{ entrypointKey: page, moduleId, schemaVersion: '2' }],
+      [
+        { entrypointKey: page, moduleId, schemaVersion: '1' },
+        { entrypointKey: sourceRead, moduleId, schemaVersion: '1' },
+      ],
+    ]) {
+      const current = yield* fixture({
+        admittedWorkloads: ['integration.symmy-customer-export'],
+        allowedOwnerOperations: operations,
+        catalog,
+        originalReadWorkload: 'integration.symmy-customer-export',
+      });
+      yield* Effect.gen(function* rejectWrongReceiver() {
+        const proof = yield* acquireSymmyRouteScopeProof(exportRequest);
+        expect(
+          yield* projectSymmyRouteScopePrincipal(proof, {
+            audience: 'commerce-customer-context',
+            legalEntityId,
+            principal,
+          }).pipe(Effect.flip),
+        ).toMatchObject({ code: 'forbidden' });
+      }).pipe(Effect.provide(current.layer));
+    }
+  }),
+);
+
 it.effect(
   'follows only installed finite native Read edges across V9 and V10 with current bindings and fresh body hashes',
   () =>
     Effect.gen(function* customerPageHandoff() {
-      for (const sourceKind of ['customer-profile-source-page', 'customer-profile-source'] as const) {
+      for (const sourceKind of [
+        'customer-profile-source-page',
+        'customer-profile-source',
+        'customer-profile-export-page',
+      ] as const) {
+        const isExport = sourceKind === 'customer-profile-export-page';
+        const origin = isExport ? nativePageOrigins.export : nativePageOrigins.source;
+        const { originalReadWorkload, routeKey, sourceWorkloadKey } = origin;
         const sourcePage = `commerce.customer-context.api.${sourceKind}`;
         const sourceModule = 'commerce.customer-context';
-        const targets = [
-          [
-            'party',
-            'party-registry',
-            'party.registry',
-            'party.registry.api.source-person-admission',
-            'party.registry.source-read',
-          ],
-          [
-            'counterparty',
-            'party-registry',
-            'party.registry',
-            'party.registry.api.source-counterparty-admission',
-            'party.registry.source-read',
-          ],
-          [
-            'counterparty-person',
-            'party-registry',
-            'party.registry',
-            'party.registry.api.source-person-admission',
-            'party.registry.source-read',
-          ],
-          [
-            'privacy',
-            'privacy',
-            'privacy.core',
-            'privacy.core.api.source-processing-eligibility',
-            'privacy.core.source-processing-check',
-          ],
-          [
-            'organization',
-            'privacy',
-            'privacy.core',
-            'privacy.core.api.organization-business-applicability',
-            'privacy.core.organization-business-check',
-          ],
-        ] as const;
-        for (const [suffix, audience, moduleId, entrypointKey, workloadKey] of targets) {
-          const requirementKey = `commerce.customer-context.requirement.${sourceKind}-${suffix}`;
+        for (const [suffix, audience, moduleId, entrypointKey, workloadKey] of origin.targets) {
+          const requirementKey = isExport
+            ? 'commerce.customer-context.requirement.customer-profile-export-party'
+            : `commerce.customer-context.requirement.${sourceKind}-${suffix}`;
           const sourceBase = makeModuleContractFixture({
             appId: 'commerce-customer-context',
             buildMarker: 'native-route-build',
@@ -727,10 +896,7 @@ it.effect(
             audience === 'party-registry'
               ? 'privacy.core.source-processing-check'
               : 'integration.symmy.source-organization-facts.read';
-          const onwardRequirement =
-            audience === 'party-registry'
-              ? `party.registry.requirement.${entrypointKey.slice('party.registry.'.length)}-source-privacy`
-              : 'privacy.core.requirement.organization-business-source-facts';
+          const onwardRequirement = nativePageOnwardRequirement(isExport, audience, entrypointKey);
           const onwardRead =
             audience === 'party-registry'
               ? 'privacy.core.api.source-processing-eligibility'
@@ -755,9 +921,9 @@ it.effect(
             declarationKey: `${moduleId}.${entrypointKey.slice(moduleId.length + '.api.'.length)}.read`,
             entrypointKey,
             jobKey: 'integration.symmy.execute-symmy-job',
-            legalEntityScope: audience === 'party-registry' ? 'optional' : 'required',
+            legalEntityScope: audience === 'party-registry' ? origin.partyScope : 'required',
             schemaVersion: '1',
-            sourceWorkloadKey: 'commerce.customer-context.source-read',
+            sourceWorkloadKey,
             workloadKey,
           };
           const onwardBase = makeModuleContractFixture({
@@ -853,7 +1019,7 @@ it.effect(
             const current = yield* fixture({
               allowedOwnerOperations: [{ entrypointKey: sourcePage, moduleId: sourceModule, schemaVersion: '1' }],
               catalog: installed,
-              originalReadWorkload: 'integration.symmy-poll',
+              originalReadWorkload,
               receiver,
             });
             const publicJwk = yield* Effect.promise(() => exportJWK(current.publicKey));
@@ -867,6 +1033,7 @@ it.effect(
               const proof = yield* acquireSymmyRouteScopeProof({
                 ...request,
                 compositionRevision: snapshot.composition.revision,
+                routeRequest: { routeKey },
               });
               const original = yield* issueSymmyRouteScopeAssertion(proof, {
                 audience: 'commerce-customer-context',
@@ -929,12 +1096,12 @@ it.effect(
                 nativeReadReceiver: {
                   originalPrincipalId: principal.principalId,
                   originalWorkloadBindingIncarnation: originalReadIncarnation,
-                  originalWorkloadKey: 'integration.symmy-poll',
+                  originalWorkloadKey: originalReadWorkload,
                   requestHash: 'b'.repeat(64),
                   workloadKey,
                 },
                 operations: [{ entrypointKey, schemaVersion: '1' }],
-                routeKey: 'adminCustomers',
+                routeKey,
               });
               if (hasOnwardRead) {
                 const partyBinding = Schema.decodeUnknownSync(GatewayModuleBindingSchema)({
@@ -1563,6 +1730,7 @@ it.effect(
       expect(unknown.code).toBe('forbidden');
       // A write admits, a business read admits or polls, and only the job read polls; an unknown route never reaches SQL.
       expect(Object.fromEntries(routes.map((route, index) => [route, current.purposes[index]]))).toEqual({
+        adminCustomerExport: 'export',
         adminCustomers: 'read',
         adminProducts: 'read',
         adminRegions: 'read',

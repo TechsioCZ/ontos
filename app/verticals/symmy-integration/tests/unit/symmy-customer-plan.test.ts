@@ -9,6 +9,13 @@ import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-ex
 import { SymmyPartyCommerceIntentSchema } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import { buildSymmyCustomerPlan } from '../../src/persistence/symmy-customer-plan.ts';
 import { symmyRequestItemKey } from '../../src/persistence/symmy-job-execution-store.ts';
+import { SymmyRouteSettingsSchema } from '../../shared/actions/manage-symmy-routes.ts';
+import { symmyManagedRouteRequest } from '../../src/ops/symmy-route-templates.ts';
+import {
+  SymmyRouteEnrollmentRequestSchema,
+  symmyRouteInventoryOf,
+  symmyRouteRequestRefusals,
+} from '../../src/ops/symmy-route-enrollment.ts';
 
 type PlanItem = SymmyFixtureExecutionPlan['items'][number];
 type PlanEffect = PlanItem['effects'][number];
@@ -34,6 +41,7 @@ const operations = {
     entrypointKey: 'commerce.customer-context.ensure-retail-customer-profile',
     moduleId: 'commerce.customer-context',
   },
+  updateName: { entrypointKey: 'party.registry.update-party', moduleId: 'party.registry' },
 } as const;
 const templateWith = (...enrolled: readonly (typeof operations)[keyof typeof operations][]) =>
   Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
@@ -59,6 +67,7 @@ const fullTemplate = templateWith(...Object.values(operations));
 const postalAddress = { addressLine1: '17 Street', city: 'Prague', countryCode: 'CZ', postalCode: '11000' };
 interface RowOverrides {
   readonly addresses?: readonly unknown[];
+  readonly businessName?: string;
   readonly contacts?: readonly unknown[];
   readonly customerId?: string;
   readonly officialIdentifiers?: readonly unknown[];
@@ -119,6 +128,50 @@ const occurrenceOf = (item: PlanItem) => item.sourceOccurrenceId;
 const withAddresses = (count: number) => person({ addresses: addressesOf(count) });
 
 describe('Symmy customer plan from the public rows', () => {
+  it.effect('the actual managed customer template admits and plans the governed organization-name path', () =>
+    Effect.gen(function* managedOrganizationPlan() {
+      const route = Result.getOrThrow(
+        symmyManagedRouteRequest({
+          routeKey: 'customersBatch',
+          scope: { legalEntityId, principalId: '44444444-4444-4444-8444-444444444444', tenantId },
+          settings: Schema.decodeUnknownSync(SymmyRouteSettingsSchema)({
+            retentionDays: 30,
+            source: { issuerId: 'route-issuer', sourceNamespace: 'route-namespace' },
+          }),
+        }),
+      );
+      const inventory = Option.getOrThrow(symmyRouteInventoryOf('customersBatch'));
+      expect(symmyRouteRequestRefusals(route, inventory)).toEqual([]);
+      expect(
+        inventory.operations.find(({ entrypointKey }) => entrypointKey === 'party.registry.update-party'),
+      ).toMatchObject({
+        reads: [{ entrypointKey: 'party.registry.api.organization-record-facts', schemaVersion: '1' }],
+      });
+      const template = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)(route.configuration);
+      const plan = Option.getOrThrow(yield* build(rowsOf(organization()), { template }));
+      expect(plan.items.flatMap(({ effects }) => effects.map(({ intent }) => intent?._tag))).toContain(
+        'UpdateOrganizationNameFromParty',
+      );
+      const withoutNameUpdate = Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema)({
+        ...route,
+        configuration: {
+          ...route.configuration,
+          items: route.configuration.items.map((item) => ({
+            ...item,
+            effects: item.effects.filter(({ operation }) => operation.entrypointKey !== 'party.registry.update-party'),
+          })),
+        },
+      });
+      expect(symmyRouteRequestRefusals(withoutNameUpdate, inventory)).toEqual([]);
+      expect(
+        Option.isNone(
+          yield* build(rowsOf(organization()), {
+            template: Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)(withoutNameUpdate.configuration),
+          }),
+        ),
+      ).toBe(true);
+    }),
+  );
   it.effect('plans a person as a Party create then its retail profile, in dependency order', () =>
     Effect.gen(function* plansPerson() {
       const plan = Option.getOrThrow(yield* build(rowsOf(person())));
@@ -183,10 +236,25 @@ describe('Symmy customer plan from the public rows', () => {
       const plan = Option.getOrThrow(yield* build(rowsOf(organization())));
       expect(keysOf(plan)).toEqual([
         { effects: ['party-create', 'counterparty-onboard', 'counterparty-profile'], itemKey: 'customer-0' },
+        { effects: ['organization-name-update'], itemKey: 'customer-name-0' },
       ]);
-      const [item] = plan.items;
+      const [item, name] = plan.items;
       const [create, onboard, profile] = item?.effects ?? [];
-      expect(onboard?.dependsOn).toEqual(['party-create']);
+      expect(onboard?.dependsOn).toEqual([
+        'party-create',
+        { effectKey: 'organization-name-update', itemKey: 'customer-name-0' },
+      ]);
+      expect(name?.effects[0]?.dependsOn).toEqual([{ effectKey: 'party-create', itemKey: 'customer-0' }]);
+      const nameIntent = yield* Schema.decodeUnknownEffect(
+        SymmyPartyCommerceIntentSchema.pipe(Schema.toTaggedUnion('_tag')).cases.UpdateOrganizationNameFromParty,
+      )(name?.effects[0]?.intent);
+      expect(nameIntent).toMatchObject({
+        fromPartyEffect: { effectKey: 'party-create', itemKey: 'customer-0' },
+        payload: { businessName: 'Acme', provenanceMethod: 'CLIENT_SOURCE_ASSERTION' },
+      });
+      expect(recordOf(name)).toBe(recordOf(item));
+      expect(name?.sourceOccurrenceId).not.toBe(item?.sourceOccurrenceId);
+      expect(plan.items.map(({ itemKey }) => symmyRequestItemKey(itemKey))).toEqual(['customer-0', 'customer-0']);
       expect(profile?.dependsOn).toEqual(['counterparty-onboard']);
       expect(tagOf(create)).toBe('PartyCreate');
       expect(create?.intent).toMatchObject({
@@ -253,7 +321,8 @@ describe('Symmy customer plan from the public rows', () => {
   it.effect('classifies an organization contact as business sensitive', () =>
     Effect.gen(function* plansOrganizationContact() {
       const plan = Option.getOrThrow(yield* build(rowsOf(organization({ contacts: contactsOf(1) }))));
-      expect(plan.items[1]?.effects[0]?.intent).toMatchObject({
+      const contact = plan.items.find(({ itemKey }) => itemKey === 'contact-0-0');
+      expect(contact?.effects[0]?.intent).toMatchObject({
         payload: { privacyClassification: 'BUSINESS_SENSITIVE' },
       });
     }),
@@ -309,7 +378,7 @@ describe('Symmy customer plan from the public rows', () => {
   it.effect('saves an organization address after both the counterparty role and the counterparty profile', () =>
     Effect.gen(function* plansOrganizationAddress() {
       const plan = Option.getOrThrow(yield* build(rowsOf(organization({ addresses: addressesOf(1) }))));
-      const [, address] = plan.items;
+      const address = plan.items.find(({ itemKey }) => itemKey === 'address-0-0');
       const [effect] = address?.effects ?? [];
       expect(effect?.dependsOn).toEqual([
         { effectKey: 'counterparty-onboard', itemKey: 'customer-0' },
@@ -323,26 +392,26 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
-  it.effect('holds the worst case of one customer inside one plan: 23 owner effects, 16 items at most', () =>
+  it.effect('budgets the separate organization-name occurrence within sixteen items', () =>
     Effect.gen(function* plansWorstCase() {
-      // 3 + 5 contacts + 10 addresses = 18 effects over 16 items.
+      // 4 + 4 contacts + 10 addresses = 18 effects over 16 items.
       const plan = Option.getOrThrow(
-        yield* build(rowsOf(organization({ addresses: addressesOf(10), contacts: contactsOf(5) }))),
+        yield* build(rowsOf(organization({ addresses: addressesOf(10), contacts: contactsOf(4) }))),
       );
       expect(plan.items).toHaveLength(16);
       expect(plan.items.flatMap((item) => item.effects)).toHaveLength(18);
       expect(plan.items[0]?.effects).toHaveLength(3);
       const decoded = Schema.decodeUnknownResult(SymmyFixtureExecutionPlanSchema);
       expect(Result.isSuccess(decoded(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(plan)))).toBe(true);
-      // Ten contacts and ten addresses need 21 items: the request is refused before a plan is built.
+      // Ten contacts and ten addresses need 22 items: the request is refused before a plan is built.
       const decode = Schema.decodeUnknownResult(SymmyCustomerRowsSchema);
       expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(10) })]))).toBe(
         true,
       );
-      expect(Result.isSuccess(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(5) })]))).toBe(
+      expect(Result.isSuccess(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(4) })]))).toBe(
         true,
       );
-      expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(6) })]))).toBe(
+      expect(Result.isFailure(decode([organization({ addresses: addressesOf(10), contacts: contactsOf(5) })]))).toBe(
         true,
       );
     }),
@@ -430,6 +499,42 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
+  it.effect('keeps source identity stable across organization-name changes and replays', () =>
+    Effect.gen(function* stableNameIdentity() {
+      const first = Option.getOrThrow(yield* build(rowsOf(organization())));
+      const replay = Option.getOrThrow(yield* build(rowsOf(organization())));
+      const changed = Option.getOrThrow(
+        yield* build(rowsOf(organization({ businessName: 'Renamed company' })), { idempotencyKey: 'fresh-name-key' }),
+      );
+      expect(replay).toEqual(first);
+      expect(changed.items.map(recordOf)).toEqual(first.items.map(recordOf));
+      expect(changed.items.map(occurrenceOf)).not.toEqual(first.items.map(occurrenceOf));
+      expect(changed.items[1]?.effects[0]?.intent).toMatchObject({ payload: { businessName: 'Renamed company' } });
+      expect(changed.items[1]?.effects[0]?.intent).not.toHaveProperty('payload.partyRef');
+      expect(changed.items[1]?.effects[0]?.intent).not.toHaveProperty('payload.expectedRevision');
+    }),
+  );
+
+  it.effect('requires exact update enrollment even when organization creation is enrolled', () =>
+    Effect.gen(function* requiresNameCapability() {
+      const createOnly = templateWith(operations.create, operations.onboard, operations.counterpartyProfile);
+      expect(Option.isNone(yield* build(rowsOf(organization()), { template: createOnly }))).toBe(true);
+      const otherSource = templateWith(operations.updateName);
+      const mixed = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+        ...createOnly,
+        items: [
+          ...createOnly.items,
+          ...otherSource.items.map((item) => ({
+            ...item,
+            itemKey: 'other-source',
+            source: { ...item.source, sourceNamespace: 'unrelated-source' },
+          })),
+        ],
+      });
+      expect(Option.isNone(yield* build(rowsOf(organization()), { template: mixed }))).toBe(true);
+    }),
+  );
+
   it.effect('derives a source record for a customer id the owners cannot take as it is', () =>
     Effect.gen(function* derivesRecord() {
       const plan = Option.getOrThrow(
@@ -472,6 +577,8 @@ describe('Symmy customer rows', () => {
     expect(Result.isFailure(decode([withAddresses(10), withAddresses(5)]))).toBe(true);
     expect(Result.isSuccess(decode(Array.from({ length: 16 }, () => person())))).toBe(true);
     expect(Result.isFailure(decode(Array.from({ length: 17 }, () => person())))).toBe(true);
+    expect(Result.isSuccess(decode(Array.from({ length: 8 }, () => organization())))).toBe(true);
+    expect(Result.isFailure(decode(Array.from({ length: 9 }, () => organization())))).toBe(true);
   });
 
   it('refuses an empty request', () => {

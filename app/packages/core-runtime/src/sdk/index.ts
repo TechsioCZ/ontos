@@ -114,11 +114,11 @@ export const moduleOperation = <
  * on a Core operation (`provider.moduleId` starting with `core.`) declares no callers: Core runs it
  * in-process with the execution's own principal and the Core operation's own gate decides.
  *
- * - `person`: the execution's own principal, relayed (gateway `Assertion`). The receiver sees the
- *   person through the calling module.
+ * - `person`: the execution's own principal, relayed (gateway `Assertion`), including an ordinary
+ *   Core system principal with no verified native Read custody. It does not change the principal's identity.
  * - `registered`: the calling module acting for the identified principal under its registered
- *   declaration (gateway `RegisteredAssertion`). The one kind for a request whose principal is a
- *   verified workload, a recovery or a Core system principal; for recovery Core adds the canonical
+ *   declaration. Verified workloads and recoveries use `RegisteredAssertion`; verified native Read
+ *   system principals preserve `NativeRouteRead` instead. For recovery Core adds the canonical
  *   hash of the decoded call input. `pinPrincipal` sends `expectedPrincipalId` (the execution's
  *   principal), as the privacy module does today. It must match an entry of the module's
  *   `registeredWorkloadCalls` with the same `declarationKey` and the provider's `entrypointKey`, so the

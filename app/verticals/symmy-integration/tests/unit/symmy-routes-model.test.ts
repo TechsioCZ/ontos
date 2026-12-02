@@ -37,10 +37,17 @@ it('enables reads before writes, retention only on writes, and the price read so
     { kind: 'enable', routeKey: 'adminProducts', settings: { source } },
     { kind: 'enable', routeKey: 'adminCustomers', settings: { source } },
     { kind: 'enable', routeKey: 'adminRegions', settings: { source } },
+    { kind: 'enable', routeKey: 'adminCustomerExport', settings: { source } },
     { kind: 'enable', routeKey: 'productsBatch', settings: { retentionDays: 30, source } },
     { kind: 'enable', routeKey: 'customersBatch', settings: { retentionDays: 30, source } },
     { kind: 'enable', routeKey: 'customerGroupsBatch', settings: { retentionDays: 30, source } },
     { kind: 'enable', routeKey: 'priceListsBatchUpsert', settings: { retentionDays: 30, source } },
+  ]);
+});
+
+it('can select the customer export alone without enabling customer import routes', () => {
+  expect(symmyEnableChanges({ ...setup, routeKeys: ['adminCustomerExport'] }, [])).toEqual([
+    { kind: 'enable', routeKey: 'adminCustomerExport', settings: { source } },
   ]);
 });
 

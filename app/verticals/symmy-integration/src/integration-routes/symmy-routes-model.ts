@@ -13,16 +13,18 @@ import type { SymmyCompanyRoutesResponse } from '../../shared/apis/symmy-company
 /*
  * What Symmy's routes panel on the Shell's Integrace card asks `integration.symmy.manage-symmy-routes` for. Symmy is a connector partner: the
  * administrator names the partner's source identity once, and the panel enables the route families the partner reads
- * and writes in the selected company: Symmy's own bulk-import set (`SYMMY_BULK_IMPORT_ROUTE_KEYS`) and the region read.
+ * and writes in the selected company: Symmy's bulk-import set plus the region and customer-export reads.
  * Route families that need owner references (stock, prices of a list, customer group memberships) are enabled outside
  * this panel.
  */
 /** A write route keeps its admitted work for a retention; a read route keeps none. */
 const isWriteRoute = (routeKey: SymmyManagedRouteKey) => SYMMY_ROUTES[routeKey].method !== 'GET';
-/** Symmy's bulk-import set and the region read its orders need, reads first (the Action applies changes in order). */
 const panelRoutes: readonly SymmyManagedRouteKey[] = [
-  ...new Set([...SYMMY_BULK_IMPORT_ROUTE_KEYS, 'adminRegions' as const]),
+  ...SYMMY_BULK_IMPORT_ROUTE_KEYS,
+  'adminRegions',
+  'adminCustomerExport',
 ];
+/** Reads first: the Action applies the chosen changes in order. */
 export const SYMMY_PANEL_ROUTES: readonly SymmyManagedRouteKey[] = [
   ...panelRoutes.filter((routeKey) => !isWriteRoute(routeKey)),
   ...panelRoutes.filter(isWriteRoute),

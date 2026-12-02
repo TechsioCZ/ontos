@@ -1,6 +1,9 @@
 import { enrollCustomerProfileSourceReaderNativeFixture } from '@app/commerce-customer-context/testing/customer-profile-source-reader';
 import { randomUUID } from 'node:crypto';
+import { issueGatewayContext, shellGatewayContextContract } from '@app/shared-contracts';
 import { issueDelegatedGatewayContext } from '@app/shared-contracts/server/gateway-context-api-key';
+import { executeOrganizationRecordFactsWithAuthorization } from '@app/party-registry/apis/organization-record-facts/client';
+import type { PartyRefSchema } from '@app/party-registry/resources/party';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { CreateCustomerGroupPayloadSchema } from '@app/commerce-customer-context/api/create-customer-group-action';
 import { CreatePriceGroupPayloadSchema } from '@app/price-group-catalog/actions/create-price-group';
@@ -917,6 +920,38 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
       shell
         .issueFixtureSetupGateway({ audience, legalEntityId })
         .pipe(Effect.map((gateway) => `Bearer ${gateway.token}`));
+    // Only Symmy may request name ownership. Delegate the signed-in fixture reviewer's existing read rights.
+    const readSourceName = Effect.fn('OrganizationSourceCustomerOwner.readSourceName')(function* readSourceName(
+      partyRef: typeof PartyRefSchema.Type,
+    ) {
+      const session = yield* shell.fixtureHumanSession();
+      const compositionRevision = snapshot.composition.revision;
+      const subject = yield* issueGatewayContext(
+        { audience: symmyApp, compositionRevision },
+        { baseUrl: `${shell.baseUrl}${shellGatewayContextContract.apiPrefix}`, cookie: Redacted.value(session.cookie) },
+      );
+      const delegated = yield* issueDelegatedGatewayContext(
+        {
+          audience: partyApp,
+          compositionRevision,
+          exchangeId: randomUUID(),
+          legalEntityScope: 'tenant',
+          subject: { _tag: 'Assertion', sourceAssertion: subject.token },
+        },
+        { apiKey: symmyKey.secret, baseUrl: shell.baseUrl, requestCorrelation: randomUUID() },
+      );
+      return yield* executeOrganizationRecordFactsWithAuthorization(
+        {
+          includeSourceNameOwnership: true,
+          partyRef,
+          sourceRecord: { recordId, source: sourceReference.source },
+          target: 'PARTY',
+        },
+        `Bearer ${delegated.token}`,
+        randomUUID(),
+        options(partyApp),
+      );
+    });
     const statusFor = Effect.fn('OrganizationSourceCustomerOwner.status')(function* statusFor(
       jobId: typeof receiptSchema.Type.jobId,
     ) {
@@ -1132,6 +1167,7 @@ export const makeOrganizationSourceCustomerOwnerFixture = Effect.fn('Organizatio
       priceEffectiveFrom,
       profile,
       readOriginalReceipt,
+      readSourceName,
       seedIntake,
       shell,
       snapshot,

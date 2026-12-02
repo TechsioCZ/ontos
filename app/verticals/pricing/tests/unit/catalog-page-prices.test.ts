@@ -24,11 +24,16 @@ import {
   person,
   tenant,
 } from '../../../../packages/core-runtime/tests/unit/access-decision-support.ts';
-import { CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
+import {
+  CatalogPageCurrencySupportNotCurrentSchema,
+  CatalogPagePriceFoundSchema,
+  CatalogPagePricesRequestSchema,
+} from '@app/pricing-contracts/catalog-page-prices';
 import { makeCommerceResolutionPort } from '../../src/integrations/commerce-price-group-resolution.ts';
 import { makePriceGroupCompatibilityPort } from '../../src/integrations/price-group-compatibility.ts';
 import type { CatalogPagePrice, CatalogPagePriceItem } from '@app/pricing-contracts/catalog-page-prices';
-import { catalogPagePricesRead } from '../../src/api/catalog-page-prices.read.ts';
+import { catalogPagePricesRead, readStaffGroupCatalogPagePrices } from '../../src/api/catalog-page-prices.read.ts';
+import { PricePersistenceUnavailable } from '../../src/services/price-persistence.service.ts';
 import {
   customerCatalogPageVariants,
   guestCatalogPageVariants,
@@ -745,6 +750,194 @@ describe('signed-in customer catalogue page Prices', () => {
       );
       expect(answered.map(answerOf)).toEqual(request.items.map(() => blocked));
       expect(otherProfile.lookups).toHaveLength(0);
+    }),
+  );
+});
+
+describe('staff catalogue page group Price classification', () => {
+  type Owner = Parameters<typeof readStaffGroupCatalogPagePrices>[3];
+  type NativeLookupResult = Effect.Success<ReturnType<Owner['lookupExact']>>;
+  const staffRequest = { ...request, priceGroupRef };
+
+  it.effect('requires Current Tenant Currency Support before any group lookup', () =>
+    Effect.gen(function* requireCurrentSupport() {
+      const supports: readonly Effect.Success<ReturnType<Owner['loadCurrencySupport']>>[] = [
+        { _tag: 'absent', observedAt },
+        { _tag: 'gap', observedAt },
+        { _tag: 'conflict', observedAt },
+        {
+          _tag: 'current',
+          current: {
+            ...storedSupport,
+            currentnessEvidence: { ...storedSupport.currentnessEvidence, evaluationMode: 'HISTORICAL_AS_OF' },
+          },
+        },
+      ];
+      for (const support of supports) {
+        const result = yield* readStaffGroupCatalogPagePrices(staffRequest, priceGroupRef, trusted, {
+          loadCurrencySupport: () => Effect.succeed(support),
+          lookupExact: () => Effect.die('Non-Current Currency Support must block every exact lookup'),
+        });
+        expect(Schema.is(CatalogPageCurrencySupportNotCurrentSchema)(result)).toBe(true);
+      }
+    }),
+  );
+
+  it.effect('reports unsupported currency as configuration error without looking up or falling back', () =>
+    Effect.gen(function* unsupportedCurrency() {
+      const result = yield* readStaffGroupCatalogPagePrices(
+        { ...staffRequest, currencyCode: 'EUR' },
+        priceGroupRef,
+        trusted,
+        {
+          loadCurrencySupport: () => Effect.succeed({ _tag: 'current', current: storedSupport }),
+          lookupExact: () => Effect.die('Unsupported currency must not be read as a missing group Price'),
+        },
+      );
+      expect(pricesOf(result).map(answerOf)).toEqual(
+        request.items.map(() => ({
+          kind: 'PRICING_CONFIGURATION_ERROR',
+          reason: 'UNSUPPORTED_CURRENCY',
+          retryable: false,
+        })),
+      );
+    }),
+  );
+
+  it.effect(
+    'preserves terminal native outcomes and rejects corrupt or misbound group records without base fallback',
+    () =>
+      Effect.gen(function* preserveNativeTerminals() {
+        const fixtures: readonly {
+          readonly expected: { readonly kind: string; readonly reason?: string; readonly retryable: boolean };
+          readonly lookup: Owner['lookupExact'];
+        }[] = [
+          {
+            expected: { kind: 'NO_APPLICABLE_PRICE', retryable: false },
+            lookup: (lookup) => Effect.succeed<NativeLookupResult>({ _tag: 'ABSENT', evidence, request: lookup }),
+          },
+          {
+            expected: { kind: 'PRICING_CONFLICT', reason: 'COMPETING_CURRENT_EXACT_PRICES', retryable: false },
+            lookup: (lookup) =>
+              Effect.succeed<NativeLookupResult>({
+                _tag: 'EXACT_PRICE_CONFLICT_DIAGNOSTIC',
+                claimants: [
+                  claimant(
+                    lookup,
+                    'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
+                    'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1',
+                    '10101010-1010-4010-8010-101010101010',
+                  ),
+                  claimant(
+                    lookup,
+                    'dddddddd-dddd-4ddd-8ddd-ddddddddddd2',
+                    'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2',
+                    '20202020-2020-4020-8020-202020202020',
+                  ),
+                ],
+                evidence,
+                reason: 'COMPETING_CURRENT_EXACT_PRICES',
+                request: lookup,
+                verification: 'OWNER_VERIFIED_COMPLETE_CURRENT_SET',
+              }),
+          },
+          {
+            expected: { kind: 'PRICING_CONFLICT', reason: 'COMPETING_CURRENT_EXACT_PRICES', retryable: false },
+            lookup: (lookup) =>
+              Effect.succeed<NativeLookupResult>({
+                _tag: 'CONFLICT',
+                currentTruthRefs: [
+                  { priceRef: pricedRef, revisionId: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1' },
+                  { priceRef: groupPricedRef, revisionId: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc9' },
+                ],
+                evidence,
+                reason: 'COMPETING_CURRENT_EXACT_PRICES',
+                request: lookup,
+              }),
+          },
+          {
+            expected: { kind: 'PRICING_CONFIGURATION_ERROR', reason: 'INVALID_CANONICAL_PRICE', retryable: false },
+            lookup: (lookup) =>
+              Effect.succeed<NativeLookupResult>({
+                _tag: 'INVALID',
+                reason: 'INVALID_CANONICAL_PRICE',
+                request: lookup,
+              }),
+          },
+          {
+            expected: { kind: 'PRICING_INDETERMINATE', reason: 'OWNER_STATE_UNAVAILABLE', retryable: true },
+            lookup: (lookup) =>
+              Effect.succeed<NativeLookupResult>({
+                _tag: 'UNAVAILABLE',
+                reason: 'OWNER_STATE_UNAVAILABLE',
+                request: lookup,
+              }),
+          },
+          {
+            expected: { kind: 'PRICING_INDETERMINATE', reason: 'OWNER_STATE_UNVERIFIABLE', retryable: true },
+            lookup: (lookup) =>
+              Effect.succeed<NativeLookupResult>({
+                _tag: 'UNVERIFIABLE',
+                reason: 'CURRENTNESS_UNVERIFIABLE',
+                request: lookup,
+              }),
+          },
+          {
+            expected: { kind: 'PRICING_INDETERMINATE', reason: 'OWNER_STATE_UNVERIFIABLE', retryable: true },
+            // This statically valid native shape contains a corrupt negative price; native decoding must reject it.
+            lookup: (lookup) =>
+              Effect.succeed(found(lookup, groupPricedRef, '-1', 'cccccccc-cccc-4ccc-8ccc-ccccccccccc9')),
+          },
+          {
+            expected: { kind: 'PRICING_INDETERMINATE', reason: 'OWNER_STATE_UNVERIFIABLE', retryable: true },
+            lookup: (lookup) =>
+              Effect.succeed<NativeLookupResult>({
+                _tag: 'ABSENT',
+                evidence,
+                request: { ...lookup, exactKey: { ...lookup.exactKey, priceGroupSelector: { kind: 'NO_GROUP' } } },
+              }),
+          },
+          {
+            expected: { kind: 'PRICING_INDETERMINATE', reason: 'OWNER_STATE_UNAVAILABLE', retryable: true },
+            lookup: () => Effect.fail(new PricePersistenceUnavailable({ reason: 'Fixture storage unavailable' })),
+          },
+        ];
+        for (const fixture of fixtures) {
+          const lookups: ExactPriceLookupRequest[] = [];
+          const result = yield* readStaffGroupCatalogPagePrices(staffRequest, priceGroupRef, trusted, {
+            loadCurrencySupport: () => Effect.succeed({ _tag: 'current', current: storedSupport }),
+            lookupExact: (lookup) => {
+              lookups.push(lookup);
+              return fixture.lookup(lookup);
+            },
+          });
+          expect(pricesOf(result).map(answerOf)).toEqual(request.items.map(() => fixture.expected));
+          expect(lookups).toHaveLength(request.items.length);
+          expect(
+            lookups.every(
+              ({ exactKey }) =>
+                exactKey.priceGroupSelector.kind === 'PRICE_GROUP' &&
+                exactKey.priceGroupSelector.priceGroupRef.resourceId === priceGroupRef.resourceId,
+            ),
+          ).toBe(true);
+        }
+      }),
+  );
+
+  it.effect('still returns a valid Current group Price under exactly its own key', () =>
+    Effect.gen(function* currentGroupPrice() {
+      const lookups: ExactPriceLookupRequest[] = [];
+      const result = yield* readStaffGroupCatalogPagePrices(staffRequest, priceGroupRef, trusted, {
+        loadCurrencySupport: () => Effect.succeed({ _tag: 'current', current: storedSupport }),
+        lookupExact: lookupExact(lookups),
+      });
+      const price = nth(pricesOf(result), 0);
+      expect(Schema.is(CatalogPagePriceFoundSchema)(price)).toBe(true);
+      expect(price).toMatchObject({
+        priceGroupSelector: { kind: 'PRICE_GROUP', priceGroupRef },
+        priceRef: groupPricedRef,
+      });
+      expect(lookups).toHaveLength(request.items.length);
     }),
   );
 });

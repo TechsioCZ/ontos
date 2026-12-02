@@ -1,5 +1,8 @@
 import { ChangeOrganizationCustomerProfileIcoPayloadSchema } from '@app/commerce-customer-context/domain/organization-profile-ico';
-import { OrganizationBusinessSourceReferenceSchema } from '@app/party-registry/apis/organization-record-facts';
+import {
+  OrganizationBusinessSourceReferenceSchema,
+  OrganizationBusinessNameUpdateTemplateSchema,
+} from '@app/party-registry/apis/organization-record-facts';
 import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
 import { UpdateSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/update-saved-address-action';
 import { RemoveSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/remove-saved-address-action';
@@ -153,6 +156,7 @@ export const SymmyPartyCommerceIntentSchema = Schema.Union([
   Schema.TaggedStruct('PartyCreate', { payload: Schema.toEncoded(CreatePartyPayloadSchema) }),
   Schema.TaggedStruct('PartyMatch', { payload: Schema.toEncoded(MatchPartyPayloadSchema) }),
   Schema.TaggedStruct('PartyUpdate', { payload: Schema.toEncoded(UpdatePartyPayloadSchema) }),
+  Schema.toEncoded(OrganizationBusinessNameUpdateTemplateSchema),
   Schema.TaggedStruct('PartyCorrect', { payload: Schema.toEncoded(CorrectPartyFactPayloadSchema) }),
   Schema.TaggedStruct('CustomerGroupCreate', { payload: Schema.toEncoded(CreateCustomerGroupPayloadSchema) }),
   Schema.TaggedStruct('CustomerGroupUpdate', { payload: Schema.toEncoded(UpdateCustomerGroupPayloadSchema) }),
@@ -293,6 +297,7 @@ export const materializeSymmyPartyCommerceIntent = (
         value.payload.source === undefined
           ? value
           : { ...value, payload: { ...value.payload, source: { ...value.payload.source, effectId: ref.effectId } } },
+      UpdateOrganizationNameFromParty: (value) => value,
       UpdatePartyContactPoint: (value) => value,
       UpdateSavedAddress: (value) =>
         value.payload.source === undefined

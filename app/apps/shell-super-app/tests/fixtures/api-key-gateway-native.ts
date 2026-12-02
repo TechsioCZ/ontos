@@ -927,10 +927,11 @@ export const makeApiKeyGatewayNativeFixture = Effect.fn('ApiKeyGatewayNativeFixt
             }),
           )
         : undefined;
+    // Match the compiled Shell's Better Auth cookie names when issuing a production-gate session.
     const effectiveEnvironment =
       issuerConnectionString === undefined
         ? childEnvironment
-        : { ...childEnvironment, SHELL_GATEWAY_ISSUER_DATABASE_URL: issuerConnectionString };
+        : { ...childEnvironment, NODE_ENV: 'production', SHELL_GATEWAY_ISSUER_DATABASE_URL: issuerConnectionString };
     const child = yield* ChildProcess.make(process.execPath, [artifact], {
       cwd: appRoot,
       env: effectiveEnvironment,

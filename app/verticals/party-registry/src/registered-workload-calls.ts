@@ -18,6 +18,26 @@ const privacyCoreSourceProcessingEligibilitySetRead = 'privacy.core.source-proce
  * declaration, and a tenant still needs an active registration of that workload.
  */
 export const partyRegistryRegisteredWorkloadCalls = [
+  {
+    audience: 'commerce-customer-context',
+    declarationKey: 'commerce.customer-context.customer-profile.read',
+    entrypointKey: 'commerce.customer-context.api.customer-profile-read',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    sourceWorkloadKey: 'party.registry.customer-export',
+    workloadKey: 'commerce.customer-context.customer-export',
+  },
+  {
+    audience: 'privacy',
+    declarationKey: privacyCoreSourceProcessingEligibilityRead,
+    entrypointKey: privacyCoreApiSourceProcessingEligibility,
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    sourceWorkloadKey: 'party.registry.customer-export',
+    workloadKey: privacyCoreSourceProcessingCheck,
+  },
   // origin/main 5608aae1d: symmy-c14-customer-rules.mts — INTERNAL_C14 actual customer revisions and GET round-trip retain native targets under current Privacy
   {
     audience: 'privacy',

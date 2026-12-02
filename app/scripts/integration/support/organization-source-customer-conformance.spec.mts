@@ -919,10 +919,24 @@ const verifyOrganizationBusinessNameUpdate = Effect.fn('OrganizationSourceCustom
     const occurrenceId = randomUUID();
     const observedAt = DateTime.formatIso(yield* DateTime.now);
     const updatedName = 'Revised internal organization customer seventeen';
+    const nameFacts = yield* fixture.readSourceName(before.partyRef);
+    assert.isOk(nameFacts.outcome === 'CURRENT_ORGANIZATION');
+    expect(nameFacts.partyRef).toEqual(before.partyRef);
+    expect(nameFacts.partyRevision).toBe(before.partyRevision);
+    const ownership = nameFacts.sourceNameOwnership;
+    assert.isOk(ownership?.outcome === 'SOURCE_OWNED');
+    expect(ownership.sourceRecord).toEqual({
+      recordId: fixture.sourceReference.recordId,
+      source: fixture.sourceReference.source,
+    });
     const nativeUpdateInput = yield* Schema.encodeEffect(OrganizationBusinessUpdateInputSchema)(
       yield* Schema.decodeUnknownEffect(OrganizationBusinessUpdateInputSchema)({
         businessName: updatedName,
         expectedRevision: before.partyRevision,
+        expectedSourceNameAssertion: {
+          assertionId: ownership.assertionId,
+          assertionRevision: ownership.assertionRevision,
+        },
         partyRef: before.partyRef,
         provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
         provenanceSource: fixture.sourceReference.source.routeRef,
@@ -1024,7 +1038,11 @@ const verifyOrganizationBusinessNameUpdate = Effect.fn('OrganizationSourceCustom
     const accepted = yield* fixture.submitFor('INTERNAL_ORGANIZATION_COMPANY_NAME_UPDATE', plan);
     const rows = yield* fixture.awaitSettled(accepted.jobId, 1);
     expect(rows).toHaveLength(1);
-    expect(rows.every((row) => row.state === 'settled')).toBe(true);
+    const [acknowledged] = rows;
+    assert.isOk(acknowledged !== undefined);
+    expect(acknowledged.state).toBe('settled');
+    expect(Option.getOrNull(acknowledged.outcomeStatus)).toBe('accepted_change');
+    expect(Option.getOrNull(acknowledged.nativeStatus)).toBe('succeeded');
     const after = yield* executeCustomerProfileOrganizationIcoFactsWithAuthorization(
       { profileRef: targets.profileRef },
       yield* fixture.authorize(COMMERCE_APP),

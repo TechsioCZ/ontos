@@ -81,6 +81,7 @@ import {
   partyMatchDecisions,
   partyOfficialIdentifiers,
 } from '../../src/db/schema.ts';
+import { resolveOrganizationSourceName } from '../../src/services/organization-source-name-ownership.service.ts';
 import { PartyClientSourcePrivacy } from '../../src/services/party-client-source-evidence.service.ts';
 import type { PartySourceCreateTarget } from '../../src/services/party-client-source-evidence.service.ts';
 import {
@@ -1076,9 +1077,21 @@ it.layer(
         .where(eq(duplicateCandidateCases.candidateCaseId, ambiguousSource.caseRef.resourceId));
 
       yield* Effect.logInfo('1316 stage source-update');
+      const [sourceAssertion] = sourceCandidate.subjectEvidence;
+      assert.isOk(sourceAssertion);
+      const sourceName = yield* resolveOrganizationSourceName(
+        admin,
+        fixture.tenantId,
+        sourceCreated.partyRef.resourceId,
+        sourceAssertion,
+        false,
+      );
+      assert.isOk(Option.isSome(sourceName) && sourceName.value.owned);
+      expect(sourceName.value.partyRevision).toBe(1);
       const updatePayload = {
         partyRef: sourceCreated.partyRef,
-        expectedRevision: 1,
+        expectedRevision: sourceName.value.partyRevision,
+        expectedSourceNameAssertion: sourceName.value.selector,
         businessName: 'Updated internal source organization',
         provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
         provenanceSource: 'internal-contract-fixture',

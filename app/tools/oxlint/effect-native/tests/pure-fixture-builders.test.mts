@@ -49,6 +49,7 @@ describe('keeps the codec Effect exception restricted to verified service-free d
   const valid = [
     "import { Config, Schema } from 'effect'; const description=Config.schema(Schema.String,'FIXTURE_PATH').pipe(Config.withDefault('default')); export const makeData=()=>({id:'data'});",
     `${schemaImport} ${dataCodec}`,
+    `${schemaImport} const Codec=Schema.Tuple([Schema.Literal('ORGANIZATION_NAME')]); export const makeData=()=>Schema.decodeUnknownEffect(Codec)(['ORGANIZATION_NAME']);`,
     "import { Schema, DateTime, SchemaGetter } from 'effect'; const codec=Schema.String.pipe(Schema.decodeTo(Schema.DateTimeUtc,{decode:SchemaGetter.transform(DateTime.makeUnsafe),encode:SchemaGetter.transform(DateTime.formatIso)})); export const makeData=(id:string)=>Schema.decodeUnknownEffect(codec)(id);",
     "import { DateTime, Option } from 'effect'; export const makeData=(value:string)=>({ epoch:DateTime.make(value).pipe(Option.map(DateTime.toEpochMillis),Option.getOrUndefined) });",
     'export const makeData=()=>{const map=new Map(); map.set("key",["value"]); return { entries:[...map.entries()] };};',
@@ -65,6 +66,8 @@ describe('keeps the codec Effect exception restricted to verified service-free d
     "import { Schema } from 'effect'; import { Config } from 'foreign-effect'; const description=Config.schema(Schema.String,'PATH');export const makeData=()=>({id:'data'});",
     "import { Schema, SchemaGetter } from 'effect'; const codec=Schema.String.pipe(Schema.decodeTo(Schema.String,{decode:SchemaGetter.transform(value=>fetch(value)),encode:SchemaGetter.transform(value=>value)}));export const makeData=(value:string)=>Schema.decodeUnknownEffect(codec)(value);",
     "import { Schema } from 'effect'; export const makeData=(value:string)=>Schema.decodeUnknownEffect(Schema.Unknown)(value);",
+    `${schemaImport} const Codec=Schema.Tuple([Schema.Unknown]); export const makeData=(value:string)=>Schema.decodeUnknownEffect(Codec)([value]);`,
+    `${schemaImport} const elements=[Schema.String]; const Codec=Schema.Tuple([...elements]); export const makeData=()=>Schema.decodeUnknownEffect(Codec)(['value']);`,
     "import { Schema } from 'effect'; import { Codec } from '@app/symmy-integration/unpublished-private-schema'; export const makeData=(value:string)=>Schema.decodeUnknownEffect(Codec)(value);",
     "import { Context, Effect } from 'effect'; class Service extends Context.Service<Service,{}>()('Service'){} export const makeData=()=>Effect.gen(function*(){return yield* Service;});",
     "import { Layer, Context } from 'effect'; class Service extends Context.Service<Service,{}>()('Service'){} export const makeData=()=>Layer.succeed(Service,{});",

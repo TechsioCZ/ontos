@@ -71,6 +71,7 @@ import { CustomerPaymentTermEntitlementReadApi } from './apis/customer-payment-t
 import { CustomerPriceGroupAssignmentReadApi } from './apis/customer-price-group-assignment-read.ts';
 import { CustomerPriceGroupAssignmentReceiptApi } from './apis/customer-price-group-assignment-receipt.ts';
 import { CustomerPriceGroupResolutionApi } from './apis/customer-price-group-resolution.ts';
+import { CustomerProfileExportPageApi } from './apis/customer-profile-export-page.ts';
 import { CustomerProfileIcoApi } from './apis/customer-profile-ico.ts';
 import { CustomerProfileIcoMigrationApi } from './apis/customer-profile-ico-migration.ts';
 import { CustomerProfileOrganizationIcoFactsApi } from './apis/customer-profile-organization-ico-facts.ts';
@@ -352,6 +353,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CustomerPriceGroupAssignmentReadApi
   | typeof CustomerPriceGroupAssignmentReceiptApi
   | typeof CustomerPriceGroupResolutionApi
+  | typeof CustomerProfileExportPageApi
   | typeof CustomerProfileIcoApi
   | typeof CustomerProfileIcoMigrationApi
   | typeof CustomerProfileReadApi
@@ -520,6 +522,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(CustomerPriceGroupAssignmentReadApi)
   .addHttpApi(CustomerPriceGroupAssignmentReceiptApi)
   .addHttpApi(CustomerPriceGroupResolutionApi)
+  .addHttpApi(CustomerProfileExportPageApi)
   .addHttpApi(CustomerProfileIcoApi)
   .addHttpApi(CustomerProfileIcoMigrationApi)
   .addHttpApi(CustomerProfileOrganizationIcoFactsApi)

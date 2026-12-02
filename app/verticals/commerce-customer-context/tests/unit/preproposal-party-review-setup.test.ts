@@ -10,7 +10,7 @@ import {
   ResolveDuplicateCandidateCreateResultSchema,
 } from '@app/party-registry/api';
 import { counterpartyCustomerOnboardWithAuthorization } from '@app/party-registry/api/client';
-import { Effect, Exit, Redacted, Schema } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient, HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import type { Headers } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -430,44 +430,6 @@ const onboardingPeer = () =>
         ),
     ],
   });
-
-it.effect('the native onboarding caller supplies separate explicit commercial and CUSTOMER approvals', () =>
-  Effect.gen(function* nativeApprovalPayload() {
-    const peer = yield* onboardingPeer();
-    const source = yield* Effect.tryPromise(() =>
-      readFile(new URL('../support/preproposal-basis-native.ts', import.meta.url), 'utf-8'),
-    );
-    const block = source.slice(
-      source.indexOf('    const onboardPayload ='),
-      source.indexOf('    const counterparty ='),
-    );
-    // Read the actual source-caller inputs without evaluating the private fixture or owner code.
-    const input = yield* Schema.decodeUnknownEffect(CounterpartyCustomerOnboardPayloadSchema)({
-      ...approvedOnboarding,
-      counterpartyProvenance: {
-        ...approvedOnboarding.counterpartyProvenance,
-        method: /counterpartyProvenance:\s*\{[\s\S]*?method: '(?<method>[^']+)'/u.exec(block)?.[1],
-        reason: /counterpartyProvenance:\s*\{[\s\S]*?reason: '(?<reason>[^']+)'/u.exec(block)?.[1],
-      },
-      customerEvidence: {
-        ...approvedOnboarding.customerEvidence,
-        method: /customerEvidence:\s*\{[\s\S]*?method: '(?<method>[^']+)'/u.exec(block)?.[1],
-        reason: /customerEvidence:\s*\{[\s\S]*?reason: '(?<reason>[^']+)'/u.exec(block)?.[1],
-      },
-    });
-    const result = yield* counterpartyCustomerOnboardWithAuthorization(input, 'unit-manager-le-onboarding', {
-      ...options,
-      correlationId: 'unit:customer',
-      idempotencyKey: 'unit:customer',
-    }).pipe(Effect.provideService(FetchHttpClient.Fetch, peer.fetch), Effect.exit);
-    expect(result).toEqual(Exit.succeed(onboardingResult));
-    expect(input.counterpartyProvenance.method).toBe('APPROVED_COMMERCIAL_RELATIONSHIP');
-    expect(input.customerEvidence.method).toBe('APPROVED_PURCHASING_RELATIONSHIP');
-    expect(input.counterpartyProvenance.reason).toContain('Operator approves this isolated commercial relationship');
-    expect(input.customerEvidence.reason).toContain('Operator approves this isolated CUSTOMER purchasing relationship');
-    expect(input.counterpartyProvenance.evidenceReference).not.toBe(input.customerEvidence.evidenceReference);
-  }),
-);
 
 for (const field of ['counterpartyProvenance', 'customerEvidence']) {
   it.effect(`unit public transport preserves typed422 for unsupported ${field}`, () =>

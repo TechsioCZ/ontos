@@ -5,6 +5,7 @@ import { defineVerticalRuntimeRegistration, ShellPublicComponentContributionSche
 import type { VerticalRuntimeRegistrationInput } from '@app/core-runtime';
 import { Result, Schema } from 'effect';
 import { symmyOwnerOperationRequirementKey } from './shared/domain/symmy-owner-operation-requirements.ts';
+import { symmyCustomerExportOriginalWorkload } from './shared/domain/symmy-route-workload-policy.ts';
 // <generated-module-manifest-imports>
 import { admitSymmyJobAction } from './src/actions/admit-symmy-job.action.ts';
 import { admitSymmySyncAction } from './src/actions/admit-symmy-sync.action.ts';
@@ -112,6 +113,7 @@ const ownerOperationProviders = [
     requiredOperations: [
       { entrypointKey: 'party.registry.create-party', schemaVersion: '1' },
       { entrypointKey: 'party.registry.match-party', schemaVersion: '1' },
+      { entrypointKey: 'party.registry.api.organization-record-facts', schemaVersion: '1' },
       { entrypointKey: 'party.registry.update-party', schemaVersion: '1' },
       { entrypointKey: 'party.registry.correct-party-fact', schemaVersion: '1' },
       { entrypointKey: 'party.registry.counterparty-customer-onboard', schemaVersion: '1' },
@@ -194,7 +196,8 @@ const ownerOperationRequirements = ownerOperationProviders.flatMap(({ moduleId, 
 /** Symmy's backend declaration: the API, the Outbox worker host and the full UI view share it; it imports no UI. */
 export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
-    description: 'Durable admission and authorized status for scoped integration fixtures.',
+    description:
+      'Durable admission, authorized source inspection and company-scoped customer export for Symmy integrations.',
     displayName: 'Symmy Integration',
     id: 'integration.symmy',
     implementedAs: 'ultramodern_microvertical',
@@ -233,7 +236,12 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
         registration: symmyJobPrivacyExecutionRead,
       },
       { apiKey: 'symmy-job-status', operationKey: 'symmyJobStatus.execute', registration: symmyJobStatusRead },
-      { apiKey: 'symmy-route-context', operationKey: 'symmyRouteContext.execute', registration: symmyRouteContextRead },
+      {
+        apiKey: 'symmy-route-context',
+        integrationWorkloads: [symmyCustomerExportOriginalWorkload],
+        operationKey: 'symmyRouteContext.execute',
+        registration: symmyRouteContextRead,
+      },
       {
         apiKey: 'symmy-source-organization-facts',
         operationKey: 'symmySourceOrganizationFacts.execute',

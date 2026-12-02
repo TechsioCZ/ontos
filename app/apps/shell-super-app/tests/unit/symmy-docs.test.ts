@@ -65,6 +65,7 @@ describe('Symmy API documentation', () => {
     const spec = symmyOpenApiDocument;
     expect(Object.keys(spec.paths).toSorted()).toEqual(
       [
+        SYMMY_ROUTES.adminCustomerExport.path,
         SYMMY_ROUTES.adminProducts.path,
         SYMMY_ROUTES.adminCustomers.path,
         SYMMY_ROUTES.customersBatch.path,

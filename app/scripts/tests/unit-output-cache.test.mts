@@ -86,9 +86,12 @@ const graphOf = (entries: readonly GitEntry[] = baseEntries, packages: readonly 
 const inputs = {
   directory: DIRECTORY,
   driver,
+  environment: [
+    ['ONTOS_PUBLIC_ORIGIN', ORIGIN],
+    ['ONTOS_SECOND_ORIGIN', 'http://localhost:3001'],
+    ['ONTOS_THIRD_ORIGIN', 'http://localhost:3002'],
+  ] as const,
   graph: graphOf(),
-  origins: [ORIGIN, 'http://localhost:3001', 'http://localhost:3002'],
-  originVariables: ['ONTOS_PUBLIC_ORIGIN', 'ONTOS_SECOND_ORIGIN', 'ONTOS_THIRD_ORIGIN'],
   profile,
 };
 const changeEntry = (filepath: string) =>
@@ -115,6 +118,13 @@ it.effect('is stable for identical inputs, documentation, and unrelated private 
   Effect.gen(function* stableInputs() {
     const expected = yield* gatesInputDigest(inputs);
     expect(yield* gatesInputDigest(inputs)).toBe(expected);
+    // Catalog can keep its pre-mount receipt when the Node build enables the Shell ingress.
+    expect(
+      yield* gatesInputDigest({
+        ...inputs,
+        environment: [...inputs.environment, ['ONTOS_INTERNAL_SYMMY_INGRESS', '1']],
+      }),
+    ).toBe(expected);
     expect(yield* gatesInputDigest({ ...inputs, graph: changeEntry(`${UNRELATED}/src/service.ts`) })).toBe(expected);
     // Another unit's shared folder is that unit's own input, not a common one.
     expect(yield* gatesInputDigest({ ...inputs, graph: changeEntry(SHARED) })).toBe(expected);
@@ -191,8 +201,10 @@ it.effect('separates targets, modes, flags, origins, commands, policies and actu
       expect(yield* gatesInputDigest({ ...inputs, profile: { ...profile, ...change } })).not.toBe(expected);
     }
     for (const index of [0, 1, 2]) {
-      const origins = inputs.origins.map((origin, position) => (position === index ? OTHER_ORIGIN : origin));
-      expect(yield* gatesInputDigest({ ...inputs, origins })).not.toBe(expected);
+      const environment = inputs.environment.map(
+        ([name, value], position) => [name, position === index ? OTHER_ORIGIN : value] as const,
+      );
+      expect(yield* gatesInputDigest({ ...inputs, environment })).not.toBe(expected);
     }
     return yield* Effect.void;
   }),
@@ -249,7 +261,7 @@ it.effect('rejects a receipt from another target or origin even when the output 
     const original = yield* gatesInputDigest(inputs);
     const cached = { ...receipt, digest: original };
     const target = yield* gatesInputDigest({ ...inputs, profile: { ...profile, target: 'cloudflare' } });
-    const origin = yield* gatesInputDigest({ ...inputs, origins: [OTHER_ORIGIN] });
+    const origin = yield* gatesInputDigest({ ...inputs, environment: [['ONTOS_PUBLIC_ORIGIN', OTHER_ORIGIN]] });
     expect(check({ digest: target, receipt: cached })).toContain(DIGEST_MISMATCH);
     expect(check({ digest: origin, receipt: cached })).toContain(DIGEST_MISMATCH);
     return yield* Effect.void;

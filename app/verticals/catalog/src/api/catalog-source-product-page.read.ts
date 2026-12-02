@@ -32,7 +32,11 @@ const sourceOf = (row: CatalogSourceCorrelation) => ({
 export const readCatalogSourceProductPage = Effect.fn('CatalogSourceProductPage.read')(
   function* readCatalogSourceProductPage(input: CatalogSourceProductPageRequest, services: SourceProductPageServices) {
     const [total, rows] = yield* Effect.all([services.count(input), services.rows(input)], { concurrency: 1 });
-    const names = yield* services.variantNames(rows.map(({ productId }) => productId));
+    const productIds = rows.map(({ productId }) => productId);
+    const [productNames, names, skus] = yield* Effect.all(
+      [services.productNames(productIds), services.variantNames(productIds), services.variantSkus(input, productIds)],
+      { concurrency: 1 },
+    );
     const items = yield* Effect.forEach(
       rows,
       Effect.fn('CatalogSourceProductPage.item')(function* item(row) {
@@ -48,21 +52,39 @@ export const readCatalogSourceProductPage = Effect.fn('CatalogSourceProductPage.
         ) {
           return yield* unavailable();
         }
+        if (
+          variants.some(
+            (variant) =>
+              skus.filter((sku) => sku.productId === row.productId && sku.variantId === variant.variantId).length > 1,
+          )
+        ) {
+          return yield* unavailable();
+        }
         return {
           entityKind: row.entityKind,
+          localizedNames: productNames.flatMap((fact) =>
+            fact.productId === row.productId && fact.name !== null ? [{ locale: fact.locale, name: fact.name }] : [],
+          ),
           originalActionInvocationId: row.actionInvocationId,
           product: product.value,
           source: sourceOf(row),
           variantId: row.variantId,
-          variantSources: variants.map((variant) => ({
-            localizedNames: names.flatMap((fact) =>
-              fact.variantId === variant.variantId && fact.name !== null
-                ? [{ locale: fact.locale, name: fact.name }]
-                : [],
-            ),
-            source: sourceOf(variant),
-            variantId: variant.variantId,
-          })),
+          variantSources: variants.map((variant) => {
+            // The qualified source establishes membership; only the owner's Current assignment supplies an SKU.
+            const sku = skus.find(
+              (candidate) => candidate.productId === row.productId && candidate.variantId === variant.variantId,
+            );
+            const projected = {
+              localizedNames: names.flatMap((fact) =>
+                fact.variantId === variant.variantId && fact.name !== null
+                  ? [{ locale: fact.locale, name: fact.name }]
+                  : [],
+              ),
+              source: sourceOf(variant),
+              variantId: variant.variantId,
+            };
+            return sku === undefined ? projected : { ...projected, sku: sku.code };
+          }),
         };
       }),
       { concurrency: 1 },

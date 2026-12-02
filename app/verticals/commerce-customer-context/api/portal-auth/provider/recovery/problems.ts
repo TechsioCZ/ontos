@@ -6,9 +6,9 @@ import {
   CommercePortalAuthRecoveryInvalidProblemSchema,
   CommercePortalAuthRecoveryRateLimitedProblemSchema,
   CommercePortalAuthRecoveryRejectedProblemSchema,
-  CommercePortalAuthRecoverySchemaErrorMiddleware,
   CommercePortalAuthRecoveryUnavailableProblemSchema,
-} from '../../../../shared/portal-auth/recovery-api.ts';
+} from '../../../../shared/portal-auth/recovery-problems.ts';
+import { CommercePortalAuthRecoverySchemaErrorMiddleware } from '../../../../shared/portal-auth/recovery-api.ts';
 
 const problemStatus = {
   authentication: 401,

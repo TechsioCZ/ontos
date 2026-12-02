@@ -8,11 +8,11 @@ import "server-only";
 // this storefront's company); a company without an entry has no group prices.
 import {
   CatalogPagePriceFoundSchema,
-  CatalogPagePriceIndeterminateSchema,
+  CatalogPagePriceSchema,
   CatalogPagePricedResponseSchema,
 } from "@app/pricing-contracts/catalog-page-prices";
 import { isOperationError, type Operation } from "@ontos/storefront-runtime";
-import { Predicate, Schema } from "effect";
+import { Match, Predicate, Schema } from "effect";
 import { portalCookie, portalRequest, readAccount, requestPortal } from "./account";
 import type { ProductPage } from "./catalog-projection";
 import type {
@@ -22,6 +22,12 @@ import type {
   CatalogSearchVariantOffer,
 } from "./catalog-types";
 import { getConfig } from "./config";
+
+export interface CustomerPriceAccountPort {
+  readonly portalRequest: typeof portalRequest;
+  readonly readAccount: typeof readAccount;
+  readonly requestPortal: typeof requestPortal;
+}
 
 /** What a storefront order line sends merchandise for a unit priced at the customer's group price. */
 export interface CustomerGroupPriceClaim {
@@ -95,16 +101,16 @@ const grossOf = (netMinor: number, vatRate: number) =>
 let storefrontTenant: string | undefined;
 
 // Use Pricing's tags, but read only the fields this storefront needs. An unrecognized item must
-// not invalidate the other prices on the page, and an indeterminate item must still fail a charge.
+// not invalidate the other prices on the page, and an owner's terminal refusal must still fail a charge.
 const isPricedPage = Schema.is(
   Schema.Struct({
     _tag: CatalogPagePricedResponseSchema.fields._tag,
     prices: Schema.Array(Schema.Unknown),
   }),
 );
-const isIndeterminatePrice = Schema.is(
+const isPriceOutcome = Schema.is(
   Schema.Struct({
-    _tag: CatalogPagePriceIndeterminateSchema.fields._tag,
+    _tag: Schema.Union(CatalogPagePriceSchema.members.map((member) => member.fields._tag)),
     catalogSelection: Schema.optionalKey(Schema.Unknown),
     reason: Schema.optionalKey(Schema.Unknown),
   }),
@@ -168,10 +174,11 @@ const readGroupPrices = async (
   scope: PriceScope,
   operation: Operation,
   charged: boolean,
+  account: CustomerPriceAccountPort,
 ): Promise<Map<string, CustomerGroupPriceClaim>> => {
   const found = new Map<string, CustomerGroupPriceClaim>();
   // The visitor's own request (its headers make the render dynamic: a personal price is never prerendered).
-  const portal = await requestPortal();
+  const portal = await account.requestPortal();
   if (portalCookie(portal.cookie) === "") return found;
   const fail = (reason: string) => {
     if (charged) throw new Error(`Customer group prices unavailable: ${reason}`);
@@ -180,7 +187,7 @@ const readGroupPrices = async (
   try {
     const tenantId =
       storefrontTenant ??
-      (await readAccount(portal.origin, portal.cookie, { operation }))?.tenantId;
+      (await account.readAccount(portal.origin, portal.cookie, { operation }))?.tenantId;
     if (tenantId === undefined) return found;
     storefrontTenant = tenantId;
     for (let index = 0; index < refs.length; index += PAGE) {
@@ -215,7 +222,7 @@ const readGroupPrices = async (
           },
         })),
       };
-      const response = await portalRequest(
+      const response = await account.portalRequest(
         "/catalog-page-prices",
         portal.origin,
         portal.cookie,
@@ -237,13 +244,24 @@ const readGroupPrices = async (
         return body === null ? new Map() : found;
       }
       for (const price of body.prices) {
-        if (isIndeterminatePrice(price)) {
-          const selection = price.catalogSelection;
-          const variantId = isVariantSelection(selection)
-            ? selection.variantRef.resourceId
-            : undefined;
-          fail(`${String(price.reason)} for ${String(variantId)}`);
-          continue;
+        if (isPriceOutcome(price)) {
+          const refused = Match.value(price._tag).pipe(
+            Match.when("PRICE_FOUND", () => false),
+            // Business absence is not a broken assignment or conflicting owner state.
+            Match.when("NO_APPLICABLE_PRICE", () => false),
+            Match.when("PRICING_CONFLICT", () => true),
+            Match.when("PRICING_CONFIGURATION_ERROR", () => true),
+            Match.when("PRICING_INDETERMINATE", () => true),
+            Match.exhaustive,
+          );
+          if (refused) {
+            const selection = price.catalogSelection;
+            const variantId = isVariantSelection(selection)
+              ? selection.variantRef.resourceId
+              : undefined;
+            fail(`${String(price.reason)} for ${String(variantId)}`);
+            continue;
+          }
         }
         if (!isFoundGroupPrice(price)) continue;
         const catalogVariantId = price.catalogSelection.variantRef.resourceId;
@@ -414,6 +432,7 @@ const personalized = (
 const withVariantRecords = async (
   products: readonly CatalogProduct[],
   operation: Operation,
+  account: CustomerPriceAccountPort,
 ): Promise<readonly CatalogProduct[]> => {
   const groups = products.filter(
     (product) =>
@@ -422,7 +441,7 @@ const withVariantRecords = async (
       product.detail.variants.length === 0,
   );
   if (groups.length === 0) return products;
-  if (portalCookie((await requestPortal()).cookie) === "") return products;
+  if (portalCookie((await account.requestPortal()).cookie) === "") return products;
   try {
     // catalog-server lays these prices over its reads: imported here, when a page needs it.
     const { readProducts } = await import("./catalog-server");
@@ -456,28 +475,32 @@ const withVariantRecords = async (
  * The page with the signed-in customer's own group prices on its Symmy-linked units (a new page; the shared answer is
  * never changed). Only a page in the currency of the company's ERP prices is repriced.
  */
-export const withCustomerPrices = async (
-  page: ProductPage,
-  operation: Operation,
-  charged = false,
-): Promise<ProductPage> => {
-  if (!page.products.some((product) => product.catalogProductId !== undefined)) return page;
-  const scope = priceScope();
-  if (scope === undefined || (page.market?.currency ?? "CZK") !== scope.currencyCode) return page;
-  const products = await withVariantRecords(page.products, operation);
-  const refs = refsOf(products);
-  if (refs.length === 0) return page;
-  const prices = await readGroupPrices(refs, scope, operation, charged);
-  if (prices.size === 0) return page;
-  // A card without a price of its own stays the shared card, without the variants read for it.
-  return {
-    ...page,
-    products: products.map((product, index) => {
-      const priced = personalized(product, prices);
-      return priced === product ? (page.products[index] ?? product) : priced;
-    }),
+export const createCustomerPriceReader =
+  (account: CustomerPriceAccountPort) =>
+  async (page: ProductPage, operation: Operation, charged = false): Promise<ProductPage> => {
+    if (!page.products.some((product) => product.catalogProductId !== undefined)) return page;
+    const scope = priceScope();
+    if (scope === undefined || (page.market?.currency ?? "CZK") !== scope.currencyCode) return page;
+    const products = await withVariantRecords(page.products, operation, account);
+    const refs = refsOf(products);
+    if (refs.length === 0) return page;
+    const prices = await readGroupPrices(refs, scope, operation, charged, account);
+    if (prices.size === 0) return page;
+    // A card without a price of its own stays the shared card, without the variants read for it.
+    return {
+      ...page,
+      products: products.map((product, index) => {
+        const priced = personalized(product, prices);
+        return priced === product ? (page.products[index] ?? product) : priced;
+      }),
+    };
   };
-};
+
+export const withCustomerPrices = createCustomerPriceReader({
+  portalRequest,
+  readAccount,
+  requestPortal,
+});
 
 /** The group price claim of one cart line, from a page read with `withCustomerPrices` (charged). */
 export const groupPriceClaimOf = (

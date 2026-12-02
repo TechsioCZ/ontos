@@ -2,14 +2,10 @@
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import type { ReadLoadContext, ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import { Effect, Match } from 'effect';
-import {
-  CustomerProfileReadRequestSchema,
-  CustomerProfileReadResponseSchema,
-} from '../../shared/apis/customer-profile-read.ts';
-import type {
-  CustomerProfileReadRequest,
-  CustomerProfileReadResponse,
-} from '../../shared/apis/customer-profile-read.ts';
+import { CustomerProfileReadResponseSchema } from '../../shared/apis/customer-profile-read.ts';
+import type { CustomerProfileReadResponse } from '../../shared/apis/customer-profile-read.ts';
+import { CustomerProfileReadRequestSchema } from '../../shared/domain/customer-profile-read-request.ts';
+import type { CustomerProfileReadRequest } from '../../shared/domain/customer-profile-read-request.ts';
 import { profileReadServicesForVerifiedScope } from '../profile-service-factory.ts';
 import { customerProfileNotFound, sameCommerceCustomerProfileSubject } from './customer-profile-read-support.ts';
 import { customerProfileSubjectOwnerFacts } from './read-owner-facts.ts';
@@ -48,6 +44,24 @@ export const readCustomerProfileFromServices = (
   );
 };
 
+const customerProfileReadOwnerFacts = (input: CustomerProfileReadRequest) => {
+  const facts = {
+    ...customerProfileSubjectOwnerFacts(input),
+    customerExportProfileId: input.profileRef.resourceId,
+    customerExportProfileKind: input.profileRef.kind,
+    customerExportSubjectId:
+      input.authorizationSubject.kind === 'RETAIL'
+        ? input.authorizationSubject.partyRef.resourceId
+        : input.authorizationSubject.counterpartyRef.resourceId,
+    customerExportTenantId: input.profileRef.tenantId,
+  };
+  const seller = input.authorizationSubject.sellingLegalEntityRef;
+  if (seller === undefined) {
+    return facts;
+  }
+  return { ...facts, customerExportCompanyId: seller.resourceId, customerExportCompanyTenantId: seller.tenantId };
+};
+
 const customerProfileReadEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
   authorization: { kind: 'protected' },
@@ -58,6 +72,13 @@ const customerProfileReadEntrypoint = defineTenantModuleEntrypoint({
 
 export const customerProfileReadRead = defineRead(
   {
+    accessActor: {
+      callers: ['party-registry'],
+      reason:
+        'Only the private Party customer-export dependency may revalidate a native company export profile; human owner rules remain unchanged.',
+      subject: 'rights',
+      subjectWorkloads: ['commerce.customer-context.customer-export'],
+    },
     accessDeclaration: {
       key: 'commerce.customer-context.customer-profile.read',
       kind: 'read',
@@ -67,7 +88,12 @@ export const customerProfileReadRead = defineRead(
       selectors: [],
     },
     accessKind: 'detail',
-    accessOwnerFacts: customerProfileSubjectOwnerFacts,
+    accessOwnerFacts: customerProfileReadOwnerFacts,
+    accessWorkload: {
+      reason:
+        'The finite native company-export callback revalidates the exact stored profile and subject, never an ERP direct detail lookup.',
+      workloads: ['commerce.customer-context.customer-export'],
+    },
     entrypoint: customerProfileReadEntrypoint,
     evidencePolicy: {
       captureMode: 'metadata_only',

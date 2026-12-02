@@ -2,7 +2,11 @@ import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
-import { trustVerifiedGatewayPrincipalContext } from '../../src/auth/system-principal-context-provenance.ts';
+import {
+  RegisteredGatewayRouteScopeSchema,
+  readVerifiedGatewayWorkload,
+  trustVerifiedGatewayPrincipalContext,
+} from '../../src/auth/system-principal-context-provenance.ts';
 import { CallRequirements } from '../../src/execution/call-requirements.ts';
 import type { CallerSource } from '../../src/execution/contract.ts';
 import { CallRequirementsLive, selectCaller } from '../../src/execution/requirements.ts';
@@ -50,13 +54,47 @@ const provider = { entrypointKey: `${providerModule}.resolve`, moduleId: provide
 const declarationKey = `${consumerModule}.subject.read`;
 const principalId = '80000000-0000-4000-8000-000000000002';
 const revision = 'a'.repeat(64);
+const selectionPrincipal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+  authContextRef: 'job:consumer.alpha.native-read:run:selection',
+  authMethod: 'system',
+  principalId,
+  tenantId: '80000000-0000-4000-8000-000000000001',
+});
+const nativeRouteScope = Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
+  legalEntityId: '80000000-0000-4000-8000-000000000004',
+  nativeReadReceiver: {
+    bindingIncarnation: '80000000-0000-4000-8000-000000000005',
+    enrollmentLegalEntityId: '80000000-0000-4000-8000-000000000004',
+    originalPrincipalId: '80000000-0000-4000-8000-000000000006',
+    originalWorkloadBindingIncarnation: '80000000-0000-4000-8000-000000000007',
+    originalWorkloadKey: 'integration.native-read',
+    requestHash: 'b'.repeat(64),
+    workloadKey: 'consumer.alpha.native-read',
+  },
+  operations: [{ entrypointKey: consumerEntrypoint, schemaVersion: '1' }],
+  principalId,
+  routeId: '80000000-0000-4000-8000-000000000008',
+  routeKey: 'nativeRead',
+  routeRevision: '1',
+  sourceRouteId: '80000000-0000-4000-8000-000000000008',
+  sourceRouteRevision: '1',
+  tenantId: selectionPrincipal.tenantId,
+});
+const nativePrincipal = trustVerifiedGatewayPrincipalContext(
+  selectionPrincipal,
+  revision,
+  undefined,
+  undefined,
+  undefined,
+  nativeRouteScope,
+);
 
 const callersOf = Schema.decodeUnknownSync(Schema.Array(RequirementCallerSchema));
 const person = callersOf([{ kind: 'person', legalEntityScope: 'subject' }]);
 const registered = (pinPrincipal: boolean) =>
   callersOf([{ declarationKey, kind: 'registered', legalEntityScope: 'tenant', pinPrincipal }]);
 /** Facts of an execution that is no recovery: there is no request hash to bind. */
-const facts = { principalId, recoveryRequestHash: Option.getOrUndefined(Option.none<string>()) };
+const facts = { principal: selectionPrincipal, recoveryRequestHash: Option.getOrUndefined(Option.none<string>()) };
 const request = (via: 'person' | 'recovery' | 'system' | 'workload'): ExecutionIdentity => ({ _tag: 'Request', via });
 
 const providerRead = moduleOperation({
@@ -230,7 +268,7 @@ it.effect('selects for every request kind of every converted read what main dele
     for (const { callers, expected, read } of convertedReads) {
       for (const via of ['person', 'recovery', 'system', 'workload'] as const) {
         const selected = yield* selectCaller(request(via), callers, {
-          principalId,
+          principal: selectionPrincipal,
           recoveryRequestHash: via === 'recovery' ? recoveryHash : undefined,
         });
         expect({ read, selected, via }).toEqual({ read, selected: expected[via], via });
@@ -257,6 +295,54 @@ it.effect('refuses a kind the requirement does not permit, a recovery without it
     expect((yield* Effect.flip(selectCaller(request('recovery'), registered(false), facts))).wanted).toBe('registered');
     expect((yield* Effect.flip(selectCaller(invocation, [...person, ...registered(true)], facts))).wanted).toBe('none');
   }),
+);
+
+it.effect('selects only the declared registered caller for a verified native Read system principal', () =>
+  Effect.gen(function* nativeReadSelection() {
+    const nativeFacts = { ...facts, principal: nativePrincipal };
+    expect(readVerifiedGatewayWorkload(nativePrincipal)).toBeUndefined();
+    expect(yield* selectCaller(request('system'), [...person, ...registered(false)], nativeFacts)).toEqual({
+      declarationKey,
+      kind: 'registered',
+      legalEntityScope: 'tenant',
+    });
+    expect(yield* selectCaller(request('system'), registered(true), nativeFacts)).toEqual({
+      declarationKey,
+      expectedPrincipalId: principalId,
+      kind: 'registered',
+      legalEntityScope: 'tenant',
+    });
+    for (const callers of [[], person]) {
+      expect((yield* Effect.flip(selectCaller(request('system'), callers, nativeFacts))).wanted).toBe('registered');
+    }
+    for (const via of ['person', 'recovery', 'workload'] as const) {
+      expect(
+        (yield* Effect.flip(selectCaller(request(via), [...person, ...registered(false)], nativeFacts))).wanted,
+      ).toBe('registered');
+    }
+  }),
+);
+
+it.effect(
+  'does not select a native caller from raw route fields, a copied principal or an ordinary system principal',
+  () =>
+    Effect.gen(function* nativeCustody() {
+      const raw = {
+        ...nativePrincipal,
+        nativeReadReceiver: nativeRouteScope.nativeReadReceiver,
+        routeScope: nativeRouteScope,
+      };
+      for (const principal of [raw, { ...nativePrincipal }, selectionPrincipal]) {
+        const unverifiedFacts = { ...facts, principal };
+        expect(yield* selectCaller(request('system'), [...person, ...registered(false)], unverifiedFacts)).toEqual({
+          kind: 'person',
+          legalEntityScope: 'subject',
+        });
+        expect((yield* Effect.flip(selectCaller(request('system'), registered(false), unverifiedFacts))).wanted).toBe(
+          'person',
+        );
+      }
+    }),
 );
 
 /* Definition-time validation -------------------------------------------------------------------- */

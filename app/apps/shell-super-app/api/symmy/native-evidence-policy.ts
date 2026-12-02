@@ -2,6 +2,12 @@ import {
   SymmyRouteContextRequestSchema,
   SymmyRouteContextResponseSchema,
 } from '@app/symmy-integration/api/symmy-route-context';
+import {
+  symmyCustomerExportHops,
+  symmyCustomerExportOriginalWorkload,
+  symmyRouteWorkloadPolicy,
+} from '@app/symmy-integration/symmy-route-original-workloads';
+import { symmySourceNameOwnership } from '@app/symmy-integration/symmy-source-name-ownership';
 import { executeSymmyRouteContextWithAuthorization } from '@app/symmy-integration/api/symmy-route-context/client';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
 import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
@@ -24,7 +30,12 @@ import type {
   VerifiedNativeReadSource,
   NativeRoutePolicy,
 } from '../auth/gateway-native-route-policy.ts';
-import type { HistoricalAdmissionPolicy, RouteSourceWorkloads } from '../auth/gateway-native-evidence.ts';
+import type {
+  HistoricalAdmissionPolicy,
+  NativeWorkloadInput,
+  RouteSourceWorkloads,
+} from '../auth/gateway-native-evidence.ts';
+import type { GatewayRegisteredWorkloadRule } from '../auth/gateway-delegation-policy.ts';
 
 const intakeRequirement = 'integration.symmy.requirement.customer-intake-privacy';
 const intakeAction = 'integration.symmy.admit-symmy-job';
@@ -35,7 +46,38 @@ const symmyAudience = 'symmy-integration';
 
 const symmyModule = outboxProducerModuleKey;
 const admissionWorkload = 'integration.symmy-admit';
-const pollWorkload = 'integration.symmy-poll';
+
+/** A name-ownership request must match the published worker call, never a generic Party facts Read. */
+export const symmySourceNameOwnershipCallAllows = ({
+  binding,
+  destination,
+  rule,
+  source,
+  subject,
+}: NativeWorkloadInput): boolean => {
+  const { call, destinationModuleId, requirementKey } = symmySourceNameOwnership;
+  if (source.manifest.module.id !== symmyModule || rule.entrypointKey !== call.entrypointKey) {
+    return true;
+  }
+  return (
+    binding.sourceAppId === symmyAudience &&
+    destination.manifest.module.id === destinationModuleId &&
+    rule.audience === call.audience &&
+    rule.declarationKey === call.declarationKey &&
+    rule.jobKey === call.jobKey &&
+    rule.workerKey === call.workerKey &&
+    rule.legalEntityScope === call.legalEntityScope &&
+    rule.schemaVersion === call.schemaVersion &&
+    rule.workloadKey === call.workloadKey &&
+    Predicate.isTagged(subject, 'RegisteredWorkload') &&
+    subject.declarationKey === call.declarationKey &&
+    subject.workerKey === call.workerKey &&
+    subject.operationRequirementKey === requirementKey &&
+    subject.legalEntityId !== undefined
+  );
+};
+
+export const symmyCustomerExportWorkload = symmyCustomerExportOriginalWorkload;
 type InstalledContract = ShellInstalledCatalog['contracts'][number];
 
 export type Route = typeof SymmyRouteContextResponseSchema.Type;
@@ -122,14 +164,18 @@ export const decodeSymmyOwnerRoute = (json: string) =>
     Effect.mapError(delegationUnavailable('symmy_route_unavailable')),
   );
 
-/** A write admits, a business read admits or polls, and the job read polls. */
-export const symmyRouteSourceWorkloads = (purpose: WorkloadPurpose): RouteSourceWorkloads => {
-  if (purpose === 'poll') {
-    return { preferred: pollWorkload };
+const sourceEndpointRoutes: ReadonlyMap<string, string> = new Map(Object.entries(demoEndpointRoutes));
+const originalWorkloads: ReadonlyMap<string, readonly [string, ...string[]]> = new Map(
+  Object.entries(symmyRouteWorkloadPolicy).map(([routeKey, policy]) => [routeKey, policy.source]),
+);
+/** Resolve only a known route's exact original workload; there is no export admission/poll fallback. */
+export const symmyRouteSourceWorkloads = (purpose: WorkloadPurpose, routeKey: string) => {
+  const workloads = originalWorkloads.get(sourceEndpointRoutes.get(routeKey) ?? routeKey);
+  if (workloads === undefined || routePurposes.get(routeKey) !== purpose) {
+    return Effect.fail(delegationForbidden('symmy_route_not_admitted')());
   }
-  return purpose === 'read'
-    ? { preferred: admissionWorkload, secondary: pollWorkload }
-    : { preferred: admissionWorkload };
+  const [preferred, secondary] = workloads;
+  return Effect.succeed<RouteSourceWorkloads>(secondary === undefined ? { preferred } : { preferred, secondary });
 };
 
 const historicalEvidenceSchema = Schema.Struct({
@@ -161,7 +207,9 @@ const nativeRouteIdentityMatches = (
   source.workload === undefined &&
   source.principal.authMethod === 'system' &&
   source.principal.legalEntityId === undefined &&
-  ['adminCustomers', 'customersBatch', 'customerGroupCustomersBatch'].includes(signedRoute.routeKey) &&
+  (['adminCustomers', 'customersBatch', 'customerGroupCustomersBatch'].includes(signedRoute.routeKey)
+    ? native.originalWorkloadKey !== symmyCustomerExportWorkload
+    : signedRoute.routeKey === 'adminCustomerExport' && native.originalWorkloadKey === symmyCustomerExportWorkload) &&
   signedRoute.legalEntityId !== undefined &&
   native.enrollmentLegalEntityId === signedRoute.legalEntityId &&
   signedRoute.principalId === source.principal.principalId &&
@@ -185,6 +233,34 @@ const nativeCallingReleaseMatches = (
   source.compositionRevision === input.installed.composition.revision &&
   consumer.deployment.buildMarker === input.binding.sourceBuildMarker &&
   (source.sourceActor === undefined || priorActorContract?.deployment.buildMarker === source.sourceActor.buildMarker);
+
+const customerExportOnwardMatches = (
+  input: NativeReadAdmissionInput,
+  sourceOperation: NativeReadRouteScope['operations'][number],
+  signedRoute: NativeReadRouteScope,
+  native: NativeReadReceiver,
+  consumer: InstalledContract,
+  destination: InstalledContract,
+  rule: GatewayRegisteredWorkloadRule,
+): boolean =>
+  signedRoute.routeKey !== 'adminCustomerExport' ||
+  symmyCustomerExportHops.some(
+    (hop) =>
+      consumer.manifest.module.id === hop.consumer &&
+      input.actor.appId === hop.actor &&
+      native.workloadKey === hop.sourceWorkload &&
+      signedRoute.operations.length === 1 &&
+      sourceOperation.entrypointKey === hop.sourceOperation &&
+      sourceOperation.schemaVersion === '1' &&
+      input.operationRequirementKey === hop.requirement &&
+      destination.manifest.module.id === hop.destination &&
+      input.audience === hop.audience &&
+      rule.entrypointKey === hop.operation &&
+      rule.declarationKey === hop.declaration &&
+      rule.legalEntityScope === 'required' &&
+      rule.schemaVersion === '1' &&
+      rule.workloadKey === hop.workload,
+  );
 
 const requireOnwardReadEligibility = Effect.fn('GatewayDelegation.requireOnwardReadEligibility')(function* eligibility(
   input: NativeReadAdmissionInput,
@@ -239,6 +315,7 @@ const requireOnwardReadEligibility = Effect.fn('GatewayDelegation.requireOnwardR
     sourceOperation === undefined ||
     rules.length !== 1 ||
     rule === undefined ||
+    !customerExportOnwardMatches(input, sourceOperation, signedRoute, native, consumer, destination, rule) ||
     !nativeRouteIdentityMatches(source, signedRoute, native) ||
     !nativeCallingReleaseMatches(input, source, native, consumer, priorActorContract) ||
     requirement.provider.moduleId !== destination.manifest.module.id ||

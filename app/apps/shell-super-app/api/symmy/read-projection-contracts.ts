@@ -1,4 +1,6 @@
 import { ProductSchema, ProductUuidSchema } from '@app/catalog/domain/product';
+import { CatalogSourceProductPageResponseSchema } from '@app/catalog/api/catalog-source-product-page';
+import { AssignSkuPayloadSchema } from '@app/catalog/api/assign-sku-action';
 import { CatalogSourceCorrelationSchema } from '@app/catalog/domain/catalog-source-correlation';
 import { PriceGroupSourceAssociationSchema } from '@app/price-group-catalog/apis/price-group-source-associations';
 import { PriceGroupSourcePricesResponseSchema } from '@app/pricing/apis/price-group-source-prices';
@@ -63,6 +65,7 @@ export const SymmyInternalProductsProjectionSchema = Schema.Struct({
   products: Schema.Array(
     Schema.Struct({
       id: SymmyQualifiedReadIdSchema,
+      localizedNames: CatalogSourceProductPageResponseSchema.fields.items.value.fields.localizedNames,
       product: ProductSchema,
       source_record_id: CatalogSourceCorrelationSchema.fields.recordId,
       variantSources: Schema.Array(
@@ -71,6 +74,7 @@ export const SymmyInternalProductsProjectionSchema = Schema.Struct({
           localizedNames: Schema.optionalKey(
             Schema.Array(Schema.Struct({ locale: Schema.String, name: Schema.String })),
           ),
+          sku: Schema.optionalKey(AssignSkuPayloadSchema.fields.code),
           source_record_id: CatalogSourceCorrelationSchema.fields.recordId,
           variantId: ProductUuidSchema,
         }),

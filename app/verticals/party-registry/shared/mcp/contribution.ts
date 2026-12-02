@@ -132,6 +132,8 @@ export const partyRegistryMcpContribution = defineOntosMcpContribution({
     // Only the declared CRM intake workload may retrieve its original owned review; never a general agent tool.
     'crm-client-intake-review': OntosMcpHidden,
     'customer-list': { title: { cs: 'Seznam zákazníků', en: 'Customer list' } },
+    // Only the sealed Commerce customer-export workload may retrieve this finite projection.
+    'customer-profile-export': OntosMcpHidden,
     'duplicate-candidate-detail': {
       title: { cs: 'Detail možného duplicitního subjektu', en: 'Duplicate candidate details' },
     },

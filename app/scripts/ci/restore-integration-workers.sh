@@ -48,7 +48,10 @@ failed=0
 for pid in "${pids[@]}"; do
   wait "$pid" || failed=1
 done
-[[ "$failed" == 0 ]]
+[[ "$failed" == 0 ]] || {
+  echo "::error::At least one integration worker failed to restore the same-run database or schema template."
+  exit 1
+}
 
 # Assert that every worker owns a different cluster, not just a different port.
 identifiers=()
@@ -56,11 +59,21 @@ acl_query="$(cat scripts/ci/integration-database-acl.sql)"
 source_acl="$(cat "$INTEGRATION_DATABASE_ARCHIVE/database.acl")"
 for ((worker = 1; worker <= ONTOS_CI_ISOLATED_WORKERS; worker++)); do
   durability="$(docker exec "ontos-ci-db-$worker" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc     "select current_setting('fsync') || ':' || current_setting('synchronous_commit') || ':' || current_setting('full_page_writes')")"
-  [[ "$durability" == on:on:on ]]
+  [[ "$durability" == on:on:on ]] || {
+    echo "::error::Integration worker $worker has durability $durability; expected fsync:synchronous_commit:full_page_writes=on:on:on."
+    exit 1
+  }
   identifier="$(docker exec "ontos-ci-db-$worker" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc 'select system_identifier from pg_control_system()')"
-  [[ -n "$identifier" ]]
+  [[ -n "$identifier" ]] || {
+    echo "::error::Integration worker $worker returned no PostgreSQL system identifier."
+    exit 1
+  }
+  printf 'Integration worker %s: durability=%s system_identifier=%s\n' "$worker" "$durability" "$identifier"
   for existing in "${identifiers[@]}"; do
-    [[ "$identifier" != "$existing" ]]
+    [[ "$identifier" != "$existing" ]] || {
+      echo "::error::Integration worker $worker reuses PostgreSQL system identifier $identifier from an earlier worker."
+      exit 1
+    }
   done
   identifiers+=("$identifier")
   worker_acl="$(docker exec "ontos-ci-db-$worker" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "$acl_query")"

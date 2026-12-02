@@ -50,6 +50,7 @@ import {
   onboardOperation,
   organizationIcoOperation,
   retailProfileOperation,
+  updateOrganizationNameOperation,
 } from '../persistence/symmy-customer-plan.ts';
 import { reviseOperation } from '../persistence/symmy-price-batch-plan.ts';
 import { groupOperation, priceOperation } from '../persistence/symmy-price-list-plan.ts';
@@ -183,6 +184,8 @@ export interface SymmyRouteInventory {
   readonly completePlans?: readonly (readonly SymmyOwnerOperation[])[];
   readonly family?: SourceFamily;
   readonly operations: readonly SymmyRouteInventoryOperation[];
+  /** The finite public route whose original workload policy this inventory enrolls. */
+  readonly routeKey: SymmyEnrollmentRouteKey;
   /** The route is one per selected Customer Group: it names a route code and the selector it resolves to. */
   readonly selected?: boolean;
   /** Every item names one entity kind: the record type its reader asks the owner for. */
@@ -281,7 +284,7 @@ const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => (
  *
  * The job read (GET jobs/{id}) has no route: it is the poll workload every job route requires of its key.
  */
-const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInventory>([
+const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, Omit<SymmyRouteInventory, 'routeKey'>>([
   [
     'inventoryStockBatch',
     {
@@ -291,6 +294,16 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
         shellRead('commerce.inventory', 'commerce.inventory.api.source-stock-position-resolution', 'forbidden', true),
       ],
       uniformEntityKind: true,
+    },
+  ],
+  [
+    'adminCustomerExport',
+    {
+      admission: 'read',
+      companyRequired: true,
+      operations: [
+        shellRead(customerModule, 'commerce.customer-context.api.customer-profile-export-page', 'required', true),
+      ],
     },
   ],
   [
@@ -373,11 +386,12 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, SymmyRouteInvento
       companyRequired: true,
       completePlans: [
         [createPartyOperation, retailProfileOperation],
-        [createPartyOperation, onboardOperation, counterpartyProfileOperation],
+        [createPartyOperation, updateOrganizationNameOperation, onboardOperation, counterpartyProfileOperation],
       ],
       family: 'customers',
       operations: [
         executor(createPartyOperation, { required: true }),
+        executor(updateOrganizationNameOperation, { reads: [read('party.registry.api.organization-record-facts')] }),
         executor(onboardOperation),
         executor(addContactOperation),
         executor(retailProfileOperation),
@@ -470,7 +484,9 @@ export const symmyOperationName = ({ entrypointKey, schemaVersion }: SymmyRouteC
 
 /** The inventory of the route, or the typed reason it cannot be enrolled. */
 export const symmyRouteInventoryOf = (routeKey: SymmyEnrollmentRouteKey): Option.Option<SymmyRouteInventory> =>
-  Option.fromUndefinedOr(symmyRouteInventories.get(routeKey));
+  Option.fromUndefinedOr(symmyRouteInventories.get(routeKey)).pipe(
+    Option.map((inventory) => ({ ...inventory, routeKey })),
+  );
 
 /** The operations a configuration enrolls, with the entity kind of the item naming each. */
 const enrolledOperations = (configuration: SymmyFixtureExecutionPlan) =>

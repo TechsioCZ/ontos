@@ -58,8 +58,12 @@ export const sameIdentity = (left: TrustedPrincipalContext, right: TrustedPrinci
 export const validateRoutePrincipal = Effect.fn('GatewayNativeEvidence.validateRoutePrincipal')(function* native(
   candidate: TrustedPrincipalContext,
   purpose: WorkloadPurpose,
+  routeKey: string,
 ) {
-  return yield* (yield* GatewayNativeEvidence).validateRoutePrincipal(candidate, symmyRouteSourceWorkloads(purpose));
+  return yield* (yield* GatewayNativeEvidence).validateRoutePrincipal(
+    candidate,
+    yield* symmyRouteSourceWorkloads(purpose, routeKey),
+  );
 });
 /**
  * The tenant-local Symmy workload the named endpoint requires, checked before its request is decoded: a write admits,
@@ -69,7 +73,7 @@ export const requireSymmyRouteWorkload = Effect.fn('SymmyRouteScope.requireWorkl
   principal: TrustedPrincipalContext,
   route: string,
 ) {
-  yield* validateRoutePrincipal(principal, yield* symmyRouteWorkloadPurpose(route));
+  yield* validateRoutePrincipal(principal, yield* symmyRouteWorkloadPurpose(route), route);
 });
 
 export const validateCompany = Effect.fn('SymmyRouteScope.validateCompany')(function* company(
@@ -101,7 +105,7 @@ export const acquireSymmyRouteScopeProof = Effect.fn('SymmyRouteScope.acquire')(
   readonly routeRequest: RouteRequest;
 }) {
   const { routeRequest, sourcePurpose } = yield* validateSymmyRouteRequest(input);
-  const principal = yield* validateRoutePrincipal(input.principal, sourcePurpose);
+  const principal = yield* validateRoutePrincipal(input.principal, sourcePurpose, routeRequest.routeKey);
   const assertion = yield* issueSymmyGatewayContextAssertion({
     compositionRevision: input.compositionRevision,
     principal,

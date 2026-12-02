@@ -1,6 +1,6 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { OrganizationBusinessSourceStatement } from '@app/party-registry/apis/organization-record-facts';
-import { Effect, Schema } from 'effect';
+import { Effect, Schema, Struct } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { SymmyPinnedJobPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
@@ -120,6 +120,116 @@ it.effect('requires separate company-name intake only for the finite business-on
     const [mixed] = yield* projectSymmyCustomerIntakeRequests(scope, mixedPlan);
     expect(company?.organizationBusinessUse).toBe('COMPANY_NAME');
     expect(mixed?.organizationBusinessUse).toBeUndefined();
+  }),
+);
+
+interface PendingNameFixture {
+  readonly childOccurrence?: string;
+  readonly declared?: boolean;
+  readonly payload?: {
+    readonly expectedRevision?: number;
+    readonly firstName?: string;
+    readonly provenanceMethod?: string;
+  };
+}
+const pendingCompanyPlan = ({
+  childOccurrence = 'name-occurrence',
+  declared = true,
+  payload,
+}: PendingNameFixture = {}) =>
+  Effect.gen(function* buildPendingCompany() {
+    const current = yield* plan(recordId, companyName, 'ORGANIZATION');
+    const [item] = current.items;
+    const [native] = item?.effects ?? [];
+    if (item === undefined || native === undefined) {
+      return yield* Effect.die('Missing company fixture');
+    }
+    const assertion = {
+      kind: 'CLIENT_SOURCE_ASSERTION',
+      observedSubject: 'ORGANIZATION',
+      occurrenceId,
+      recordId,
+      source,
+      sourceObservedAt: observedAt,
+      statement: OrganizationBusinessSourceStatement,
+      subjectKey: recordId,
+    };
+    const parent = {
+      ...native,
+      effectKey: 'party-create',
+      intent: {
+        _tag: 'PartyCreate',
+        payload: {
+          candidate: {
+            ...companyName,
+            evidenceRefs: [],
+            officialIdentifiers: [],
+            partyType: 'ORGANIZATION',
+            provenance: { method: 'CLIENT_SOURCE_ASSERTION', source: routeRef },
+            subjectEvidence: [assertion],
+            validFrom: observedAt,
+          },
+        },
+      },
+      ref: {
+        ...Struct.omit(native.ref, ['originalTarget']),
+        operation: {
+          entrypointKey: 'party.registry.create-party',
+          moduleId: 'party.registry',
+          schemaVersion: '1',
+        },
+      },
+    };
+    const nameItemId = '10000000-0000-4000-8000-000000000010';
+    const child = {
+      ...native,
+      dependsOn: declared ? [{ effectKey: 'party-create', itemKey: 'customer' }] : [],
+      effectKey: 'organization-name-update',
+      intent: {
+        _tag: 'UpdateOrganizationNameFromParty',
+        fromPartyEffect: { effectKey: 'party-create', itemKey: 'customer' },
+        payload: {
+          ...companyName,
+          provenanceMethod: 'CLIENT_SOURCE_ASSERTION',
+          provenanceSource: routeRef,
+          subjectEvidence: [{ ...assertion, occurrenceId: 'name-occurrence' }],
+          validFrom: observedAt,
+          ...payload,
+        },
+      },
+      itemId: nameItemId,
+      ref: {
+        ...Struct.omit(native.ref, ['originalTarget']),
+        effectId: '10000000-0000-4000-8000-000000000011',
+        occurrence: { ...native.ref.occurrence, occurrenceId: childOccurrence },
+      },
+    };
+    return yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema, { onExcessProperty: 'error' })({
+      items: [
+        { ...item, effects: [parent] },
+        { effects: [child], itemId: nameItemId, itemKey: 'customer-name-0' },
+      ],
+    });
+  });
+
+it.effect('classifies the bounded pending company-name DAG without a null-target or personal intake request', () =>
+  Effect.gen(function* pendingCompanyClassification() {
+    const accepted = yield* pendingCompanyPlan();
+    expect(yield* projectSymmyCustomerIntakeRequests(scope, accepted)).toEqual([]);
+    for (const rejected of [
+      yield* pendingCompanyPlan({ declared: false }),
+      yield* pendingCompanyPlan({ childOccurrence: occurrenceId }),
+    ]) {
+      const error = yield* projectSymmyCustomerIntakeRequests(scope, rejected).pipe(Effect.flip);
+      expect(error).toMatchObject({ code: 'route_denied' });
+    }
+    for (const payload of [
+      { firstName: 'Extra personal value' },
+      { provenanceMethod: 'MANUAL_CONFIRMATION' },
+      { expectedRevision: 1 },
+    ]) {
+      expect(Schema.isSchemaError(yield* pendingCompanyPlan({ payload }).pipe(Effect.flip))).toBe(true);
+    }
   }),
 );
 

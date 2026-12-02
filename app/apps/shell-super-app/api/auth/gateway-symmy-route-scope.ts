@@ -1,4 +1,8 @@
-import { symmyIntakeReadWorkload, symmyRouteSourceWorkloads } from '../symmy/native-evidence-policy.ts';
+import {
+  symmyCustomerExportWorkload,
+  symmyIntakeReadWorkload,
+  symmyRouteSourceWorkloads,
+} from '../symmy/native-evidence-policy.ts';
 import { GatewayNativeEvidence } from './gateway-native-evidence.ts';
 
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
@@ -6,6 +10,7 @@ import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principa
 
 import { RegisteredGatewayRouteScopeSchema } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { symmyAdmissionOwnerOperations } from '@app/symmy-integration/symmy-admission-owner-operations';
 import type {
   SymmyRouteContextRequestSchema,
   SymmyRouteContextResponseSchema,
@@ -84,7 +89,10 @@ export const decideSymmyOwnerRouteAdmission = (
 };
 type InstalledContract = ShellInstalledCatalog['contracts'][number];
 
+const customerExportPageRead = 'commerce.customer-context.api.customer-profile-export-page';
+const customerExportNativeWorkload = 'commerce.customer-context.customer-export';
 const nativeReadOperations = [
+  [customerContextModule, customerExportPageRead, customerExportNativeWorkload],
   [partyModule, 'party.registry.api.source-profile-export', partySourceRead],
   [partyModule, 'party.registry.api.source-party-search', partySourceRead],
   [partyModule, 'party.registry.api.organization-business-name-export', partySourceRead],
@@ -152,7 +160,7 @@ const selectNativeReadReceiver = Effect.fn('GatewayNativeEvidence.selectNativeRe
     facts.principal,
     route.legalEntityId,
     workloadKey,
-    symmyRouteSourceWorkloads(facts.sourcePurpose),
+    yield* symmyRouteSourceWorkloads(facts.sourcePurpose, facts.routeKey),
   );
 });
 
@@ -170,58 +178,15 @@ export const selectSymmyIntakePrivacyReceiver = Effect.fn('SymmyRouteScope.selec
   },
 );
 /**
- * Finite owner operations of admission routes: pre-admission source reads and the demo catalog import with its
- * required revision read. Enrollment and the installed owner's exact access/version remain mandatory.
- */
-const admissionOwnerOperations = [
-  ...(['priceListPricesBatch', 'productsBatch'] as const).map((routeKey) => ({
-    access: 'read' as const,
-    entrypointKey: priceGroupAssociationRead,
-    moduleId: priceGroupModule,
-    requiresCompany: false,
-    routeKey,
-    schemaVersion: '1',
-  })),
-  {
-    access: 'read',
-    entrypointKey: 'commerce.customer-context.api.customer-group-definition-source',
-    moduleId: customerContextModule,
-    requiresCompany: true,
-    routeKey: 'customerGroupsBatch',
-    schemaVersion: '1',
-  },
-  {
-    access: 'read',
-    entrypointKey: 'commerce.inventory.api.source-stock-position-resolution',
-    moduleId: 'commerce.inventory',
-    requiresCompany: false,
-    routeKey: 'inventoryStockBatch',
-    schemaVersion: '1',
-  },
-  {
-    access: 'write',
-    entrypointKey: 'demo.merchandise.import-source-catalog',
-    moduleId: 'demo.merchandise',
-    requiresCompany: true,
-    routeKey: 'productsBatch',
-    schemaVersion: '1',
-  },
-  {
-    access: 'read',
-    entrypointKey: 'demo.merchandise.api.demo-catalog-revision',
-    moduleId: 'demo.merchandise',
-    requiresCompany: true,
-    routeKey: 'productsBatch',
-    schemaVersion: '1',
-  },
-] as const;
-/**
  * Read proofs name enrolled published reads. Admission proofs name only the finite operations above, once however
  * many enrollment items name them, with the declared company requirement and exact published access.
  */
 const ownerRouteOperations = (destination: InstalledContract, route: Route, facts: RouteScopeFacts) => {
+  if (facts.routeKey === 'adminCustomerExport' && route.allowedOwnerOperations.length !== 1) {
+    return [];
+  }
   if (facts.sourcePurpose === 'admit') {
-    return admissionOwnerOperations.flatMap(
+    return symmyAdmissionOwnerOperations.flatMap(
       ({ access, entrypointKey, moduleId, requiresCompany, routeKey, schemaVersion }) =>
         routeKey === facts.routeKey &&
         (!requiresCompany || route.legalEntityId !== undefined) &&
@@ -238,10 +203,25 @@ const ownerRouteOperations = (destination: InstalledContract, route: Route, fact
     );
   }
   return route.allowedOwnerOperations.flatMap((operation) => {
+    if (operation.entrypointKey === customerExportPageRead && facts.routeKey !== 'adminCustomerExport') {
+      return [];
+    }
+    if (
+      facts.routeKey === 'adminCustomerExport' &&
+      (route.legalEntityId === undefined ||
+        operation.moduleId !== customerContextModule ||
+        operation.entrypointKey !== customerExportPageRead ||
+        operation.schemaVersion !== '1')
+    ) {
+      return [];
+    }
     if (operation.moduleId !== destination.manifest.module.id) {
       return [];
     }
     const access = gatewayPublishedOperationAccess(destination, operation.entrypointKey, operation.schemaVersion);
+    if (facts.routeKey === 'adminCustomerExport' && access !== 'read') {
+      return [];
+    }
     return access === 'read' || access === 'historical_read'
       ? [{ entrypointKey: operation.entrypointKey, schemaVersion: operation.schemaVersion }]
       : [];
@@ -256,7 +236,7 @@ export const projectSymmyRouteScopePrincipal = Effect.fn('SymmyRouteScope.projec
   if (!sameIdentity(facts.principal, input.principal)) {
     return yield* delegationForbidden('symmy_route_not_admitted')();
   }
-  const principal = yield* validateRoutePrincipal(input.principal, facts.sourcePurpose);
+  const principal = yield* validateRoutePrincipal(input.principal, facts.sourcePurpose, facts.routeKey);
   const route = yield* readSymmyRouteScope(proof);
   const inventoryTenantRead =
     facts.sourcePurpose === 'admit' && facts.routeKey === 'inventoryStockBatch' && input.audience === 'inventory';
@@ -330,6 +310,19 @@ const routeScopeOperations = (destination: InstalledContract, route: Route, fact
   return ownerRouteOperations(destination, route, facts);
 };
 
+const customerExportInitialMappingMatches = (
+  facts: RouteScopeFacts,
+  route: Route,
+  operationCount: number,
+  mapped: readonly { readonly workloadKey: string }[],
+): boolean =>
+  facts.routeKey !== 'adminCustomerExport' ||
+  (facts.sourcePurpose === 'read' &&
+    route.legalEntityId !== undefined &&
+    mapped.length === 1 &&
+    operationCount === 1 &&
+    mapped[0]?.workloadKey === customerExportNativeWorkload);
+
 /** Derive the exact signing inputs from an authenticated, enrolled route proof. */
 export const prepareSymmyRouteScopeAssertion = Effect.fn('SymmyRouteScope.prepareAssertion')(function* prepare(
   proof: SymmyRouteScopeProof,
@@ -385,6 +378,9 @@ export const prepareSymmyRouteScopeAssertion = Effect.fn('SymmyRouteScope.prepar
       );
       return approved === undefined ? [] : [{ operation, workloadKey: approved[2] }];
     });
+    if (!customerExportInitialMappingMatches(facts, route, routeScopeInput.operations.length, mapped)) {
+      return yield* delegationForbidden('symmy_route_not_admitted')();
+    }
     const workloadKeys = new Set(mapped.map(({ workloadKey }) => workloadKey));
     const [workloadKey] = workloadKeys;
     if (workloadKeys.size > 1) {
@@ -392,6 +388,9 @@ export const prepareSymmyRouteScopeAssertion = Effect.fn('SymmyRouteScope.prepar
     }
     if (workloadKey !== undefined) {
       const receiver = yield* selectNativeReadReceiver(facts, route, workloadKey);
+      if (facts.routeKey === 'adminCustomerExport' && receiver.originalWorkloadKey !== symmyCustomerExportWorkload) {
+        return yield* delegationForbidden('symmy_route_not_admitted')();
+      }
       const readAttemptId = yield* (yield* Crypto.Crypto)
         .randomUUIDv4()
         .pipe(Effect.mapError(delegationUnavailable('symmy_route_unavailable')));

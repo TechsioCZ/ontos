@@ -14,6 +14,7 @@ import { SymmyLifecycleRouteIdSchema } from '../domain/symmy-job-notification.ts
 
 /** The Symmy ingress route families a tenant administrator may enable (`SYMMY_ROUTES` without the job poll). */
 export const SymmyManagedRouteKeySchema = Schema.Literals([
+  'adminCustomerExport',
   'adminCustomers',
   'adminProducts',
   'adminRegions',
@@ -87,12 +88,37 @@ export const SymmyRouteDisableSchema = Schema.Struct({
   routeCode: Schema.optionalKey(routeCode),
   routeKey: SymmyManagedRouteKeySchema,
 });
-export const SymmyRouteChangeRequestSchema = Schema.Union([SymmyRouteEnableSchema, SymmyRouteDisableSchema]);
+/** Adds only native variant GTIN authority to this exact current Product route; never regenerates its settings. */
+export const SymmyRouteEnableVariantGtinSchema = Schema.StructWithRest(
+  Schema.Struct({
+    expectedChangeToken: changeToken,
+    kind: Schema.Literal('enable-variant-gtin'),
+    nextRouteRevision: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(80)),
+    routeId: SymmyLifecycleRouteIdSchema,
+    routeKey: Schema.Literal('productsBatch'),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+).check(
+  Schema.isPropertyNames(Schema.Literals(['expectedChangeToken', 'kind', 'nextRouteRevision', 'routeId', 'routeKey'])),
+);
+export const SymmyRouteChangeRequestSchema = Schema.Union([
+  SymmyRouteEnableSchema,
+  SymmyRouteDisableSchema,
+  SymmyRouteEnableVariantGtinSchema,
+]);
 export type SymmyRouteChangeRequest = typeof SymmyRouteChangeRequestSchema.Type;
 
 export const ManageSymmyRoutesPayloadSchema = Schema.Struct({
   /** Applied in order, all or nothing: a read route a write route depends on comes first. */
-  changes: Schema.NonEmptyArray(SymmyRouteChangeRequestSchema).check(Schema.isMaxLength(16)),
+  changes: Schema.NonEmptyArray(SymmyRouteChangeRequestSchema).check(
+    Schema.isMaxLength(16),
+    Schema.makeFilter(
+      (changes) =>
+        !changes.some(({ kind }) => kind === 'enable-variant-gtin') ||
+        changes.length === 1 ||
+        'A variant GTIN feature change is standalone',
+    ),
+  ),
   /** The `integration` principal of the Tenant Symmy authenticates as through its managed API key. */
   integrationPrincipalId: PrincipalIdSchema,
   /** Recorded with every route change. */

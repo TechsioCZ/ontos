@@ -23,14 +23,19 @@ import { expect, it } from 'effect-rstest';
 import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts';
 import { catalogSourceProductPageReadApiLive } from '../../api/catalog-source-product-page-read-server.ts';
 import { createProductActionApiLive } from '../../api/create-product-action-server.ts';
+import { setProductLocalizedFactsActionApiLive } from '../../api/set-product-localized-facts-action-server.ts';
 import { catalogApi } from '../../shared/api.ts';
 import { CatalogSourceProductPageResponseSchema } from '../../shared/apis/catalog-source-product-page.ts';
 import type { CatalogSourceProductPageRequestSchema } from '../../shared/apis/catalog-source-product-page.ts';
 import { CreateProductResultSchema } from '../../shared/actions/create-product.ts';
 import type { CreateProductPayload } from '../../shared/actions/create-product.ts';
+import { LocalizedFactsChangeResultSchema } from '../../shared/actions/localized-facts.ts';
+import type { SetProductLocalizedFactsPayload } from '../../shared/actions/localized-facts.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { createProductAction } from '../../src/actions/create-product.action.ts';
+import { setProductLocalizedFactsAction } from '../../src/actions/set-product-localized-facts.action.ts';
 import { executeCreateProductWithAuthorization } from '../../src/api/create-product-action-client.ts';
+import { executeSetProductLocalizedFactsWithAuthorization } from '../../src/api/set-product-localized-facts-action-client.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
@@ -76,7 +81,7 @@ it.live(
       const fixture = yield* Effect.acquireRelease(
         makeLiveOperationFixture({
           access: 'allowed',
-          actionKeys: [createProductAction.descriptor.actionKey],
+          actionKeys: [createProductAction.descriptor.actionKey, setProductLocalizedFactsAction.descriptor.actionKey],
           adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
           allowedAudiences: ['catalog'],
           authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
@@ -144,8 +149,13 @@ it.live(
       });
       const api = HttpApi.make('CatalogApi')
         .add(catalogApi.groups.createProductAction)
+        .add(catalogApi.groups.setProductLocalizedFactsAction)
         .add(catalogApi.groups.catalogSourceProductPage);
-      const handlers = Layer.mergeAll(createProductActionApiLive, catalogSourceProductPageReadApiLive).pipe(
+      const handlers = Layer.mergeAll(
+        createProductActionApiLive,
+        setProductLocalizedFactsActionApiLive,
+        catalogSourceProductPageReadApiLive,
+      ).pipe(
         Layer.provide(
           Layer.mergeAll(
             ActionPrincipalVerifierLive,
@@ -185,6 +195,19 @@ it.live(
           }).pipe(Effect.provideService(FetchHttpClient.Fetch, nativeFetch)),
         );
       });
+      const setLocalized = Effect.fn('SourceProductPage.setLocalized')(function* setLocalized(
+        payload: SetProductLocalizedFactsPayload,
+        idempotencyKey: string,
+      ) {
+        return yield* requireExecutionResult(
+          LocalizedFactsChangeResultSchema,
+          executeSetProductLocalizedFactsWithAuthorization(payload, yield* authorization(), yield* nextId, {
+            baseUrl: 'https://catalog.ontos.test',
+            compositionRevision: composition.composition.revision,
+            idempotencyKey,
+          }).pipe(Effect.provideService(FetchHttpClient.Fetch, nativeFetch)),
+        );
+      });
       const rawRead = Effect.fn('SourceProductPage.rawRead')(function* rawRead(
         body: typeof CatalogSourceProductPageRequestSchema.Encoded,
       ) {
@@ -204,22 +227,35 @@ it.live(
           ),
         );
       });
-      const page = Effect.fn('SourceProductPage.page')(function* page(
+      const pageDetails = Effect.fn('SourceProductPage.pageDetails')(function* pageDetails(
         request: Partial<typeof CatalogSourceProductPageRequestSchema.Encoded>,
       ) {
         const response = yield* rawRead({ ...source, limit: 50, offset: 0, ...request });
         const body = yield* Effect.tryPromise(() => response.json());
         expect(response.status, JSON.stringify(body)).toBe(200);
-        const decoded = yield* Schema.decodeUnknownEffect(CatalogSourceProductPageResponseSchema)(body);
+        return yield* Schema.decodeUnknownEffect(CatalogSourceProductPageResponseSchema)(body);
+      });
+      const page = Effect.fn('SourceProductPage.page')(function* page(
+        request: Partial<typeof CatalogSourceProductPageRequestSchema.Encoded>,
+      ) {
+        const decoded = yield* pageDetails(request);
         return { count: decoded.count, recordIds: decoded.items.map((item) => item.source.recordId) };
       });
 
-      for (const { recordId, ...facts } of sourceProducts) {
-        yield* create({
-          ...facts,
-          sourceCorrelation: { ...source, mappingRevision: 'page-v1', recordId, sourceOccurrenceId: `occ-${recordId}` },
-        });
-      }
+      const createdProducts = yield* Effect.forEach(
+        sourceProducts,
+        ({ recordId, ...facts }) =>
+          create({
+            ...facts,
+            sourceCorrelation: {
+              ...source,
+              mappingRevision: 'page-v1',
+              recordId,
+              sourceOccurrenceId: `occ-${recordId}`,
+            },
+          }),
+        { concurrency: 1 },
+      );
       // Same record key in another issuer, and a Product with no source at all: neither belongs to the page.
       yield* create({
         name: 'Alpha elsewhere',
@@ -271,6 +307,37 @@ it.live(
       for (const bad of [{ limit: 0 }, { limit: 101 }, { offset: -1 }, { search: '' }, { search: 'x'.repeat(201) }]) {
         expect((yield* rawRead({ ...source, limit: 50, offset: 0, ...bad })).status).toBe(400);
       }
+      // The authorized source page exposes CURRENT Product names without rewriting native creation text.
+      const firstCreated = yield* Effect.fromNullishOr(createdProducts[0]);
+      expect((yield* pageDetails({})).items[0]?.localizedNames).toEqual([]);
+      const initialText: SetProductLocalizedFactsPayload = {
+        evidenceRefs: ['source-product-page:rec-a'],
+        expectedRevision: 0,
+        facts: { name: 'Původní český název' },
+        locale: 'cs-CZ',
+        productRef: firstCreated.product.productRef,
+        reason: 'Symmy product import',
+      };
+      expect(yield* setLocalized(initialText, yield* nextId)).toEqual({ changed: true, revision: 1 });
+      expect((yield* pageDetails({})).items[0]?.localizedNames).toEqual([
+        { locale: 'cs-CZ', name: 'Původní český název' },
+      ]);
+      const changedText = { ...initialText, expectedRevision: 1, facts: { name: 'Změněný český název ABRA' } };
+      const changedKey = yield* nextId;
+      const changedResult = yield* setLocalized(changedText, changedKey);
+      expect(changedResult).toEqual({ changed: true, revision: 2 });
+      const afterChange = yield* pageDetails({});
+      expect(afterChange.items[0]?.localizedNames).toEqual([{ locale: 'cs-CZ', name: 'Změněný český název ABRA' }]);
+      expect(afterChange.items[0]?.product.name).toBe('Alpha Widget');
+      expect(afterChange.items[0]?.product.productRef).toEqual(firstCreated.product.productRef);
+      expect(afterChange.items[0]?.variantId).toBe(firstCreated.variantId);
+      expect(afterChange.items[1]?.localizedNames).toEqual([]);
+      // A repeated owner invocation returns its original result; it cannot append another localized revision.
+      expect(yield* setLocalized(changedText, changedKey)).toEqual(changedResult);
+      expect((yield* pageDetails({})).items[0]?.localizedNames).toEqual(afterChange.items[0]?.localizedNames);
+      const thirdText = { ...changedText, expectedRevision: 2, facts: { name: 'Třetí český název ABRA' } };
+      expect(yield* setLocalized(thirdText, yield* nextId)).toEqual({ changed: true, revision: 3 });
+
       deniedAccess.deny(fixture.manager.principalId, 'commerce.catalog.catalog-source-product-page.read');
       expect((yield* rawRead({ ...source, limit: 50, offset: 0 })).status).toBe(403);
     }).pipe(Effect.provide(nativeServices)),

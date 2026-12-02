@@ -1718,7 +1718,7 @@ export const validRuntimeDeclarationViews = (
     manifest.valid,
     registration.valid,
     matchesOwnerModuleIdentity(backend, moduleIdentity, moduleId),
-    ownerKeys(common, ['module', 'publicSurface'], ['requirements']),
+    ownerKeys(common, ['module', 'publicSurface'], ['registeredWorkloadCalls', 'requirements']),
     ownerKeys(backendSurface, ['actions', 'api', 'shellContributions'], ['operationContracts']),
     ownerKeys(backendDeclaration, ['actions', 'manifest', 'outboxWorkers'], ['reads']),
     validSharedDeclarationSlots(content, common, backendDeclaration),

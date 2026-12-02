@@ -1,6 +1,6 @@
 import { NodeHttpServer } from '@effect/platform-node';
 import { ConfigProvider, Context, Effect, Layer, Schema } from 'effect';
-import { FetchHttpClient, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { FetchHttpClient, HttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import {
   ActiveApplicationCompositionConfigLive,
@@ -13,6 +13,45 @@ import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/module
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollment-application-composition.ts';
 import { servePurchaseFixtureHttpServer } from '../support/purchase-fixture-http-server.ts';
+import { makeOwnerPlacement } from '../support/preproposal-basis-native.ts';
+
+it.live('owner placement announces its own keep-alive while preserving end-to-end response content', () =>
+  Effect.scoped(
+    Effect.gen(function* honestPlacementConnection() {
+      const ownerLayer = yield* Layer.build(NodeHttpServer.layerTest);
+      const owner = Context.get(ownerLayer, HttpServer.HttpServer);
+      yield* owner.serve(
+        Effect.succeed(
+          HttpServerResponse.text('owner response body', {
+            headers: {
+              connection: 'keep-alive, x-owner-hop, X-SECOND-HOP',
+              'keep-alive': 'timeout=65',
+              'x-end-to-end': 'retained-owner-value',
+              'x-owner-hop': 'owner-connection-only',
+              'x-second-hop': 'also-owner-connection-only',
+            },
+            status: 207,
+          }),
+        ),
+      );
+      const address = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Int }))(owner.address);
+      const placement = yield* makeOwnerPlacement('commerce-customer-context', true);
+      yield* placement.bind(address.port);
+      const client = yield* HttpClient.HttpClient;
+      const direct = yield* client.get(`http://127.0.0.1:${address.port}/owner-response`);
+      expect(direct.headers['keep-alive']).toBe('timeout=65');
+      expect(yield* direct.text).toBe('owner response body');
+      const response = yield* client.get(`${placement.origin}/owner-response`);
+      expect(response.status).toBe(207);
+      expect(response.headers.connection).toBe('keep-alive');
+      expect(response.headers['keep-alive']).toBe('timeout=5');
+      expect(response.headers['x-owner-hop']).toBeUndefined();
+      expect(response.headers['x-second-hop']).toBeUndefined();
+      expect(response.headers['x-end-to-end']).toBe('retained-owner-value');
+      expect(yield* response.text).toBe('owner response body');
+    }).pipe(Effect.provide(FetchHttpClient.layer)),
+  ),
+);
 
 it.layer(NodeHttpServer.layerTest, { excludeTestServices: true })('purchase fixture HTTP isolation', (test) => {
   test.effect('routes Catalog and composition requests through one root-owned listener without collisions', () =>

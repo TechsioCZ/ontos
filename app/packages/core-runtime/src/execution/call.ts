@@ -8,7 +8,7 @@
  * 1. Requirement: `CallRequirements.resolve(declared.requirementKey, declared.operation,
  *    execution.callerSource)`. Unresolved is `Unavailable` (`retryable` exactly for `lease_mismatch`).
  * 2. Caller: a Core provider (`provider.moduleId` starts with `core.`) is `{ kind: 'in_process' }`
- *    without selection. Otherwise `selectCaller(identity, resolved.callers, { principalId,
+ *    without selection. Otherwise `selectCaller(identity, resolved.callers, { principal,
  *    recoveryRequestHash })`, where the hash is `computeCanonicalValueHash(input)` exactly when the
  *    identity is a recovery request. Not permitted is `Forbidden` with `callerKind: 'refused'`. Never
  *    another caller kind.
@@ -108,7 +108,7 @@ const callerFor = (
   }
   const { callerSource, facts } = request.execution;
   return selectCaller(facts.identity, requirement.callers, {
-    principalId: callerSource.principal.principalId,
+    principal: callerSource.principal,
     recoveryRequestHash: isRecovery(request) ? computeCanonicalValueHash(request.input) : undefined,
   }).pipe(Effect.option);
 };

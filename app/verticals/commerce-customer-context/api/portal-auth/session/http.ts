@@ -18,13 +18,15 @@ import { commerceCustomerContextApi } from '../../../shared/api.ts';
 import { CommerceSessionReferenceSchema } from '../../../shared/portal-auth-contracts.ts';
 import {
   CommercePortalAuthSessionApi,
+  CommercePortalAuthSessionSchemaErrorMiddleware,
+} from '../../../shared/portal-auth/session-api.ts';
+import {
   CommercePortalAuthSessionAuthenticationProblemSchema,
   CommercePortalAuthSessionForbiddenProblemSchema,
   CommercePortalAuthSessionInvalidProblemSchema,
   CommercePortalAuthSessionRateLimitedProblemSchema,
-  CommercePortalAuthSessionSchemaErrorMiddleware,
   CommercePortalAuthSessionUnavailableProblemSchema,
-} from '../../../shared/portal-auth/session-api.ts';
+} from '../../../shared/portal-auth/session-problems.ts';
 import type {
   CommercePortalAuthSessionSnapshotWire,
   CustomerOwnAddressBookCommand,

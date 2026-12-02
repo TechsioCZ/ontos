@@ -30,6 +30,7 @@ const MAPPING_VERSION = 'v1';
 
 /** The record type the route's items name when no operation decides it. */
 const defaultEntityKind = {
+  adminCustomerExport: 'CUSTOMER',
   adminCustomers: 'CUSTOMER',
   adminProducts: 'PRODUCT',
   adminRegions: 'REGION',
@@ -44,6 +45,7 @@ const defaultEntityKind = {
 } as const satisfies Readonly<Record<SymmyManagedRouteKey, string>>;
 /** The logical source of the routes that share one (`symmySourceFamilyPeers`): products, customers, groups, prices. */
 const sourceFamily = {
+  adminCustomerExport: 'customerExport',
   adminCustomers: 'customers',
   adminProducts: 'products',
   adminRegions: 'regions',

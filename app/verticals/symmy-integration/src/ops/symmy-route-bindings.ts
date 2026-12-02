@@ -16,10 +16,10 @@
  * relayed callers is made for the requester it relays, never as a registered call, and needs none. A call the owner names as an intrinsic
  * requirement, which the gateway admits from any of its operations, is followed when it is registered.
  *
- * The integration principal needs one published workload of every Symmy carrier and Shell read the route uses, and
- * the workload of every live call (the gateway checks that the original integration principal holds it). Every call,
- * recovery included, runs as the one active system principal holding its workload, and a job route also needs exactly
- * one system principal holding the Symmy job workload.
+ * The integration principal needs one published workload of every Symmy carrier and direct Shell read the route uses.
+ * For delegated calls the gateway proves the original source admission and independently selects the one active SYSTEM
+ * principal holding the receiving workload. Different receivers may have different actors; a job route separately needs
+ * exactly one SYSTEM principal holding the Symmy job workload.
  *
  * A binding a call runs under in the route's company serves it only through an active company registration of that
  * binding (D6): without one the receiving gate answers `deny.workload_unbound`. Whether a call runs in the company is
@@ -28,14 +28,15 @@
  * the company exactly when the scope the owner publishes it under admits one: a read published `forbidden` refuses a
  * company (`operation_context_invalid`), so the Shell signs it tenant-only and it needs no registration whatever
  * company the route carries; a `required` read is signed with the route's company, and so is every `optional` read
- * the Shell makes (Party's source reads of adminCustomers). The gateway checks of a live call ask only that the
- * integration principal still holds the workload. An executor call runs in the company unless it is published
- * `forbidden` or a call before it ran without one; the job worker itself runs tenant-only.
+ * the Shell makes (Party's source reads of adminCustomers). Delegated calls retain their current original source
+ * admission and receiving owner binding, not an external alias of a SYSTEM-only workload. A receiving call runs in the
+ * company unless it is published `forbidden` or a call before it ran without one; the job worker itself runs tenant-only.
  */
-import { registeredWorkloadCallReceiverIssue } from '@app/core-runtime';
+import { OntosRegisteredWorkloadCallSchema, registeredWorkloadCallReceiverIssue } from '@app/core-runtime';
 import type { OntosRegisteredWorkloadCallInput, RegisteredWorkloadCallReceiver } from '@app/core-runtime';
-import type { WorkloadBindingHolder } from '@app/core-runtime/access/enforcement';
-import { Option, Schema } from 'effect';
+import type { readScopedWorkloadEnrollment, WorkloadBindingHolder } from '@app/core-runtime/access/enforcement';
+import { resolveReceiverExecutorEnrollment } from '@app/core-runtime/modules/manifest';
+import { Option, Result, Schema } from 'effect';
 
 import { admitSymmyJobAction } from '../actions/admit-symmy-job.action.ts';
 import { admitSymmySyncAction } from '../actions/admit-symmy-sync.action.ts';
@@ -43,6 +44,11 @@ import { symmyJobStatusRead } from '../api/symmy-job-status.read.ts';
 import { symmyRouteContextRead } from '../api/symmy-route-context.read.ts';
 import { symmySyncAdmissionRead } from '../api/symmy-sync-admission.read.ts';
 import { symmyIntegrationRegisteredWorkloadCalls } from '../registered-workload-calls.ts';
+import {
+  symmyCustomerExportHops,
+  symmyCustomerExportOriginalWorkload,
+} from '../../shared/domain/symmy-route-workload-policy.ts';
+import { symmyRouteContextWorkloads } from '../../shared/domain/symmy-route-original-workloads.ts';
 import type { SymmyRouteEnrollmentRefusal } from './symmy-route-enrollment-refused.ts';
 import { SymmyRouteCallerSchema, symmyOperationName } from './symmy-route-enrollment.ts';
 import type {
@@ -69,10 +75,17 @@ export const SymmyRequiredBindingSchema = Schema.Struct({
 });
 export type SymmyRequiredBinding = typeof SymmyRequiredBindingSchema.Type;
 
+export interface SymmyNativeReadReceiverRequirement {
+  readonly enrollment: Parameters<typeof readScopedWorkloadEnrollment>[1];
+  readonly purpose: string;
+}
+
 export interface SymmyRouteBindingPlan {
   readonly bindings: readonly SymmyRequiredBinding[];
   /** The modules every call and read of the route reaches, which must be active in the Tenant. */
   readonly moduleKeys: readonly string[];
+  /** Current Kernel receiver facts only: never integration grants or Symmy job executor requirements. */
+  readonly nativeReadReceivers?: readonly SymmyNativeReadReceiverRequirement[];
   readonly refusals: readonly SymmyRouteEnrollmentRefusal[];
 }
 
@@ -93,7 +106,11 @@ interface OperationRequirement {
 }
 /** The published parts of an installed module contract the derivation reads. */
 export interface SymmyRouteContract extends RegisteredWorkloadCallReceiver {
+  readonly deployment: RegisteredWorkloadCallReceiver['deployment'] & { readonly buildMarker?: string };
   readonly manifest: RegisteredWorkloadCallReceiver['manifest'] & {
+    readonly executorEnrollments?: Parameters<
+      typeof resolveReceiverExecutorEnrollment
+    >[0]['manifest']['executorEnrollments'];
     readonly module: { readonly id: string };
     readonly registeredWorkloadCalls?: readonly Call[] | undefined;
     readonly requirements?:
@@ -203,7 +220,7 @@ interface RouteCall {
   readonly call: Call;
   /** The call runs in the route's company. */
   readonly company: boolean;
-  /** A live call also checks the original integration principal; a recovery runs on the executor alone. */
+  /** Selects the registered live or recovery call graph; both retain their native source-admission proof. */
   readonly live: boolean;
 }
 interface RouteCalls {
@@ -288,22 +305,142 @@ const followCall = (
   }
 };
 
-/**
- * The route's own calls in Symmy's installed manifest, each named by a requirement of the job worker or synchronous
- * admission it is made from on its receiving module, operation and version, followed to every nested call.
- */
-const symmyRouteCalls = (input: {
+interface RouteBindingInput {
   readonly companyScoped: boolean;
   readonly contracts: readonly Contract[];
   readonly enrolled: readonly SymmyRouteInventoryOperation[];
   readonly inventory: SymmyRouteInventory;
-}): RouteCalls => {
+}
+type CustomerExportHop = (typeof symmyCustomerExportHops)[number];
+const isPublishedRead = Schema.is(Schema.Struct({ entrypoint: Schema.Struct({ access: Schema.Literal('read') }) }));
+const customerExportReadPublished = (contract: Contract, operation: RequiredOperation, workloadKey: string) => {
+  const reads = contract.manifest.publicSurface.operationContracts?.filter(publishedAs(operation)) ?? [];
+  const [read] = reads;
+  return (
+    reads.length === 1 &&
+    read !== undefined &&
+    isPublishedRead(read) &&
+    read.workloadCarrier?.workloads.length === 1 &&
+    read.workloadCarrier.workloads[0] === workloadKey
+  );
+};
+const customerExportRequirementsMatch = (consumer: Contract, hop: CustomerExportHop) => {
+  const requirements = operationRequirements(consumer, hop.sourceOperation);
+  const expected = symmyCustomerExportHops.filter(
+    (candidate) => candidate.consumer === hop.consumer && candidate.sourceOperation === hop.sourceOperation,
+  );
+  const requirement = requirements.find((candidate) => candidate.key === hop.requirement);
+  return (
+    requirements.length === expected.length &&
+    requirement !== undefined &&
+    requirement.provider.moduleId === hop.destination &&
+    requirement.provider.entrypointKey === hop.operation &&
+    requirement.provider.schemaVersion === '1'
+  );
+};
+const customerExportCallMatches = (call: Call, hop: CustomerExportHop): boolean =>
+  call.audience === hop.audience &&
+  call.entrypointKey === hop.operation &&
+  call.declarationKey === hop.declaration &&
+  call.workloadKey === hop.workload &&
+  call.sourceWorkloadKey === hop.sourceWorkload &&
+  call.schemaVersion === '1' &&
+  call.legalEntityScope === 'required' &&
+  call.jobKey === SYMMY_JOB_KEY &&
+  call.workerKey === undefined &&
+  call.sourceActionKey === undefined &&
+  call.recoveryOf === undefined &&
+  call.allowRecoverySource !== true &&
+  call.allowHistoricalDeliveryRecovery !== true;
+const customerExportInstalledCall = (contracts: readonly Contract[], hop: CustomerExportHop): Option.Option<Call> => {
+  const consumer = contracts.find(
+    (contract) => contract.manifest.module.id === hop.consumer && contract.deployment.appId === hop.actor,
+  );
+  const destination = contracts.find(
+    (contract) => contract.manifest.module.id === hop.destination && contract.deployment.appId === hop.audience,
+  );
+  if (consumer === undefined || destination === undefined) {
+    return Option.none();
+  }
+  const servedCalls = (consumer.manifest.registeredWorkloadCalls ?? []).filter(
+    (call) => call.sourceWorkloadKey === hop.sourceWorkload,
+  );
+  const expectedCalls = symmyCustomerExportHops.filter((candidate) => candidate.consumer === hop.consumer);
+  const calls = servedCalls.filter((call) => call.entrypointKey === hop.operation);
+  const [call] = calls;
+  if (
+    servedCalls.length !== expectedCalls.length ||
+    calls.length !== 1 ||
+    call === undefined ||
+    !customerExportCallMatches(call, hop) ||
+    !customerExportRequirementsMatch(consumer, hop)
+  ) {
+    return Option.none();
+  }
+  if (
+    !customerExportReadPublished(
+      consumer,
+      { entrypointKey: hop.sourceOperation, schemaVersion: '1' },
+      hop.sourceWorkload,
+    ) ||
+    !customerExportReadPublished(destination, { entrypointKey: hop.operation, schemaVersion: '1' }, hop.workload) ||
+    registeredWorkloadCallReceiverIssue(call, destination) !== undefined
+  ) {
+    return Option.none();
+  }
+  return Option.some(call);
+};
+const customerExportPageEnrolled = (input: RouteBindingInput): boolean => {
+  const [page] = input.enrolled;
+  const [firstHop] = symmyCustomerExportHops;
+  const owner = input.contracts.find((contract) => contract.manifest.module.id === firstHop.consumer);
+  return (
+    input.inventory.admission === 'read' &&
+    input.companyScoped &&
+    input.enrolled.length === 1 &&
+    page?.caller === 'integration' &&
+    page.moduleId === firstHop.consumer &&
+    page.entrypointKey === firstHop.sourceOperation &&
+    page.schemaVersion === '1' &&
+    page.legalEntityScope === 'required' &&
+    owner !== undefined &&
+    customerExportReadPublished(owner, page, firstHop.sourceWorkload)
+  );
+};
+/** Only the finite native export graph is relevant to this purpose; Privacy and profile detail are terminal. */
+const customerExportRouteCalls = (input: RouteBindingInput): RouteCalls => {
+  const state: RouteCalls = { calls: [], moduleKeys: new Set(), refusals: [], visited: new Set() };
+  if (!customerExportPageEnrolled(input)) {
+    state.refusals.push(notPublished('Customer export requires its exact installed Commerce page Read'));
+    return state;
+  }
+  for (const hop of symmyCustomerExportHops) {
+    const call = customerExportInstalledCall(input.contracts, hop);
+    if (Option.isNone(call)) {
+      state.refusals.push(notDeclared(`Customer export requires the exact installed private Read ${hop.requirement}`));
+      continue;
+    }
+    state.moduleKeys.add(hop.consumer);
+    state.moduleKeys.add(hop.destination);
+    state.calls.push({ call: call.value, company: input.companyScoped, live: true });
+  }
+  return state;
+};
+
+/**
+ * The route's own calls in Symmy's installed manifest, each named by a requirement of the job worker or synchronous
+ * admission it is made from on its receiving module, operation and version, followed to every nested call.
+ */
+const symmyRouteCalls = (input: RouteBindingInput): RouteCalls => {
   const { admission } = input.inventory;
   const state: RouteCalls = { calls: [], moduleKeys: new Set(), refusals: [], visited: new Set() };
   const symmy = input.contracts.find((contract) => contract.manifest.module.id === SYMMY_MODULE);
   if (symmy === undefined) {
     state.refusals.push(notPublished(`${SYMMY_MODULE} is not installed`));
     return state;
+  }
+  if (input.inventory.routeKey === 'adminCustomerExport') {
+    return customerExportRouteCalls(input);
   }
   const inMode = symmyCallInMode(admission);
   const served = admission === 'sync' ? SYMMY_SYNC_ADMISSION : SYMMY_JOB_KEY;
@@ -378,41 +515,94 @@ const purposeOf = (workloadKey: string, calls: readonly RouteCall[]) =>
     ', ',
   );
 
-/**
- * Derives every binding the route's integration principal and executors need, with the modules the route reaches,
- * or the reasons the active composition cannot serve the route.
- */
-export const deriveSymmyRouteBindings = (input: {
-  /** Whether the route names a company, which then reaches every call that runs with one. */
-  readonly companyScoped: boolean;
-  readonly contracts: readonly Contract[];
-  readonly enrolled: readonly SymmyRouteInventoryOperation[];
-  readonly inventory: SymmyRouteInventory;
-}): SymmyRouteBindingPlan => {
-  const { contracts, enrolled, inventory } = input;
-  const byModule = (moduleId: string) => contracts.find((contract) => contract.manifest.module.id === moduleId);
-  const moduleKeys = new Set([SYMMY_MODULE]);
+/** The integration's original carrier is a separate proof from every native receiving workload. */
+const deriveSymmyOriginalCarrierBindings = (input: RouteBindingInput) => {
+  const symmy = input.contracts.find((contract) => contract.manifest.module.id === SYMMY_MODULE);
   const bindings: SymmyRequiredBinding[] = [];
   const refusals: SymmyRouteEnrollmentRefusal[] = [];
-  const symmy = byModule(SYMMY_MODULE);
-  for (const { company, descriptor, purpose } of symmyCarriers(inventory.admission)) {
+  const contextWorkloads: ReadonlySet<string> = new Set<string>(symmyRouteContextWorkloads(input.inventory.routeKey));
+  for (const { company, descriptor, purpose } of symmyCarriers(input.inventory.admission)) {
     const operation = { entrypointKey: descriptor.entrypoint.entrypointKey, schemaVersion: descriptor.schemaVersion };
     const published = [
       ...(symmy?.manifest.publicSurface.actions ?? []),
       ...(symmy?.manifest.publicSurface.operationContracts ?? []),
     ].some(publishedAs(operation));
-    const [first, ...rest] = descriptor.accessWorkload?.workloads ?? [];
+    const [first, ...rest] = (descriptor.accessWorkload?.workloads ?? []).filter((workload) =>
+      contextWorkloads.has(workload),
+    );
     if (!published || first === undefined) {
       refusals.push(notPublished(`${symmyOperationName(operation)} is not published by ${SYMMY_MODULE}`));
-    } else {
-      bindings.push({
-        companyScoped: input.companyScoped && company,
-        identity: 'integration',
-        purpose,
-        workloads: [first, ...rest],
-      });
+      continue;
     }
+    bindings.push({
+      companyScoped: input.companyScoped && (company || first === symmyCustomerExportOriginalWorkload),
+      identity: 'integration',
+      purpose,
+      workloads: [first, ...rest],
+    });
   }
+  return { bindings, refusals };
+};
+
+const customerExportKernelRequirement = (
+  receiver: Contract | undefined,
+  call: Call,
+  purpose: string,
+): Option.Option<SymmyNativeReadReceiverRequirement> => {
+  const buildMarker = receiver?.deployment.buildMarker;
+  const decoded = Schema.decodeUnknownResult(OntosRegisteredWorkloadCallSchema)(call);
+  if (receiver === undefined || buildMarker === undefined || Result.isFailure(decoded)) {
+    return Option.none();
+  }
+  return resolveReceiverExecutorEnrollment(
+    { ...receiver, deployment: { ...receiver.deployment, buildMarker } },
+    decoded.success,
+    'assertion',
+  ).pipe(Option.map((enrollment) => ({ enrollment, purpose })));
+};
+
+const deriveCustomerExportReadBindings = (input: RouteBindingInput): SymmyRouteBindingPlan => {
+  const { bindings, refusals } = deriveSymmyOriginalCarrierBindings(input);
+  const route = symmyRouteCalls(input);
+  refusals.push(...route.refusals);
+  const nativeReadReceivers = new Map<string, SymmyNativeReadReceiverRequirement>();
+  const receivers = new Map(input.contracts.map((contract) => [contract.deployment.appId, contract]));
+  for (const { call } of route.calls) {
+    const requirement = customerExportKernelRequirement(
+      receivers.get(call.audience),
+      call,
+      purposeOf(call.workloadKey, route.calls),
+    );
+    if (Option.isNone(requirement)) {
+      refusals.push(
+        notPublished(
+          `Customer export has no exact receiving release and Kernel enrollment for ${symmyOperationName(call)}`,
+        ),
+      );
+      continue;
+    }
+    nativeReadReceivers.set(call.workloadKey, requirement.value);
+  }
+  return {
+    bindings,
+    moduleKeys: [...new Set([SYMMY_MODULE, ...route.moduleKeys])].toSorted(),
+    nativeReadReceivers: [...nativeReadReceivers.values()],
+    refusals,
+  };
+};
+
+/**
+ * Derives every binding the route's integration principal and executors need, with the modules the route reaches,
+ * or the reasons the active composition cannot serve the route.
+ */
+export const deriveSymmyRouteBindings = (input: RouteBindingInput): SymmyRouteBindingPlan => {
+  if (input.inventory.routeKey === 'adminCustomerExport') {
+    return deriveCustomerExportReadBindings(input);
+  }
+  const { contracts, enrolled, inventory } = input;
+  const byModule = (moduleId: string) => contracts.find((contract) => contract.manifest.module.id === moduleId);
+  const moduleKeys = new Set([SYMMY_MODULE]);
+  const { bindings, refusals } = deriveSymmyOriginalCarrierBindings(input);
   const reads: readonly SymmyRouteAdmissionRead[] = [
     ...enrolled.flatMap((operation) => (operation.caller === 'integration' ? [operation] : [])),
     ...(inventory.admissionReads ?? []),
@@ -439,17 +629,8 @@ export const deriveSymmyRouteBindings = (input: {
   for (const moduleKey of route.moduleKeys) {
     moduleKeys.add(moduleKey);
   }
-  const live = route.calls.filter((call) => call.live);
-  // The gateway and the receiving gate check only that the integration principal still holds a live call's workload,
-  // never a company of it: the executor runs the call.
-  for (const workloadKey of new Set(live.map(({ call }) => call.workloadKey))) {
-    bindings.push({
-      companyScoped: false,
-      identity: 'integration',
-      purpose: purposeOf(workloadKey, live),
-      workloads: [workloadKey],
-    });
-  }
+  // Delegated calls use the gateway-selected receiver SYSTEM binding, not an external integration alias.
+  // The original integration still needs the route's admission carrier and every Read it calls directly above.
   for (const workloadKey of new Set(route.calls.map(({ call }) => call.workloadKey))) {
     bindings.push({
       companyScoped: route.calls.some(({ call, company }) => company && call.workloadKey === workloadKey),
@@ -478,7 +659,8 @@ export const symmyBindingWorkloads = (bindings: readonly SymmyRequiredBinding[])
 /**
  * Checks each required binding by name against Core's holders: the integration principal (of kind integration, holding
  * an active, unrevoked API-key binding) holds one workload of each of its bindings, and exactly one active system
- * principal holds each executor workload, the same one for every workload, as the Symmy worker runs as one identity.
+ * principal holds each receiving workload. The gateway independently selects that workload's SYSTEM actor; the
+ * worker's own job enrollment is a separate binding, not a requirement that every receiver share its actor.
  * A company-scoped binding of a company route also needs the registration the company gate admits it by, as Core
  * reports it for the holders read with that company: the integration principal, which calls directly, any of its active
  * bindings registered for the company; the executor, which calls as a verified gateway workload, that very binding. An
@@ -528,7 +710,9 @@ export const checkSymmyRouteBindings = (input: {
         company !== undefined &&
         // The integration principal calls directly, so any of its active bindings registered for the company admits it.
         !holding.some(
-          ({ holder }) => holder.companyRegistration === 'binding' || holder.companyRegistration === 'other_binding',
+          ({ holder, workload }) =>
+            holder.companyRegistration === 'binding' ||
+            (workload !== symmyCustomerExportOriginalWorkload && holder.companyRegistration === 'other_binding'),
         )
       ) {
         refusals.push({
@@ -562,16 +746,6 @@ export const checkSymmyRouteBindings = (input: {
         });
       }
     }
-  }
-  if (new Set(executors.values()).size > 1) {
-    refusals.push({
-      code: 'executor_principals_differ',
-      detail: `The Symmy worker runs as one system principal, and these workloads are held by different ones: ${[
-        ...executors,
-      ]
-        .map(([workloadKey, principalId]) => `${workloadKey} by ${principalId}`)
-        .join(', ')}`,
-    });
   }
   return { executors, refusals };
 };
