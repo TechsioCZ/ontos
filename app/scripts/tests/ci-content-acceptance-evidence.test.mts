@@ -1,9 +1,12 @@
+import { existsSync } from 'node:fs';
+
 import { Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { contentAcceptanceEvidence } from '../ci/content-acceptance-evidence.mts';
 import type { RunInput } from '../ci/core-media-evidence.mts';
 
+const HANDOFF_PAGE = 'docs/architecture/CONTENT_HANDOFF.md';
 const SUITE = 'scripts/integration/content-acceptance.test.mts';
 const ALLOW_LIST_CASE = 'C4-07 ';
 const NOT_VERIFIED = 'NOT VERIFIED';
@@ -88,4 +91,12 @@ it('never passes a run whose compiled servers were not built from the recorded c
   for (const builds of [builtFrom(COMMIT, 'b'.repeat(40)), builtFrom(null, COMMIT), builtFrom()]) {
     expect(contentAcceptanceEvidence(runs, builds).status).toBe(NOT_VERIFIED);
   }
+});
+
+it('lists C4-12 as the committed handoff page, a written record and never a run', () => {
+  const handoff = evidenceOf([run(everyCase())]).cases.find(({ caseId }) => caseId === 'C4-12');
+  expect(handoff).toMatchObject({ status: 'NOT_RUN' });
+  expect(handoff).toHaveProperty('reason', expect.stringContaining(HANDOFF_PAGE));
+  // The reference is to a page that exists in the application tree, not to a local note.
+  expect(existsSync(new URL(`../../${HANDOFF_PAGE}`, import.meta.url))).toBe(true);
 });

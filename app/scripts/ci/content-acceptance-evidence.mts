@@ -42,7 +42,11 @@ const NOT_EXECUTED_CASES = [
     reason: 'D24 #1422, Pricing #895, Availability #874',
     status: 'BLOCKED_UPSTREAM',
   },
-  { caseId: 'C4-12', reason: 'A written handoff, not a run', status: 'NOT_RUN' },
+  {
+    caseId: 'C4-12',
+    reason: 'A written handoff, not a run: docs/architecture/CONTENT_HANDOFF.md',
+    status: 'NOT_RUN',
+  },
 ] as const;
 
 const VerdictSchema = Schema.Literals(['PASS', 'FAIL', 'NOT VERIFIED']);
