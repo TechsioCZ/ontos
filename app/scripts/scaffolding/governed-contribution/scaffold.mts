@@ -1574,6 +1574,30 @@ const planGovernedTransport = Effect.fn('GovernedContributionScaffold.transport'
   let clientPath: string | undefined;
   let serverPath: string | undefined;
   if (kind !== PUBLIC_COMPONENT_KIND) {
+    if (isProviderContribution(kind)) {
+      const providerContractPath = yield* tryScaffold('failed to resolve provider contract path', () =>
+        resolveContainedPath(
+          vertical.directory,
+          'shared',
+          'apis',
+          `${name}-${kind === REPORT_KIND ? REPORT_KIND : 'search'}.ts`,
+        ),
+      );
+      const providerContractMutation = yield* createOrAcceptGeneratedMutationEffect(
+        providerContractPath,
+        renderProviderApiContract(kind, vertical, name),
+        (current) =>
+          current.startsWith(`${generatedHeader(kind)}\n`) &&
+          hasGeneratedProviderApiContract(
+            current,
+            `${toPascalCase(name)}${kind === REPORT_KIND ? 'Report' : 'Search'}Api`,
+            vertical.moduleId,
+            name,
+            kind === REPORT_KIND ? 'report' : 'search',
+          ),
+      );
+      mutations.push(...EffectArray.getSomes([providerContractMutation]));
+    }
     const requestEnvelope = yield* governedClientRequestEnvelope(kind, vertical, name, artifact, publicContractPackage);
     const suffix = {
       [MODULE_API_KIND]: 'client',
@@ -1608,30 +1632,6 @@ const planGovernedTransport = Effect.fn('GovernedContributionScaffold.transport'
         acceptsGeneratedClient(kind, vertical, name),
       );
       mutations.push(...EffectArray.getSomes([clientMutation]));
-    }
-    if (isProviderContribution(kind)) {
-      const providerContractPath = yield* tryScaffold('failed to resolve provider contract path', () =>
-        resolveContainedPath(
-          vertical.directory,
-          'shared',
-          'apis',
-          `${name}-${kind === REPORT_KIND ? REPORT_KIND : 'search'}.ts`,
-        ),
-      );
-      const providerContractMutation = yield* createOrAcceptGeneratedMutationEffect(
-        providerContractPath,
-        renderProviderApiContract(kind, vertical, name),
-        (current) =>
-          current.startsWith(`${generatedHeader(kind)}\n`) &&
-          hasGeneratedProviderApiContract(
-            current,
-            `${toPascalCase(name)}${kind === REPORT_KIND ? 'Report' : 'Search'}Api`,
-            vertical.moduleId,
-            name,
-            kind === REPORT_KIND ? 'report' : 'search',
-          ),
-      );
-      mutations.push(...EffectArray.getSomes([providerContractMutation]));
     }
     serverPath = yield* tryScaffold('failed to resolve governed server path', () =>
       resolveContainedPath(
