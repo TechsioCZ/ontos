@@ -152,9 +152,11 @@ it.effect('refuses a foreign cursor before querying and never turns owner outage
   }),
 );
 
-it('publishes a protected scope-wide tenant read, not the source integration workload', () => {
+it('publishes a protected tenant read with only the registered Search projection workload', () => {
   expect(catalogProductInventoryRead.descriptor.legalEntityScope).toBe('forbidden');
   expect(catalogProductInventoryRead.descriptor.entrypoint.authorization.kind).toBe('protected');
   expect(catalogProductInventoryRead.descriptor.accessDeclaration?.selectors).toEqual([]);
-  expect(catalogProductInventoryRead.descriptor.accessWorkload).toBeUndefined();
+  expect(catalogProductInventoryRead.descriptor.accessWorkload?.workloads).toEqual([
+    'commerce.search.product-title-projection',
+  ]);
 });
