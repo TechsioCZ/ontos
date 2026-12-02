@@ -5,8 +5,9 @@ status: accepted
 # ADR-0035: A price may be shown before a Cart exists
 
 Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
-[#895](https://github.com/TechsioCZ/ontos/issues/895): the user accepted the three recommended answers below. No person
-has security-reviewed it. It widens [ADR-0034](0034-delegation-for-signed-in-shop-customers.md) and refines
+[#895](https://github.com/TechsioCZ/ontos/issues/895): the user accepted the three recommended answers below. It was reviewed
+on 2 December 2026, at the requester's instruction, against its code and by an independent agent review of the whole
+branch; no person has reviewed it. It widens [ADR-0034](0034-delegation-for-signed-in-shop-customers.md) and refines
 [ADR-0033](0033-commerce-storefront-api-edge.md). Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#price).
 
@@ -58,6 +59,13 @@ visitor browses, before any Cart, and Cart, checkout and Order adoption of this 
 - **Not priced.** A customer with an assigned Price Group: resolving it needs Price Group Catalog on a second hop, which
   ADR-0034 refuses, and Pricing refuses a Counterparty with an assigned group for lack of Party discount evidence. The
   answer is unavailable, never a general price.
+- **Catalog states a lease.** A Catalog meaning with no scheduled end is stated valid for 5 to 10 minutes, on a fixed
+  five-minute grid, so that Pricing can hold a Current decision for a plain Variant. The lease applies to every read of
+  Catalog's Pricing-purpose equivalence, not only the display price; Pricing's owner final fence still replays Catalog
+  before a decision is published, but anything that trusts the stated end alone is not protected. Limit the lease to a
+  display-only request before a Cart or Quotation uses this read.
+- **The final fence names owners by a digest.** Pricing's replay to its owners sends a digest of the candidate
+  reference as the correlation, because the reference is longer than the 200 characters a correlation may have.
 - Customer Context needs one more required secret. Without it no context is issued or verified.
 
 ## Considered options

@@ -16,7 +16,7 @@ pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](
   findings recorded as open risks in the handoff.
 
 ## Before #1412 can be accepted
-1. A human security review of ADR-0034 and ADR-0035 and the open risks in the handoff.
+1. ~~A security review of ADR-0034 and ADR-0035~~ done 2 December 2026 by the requester's instruction (agent review of the ADR text against its code and of the whole diff; both ADRs updated, the open risks stay in the handoff). No person has reviewed them.
 2. Product-owner approvals: handoff questions still open (business-customer visibility, public `REJECTED` answer,
    stock probing by quantity, reserved-stock rule).
 3. Review, push and merge to `main` (not done; not asked for).

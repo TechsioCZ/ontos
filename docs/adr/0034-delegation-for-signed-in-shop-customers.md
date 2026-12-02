@@ -6,7 +6,7 @@ status: accepted
 
 Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412): the user chose to build
 customer consent viewing and withdrawal on this rule, and later approved the same rule for the Retail
-payment-term preference. An independent security review of the rule has not happened yet. Refines [ADR-0033](0033-commerce-storefront-api-edge.md) and
+payment-term preference. On 2 December 2026, at the requester's instruction, the rule was reviewed against its code (`gateway-delegation-external-session.ts`) and by an independent agent review of the whole branch; it matches: the pairs are fixed in code and checked against the installed catalog, only a single-hop customer assertion is relayed, the opt-in is per Tenant and destination, and every missing fact is refused. No person has reviewed it. Refines [ADR-0033](0033-commerce-storefront-api-edge.md) and
 [ADR-0014](0014-authenticated-principal-session.md); it replaces neither. Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#delegating-a-signed-in-customer).
 
