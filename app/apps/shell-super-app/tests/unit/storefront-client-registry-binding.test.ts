@@ -37,7 +37,12 @@ const releaseBase = '/shell-super-app-api/module-api/storefront-registry/build-1
 
 interface Observed {
   readonly assertionPrincipals: unknown[];
-  readonly requests: { readonly authorization: string; readonly body: string; readonly url: string }[];
+  readonly requests: {
+    readonly authorization: string;
+    readonly body: string;
+    readonly correlation: string;
+    readonly url: string;
+  }[];
 }
 
 const registrySnapshot = makeCompositionSnapshot([
@@ -55,6 +60,7 @@ const registryRead = (
     observed.requests.push({
       authorization: request.headers.get('authorization') ?? '',
       body: await request.text(),
+      correlation: request.headers.get('x-correlation-id') ?? '',
       url: request.url,
     });
     return answer(observed);
@@ -128,6 +134,9 @@ it.effect('asks Registry as the client Principal for its own binding and returns
     expect(observed.requests[0]?.authorization).toBe('Bearer signed-assertion');
     // Neither Tenant nor Principal travels in the request: both are the assertion's.
     expect(observed.requests[0]?.body).toBe('{}');
+    expect(observed.requests[0]?.correlation).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+    );
   }),
 );
 

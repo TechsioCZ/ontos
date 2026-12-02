@@ -7,6 +7,7 @@ import {
   ResolveStorefrontClientBindingForbiddenProblemSchema,
 } from '@app/storefront-registry-contracts/resolve-storefront-client-binding';
 import { Context, Effect, Match, Option, Redacted, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
 
 import { ShellInstalledModuleCatalog } from '../../modules/installed-module-catalog.ts';
 import { GatewayIssuer } from '../gateway-issuer.ts';
@@ -16,6 +17,7 @@ import type { StorefrontClientBinding } from './bindings.ts';
 import { resolveStorefrontRegistryReleaseBase } from './registry-release-transport.ts';
 
 const REGISTRY_AUDIENCE = 'storefront-registry';
+const correlationRandom = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 const isForbidden = Schema.is(ResolveStorefrontClientBindingForbiddenProblemSchema);
 
 /** A Principal that has no current credential is no client: that is a fact, not an outage. */
@@ -67,7 +69,7 @@ export const readRegistryBinding = Effect.fn('StorefrontClientRegistryBinding.re
       api: ResolveStorefrontClientBindingApi,
       credential: Redacted.make(`Bearer ${issued.token}`),
       defaultApiPrefix: '/storefront-registry-api',
-      requestCorrelation: `storefront-client-binding-${issued.expiresAt}`,
+      requestCorrelation: yield* correlationRandom.uuidV4(),
     },
     { baseUrl: baseUrl.toString(), compositionRevision: issued.compositionRevision },
   ).pipe(
