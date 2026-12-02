@@ -45,7 +45,7 @@ import {
 } from 'effect';
 import type { Types } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { FetchHttpClient, HttpEffect, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { FetchHttpClient, HttpEffect, HttpMiddleware, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { HttpApiError } from 'effect/http-api';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -53,8 +53,8 @@ import { admitChannelBodyLength, admitChannelRequestHeaders, channelBodyLimit } 
 import { ChannelClientSlots, clientInFlightLimit, clientRequestRate } from './channel-concurrency.ts';
 import { channelRouteKeys, channelRouteLimits, channelRoutes } from './channel-routes.ts';
 import type { ChannelRouteKey } from './channel-routes.ts';
-import { answeredOutcome, recordChannelRequest } from './channel-telemetry.ts';
-import type { ChannelRequestRecord } from './channel-telemetry.ts';
+import { answeredOutcome, ownerFactsOf, recordChannelRequest } from './channel-telemetry.ts';
+import type { ChannelRequestRecord, OwnerTrail } from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
 import type { VerifiedCustomerSession } from './customer-session.ts';
 import { sanitizeChannelDefect } from './http-error-seam.ts';
@@ -82,17 +82,45 @@ interface RouteDeclaration<Key extends ChannelRouteKey> {
 
 type Outcome = Pick<ChannelRequestRecord, 'invocationId' | 'noticeCodes' | 'outcomeCode' | 'status'>;
 
-/** Where a handler leaves what its successful answer states, for the boundary to record. */
-class ChannelAnswered extends Context.Service<ChannelAnswered, Ref.Ref<Outcome>>()(
-  '@app/commerce-storefront-api/api/ingress/channel-gateway/ChannelAnswered',
-) {}
+/**
+ * What one request leaves for the boundary to record: where a handler states what its successful answer states, and the
+ * owners the request called and failed at.
+ */
+class ChannelRequestState extends Context.Service<
+  ChannelRequestState,
+  { readonly answered: Ref.Ref<Outcome>; readonly owners: Ref.Ref<OwnerTrail> }
+>()('@app/commerce-storefront-api/api/ingress/channel-gateway/ChannelRequestState') {}
 
-const noteAnswer = <Answer>(answer: Answer) =>
-  Effect.serviceOption(ChannelAnswered).pipe(
+const noteOwnerCalled = (owners: Ref.Ref<OwnerTrail>, owner: string) =>
+  Ref.update(owners, (trail) =>
+    trail.called.includes(owner) ? trail : { ...trail, called: [...trail.called, owner] },
+  );
+
+/** The owner of the latest call is the one that ended the request, whatever the edge made of its answer. */
+const noteOwnerFailed = (owners: Ref.Ref<OwnerTrail>, { code }: StorefrontProblemCause) =>
+  Ref.update(owners, (trail) => {
+    const owner = trail.called.at(-1);
+    return owner === undefined ? trail : { ...trail, failed: { code, owner } };
+  });
+
+/** A refusal that an owner's answer caused: the owner is named before the refusal is made. */
+const refuseOwnerFailure = (channel: Pick<StorefrontChannelRequestContext, 'refuse'>, cause: StorefrontProblemCause) =>
+  Effect.serviceOption(ChannelRequestState).pipe(
     Effect.flatMap(
       Option.match({
         onNone: () => Effect.void,
-        onSome: (answered) => Ref.set(answered, answeredOutcome(answer)),
+        onSome: ({ owners }) => noteOwnerFailed(owners, cause),
+      }),
+    ),
+    Effect.andThen(channel.refuse(cause)),
+  );
+
+const noteAnswer = <Answer>(answer: Answer) =>
+  Effect.serviceOption(ChannelRequestState).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: ({ answered }) => Ref.set(answered, answeredOutcome(answer)),
       }),
     ),
   );
@@ -261,13 +289,21 @@ const makeAttemptBudget = (maxOwnerAttempts: number, refuse: Refuse) =>
 
 interface DelegationInput {
   readonly claimAttempt: Effect.Effect<void, StorefrontProblem>;
+  readonly owners: Ref.Ref<OwnerTrail>;
   readonly refuse: Refuse;
   /** The delay a Shell throttle stated, for the refusal to state in its turn. */
   readonly retryAfter: Ref.Ref<number | null>;
   readonly token: VerifiedToken;
 }
 
-const refuseExchange = ({ refuse, retryAfter }: DelegationInput, failure: { readonly _tag: string }) => {
+/** Shell could not issue the credential an owner is called with: that owner could not be reached. */
+const refuseUnreachableOwner = ({ owners, refuse }: DelegationInput, cause: StorefrontProblemCause) =>
+  (cause.code === 'AUTHORIZATION_UNAVAILABLE' ? noteOwnerFailed(owners, cause) : Effect.void).pipe(
+    Effect.andThen(refuse(cause)),
+  );
+
+const refuseExchange = (input: DelegationInput, failure: { readonly _tag: string }) => {
+  const { retryAfter } = input;
   const cause = exchangeCause(failure);
   const delay =
     cause.code === 'REQUEST_LIMIT_EXCEEDED' &&
@@ -275,7 +311,9 @@ const refuseExchange = ({ refuse, retryAfter }: DelegationInput, failure: { read
     Predicate.isNumber(failure.retryAfterSeconds)
       ? Math.max(1, Math.ceil(failure.retryAfterSeconds))
       : null;
-  return (delay === null ? Effect.void : Ref.set(retryAfter, delay)).pipe(Effect.andThen(refuse(cause)));
+  return (delay === null ? Effect.void : Ref.set(retryAfter, delay)).pipe(
+    Effect.andThen(refuseUnreachableOwner(input, cause)),
+  );
 };
 
 const ownerDelegation = (
@@ -298,8 +336,9 @@ const makeDelegate = Effect.fnUntraced(function* makeDelegate(input: DelegationI
     audience: string,
     legalEntityScope: StorefrontDelegationScope = 'subject',
   ) {
-    const { claimAttempt, refuse, token } = input;
+    const { claimAttempt, owners, refuse, token } = input;
     yield* claimAttempt;
+    yield* noteOwnerCalled(owners, audience);
     const configuration = yield* ownerCallConfiguration.pipe(
       Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
     );
@@ -331,8 +370,9 @@ const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
 ) {
   const { correlationId } = yield* ChannelRequestIdentity;
   return Effect.fn('ChannelGateway.delegateCustomer')(function* delegateCustomer(audience: string) {
-    const { change, claimAttempt, refuse, session, token } = input;
+    const { change, claimAttempt, owners, refuse, session, token } = input;
     yield* claimAttempt;
+    yield* noteOwnerCalled(owners, audience);
     const configuration = yield* ownerCallConfiguration.pipe(
       Effect.catchTag('ConfigError', () => refuse(configurationUnavailable)),
     );
@@ -353,7 +393,7 @@ const makeCustomerDelegate = Effect.fnUntraced(function* makeCustomerDelegate(
       requestCorrelation: correlationId,
     }).pipe(
       Effect.provideContext(channelOutboundTransport),
-      Effect.catch((error) => refuse(customerGatewayRefusal(error, change))),
+      Effect.catch((error) => refuseUnreachableOwner(input, customerGatewayRefusal(error, change))),
     );
     return ownerDelegation(issued, configuration.shellBaseUrl);
   });
@@ -374,7 +414,7 @@ export const callStorefrontOwner = Effect.fnUntraced(function* callOwner<Value, 
 ) {
   return yield* call.pipe(
     Effect.provideContext(channelOutboundTransport),
-    Effect.catch((error) => channel.refuse(causeOf(error))),
+    Effect.catch((error) => refuseOwnerFailure(channel, causeOf(error))),
   );
 });
 
@@ -385,7 +425,7 @@ export const callCustomerOwner = Effect.fnUntraced(function* callCustomer<Value,
 ) {
   return yield* call.pipe(
     Effect.provideContext(channelOutboundTransport),
-    Effect.catch((error) => channel.refuse(mapOwnerReadFailure(error))),
+    Effect.catch((error) => refuseOwnerFailure(channel, mapOwnerReadFailure(error))),
   );
 });
 
@@ -400,7 +440,7 @@ export const forwardCustomerChange = Effect.fnUntraced(function* forwardChange<V
   yield* channel.change.forwarding;
   return yield* call.pipe(
     Effect.provideContext(channelOutboundTransport),
-    Effect.catch((error) => channel.refuse(mapOwnerChangeFailure(error))),
+    Effect.catch((error) => refuseOwnerFailure(channel, mapOwnerChangeFailure(error))),
   );
 });
 
@@ -478,13 +518,7 @@ const answeredProblem = <Failure, Requirements>(
 
 type RequestFacts = Pick<
   ChannelRequestRecord,
-  | 'actorKind'
-  | 'channel'
-  | 'clientPrincipalId'
-  | 'compositionRevision'
-  | 'ownerCapability'
-  | 'storefrontAppId'
-  | 'tenantId'
+  'actorKind' | 'channel' | 'clientPrincipalId' | 'compositionRevision' | 'storefrontAppId' | 'tenantId'
 >;
 
 /** A client over one of its limits: the retryable limit, with the delay after which it can be admitted again. */
@@ -551,6 +585,9 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   operationName: string,
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
+  // The platform's request log carries the URL path, which holds profile and Counterparty identifiers; the request
+  // record below names the route key instead.
+  yield* HttpMiddleware.withLoggerDisabled(Effect.void);
   const startedAt = yield* Clock.currentTimeMillis;
   const identity = yield* resolveChannelRequestIdentity(request.headers).pipe(Effect.orDie);
   const { correlationId } = identity;
@@ -564,6 +601,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   const facts = yield* Ref.make<RequestFacts>({ actorKind: 'application' });
   const retryAfter = yield* Ref.make<number | null>(null);
   const answered = yield* Ref.make<Outcome>({ outcomeCode: 'SUCCESS', status: 200 });
+  const owners = yield* Ref.make<OwnerTrail>({ called: [] });
 
   const admitted = Effect.gen(function* admitAndAnswer() {
     if (routeKey === undefined) {
@@ -586,7 +624,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       const { channel, idempotencyKey } = yield* admitChannelRequestHeaders(routeKey, request.headers);
       yield* Ref.update(facts, (current) => ({ ...current, channel }));
       const claimAttempt = yield* makeAttemptBudget(limits.maxOwnerAttempts, fail);
-      const delegation = { claimAttempt, refuse: fail, retryAfter, token };
+      const delegation = { claimAttempt, owners, refuse: fail, retryAfter, token };
       const delegate = yield* makeDelegate(delegation);
       const application = {
         channel,
@@ -613,13 +651,11 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       yield* Ref.update(facts, (current) =>
         route.form === 'publicRead'
           ? { ...current, actorKind: 'guest' as const }
-          : { ...current, actorKind: customerActorKind[channel], ownerCapability: route.ownerCalls.at(-1) ?? routeKey },
+          : { ...current, actorKind: customerActorKind[channel] },
       );
       return yield* operation.pipe(
         Effect.provideContext(
-          Context.make(StorefrontChannelRequest, StorefrontChannelRequest.of({ ...application, ...customer })).pipe(
-            Context.add(ChannelAnswered, answered),
-          ),
+          Context.make(StorefrontChannelRequest, StorefrontChannelRequest.of({ ...application, ...customer })),
         ),
         Effect.catch((error): Effect.Effect<never, StorefrontProblem | Types.unhandled> =>
           HttpApiError.HttpApiSchemaError.is(error) ? fail({ code: 'REQUEST_INVALID' }) : Effect.fail(error),
@@ -668,6 +704,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
     yield* recordChannelRequest({
       ...(yield* Ref.get(facts)),
       ...outcome,
+      ...ownerFactsOf(yield* Ref.get(owners), { outcomeCode: outcome.outcomeCode, routeKey: routeKey ?? 'unmatched' }),
       correlationId,
       latencyMillis,
       routeKey: routeKey ?? 'unmatched',
@@ -675,6 +712,7 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
   });
 
   return yield* admitted.pipe(
+    Effect.provideContext(Context.make(ChannelRequestState, { answered, owners })),
     sanitizeChannelDefect(routeKey ?? 'unmatched'),
     Effect.tap(() => Ref.get(answered).pipe(Effect.flatMap(recorded))),
     Effect.tapError((failure) =>

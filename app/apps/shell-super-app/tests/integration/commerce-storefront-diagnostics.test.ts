@@ -18,14 +18,17 @@ import {
   catalog,
   customerContext,
   diagnostics,
+  during,
   edge,
   expectProducts,
+  isOwnerCall,
   makeWorld,
   productRequests,
   registry,
   send,
   signIn,
   storefrontCorrelationId,
+  unavailableOwner,
   uuid,
   withRouteDeadline,
 } from '../support/commerce-storefront-world.ts';
@@ -33,6 +36,7 @@ import type { Answer, ShellInterceptor, Unit, World } from '../support/commerce-
 import {
   captureShellLog,
   entriesOf,
+  expectOwnersCalled,
   expectServedReads,
   keepsSecretsOutOfLogs,
   logOf,
@@ -42,6 +46,7 @@ import {
   rememberAccessToken,
   rememberClient,
   rememberEnvironment,
+  recordsOf,
   rememberSession,
   seen,
 } from '../support/commerce-storefront-evidence.ts';
@@ -96,6 +101,9 @@ const seedShopper = Effect.fn(function* seedShopper(world: World, ledger: Ledger
   const cookie = yield* signIn(world, account.email);
   rememberSession(ledger, cookie);
   remember(ledger, 'customer e-mail', account.email);
+  // The profile is in the path of every route of this person: no log of any process may state it.
+  remember(ledger, 'retail profile id', profile.profileId);
+  remember(ledger, 'retail profile party id', profile.partyId);
   const postal = {
     addressLine1: `Soukroma-${marker} 12`,
     city: `Mesto-${marker}`,
@@ -143,23 +151,6 @@ const savedAddresses = (world: World, shopper: Shopper) =>
       Effect.map(([row]) => row?.total ?? -1),
       Effect.orDie,
     );
-
-/** A relayed owner call of the Shell's module transport; delegations and assertions are not owner calls. */
-const isOwnerCall = (pathname: string, owner?: Unit) =>
-  pathname.includes('/module-api/') && (owner === undefined || pathname.includes(`/${owner}`));
-
-/** The Shell with a fault for the length of one step. */
-const during = <Value, Failure, Requirements>(
-  world: World,
-  interceptor: ShellInterceptor,
-  step: Effect.Effect<Value, Failure, Requirements>,
-) => Effect.scoped(world.intercept(interceptor).pipe(Effect.andThen(step)));
-
-/** The named owner answers nothing but unavailability. */
-const unavailableOwner =
-  (owner: Unit): ShellInterceptor =>
-  (call, forward) =>
-    isOwnerCall(call.pathname, owner) ? Effect.succeed(new Response(null, { status: 503 })) : forward;
 
 /**
  * What one request costs: the credential exchanges the edge makes with its own module key, which its attempt budget
@@ -623,24 +614,6 @@ const findsOwnerOutcomes = Effect.fn(function* findsOwnerOutcomes(
   }
 });
 
-/** One printed `key: value,` line of a log record, without its quotes and comma. */
-const fieldOf = (line: string) => {
-  const colon = line.indexOf(': ');
-  const value = line.slice(colon + 2).replaceAll("'", '');
-  return [line.slice(0, colon).trim(), value.endsWith(',') ? value.slice(0, -1) : value] as const;
-};
-
-/** The request records the edge wrote under one correlation id. */
-const recordsOf = (transcript: string, correlationId: string) =>
-  entriesOf(transcript, correlationId, 'Commerce storefront request {').map((entry) =>
-    Object.fromEntries(
-      entry
-        .split('\n')
-        .filter((line) => line.startsWith(' '))
-        .map(fieldOf),
-    ),
-  );
-
 /** SEC-01: each owner of a followed Read recorded under that correlation id what became of it. */
 const findsOwnerReads = (
   logs: readonly (readonly [string, string])[],
@@ -711,19 +684,21 @@ const findsEveryFollowedRequest = Effect.fn(function* findsFollowed(
     actorKind: 'retail',
     outcomeClass: 'success',
     outcomeCode: 'SUCCESS',
-    ownerCapability: 'commerce.customer-context.api.saved-address-list',
     routeKey: 'retail-profile.address.list',
     status: '200',
   });
+  for (const request of [followed.read, followed.change]) {
+    expectOwnersCalled(record(request), ['storefront-registry', 'commerce-customer-context']);
+  }
   expect(record(followed.change)).toMatchObject({
     ...scope,
     outcomeCode: 'SUCCESS',
-    ownerCapability: 'commerce.customer-context.add-saved-address',
     routeKey: 'retail-address-book.add',
     status: '200',
   });
   expect(record(followed.rejected)).toMatchObject({
     ...scope,
+    failedOwner: 'commerce-customer-context',
     outcomeClass: 'rejected',
     outcomeCode: 'ACTION_REVISION_CONFLICT',
     ownerCapability: 'commerce.customer-context.update-saved-address',

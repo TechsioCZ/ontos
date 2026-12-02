@@ -1228,3 +1228,20 @@ export const expectProducts = Effect.fn(function* expectProducts(world: World, a
   expect(answer.headers.get('set-cookie')).toBeNull();
   return Schema.decodeUnknownSync(ProductListSchema)(answer.text);
 });
+
+/** A relayed owner call of the Shell's module transport; delegations and assertions are not owner calls. */
+export const isOwnerCall = (pathname: string, owner?: Unit) =>
+  pathname.includes('/module-api/') && (owner === undefined || pathname.includes(`/${owner}`));
+
+/** The Shell with a fault for the length of one step. */
+export const during = <Value, Failure, Requirements>(
+  world: World,
+  interceptor: ShellInterceptor,
+  step: Effect.Effect<Value, Failure, Requirements>,
+) => Effect.scoped(world.intercept(interceptor).pipe(Effect.andThen(step)));
+
+/** The named owner answers nothing but unavailability. */
+export const unavailableOwner =
+  (owner: Unit): ShellInterceptor =>
+  (call, forward) =>
+    isOwnerCall(call.pathname, owner) ? Effect.succeed(new Response(null, { status: 503 })) : forward;

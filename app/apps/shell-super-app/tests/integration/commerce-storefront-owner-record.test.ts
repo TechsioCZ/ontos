@@ -1,0 +1,212 @@
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { Effect, Layer } from 'effect';
+import { expect, it } from 'effect-rstest';
+
+import { makeCommerceExternalIdentityDeployment } from '../../api/auth/commerce-external-identity-deployment.ts';
+import { makeAuthDatabase } from '../../api/auth/db/client.ts';
+import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
+import { makeShellAuthenticationApiRuntime } from '../../api/index.ts';
+import { makeInstalledModuleCatalogLoader } from '../../api/modules/installed-module-catalog.ts';
+import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
+import {
+  captureShellLog,
+  expectOwnersCalled,
+  followedCorrelationId,
+  logOf,
+  logsOf,
+  recordsOf,
+} from '../support/commerce-storefront-evidence.ts';
+import { assortmentPolicyOf, seedCatalogProducts } from '../support/commerce-storefront-products.ts';
+import {
+  assortment,
+  catalog,
+  during,
+  edge,
+  isOwnerCall,
+  makeWorld,
+  registry,
+  unavailableOwner,
+} from '../support/commerce-storefront-world.ts';
+import type { ShellInterceptor, Unit } from '../support/commerce-storefront-world.ts';
+import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
+
+/*
+ * The operational record of the composed Commerce Storefront API names the owner that produced a failure (#1426; #1427
+ * rows SEC-01 and SEC-02): an outage injected into each owner of the two public Product reads, which call several
+ * owners. A defect of the edge itself has no composed trigger: every input the edge can be sent is mapped to a declared
+ * problem, so the defect record is proven through the real HTTP boundary in the vertical's own tests.
+ */
+
+const registryRead = 'commerce.storefront-registry.api.current-storefront-application';
+const assortmentVisibility = 'commerce.assortment.api.storefront-product-visibility';
+const catalogPage = 'commerce.catalog.api.customer-product-page';
+
+/** The one record the edge wrote for a followed request, with the owner it names. */
+const recordOf = (transcript: string, correlationId: string) => {
+  const records = recordsOf(transcript, correlationId);
+  expect(records, correlationId).toHaveLength(1);
+  return records[0];
+};
+
+interface OwnerOutage {
+  readonly failedOwner: string;
+  /** The one read of the owner that is made unavailable; the owner's other reads, and its callers, are served. */
+  readonly failingRead?: string;
+  /** Absent where the route declares several capabilities of the owner, so the record names the owner alone. */
+  readonly ownerCapability?: string;
+  readonly ownersCalled: readonly string[];
+  readonly unit: Unit;
+}
+
+/** Each owner of the Product detail, in the order the edge asks it, with the owners called up to its failure. */
+const detailOutages: readonly OwnerOutage[] = [
+  {
+    failedOwner: 'storefront-registry',
+    ownerCapability: registryRead,
+    ownersCalled: ['storefront-registry'],
+    unit: registry,
+  },
+  {
+    failedOwner: 'assortment',
+    ownerCapability: assortmentVisibility,
+    ownersCalled: ['storefront-registry', 'assortment'],
+    unit: assortment,
+  },
+  {
+    failedOwner: 'catalog',
+    failingRead: 'customer-product-detail',
+    ownersCalled: ['storefront-registry', 'assortment', 'catalog'],
+    unit: catalog,
+  },
+];
+
+/**
+ * The owner answers unavailability to the edge's own read. Assortment calls Catalog itself, so an outage of the whole
+ * owner would be Assortment's failure at the edge, not Catalog's.
+ */
+const readUnavailable =
+  (unit: Unit, failingRead: string): ShellInterceptor =>
+  (call, forward) =>
+    isOwnerCall(call.pathname, unit) && call.pathname.includes(failingRead)
+      ? Effect.succeed(new Response(null, { status: 503 }))
+      : forward;
+
+const unavailableRead =
+  (outage: OwnerOutage): ShellInterceptor =>
+  (call, forward) =>
+    outage.failingRead === undefined
+      ? unavailableOwner(outage.unit)(call, forward)
+      : readUnavailable(outage.unit, outage.failingRead)(call, forward);
+
+/** The Product list asks Catalog's page before Assortment's listing. */
+const listOutages: readonly OwnerOutage[] = [
+  {
+    failedOwner: 'storefront-registry',
+    ownerCapability: registryRead,
+    ownersCalled: ['storefront-registry'],
+    unit: registry,
+  },
+  {
+    failedOwner: 'catalog',
+    failingRead: 'customer-product-page',
+    ownerCapability: catalogPage,
+    ownersCalled: ['storefront-registry', 'catalog'],
+    unit: catalog,
+  },
+];
+
+it.layer(templateDatabaseLayer, { excludeTestServices: true, timeout: '240 seconds' })(
+  'operational record of the Commerce Storefront API',
+  (suite) => {
+    suite.effect(
+      'names the owner that produced each failure on the public Product reads',
+      () =>
+        withAccessAdminCase((accessCase) =>
+          Effect.scoped(
+            Effect.gen(function* ownerRecord() {
+              const shellLog: string[] = [];
+              yield* captureShellLog(shellLog);
+              const world = yield* makeWorld(
+                accessCase,
+                {
+                  makeAuthDatabase,
+                  makeAuthenticationServiceDouble,
+                  makeCommerceExternalIdentityDeployment,
+                  makeCompositionSnapshot,
+                  makeGatewayIssuerLayer,
+                  makeInstalledModuleCatalogLoader,
+                  makeShellAuthenticationApiRuntime,
+                },
+                { routeDeadlineMillis: 60_000 },
+              );
+              const [product] = yield* seedCatalogProducts(world.accessCase, { count: 1, tenantId: world.tenantA });
+              const productId = product?.productId ?? '';
+              const bind = yield* assortmentPolicyOf(world.accessCase, {
+                legalEntityId: world.companyA,
+                marketId: world.marketId,
+                storefrontApplicationId: world.applicationId,
+                tenantId: world.tenantA,
+              });
+              yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
+              const bearer = yield* world.accessToken(world.storefront);
+
+              const followed: (readonly [name: string, correlationId: string, outage: OwnerOutage | undefined])[] = [];
+              const ask = Effect.fn(function* ask(
+                name: string,
+                path: string,
+                fault: ShellInterceptor | null,
+                outage?: OwnerOutage,
+              ) {
+                const correlationId = yield* followedCorrelationId(name);
+                followed.push([name, correlationId, outage]);
+                const call = world.storefrontCall({ bearer, correlationId, path });
+                return { answer: fault === null ? yield* call : yield* during(world, fault, call), correlationId };
+              });
+
+              // Without a fault, the detail names every owner it called and none as failed.
+              const served = yield* ask('detail-served', `products/${productId}?locale=en`, null);
+              expect(served.answer.status, served.answer.text).toBe(200);
+              for (const outage of detailOutages) {
+                const { answer } = yield* ask(
+                  `detail-${outage.unit}`,
+                  `products/${productId}?locale=en`,
+                  unavailableRead(outage),
+                  outage,
+                );
+                expect(answer.status, `${outage.unit}: ${answer.text}`).toBe(503);
+              }
+              for (const outage of listOutages) {
+                const { answer } = yield* ask(
+                  `list-${outage.unit}`,
+                  'products?locale=en',
+                  unavailableRead(outage),
+                  outage,
+                );
+                expect(answer.status, `${outage.unit}: ${answer.text}`).toBe(503);
+              }
+
+              const logs = yield* logsOf(world, shellLog);
+              const edgeLog = logOf(logs, edge);
+              for (const [name, correlationId, outage] of followed) {
+                const record = recordOf(edgeLog, correlationId);
+                if (outage === undefined) {
+                  expect(record?.['failedOwner'], name).toBeUndefined();
+                  expectOwnersCalled(record, ['storefront-registry', 'assortment', 'catalog']);
+                  continue;
+                }
+                expect(record, `${name} ${record?.['raw']}`).toMatchObject({
+                  failedOwner: outage.failedOwner,
+                  outcomeClass: 'owner_unavailable',
+                  status: '503',
+                });
+                expect(record?.['ownerCapability'], name).toBe(outage.ownerCapability);
+                expectOwnersCalled(record, outage.ownersCalled);
+              }
+            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+          ),
+        ),
+      1_200_000,
+    );
+  },
+);

@@ -10,7 +10,12 @@ import {
   channelPropagationHeaders,
   resolveChannelRequestIdentity,
 } from '../../api/ingress/request-identity-seam.ts';
-import { recordChannelRequest } from '../../api/ingress/channel-telemetry.ts';
+import { channelRoutes } from '../../api/ingress/channel-routes.ts';
+import {
+  isNamedOwnerCapability,
+  ownerCapabilityOf,
+  recordChannelRequest,
+} from '../../api/ingress/channel-telemetry.ts';
 import type { ChannelRequestRecord } from '../../api/ingress/channel-telemetry.ts';
 import { sanitizeChannelDefect } from '../../api/ingress/http-error-seam.ts';
 
@@ -193,6 +198,28 @@ describe('Commerce Storefront safe telemetry', () => {
     }),
   );
 
+  it.effect('records the owner that failed and every owner called', () =>
+    Effect.gen(function* ownerFields() {
+      const logs = captureLogs();
+      const owners = { failedOwner: 'catalog', ownersCalled: ['storefront-registry', 'assortment', 'catalog'] };
+      yield* recordChannelRequest({ ...record, ...owners, outcomeCode: 'PRODUCT_DATA_UNAVAILABLE' }).pipe(
+        Effect.provide(logs.layer),
+      );
+      expect(logs.entries[0]?.annotations).toMatchObject({ ...owners, outcomeClass: 'owner_unavailable' });
+    }),
+  );
+
+  it.effect('drops a record whose owner list is not made of identifiers', () =>
+    Effect.gen(function* unusableOwners() {
+      const logs = captureLogs();
+      yield* recordChannelRequest({ ...record, ownersCalled: ['person-secret\nforged line'] }).pipe(
+        Effect.provide(logs.layer),
+      );
+      expect(logs.entries.map(({ message }) => message)).toEqual(['Commerce storefront request record rejected']);
+      expect(JSON.stringify(logs.entries)).not.toContain('person-secret');
+    }),
+  );
+
   it.effect('tells refusals, limits, owner outages and partial answers apart', () =>
     Effect.gen(function* outcomeClasses() {
       const logs = captureLogs();
@@ -286,6 +313,36 @@ describe('Commerce Storefront safe telemetry', () => {
       );
       yield* Fiber.interrupt(fiber);
       expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
+    }),
+  );
+});
+
+describe('Commerce Storefront owner capability', () => {
+  const declared = [
+    'commerce.storefront-registry.api.current-storefront-application',
+    'commerce.customer-context.api.portal-access-subjects',
+    'commerce.customer-context.api.portal-counterparty-subjects',
+    'commerce.catalog.api.customer-product-detail',
+  ];
+
+  it.effect('names the one capability a route declares for the owner, and none when it declares several', () =>
+    Effect.sync(() => {
+      expect(ownerCapabilityOf(declared, 'catalog')).toBe('commerce.catalog.api.customer-product-detail');
+      expect(ownerCapabilityOf(declared, 'storefront-registry')).toBe(declared[0]);
+      expect(ownerCapabilityOf(declared, 'commerce-customer-context')).toBeUndefined();
+      expect(ownerCapabilityOf(declared, 'pricing')).toBeUndefined();
+      expect(ownerCapabilityOf(declared, 'unknown-owner')).toBeUndefined();
+    }),
+  );
+
+  it.effect('knows the owner of every capability a published route declares', () =>
+    Effect.sync(() => {
+      const unnamed = Object.entries(channelRoutes).flatMap(([routeKey, { ownerCalls }]) =>
+        ownerCalls
+          .filter((capability) => !isNamedOwnerCapability(capability))
+          .map((capability) => `${routeKey} ${capability}`),
+      );
+      expect(unnamed).toStrictEqual([]);
     }),
   );
 });
