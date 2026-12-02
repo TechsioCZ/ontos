@@ -917,11 +917,16 @@ const decodeIntent = (input: SymmyEffectAdapterInput, operation: Operation) =>
 
 const unavailableRecovery = { status: 'unavailable' as const };
 const changedStatus = (changed: boolean): Status => (changed ? 'accepted_change' : 'accepted_no_change');
-const createdPartyStatus = (value: 'CREATED' | 'MATCHED_EXISTING' | 'AMBIGUOUS'): Status =>
+/**
+ * Create is not an update. A source record Party already holds, resent with names that differ from the Party's
+ * current ones, left the Party unchanged: that is a conflict, never an accepted no-change.
+ */
+const createdPartyStatus = (value: typeof CreatePartyResultSchema.Type): Status =>
   Match.value(value).pipe(
-    Match.when('CREATED', () => 'accepted_change' as const),
-    Match.when('MATCHED_EXISTING', () => 'accepted_no_change' as const),
-    Match.when('AMBIGUOUS', () => 'ambiguous' as const),
+    Match.when({ outcome: 'CREATED' }, () => 'accepted_change' as const),
+    Match.when({ outcome: 'MATCHED_EXISTING', suppliedFactsDiffer: true }, () => 'conflict' as const),
+    Match.when({ outcome: 'MATCHED_EXISTING' }, () => 'accepted_no_change' as const),
+    Match.when({ outcome: 'AMBIGUOUS' }, () => 'ambiguous' as const),
     Match.exhaustive,
   );
 const matchedPartyStatus = (value: 'MATCHED' | 'NO_MATCH' | 'AMBIGUOUS'): Status =>
@@ -1002,6 +1007,8 @@ const recordCreatedParty = (
       const receipt: PartyCreatedReceipt = { _tag: 'PartyCreated', partyRef: created.partyRef };
       return saveOwnerReceipt(input, actionInvocationId === undefined ? receipt : { ...receipt, actionInvocationId });
     }),
+    // No owner receipt for a Party whose facts the source contradicts: dependents settle only on an accepted parent.
+    Match.when({ outcome: 'MATCHED_EXISTING', suppliedFactsDiffer: true }, () => Effect.void),
     Match.when({ outcome: 'MATCHED_EXISTING' }, (matched) => {
       const receipt: PartyMatchedReceipt = { _tag: 'PartyMatched', partyRef: matched.partyRef };
       return saveOwnerReceipt(input, actionInvocationId === undefined ? receipt : { ...receipt, actionInvocationId });
@@ -1017,7 +1024,7 @@ const sendPartyCreate = Effect.fn('SymmyPartyCommerceAdapters.PartyCreate')(func
   const payload = yield* Schema.decodeUnknownEffect(CreatePartyPayloadSchema)(intent.payload);
   const result = yield* createPartyWithAuthorization(payload, context.authorization, context.partyOptions);
   yield* recordCreatedParty(input, result, actionInvocationId);
-  return yield* outcome(input, createdPartyStatus(result.outcome));
+  return yield* outcome(input, createdPartyStatus(result));
 });
 const recordMatchedParty = Effect.fn('SymmyPartyCommerceAdapters.recordMatchedParty')(function* recordMatchedParty(
   input: SymmyEffectAdapterInput,
@@ -1122,7 +1129,7 @@ const recoverParty = Effect.fn('SymmyPartyCommerceAdapters.recoverParty')(functi
     Match.orElse(() => Effect.void),
   );
   const status = Match.value(receipt).pipe(
-    Match.when({ operation: 'CREATE' }, (created) => createdPartyStatus(created.result.outcome)),
+    Match.when({ operation: 'CREATE' }, (created) => createdPartyStatus(created.result)),
     Match.when({ operation: 'MATCH' }, (matched) => matchedPartyStatus(matched.result.outcome)),
     Match.when({ operation: 'ONBOARD_COUNTERPARTY_CUSTOMER' }, (original) =>
       changedStatus(original.result.counterpartyCreated || original.result.rolePeriodCreated),

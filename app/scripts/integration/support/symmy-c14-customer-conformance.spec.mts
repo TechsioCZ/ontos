@@ -1310,6 +1310,58 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
     yield* secondWorker.child.kill();
     yield* secondWorker.child.exitCode;
     yield* Effect.logInfo({ phase: 'customer-roundtrip-and-search-accepted' });
+    // The first customer sent again with a changed name. Create is not an update: Party states that the supplied
+    // facts differ and keeps its name, so the Symmy effect is a typed conflict and no dependent effect runs.
+    const changedKey = 'INTERNAL_C14_CUSTOMER_CHANGED_NAME';
+    const changedJob = yield* submitFor(
+      changedKey,
+      customersBody({ customerId: recordId, firstName: 'Internal', kind: 'PERSON', lastName: 'Renamed' }),
+    );
+    const changedWorker = yield* startProductWorker(workerArtifact, {
+      ...environment,
+      ONTOS_C14_WORKER_CLAIM_OWNER: changedKey,
+      ONTOS_GATEWAY_MODULE_API_KEY: moduleKey,
+    });
+    const changedEffects = yield* observeUntil(
+      admin<{
+        effect_key: string;
+        outcome_status: string | null;
+        state: string;
+      }>`select effect_key,state,outcome->>'status' as outcome_status from symmy_integration.job_effects where job_id=${changedJob.jobId}`,
+      (rows) => rows.some(({ effect_key, state }) => effect_key === partyCreateEffectKey && state === 'settled'),
+    ).pipe(
+      Effect.tapError(() =>
+        Effect.all([
+          changedWorker.diagnostic.pipe(Effect.flatMap(Effect.logError)),
+          logOwnerDiagnostics(shell.gatewayDiagnostics(), ownerDiagnostics),
+        ]),
+      ),
+    );
+    expect(
+      changedEffects.filter(({ effect_key }) => effect_key === partyCreateEffectKey).map((row) => row.outcome_status),
+    ).toEqual(['conflict']);
+    expect(changedEffects.filter(({ outcome_status }) => outcome_status === 'accepted_change')).toEqual([]);
+    const [keptName] = yield* admin<{
+      first_name: string;
+      last_name: string;
+      revision: number;
+    }>`select first_name,last_name,revision from party.parties
+          where tenant_id=${tenantId} and party_id=${partyReceipt.partyRef.resourceId}`;
+    expect(keptName).toEqual({ first_name: 'Internal', last_name: 'Customer', revision: 1 });
+    expect((yield* tenantRows)[0]).toEqual({ parties: 2, profiles: 2 });
+    // The profile was not ensured again: only the Party create ran, and it matched without changing anything.
+    expect((yield* ownerWrites)[0]).toEqual({ party: 5, profile: 4 });
+    const changedStatusResponse = yield* client.get(`${shell.baseUrl}/api/symmy/v1/jobs/${changedJob.jobId}`, {
+      headers,
+    });
+    expect(changedStatusResponse.status).toBe(200);
+    const changedStatus = yield* changedStatusResponse.json.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureJobStatusSchema.members[1])),
+    );
+    expect(changedStatus).toMatchObject({ status: 'completed_none' });
+    expect(changedStatus.items.flatMap(({ effects }) => effects).map(({ status }) => status)).toContain('conflict');
+    yield* changedWorker.child.kill();
+    yield* changedWorker.child.exitCode;
     const admittedBeforeDisable = yield* submitFor(beforeDisableKey);
     expect(admittedBeforeDisable.jobId).not.toBe(accepted.jobId);
     yield* admin`update core.principals set status='disabled',disabled_at=current_timestamp where principal_id=${integration.principalId} and tenant_id=${tenantId}`;
@@ -1332,7 +1384,8 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
       count: number;
     }>`select count(*)::integer as count from core.action_invocations
           where tenant_id=${tenantId} and status='succeeded' and action_key in ('party.registry.create-party','commerce.customer-context.ensure-retail-customer-profile')`;
-    expect(afterDisableWrites?.count).toBe(8);
+    // Eight owner writes before, and the Party create the changed-name resend committed without changing the Party.
+    expect(afterDisableWrites?.count).toBe(9);
     yield* disabledWorker.child.kill();
     yield* disabledWorker.child.exitCode;
     yield* Effect.logInfo({ phase: 'customer-scenario-complete' });
