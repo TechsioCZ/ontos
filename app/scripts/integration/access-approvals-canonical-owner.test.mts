@@ -1,8 +1,10 @@
 import { v1 } from '@authzed/authzed-node';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import type { PgClient } from '@effect/sql-pg';
+import { PgClient } from '@effect/sql-pg';
 import { buildAccessCatalogRelease } from '@app/core-runtime/access/catalog';
-import { Array as EffectArray, Context, DateTime, Effect, FileSystem, Layer, Order, Result, Schema } from 'effect';
+import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
+import { migrate } from 'drizzle-orm/effect-postgres/migrator';
+import { Context, DateTime, Effect, Layer, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -115,7 +117,9 @@ import { openActionRuntimeOptions } from '../../packages/core-runtime/tests/supp
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../../packages/core-runtime/tests/support/database.ts';
 import { testOperationalScopeResolver } from '../../packages/core-runtime/tests/fixtures/operational-scope.ts';
 import { createBrandAction } from '../../verticals/catalog/src/actions/create-brand.action.ts';
+import { catalogRelations } from '../../verticals/catalog/src/database/schema.ts';
 import { catalogRegistration } from '../../verticals/catalog/vertical.registration.ts';
+import { grantSharedRuntimeRole, legacySharedEntries } from '../postgres/runtime-role-bootstrap.mts';
 
 /*
  * The CANONICAL owner-mandate proof (O75, O80, O81, O85, O90). The preceding candidate proved the
@@ -286,33 +290,17 @@ const catalogMigrationsDirectory = new URL('../../verticals/catalog/drizzle/', i
 /** The committed catalog schema, so the real `createBrand` handler has its own tables to write. */
 const applyCatalogMigrations = (admin: PgClient.PgClient) =>
   Effect.gen(function* applyCatalogMigrationsEffect() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const directories = EffectArray.sort(
-      yield* fileSystem.readDirectory(catalogMigrationsDirectory.pathname),
-      Order.String,
+    const database = yield* makeWithDefaults({ relations: catalogRelations }).pipe(
+      Effect.provideService(PgClient.PgClient, admin),
     );
-    const statements: string[] = [];
-    for (const directory of directories) {
-      const path = `${catalogMigrationsDirectory.pathname}${directory}/migration.sql`;
-      if (!(yield* fileSystem.exists(path))) {
-        continue;
-      }
-      for (const statement of (yield* fileSystem.readFileString(path)).split('--> statement-breakpoint')) {
-        if (statement.trim().length > 0) {
-          statements.push(statement);
-        }
-      }
-    }
-    statements.push(
-      'grant usage on schema catalog to ontos_runtime',
-      'grant select, insert, update, delete on all tables in schema catalog to ontos_runtime',
-      'grant usage, select on all sequences in schema catalog to ontos_runtime',
-      'grant execute on all functions in schema catalog to ontos_runtime',
-    );
-    yield* Effect.forEach(statements, (statement) => admin.unsafe(statement).pipe(Effect.orDie, Effect.asVoid), {
-      concurrency: 1,
-      discard: true,
+    yield* migrate(database, {
+      migrationsFolder: catalogMigrationsDirectory.pathname,
+      migrationsSchema: 'drizzle',
+      migrationsTable: '__drizzle_migrations_catalog',
     });
+    for (const entry of legacySharedEntries) {
+      yield* grantSharedRuntimeRole(admin, entry);
+    }
   });
 
 const membership = (input: { readonly id: string; readonly principalId: PrincipalId; readonly status: string }) =>

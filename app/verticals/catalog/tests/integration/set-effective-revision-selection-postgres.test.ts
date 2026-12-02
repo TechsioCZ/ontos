@@ -42,6 +42,7 @@ import {
   CATALOG_TABLES,
   catalogRelations,
   gatewayAssertionRedemptions,
+  productInventoryEpochs,
   setCompositions,
   setCompositionRevisions,
   setCompositionComponents,
@@ -665,15 +666,30 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
         stdout: 'pipe',
       },
     );
-    const [code] = yield* Effect.all([child.exitCode, Stream.runDrain(child.stdout), Stream.runDrain(child.stderr)], {
-      concurrency: 3,
-    }).pipe(
+    const [code, stdout, stderr] = yield* Effect.all(
+      [
+        child.exitCode,
+        child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+        child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+      ],
+      { concurrency: 3 },
+    ).pipe(
       Effect.timeoutOrElse({
         duration: '20 seconds',
         orElse: () => Effect.fail(new ProductAxisReceiverFailure({ reason: 'Owned Catalog bootstrap timed out' })),
       }),
     );
-    yield* demand(code === 0, 'Owned normal Catalog migration or verification failed');
+    const secrets = [admin, runtime]
+      .flatMap(({ connectionString }) => {
+        const { password } = new URL(connectionString);
+        return [connectionString, password, decodeURIComponent(password)];
+      })
+      .filter((secret) => secret.length > 0);
+    let diagnostic = `${stdout}\n${stderr}`;
+    for (const secret of secrets) {
+      diagnostic = diagnostic.replaceAll(secret, '[REDACTED]');
+    }
+    yield* demand(code === 0, `Owned normal Catalog ${mode} failed (exit ${code}): ${diagnostic.slice(-8000)}`);
     yield* guardOwned();
   });
   yield* runOwnerBootstrap('migrate');
@@ -700,8 +716,11 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
   // No global roles, passwords, default privileges, RLS settings or source database are changed.
   yield* catalogAdmin.execute(sql`grant usage on schema catalog to ${runtimeRole}`, 'objects');
   const tenantTables = CATALOG_TABLES.filter((table) => table !== gatewayAssertionRedemptions);
+  const writableTenantTables = tenantTables.filter((table) => table !== productInventoryEpochs);
+  // The inventory epoch is trigger-maintained; keep the migration's read-only runtime boundary.
+  yield* catalogAdmin.execute(sql`grant select on table ${productInventoryEpochs} to ${runtimeRole}`, 'objects');
   yield* Effect.forEach(
-    tenantTables,
+    writableTenantTables,
     (table) =>
       catalogAdmin.execute(sql`grant select,insert,update,delete on table ${table} to ${runtimeRole}`, 'objects'),
     { concurrency: 1, discard: true },
@@ -715,7 +734,7 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
     tables: number;
   }>`select count(*)::integer as tables,
     count(*) filter (where c.relrowsecurity and c.relforcerowsecurity)::integer as forced,
-    count(*) filter (where c.relname <> 'gateway_assertion_redemptions'
+    count(*) filter (where c.relname not in ('gateway_assertion_redemptions','product_inventory_epochs')
       and has_table_privilege(${runtime.user},c.oid,'SELECT')
       and has_table_privilege(${runtime.user},c.oid,'INSERT')
       and has_table_privilege(${runtime.user},c.oid,'UPDATE')
@@ -727,10 +746,23 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
   expect(acl).toEqual({
     can_create: false,
     can_use: true,
-    complete: tenantTables.length,
+    complete: writableTenantTables.length,
     forced: tenantTables.length,
     tables: CATALOG_TABLES.length,
   });
+  const [inventory] = yield* adminClient<{ valid: boolean }>`select
+    (count(*) = 1 and bool_and(
+      has_table_privilege(${runtime.user},c.oid,'SELECT')
+      and not has_table_privilege(${runtime.user},c.oid,'INSERT')
+      and not has_table_privilege(${runtime.user},c.oid,'UPDATE')
+      and not has_table_privilege(${runtime.user},c.oid,'DELETE')
+      and not has_table_privilege(${runtime.user},c.oid,'TRUNCATE')
+      and not has_table_privilege(${runtime.user},c.oid,'REFERENCES')
+      and not has_table_privilege(${runtime.user},c.oid,'TRIGGER')
+    )) as valid
+    from pg_class c join pg_namespace n on n.oid=c.relnamespace
+    where n.nspname='catalog' and c.relname='product_inventory_epochs' and c.relkind='r'`;
+  expect(inventory).toEqual({ valid: true });
   const [replay] = yield* adminClient<{ valid: boolean }>`select
     (count(*) = 1 and bool_and(
       not c.relrowsecurity and not c.relforcerowsecurity
