@@ -26,6 +26,7 @@ import {
   expectProblem,
   productRequests,
   expectProducts,
+  send,
   signIn,
 } from '../support/commerce-storefront-world.ts';
 import type { World, Answer } from '../support/commerce-storefront-world.ts';
@@ -370,6 +371,108 @@ const changesTheAddressBook = Effect.fn(function* changesTheAddressBook(
   yield* expectJson(world, yield* read('/addresses'), 200, { addresses: [] });
 });
 
+/** A Medusa store, auth or admin route, as the storefront's former backend might still call it (#1415). */
+const medusaRoutes = [
+  ['GET', 'store/products'],
+  ['GET', 'store/products/prod_01'],
+  ['GET', 'store/customers/me'],
+  ['POST', 'store/customers'],
+  ['POST', 'store/carts'],
+  ['POST', 'store/carts/cart_01/line-items'],
+  ['POST', 'store/orders'],
+  ['POST', 'auth/customer/emailpass'],
+  ['GET', 'admin/products'],
+] as const;
+
+/** What a Medusa client sends beside the request: its publishable key, access token and cart or region identifiers. */
+const medusaHeaders = {
+  'x-medusa-access-token': 'medusa_token',
+  'x-publishable-api-key': 'pk_medusa_publishable',
+};
+const medusaBody = {
+  cart_id: 'cart_01',
+  items: [{ quantity: 1, variant_id: 'variant_01' }],
+  metadata: { source: 'medusa' },
+  region_id: 'reg_01',
+};
+
+/**
+ * #1415: no Medusa-compatible route or format exists. A Medusa route, at the edge's root and under its own prefix, and a
+ * Medusa-shaped body or header on a published route execute no operation: no owner is asked, no Action is recorded
+ * and nothing is answered but the generic refusal.
+ */
+const executesNothingForMedusa = Effect.fn(function* executesNothingForMedusa(
+  world: World,
+  input: { readonly bearer: string; readonly cookie: string; readonly profile: string },
+) {
+  const { bearer, cookie, profile } = input;
+  const plain = {
+    authorization: `Bearer ${bearer}`,
+    'content-type': 'application/json',
+    'ontos-channel': 'B2C',
+    'ontos-customer-session': cookie,
+    'x-correlation-id': 'd24-composed',
+  };
+  const authorized = { ...plain, ...medusaHeaders };
+  const prefix = '/commerce-storefront-api-api';
+  const calls: string[] = [];
+  const before = yield* world.customerInvocations;
+  const answers = yield* Effect.scoped(
+    world
+      .intercept((call, forward) => {
+        calls.push(call.pathname);
+        return forward;
+      })
+      .pipe(
+        Effect.andThen(
+          Effect.forEach(
+            medusaRoutes.flatMap(([method, path]) => [
+              [method, `${world.edgeOrigin}/${path}`],
+              [method, `${world.edgeOrigin}${prefix}/${path}`],
+              [method, `${world.edgeOrigin}${prefix}/storefront/v1/${path}`],
+            ]),
+            ([method, url]) =>
+              method === 'GET'
+                ? send(url ?? '', { headers: authorized, method })
+                : send(url ?? '', {
+                    body: JSON.stringify(medusaBody),
+                    headers: authorized,
+                    method: method ?? 'POST',
+                  }),
+          ),
+        ),
+      ),
+  );
+  for (const answer of answers) {
+    expect(answer.status, answer.text).toBe(404);
+  }
+  // One generic refusal for every one of them, which names none of what was asked.
+  expect(new Set(answers.map(({ text }) => text)).size).toBe(1);
+  expect(answers[0]?.text).not.toContain('medusa');
+  expect(calls.filter((path) => path.includes('/module-api/'))).toStrictEqual([]);
+  expect(yield* world.customerInvocations).toBe(before);
+
+  // A Medusa-shaped body on a published change is refused as an invalid request and records no Action.
+  const refused = yield* send(`${world.edgeOrigin}${prefix}/storefront/v1/${profile}/addresses`, {
+    body: JSON.stringify({ ...medusaBody, address: { address_1: 'Dlouhá 1', city: 'Praha', country_code: 'cz' } }),
+    headers: { ...authorized, 'idempotency-key': 'composed-medusa' },
+    method: 'POST',
+  });
+  yield* expectProblem(world, refused, 400, 'REQUEST_INVALID');
+  expect(yield* world.customerInvocations).toBe(before);
+
+  // A Medusa header changes no answer of a published route: the key and token are not credentials here.
+  const read = (headers: Readonly<Record<string, string>>) =>
+    send(`${world.edgeOrigin}${prefix}/storefront/v1/${profile}`, { headers });
+  const withMedusa = yield* read(authorized);
+  const without = yield* read(plain);
+  expect({ status: withMedusa.status, text: withMedusa.text }).toStrictEqual({
+    status: without.status,
+    text: without.text,
+  });
+  expect(withMedusa.status).toBe(200);
+});
+
 /** A wrong profile, Tenant, application, session or route answers nothing of the customer and changes nothing. */
 const refusesTheCustomerElsewhere = Effect.fn(function* refusesTheCustomerElsewhere(
   world: World,
@@ -464,6 +567,7 @@ const refusesTheCustomerElsewhere = Effect.fn(function* refusesTheCustomerElsewh
     expect(answer.status, answer.text).toBe(404);
   }
   expect(yield* world.customerInvocations).toBe(before);
+  yield* executesNothingForMedusa(world, { bearer, cookie, profile });
 });
 
 /** One revoked atomic Permission stops the next request of the unchanged session; the others stay. */

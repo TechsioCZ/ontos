@@ -17,6 +17,8 @@ import { makeCompositionSnapshot } from '../fixtures/application-composition.ts'
 import { templateDatabaseLayer, withAccessAdminCase } from '../support/access-admin-real-gate-fixture.ts';
 import {
   openRetailReconciliation,
+  recoverRetailBinding,
+  revokeRetailBinding,
   seedPortalAccount,
   seedRetailProfile,
 } from '../support/commerce-storefront-customer.ts';
@@ -28,6 +30,7 @@ import {
 import {
   ComposedFixtureFailure,
   ContextSchema,
+  customerContext,
   diagnostics,
   expectProblem,
   makeWorld,
@@ -38,7 +41,7 @@ import {
   signIn,
   uuid,
 } from '../support/commerce-storefront-world.ts';
-import type { Answer, World } from '../support/commerce-storefront-world.ts';
+import type { Answer, ShellInterceptor, World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
 /*
@@ -212,12 +215,83 @@ const customerRequests = (world: World, input: { readonly bearer: string; readon
 
 const sorted = (...ids: readonly string[]) => EffectArray.sort(ids, Order.String);
 
+const permissionOwnerUnavailable: ShellInterceptor = (call, forward) =>
+  call.pathname.includes('/module-api/') && call.pathname.includes(`/${customerContext}`)
+    ? Effect.succeed(new Response(null, { status: 503 }))
+    : forward;
+
+/** The owner that decides a Retail Permission answers nothing but unavailability for the length of one step. */
+const withPermissionOwnerUnavailable = <Value, Failure, Requirements>(
+  world: World,
+  step: Effect.Effect<Value, Failure, Requirements>,
+) => Effect.scoped(world.intercept(permissionOwnerUnavailable).pipe(Effect.andThen(step)));
+
+/**
+ * ID-07, two explicit steps after the revocations above. First the first profile's binding is revoked and recovered by
+ * the owner: recovery restores no Permission, so that profile stays refused for the unchanged session and for a new
+ * sign-in, while the second profile is served unchanged (the second profile after recovery). Then the Permission
+ * owner is unavailable: nothing is served or changed from an earlier decision, and when it answers again the same
+ * decisions stand.
+ */
+const keepsTheSecondProfileAfterRecovery = Effect.fn(function* keepsSecondProfile(
+  world: World,
+  input: {
+    readonly account: Effect.Success<ReturnType<typeof seedCustomer>>['account'];
+    readonly bearer: string;
+    readonly first: { readonly profileId: string };
+    readonly scope: { readonly legalEntityId: string; readonly tenantId: string };
+    readonly second: { readonly profileId: string };
+  },
+) {
+  const { account, bearer, first, scope, second } = input;
+  const { accessCase } = world;
+  expect(yield* revokeRetailBinding(accessCase, scope, first.profileId, account)).toBe('BINDING_REVOKED');
+  expect(yield* recoverRetailBinding(accessCase, scope, first.profileId, account)).toBe('BINDING_RECOVERED');
+
+  const refusesTheRecoveredProfile = Effect.fn(function* refusesRecovered(held: ReturnType<typeof customerRequests>) {
+    const before = yield* savedAddresses(world, first.profileId);
+    yield* expectProblem(world, yield* held.profile(first.profileId), 403, 'PROFILE_ACCESS_DENIED');
+    yield* expectProblem(world, yield* held.profile(first.profileId, '/addresses'), 403, 'PROFILE_ACCESS_DENIED');
+    yield* expectProblem(world, yield* held.add(first.profileId), 403, 'ACTION_PERMISSION_DENIED');
+    expect(yield* savedAddresses(world, first.profileId)).toBe(before);
+  });
+  const servesTheSecondProfile = Effect.fn(function* servesSecond(held: ReturnType<typeof customerRequests>) {
+    expect(yield* held.listed).toStrictEqual([second.profileId]);
+    yield* expectStatus(world, yield* held.profile(second.profileId), 200);
+    yield* expectStatus(world, yield* held.profile(second.profileId, '/addresses'), 200);
+    yield* expectStatus(world, yield* held.add(second.profileId), 200);
+  });
+  const held = customerRequests(world, { bearer, cookie: yield* signIn(world, account.email) });
+  yield* refusesTheRecoveredProfile(held);
+  yield* servesTheSecondProfile(held);
+
+  const outage = customerRequests(world, { bearer, cookie: yield* signIn(world, account.email) });
+  const savedBefore = [yield* savedAddresses(world, first.profileId), yield* savedAddresses(world, second.profileId)];
+  yield* withPermissionOwnerUnavailable(
+    world,
+    Effect.gen(function* duringTheOutage() {
+      for (const { profileId } of [first, second]) {
+        yield* expectProblem(world, yield* outage.profile(profileId), 503, 'CUSTOMER_DATA_UNAVAILABLE');
+        // The change was sent to an owner that cannot be asked, so its commit is unconfirmed, never applied or denied.
+        yield* expectProblem(world, yield* outage.add(profileId), 503, 'ACTION_COMMIT_UNCONFIRMED');
+      }
+      yield* expectProblem(world, yield* outage.me, 503, 'CUSTOMER_DATA_UNAVAILABLE');
+    }),
+  );
+  expect([yield* savedAddresses(world, first.profileId), yield* savedAddresses(world, second.profileId)]).toStrictEqual(
+    savedBefore,
+  );
+  // The outage granted nothing and withdrew nothing.
+  yield* refusesTheRecoveredProfile(outage);
+  yield* servesTheSecondProfile(outage);
+});
+
 /**
  * ID-07: a Permission revoked by the published Action stops the next request of the unchanged session for that profile
  * and that Permission alone, and nothing grants it again.
  */
 const followsThePublishedRevocation = Effect.fn(function* followsRevocation(world: World) {
-  const { account, first, second } = yield* seedCustomer(world);
+  const { account, first, scope, second } = yield* seedCustomer(world);
   const person = world.accessCase.ids.get('member')?.principalId ?? '';
   const { secret } = yield* world.bindKey(person, world.tenantA);
   const administrator = portalAdministrator(world, secret);
@@ -289,6 +363,7 @@ const followsThePublishedRevocation = Effect.fn(function* followsRevocation(worl
     )
     .pipe(Effect.orDie);
   expect(ledger).toStrictEqual({ after_revoke: 0 });
+  yield* keepsTheSecondProfileAfterRecovery(world, { account, bearer, first, scope, second });
 });
 
 /**
