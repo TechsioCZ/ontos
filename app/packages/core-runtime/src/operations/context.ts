@@ -15,6 +15,7 @@ import { assertAuthenticationAdmission, AuthenticationNamespaceRegistry } from '
 import {
   isTrustedSupportRecoveryPrincipalContext,
   isTrustedSystemPrincipalContext,
+  isVerifiedGatewayPrincipalContext,
   preserveSystemPrincipalContextTrust,
   readVerifiedGatewayScopeAssertion,
   readVerifiedGatewayWorkload,
@@ -136,6 +137,7 @@ export const makeOperationalScopeRepository = (database: {
           impersonatorTenantId: impersonators.tenantId,
           legalEntityStatus: legalEntities.status,
           legalEntityTenantId: legalEntities.tenantId,
+          principalKind: principals.kind,
           principalStatus: principals.status,
           principalTenantId: principals.tenantId,
           tenantStatus: tenants.status,
@@ -228,6 +230,12 @@ const validateRequestedScope = (
       reason: 'The system principal context is not trusted',
     });
   }
+  if (principal.authMethod === 'oauth_client' && !isVerifiedGatewayPrincipalContext(principal)) {
+    return new OperationAuthenticationRequired({
+      code: 'operation_authentication_required',
+      reason: 'The OAuth client scope must originate at the Core gateway',
+    });
+  }
   if (principal.authMethod !== 'system' && principal.authBindingId === undefined) {
     return new OperationAuthenticationRequired({
       code: 'operation_authentication_required',
@@ -254,7 +262,12 @@ const hasInvalidPersistedBinding = (
   );
 };
 
-const subjectTypeForPrincipal = (principal: TrustedPrincipalContext): 'user' | 'api_key' | undefined => {
+const subjectTypeForPrincipal = (
+  principal: TrustedPrincipalContext,
+): 'user' | 'api_key' | 'oauth_client' | undefined => {
+  if (principal.authMethod === 'oauth_client') {
+    return 'oauth_client';
+  }
   if (principal.authMethod === 'api_key') {
     return 'api_key';
   }
@@ -283,6 +296,15 @@ const validatePersistedPrincipal = (
     return new OperationAuthenticationRequired({
       code: 'operation_authentication_required',
       reason: 'The authenticated principal binding is no longer valid',
+    });
+  }
+  if (
+    principal.authMethod === 'oauth_client' &&
+    (persisted.principalKind !== 'service' || persisted.bindingSubjectType !== 'oauth_client')
+  ) {
+    return new OperationAuthenticationRequired({
+      code: 'operation_authentication_required',
+      reason: 'The OAuth client must bind an active tenant service principal',
     });
   }
   const expectedSubjectType = subjectTypeForPrincipal(principal);

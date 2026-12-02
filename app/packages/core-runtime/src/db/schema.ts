@@ -42,7 +42,7 @@ export const ACTION_INVOCATION_STATUSES = [
 
 export type ActionInvocationStatus = (typeof ACTION_INVOCATION_STATUSES)[number];
 
-export const ACTION_AUTH_METHODS = ['session', 'api_key', 'system', 'support_impersonation'] as const;
+export const ACTION_AUTH_METHODS = ['session', 'api_key', 'system', 'support_impersonation', 'oauth_client'] as const;
 
 export type ActionAuthMethod = (typeof ACTION_AUTH_METHODS)[number];
 
@@ -52,7 +52,7 @@ export type PrincipalKind = (typeof PRINCIPAL_KINDS)[number];
 export const PRINCIPAL_STATUSES = ['active', 'disabled', 'archived'] as const;
 export type PrincipalStatus = (typeof PRINCIPAL_STATUSES)[number];
 
-export const BINDING_SUBJECT_TYPES = ['user', 'api_key'] as const;
+export const BINDING_SUBJECT_TYPES = ['user', 'api_key', 'oauth_client'] as const;
 export type BindingSubjectType = (typeof BINDING_SUBJECT_TYPES)[number];
 
 export const BINDING_STATUSES = ['pending', 'active', 'disabled', 'revoked'] as const;
@@ -376,6 +376,9 @@ export const principalAuthBindings = enableCoreGovernedRls(
       uniqueIndex('core_auth_bindings_api_key_subject_global_uk')
         .on(table.provider, table.subjectType, table.providerSubjectId)
         .where(sql`${table.subjectType} = 'api_key'`),
+      uniqueIndex('core_auth_bindings_oauth_client_subject_global_uk')
+        .on(table.provider, table.providerSubjectId)
+        .where(sql`${table.subjectType} = 'oauth_client'`),
       index('core_auth_bindings_principal_idx').on(table.principalId),
       foreignKey({
         columns: [table.tenantId, table.principalId],
@@ -387,7 +390,7 @@ export const principalAuthBindings = enableCoreGovernedRls(
         'core_auth_bindings_namespace_ck',
         sql`length(btrim(${table.authenticationNamespaceId})) between 1 and 200 and ${table.authenticationNamespaceId} = btrim(${table.authenticationNamespaceId})`,
       ),
-      check('core_auth_bindings_subject_type_ck', sql`${table.subjectType} in ('user', 'api_key')`),
+      check('core_auth_bindings_subject_type_ck', sql`${table.subjectType} in ('user', 'api_key', 'oauth_client')`),
       check('core_auth_bindings_subject_id_ck', sql`length(${table.providerSubjectId}) between 1 and 500`),
       check('core_auth_bindings_status_ck', sql`${table.status} in ('pending', 'active', 'revoked', 'disabled')`),
       check('core_auth_bindings_revision_ck', sql`${table.bindingRevision} >= 1`),
@@ -527,7 +530,7 @@ export const actionInvocations = enableCoreGovernedRls(
       ...authContextForeignKeys('core_action_invocations', table),
       check(
         'core_action_invocations_auth_method_ck',
-        sql`${table.authMethod} is null or ${table.authMethod} in ('session', 'api_key', 'system', 'support_impersonation')`,
+        sql`${table.authMethod} is null or ${table.authMethod} in ('session', 'api_key', 'system', 'support_impersonation', 'oauth_client')`,
       ),
       check(
         'core_action_invocations_status_ck',

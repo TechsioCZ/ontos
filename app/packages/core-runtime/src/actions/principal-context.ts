@@ -21,11 +21,12 @@ const TrustedPrincipalContextFieldsSchema = Schema.Struct({
   authBindingId: Schema.optionalKey(AuthBindingIdSchema),
   authContextRef: Schema.optionalKey(nonEmptyString.check(Schema.isMaxLength(500))),
   authenticationNamespaceId: Schema.optionalKey(AuthenticationNamespaceIdSchema),
-  authMethod: Schema.Literals(['session', 'api_key', 'system', 'support_impersonation']),
+  authMethod: Schema.Literals(['session', 'api_key', 'system', 'support_impersonation', 'oauth_client']),
   impersonatedByPrincipalId: Schema.optionalKey(ImpersonatedByPrincipalIdSchema),
   legalEntityId: Schema.optionalKey(LegalEntityIdSchema),
   principalId: PrincipalIdSchema,
   tenantId: TenantIdSchema,
+  trustedStorefrontChannel: Schema.optionalKey(Schema.Literals(['B2B', 'B2C'])),
   trustedStorefrontId: Schema.optionalKey(TrustedStorefrontIdSchema),
 });
 
@@ -68,6 +69,13 @@ const validateSystemContext: PrincipalContextValidator = (context) =>
 
 const principalContextValidators = {
   api_key: validateApiKeyContext,
+  oauth_client: (context) =>
+    context.authBindingId === undefined ||
+    context.authContextRef === undefined ||
+    context.authenticationNamespaceId === undefined ||
+    context.impersonatedByPrincipalId !== undefined
+      ? issue('OAuth client context requires a non-human binding and safe client reference')
+      : [],
   session: validateSessionContext,
   support_impersonation: validateSupportImpersonationContext,
   system: validateSystemContext,
@@ -76,6 +84,20 @@ const principalContextValidators = {
 export const TrustedPrincipalContextSchema = TrustedPrincipalContextFieldsSchema.check(
   Schema.makeFilter((context) => [
     ...principalContextValidators[context.authMethod](context),
+    ...(context.trustedStorefrontChannel !== undefined &&
+    (context.authMethod !== 'oauth_client' || context.trustedStorefrontId === undefined)
+      ? [
+          {
+            issue: 'trusted Storefront Channel requires an OAuth client and Storefront',
+            path: ['trustedStorefrontChannel'],
+          },
+        ]
+      : []),
+    ...(context.authMethod === 'oauth_client' &&
+    context.trustedStorefrontId !== undefined &&
+    context.trustedStorefrontChannel === undefined
+      ? [{ issue: 'OAuth client Storefront scope requires a Channel', path: ['trustedStorefrontChannel'] }]
+      : []),
     ...(context.trustedStorefrontId !== undefined && context.legalEntityId === undefined
       ? [
           {

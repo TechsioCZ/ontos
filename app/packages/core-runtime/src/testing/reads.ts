@@ -6,6 +6,7 @@ import type { Connection } from 'effect/sql/SqlConnection';
 import type { SqlError } from 'effect/sql/SqlError';
 
 import { PARTY_REGISTRY_REQUEST_IDENTITY, SHARED_RUNTIME_IDENTITY } from '../db/database-identity-manifest.ts';
+import type { BindingSubjectType, PrincipalKind } from '../db/schema.ts';
 import { coreRelations } from '../db/schema.ts';
 import { makeModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import { checkModuleEntrypoint, makeModuleStateSnapshot } from '../modules/module-state-gate.ts';
@@ -59,6 +60,8 @@ export interface ReadTestHarnessOptions {
    * default; override this only to exercise a refused scope.
    */
   readonly permissionDecision?: ContextAccessDecision;
+  readonly persistedBindingSubjectType?: BindingSubjectType;
+  readonly persistedPrincipalKind?: PrincipalKind;
   readonly scope: OperationalScope;
   /** The scope admission answer on its own, for a test that scripts a gate answer *and* a refused scope. */
   readonly scopeAccess?: ContextAccessDecision;
@@ -224,9 +227,11 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
           bindingPrincipalId: options.scope.principalId,
           bindingRevokedAt: null,
           bindingStatus: 'active',
+          bindingSubjectType: options.persistedBindingSubjectType ?? null,
           bindingTenantId: options.scope.tenantId,
           legalEntityStatus: 'active',
           legalEntityTenantId: options.scope.tenantId,
+          principalKind: options.persistedPrincipalKind ?? null,
           principalStatus: 'active',
           principalTenantId: options.scope.tenantId,
           tenantStatus: 'active',

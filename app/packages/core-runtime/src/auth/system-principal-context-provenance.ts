@@ -55,7 +55,7 @@ const TenantIdSchema = decodedStringBrand(uuid, 'TenantId');
 const WorkerKeySchema = decodedStringBrand(Schema.NonEmptyString, 'OutboxWorkerKey');
 const WorkerModuleKeySchema = decodedStringBrand(Schema.NonEmptyString, 'OutboxWorkerModuleKey');
 const PrincipalContextProvenanceCarrierSchema = Schema.Struct({
-  authMethod: Schema.Literals(['session', 'api_key', 'system', 'support_impersonation']),
+  authMethod: Schema.Literals(['session', 'api_key', 'system', 'support_impersonation', 'oauth_client']),
   principalId: PrincipalIdSchema,
   tenantId: TenantIdSchema,
 });
@@ -676,7 +676,7 @@ export const decodeTrustedPrincipalContext = <Input>(
   }
   if (
     Schema.is(TrustedPrincipalContextSchema)(input) &&
-    input.trustedStorefrontId !== undefined &&
+    (input.authMethod === 'oauth_client' || input.trustedStorefrontId !== undefined) &&
     !isVerifiedGatewayPrincipalContext(input)
   ) {
     return Effect.fail(new TrustedPrincipalContextDecodeError({}));

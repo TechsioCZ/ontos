@@ -16,6 +16,8 @@ import {
   TenantInactiveError,
 } from './principal-resolver-errors.ts';
 
+import { STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID } from './staff-authentication-namespace.ts';
+
 export interface AvailableTenant {
   readonly name: string;
   readonly tenantId: string;
@@ -44,13 +46,13 @@ const ProviderSubjectIdSchema = Schema.String.check(Schema.isMinLength(1), Schem
 export const ProviderSubjectSchema = Schema.Struct({
   provider: Schema.Literal('better_auth'),
   providerSubjectId: ProviderSubjectIdSchema,
-  subjectType: Schema.Literals(['user', 'api_key']),
+  subjectType: Schema.Literals(['user', 'api_key', 'oauth_client']),
 });
 
 export interface ProviderSubject {
   readonly provider: 'better_auth';
   readonly providerSubjectId: string;
-  readonly subjectType: 'api_key' | 'user';
+  readonly subjectType: 'api_key' | 'user' | 'oauth_client';
 }
 
 const EvidencePrincipalIdSchema = Schema.String.pipe(Schema.brand('PrincipalId'));
@@ -452,6 +454,14 @@ export const makePrincipalResolver = (
     resolveProviderSubject: (subject, tenantId) =>
       loadRecords(subject, tenantId).pipe(
         Effect.flatMap((records) => {
+          if (subject.subjectType === 'oauth_client') {
+            return classifyApiKeyPrincipal(records).pipe(
+              Effect.filterOrFail(
+                (identity) => identity.principalKind === 'service',
+                () => new PrincipalInactiveError(),
+              ),
+            );
+          }
           if (subject.subjectType === 'api_key') {
             return classifyApiKeyPrincipal(records);
           }
@@ -510,3 +520,16 @@ const principalResolverLive = (configuration: PrincipalResolverConfiguration) =>
   );
 
 export { principalResolverLive as PrincipalResolverLive };
+
+export const resolveStorefrontOAuthClient = Effect.fn('Core.resolveStorefrontOAuthClient')(
+  function* resolveStorefrontOAuthClient(providerSubjectId: string) {
+    const database = yield* CoreDatabase;
+    return yield* makePrincipalResolver(database, {
+      authenticationNamespaceId: STOREFRONT_OAUTH_AUTHENTICATION_NAMESPACE_ID,
+    }).resolveProviderSubject({
+      provider: 'better_auth',
+      providerSubjectId,
+      subjectType: 'oauth_client',
+    });
+  },
+);
