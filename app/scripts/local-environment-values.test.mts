@@ -10,7 +10,6 @@ import {
   localSpiceDbValues,
   localStorefrontValues,
 } from './local-environment-values.mts';
-import { loadStorefrontClientBindings } from '../apps/shell-super-app/api/auth/storefront-client/bindings.ts';
 import { loadStorefrontClientTokenLimits } from '../apps/shell-super-app/api/auth/storefront-client/limits.ts';
 import { ChannelRouteLimitsSchema } from '../verticals/commerce-storefront-api/api/ingress/channel-routes.ts';
 
@@ -190,9 +189,8 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
         .map(([key, value]) => `${key}=${value}`)
         .join('\n'),
     );
-    expect(
-      yield* loadStorefrontClientBindings.pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider)),
-    ).toEqual([]);
+    // The enrolled clients are Storefront Registry records: no local value names one.
+    expect(Object.keys(values)).not.toContain('ONTOS_STOREFRONT_CLIENT_BINDINGS');
     const limits = yield* loadStorefrontClientTokenLimits.pipe(
       Effect.provideService(ConfigProvider.ConfigProvider, provider),
     );
@@ -214,7 +212,6 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
     expect(
       localStorefrontValues([
         'ONTOS_PURCHASING_CONTEXT_KEY=kept',
-        'ONTOS_STOREFRONT_CLIENT_BINDINGS=[]',
         'ONTOS_STOREFRONT_CURSOR_KEY=kept',
         'ONTOS_STOREFRONT_ROUTE_LIMITS={}',
         'ONTOS_STOREFRONT_TOKEN_LIMITS={}',
