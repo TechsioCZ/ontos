@@ -398,7 +398,7 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
       values (${randomUUID()}, ${randomUUID()}, ${tenantId}, ${systemPrincipalId}, ${workload}, 'active')`;
     const rebuild = yield* invoke({
       gateway: { audience: 'commerce-search' },
-      path: '/commerce-search-api/actions/rebuild-product-title-projection',
+      path: `/commerce-search-api${RebuildProductTitleProjectionActionApi.groups.rebuildProductTitleProjectionAction.endpoints.execute.path}`,
       payload: { languageTag },
       result: RebuildProductTitleProjectionResultSchema,
     });
