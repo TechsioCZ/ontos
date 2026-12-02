@@ -722,6 +722,24 @@
           ]
         }
       }
+    },
+    {
+      "id": "commerce-search",
+      "package": "@app/commerce-search",
+      "path": "verticals/commerce-search",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-search.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-search",
+        "blastRadius": {
+          "tier": "tier-2-vertical",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-search"
+          ]
+        }
+      }
     }
   ]
 }

@@ -111,6 +111,9 @@
     },
     {
       "path": "verticals/communications"
+    },
+    {
+      "path": "verticals/commerce-search"
     }
   ]
 }

@@ -31,6 +31,9 @@ services:
   - hostname: commercemarketcatalog
     type: nodejs@24
     enableSubdomainAccess: true
+  - hostname: commercesearch
+    type: nodejs@24
+    enableSubdomainAccess: true
   - hostname: catalog
     type: nodejs@24
     enableSubdomainAccess: true
