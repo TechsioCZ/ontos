@@ -93,7 +93,7 @@ export const relayMessageHandoffAction = defineAction(
     // configurable catalog.
     accessWorkload: {
       reason:
-        'Only the integration principal of the Communications handoff relay may ask for the first evaluation of a prepared Message Intent',
+        'Only the integration principal of the Communications handoff relay may ask for an evaluation of a prepared Message Intent that is due',
       workloads: ['communications.core.handoff-relay'],
     },
     actionKey: 'communications.core.relay-message-handoff',

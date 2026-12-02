@@ -153,11 +153,12 @@ const harness = Effect.fnUntraced(function* harness() {
       : values.load(path),
   );
   const assemble = () => makeCommunicationsApiRuntime(configuration).createHandler();
-  // one assembly serves at a time; `restart` ends it and builds the next from the same configuration
+  // one assembly serves at a time; `reassemble` ends it and builds the next from the same configuration
   let runtime = assemble();
   const stop = Effect.suspend(() => Effect.promise(() => runtime.dispose())).pipe(Effect.orDie);
   yield* Effect.addFinalizer(() => stop);
-  const restart = stop.pipe(
+  // the same process, pool and provider double: only the API handler is built again, no worker or process is restarted
+  const reassemble = stop.pipe(
     Effect.andThen(
       Effect.sync(() => {
         runtime = assemble();
@@ -237,8 +238,8 @@ const harness = Effect.fnUntraced(function* harness() {
     moduleState,
     operator,
     otherAccount,
+    reassemble,
     reconciliations,
-    restart,
     route,
     sandbox,
     tenantId: tenant.tenantId,
@@ -574,7 +575,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
   );
 
   it.live(
-    'a lost answer is settled by the callback a restarted process receives: one fact for that attempt, no new send (#1654)',
+    'a lost answer is settled by a callback that reaches a re-assembled API handler: one fact for that attempt, no new send (#1654)',
     () =>
       scenario(
         Effect.gen(function* lostAnswer() {
@@ -592,19 +593,20 @@ describe('a signed callback over HTTP reaches the history through the protected 
           yield* stepOver(world, deployed(), intentId);
           expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['INDETERMINATE']);
 
-          yield* context.restart;
+          yield* context.reassemble;
           const accepted = callbackOf(adapter.requests[0], randomUUID(), { type: 'email.sent' });
           expect(yield* context.deliver(yield* deliveryTo(context.route, accepted))).toBe(200);
           expect(yield* kindsOf(context, intentId)).toStrictEqual([['ACCEPTANCE_PROVEN', ACCOUNT]]);
           expect(yield* context.reconciliations).toBe(1);
 
-          // the provider repeats it to yet another process, and the handoff delivery comes again: still one of each
-          yield* context.restart;
+          // the provider repeats it to a handler built again, and the handoff delivery comes again: still one of each
+          yield* context.reassemble;
           expect(yield* context.deliver(yield* deliveryTo(context.route, accepted))).toBe(200);
           yield* stepOver(world, deployed(), intentId);
           expect(yield* kindsOf(context, intentId)).toStrictEqual([['ACCEPTANCE_PROVEN', ACCOUNT]]);
           expect(yield* context.reconciliations).toBe(1);
-          expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+          // the attempt keeps the unknown answer the lost response left; the later evidence is a fact beside it
+          expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['INDETERMINATE']);
           expect(adapter.requests).toHaveLength(1);
         }),
       ),
@@ -612,7 +614,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
   );
 
   it.live(
-    'evidence not taken over is not acknowledged: after a restart the redelivery reaches the attempt a crash left open',
+    'evidence not taken over is not acknowledged: a re-assembled API handler takes the redelivery for the attempt a failure injected after the call left open',
     () =>
       scenario(
         Effect.gen(function* afterCrash() {
@@ -621,8 +623,8 @@ describe('a signed callback over HTTP reaches the history through the protected 
           const emailId = randomUUID();
           const adapter = resendAdapter(providerAnswering(200, { id: emailId }));
           const { intentId } = yield* decideOne(world, 'customer-1', 'occurrence-1');
-          // the worker dies after the provider call and before its answer is saved (#1654)
-          const crashed = yield* processIntentHandoff({ intentId, tenantId }, runnerFailingAt(world, 4)).pipe(
+          // a failure is injected after the provider call and before its answer is saved (#1654)
+          const failed = yield* processIntentHandoff({ intentId, tenantId }, runnerFailingAt(world, 4)).pipe(
             Effect.provide(
               Layer.mergeAll(
                 world.portsFor(world.types),
@@ -632,7 +634,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
             ),
             Effect.exit,
           );
-          expect(Exit.isFailure(crashed)).toBe(true);
+          expect(Exit.isFailure(failed)).toBe(true);
           expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['PREPARED']);
           const delivered = callbackOf(adapter.requests[0], emailId, { type: 'email.delivered' });
 
@@ -642,11 +644,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(yield* observationsOf(world, intentId)).toStrictEqual([]);
           yield* context.moduleState('active');
 
-          yield* context.restart;
+          yield* context.reassemble;
           expect(yield* context.deliver(yield* deliveryTo(context.route, delivered))).toBe(200);
           expect(yield* kindsOf(context, intentId)).toStrictEqual([['DELIVERY_PROVEN', ACCOUNT]]);
           yield* stepOver(world, adapter.deployed(variablesOf(senderOf(tenantId))), intentId);
-          expect(yield* attemptsOf(world, intentId)).toHaveLength(1);
+          // nothing closed, retried or sent again: the attempt the injected failure left open is still the only one
+          expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['PREPARED']);
           expect(adapter.requests).toHaveLength(1);
         }),
       ),

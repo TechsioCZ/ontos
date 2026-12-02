@@ -467,7 +467,8 @@ Action runs as the source worker's system principal. So `message-intent-prepared
 `request-message-handoff`, which presents the tenant's integration key to
 `communications.core.relay-message-handoff`. The Action accepts only a pending intent of that request
 with no attempt, stop or recovery record, or whose stored history allows another attempt under the
-type's approved recovery rule and has no proven stop (`handoff_not_first` completes the delivery;
+type's approved recovery rule and has no proven stop (the closed code `handoff_not_first` is published and stays,
+though it now means "no evaluation is due"; it completes the delivery;
 `handoff_intent_unknown`, an intent this tenant has not, fails it), copies the intent's Legal Entity and
 queues `message-handoff-requested` for the pre-handoff worker. It calls no owner and no transport, so it
 is no second send path. Its principal can pass Core's gate of the owner Reads with its own key, and the
@@ -627,8 +628,9 @@ invocation committed before) or the verified event is deliberately no evidence. 
 Every failure answers non-2xx. Pending evidence is only Resend's own
 [retry and replay](https://resend.com/docs/webhooks/retries-and-replays); there is no D22 store, and
 evidence is lost if Resend gives up before the owner takes it. A callback for an answer that was lost,
-or for an attempt a crashed worker left open, is bound by the identities in its tags, so it needs no
-stored receipt; it is taken over by whichever process serves it.
+or for an attempt a failed worker left open, is bound by the identities in its tags, so it needs no
+stored receipt. Proof is in one process: the API handler is built again and a failure is injected after the
+provider call. No run across real processes or a killed worker exists.
 
 - A Tenant with no enrolled principal, or with two, is answered 503 before Core is asked
   (`PROVIDER_EVIDENCE_NOT_TAKEN_OVER`, step `PRINCIPAL`). Core records nothing, so enrolling later and
@@ -1010,6 +1012,8 @@ provider evidence.
 | Resend documents no account or team scope of an idempotency key                                                                                                                                                                                              | Provider evidence, not run |
 | For a direct caller of the shared transport, a missing sender is reported as the reason `api_key`                                                                                                                                                            | none                       |
 | For a direct caller of the shared transport, a key or API key outside Latin-1 passes its checks: on Node no request is made and the outcome reads as unknown; on Workers the request is sent (the adapter refuses such a credential and builds an ASCII key) | none                       |
+| Accepted limit, for the product owner to confirm: Auth is last asked by the protected release, so an invalidation between it and the provider call is not seen (#1633 AC5; Auth's link or code stays the authority on use)                                   | Product owner              |
+| The reconcile worker asks no owner, but the manifest still declares its `reconcile-evidence-*` requirements (kept to avoid a conflict with the unmerged invitation lane, which pins its own; remove both together)                                           | Communications owner       |
 | The public provider webhook has no ingress limit on rate, concurrency or body size before the framework buffers it                                                                                                                                           | Platform owner, #1651      |
 | Nothing obtains evidence about an unknown outcome (no provider lookup, and no endpoint registered at Resend), so D21's `reconcile-provider-evidence` worker, fed by the observation ingest, gets none                                                        | #1622, #1651               |
 | The neutral message has no attachment field                                                                                                                                                                                                                  | #1668 (later)              |

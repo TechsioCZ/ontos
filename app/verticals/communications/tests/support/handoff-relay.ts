@@ -1,6 +1,10 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { ActionHandlerContext, ScopedTransactionExecutor } from '@app/core-runtime';
-import { createActionCollector } from '@app/core-runtime/testing/actions';
+import {
+  bindActionTestServices,
+  createActionCollector,
+  makeActionTestHarness,
+} from '@app/core-runtime/testing/actions';
 import { Effect, Option, Schema } from 'effect';
 
 import { RelayMessageHandoffPayloadSchema } from '../../shared/message-handoff-relay.ts';
@@ -9,7 +13,9 @@ import {
   relayMessageHandoffAction,
 } from '../../src/actions/relay-message-handoff.action.ts';
 import { productionCatalogLayer } from '../../src/domain/intake/message-type-catalog.ts';
-import { relayMessageHandoffService } from '../../src/services/relay-message-handoff.service.ts';
+import { MessageHandoffRelay, relayMessageHandoffService } from '../../src/services/relay-message-handoff.service.ts';
+import { communicationsRegistration } from '../../vertical.registration.ts';
+import { nextId } from './persistence.fixture.ts';
 import type { RelayMessageHandoffPayload } from '../../shared/message-handoff-relay.ts';
 import type { World } from './history-world.ts';
 
@@ -71,3 +77,55 @@ export const relayAnswerOf = (world: World, payload: RelayMessageHandoffPayload)
       ),
     )
     .pipe(Effect.orDie);
+
+/**
+ * The relay Action THROUGH the public boundary of the Action runtime, as its integration principal calls it, over the world's
+ * native store and its own approved types. `ask` answers the Action's outcome or its refusal code; `queued` is what it queued.
+ */
+const HANDOFF_REQUESTED = 'communications.core.message-handoff-requested.v1';
+const encode = Schema.encodeSync(RelayMessageHandoffPayloadSchema);
+
+/** The relay's integration principal; its workload binding is the gate's concern (`message-handoff-relay-access`). */
+const relayOf = (tenantId: string, principalId: string) => ({
+  authBindingId: '99999999-9999-4999-8999-999999999999',
+  authContextRef: 'api-key:fixture-handoff-relay',
+  authMethod: 'api_key' as const,
+  principalId,
+  tenantId,
+});
+
+export const relayActionOf = Effect.fn('HandoffRelayTest.relayAction')(function* relayAction(world: World) {
+  const principalId = yield* nextId;
+  const relay = MessageHandoffRelay.of({ read: (payload) => relayAnswerOf(world, payload) });
+  const harness = yield* makeActionTestHarness({
+    access: 'allowed',
+    ownerRegistration: communicationsRegistration,
+    services: [bindActionTestServices(relayMessageHandoffAction, { relay })],
+  });
+  let sequence = 0;
+  const ask = (payload: RelayMessageHandoffPayload) => {
+    sequence += 1;
+    const key = `relay-call-${String(sequence)}`;
+    return harness.runtime
+      .runAction({
+        payload: encode(payload),
+        principal: relayOf(world.tenantId, principalId),
+        registration: relayMessageHandoffAction,
+        transport: { correlationId: key, idempotencyKey: key },
+      })
+      .pipe(
+        Effect.match({
+          onFailure: ({ code }) => code,
+          onSuccess: ({ outcome }) => outcome,
+        }),
+        Effect.provide(world.portsFor(world.types)),
+      );
+  };
+  const queued = () =>
+    harness
+      .snapshot()
+      .committed.flatMap(({ evidence }) => evidence.outboxMessages.map(({ message }) => message))
+      .filter(({ topic }) => topic === HANDOFF_REQUESTED)
+      .map(({ payloadJson }) => payloadJson);
+  return { ask, queued };
+});

@@ -1,7 +1,12 @@
 /**
- * The operations that ask ANOTHER owner something Now: the intake Action and the two pre-handoff workers (both run the same
- * pre-handoff step, `reconcile-provider-evidence` after it has settled the evidence). Core binds an operation requirement to ONE
- * consuming entrypoint, so each of them names its own requirement for the same ask.
+ * The operations that ask ANOTHER owner something Now: the intake Action and the pre-handoff worker. Core binds an operation
+ * requirement to ONE consuming entrypoint, so each of them names its own requirement for the same ask.
+ *
+ * `RECONCILE_EVIDENCE` is kept ON PURPOSE although `reconcile-provider-evidence` asks no owner since #1632: it hands a due
+ * continuation to the handoff relay, and the pre-handoff worker asks. No registered workload call names that worker, so the
+ * Shell issues nothing for these requirements and they grant nothing. They are not removed here because the invitation lane
+ * (unmerged) adds its own `RECONCILE_EVIDENCE` keys to this file and pins them in the manifest, the admission test and the
+ * module contract test; removing them on both sides in one merge is a follow-up (listed in `MESSAGING_ADAPTER.md`, "Gaps and their owners").
  */
 export const OWNER_ASK_CONSUMERS = {
   PREPARE_HANDOFF: 'communications.core.prepare-message-handoff',

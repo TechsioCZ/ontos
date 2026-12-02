@@ -7,7 +7,8 @@ import { Schema } from 'effect';
 import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../communication-intake.ts';
 
 /**
- * The first evaluation of a prepared Message Intent was asked for through the handoff relay (#1618). Identities only,
+ * An evaluation of a prepared Message Intent that is due (its first, or a continuation its history allows) was asked for
+ * through the handoff relay (#1618, #1632). Identities only,
  * plus the intent's own stored company, which the owner calls of the step must name. The Tenant is the Core-verified
  * delivery scope. Only Communications consumes it, as the owner of its own pre-handoff step.
  */

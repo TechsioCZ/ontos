@@ -33,7 +33,7 @@ import { intakeWorld, templateBase } from '../support/intake-world.ts';
 import { actorWith, makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
 import { answers, attemptsOf, intentRowOf, recoveriesOf, stepWith, stopsOf } from '../support/recovery-world.ts';
 import { activateText, BODY_MARK, decideSlotIntent, SECRET, SLOT, slotType, slotWorld } from '../support/slot-world.ts';
-import { adminOne, fictionalDraft, fixtureTemplateTypes } from '../support/template-fixtures.ts';
+import { adminOne, domainFor, fictionalDraft, fixtureTemplateTypes } from '../support/template-fixtures.ts';
 
 /**
  * [#1631] The preparation of the pinned template on native PostgreSQL as the runtime role and through the REAL scoped
@@ -554,6 +554,57 @@ describe('the message is complete before the transport binds it (#1631 AC5)', ()
         reasons: [{ category: 'TEMPLATE_CONTENT', cause, proven: true }],
       });
       yield* nothingSubmitted(world, handoff, intentId);
+    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  );
+});
+
+describe('a revision that leaves no slot for the secret its type requires is never sent (#1633)', () => {
+  it.live('stops at the local gate, as a proven template stop, before any owner is asked or any release made', () =>
+    Effect.gen(function* slotless() {
+      const world = yield* intakeWorld(yield* makeRuntimeDatabase(), { types: [slotType()], withTemplates: false });
+      // revisions that neither declare nor use the type's required owner slot: only activation would have refused them
+      yield* world.database.withPorts(world.tenantId, (templates) =>
+        Effect.gen(function* seed() {
+          const t = domainFor(templates);
+          for (const language of ['cs', 'en'] as const) {
+            const prepared = yield* t.prepare(
+              fictionalDraft({
+                ...templateBase,
+                body: `[FICTIONAL TEST COPY] ${BODY_MARK}, no link or code`,
+                language,
+                optionalPlaceholders: [],
+                requiredPlaceholders: [],
+                subject: `[FICTIONAL TEST COPY] ${language}`,
+              }),
+            );
+            yield* t.approve(prepared.revision.revisionId);
+          }
+        }),
+      );
+      const { intentId } = yield* decideSlotIntent(world);
+      const handoff = handoffDouble();
+      const owners = () => [
+        world.source.state.reads,
+        world.recipientAuthority.queries.length,
+        world.privacy.queries.length,
+      ];
+      const before = owners();
+
+      const stopped = yield* stepWith(world, handoff, IntentId.make(intentId));
+      expect(stopped).toEqual({
+        intentId,
+        kind: 'STOPPED',
+        reasons: [{ category: 'TEMPLATE_CONTENT', cause: 'required_owner_slot_missing', proven: true }],
+      });
+      // no owner was asked, nothing was released and nothing was bound or called
+      expect(owners()).toEqual(before);
+      expect(world.release.requests).toEqual([]);
+      yield* nothingSubmitted(world, handoff, IntentId.make(intentId));
+      // proven, so final: the next delivery skips it
+      expect(yield* stepWith(world, handoff, IntentId.make(intentId))).toMatchObject({
+        kind: 'SKIPPED',
+        reason: 'ALREADY_STOPPED',
+      });
     }).pipe(Effect.scoped, Effect.provide(nativeServices)),
   );
 });
