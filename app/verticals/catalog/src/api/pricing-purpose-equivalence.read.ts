@@ -336,7 +336,8 @@ export const resolvePricingPurposeEquivalence = Effect.fn('PricingPurposeEquival
       ? undefined
       : DateTime.formatIso(
           DateTime.makeUnsafe(
-            (Math.floor(DateTime.toEpochMillis(DateTime.makeUnsafe(observedAtCandidate)) / displayPriceLeaseMillis) + 2) *
+            (Math.floor(DateTime.toEpochMillis(DateTime.makeUnsafe(observedAtCandidate)) / displayPriceLeaseMillis) +
+              2) *
               displayPriceLeaseMillis,
           ),
         );

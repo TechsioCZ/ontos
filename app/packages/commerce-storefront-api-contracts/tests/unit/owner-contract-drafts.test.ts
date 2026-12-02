@@ -52,9 +52,9 @@ describe('owner contract drafts (D22 invitations, D23 content)', () => {
       ({ method, path }) => `${method} ${path}`,
     );
     expect(paths).toHaveLength(4);
-    expect(paths.every((path) => path.startsWith('POST /storefront/v1/counterparties/:counterpartyId/invitations'))).toBe(
-      true,
-    );
+    expect(
+      paths.every((path) => path.startsWith('POST /storefront/v1/counterparties/:counterpartyId/invitations')),
+    ).toBe(true);
     expect(storefrontRouteInventory.routes.some(({ path }) => path.includes('/invitations'))).toBe(false);
   });
 
@@ -70,6 +70,11 @@ describe('owner contract drafts (D22 invitations, D23 content)', () => {
       title: 'Produkt',
     };
     expect(Schema.is(StorefrontProductContentSchema)(content)).toBe(true);
-    expect(Schema.is(StorefrontProductContentSchema)({ ...content, blocks: [{ kind: 'MEDIA', media: { kind: 'IMAGE', mediaId: id } }] })).toBe(false);
+    expect(
+      Schema.is(StorefrontProductContentSchema)({
+        ...content,
+        blocks: [{ kind: 'MEDIA', media: { kind: 'IMAGE', mediaId: id } }],
+      }),
+    ).toBe(false);
   });
 });

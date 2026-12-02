@@ -18,7 +18,7 @@ import { makeIssue787Snapshot } from './support/issue-787-material-change.fixtur
 
 const candidateRef = 'candidate:purchase-replay';
 /** Owners are told a digest of the candidate: a candidate reference is longer than a correlation may be. */
-const ownerCorrelation = /^pricing-fence:[0-9a-f]{48}$/;
+const ownerCorrelation = /^pricing-fence:[0-9a-f]{48}$/u;
 const compositionRevision = 'revision:purchase-replay';
 const ownerConnectionSecret = 'owner-connection-credential-secret';
 const baseUrl = new URL('https://customer-context.internal.example/');

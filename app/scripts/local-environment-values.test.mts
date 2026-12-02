@@ -224,7 +224,7 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
 );
 
 it('keeps the route limits of the environment template complete, because a missing key stops every route', () => {
-  const line = readFileSync(new URL('../.env.example', import.meta.url), 'utf8')
+  const line = readFileSync(new URL('../.env.example', import.meta.url), 'utf-8')
     .split('\n')
     .find((candidate) => candidate.startsWith('ONTOS_STOREFRONT_ROUTE_LIMITS='));
   expect(line).toBeDefined();

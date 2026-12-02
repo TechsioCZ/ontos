@@ -21,7 +21,19 @@ import {
 import { makeGatewayScopeGrantRegistrar } from '@app/core-runtime/testing/actions';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { betterAuth } from 'better-auth';
-import { Clock, ConfigProvider, Context, Duration, Effect, Exit, FileSystem, Layer, Schema, Scope } from 'effect';
+import {
+  Clock,
+  ConfigProvider,
+  Context,
+  DateTime,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Schema,
+  Scope,
+} from 'effect';
 import { expect } from 'effect-rstest';
 import { HttpEffect, HttpRouter, HttpServer, HttpServerResponse } from 'effect/http';
 import { ChildProcess } from 'effect/process';
@@ -694,7 +706,7 @@ export const seedMarket = Effect.fn(function* seedMarket(
   const { sellingLegalEntityId: seller, tenantId } = input;
   const { appId = storefrontAppId, businessCode = 'D24_CZ', channel = 'B2C' } = input;
   // One instant for the Market's definition and lifecycle: Pricing compares their effective periods exactly.
-  const effectiveFrom = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const effectiveFrom = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { days: 2 }));
   yield* sql(
     `insert into commerce_market_catalog.markets
        (market_id, tenant_id, selling_legal_entity_id, business_code, created_by_action_invocation_id,
