@@ -1,7 +1,41 @@
 import type { StorefrontProblemCode } from './error-catalogue.ts';
 import type { StorefrontChannel } from './request-headers.ts';
 
-interface StorefrontRouteInventoryEntry {
+/** One composed test and the #1427 acceptance rows it asserts; the path is relative to the application root. */
+interface StorefrontRouteTest {
+  readonly file: string;
+  readonly rows: readonly string[];
+}
+
+/**
+ * Whether a route can be relied on, and what it waits on. The state is information for the consumer: every published
+ * route stays mounted, and per-Tenant module activation is the publication gate (AD-11).
+ */
+interface StorefrontRouteAvailability {
+  /** Open owner issues the route still waits on; never empty exactly when the state is `blocked-on-owner`. */
+  readonly ownerIssues: readonly number[];
+  readonly state: 'available' | 'blocked-on-owner';
+  /** The composed tests that prove the route, by acceptance row; the negative one proves its refusals. */
+  readonly tests: {
+    readonly negative: readonly StorefrontRouteTest[];
+    readonly positive: readonly StorefrontRouteTest[];
+  };
+  /** Optional components of an available route that still wait on an owner and answer a notice meanwhile. */
+  readonly waitingComponents: readonly {
+    readonly component: 'availability' | 'price';
+    readonly ownerIssues: readonly number[];
+  }[];
+}
+
+/** An operation of the design that is not published, so it has no path and answers the generic 404. */
+interface StorefrontUnpublishedOperation {
+  readonly operation: string;
+  readonly ownerIssues: readonly number[];
+  readonly reason: string;
+  readonly state: 'blocked-on-owner' | 'deferred';
+}
+
+interface StorefrontRouteInventoryEntryBase {
   readonly actors: readonly ('b2b' | 'guest' | 'retail')[];
   readonly channels: readonly StorefrontChannel[];
   readonly errorCodes: readonly StorefrontProblemCode[];
@@ -60,7 +94,7 @@ type CustomerAudience = typeof counterparty | typeof retail;
 /** One owner read of the signed-in customer. */
 const customerReadRoute = <
   const RouteKey extends string,
-  const Path extends StorefrontRouteInventoryEntry['path'],
+  const Path extends StorefrontRouteInventoryEntryBase['path'],
 >(entry: {
   readonly audience: CustomerAudience;
   readonly errorCodes: readonly StorefrontProblemCode[];
@@ -117,7 +151,7 @@ const anonymousProductCodes = [
 /** One public Product read of the storefront's own credential, without a customer session. */
 const anonymousProductRead = <
   const RouteKey extends string,
-  const Path extends StorefrontRouteInventoryEntry['path'],
+  const Path extends StorefrontRouteInventoryEntryBase['path'],
 >(entry: {
   readonly errorCodes: readonly StorefrontProblemCode[];
   readonly path: Path;
@@ -162,7 +196,7 @@ const addressChangeCodes = [
 /** One change of the signed-in customer, forwarded once with the storefront's idempotency key. */
 const customerChange = <
   const RouteKey extends string,
-  const Path extends StorefrontRouteInventoryEntry['path'],
+  const Path extends StorefrontRouteInventoryEntryBase['path'],
 >(entry: {
   /** The owner's Action key without the module prefix. */
   readonly action: string;
@@ -192,7 +226,7 @@ const customerChange = <
 /** One Retail saved address change of the signed-in customer. */
 const retailAddressChange = <
   const RouteKey extends string,
-  const Path extends StorefrontRouteInventoryEntry['path'],
+  const Path extends StorefrontRouteInventoryEntryBase['path'],
 >(entry: {
   /** The owner's declared access key, without the module prefix. */
   readonly accessKey: string;
@@ -218,7 +252,7 @@ const counterpartyAddressFields = ['counterpartyId', 'profileId'] as const;
 /** One saved address change in a Counterparty's shared address book. */
 const counterpartyAddressChange = <
   const RouteKey extends string,
-  const Path extends StorefrontRouteInventoryEntry['path'],
+  const Path extends StorefrontRouteInventoryEntryBase['path'],
 >(entry: {
   readonly accessKey: string;
   readonly action: string;
@@ -259,7 +293,7 @@ const paymentTermsFields = ['preference', 'profileId', 'revision', 'terms'] as c
 /** One read of a profile's current payment terms: its owner as the customer, then the catalog's names. */
 const paymentTermsRead = <
   const RouteKey extends string,
-  const Path extends StorefrontRouteInventoryEntry['path'],
+  const Path extends StorefrontRouteInventoryEntryBase['path'],
 >(entry: {
   readonly audience: CustomerAudience;
   readonly path: Path;
@@ -281,7 +315,7 @@ const paymentTermsRead = <
 /** What happened to a change already sent; the owner alone finds it, and nothing is sent to an Action. */
 const changeResolutionRoute = <
   const RouteKey extends string,
-  const Path extends StorefrontRouteInventoryEntry['path'],
+  const Path extends StorefrontRouteInventoryEntryBase['path'],
 >(entry: {
   readonly audience: CustomerAudience;
   readonly ownerOperations: readonly string[];
@@ -310,7 +344,7 @@ const changeResolutionRoute = <
  * published only together with its entry; any change to a published route changes it and, if incompatible, the path
  * version.
  */
-export const storefrontRouteInventory = {
+const publishedInventory = {
   routes: [
     {
       actors: ['guest'],
@@ -738,4 +772,242 @@ export const storefrontRouteInventory = {
     }),
   ],
   version: '1',
-} as const satisfies { readonly routes: readonly StorefrontRouteInventoryEntry[]; readonly version: string };
+} as const satisfies { readonly routes: readonly StorefrontRouteInventoryEntryBase[]; readonly version: string };
+
+const publishedRoutes = publishedInventory.routes;
+
+type PublishedRouteKey = (typeof publishedRoutes)[number]['routeKey'];
+
+/** The open owner issues a route can wait on; each is read from GitHub, never decided here. */
+const RETAIL_PORTAL_PROFILE_BINDING = 325;
+const COMMERCE_CUSTOMER_PROFILE_RECONCILIATION = 327;
+const COUNTERPARTY_PERMISSION_CATALOG = 328;
+const RETAIL_PORTAL_PERMISSION_CATALOG = 332;
+const INVENTORY_AVAILABILITY_INTEGRATION = 874;
+const PRICING_STOREFRONT_API_ADOPTION = 895;
+
+const composed = (name: string, ...rows: readonly string[]): StorefrontRouteTest => ({
+  file: `apps/shell-super-app/tests/integration/commerce-storefront-${name}.test.ts`,
+  rows,
+});
+
+/** The refusals suite runs every published route without its token, Channel, session, key or subject. */
+const refusalsOf = (routeKey: PublishedRouteKey): readonly StorefrontRouteTest[] => [
+  composed(
+    'refusals',
+    'ID-03',
+    ...(routeKey === 'context.read' || routeKey.startsWith('products.') ? [] : ['ID-04']),
+    'RD-08',
+  ),
+];
+
+const retailGates = [RETAIL_PORTAL_PROFILE_BINDING, RETAIL_PORTAL_PERMISSION_CATALOG] as const;
+const retailProfileGates = [
+  RETAIL_PORTAL_PROFILE_BINDING,
+  COMMERCE_CUSTOMER_PROFILE_RECONCILIATION,
+  RETAIL_PORTAL_PERMISSION_CATALOG,
+] as const;
+const counterpartyProfileGates = [COMMERCE_CUSTOMER_PROFILE_RECONCILIATION, COUNTERPARTY_PERMISSION_CATALOG] as const;
+const counterpartyGates = [COUNTERPARTY_PERMISSION_CATALOG] as const;
+
+const apiContextTest = (...rows: readonly string[]) => composed('api-context', ...rows);
+const counterpartyTest = (...rows: readonly string[]) => composed('counterparty', ...rows);
+
+const PROFILE_READ_ROW = 'RD-06';
+const BLOCKED = 'blocked-on-owner';
+const INVITATION_REASON = 'As the invitation create.';
+
+const retailProfileTests = [
+  apiContextTest(PROFILE_READ_ROW),
+  composed('diagnostics', PROFILE_READ_ROW),
+  composed('permission-context', 'ID-07'),
+];
+const retailChangeTests = [composed('actions', 'ACT-01', 'ACT-04', 'ACT-05')];
+const counterpartyReadTests = [counterpartyTest('ID-08', PROFILE_READ_ROW)];
+const counterpartyChangeTests = [counterpartyTest('ACT-01', 'ACT-04')];
+
+interface RouteAvailabilitySource {
+  /** The open owner issues the route waits on. */
+  readonly gates: readonly number[];
+  readonly positive: readonly StorefrontRouteTest[];
+  readonly waitingComponents?: StorefrontRouteAvailability['waitingComponents'];
+}
+
+/**
+ * The availability of every published route. An owner issue is listed while it is open; a route with none is available.
+ * Mounting does not follow this state (AD-11): all routes stay mounted and per-Tenant module activation, inactive by
+ * default, is the publication gate. Owner acceptance of the open issues is a separate gate.
+ */
+const routeAvailability = {
+  'context.read': { gates: [], positive: [apiContextTest('ID-09'), composed('identity', 'ID-02', 'ID-03')] },
+  'counterparty-access-change.grant': {
+    gates: counterpartyGates,
+    positive: [counterpartyTest('ACT-03', 'ACT-04')],
+  },
+  'counterparty-access-change.revoke': {
+    gates: counterpartyGates,
+    positive: [counterpartyTest('ACT-03', 'ACT-04')],
+  },
+  'counterparty-access.list': { gates: counterpartyGates, positive: counterpartyReadTests },
+  'counterparty-address-book.add': { gates: counterpartyProfileGates, positive: counterpartyChangeTests },
+  'counterparty-address-book.clear-default-billing': {
+    gates: counterpartyProfileGates,
+    positive: counterpartyChangeTests,
+  },
+  'counterparty-address-book.clear-default-delivery': {
+    gates: counterpartyProfileGates,
+    positive: counterpartyChangeTests,
+  },
+  'counterparty-address-book.remove': { gates: counterpartyProfileGates, positive: counterpartyChangeTests },
+  'counterparty-address-book.set-default-billing': {
+    gates: counterpartyProfileGates,
+    positive: counterpartyChangeTests,
+  },
+  'counterparty-address-book.set-default-delivery': {
+    gates: counterpartyProfileGates,
+    positive: counterpartyChangeTests,
+  },
+  'counterparty-address-book.update': { gates: counterpartyProfileGates, positive: counterpartyChangeTests },
+  'counterparty-change-resolution.access': { gates: counterpartyGates, positive: [counterpartyTest('ACT-05')] },
+  'counterparty-change-resolution.profile': {
+    gates: counterpartyProfileGates,
+    positive: [counterpartyTest('ACT-05')],
+  },
+  'counterparty-payment-terms.read': {
+    gates: counterpartyProfileGates,
+    positive: [composed('payment-terms', PROFILE_READ_ROW)],
+  },
+  'counterparty-profile.address-defaults.read': { gates: counterpartyProfileGates, positive: counterpartyReadTests },
+  'counterparty-profile.address.list': { gates: counterpartyProfileGates, positive: counterpartyReadTests },
+  'counterparty-profile.address.read': { gates: counterpartyProfileGates, positive: counterpartyReadTests },
+  'counterparty-profile.read': { gates: counterpartyProfileGates, positive: counterpartyReadTests },
+  'me.read': {
+    gates: [RETAIL_PORTAL_PROFILE_BINDING, COUNTERPARTY_PERMISSION_CATALOG],
+    positive: [
+      apiContextTest('ID-04', PROFILE_READ_ROW),
+      counterpartyTest('ID-08'),
+      composed('permission-context', 'ID-07'),
+    ],
+  },
+  'products.detail': {
+    gates: [],
+    positive: [
+      apiContextTest('ID-05', 'RD-01', 'RD-02'),
+      composed('availability', 'RD-05'),
+      composed('price', 'ID-06', 'RD-04'),
+    ],
+    waitingComponents: [
+      { component: 'availability', ownerIssues: [INVENTORY_AVAILABILITY_INTEGRATION] },
+      { component: 'price', ownerIssues: [PRICING_STOREFRONT_API_ADOPTION] },
+    ],
+  },
+  'products.list': {
+    gates: [],
+    positive: [apiContextTest('ID-05', 'RD-01', 'RD-02'), composed('identity', 'ID-02')],
+  },
+  'retail-address-book.add': { gates: retailProfileGates, positive: retailChangeTests },
+  'retail-address-book.clear-default-billing': { gates: retailProfileGates, positive: retailChangeTests },
+  'retail-address-book.clear-default-delivery': { gates: retailProfileGates, positive: retailChangeTests },
+  'retail-address-book.remove': { gates: retailProfileGates, positive: retailChangeTests },
+  'retail-address-book.set-default-billing': { gates: retailProfileGates, positive: retailChangeTests },
+  'retail-address-book.set-default-delivery': { gates: retailProfileGates, positive: retailChangeTests },
+  'retail-address-book.update': { gates: retailProfileGates, positive: retailChangeTests },
+  'retail-change-resolution.resolve': { gates: retailGates, positive: [composed('actions', 'ACT-05')] },
+  'retail-payment-terms.read': { gates: retailProfileGates, positive: [composed('payment-terms', PROFILE_READ_ROW)] },
+  'retail-product-price.read': {
+    gates: [...retailGates, PRICING_STOREFRONT_API_ADOPTION],
+    positive: [composed('price', 'ID-06', 'RD-04')],
+  },
+  'retail-profile.address-defaults.read': { gates: retailProfileGates, positive: retailProfileTests },
+  'retail-profile.address.list': { gates: retailProfileGates, positive: retailProfileTests },
+  'retail-profile.address.read': { gates: retailProfileGates, positive: retailProfileTests },
+  'retail-profile.read': { gates: retailProfileGates, positive: retailProfileTests },
+} as const satisfies Record<PublishedRouteKey, RouteAvailabilitySource>;
+
+const availabilityOf = (routeKey: PublishedRouteKey): StorefrontRouteAvailability => {
+  const { gates, positive, waitingComponents }: RouteAvailabilitySource = routeAvailability[routeKey];
+  return {
+    ownerIssues: [...gates].toSorted((left, right) => left - right),
+    state: gates.length === 0 ? 'available' : BLOCKED,
+    tests: { negative: refusalsOf(routeKey), positive },
+    waitingComponents: waitingComponents ?? [],
+  };
+};
+
+/** Operations the design names that have no route; they answer the generic 404 and write no Action. */
+const unpublishedOperations = [
+  {
+    operation: 'counterparty-invitation.create',
+    ownerIssues: [326, 1405],
+    reason: 'The Counterparty invitation owner contract is a draft; the only way to add a new person is not delivered.',
+    state: BLOCKED,
+  },
+  {
+    operation: 'counterparty-invitation.resend',
+    ownerIssues: [326, 1405],
+    reason: INVITATION_REASON,
+    state: BLOCKED,
+  },
+  {
+    operation: 'counterparty-invitation.revoke',
+    ownerIssues: [326, 1405],
+    reason: INVITATION_REASON,
+    state: BLOCKED,
+  },
+  {
+    operation: 'counterparty-invitation.claim',
+    ownerIssues: [326, 1405],
+    reason: INVITATION_REASON,
+    state: BLOCKED,
+  },
+  {
+    operation: 'retail-consent.list',
+    ownerIssues: [RETAIL_PORTAL_PERMISSION_CATALOG],
+    reason: 'The Privacy owner’s Consent Self-Service Action is not delivered; the copy built in this API was removed.',
+    state: BLOCKED,
+  },
+  {
+    operation: 'retail-consent.change',
+    ownerIssues: [RETAIL_PORTAL_PERMISSION_CATALOG],
+    reason: 'As the consent list; consent withdrawal and granting both wait for the owner’s Action.',
+    state: BLOCKED,
+  },
+  {
+    operation: 'product-content.read',
+    ownerIssues: [1460, 1462],
+    reason: 'No Content read contract is consumed; Product answers carry no content or media.',
+    state: 'deferred',
+  },
+  {
+    operation: 'signed-in-products.read',
+    ownerIssues: [],
+    reason: 'Product visibility for a signed-in or B2B customer is undecided; only the anonymous B2C read exists.',
+    state: 'deferred',
+  },
+  {
+    operation: 'b2b-product-price.read',
+    ownerIssues: [PRICING_STOREFRONT_API_ADOPTION],
+    reason: 'No B2B price is published; a customer with an assigned price group has no amount.',
+    state: 'deferred',
+  },
+  {
+    operation: 'guest-quotation.read',
+    ownerIssues: [],
+    reason: 'No Guest Quotation or standalone price route exists in this API version.',
+    state: 'deferred',
+  },
+] as const satisfies readonly StorefrontUnpublishedOperation[];
+
+/**
+ * The versioned record of every published route (#1414, AC-01): what it is for, who may call it, what it accepts
+ * and answers, which owner operations decide it and with which permission, its public refusals, and whether it is
+ * available or waits on an owner, with the composed tests that prove it. A route is published only together with its
+ * entry; any change to a published route changes it and, if incompatible, the path version. `path` is relative to
+ * `mountPrefix`, the prefix of the whole API, so the route is called at `${mountPrefix}${path}`.
+ */
+export const storefrontRouteInventory = {
+  mountPrefix: '/commerce-storefront-api-api',
+  routes: publishedRoutes.map((route) => ({ ...route, availability: availabilityOf(route.routeKey) })),
+  unpublished: unpublishedOperations,
+  version: publishedInventory.version,
+};
