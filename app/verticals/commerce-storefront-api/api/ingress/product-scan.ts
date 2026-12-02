@@ -1,14 +1,17 @@
 /**
  * Fills one Product list page from pages of Catalog candidates. Assortment names the disclosable candidates of a page,
  * and Catalog summarizes only those, as far as the page still needs them. The candidate pages have a fixed size, so the
- * answer depends on the disclosable Products and not on how many others lie between them, until the scan budget ends:
- * the page budget, or the time by which the scan has to finish.
+ * answer depends on the disclosable Products and not on how many others lie between them. A page is complete or there
+ * is none: a scan whose budget ends (the page budget, or the time by which it has to finish) before the page is full
+ * or the end of the candidates is proven fails whole, with no Product and no position, so no short page, count or
+ * bound of the candidates left out is ever disclosed.
  */
 import type { CustomerProductId } from '@app/catalog-customer-product-contracts/customer-product';
 import type { CustomerProductSummary } from '@app/catalog-customer-product-contracts/customer-product-page';
 import { Array as EffectArray, Clock, Effect, Schema } from 'effect';
 
 import { PRODUCT_SCAN_PAGE_BUDGET, PRODUCT_SUMMARY_BATCH_SIZE, PRODUCT_SUMMARY_STEP } from './channel-routes.ts';
+import { ProductScanIncomplete } from './product-scan-incomplete.ts';
 
 /** The summary calls of one request that run at a time. They are independent reads. */
 const SUMMARY_CONCURRENCY = 2;
@@ -45,7 +48,7 @@ interface ProductScanSource<Failure, Requirements> {
   >;
 }
 
-/** What a traversal found, the Market it was decided for and where it continues. */
+/** A complete page, the Market it was decided for and where it continues: after a listed Product, or nowhere. */
 interface ScannedProducts {
   readonly items: readonly CustomerProductSummary[];
   readonly marketId: string;
@@ -146,7 +149,7 @@ const scanFrom = <Failure, Requirements>(
     readonly marketId: string | undefined;
     readonly pagesLeft: number;
   },
-): Effect.Effect<ScannedProducts, Failure | ProductScanMarketChanged, Requirements> =>
+): Effect.Effect<ScannedProducts, Failure | ProductScanIncomplete | ProductScanMarketChanged, Requirements> =>
   Effect.all(
     [
       Clock.currentTimeMillis,
@@ -163,16 +166,21 @@ const scanFrom = <Failure, Requirements>(
         const listed = found.slice(0, scan.limit);
         return Effect.succeed({ items: listed, marketId, next: listed.at(-1)?.productId });
       }
-      // Catalog has no more candidates, or the budget is spent and the position is the last candidate examined.
-      return next === undefined || state.pagesLeft === 1 || now + (now - started) > scan.finishBy
-        ? Effect.succeed({ items: found, marketId, next })
+      // Catalog has no more candidates: the page holds every Product left, and no position follows.
+      if (next === undefined) {
+        return Effect.succeed({ items: found, marketId, next });
+      }
+      // The budget is spent with candidates left: nothing is answered that would bound how many were left out.
+      return state.pagesLeft === 1 || now + (now - started) > scan.finishBy
+        ? Effect.fail(new ProductScanIncomplete())
         : scanFrom(scan, { after: next, found, marketId, pagesLeft: state.pagesLeft - 1 });
     }),
   );
 
 /**
- * At most `limit` disclosable Products after `start`, and the position of a next page. A position is stated when a
- * further disclosable Product was found, or when the budget ended while Catalog still had candidates.
+ * At most `limit` disclosable Products after `start`, and the position of a next page. A position is stated only when
+ * a further disclosable Product was found. A page that is not full is the last one, which the end of Catalog's candidates
+ * proves; when the budget ends first, the scan fails with `ProductScanIncomplete`.
  */
 export const scanProducts = <Failure, Requirements>(scan: Scan<Failure, Requirements>, start?: ScanStart) =>
   scanFrom(scan, {

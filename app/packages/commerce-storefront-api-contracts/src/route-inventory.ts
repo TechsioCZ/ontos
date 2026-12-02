@@ -347,7 +347,7 @@ export const storefrontRouteInventory = {
       errorCodes: anonymousProductCodes,
       path: '/storefront/v1/products',
       purpose:
-        'The Products of one page that an anonymous visitor of the storefront may see. Never a complete or counted set. Only when the bounded candidate scan of a request ends first may a page be short or empty and still carry a cursor.',
+        'The Products of one page that an anonymous visitor of the storefront may see. Never a complete or counted set. A page is full or the last one; when the bounded candidate scan of a request ends before either is proven, the whole request is the declared retryable error PRODUCT_DATA_UNAVAILABLE, without Products or a cursor.',
       reads: [CATALOG_PRODUCT_PAGE, PRODUCT_LISTING],
       requestFields: ['cursor', 'limit', 'locale', 'marketId'],
       responseFields: ['channel', 'items', 'listing', 'nextCursor', 'visibilityContext'],

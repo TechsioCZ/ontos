@@ -150,8 +150,10 @@ Stated without reproduction detail; the repository is public.
   of a storefront share its allowance. One anonymous Product list request may cost up to 44 Catalog
   reads and 4 Assortment listings, each listing with Assortment's own owner reads. Size any front
   limiter from these figures.
-- The anonymous Product list can still disclose a bound on how many candidates were not listed, and
-  its response time varies with them
+- The anonymous Product list answers a complete page or a declared 503 `PRODUCT_DATA_UNAVAILABLE`
+  when its scan budget (200 candidates) ends first. Whether a request completes, and its response time,
+  still vary with the hidden candidates, so a storefront that shows few Products of a long Catalog cannot
+  be listed from there
   ([design](../../architecture/COMMERCE_STOREFRONT_API.md#anonymous-product-list-and-detail)).
 - Shell requires only a readable edge module for a token and its exchanges; the edge's own gate and
   the owner's Action enforce the write class
@@ -183,7 +185,7 @@ implementer's design.
 3. A selling company without an applicable visibility rule gets 503 on both Product routes, also for
    an empty Catalog, not an empty list. Accept as the public behaviour? **Answered 2 December 2026: accepted.**
 4. Confirm the anonymous list's page filling and its stated limitation, or ask for another mechanism
-   (ADR-0033, open domain decision 3). **Answered 2 December 2026: confirmed by the requester.**
+   (ADR-0033, open domain decision 3). **Answered 2 December 2026: confirmed by the requester, then changed the same day (AD-5): a page is complete or a declared error, never a short page with a cursor.**
 
 Wording and error contract:
 

@@ -1,8 +1,7 @@
 /**
- * The Product list cursor. Its position is the last listed Product or, when a request's scan budget ended first, the
- * last candidate Catalog examined, which may be a Product the visitor may not see. So it leaves the edge only sealed:
- * encrypted and authenticated with the deployment's key, bound to the exact request context, and expiring. The edge
- * keeps no state; any instance with the key opens it.
+ * The Product list cursor. Its position is the last listed Product, and a page that ends a scan budget first has none.
+ * It still leaves the edge only sealed: encrypted and authenticated with the deployment's key, bound to the exact
+ * request context, and expiring. The edge keeps no state; any instance with the key opens it.
  */
 import { CustomerProductIdSchema } from '@app/catalog-customer-product-contracts/customer-product';
 import { Clock, Config, Duration, Effect, Redacted, Schema } from 'effect';
