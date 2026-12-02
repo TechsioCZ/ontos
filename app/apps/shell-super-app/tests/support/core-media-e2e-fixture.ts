@@ -11,6 +11,7 @@ import {
   registerSystemWorkload,
 } from '@app/core-runtime';
 import type { DatabaseConnectionPair } from '@app/core-runtime';
+import type { MediaRestoreHold } from '../../../../packages/core-runtime/src/media/restore-hold.ts';
 import { AccessDecisionLive } from '@app/core-runtime/access/enforcement';
 import { TenantAccessBootstrapLive } from '@app/core-runtime/access/bootstrap';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
@@ -866,7 +867,7 @@ const requireEnvironment = (ctx: { readonly skip: (note?: string) => void }, nam
 export const withMediaE2eWorld = <Value, Failure>(
   ctx: { readonly skip: (note?: string) => void },
   platform: E2ePlatform,
-  run: (world: MediaE2eWorld) => Effect.Effect<Value, Failure>,
+  run: (world: MediaE2eWorld) => Effect.Effect<Value, Failure, MediaRestoreHold>,
   options: { readonly contracts?: readonly unknown[]; readonly requires?: readonly string[] } = {},
 ) =>
   Effect.scoped(
