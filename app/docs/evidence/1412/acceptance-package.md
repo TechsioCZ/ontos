@@ -1,7 +1,7 @@
 # D24 acceptance package — #1412 / #1427 (2 December 2026)
 
-**State: of the 30 matrix rows, 18 are PASS, 1 is FAIL (RD-02) and 11 are BLOCKED (ID-06, RD-03, RD-04, RD-05,
-RD-07, RD-10, ACT-06, SEC-01 to SEC-04); D24 is not accepted.** Statuses are the #1427 model's: PASS, FAIL, BLOCKED,
+**State: of the 30 matrix rows, 17 are PASS, 1 is FAIL (RD-02) and 12 are BLOCKED (ID-06, RD-03, RD-04, RD-05,
+RD-07, RD-10, ACT-02, ACT-06, SEC-01 to SEC-04); D24 is not accepted.** Statuses are the #1427 model's: PASS, FAIL, BLOCKED,
 not run. Preparing a contract for an owner does not change a row's status. 1 of 15 sub-issues is fully met
 (#1415, a decision); 14 are partial. Nothing is on `main`; the branch `feat/d24-commerce-storefront-api` is local, not
 pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](rollups.md), [handoff](handoff.md).

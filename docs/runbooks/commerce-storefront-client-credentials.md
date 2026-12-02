@@ -384,14 +384,13 @@ A release with these routes needs the route limit keys `retail-change-resolution
 `ONTOS_STOREFRONT_ROUTE_LIMITS`, **before or with** the release: a missing key stops every route.
 Each needs `maxOwnerAttempts` of at least 2 and, with a change body, a `maxBodyBytes` that covers it.
 
-The owners answer them from two governed Reads, each opened by one capability of a portal role:
+Customer Context answers them from one governed Read, opened by one capability of a portal role:
 
 | Capability                                                 | Portal roles that hold it                                                                                 |
 | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `commerce.customer-context.customer-change-commit.read`    | `commerce.customer-context.retail-customer`, `commerce.customer-context.counterparty-customer`            |
-| `privacy.core.own-change-commit.read`                      | `privacy.core.consent-subject`                                                                            |
 
-The published release must carry both. A Tenant that already has one of these portal roles keeps it
+The published release must carry it. A Tenant that already has one of these portal roles keeps it
 as it is, so adopt the new capability into that role, as above; until then these routes answer
 `PROFILE_ACCESS_DENIED` to that Tenant's customers. No new delegation grant, workload binding or
 module credential is needed.
@@ -519,11 +518,13 @@ Add `--data legal_entity_id=<uuid>` when the binding lists several companies. A 
 
 1. `POST /shell-super-app-api/auth/identity/api-keys/managed/rotate` with the `principalId`, the
    `oldAuthBindingId` and a reason. Hand the new secret to the storefront backend.
-2. Rotation is **not complete** while the response or a status read
-   (`POST /shell-super-app-api/auth/identity/api-keys/managed/list`) shows `cleanupPending: true`
-   or the old binding is not `revoked`. Until then the old secret may still obtain tokens. Repeat
-   the revocation of the old binding
-   (`POST /shell-super-app-api/auth/identity/api-keys/managed/status`) and read the status again.
+2. The old secret is refused from the moment the call returns: the replacement is bound and the old
+   binding revoked in one Core transaction, and a failed call leaves the old binding as it was.
+   `cleanupPending: true` means only that the old provider key is still enabled. Rotation is
+   complete once a status read
+   (`POST /shell-super-app-api/auth/identity/api-keys/managed/list`) shows no pending cleanup;
+   repeat the status change of the old binding
+   (`POST /shell-super-app-api/auth/identity/api-keys/managed/status`) until it does.
 3. Confirm with the verify call that the old secret now answers `401 invalid_client` and the new one
    issues a token.
 
@@ -553,16 +554,17 @@ For a leaked secret, revoke the key first, then rotate.
 
 ## Delegating a signed-in customer between owners
 
-Off by default ([ADR-0034](../adr/0034-delegation-for-signed-in-shop-customers.md)). The ADR records
-that no independent security review of the rule has happened; settle that with the security owner
-before configuring it. Each Tenant then needs all of the following; each missing part fails closed.
+Off by default ([ADR-0034](../adr/0034-delegation-for-signed-in-shop-customers.md)). Its one published
+use is the signed-in customer's display price, and it needs the security review named in the ADR before it
+is switched on. Each Tenant then needs all of the following; each missing part fails closed.
 
 1. **A revalidation Principal:** a new service Principal with one managed API key. It exists only for
    this: give it no workload binding, role or other grant, and never enrol its key as a module
    credential. Nobody needs to keep the key secret value. Disabling the key stops the Tenant's
    delegations.
 2. **Shell,** in `ONTOS_COMMERCE_EXTERNAL_IDENTITY_DEPLOYMENT.grants`, one entry for each destination
-   (`commerce-customer-context`, `party-registry`):
+   (`commerce-customer-context`, `catalog`, `commerce-market-catalog`), each with
+   `"sourceAudience": "pricing"` added to this shape:
 
    ```json
    {
@@ -578,60 +580,22 @@ before configuring it. Each Tenant then needs all of the following; each missing
 
 3. **Customer Context,** one entry of `COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS.grants` for the
    same Principal, so the realm answers it.
-4. The storefront keeps its `gateway-context` grant with `targetAudience: "privacy"`.
+4. The storefront's own `gateway-context` entry with `"targetAudience": "pricing"`.
 
 Removing a `delegation-revalidate` grant (a deployment change) turns the delegation off.
-
-### Own Consent: Privacy to Customer Context and Party Registry
-
-Needed for a customer to view and withdraw their own Consent. Beside steps 1 to 4:
-
-- the storefront's own `gateway-context` entry with `"targetAudience": "privacy"` (step 4);
-- both `delegation-revalidate` entries of step 2, `commerce-customer-context` and `party-registry`;
-- the route limit keys `retail-consents.list` and `retail-consent.withdraw` in
-  `ONTOS_STOREFRONT_ROUTE_LIMITS`, **before or with** the release. The withdrawal needs a longer
-  deadline than a route with one owner call; the local value is 30000;
-- Privacy's module credential (`ONTOS_GATEWAY_MODULE_API_KEY`) and Shell gateway URL, which it already
-  uses for Party reads, and its entry in `ONTOS_GATEWAY_MODULE_BINDINGS`, updated every release;
-- `privacy.core`, `commerce.customer-context` and `party.registry` active for the Tenant;
-- a Retail customer role that holds `commerce.customer-context.retail-consent-binding.read`. A Tenant
-  that already has that role adopts the capability, as above;
-- a published release that carries `privacy.core.own-consent.read` and
-  `privacy.core.own-consent.withdraw`. A customer bound before it existed has no Consent Subject role
-  and needs the backfill.
-
-**Backfill the Consent Subject role** once for each company with bindings activated before this
-release, and again after Privacy is first released. A person holding
-`commerce.customer-context.consent-portal-roles.assign` in the company (an administrator adopts the new
-capability into their role first) calls
-`POST /commerce-customer-context-api/commerce-customer-context/actions/assign-consent-portal-roles`
-with a new `Idempotency-Key` for each page:
-
-```json
-{ "limit": 100 }
-```
-
-While the answer carries `nextAfterBindingId`, send it as `afterBindingId` of the next call.
-`assigned` counts new assignments; running a page again assigns nothing. `CONSENT_ROLE_UNRELEASED`
-means no release carries Privacy's capabilities and nothing was written; `PERSISTENCE_UNAVAILABLE` is
-retryable.
 
 ### Display price: Pricing to Customer Context, Catalog and Market Catalog
 
 Off until an operator switches it on by name
 ([ADR-0035](../adr/0035-display-price-before-a-cart.md)), **after** a security review of the relay. A
 `delegation-revalidate` entry without `sourceAudience`, including one already granted for
-`commerce-customer-context`, never admits Pricing. Beside steps 1 and 3 of
-[the list above](#delegating-a-signed-in-customer-between-owners):
+`commerce-customer-context`, never admits Pricing. Beside the list above:
 
-- **Shell,** three further `delegation-revalidate` entries, one for each destination
-  (`commerce-customer-context`, `catalog`, `commerce-market-catalog`), each with
-  `"sourceAudience": "pricing"` added to the shape of step 2;
-- the storefront's own `gateway-context` entry with `"targetAudience": "pricing"`;
 - Pricing's module credential (`ONTOS_GATEWAY_MODULE_API_KEY`), Shell gateway URL and its entry in
   `ONTOS_GATEWAY_MODULE_BINDINGS`, updated every release;
-- a published release that carries `commerce.pricing.decision.read`. A customer bound before it did
-  has no Pricing customer role: the backfill above assigns it to active Retail bindings.
+- a published release that carries `commerce.pricing.decision.read`. A customer whose Retail binding
+  was activated before it did has no Pricing customer role and gets no signed-in price until the
+  binding is activated again; no operator backfill exists.
 
 Removing an entry with `"sourceAudience": "pricing"` switches that relay off again and leaves the
 other entries as they are. An older Shell does not know `sourceAudience` and does not start with it.

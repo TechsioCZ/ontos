@@ -4,9 +4,16 @@ status: accepted
 
 # ADR-0034: Shell may delegate a signed-in shop customer once, over reviewed owner pairs
 
-Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412): the user chose to build
-customer consent viewing and withdrawal on this rule, and later approved the same rule for the Retail
-payment-term preference. On 2 December 2026, at the requester's instruction, the rule was reviewed against its code (`gateway-delegation-external-session.ts`) and by an independent agent review of the whole branch; it matches: the pairs are fixed in code and checked against the installed catalog, only a single-hop customer assertion is relayed, the opt-in is per Tenant and destination, and every missing fact is refused. No person has reviewed it. Refines [ADR-0033](0033-commerce-storefront-api-edge.md) and
+Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412), and reduced on 2 December
+2026, at the Product Owner's instruction, to the one use a published route has: the signed-in customer's
+own display price ([ADR-0035](0035-display-price-before-a-cart.md)). The pairs built for the customer's own
+Consent and for the Retail payment-term preference left with the routes that needed them; that code is kept
+on the local branch `d24/customer-delegation`. The rule was reviewed on 2 December 2026 against its code
+(`gateway-delegation-external-session.ts`) and by an independent agent review of the whole branch; it matches:
+the pairs are fixed in code and checked against the installed catalog, only a single-hop customer assertion is
+relayed, the opt-in is per Tenant and destination, and every missing fact is refused. **No person has reviewed
+it: a Product Owner security review of the Pricing relay is required before it is released**, and the residual
+risks below are open until then. Refines [ADR-0033](0033-commerce-storefront-api-edge.md) and
 [ADR-0014](0014-authenticated-principal-session.md); it replaces neither. Mechanics:
 [Commerce Storefront API](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#delegating-a-signed-in-customer).
 
@@ -27,10 +34,9 @@ storefront's client with Core and Shell's own configuration.**
 - **Dormant.** Nothing is relayed until the operator adds a `delegation-revalidate` grant for one
   Tenant and one destination. Pricing's relay needs a grant that also names it as the source
   ([ADR-0035](0035-display-price-before-a-cart.md)).
-- **Reviewed pairs in code:** `privacy` to `commerce-customer-context`, `privacy` to
-  `party-registry`, `commerce-customer-context` to `payment-term-catalog`, and, for a display price
-  ([ADR-0035](0035-display-price-before-a-cart.md)), `pricing` to `commerce-customer-context`, `catalog`
-  and `commerce-market-catalog`. Configuration cannot add a pair.
+- **Reviewed pairs in code:** for a display price ([ADR-0035](0035-display-price-before-a-cart.md)),
+  `pricing` to `commerce-customer-context`, `catalog` and `commerce-market-catalog`. Configuration cannot
+  add a pair.
 - **Single hop.** Only the customer's own `Assertion` is relayed, with its company and trusted
   Storefront. A delegated assertion, a tenant-only scope, asynchronous work (`Originator`) and
   registered workload evidence are refused.
@@ -49,36 +55,15 @@ storefront's client with Core and Shell's own configuration.**
 ## Consequences and residual risk
 
 - A customer's authority can now travel between modules without the session credential.
-- **Customer Context to Payment Term Catalog** exists so that choosing a preferred payment term can
-  check the term with its owner. Only the Current catalog read admits a Customer Context call; every
-  other operation of the catalog declares no `accessActor` and therefore refuses any delegated call.
-  That read admits `identity`: it asks no Permission of the customer and answers the Tenant's Payment
-  Term definitions, which hold no customer fact. Besides the references asked about it can answer up
-  to 200 Current definitions of the Tenant, including their administrative provenance, to the calling
-  module; Customer Context reads only the answers about its references and passes none of the rest to
-  a customer. The Storefront API edge asks the same read as the storefront workload, not through this
-  rule.
-- The rule is per module: with the grant, any Customer Context operation that a customer is already
-  permitted to run and that asks the catalog can do so, for example the Payment Terms resolution, not
-  only the preference change the edge publishes. Each still checks the customer's own Permission, and
-  reaches the one catalog read above. Clearing a preference asks nothing and needs no grant.
 - Shell signs an assertion for the revalidation Principal without that Principal presenting its key.
   Shell already signs every assertion; what is new is a code path that does so for a request
   authenticated as another party. The path is reachable only from delegation, asks one question and
   sends the assertion only to the authentication owner.
 - Delegation is addressed to a module, not an operation. The calling module can ask every operation of
   the destination that admits it, and an operation admitting `identity` asks none of the customer's own
-  Permission. The reviewed list is pinned by a test in each destination module, and each `identity`
-  entry reachable by `privacy` decides for itself whom it answers:
-  - Customer Context `source-profile-subject` takes no requester, so it refuses every one but staff
-    authentication and system jobs. A relayed customer is refused before anything is read.
-  - Party Registry `person-party-evidence` answers only a storefront-signed-in person of an external
-    namespace, and only whether the one Party named is a current person. It carries no name, contact
-    data or fact value and never names a merge survivor. Party Registry cannot tell which Party is the
-    customer's own: that is Privacy's duty, so a compromised Privacy module could ask it about another
-    Party whose random identifier it already holds.
-- The same compromise could run, for a customer it is serving, that customer's own `retail-consent-binding`
-  Read in Customer Context, which now also answers the Party of the customer's own profile.
+  Permission. The reviewed list is pinned by a test in each destination module that admits Pricing. Customer Context has
+  one `identity` entry that has not been accepted for a customer subject, so **no grant may be
+  configured until Customer Context settles it**.
 - A delegated assertion is not revoked by a later sign-out. It is single use, addressed to one owner
   and ends with the source assertion's window (at most 300 seconds); receivers trust Shell and do not
   ask the session owner again.
@@ -95,7 +80,7 @@ storefront's client with Core and Shell's own configuration.**
   edge, but does not by itself stop a relay within an already issued assertion's window.
 - Each relay costs one authentication owner call.
 
-- **Pricing's three pairs** add what a relayed customer can reach in Customer Context, Catalog and
+- **Pricing's three pairs** are what a relayed customer can reach in Customer Context, Catalog and
   Market Catalog; [ADR-0035](0035-display-price-before-a-cart.md#consequences-and-residual-risk) states it.
 
 ## Considered options

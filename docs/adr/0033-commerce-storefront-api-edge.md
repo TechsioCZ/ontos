@@ -6,7 +6,9 @@ status: accepted
 
 Accepted for [D24 / #1412](https://github.com/TechsioCZ/ontos/issues/1412) and
 [roadmap #253, step 24](https://github.com/TechsioCZ/ontos/issues/253#issuecomment-5661414584):
-the user directed implementation of this design. Acceptance does not settle the
+the user directed implementation of this design. The issuer below, a token endpoint in Shell over
+managed API keys, was approved by the user as Product Owner on 2 December 2026 (source: chat
+instruction in the implementing session). Acceptance does not settle the
 [open domain decisions](#open-domain-decisions).
 Refines [ADR-0017](0017-commerce-application-boundaries.md) and supersedes only its Medusa Store
 Compatibility Facade. Mechanics:
@@ -32,7 +34,9 @@ of deployment or generator for an external channel.
   ([#1415](https://github.com/TechsioCZ/ontos/issues/1415)), so the facade ADR-0017 permitted is
   superseded: neither this edge nor another OntOS surface offers it. Owner and edge contracts are
   consumed from `packages/*-contracts`; the edge adds no module-to-module dependency.
-- **Shell issues the storefront token.** OAuth 2.0 Client Credentials is a protocol face on the
+- **Shell issues the storefront token.** Approved by the user as Product Owner on 2 December 2026, as
+  the issuer, its audience and its credential lifecycle (rotation and revocation end the old secret in
+  the Core transaction that installs the new one). OAuth 2.0 Client Credentials is a protocol face on the
   existing managed API key and service Principal lifecycle. The access token is an audience-bound
   gateway assertion marked as token-endpoint issued, so no second signing key, credential store or
   revocation list exists. Currentness is re-established on every exchange, never from the token
@@ -41,6 +45,10 @@ of deployment or generator for an external channel.
   Selling Legal Entities, is issuer-owned deployment enrollment. Only Shell asserts the trusted
   Storefront. Storefront Registry stays the owner of application lifecycle and allowed Channels.
   A storefront client credential never regains direct use when that enrollment is removed.
+  Interim: Storefront Registry holds no record of the client Principal or its Selling Legal Entities, so this
+  enrollment stays Shell configuration (`ONTOS_STOREFRONT_CLIENT_BINDINGS`) until a Registry owner record, its
+  Action and its Read exist; that is a design decision, not yet taken. The same limit applies to the client's
+  `core.identity-provider` workload, which Shell needs to admit a signed-in customer.
 - **Two access paths, never merged.** Public operations reach owners as the storefront workload
   acting through the edge. Protected operations reach owners as the customer Principal, under that
   customer's own grants. An application identity never stands in for a customer.
@@ -67,10 +75,11 @@ decides.
 
 1. **Customer-specific visibility.** A public route refuses a presented customer session; whether and
    how a signed-in customer browses is not decided.
-2. **Customer consent across modules.** A portal role holds only its own module's
-   capabilities, while the binding is Customer Context's and the Action is Privacy's. Delegating the
-   customer from Privacy is decided by [ADR-0034](0034-delegation-for-signed-in-shop-customers.md);
-   the owner operations, the customer's Privacy role and the routes do not exist yet.
+2. **Customer consent across modules.** The routes to view and change a customer's own Consent are
+   not published. They wait for the owner's Consent Self-Service Action
+   ([#332](https://github.com/TechsioCZ/ontos/issues/332)), which Privacy owns; this edge neither
+   implements nor copies it. The earlier Action built in this branch is kept on the local branch
+   `d24/privacy-own-consent`.
 3. **Anonymous list page filling (implemented, pending confirmation).** The implementer's design, not
    a product owner decision: a page lists up to `limit` visible Products and continues when a further
    one was found; the owner's cursor leaves the edge only sealed; one request scans a bounded number
