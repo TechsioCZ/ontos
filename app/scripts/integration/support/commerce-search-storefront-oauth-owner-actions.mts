@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { DECISION_REASON_CODES } from '@app/core-runtime/access/decision/contract';
-import { GatewayContextResponseSchema } from '@app/shared-contracts';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { Config, Effect, Redacted, Schema } from 'effect';
 import { expect } from 'effect-rstest';
@@ -96,37 +96,26 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
       ),
       tenantId,
     });
+    const setupKey = yield* shell.issueFixtureSetupActorKey();
+    yield* ingress.realm.admin`insert into core.principal_auth_bindings
+      (tenant_id, principal_id, authentication_namespace_id, provider, subject_type, provider_subject_id, status)
+      values (${tenantId}, ${staff.principalId}, ${STAFF_AUTHENTICATION_NAMESPACE_ID}, 'better_auth',
+        'api_key', ${setupKey.providerKeyId}, 'active')`;
+    yield* setupKey.acknowledgeBinding;
     const session = yield* shell.fixtureHumanSession();
     const invoke = <A, I, RD, RE>(input: {
-      readonly audience: string;
-      readonly legalEntity?: true;
+      readonly gateway: Parameters<typeof shell.issueFixtureSetupGateway>[0];
       readonly path: string;
       readonly payload: Schema.Json;
       readonly result: Schema.Codec<A, I, RD, RE>;
     }) =>
       Effect.gen(function* invokeActualOwner() {
-        const origin = ownerOrigins.get(input.audience);
+        const origin = ownerOrigins.get(input.gateway.audience);
         if (origin === undefined) {
           return yield* Effect.die(new Error('Missing governed Action owner'));
         }
-        const gatewayScope = { audience: input.audience, compositionRevision };
-        const gatewayBody = input.legalEntity === true ? { ...gatewayScope, legalEntityId } : gatewayScope;
-        const gatewayJson = yield* encodeJson(gatewayBody);
         const payloadJson = yield* encodeJson(input.payload);
-        const gateway = yield* Effect.tryPromise(
-          async () =>
-            await fetch(`${shell.baseUrl}/shell-super-app-api/auth/gateway-context`, {
-              body: gatewayJson,
-              headers: {
-                'content-type': 'application/json',
-                cookie: Redacted.value(session.cookie),
-                origin: session.origin,
-              },
-              method: 'POST',
-            }),
-        );
-        expect(gateway.status, `${input.path} gateway status`).toBe(200);
-        const authority = yield* decodeResponse(gateway, GatewayContextResponseSchema);
+        const authority = yield* shell.issueFixtureSetupGateway(input.gateway);
         const response = yield* Effect.tryPromise(
           async () =>
             await fetch(`${origin}${input.path}`, {
@@ -147,7 +136,7 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
         return yield* decodeResponse(response, input.result);
       });
     const catalog = <A, I, RD, RE>(action: string, payload: Schema.Json, result: Schema.Codec<A, I, RD, RE>) =>
-      invoke({ audience: 'catalog', path: `/catalog-api/catalog/actions/${action}`, payload, result });
+      invoke({ gateway: { audience: 'catalog' }, path: `/catalog-api/catalog/actions/${action}`, payload, result });
     yield* catalog(
       'create-product-category',
       { name: 'Search acceptance category', reason },
@@ -221,8 +210,7 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
     };
     const market = <A, I, RD, RE>(action: string, payload: Schema.Json, result: Schema.Codec<A, I, RD, RE>) =>
       invoke({
-        audience: 'commerce-market-catalog',
-        legalEntity: true,
+        gateway: { audience: 'commerce-market-catalog', legalEntityId },
         path: `/commerce-market-catalog-api/commerce-market-catalog/actions/${action}`,
         payload,
         result,
@@ -263,7 +251,7 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
     const bindVisibility = (effect: 'ALLOW' | 'DENY', productRef: typeof permitted) =>
       Effect.gen(function* configureVisibility() {
         const rule = yield* invoke({
-          audience: 'assortment',
+          gateway: { audience: 'assortment' },
           path: '/assortment-api/assortment/actions/create-rule',
           payload: {
             effect,
@@ -276,8 +264,7 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
           result: CreateRuleResultSchema,
         });
         yield* invoke({
-          audience: 'assortment',
-          legalEntity: true,
+          gateway: { audience: 'assortment', legalEntityId },
           path: '/assortment-api/assortment/actions/create-applicability-binding',
           payload: {
             audience: { kind: 'SHARED' },
@@ -309,7 +296,7 @@ export const prepareGovernedDiscovery = Effect.fn('CommerceSearchStorefrontOAuth
       (binding_id, incarnation, tenant_id, principal_id, workload_key, status)
       values (${randomUUID()}, ${randomUUID()}, ${tenantId}, ${systemPrincipalId}, ${workload}, 'active')`;
     const rebuild = yield* invoke({
-      audience: 'commerce-search',
+      gateway: { audience: 'commerce-search' },
       path: '/commerce-search-api/actions/rebuild-product-title-projection',
       payload: { languageTag },
       result: RebuildProductTitleProjectionResultSchema,

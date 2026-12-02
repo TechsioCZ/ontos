@@ -199,13 +199,21 @@ export const ShellNativeSessionGatewayResponseSchema = Schema.TaggedStruct(sessi
   gateway: GatewayContextResponseSchema,
 });
 export const ShellNativeTenantSetupGatewayRequestSchema = Schema.Struct({
-  audience: Schema.Literals(['catalog', 'inventory', 'pricing']),
+  audience: Schema.Literals(['assortment', 'catalog', 'commerce-search', 'inventory', 'pricing']),
   legalEntityId: Schema.optionalKey(Schema.Never),
 });
 export const ShellNativeSetupGatewayRequestSchema = Schema.Union([
   ShellNativeTenantSetupGatewayRequestSchema,
   Schema.Struct({
-    audience: Schema.Literals([marketAppId, 'catalog', 'pricing', 'privacy', 'party-registry', customerContextAppId]),
+    audience: Schema.Literals([
+      marketAppId,
+      'assortment',
+      'catalog',
+      'pricing',
+      'privacy',
+      'party-registry',
+      customerContextAppId,
+    ]),
     legalEntityId: SwitchLegalEntityPayloadSchema.fields.legalEntityId,
   }),
 ]);
