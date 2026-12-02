@@ -71,6 +71,7 @@ const PRICING_UNIT = 'pricing';
 const MARKET_CATALOG_UNIT = 'commerce-market-catalog';
 const CATALOG_UNIT = 'catalog';
 const COMMUNICATIONS_UNIT = 'communications';
+const CONTENT_UNIT = 'content';
 const PAYMENT_UNIT = 'payment';
 const PARTY_REGISTRY_UNIT = 'party-registry';
 const PRIVACY_UNIT = 'privacy';
@@ -133,6 +134,17 @@ export const OWNER_RUNTIME_CONFIGURATIONS: readonly OwnerRuntimeConfiguration[] 
     moduleCredentialVariable: moduleCredentialVariable(COMMUNICATIONS_UNIT),
     operatorValues: [],
     unitId: COMMUNICATIONS_UNIT,
+  },
+  {
+    // Content's media read relays its requester to Core Media's current-asset read, which the Shell serves, and its
+    // Storefront contexts and targets to Storefront Registry's current-application read, at the address the Shell's
+    // delegation names. Both need only the module credential and the Shell base.
+    apiDependencies: [shellGateway],
+    credentialVariables: [],
+    moduleCredentialHolders: SERVICE_AND_WORKER,
+    moduleCredentialVariable: moduleCredentialVariable(CONTENT_UNIT),
+    operatorValues: [],
+    unitId: CONTENT_UNIT,
   },
   {
     apiDependencies: [

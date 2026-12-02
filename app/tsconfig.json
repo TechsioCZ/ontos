@@ -95,6 +95,9 @@
       "path": "packages/communications-contracts"
     },
     {
+      "path": "packages/content-contracts"
+    },
+    {
       "path": "packages/privacy-contracts"
     },
     {
@@ -111,6 +114,9 @@
     },
     {
       "path": "verticals/communications"
+    },
+    {
+      "path": "verticals/content"
     }
   ]
 }

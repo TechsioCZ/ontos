@@ -132,9 +132,9 @@ export const handleCurrentStorefrontApplication = Effect.fn('CurrentStorefrontAp
 export const currentStorefrontApplicationRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-market-catalog', 'commerce-customer-context'],
+      callers: ['commerce-market-catalog', 'commerce-customer-context', 'content'],
       reason:
-        "Market and customer modules check the Current storefront application for a verified requester's channel.",
+        "Market, customer and Content modules check the Current storefront application for a verified requester's channel.",
       subject: 'identity',
     },
     // Routine: a bounded application/channel snapshot without audit actor or administrative reason.

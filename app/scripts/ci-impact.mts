@@ -104,6 +104,7 @@ export interface WorkspaceGlob {
   readonly glob: string;
 }
 
+const SHELL_DIRECTORY = 'apps/shell-super-app';
 const WORKSPACE_ENTRY = /^\s*-\s+(?<pattern>\S+)(?:\s+#.*|\s*)$/u;
 const EXPANDABLE_GLOB = /^[A-Za-z0-9@_*?-][A-Za-z0-9@._*?-]*(?:\/[A-Za-z0-9@_*?-][A-Za-z0-9@._*?-]*)*$/u;
 
@@ -315,7 +316,7 @@ export const taskDirectory = (task: string) =>
 /** Every task form run-integration-suites.sh executes; anything else widens the plan instead of vanishing. */
 export const knownTask = (task: string) =>
   /^root:\d+\/\d+$/u.test(task) ||
-  /^whole:(?:organization|organization-identity|customer-readback|customer-roundtrip|pricing-routes|privacy|privacy-recovery|pricing|migrations|party-worker|core-media|preproposal-basis|preproposal-approval)$/u.test(
+  /^whole:(?:organization|organization-identity|customer-readback|customer-roundtrip|pricing-routes|privacy|privacy-recovery|pricing|migrations|party-worker|core-media|content-acceptance|preproposal-basis|preproposal-approval)$/u.test(
     task,
   ) ||
   taskDirectory(task) !== undefined;
@@ -377,7 +378,7 @@ export const planCiChecks = (input: {
       return [entry];
     }
     if (entry.suite === 'browser') {
-      return affectedDirectories.has('apps/shell-super-app') ? [entry] : [];
+      return affectedDirectories.has(SHELL_DIRECTORY) ? [entry] : [];
     }
     const proofAffected = entry['proof-packages']?.some((name) => affectedNames.has(name)) === true;
     const tasks = (entry.tasks ?? []).filter((task) => {
@@ -396,9 +397,26 @@ export const planCiChecks = (input: {
         return affectedDirectories.has('verticals/party-registry');
       }
       if (task === 'whole:core-media') {
-        return ['apps/shell-super-app', 'packages/core-runtime', 'verticals/catalog'].some((directory) =>
+        return [SHELL_DIRECTORY, 'packages/core-runtime', 'verticals/catalog'].some((directory) =>
           affectedDirectories.has(directory),
         );
+      }
+      if (task === 'whole:content-acceptance') {
+        return [
+          SHELL_DIRECTORY,
+          'packages/content-contracts',
+          'packages/core-runtime',
+          'packages/storefront-registry-contracts',
+          'verticals/content',
+          'verticals/privacy',
+          // The suite runs Content's call to its built server.
+          'verticals/storefront-registry',
+          // Their published deployment documents are part of the composition the suite seals.
+          'verticals/commerce-customer-context',
+          'verticals/communications',
+          'verticals/party-registry',
+          'verticals/symmy-integration',
+        ].some((directory) => affectedDirectories.has(directory));
       }
       if (task.startsWith('whole:')) {
         return true;

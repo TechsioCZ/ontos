@@ -4,9 +4,16 @@ import {
   CurrentStorefrontApplicationRequestSchema,
   CurrentStorefrontApplicationResponseSchema,
 } from '@app/storefront-registry-contracts';
+import {
+  CurrentStorefrontApplicationApi,
+  currentStorefrontApplicationOperation,
+} from '@app/storefront-registry-contracts/current-storefront-application';
 import { describe, expect, it } from 'effect-rstest';
 import { Effect, Option, Schema } from 'effect';
-import { handleCurrentStorefrontApplication } from '../../src/api/current-storefront-application.read.ts';
+import {
+  currentStorefrontApplicationRead,
+  handleCurrentStorefrontApplication,
+} from '../../src/api/current-storefront-application.read.ts';
 import { currentStorefrontApplicationPersistence } from '../../src/persistence/current-storefront-application-persistence.ts';
 import type {
   CurrentStorefrontApplicationPersistence,
@@ -143,4 +150,32 @@ describe('Current Storefront Application governed owner read', () => {
       expect(failure.cause).toBe(driverError);
     }),
   );
+
+  it('is relayed by the Market, customer and Content modules only, and admits no workload as their subject', () => {
+    const { accessActor, accessWorkload } = currentStorefrontApplicationRead.descriptor;
+    expect({
+      callers: accessActor?.callers,
+      relaysWorkloads: accessActor?.subjectWorkloads !== undefined,
+      subject: accessActor?.subject,
+      workloads: accessWorkload?.workloads,
+    }).toEqual({
+      // Content confirms a Storefront context or target for the person using it.
+      callers: ['commerce-market-catalog', 'commerce-customer-context', 'content'],
+      relaysWorkloads: false,
+      subject: 'identity',
+      workloads: ['commerce.assortment.symmy-fixture-currentness'],
+    });
+  });
+
+  it('publishes the operation reference of exactly this read for another module to call', () => {
+    const { entrypoint, schemaVersion } = currentStorefrontApplicationRead.descriptor;
+    const { path } = CurrentStorefrontApplicationApi.groups.currentStorefrontApplication.endpoints.execute;
+    expect(currentStorefrontApplicationOperation).toMatchObject({
+      kind: 'read',
+      provider: { entrypointKey: entrypoint.entrypointKey, moduleId: entrypoint.moduleKey, schemaVersion },
+      route: { path },
+    });
+    expect(currentStorefrontApplicationOperation.request).toBe(CurrentStorefrontApplicationRequestSchema);
+    expect(currentStorefrontApplicationOperation.response).toBe(CurrentStorefrontApplicationResponseSchema);
+  });
 });

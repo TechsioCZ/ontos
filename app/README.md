@@ -22,6 +22,10 @@ Read this guide, then only the rows that govern the task.
 | Entities versus value objects                         | [Value Objects](docs/architecture/VALUE_OBJECTS.md)                                                                 |
 | Deployment and release work                           | [Deployment Playbook](docs/architecture/DEPLOYMENT.md)                                                              |
 | Core Media files, byte transfer and Current V1        | [Core Media](docs/architecture/CORE_MEDIA.md)                                                                       |
+| Content texts, publication, selection and signals     | [Content](docs/architecture/CONTENT.md)                                                                             |
+| Content readiness of other owners, per operation      | [Content readiness matrix](docs/architecture/CONTENT_READINESS.md)                                                  |
+| Content gaps, owners, decisions and approvals         | [Content gap register](docs/architecture/CONTENT_GAPS.md)                                                           |
+| Content consumers D24 to D28                          | [Content handoff](docs/architecture/CONTENT_HANDOFF.md)                                                             |
 | Frontend work, including Figma                        | [Frontend Architecture](docs/frontend/FRONTEND.md)                                                                  |
 | ARES provider lookup and Party application            | [ARES reference](docs/integrations/ares.md) and [Party Registry](docs/architecture/PARTY_REGISTRY.md)               |
 
