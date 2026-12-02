@@ -639,6 +639,7 @@ export type {
 export {
   CoreSearchProjectionStoreLive,
   CoreSearchQueryRuntimeLive,
+  makeCoreSearchProjectionStoreLive,
   makePostgresCoreSearchProjectionStore,
 } from './search/persistence.ts';
 export {

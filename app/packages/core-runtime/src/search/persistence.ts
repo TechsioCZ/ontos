@@ -1840,13 +1840,17 @@ export const makePostgresCoreSearchProjectionStore = (
   });
 };
 
-export const CoreSearchProjectionStoreLive = Layer.effect(
-  CoreSearchProjectionStore,
-  Effect.gen(function* makeCoreSearchProjectionStoreLive() {
-    const database = yield* CoreDatabase;
-    return makePostgresCoreSearchProjectionStore(database);
-  }),
-);
+/** Bind deployment-owned projection registrations without exposing the Core database service. */
+export const makeCoreSearchProjectionStoreLive = (registrations: readonly CoreSearchProjectionRegistration[]) =>
+  Layer.effect(
+    CoreSearchProjectionStore,
+    Effect.gen(function* makeRegisteredCoreSearchProjectionStore() {
+      const database = yield* CoreDatabase;
+      return makePostgresCoreSearchProjectionStore(database, registrations);
+    }),
+  );
+
+export const CoreSearchProjectionStoreLive = makeCoreSearchProjectionStoreLive([]);
 
 /** Query layer exposes its store requirement for composition at the application boundary. */
 export const CoreSearchQueryRuntimeLive = Layer.effect(CoreSearchQueryRuntime, createCoreSearchQueryRuntime);
