@@ -152,10 +152,13 @@ const answerList = Effect.fn('ProductsIngress.list')(function* listProducts(
     { finishBy, limit, source: productScanSource(channel, query) },
     position,
   ).pipe(
-    // A traversal stays in the Market it started in; a changed default needs a new first page.
-    Effect.catchTag('ProductScanMarketChanged', () =>
-      channel.refuse({ code: position === undefined ? 'ASSORTMENT_VERIFICATION_UNAVAILABLE' : 'REQUEST_INVALID' }),
-    ),
+    Effect.catchTags({
+      // A traversal stays in the Market it started in; a changed default needs a new first page.
+      ProductScanMarketChanged: () =>
+        channel.refuse({ code: position === undefined ? 'ASSORTMENT_VERIFICATION_UNAVAILABLE' : 'REQUEST_INVALID' }),
+      // A page the scan could not complete is no page: no Product, no cursor and no hint of what was left out.
+      ProductScanIncomplete: () => channel.refuse({ code: 'PRODUCT_DATA_UNAVAILABLE' }),
+    }),
   );
   const nextCursor = next === undefined ? undefined : yield* sealProductCursor(key, binding, { after: next, marketId });
   return projectProductList(items, nextCursor);

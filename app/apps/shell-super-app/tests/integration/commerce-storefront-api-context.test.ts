@@ -802,12 +802,18 @@ const BEYOND_BUDGET = 210;
 
 /**
  * ACTIVE but not Catalog-ready candidates before and after every seeded Product, more than one request's scan budget on
- * each side. Only then may a page be short or empty and still continue, as the contract documents.
+ * each side. A page the budget cannot fill, or prove to be the last, is a declared error for the whole request: no
+ * Product, no cursor and no trace of what was left out.
  */
 const boundsOneRequestsScan = Effect.fn(function* boundsOneRequestsScan(world: World, { hidden, visible }: ShopWindow) {
   const products = productRequests(world, yield* world.accessToken(world.storefront));
   const fillers = `catalog.products where tenant_id = '${world.tenantA}'
     and (product_id::text like '00000000-0000-4000-8000-%' or product_id::text like 'ffffffff-ffff-4fff-bfff-%')`;
+  const before = yield* walkProducts(world, products, { hidden, limit: 1 });
+  const cursor = yield* expectProducts(world, yield* products.list('locale=en&limit=1')).pipe(
+    Effect.map(({ nextCursor }) => nextCursor ?? ''),
+  );
+  expect(cursor).not.toBe('');
   for (const prefix of ['00000000-0000-4000-8000-', 'ffffffff-ffff-4fff-bfff-']) {
     yield* world.sql(
       `insert into catalog.products
@@ -817,19 +823,19 @@ const boundsOneRequestsScan = Effect.fn(function* boundsOneRequestsScan(world: W
        from generate_series(1, ${BEYOND_BUDGET}) n`,
     );
   }
-  const [first, second] = visible;
-  expect(yield* walkProducts(world, products, { hidden, limit: 1 })).toStrictEqual([
-    // The budget ended among the candidates before every visible Product.
-    { continues: true, productIds: [] },
-    // A further visible Product was found, so the next page starts after the listed one.
-    { continues: true, productIds: [first] },
-    // The budget ended after this one: the page continues although nothing visible follows.
-    { continues: true, productIds: [second] },
-    { continues: false, productIds: [] },
-  ]);
+  // Before the first visible Product, after the last one, and from a cursor between them: the same declared retryable
+  // error, never a short or empty page that continues.
+  for (const query of ['locale=en&limit=1', 'locale=en', `locale=en&limit=1&cursor=${cursor}`]) {
+    const refused = yield* products.list(query);
+    yield* expectProblem(world, refused, 503, 'PRODUCT_DATA_UNAVAILABLE');
+    expect(refused.text).not.toMatch(/nextCursor|"items"|listing/u);
+    expectNoTrace(refused.text, [...hidden, ...visible]);
+  }
   yield* world.sql(
     `update catalog.products set lifecycle_state = 'DRAFT' where product_id in (select product_id from ${fillers})`,
   );
+  // With the candidates gone the pages are those of a catalogue that never had them.
+  expect(yield* walkProducts(world, products, { hidden, limit: 1 })).toStrictEqual(before);
 });
 
 /** Another storefront, Tenant, Channel, credential, session or context gets no Product and no cursor position. */

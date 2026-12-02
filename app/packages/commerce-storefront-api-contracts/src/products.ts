@@ -65,9 +65,9 @@ export type StorefrontProduct = typeof product.Type;
 
 /**
  * The public list answer: allowlisted fields only, no price and no availability. The list is never a complete or counted
- * set of the visible Products. A page lists up to `limit` of them and carries `nextCursor` when the edge found a
- * further one. One request examines a bounded number of candidates: when that budget ends first, a page may be short
- * or empty and still carry `nextCursor`.
+ * set of the visible Products. A page lists up to `limit` of them and carries `nextCursor` only when the edge found a
+ * further one. One request examines a bounded number of candidates: when that budget ends before the page is full or
+ * the end of the visible Products is proven, the whole request is a declared error, never a short page or a cursor.
  */
 export const StorefrontProductsListResponseSchema = Schema.Struct({
   channel: Schema.Literal('B2C'),

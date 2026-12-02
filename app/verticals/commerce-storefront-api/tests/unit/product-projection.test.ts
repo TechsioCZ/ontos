@@ -30,10 +30,10 @@ describe('Anonymous Product projection', () => {
     });
   });
 
-  it('answers an empty page the same way, with the same marker and any cursor', () => {
-    expect(projectProductList([], 'sealed')).toStrictEqual({
+  it('adds the cursor it is given to a page that carries the same marker', () => {
+    expect(projectProductList(items.slice(0, 1), 'sealed')).toStrictEqual({
       channel: 'B2C',
-      items: [],
+      items: [{ locale: 'cs-CZ', name: 'Židle', notices: [], productId: shown }],
       listing: 'NOT_EXHAUSTIVE',
       nextCursor: 'sealed',
       visibilityContext: 'PUBLIC',

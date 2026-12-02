@@ -10,6 +10,7 @@ import {
   PRODUCT_SCAN_PAGE_SIZE,
   PRODUCT_SUMMARY_BATCH_SIZE,
 } from '../../api/ingress/channel-routes.ts';
+import { ProductScanIncomplete } from '../../api/ingress/product-scan-incomplete.ts';
 import { ProductScanMarketChanged, scanProducts } from '../../api/ingress/product-scan.ts';
 
 /** One candidate of a catalogue, in id order. A `NOT_READY` one is disclosable but Catalog lists no summary for it. */
@@ -108,6 +109,8 @@ const shownIndexes = (catalogue: Catalogue) =>
   catalogue.flatMap((candidate, index) => (candidate === 'SHOWN' ? [index] : []));
 /** Hidden Products before, between and after the listed ones, 179 candidates: within one request's budget. */
 const interleaved: Catalogue = [...[3, 0, 60, 1, 70].flatMap((gap) => [...hidden(gap), ...shown(1)]), ...hidden(40)];
+/** One visible Product after each gap of hidden candidates. */
+const withGaps = (gaps: readonly number[]): Catalogue => gaps.flatMap((gap) => [...hidden(gap), ...shown(1)]);
 const visibleOnly = interleaved.filter((candidate) => candidate === 'SHOWN');
 
 describe('Product list scan', () => {
@@ -197,54 +200,98 @@ describe('Product list scan', () => {
     }),
   );
 
-  it.effect('states the last examined Product when the budget ends on an answer Catalog ended early', () =>
+  it.effect('answers a declared error, not a short page, when the budget ends on answers Catalog ended early', () =>
     Effect.gen(function* spentOnEarlyAnswers() {
       const { source } = owners(shown(40), { examines: 1 });
-      const page = yield* scanProducts({ finishBy, limit: 30, source });
-      // Each candidate page lists the one Product its first answer examined.
-      expect(page.items).toHaveLength(PRODUCT_SCAN_PAGE_BUDGET);
-      expect(page.next).toBe(page.items.at(-1)?.productId);
+      const refused = yield* scanProducts({ finishBy, limit: 30, source }).pipe(Effect.flip);
+      expect(Schema.is(ProductScanIncomplete)(refused)).toBe(true);
     }),
   );
 
   const budget = PRODUCT_SCAN_PAGE_BUDGET * PRODUCT_SCAN_PAGE_SIZE;
 
-  it.effect('reads Catalog at most the budget and then continues after the last candidate examined', () =>
+  it.effect('answers a declared error with no items and no position when the budget ends before a page fills', () =>
     Effect.gen(function* spentBudget() {
       const catalogue = [...hidden(budget + 5), ...shown(1)];
       const { pages, source } = owners(catalogue);
-      const first = yield* scanProducts({ finishBy, limit: 1, source });
+      const refused = yield* scanProducts({ finishBy, limit: 1, source }).pipe(Effect.flip);
       expect(pages).toHaveLength(PRODUCT_SCAN_PAGE_BUDGET);
-      expect(first).toStrictEqual({ items: [], marketId: 'market', next: productId(budget - 1) });
-      expect((yield* walk(catalogue, 1)).pages).toStrictEqual([
-        { cursor: true, listed: 0 },
-        { cursor: false, listed: 1 },
-      ]);
+      expect(refused).toStrictEqual(new ProductScanIncomplete());
+      expect(Object.keys(refused)).toStrictEqual(['_tag']);
     }),
   );
 
-  it.effect('may state a position behind which nothing is disclosable only when the budget is spent', () =>
-    Effect.gen(function* trailingHidden() {
-      expect((yield* walk([...shown(1), ...hidden(budget - 1)], 1)).pages).toStrictEqual([
-        { cursor: false, listed: 1 },
-      ]);
-      expect((yield* walk([...shown(1), ...hidden(budget)], 1)).pages).toStrictEqual([
-        { cursor: true, listed: 1 },
-        { cursor: false, listed: 0 },
-      ]);
+  it.effect('does not turn a page that listed some Products into a short page with a position', () =>
+    Effect.gen(function* partlyFilled() {
+      // Two Products are found, five are asked for, and the budget ends with Catalog still holding candidates.
+      const refused = yield* scanProducts({
+        finishBy,
+        limit: 5,
+        source: owners([...shown(2), ...hidden(budget)]).source,
+      }).pipe(Effect.flip);
+      expect(Schema.is(ProductScanIncomplete)(refused)).toBe(true);
     }),
   );
 
-  it.effect('starts a further candidate page only when one like the last would finish in time', () =>
+  it.effect('lets the genuine last page be short and without a position once the end of the candidates is proven', () =>
+    Effect.gen(function* lastPage() {
+      for (const catalogue of [
+        [],
+        shown(1),
+        [...shown(1), ...hidden(budget - 1)],
+        [...hidden(budget - 2), ...shown(2)],
+      ]) {
+        const page = yield* scanProducts({ finishBy, limit: 5, source: owners(catalogue).source });
+        expect(page.items).toHaveLength(shownIndexes(catalogue).length);
+        expect(page.next).toBeUndefined();
+      }
+      // One candidate more than the budget reads leaves the end unproven.
+      const refused = yield* scanProducts({
+        finishBy,
+        limit: 5,
+        source: owners([...shown(1), ...hidden(budget)]).source,
+      }).pipe(Effect.flip);
+      expect(Schema.is(ProductScanIncomplete)(refused)).toBe(true);
+    }),
+  );
+
+  it.effect('answers the same pages for catalogues with the same visible Products and other hidden candidates', () =>
+    Effect.gen(function* sameVisibleOtherHidden() {
+      const few = withGaps([0, 0, 0, 0, 0, 0, 0]);
+      const some = withGaps([1, 20, 3, 60, 0, 7, 40]);
+      const most = withGaps([90, 80, 70, 0, 0, 10, 49]);
+      let compared = 0;
+      for (const limit of [1, 2, 3, 7]) {
+        const expected = yield* walk(few, limit);
+        for (const other of [some, most]) {
+          // Where the hidden candidates end the budget, the request is a declared error instead.
+          const answer = yield* walk(other, limit).pipe(
+            Effect.catchTag('ProductScanIncomplete', () => Effect.succeed(null)),
+          );
+          if (answer !== null) {
+            compared += 1;
+            expect(answer.pages).toStrictEqual(expected.pages);
+            expect(answer.seen).toHaveLength(expected.seen.length);
+          }
+        }
+      }
+      expect(compared).toBeGreaterThan(4);
+    }),
+  );
+
+  it.effect('answers a declared error, not a short page, when the time ends before a page fills', () =>
     Effect.gen(function* spentTime() {
       const { pages, source } = owners([...hidden(3 * PRODUCT_SCAN_PAGE_SIZE), ...shown(1)], { pageMillis: 600 });
       // The second page ends at 1200; a third like it would end at 1800.
-      const first = yield* scanProducts({ finishBy: 1500, limit: 1, source });
+      const refused = yield* scanProducts({ finishBy: 1500, limit: 1, source }).pipe(Effect.flip);
       expect(pages).toHaveLength(2);
-      expect(first).toStrictEqual({ items: [], marketId: 'market', next: productId(2 * PRODUCT_SCAN_PAGE_SIZE - 1) });
-      // A request with no time left still reads one page, so a traversal moves on.
-      yield* scanProducts({ finishBy: 0, limit: 1, source });
-      expect(pages).toHaveLength(3);
+      expect(Schema.is(ProductScanIncomplete)(refused)).toBe(true);
+      // A request with no time left still reads one page, so that the first page can be a complete last one.
+      const last = owners(shown(2), { pageMillis: 600 });
+      const answer = yield* scanProducts({ finishBy: 0, limit: 5, source: last.source });
+      expect(answer.items).toHaveLength(2);
+      expect(answer.next).toBeUndefined();
+      expect(last.pages).toHaveLength(1);
     }),
   );
 
