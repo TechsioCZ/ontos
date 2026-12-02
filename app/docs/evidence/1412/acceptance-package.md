@@ -1,6 +1,6 @@
 # D24 acceptance package — #1412 / #1427 (2 December 2026)
 
-**State: of the 30 matrix rows, 17 are PASS, 1 is FAIL (RD-02) and 12 are BLOCKED (ID-06, RD-03, RD-04, RD-05,
+**State: of the 30 matrix rows, 18 are PASS, none is FAIL and 12 are BLOCKED (ID-06, RD-03, RD-04, RD-05,
 RD-07, RD-10, ACT-02, ACT-06, SEC-01 to SEC-04); D24 is not accepted.** Statuses are the #1427 model's: PASS, FAIL, BLOCKED,
 not run. Preparing a contract for an owner does not change a row's status. 1 of 15 sub-issues is fully met
 (#1415, a decision); 14 are partial. Nothing is on `main`; the branch `feat/d24-commerce-storefront-api` is local, not
@@ -28,7 +28,7 @@ pushed, with no pull request. Evidence: [acceptance](acceptance.md), [roll-ups](
    Product Owner (AD-1 to AD-14) is open, and no record shows that "the requester" is the Product Owner (AD-4).
 3. Review, push and merge to `main` (not done; not asked for).
 4. A green `pnpm check` on `main` itself (baseline fault above).
-5. Every BLOCKED row below reaches PASS and RD-02 is resolved, each on a test with committed run output.
+5. Every BLOCKED row below reaches PASS, each on a test with committed run output.
 
 ## Rows that are not PASS
 
@@ -38,7 +38,6 @@ The contract D24 prepared states what the owner must deliver; it is not a pass.
 | Row    | Status  | Gate                                                         | Missing proof                                                                                                  | Contract D24 prepared                                                                                                  |
 | ------ | ------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | ID-06  | BLOCKED | AD-1                                                         | Owner-backed Guest context; foreign and stale Guest evidence refused                                           | none                                                                                                                   |
-| RD-02  | FAIL    | AD-5                                                         | A complete page or a declared error instead of a disclosed bound                                               | none                                                                                                                   |
 | RD-03  | BLOCKED | RD-07, AD-12                                                 | Owner outage injected for Product facts; Content degradation                                                   | none                                                                                                                   |
 | RD-04  | BLOCKED | AD-1, AD-8                                                   | The 4 of 7 Pricing outcomes not composed; no Catalog lease                                                     | none                                                                                                                   |
 | RD-05  | BLOCKED | #874, Catalog, Assortment                                    | Real availability answer through the storefront                                                                | `@app/availability-contracts` consumer contract; owner ports `AvailabilityCatalogOwner`, `AvailabilityAssortmentOwner` |

@@ -591,9 +591,10 @@ the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
   `PRODUCT_NOT_FOUND_OR_VISIBLE`.
 - **Page filling.** The edge's own design, pending product owner confirmation
   ([ADR-0033](../../../docs/adr/0033-commerce-storefront-api-edge.md#open-domain-decisions)). A page
-  lists up to `limit` visible Products and carries `nextCursor` when the edge found at least one more;
-  the next page starts after the last listed one. No `nextCursor` means no visible candidate was left
-  at that read. Pages are separate Current reads, so a Product found behind a page may be gone when
+  lists up to `limit` visible Products and carries `nextCursor` only when the edge found at least one
+  more; the next page starts after the last listed one. No `nextCursor` means the end of the visible
+  Products was reached at that read. A page is complete or there is none: it is full, or it is the
+  proven last one, or the request is a declared error (scan budget below). Pages are separate Current reads, so a Product found behind a page may be gone when
   the next one is read, which then lists nothing.
 - **No total and no completeness.** The list states `listing: "NOT_EXHAUSTIVE"` on every page and
   never a total or an omitted count.
@@ -604,8 +605,12 @@ the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
   any examined page answers the whole request with that failure. Catalog may end a summary answer early
   when the call's assessment budget is spent (next item); the candidate page then ends at the last
   Product Catalog examined and counts as one. When the budget ends while Catalog still has candidates and
-  no further Product to list was found, the page lists what it found, possibly nothing, and carries
-  `nextCursor` after the last candidate examined; the next page may list nothing and end.
+  the page is not full, the whole request answers 503 `PRODUCT_DATA_UNAVAILABLE` (retryable, cs-CZ text
+  "Informace o produktu se teď nepodařilo načíst. Zkuste to prosím znovu."), with no Product, no cursor
+  and no count. The edge never returns a short or empty page that continues. A page that is not full is
+  answered only when Catalog had no candidate left, so it is the last one and has no cursor. Which
+  requests end in the error depends on the hidden candidates, so a Catalog that holds more than 200
+  candidates in a row without enough visible Products to fill the page cannot be listed from there.
 - **Assessment budget.** At most 200 Variant assessments count towards one Product's readiness, and each
   5 Products a summary call asks about, or part of 5, share a further 200, up to 1,000 for a call. So a
   call of 25 reaches as far as five calls of 5 would, and one request counts at most 2,000 assessments
@@ -650,18 +655,14 @@ the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
   without row locks a decision could be answered after a write it did not see. Other Catalog assessments,
   staff Actions included, still wait for the Variant, so a deadlock with those writers remains possible
   among them.
-- **What the budget still reveals.** Such a page (fewer than `limit` Products with a `nextCursor`, or
-  a full one with nothing visible behind it) shows that the candidates examined held no more listed
-  Products than it lists. When the page budget ended it, that bounds from below how many candidates
-  in that stretch are not listed, never which or why: hidden, not Catalog-ready and undecided ones
-  are not told apart. The time bound can end a scan with no hidden candidate at all (slow owners or a
-  large `limit`), so a short page alone is not proof of hidden Products. Response time grows with the
-  candidate pages read and the disclosable Products assessed; a hidden Product is not assessed by
-  Catalog. This is bounded, not eliminated. While every request finds `limit + 1` Products to list or
-  the end of the candidates within its budget, page shape is that of a Catalog holding only those
-  Products.
-- **Cursor.** Its position is a Product id: the last listed one, or the last candidate examined, which
-  may be a Product the visitor may not see. The edge never passes it through: it is sealed with
+- **What the budget still reveals.** Nothing about the Products left out. A page is full, or the proven
+  last one, or the request is the declared error above, so no page states how many candidates were not
+  listed or that any were. What remains observable is that a request fails or succeeds, and its response
+  time, which grows with the candidate pages read and the disclosable Products assessed (a hidden Product
+  is not assessed by Catalog). A visitor can therefore tell that some stretch of the Catalog holds too few
+  visible Products for the budget, not which Products or why. Where a request completes, the page is the
+  page of a Catalog holding only the visible Products.
+- **Cursor.** Its position is a Product id, the last listed one. The edge never passes it through: it is sealed with
   AES-256-GCM under
   `ONTOS_STOREFRONT_CURSOR_KEY`, bound to Tenant, storefront, Selling Legal Entity, Channel, locale
   and the stated `marketId`, and expires after 30 minutes. It also keeps the Market the traversal was
@@ -669,7 +670,8 @@ the `PRODUCT_TRANSLATION_MISSING` notice; no other language is substituted.
   storefront starts again from the first page. The edge keeps no state.
 - **Failure.** Visibility that Assortment cannot verify, including no applicable rule at all and
   Assortment being unavailable, is 503 `ASSORTMENT_VERIFICATION_UNAVAILABLE`; unreadable Catalog facts
-  or an unusable cursor key are 503 `PRODUCT_DATA_UNAVAILABLE`. A refused Market selector is 422
+  or an unusable cursor key, or a list scan whose budget ends before a page is complete, are 503
+  `PRODUCT_DATA_UNAVAILABLE`. A refused Market selector is 422
   `MARKET_UNAVAILABLE_FOR_SELECTION`, and several eligible Markets without a selector 409
   `MARKET_SELECTION_REQUIRED`. No failure carries Product data.
 - **Credentials.** Assortment is called with the token's company and Storefront (`subject` scope).
