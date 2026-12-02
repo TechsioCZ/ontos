@@ -172,12 +172,13 @@ implementer's design.
 3. A selling company without an applicable visibility rule gets 503 on both Product routes, also for
    an empty Catalog, not an empty list. Accept as the public behaviour?
 4. Confirm the anonymous list's page filling and its stated limitation, or ask for another mechanism
-   (ADR-0033, open domain decision 3).
+   (ADR-0033, open domain decision 3). **Answered 2 December 2026: confirmed by the requester.**
 
 Wording and error contract:
 
 5. Approve or change every entry marked `proposed` in the
    [error catalogue](../../../packages/commerce-storefront-api-contracts/src/error-catalogue.ts).
+   **Answered 2 December 2026: approved by the requester; the entries keep the `proposed` marker in code.**
 6. A repeated key whose commit is stored answers the original success again; #1423/#1427 describe
    `ACTION_ALREADY_COMMITTED`, which now appears only when the owner cannot replay. Accept?
 7. No public commit resolution exists; "read Current state" replaces resolving the original
