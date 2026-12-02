@@ -2,7 +2,7 @@
 
 Implementation mechanics of Content, the Commerce MicroVertical that owns a Tenant's editorial texts: pages, articles, service and legal pages, named blocks, banners, marketing copy and collections, in exact languages, with an explicit choice of what each use shows. Content has no editorial UI, no pages of its own, no addresses and no file storage. Vocabulary is defined once in the [Commerce context](../../../docs/contexts/commerce/CONTEXT.md); authorization is [ADR-0030](../../../docs/adr/0030-granular-authorization.md) and [Granular Authorization](AUTHORIZATION.md).
 
-This page describes what is implemented. What is not is under [Known gaps](#known-gaps).
+This page describes what is implemented. What is not is under [Known gaps](#known-gaps). Other owners' readiness per operation is the [readiness matrix](CONTENT_READINESS.md), every gap with its class, owner and decision is the [gap register](CONTENT_GAPS.md), and what each consumer (D24 to D28) gets and must do is the [handoff](CONTENT_HANDOFF.md).
 
 ## Where it lives
 
@@ -15,7 +15,7 @@ This page describes what is implemented. What is not is under [Known gaps](#know
 | Outbox payload schemas                                      | `@app/content/outbox/commerce-content-*-v1`                                                                                  |
 | Storage                                                     | PostgreSQL schema `content`, journal `drizzle.__drizzle_migrations_content`, runtime role `ontos_runtime`, forced Tenant RLS |
 
-Content is Tenant level: its records carry no company, and every Action and read but [`content-media-current`](#media-availability) forbids a Legal Entity scope. It publishes Outbox messages and consumes none, so it has no worker. It depends on Core, the shared contracts, the Catalog identity schemas and the Storefront Registry contracts. It calls two operations of other owners: Core Media's [current-asset read](#media-availability) and Storefront Registry's [current Storefront application read](#storefront-contexts-and-targets).
+Content is Tenant level: its records carry no company, and every Action and read but [`content-media-current`](#media-availability) forbids a Legal Entity scope. It publishes Outbox messages and consumes none, so it has no worker. It depends on Core, the shared contracts, the Catalog identity schemas and the Storefront Registry contracts. It calls two operations of other owners: Core Media's [current-asset read](#media-availability) and Storefront Registry's [current Storefront application read](#storefront-contexts-and-targets). Both owners' allow-lists name Content with the product owner's recorded answer ([approval trail](CONTENT_GAPS.md#approval-trail)).
 
 ## Model
 
@@ -23,7 +23,7 @@ Content is Tenant level: its records carry no company, and every Action and read
 - A **variant** is one language (a canonical BCP 47 tag) for one scope: `TENANT`, `CHANNEL` or `STOREFRONT`. `(content, language, scope)` is unique.
 - A **revision** is an immutable document of one variant. Publication and withdrawal move the variant's Current pointer; revisions and history are retained and nothing is physically deleted.
 - A **use** (`useKey`, optionally with a subject) is a place where Content is shown. A **selection** states, for `(use, language, target)`, one variant or none.
-- The document is structured plain text: blocks with ids (heading, paragraph, lists, procedure, comparison table, question and answer, test result, media placement, block reference, and the marketing, banner and collection blocks), optional SEO texts, optional attribution and, on legal and service pages, purpose and context. There is no HTML, Markdown or script field. Product subjects are declared on the units they bind; Content never reads prose to find products. `editorialNote` is stored beside the document and is in no public answer, signal or log.
+- The document is structured plain text: blocks with ids (heading, paragraph, lists, procedure, comparison table, question and answer, test result, media placement, block reference, and the marketing, banner and collection blocks), optional SEO texts, optional attribution and, on legal and service pages, purpose and context. There is no HTML, Markdown or script field. Service and legal pages are two kinds, `SERVICE_PAGE` and `LEGAL_PAGE`, with an optional `legal` purpose and context of at most 1,000 characters each, in the Tenant's words; Content has no catalogue of page types and no field for who guarantees a text, and certifies nothing about it. Content has no menu structure: a `COLLECTION` (an ordered list of items) or a `BANNER` link is what carries navigation, and what counts as a menu is the consumer's decision. Product subjects are declared on the units they bind; Content never reads prose to find products. `editorialNote` is stored beside the document and is in no public answer, signal or log.
 
 ## Operations
 
@@ -113,7 +113,7 @@ Delivery is at-least-once, unordered and without backfill. A signal grants nothi
 
 Every published fact has a per-Tenant change position, assigned in the writing transaction. A consumer with nothing stored keeps the position of the first `published-content-set` page, follows the cursor to the end, then applies `content-changes` after the kept position. A `completeness` proof exists only on the last page and only if nothing changed during the traversal; for a Storefront context it holds no longer than the `nextApplicabilityBoundary` its owner states. Without it a consumer deletes nothing on the traversal's strength. A change invalidates every held entry whose use, language and target, variant or dependency it names. The exact rules, including what each failure status means, are stated on the response schemas in `content-contracts`.
 
-An answer is read at one position: if the position moved, the read retries once and otherwise answers 503. A published answer is bounded (4 MiB of stored text and of encoded answer); a read of a page above the bound is refused with 422, and publishing does not check it.
+An answer is read at one position: if the position moved, the read retries once and otherwise answers 503. The position is the Tenant's, not the use's, so any publication, selection change or host decision of the Tenant while a read is being answered counts, and under steady change a read can answer 503 repeatedly; retry later. A published answer is bounded (4 MiB of stored text and of encoded answer); a read of a page above the bound is refused with 422, and publishing does not check it.
 
 ## Media availability
 
@@ -155,9 +155,9 @@ The storefront client is refused every channel and Storefront context with `403`
 
 - **Catalog.** Product, Variant and Product Category references are stored identities, answered as `NOT_VERIFIED_BY_CONTENT`. Content never calls Catalog and states no price, stock, visibility or offer. A collection is an ordered editorial list; a consumer filters it under its own authority.
 - **Core Media.** A media placement keeps the exact asset reference and its words (alternative text or decorative flag, caption, summary, transcript). Content stores no byte and makes no address. Its only call is the [media read](#media-availability); upload, download and their permissions stay Core Media's, and another file is another asset placed by a new revision.
-- **External links.** Only canonical `https` addresses are stored. A link is usable in a published answer only while the Tenant allows its exact host; otherwise its target carries neither the address nor the host.
+- **External links.** Only canonical `https` addresses are stored: at most 2,048 characters, with a plain host name (no IP literal, userinfo, percent-encoding in the authority or whitespace) and no port but the default 443, so a Tenant host on another port cannot be linked. A link is usable in a published answer only while the Tenant allows its exact host; otherwise its target carries neither the address nor the host, and only the page's `dependencies.hostKeys` names the host, as an unsalted SHA-256, so a consumer knows what to read again.
 - **Content links** are usable only while their target use resolves to that Content for the same context.
-- **Privacy.** `published-wording` answers the exact plain text of a published revision with its language, publication identity, change position and SHA-256, and flags text longer than a Notice Version holds. It is a staff read of the stored text: the external-host allow list is not applied to it, so a consumer must not turn its addresses into live links. Creating the Notice Version is the consumer's own second step in Privacy; Content calls nothing there and records nothing about it. A published page is not a Notice Provision, an acceptance or a consent.
+- **Privacy.** `published-wording` answers the exact plain text of a published revision with its language, publication identity, change position and SHA-256, and flags text longer than a Notice Version holds. It is a staff read of the stored text: the external-host allow list is not applied to it, so an address the allow list refuses is still written in the wording, and a consumer must not turn its addresses into live links. Privacy, which owns these limits, takes a narrower language tag than Content (two or three letters, then subtags of two to eight letters or digits, so a single-character subtag such as `x` is refused) and wording of at most 100,000 characters, where Content accepts any canonical BCP 47 tag and flags only the length. Creating the Notice Version is the consumer's own second step in Privacy; Content calls nothing there and records nothing about it. A published page is not a Notice Provision, an acceptance or a consent.
 - **Storefront Registry.** Content holds a Storefront application's identifier and channel and nothing else of it. Whether they may be used is [the owner's answer](#storefront-contexts-and-targets) every time; registering, activating and retiring Storefronts stay that owner's work.
 
 ## Operating it
@@ -165,6 +165,7 @@ The storefront client is refused every channel and Storefront context with `403`
 - The module's default activation state is `inactive`; an operator activates `commerce.content` per Tenant.
 - `mise exec -- pnpm db:migrate` applies the schema; `db:verify` checks grants, RLS and append-only protection.
 - Capabilities reach a Tenant through the published authorization release, as for every module (see [Known gaps](#known-gaps)).
+- Content does not create the Core Media integrity principal. Where a Tenant's Core Media downloads are served, verify that one `system` principal bound to `core.media.integrity` is enrolled for it ([Core Media](CORE_MEDIA.md#enrolling-the-integrity-principal)); without it a damaged download stops but is not recorded.
 - A storefront client needs a Principal with an active `commerce.storefront-client` workload binding and its own API key.
 - The server needs the standard database, SpiceDB, gateway verification and composition configuration, and for its two owner calls its module credential and the Shell gateway base URL ([Deployment](DEPLOYMENT.md#module-credentials-and-bindings)). It needs no object store and no worker. While the credential or the Shell's binding is missing, the media read of a page that places media, and everything about a Storefront context or target but `UNSET`, answers `503`.
 - A Storefront context or target also needs Storefront Registry in the installed composition and active for the Tenant, and the Storefront registered and active there.
@@ -181,10 +182,12 @@ CI runs it as `whole:content-acceptance` (`scripts/ci/run-content-acceptance.sh`
 - No second approver, scheduled publishing, quality gate, delete or rollback.
 - Public reads are protected; none is anonymous.
 - A text is refused rather than answered in part or with omissions.
-- A link that cannot be used is answered without its address.
+- A link that cannot be used is answered without its address or host; the page's `dependencies.hostKeys` states an unsalted SHA-256 of every external host it names, usable or not.
 - Media availability is a staff read of the Current publication, asked as the requesting person; no published read and no machine caller gets it.
 
 ## Known gaps
+
+Each is classified, owned and decided in the [gap register](CONTENT_GAPS.md).
 
 - **A browser session cannot operate Content.** The Shell's session assertion carries the person's selected company, and Core refuses that for every Tenant-level operation, here `403 operation_context_invalid`. An administration UI needs a Shell or Core answer to this first.
 - **No consumer exists.** Storefront aggregation, rendering, search and publication feeds are separate owners' work; the suite's reference consumer is not one of them. Content has no URL, so withdrawal is not URL retirement or cache invalidation.
@@ -192,6 +195,7 @@ CI runs it as `whole:content-acceptance` (`scripts/ci/run-content-acceptance.sh`
 - **A Storefront confirmation can end at any time.** Without a stated end a set's `completeness` carries no boundary, and no Content change or signal tells that the owner no longer confirms the Storefront.
 - **No public media delivery.** A storefront client learns nothing about a placed file, and no public image address or delivery exists. The media read has run against a storage emulator only.
 - **Catalog references are not verified**, and a mistyped reference can be published. A marketing copy's subject cannot be changed.
+- **A published page can be unreadable, and publishing does not check it.** The published read is bounded (4 MiB of stored text, counting a placed named block once per place, and of the encoded answer, which also states every product an image of data is about). A revision may hold 512 KiB and place up to 20 named blocks, and a named block that grows after the page is published can push the page over the bound. Publishing answers success, the page stays `PUBLISHED` in the set, and the read answers 422.
 - **Existing environments do not receive new capabilities**, because the published authorization release is pinned and no code publishes a later one; a fresh database does.
-- **Privacy** accepts a narrower set of language tags than Content, takes wording up to 100,000 characters (longer needs an Evidence Artifact, which Content does not make), and its notice presentation is not available.
+- **Privacy**, which owns the limits (no open owner issue), accepts a narrower set of language tags than Content, takes wording up to 100,000 characters (longer needs an Evidence Artifact, which Content does not make), and its notice presentation is not available.
 - **SEO.** Texts of placed named blocks are not merged into the page's, several unbound entries of one field are all published without a preference, and no quality advice is given.
