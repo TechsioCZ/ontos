@@ -148,6 +148,29 @@ it.effect('governed client return contracts erase only types and retain every ex
   }),
 );
 
+it.live('recognizes hyphenated infrastructure readiness without admitting business endpoints', () =>
+  Effect.gen(function* infrastructureReadinessBoundary() {
+    const root = yield* makeFixture();
+    const file = 'verticals/inventory-stock/shared/api.ts';
+    const source = `import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
+export const inventoryStockApi = HttpApi.make('InventoryStockApi').add(
+  HttpApiGroup.make('foundation').add(HttpApiEndpoint.get('readiness', '/inventory-stock/readiness', { success: healthSchema })),
+);
+export const inventoryStockApiContract = { ownerId: 'inventory-stock' };`;
+    yield* write(root, file, source);
+    yield* checkModuleEntrypointBoundaries(root);
+    yield* assertRejectedSources(
+      root,
+      file,
+      [
+        source.replace("'readiness', '/inventory-stock/readiness'", "'search', '/inventory-stock/search'"),
+        source.replace('HttpApiEndpoint.get', 'HttpApiEndpoint.post'),
+      ],
+      /module APIs require an approved Codesmith generator/u,
+    );
+  }),
+);
+
 it.live('admits exact Federation package metadata while preserving executable and computed runtime boundaries', () =>
   Effect.gen(function* federationMetadataBoundary() {
     const root = yield* makeFixture();

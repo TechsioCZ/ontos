@@ -148,6 +148,24 @@
       }
     },
     {
+      "id": "commerce-customer-context-contracts",
+      "package": "@app/commerce-customer-context-contracts",
+      "path": "packages/commerce-customer-context-contracts",
+      "ownership": {
+        "team": "super-app-platform",
+        "slack": "#super-app-platform",
+        "pagerDuty": "pd-super-app-platform",
+        "runbookRef": "runbooks/verticals/commerce-customer-context.md",
+        "adrRef": "docs/super-app-rfc-adr/verticals.md#commerce-customer-context",
+        "blastRadius": {
+          "tier": "tier-1-shared-contract",
+          "references": [
+            "docs/super-app-rfc-adr/blast-radius.md#commerce-customer-context"
+          ]
+        }
+      }
+    },
+    {
       "id": "email-delivery",
       "package": "@app/email-delivery",
       "path": "packages/email-delivery",

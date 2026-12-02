@@ -65,6 +65,7 @@ export const CATALOG_SELECTION_CONTRACT_SUBPATH = 'catalog-selection-evidence';
  * modules those packages name (their package reads are judged against modules the topology knows).
  */
 const CUSTOMER_CONTEXT_REACH = [
+  'packages/commerce-customer-context-contracts',
   'packages/customer-market-retirement-contracts',
   'packages/customer-payment-term-contracts',
   'packages/payment-term-catalog-contracts',

@@ -7613,7 +7613,19 @@
             "decision": "Report-only remains the generated final mode until public smoke proof records MF SSR script/style/connect compatibility for the deployed surface."
           }
         },
-        "jsonSmokeChecks": []
+        "jsonSmokeChecks": [
+          {
+            "id": "commerce-search-infrastructure-health",
+            "method": "GET",
+            "route": "/commerce-search-api/commerce-search/readiness",
+            "expect": {
+              "activationDefault": "inactive",
+              "moduleId": "commerce.search",
+              "searchPublished": false,
+              "status": "foundation_only"
+            }
+          }
+        ]
       },
       "ownership": {
         "team": "super-app-platform",
@@ -7672,6 +7684,12 @@
       "package": "@app/customer-market-retirement-contracts",
       "path": "packages/customer-market-retirement-contracts",
       "description": "Customer-owned public Market affected-use and retirement reservation contracts."
+    },
+    {
+      "id": "commerce-customer-context-contracts",
+      "package": "@app/commerce-customer-context-contracts",
+      "path": "packages/commerce-customer-context-contracts",
+      "description": "Commerce Customer Context-owned schema-only Retail profile and portal binding identities."
     },
     {
       "id": "email-delivery",

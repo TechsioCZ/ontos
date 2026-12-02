@@ -144,10 +144,12 @@ const isGeneratedInfrastructureReadinessApi = (file: string, source: string): bo
     const { groups } = match;
     return `${groups?.['method']}:${groups?.['name']}:${groups?.['path']}`;
   });
+  const pascalStem = toPascalCase(stem);
+  const exportStem = `${pascalStem.charAt(0).toLowerCase()}${pascalStem.slice(1)}`;
   return (
     endpoints.length === 1 &&
     endpoints[0] === `get:readiness:/${stem}/readiness` &&
-    source.includes(`export const ${stem}ApiContract = {`)
+    source.includes(`export const ${exportStem}ApiContract = {`)
   );
 };
 
