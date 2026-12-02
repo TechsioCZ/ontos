@@ -55,8 +55,8 @@ export const storefrontChangeResolutionRequest = <Change extends Schema.Top>(cha
 const invocationId = Schema.String.pipe(Schema.brand('ActionInvocationId'), Schema.decodeTo(Schema.String));
 
 /**
- * `COMMITTED`: it happened; read the Current state and send nothing again. `OPEN`: nothing is committed, and only now
- * may the same request be sent again with the same key. `REJECTED`: it was refused and changed nothing.
+ * `COMMITTED`: it happened; read the Current state and send nothing again. `OPEN`: no commit is recorded yet, and only now
+ * may the same request be sent again, with the same key and the same content. `REJECTED`: it was refused and changed nothing.
  */
 export const StorefrontChangeResolutionResponseSchema = Schema.Struct({
   invocationId: Schema.optionalKey(invocationId),

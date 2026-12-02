@@ -9,6 +9,7 @@ import {
   makeReadRuntimeLive,
   TenantModuleStateServiceLive,
 } from '@app/core-runtime';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import type { ReadRuntime, GatewayAssertionRedemptionService, ActionRuntime } from '@app/core-runtime';
 import {
   AccessDecisionLive,
@@ -119,7 +120,7 @@ const readShellOrigin = () => {
 };
 
 const runtimeObservabilityLayers = [
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 ] as const;

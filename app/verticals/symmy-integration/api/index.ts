@@ -3,6 +3,7 @@ import type {
   ActionAuthorizationPreflightService,
   ActionRuntimeService,
 } from '@app/core-runtime';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { computeCanonicalValueHash } from '@app/core-runtime/access/enforcement';
 import { isSymmyCustomerIntakeRoute } from '../shared/domain/symmy-job-identities.ts';
 import { AdmitSymmyJobPayloadSchema } from '../shared/domain/symmy-job-admission.ts';
@@ -355,7 +356,7 @@ const symmyIntegrationReadinessLayer = HttpApiBuilder.group(symmyIntegrationApi,
 );
 
 const runtimeObservabilityLive = Layer.mergeAll(
-  Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+  Logger.layer(redactingRuntimeLoggers),
   Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
   Layer.succeed(References.MinimumLogLevel, 'Info'),
 );

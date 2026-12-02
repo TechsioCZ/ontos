@@ -9,6 +9,7 @@ import {
   makeReadRuntimeLive as GovernedMakeReadRuntimeLive,
   TenantModuleStateServiceLive as GovernedTenantModuleStateServiceLive,
 } from '@app/core-runtime';
+import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/modules/active-application-composition';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
@@ -188,7 +189,7 @@ const projectsReadinessLayer = HttpApiBuilder.group(projectsApi, 'foundation', (
 const projectsApiHandlersLive = Layer.mergeAll(projectsReadinessLayer, governedReadApiHandlersLive).pipe(
   Layer.provide(
     Layer.mergeAll(
-      Logger.layer([Logger.defaultLogger, Logger.tracerLogger]),
+      Logger.layer(redactingRuntimeLoggers),
       Layer.succeed(Tracer.Tracer, Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
       Layer.succeed(References.MinimumLogLevel, 'Info'),
     ),

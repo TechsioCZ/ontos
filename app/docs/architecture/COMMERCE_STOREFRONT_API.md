@@ -1100,14 +1100,14 @@ limited to the storefront that sent the change. The capability is not the change
 a customer whose change Permission was revoked since still learns what happened to their change. No
 delegation pair or schema change is added.
 
-| Answer                                 | Meaning                                                                         |
-| -------------------------------------- | ------------------------------------------------------------------------------- |
-| 200 `COMMITTED`, `retryCommand: false` | It happened. Read the Current state; send nothing.                              |
-| 200 `OPEN`, `retryCommand: true`       | Nothing is committed. Only now may the same request go again with the same key. |
-| 200 `REJECTED`, `retryCommand: false`  | Core refused it and changed nothing. No invocation id is stated.                |
-| 404 `CUSTOMER_DATA_NOT_FOUND`          | No such change for this customer and content. It proves nothing about a commit. |
-| 403 `PROFILE_ACCESS_DENIED`            | The portal role does not open the owner's Read.                                 |
-| 503 `CUSTOMER_DATA_UNAVAILABLE` or 504 | Unknown. Ask again later.                                                       |
+| Answer                                 | Meaning                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| 200 `COMMITTED`, `retryCommand: false` | It happened. Read the Current state; send nothing.                                                |
+| 200 `OPEN`, `retryCommand: true`       | No commit is recorded yet. Only now may the same request go again, with the same key and content. |
+| 200 `REJECTED`, `retryCommand: false`  | Core refused it and changed nothing. No invocation id is stated.                                  |
+| 404 `CUSTOMER_DATA_NOT_FOUND`          | No such change for this customer and content. It proves nothing about a commit.                   |
+| 403 `PROFILE_ACCESS_DENIED`            | The portal role does not open the owner's Read.                                                   |
+| 503 `CUSTOMER_DATA_UNAVAILABLE` or 504 | Unknown. Ask again later.                                                                         |
 
 A resolution waits for the change's own transaction. `OPEN` may still be overtaken by that change
 before the repeat arrives; Core then runs the handler once, whichever request gets there. A change

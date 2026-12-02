@@ -156,7 +156,7 @@ export const actionCommitLookup = Effect.gen(function* makeActionCommitLookup() 
 
 export const ActionCommitLookupLive = Layer.effect(ActionCommitLookup, actionCommitLookup);
 
-/** `OPEN`: nothing committed and the same request may be sent again. `REJECTED` is terminal and changed nothing. */
+/** `OPEN`: no commit is recorded yet and the same request may be sent again under the same key. `REJECTED` is terminal and changed nothing. */
 export interface ActionChangeCommit {
   readonly invocationId?: string;
   readonly state: 'COMMITTED' | 'OPEN' | 'REJECTED';

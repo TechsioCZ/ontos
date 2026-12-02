@@ -121,7 +121,7 @@ export const OwnChangeCommitRequestViewSchema = Schema.Struct({
 
 const invocationId = Schema.String.pipe(Schema.brand('ActionInvocationId'), Schema.decodeTo(Schema.String));
 
-/** `OPEN`: nothing is committed and the same request may be sent again. `REJECTED`: refused, nothing changed. */
+/** `OPEN`: no commit is recorded yet and the same request may be sent again under the same key. `REJECTED`: refused, nothing changed. */
 export const OwnChangeCommitViewSchema = Schema.Struct({
   invocationId: Schema.optionalKey(invocationId),
   state: Schema.Literals(['COMMITTED', 'OPEN', 'REJECTED']),

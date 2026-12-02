@@ -536,7 +536,8 @@ const resolveInvocation: ActionRepositoryService['resolveInvocation'] = (executo
           ),
         )
         .limit(1);
-      return (recovery === undefined ? query.for('update') : query).pipe(
+      // A lookup by key only reads: locking the row would make a caller polling for its own change wait behind it.
+      return (recovery === undefined && 'invocationId' in input ? query.for('update') : query).pipe(
         Effect.mapError((cause) => persistenceFailure(failureReason, cause)),
         Effect.flatMap(([invocation]) =>
           invocation === undefined

@@ -172,7 +172,9 @@ const ownProfileIds = (rights: PurchasingContextRightsServices, kind: 'COUNTERPA
         .pipe(
           Effect.map((subjects): readonly string[] =>
             subjects._tag === 'SUBJECTS_AVAILABLE'
-              ? subjects.retailProfiles.map(({ profileRef }) => profileRef.resourceId)
+              ? subjects.retailProfiles.flatMap(({ profileRef, state }) =>
+                  state === 'ACTIVE' ? [profileRef.resourceId] : [],
+                )
               : [],
           ),
         )
